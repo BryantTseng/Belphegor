@@ -60,11 +60,12 @@ class TestProviderLoadingAndRegistry(unittest.TestCase):
             "WEBHOOK_SECRET": "secret-hook",
             "CLAUDE_OAUTH_TOKEN": "secret-oauth",
             "TEAMS_WEBHOOK_URL": "https://secret",
+            "OPENROUTER_API_KEY": "sk-or-secret",
             "SAFE_VAR": "keep-me",
         }
         for name in ("agy", "claude"):
             agent = load_agent_provider(name, dirty_env)
-            for secret_key in ("PLANKA_API_KEY", "PLANKA_BOT_API_KEY", "WEBHOOK_SECRET", "CLAUDE_OAUTH_TOKEN", "TEAMS_WEBHOOK_URL"):
+            for secret_key in ("PLANKA_API_KEY", "PLANKA_BOT_API_KEY", "WEBHOOK_SECRET", "CLAUDE_OAUTH_TOKEN", "TEAMS_WEBHOOK_URL", "OPENROUTER_API_KEY"):
                 self.assertNotIn(secret_key, agent.base_env)
             self.assertEqual(agent.base_env.get("SAFE_VAR"), "keep-me")
 
@@ -1503,6 +1504,28 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
             }
             with mock.patch("providers._pricing_mem_cache", None):
                 self.assertEqual(_load_openrouter_pricing(env), {})
+
+    def test_pricing_cache_ttl_fallbacks(self):
+        from providers import PRICING_CACHE_TTL, _pricing_cache_ttl
+
+        for invalid in ("", "abc", "-5"):
+            with self.subTest(value=invalid):
+                self.assertEqual(
+                    _pricing_cache_ttl({"KB_PRICING_CACHE_TTL": invalid}),
+                    PRICING_CACHE_TTL,
+                )
+        self.assertEqual(_pricing_cache_ttl({"KB_PRICING_CACHE_TTL": "0"}), 0)
+        self.assertEqual(_pricing_cache_ttl({"KB_PRICING_CACHE_TTL": "123"}), 123)
+        self.assertEqual(_pricing_cache_ttl({}), PRICING_CACHE_TTL)
+
+    def test_count_pricing_models_dedupes_slug_aliases(self):
+        from providers import _count_pricing_models
+
+        rate = (0.0, 0.0, 0.0, 0.0)
+        self.assertEqual(_count_pricing_models({"a/x": rate, "x": rate}), 1)
+        self.assertEqual(_count_pricing_models({"a/x": rate, "b/x": rate, "x": rate}), 2)
+        self.assertEqual(_count_pricing_models({"custom-model": rate}), 1)
+        self.assertEqual(_count_pricing_models({}), 0)
 
     def test_agy_swarm_worker_cost_rollup_from_transcript(self):
         from unittest import mock

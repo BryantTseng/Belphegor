@@ -188,17 +188,74 @@ class TestUiLogsAndPricing(unittest.TestCase):
         self.assertTrue(overview["cache_stale"])
         self.assertEqual(overview["cached_models_count"], 1)
 
-    def test_pricing_overview_invalid_ttl_does_not_raise(self):
+    def test_pricing_overview_mtime_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": ""}
+            cache_file = Path(tmp) / "openrouter-pricing-cache.json"
+            cache_file.write_text(
+                json.dumps(
+                    {"models": {"google/gemini-2.5-flash": [0.3e-6, 2.5e-6, 0.0, 0.0]}}
+                ),
+                encoding="utf-8",
+            )
+            now = time.time()
+            os.utime(cache_file, (now, now))
+            expected_fetched_at = int(cache_file.stat().st_mtime)
+            with mock.patch("providers._pricing_mem_cache", None):
+                overview = get_pricing_overview(env, {})
+
+        self.assertEqual(overview["cache_fetched_at"], expected_fetched_at)
+        self.assertIsNotNone(overview["cache_age_sec"])
+        self.assertLessEqual(overview["cache_age_sec"], 2)
+        self.assertFalse(overview["cache_stale"])
+
+    def test_pricing_overview_ttl_boundary_is_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "KB_STATE_ROOT": tmp,
+                "KB_PRICING_URL": "",
+                "KB_PRICING_CACHE_TTL": "100",
+            }
+            cache_file = Path(tmp) / "openrouter-pricing-cache.json"
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "fetched_at": 900,
+                        "models": {"a/x": [0.1e-6, 0.2e-6, 0.0, 0.0]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch("ui.time.time", return_value=1000.0), \
+                    mock.patch("providers._pricing_mem_cache", None):
+                overview = get_pricing_overview(env, {})
+
+        self.assertEqual(overview["cache_age_sec"], 100)
+        self.assertTrue(overview["cache_stale"])
+
+    def test_pricing_overview_invalid_ttl_uses_default(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = {
                 "KB_STATE_ROOT": tmp,
                 "KB_PRICING_URL": "",
                 "KB_PRICING_CACHE_TTL": "not-a-number",
             }
+            cache_file = Path(tmp) / "openrouter-pricing-cache.json"
+            fetched_at = int(time.time()) - 30_000
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "fetched_at": fetched_at,
+                        "models": {"a/x": [0.1e-6, 0.2e-6, 0.0, 0.0]},
+                    }
+                ),
+                encoding="utf-8",
+            )
             with mock.patch("providers._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
-        self.assertFalse(overview["cache_stale"])
+        self.assertAlmostEqual(overview["cache_age_sec"], 30_000, delta=5)
+        self.assertTrue(overview["cache_stale"])
 
     def test_list_opencode_models_parses_local_catalog(self):
         fake = mock.Mock(

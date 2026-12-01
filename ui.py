@@ -178,7 +178,7 @@ def get_pricing_overview(env: dict[str, str], settings: dict[str, str]) -> dict[
             cache_age_sec = max(0, int(time.time() - fetched_at))
 
     ttl = _pricing_cache_ttl(env)
-    cache_stale = cache_age_sec is not None and cache_age_sec > ttl
+    cache_stale = cache_age_sec is not None and cache_age_sec >= ttl
 
     model_fields = (
         "KB_OPENCODE_MODEL",
