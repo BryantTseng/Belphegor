@@ -1,0 +1,15 @@
+[package]
+name = "kb-agent-tui"
+version = "0.1.0"
+edition = "2021"
+description = "Read-only live TUI for the Planka board used by kb-agent"
+
+[dependencies]
+anyhow = "1"
+crossterm = "0.28"
+ratatui = "0.29"
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+
+[profile.release]
+strip = true

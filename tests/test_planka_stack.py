@@ -1,0 +1,119 @@
+"""Tests for single-origin Planka config derivation in planka_stack.py."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import planka_stack  # noqa: E402
+
+
+class SetEnvTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "env"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_replaces_appends_and_removes_keys_preserving_comments(self):
+        self.path.write_text("# keep me\nA=1\nB=old\nGONE=x\n")
+        planka_stack.set_env(self.path, {"B": "new value", "C": "3", "GONE": None})
+        text = self.path.read_text()
+        self.assertIn("# keep me", text)
+        self.assertIn("A=1", text)
+        self.assertIn('B="new value"', text)
+        self.assertIn("C=3", text)
+        self.assertNotIn("GONE", text)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+
+class EnsureConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.env = base / "env"
+        self.planka_env = base / "planka.env"
+        self.legacy_host = base / "planka-dot-env"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _ensure(self):
+        return planka_stack.ensure_config(self.env, self.planka_env, self.legacy_host)
+
+    def test_migrates_legacy_db_password_and_host_and_derives_planka_urls(self):
+        self.planka_env.write_text("POSTGRES_PASSWORD=legacypw\nSECRET_KEY=legacysk\n")
+        self.legacy_host.write_text("KANBAN_HOST=wsl.local\nKANBAN_BIND=0.0.0.0\n")
+        self.env.write_text("PLANKA_URL=http://localhost:3000\nKB_APPROVAL_BASE=http://wsl.local:8787\n")
+
+        env = self._ensure()
+
+        self.assertEqual(env["PLANKA_DB_PASSWORD"], "legacypw")
+        self.assertEqual(env["PLANKA_SECRET_KEY"], "legacysk")
+        self.assertEqual(env["KB_PUBLIC_URL"], "http://wsl.local:8787")
+        self.assertEqual(env["PLANKA_URL"], "http://wsl.local:8787/board")
+        self.assertNotIn("KB_APPROVAL_BASE", env)
+
+        derived = planka_stack.read_env(self.planka_env)
+        self.assertEqual(derived["POSTGRES_PASSWORD"], "legacypw")
+        self.assertEqual(derived["DATABASE_URL"], "postgresql://postgres:legacypw@127.0.0.1:5433/planka")
+        self.assertEqual(derived["BASE_URL"], "http://wsl.local:8787/board")
+        self.assertEqual(derived["HOST"], "127.0.0.1")
+        self.assertEqual(derived["PORT"], "3000")
+
+    def test_fresh_install_generates_secrets_once_and_is_idempotent(self):
+        self.env.write_text("WEBHOOK_SECRET=\nPLANKA_DB_PASSWORD=\nPLANKA_SECRET_KEY=\nKB_PUBLIC_URL=http://localhost:8787\n")
+
+        first = self._ensure()
+        second = self._ensure()
+
+        for key in ("WEBHOOK_SECRET", "PLANKA_DB_PASSWORD", "PLANKA_SECRET_KEY"):
+            self.assertTrue(first[key])
+            self.assertEqual(first[key], second[key])
+        self.assertEqual(second["PLANKA_URL"], "http://localhost:8787/board")
+
+    def test_derived_planka_env_includes_admin_only_when_set(self):
+        self.env.write_text("PLANKA_ADMIN_EMAIL=me@example.com\nPLANKA_ADMIN_PASSWORD=pa ss#1\n")
+        self._ensure()
+        text = self.planka_env.read_text()
+        self.assertIn("DEFAULT_ADMIN_EMAIL=me@example.com", text)
+        self.assertIn('DEFAULT_ADMIN_PASSWORD="pa ss#1"', text)
+
+
+class StartStackTests(unittest.TestCase):
+    def test_uses_configured_container_cli(self):
+        from unittest import mock
+
+        with mock.patch.object(planka_stack.shutil, "which", return_value="/usr/local/bin/nerdctl"), \
+                mock.patch.object(planka_stack.subprocess, "run") as run, \
+                mock.patch.object(planka_stack.urllib.request, "urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.status = 200
+            planka_stack.start_stack("nerdctl")
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[:2], ["nerdctl", "compose"])
+        self.assertIn("up", argv)
+
+
+class PathTests(unittest.TestCase):
+    def test_upstream_target_strips_prefix_and_keeps_query(self):
+        self.assertEqual(planka_stack.upstream_target("/board/api/users/me?x=1"), "/api/users/me?x=1")
+        self.assertEqual(planka_stack.upstream_target("/board"), "/")
+        self.assertEqual(planka_stack.upstream_target("/board/socket.io/?EIO=4"), "/socket.io/?EIO=4")
+
+    def test_planka_prefix_matches_only_board_paths(self):
+        self.assertTrue(planka_stack.is_planka_path("/board"))
+        self.assertTrue(planka_stack.is_planka_path("/board/socket.io/?EIO=4"))
+        self.assertFalse(planka_stack.is_planka_path("/boards"))
+        self.assertFalse(planka_stack.is_planka_path("/planka"))
+        self.assertFalse(planka_stack.is_planka_path("/"))
+
+
+if __name__ == "__main__":
+    unittest.main()

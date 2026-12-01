@@ -1,0 +1,6 @@
+**/venv
+**/__pycache__
+*.pyc
+repos/
+agent/ca-bundle.pem
+planka/.env

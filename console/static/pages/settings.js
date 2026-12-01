@@ -1,0 +1,431 @@
+"use strict";
+
+/* Settings: provider + model fallback configuration. */
+let formDirty = false;
+let orModels = [];
+let agyModels = [];
+let opencodeModels = [];
+let currentSettings = {};
+
+const MODEL_FIELDS = [
+  "KB_OPENCODE_MODEL",
+  "KB_WORKER_MODEL",
+  "KB_ORCHESTRATOR_MODEL",
+  "KB_AUDITOR_MODEL",
+  "KB_AGY_MODEL",
+  "KB_CLAUDE_MODEL",
+];
+const SINGLE_MODEL_FIELDS = new Set(["KB_WORKER_MODEL"]);
+
+const STATIC_CATALOGS = {
+  opencode: [
+    "opencode-go/deepseek-v4.1-flash",
+    "opencode/deepseek-v4.1-flash",
+  ],
+  agy: [
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-low",
+    "gemini-4-carbon-medium",
+    "gemini-4-carbon-high",
+    "gemini-4-carbon-low",
+    "gemini-4-argon-medium",
+    "gemini-4-argon-high",
+    "gemini-4-argon-low",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-xhigh",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-low",
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-argon",
+    "gemini-3.8-flash-high",
+    "gemini-3.8-flash-medium",
+    "gemini-3.8-flash-low",
+    "claude-opus-5-5-low",
+    "claude-opus-5-5-medium",
+    "claude-opus-5-5-high",
+    "claude-sonnet-5-5-low",
+    "claude-sonnet-5-5-medium",
+    "claude-sonnet-5-5-high",
+    "gpt-oss-120b-medium",
+  ],
+  claude: [
+    "claude-sonnet-4-6",
+    "claude-opus-4-6",
+    "claude-haiku-4-5",
+    "sonnet",
+    "opus",
+    "haiku",
+  ],
+};
+
+function getFieldProvider(field) {
+  if (field === "KB_AGY_MODEL") return "agy";
+  if (field === "KB_CLAUDE_MODEL") return "claude";
+  if (field === "KB_OPENCODE_MODEL" || field === "KB_WORKER_MODEL") return "opencode";
+  return document.getElementById("KB_AGENT_PROVIDER").value || "opencode";
+}
+
+function valueMatchesProvider(val, prov) {
+  if (!val) return true;
+  if (prov === "opencode") return val.includes("/") || !val.includes("gemini-4-");
+  return !val.startsWith("openrouter/");
+}
+
+function buildOptionsForField(field, selectedValues) {
+  const prov = getFieldProvider(field);
+  const opts = [];
+  const seen = new Set();
+
+  function addOpt(val, label) {
+    if (!val || seen.has(val)) return;
+    seen.add(val);
+    opts.push({ val, label: label || val });
+  }
+
+  for (const v of selectedValues) {
+    if (valueMatchesProvider(v, prov)) addOpt(v, v);
+  }
+  if (prov === "opencode") {
+    const priceByOpenrouterId = new Map(orModels.map(m => [m.openrouter_id, m]));
+    for (const m of opencodeModels) {
+      const priced = priceByOpenrouterId.get(m.id);
+      const label = priced
+        ? `${m.id} ($${priced.input_per_m}/M in · $${priced.output_per_m}/M out)`
+        : (m.label || m.id);
+      addOpt(m.id, label);
+    }
+    for (const m of orModels) {
+      addOpt(m.openrouter_id, `${m.openrouter_id} ($${m.input_per_m}/M in · $${m.output_per_m}/M out)`);
+    }
+    for (const v of STATIC_CATALOGS.opencode) addOpt(v, v);
+  } else if (prov === "agy") {
+    for (const m of agyModels) {
+      addOpt(m.id, m.label ? `${m.id} — ${m.label}` : m.id);
+    }
+    for (const v of STATIC_CATALOGS.agy) addOpt(v, v);
+  } else {
+    for (const v of (STATIC_CATALOGS[prov] || [])) addOpt(v, v);
+  }
+  return opts;
+}
+
+/* --- Searchable model combobox --------------------------------------------
+   The native <select> was replaced by a free-text input + filtered listbox so
+   the ~2000-entry catalog can be searched. The input's value is the stored
+   model id; unknown ids are allowed. Filtering is client-side over the cached
+   catalog, with a debounced server `?q=` fallback when nothing matches. */
+
+function comboMatches(field, query, currentValues) {
+  const opts = [{ val: "", label: "(unset / default)" }].concat(buildOptionsForField(field, currentValues));
+  const tokens = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matched = tokens.length
+    ? opts.filter(o => {
+        const hay = (o.val + " " + o.label).toLowerCase();
+        return tokens.every(t => hay.indexOf(t) !== -1);
+      })
+    : opts;
+  return { matches: matched.slice(0, 100), truncated: matched.length > 100 };
+}
+
+function comboOptionHtml(o, idx) {
+  const m = String(o.label).match(/^(.*) \(\$([^()]*)\)$/);
+  const inner = m
+    ? `${Console.escapeHtml(m[1])} <span class="combo-price">($${Console.escapeHtml(m[2])})</span>`
+    : Console.escapeHtml(o.label);
+  return `<div class="combo-option" role="option" data-index="${idx}" data-val="${Console.escapeHtml(o.val)}">${inner}</div>`;
+}
+
+function renderComboOptions(input, opts, truncated) {
+  const list = input.parentElement.querySelector(".combo-list");
+  if (!list) return;
+  list.dataset.active = "-1";
+  const html = opts.map(comboOptionHtml);
+  if (!opts.length) html.push('<div class="combo-empty">No matches</div>');
+  else if (truncated) html.push('<div class="combo-empty">Showing first 100 matches…</div>');
+  list.innerHTML = html.join("");
+}
+
+function renderComboList(input, queryOverride) {
+  const field = input.getAttribute("data-model-field");
+  const list = input.parentElement.querySelector(".combo-list");
+  if (!list) return;
+  const query = queryOverride == null ? (input.value || "") : queryOverride;
+  // Exclude the focused input itself so the transient query text is not treated
+  // as a committed value (which would always "match" and defeat remote search).
+  const { matches, truncated } = comboMatches(field, query, readModelFieldValues(field, input));
+  renderComboOptions(input, matches, truncated);
+  // Invalidate any pending/in-flight remote request for this input, then only
+  // fall back to the server when the local catalog produced no matches.
+  clearTimeout(input._comboRemoteTimer);
+  const seq = (input._comboSeq || 0) + 1;
+  input._comboSeq = seq;
+  if (!matches.length) maybeRemoteComboSearch(input, field, query, seq);
+}
+
+function maybeRemoteComboSearch(input, field, query, seq) {
+  // list_pricing_models matches against the unprefixed id, so drop any
+  // "openrouter/" prefix before hitting the server.
+  const q = String(query || "").trim().replace(/^openrouter\//, "");
+  if (q.length < 2) return;
+  // agy/claude catalogs are fully cached client-side; only opencode can exceed it.
+  if (getFieldProvider(field) !== "opencode") return;
+  input._comboRemoteTimer = setTimeout(function () {
+    Console.fetchJSON("/api/models?q=" + encodeURIComponent(q) + "&limit=50").then(function (data) {
+      if (input._comboSeq !== seq || !input.isConnected) return; // stale response
+      const opts = (data.models || []).map(function (m) {
+        return { val: m.openrouter_id, label: `${m.openrouter_id} ($${m.input_per_m}/M in · $${m.output_per_m}/M out)` };
+      });
+      if (opts.length) renderComboOptions(input, opts, false);
+    }).catch(function () {});
+  }, 200);
+}
+
+function openCombo(input) {
+  input._comboOpen = true;
+  input.setAttribute("aria-expanded", "true");
+  const list = input.parentElement.querySelector(".combo-list");
+  if (list) list.classList.remove("hidden");
+}
+
+function closeCombo(input) {
+  input._comboOpen = false;
+  input.setAttribute("aria-expanded", "false");
+  const list = input.parentElement.querySelector(".combo-list");
+  if (list) list.classList.add("hidden");
+}
+
+function setComboActive(list, options, idx) {
+  options.forEach(function (o, i) { o.classList.toggle("active", i === idx); });
+  list.dataset.active = String(idx);
+  if (options[idx]) options[idx].scrollIntoView({ block: "nearest" });
+}
+
+function selectComboOption(input, val) {
+  input.value = val == null ? "" : val;
+  formDirty = true;
+  closeCombo(input);
+  updateLivePrices(input.getAttribute("data-model-field"));
+}
+
+function renderModelField(field, values) {
+  const stack = document.getElementById("stack-" + field);
+  if (!stack) return;
+  const prov = getFieldProvider(field);
+  const filtered = values.filter(v => valueMatchesProvider(v, prov));
+  const list = filtered.length ? filtered : [""];
+  const allowMulti = !SINGLE_MODEL_FIELDS.has(field);
+
+  const html = list.map((val, idx) => {
+    const rmBtn = (allowMulti && idx > 0)
+      ? `<button type="button" class="mini danger" onclick="removeFallback('${field}', ${idx})">×</button>`
+      : "";
+    return `<div class="model-row">
+      <div class="combo">
+        <input class="combo-input" type="text" role="combobox" aria-expanded="false" data-model-field="${field}" autocomplete="off" spellcheck="false" value="${Console.escapeHtml(val)}" placeholder="(unset / default) — type to search">
+        <div class="combo-list hidden" role="listbox"></div>
+      </div>
+      ${rmBtn}
+    </div>`;
+  }).join("");
+  // Only rebuild rows when the row HTML changes (add/remove fallback); typing
+  // re-renders just the .combo-list so the input keeps focus and caret.
+  if (stack.dataset.rendered !== html) {
+    stack.dataset.rendered = html;
+    stack.innerHTML = html;
+  }
+  updateLivePrices(field);
+}
+
+function readModelFieldValues(field, skipEl) {
+  const inputs = document.querySelectorAll(`.combo-input[data-model-field="${field}"]`);
+  return Array.from(inputs)
+    .filter(el => el !== skipEl)
+    .map(el => el.value.trim())
+    .filter(Boolean);
+}
+
+function bindComboEvents() {
+  document.addEventListener("focusin", function (e) {
+    const input = e.target.closest && e.target.closest(".combo-input");
+    if (!input) return;
+    openCombo(input);
+    renderComboList(input, ""); // on focus, show the catalog rather than filter by the current value
+  });
+  document.addEventListener("input", function (e) {
+    const input = e.target.closest && e.target.closest(".combo-input");
+    if (!input) return;
+    formDirty = true;
+    openCombo(input);
+    renderComboList(input);
+    updateLivePrices(input.getAttribute("data-model-field"));
+  });
+  document.addEventListener("keydown", function (e) {
+    const input = e.target.closest && e.target.closest(".combo-input");
+    if (!input) return;
+    const list = input.parentElement.querySelector(".combo-list");
+    if (!list) return;
+    const open = !list.classList.contains("hidden");
+    const options = Array.from(list.querySelectorAll(".combo-option"));
+    let active = parseInt(list.dataset.active || "-1", 10);
+    if (e.key === "ArrowDown") {
+      if (!open) return; // don't act on stale options in a hidden list
+      e.preventDefault();
+      active = options.length ? Math.min(active + 1, options.length - 1) : -1;
+      setComboActive(list, options, active);
+    } else if (e.key === "ArrowUp") {
+      if (!open) return;
+      e.preventDefault();
+      active = Math.max(active - 1, 0);
+      setComboActive(list, options, active);
+    } else if (e.key === "Enter") {
+      // Never let a model field trigger the form's implicit submit.
+      e.preventDefault();
+      if (open && active >= 0 && options[active]) {
+        selectComboOption(input, options[active].getAttribute("data-val"));
+      }
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeCombo(input); // keeps typed text
+    } else if (e.key === "Tab") {
+      closeCombo(input); // accepts typed text
+    }
+  });
+  // A second click on an already-focused input fires no focusin, so reopen here.
+  document.addEventListener("click", function (e) {
+    const input = e.target.closest && e.target.closest(".combo-input");
+    if (!input) return;
+    const list = input.parentElement.querySelector(".combo-list");
+    if (!list || !list.classList.contains("hidden")) return;
+    openCombo(input);
+    renderComboList(input, "");
+  });
+  document.addEventListener("mousedown", function (e) {
+    const opt = e.target.closest && e.target.closest(".combo-option");
+    if (!opt) return;
+    e.preventDefault(); // avoid blurring the input before the selection lands
+    const combo = opt.closest(".combo");
+    const input = combo && combo.querySelector(".combo-input");
+    if (input) selectComboOption(input, opt.getAttribute("data-val"));
+  });
+  document.addEventListener("blur", function (e) {
+    const input = e.target.closest && e.target.closest(".combo-input");
+    if (!input) return;
+    setTimeout(function () {
+      if (document.activeElement !== input) closeCombo(input);
+    }, 150);
+  }, true);
+}
+
+function addFallback(field) {
+  formDirty = true;
+  const vals = readModelFieldValues(field);
+  vals.push("");
+  renderModelField(field, vals);
+}
+
+function removeFallback(field, idx) {
+  formDirty = true;
+  const stack = document.getElementById("stack-" + field);
+  const vals = Array.from(stack.querySelectorAll(".combo-input")).map(s => s.value.trim());
+  vals.splice(idx, 1);
+  renderModelField(field, vals.filter((v, i) => v || i === 0));
+}
+
+function updateLivePrices(field) {
+  const box = document.getElementById("prices-" + field);
+  if (!box) return;
+  if (getFieldProvider(field) !== "opencode") {
+    box.innerHTML = "";
+    return;
+  }
+  const vals = readModelFieldValues(field);
+  const byId = new Map(orModels.map(m => [m.openrouter_id, m]));
+  box.innerHTML = vals.map(v => {
+    const info = byId.get(v);
+    const rate = info ? `$${info.input_per_m}/M in · $${info.output_per_m}/M out` : "no cached price";
+    return `<span class="price-tag"><strong>${Console.escapeHtml(v)}</strong>: ${rate}</span>`;
+  }).join("");
+}
+
+function updateProviderVisibility() {
+  const prov = document.getElementById("KB_AGENT_PROVIDER").value || "opencode";
+  for (const el of document.querySelectorAll("[data-providers]")) {
+    const allowed = el.getAttribute("data-providers").split(",");
+    el.classList.toggle("hidden", !allowed.includes("all") && !allowed.includes(prov));
+  }
+}
+
+function onProviderChange() {
+  formDirty = true;
+  updateProviderVisibility();
+  renderModelField("KB_ORCHESTRATOR_MODEL", readModelFieldValues("KB_ORCHESTRATOR_MODEL"));
+  renderModelField("KB_AUDITOR_MODEL", readModelFieldValues("KB_AUDITOR_MODEL"));
+}
+
+function applySettings(settings) {
+  currentSettings = settings || {};
+  if (formDirty) return;
+  for (const k of ["KB_AGENT_PROVIDER", "KB_MAX_CONCURRENT", "KB_RUN_TIMEOUT", "KB_OPENCODE_AGENT", "KB_AGY_EFFORT"]) {
+    const el = document.getElementById(k);
+    if (el) el.value = currentSettings[k] || "";
+  }
+  updateProviderVisibility();
+  for (const f of MODEL_FIELDS) {
+    renderModelField(f, Console.parseList(currentSettings[f]));
+  }
+}
+
+async function loadSettings() {
+  try {
+    applySettings(await Console.fetchJSON("/api/settings"));
+  } catch (e) {
+    Console.setToast("Failed to load settings: " + e.message, true);
+  }
+}
+
+async function loadModelSuggestions() {
+  try {
+    const data = await Console.fetchJSON("/api/models?limit=2000");
+    orModels = data.models || [];
+    agyModels = data.agy_models || [];
+    opencodeModels = data.opencode_models || [];
+    if (!formDirty) {
+      for (const f of MODEL_FIELDS) {
+        renderModelField(f, Console.parseList(currentSettings[f]));
+      }
+    }
+  } catch (_) {}
+}
+
+async function saveSettings(andRestart) {
+  const form = document.getElementById("settings-form");
+  const payload = { restart: !!andRestart, settings: {} };
+  for (const el of form.elements) {
+    if (el.name) payload.settings[el.name] = el.value;
+  }
+  for (const f of MODEL_FIELDS) {
+    payload.settings[f] = readModelFieldValues(f).join(", ");
+  }
+  try {
+    await Console.fetchJSON("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    formDirty = false;
+    Console.setToast(andRestart ? "Settings saved. Restarting bridge..." : "Settings saved to env file.", false);
+    if (!andRestart) await loadSettings();
+  } catch (e) {
+    Console.setToast(e.message, true);
+  }
+  return false;
+}
+
+document.addEventListener("DOMContentLoaded", function () {
+  bindComboEvents();
+  loadSettings().then(loadModelSuggestions);
+});
+Console.setPageRefresh(loadSettings);

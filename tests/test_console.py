@@ -1,0 +1,144 @@
+"""Unit tests for the multi-page kb-agent console package."""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import console  # noqa: E402
+from console.assets import resolve_static  # noqa: E402
+from ui import DASHBOARD_HTML  # noqa: E402
+
+# page name -> (active nav href, unique section marker)
+PAGES = {
+    "overview": ("/", 'id="stat-active"'),
+    "boards": ("/boards", 'id="boards-body"'),
+    "tools": ("/tools", 'id="tools-body"'),
+    "tasks": ("/tasks", 'id="tasks-body"'),
+    "settings": ("/settings", 'id="settings-form"'),
+    "logs": ("/logs", 'id="log-list"'),
+}
+
+ALL_NAV_HREFS = ["/", "/boards", "/tools", "/tasks", "/settings", "/logs"]
+
+
+class TestPageRendering(unittest.TestCase):
+    def test_every_page_is_a_full_document_with_shared_shell(self):
+        for name, (_href, marker) in PAGES.items():
+            with self.subTest(page=name):
+                html = console.render(name)
+                self.assertTrue(html.startswith("<!doctype html>"))
+                self.assertIn("<title>KB Agent Console", html)
+                self.assertIn('href="/static/console.css"', html)
+                self.assertIn('src="/static/common.js"', html)
+                # Shared nav links are present on every page.
+                for href in ALL_NAV_HREFS:
+                    self.assertIn(f'href="{href}"', html)
+                self.assertIn('class="nav"', html)
+                # The page's own section marker is present.
+                self.assertIn(marker, html)
+
+    def test_active_nav_link_is_highlighted(self):
+        for name, (href, _marker) in PAGES.items():
+            with self.subTest(page=name):
+                html = console.render(name)
+                self.assertIn(f'<a href="{href}" class="active">', html)
+
+    def test_page_loads_its_own_script(self):
+        for name in PAGES:
+            with self.subTest(page=name):
+                self.assertIn(f'src="/static/pages/{name}.js"', console.render(name))
+
+    def test_unknown_page_raises(self):
+        with self.assertRaises(ValueError):
+            console.render("does-not-exist")
+
+
+class TestDashboardBackCompat(unittest.TestCase):
+    def test_dashboard_html_importable_from_ui(self):
+        self.assertTrue(DASHBOARD_HTML)
+        self.assertIn("KB Agent Console", DASHBOARD_HTML)
+
+    def test_ui_dashboard_matches_console_overview(self):
+        self.assertEqual(DASHBOARD_HTML, console.render("overview"))
+
+    def test_console_exports_dashboard_html(self):
+        self.assertEqual(console.DASHBOARD_HTML, DASHBOARD_HTML)
+
+
+class TestResolveStatic(unittest.TestCase):
+    def test_css_content_type(self):
+        status, content_type, content = resolve_static("/static/console.css")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "text/css; charset=utf-8")
+        self.assertIsInstance(content, str)
+        self.assertIn("--bg", content)
+
+    def test_js_content_type(self):
+        status, content_type, content = resolve_static("/static/common.js")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "text/javascript; charset=utf-8")
+        self.assertIsInstance(content, str)
+        self.assertIn("Console", content)
+
+    def test_nested_page_script_resolves(self):
+        status, content_type, _content = resolve_static("/static/pages/overview.js")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "text/javascript; charset=utf-8")
+
+    def test_missing_file_is_404(self):
+        status, _content_type, _content = resolve_static("/static/nope.css")
+        self.assertEqual(status, 404)
+
+    def test_traversal_attempts_are_rejected(self):
+        for path in (
+            "/static/../ui.py",
+            "/static/..%2fui.py",
+            "/static/%2e%2e/ui.py",
+            "/static/../../etc/passwd",
+            "/static//etc/passwd",
+            "/static/pages/../../ui.py",
+        ):
+            with self.subTest(path=path):
+                status, _content_type, _content = resolve_static(path)
+                self.assertNotEqual(status, 200)
+                self.assertEqual(status, 404)
+
+    def test_directory_is_not_served(self):
+        status, _content_type, _content = resolve_static("/static/pages")
+        self.assertEqual(status, 404)
+
+    def test_empty_path_is_404(self):
+        self.assertEqual(resolve_static("/static/")[0], 404)
+
+
+class TestSettingsCombobox(unittest.TestCase):
+    """The Settings page model selectors are searchable comboboxes."""
+
+    def test_settings_js_ships_searchable_combobox(self):
+        status, _content_type, js = resolve_static("/static/pages/settings.js")
+        self.assertEqual(status, 200)
+        self.assertIn("combo-input", js)
+        self.assertIn("combo-list", js)
+        self.assertIn(".combo-input", js)
+        # readModelFieldValues reads the combobox inputs by data-model-field.
+        self.assertIn("data-model-field", js)
+        # The old <select> change handler is gone (no dangling inline references).
+        self.assertNotIn("onModelSelectChange", js)
+        # Debounced server-side fallback for ids missing from the cached catalog.
+        self.assertIn("/api/models?q=", js)
+        # OpenCode picker is sourced from the local `opencode models` catalog.
+        self.assertIn("opencode_models", js)
+
+    def test_console_css_styles_combobox(self):
+        status, _content_type, css = resolve_static("/static/console.css")
+        self.assertEqual(status, 200)
+        self.assertIn(".combo-option", css)
+        self.assertIn(".combo-list", css)
+
+
+if __name__ == "__main__":
+    unittest.main()

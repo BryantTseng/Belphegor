@@ -1,0 +1,572 @@
+"""Built-in Web Management UI and JSON API for kb-agent."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Iterable
+
+from providers import (
+    _load_openrouter_pricing,
+    _lookup_model_rates,
+    _pricing_cache_path,
+    parse_model_list,
+)
+
+# Back-compat: the single-page dashboard moved to the ``console`` package.
+from console import DASHBOARD_HTML  # noqa: E402,F401
+
+# Strict allowlist of non-secret operational settings editable via the Web UI.
+# Secrets (API keys, tokens, passwords, webhook secrets) are NEVER read or exposed here.
+EDITABLE_SETTINGS_KEYS: tuple[str, ...] = (
+    "KB_AGENT_PROVIDER",
+    "KB_OPENCODE_MODEL",
+    "KB_WORKER_MODEL",
+    "KB_ORCHESTRATOR_MODEL",
+    "KB_AUDITOR_MODEL",
+    "KB_OPENCODE_AGENT",
+    "KB_AGY_MODEL",
+    "KB_AGY_EFFORT",
+    "KB_CLAUDE_MODEL",
+    "KB_MAX_CONCURRENT",
+    "KB_RUN_TIMEOUT",
+)
+
+VALID_PROVIDERS = {"opencode", "agy", "claude"}
+VALID_EFFORTS = {"", "minimal", "low", "medium", "high", "max"}
+_SAFE_SESSION_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+
+
+def _strip_quotes(val: str) -> str:
+    s = val.strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
+        return s[1:-1]
+    return s
+
+
+def _format_env_value(val: str) -> str:
+    s = val.strip()
+    if any(ch in s for ch in (" ", "#", '"', "'")):
+        escaped = s.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return s
+
+
+def read_editable_settings(env_path: Path, env: dict[str, str]) -> dict[str, str]:
+    """Read only allowlisted non-secret settings from env_path (falling back to env)."""
+    out = {k: str(env.get(k, "") or "").strip() for k in EDITABLE_SETTINGS_KEYS}
+    if not env_path.is_file():
+        return out
+    try:
+        lines = env_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = _ENV_LINE_RE.match(line)
+        if not m:
+            continue
+        key, raw_val = m.group(1), m.group(2)
+        if key in out:
+            out[key] = _strip_quotes(raw_val)
+    return out
+
+
+def validate_settings_updates(raw: dict[str, Any]) -> dict[str, str]:
+    """Validate and normalize incoming settings updates."""
+    updates: dict[str, str] = {}
+    for key, val in raw.items():
+        if key not in EDITABLE_SETTINGS_KEYS:
+            raise ValueError(f"Setting {key!r} is not editable via UI")
+        sval = str(val if val is not None else "").strip()
+        if "\n" in sval or "\r" in sval:
+            raise ValueError(f"Setting {key!r} must be single-line")
+        if key == "KB_AGENT_PROVIDER" and sval.lower() not in VALID_PROVIDERS:
+            raise ValueError(f"KB_AGENT_PROVIDER must be one of {sorted(VALID_PROVIDERS)}")
+        if key == "KB_AGY_EFFORT" and sval.lower() not in VALID_EFFORTS:
+            raise ValueError(f"KB_AGY_EFFORT must be one of {sorted(VALID_EFFORTS - {''})} or empty")
+        if key == "KB_MAX_CONCURRENT" and sval:
+            try:
+                n = int(sval)
+            except ValueError as e:
+                raise ValueError("KB_MAX_CONCURRENT must be an integer") from e
+            if n < 1 or n > 16:
+                raise ValueError("KB_MAX_CONCURRENT must be between 1 and 16")
+            sval = str(n)
+        if key == "KB_RUN_TIMEOUT" and sval:
+            try:
+                t = int(sval)
+            except ValueError as e:
+                raise ValueError("KB_RUN_TIMEOUT must be an integer") from e
+            if t < 30 or t > 86400:
+                raise ValueError("KB_RUN_TIMEOUT must be between 30 and 86400 seconds")
+            sval = str(t)
+        updates[key] = sval.lower() if key in ("KB_AGENT_PROVIDER", "KB_AGY_EFFORT") else sval
+    return updates
+
+
+def update_env_file(env_path: Path, raw_updates: dict[str, Any]) -> dict[str, str]:
+    """Update allowlisted keys in env_path while preserving comments, order, and secrets."""
+    updates = validate_settings_updates(raw_updates)
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    existing_lines: list[str] = []
+    if env_path.is_file():
+        existing_lines = env_path.read_text(encoding="utf-8", errors="replace").splitlines()
+
+    seen: set[str] = set()
+    new_lines: list[str] = []
+    for line in existing_lines:
+        m = _ENV_LINE_RE.match(line)
+        if m and m.group(1) in updates:
+            key = m.group(1)
+            seen.add(key)
+            new_lines.append(f"{key}={_format_env_value(updates[key])}")
+        else:
+            new_lines.append(line)
+
+    for key in EDITABLE_SETTINGS_KEYS:
+        if key in updates and key not in seen:
+            new_lines.append(f"{key}={_format_env_value(updates[key])}")
+
+    content = "\n".join(new_lines) + ("\n" if new_lines else "")
+    tmp_path = env_path.with_suffix(".tmp")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, content.encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.replace(tmp_path, env_path)
+    try:
+        os.chmod(env_path, 0o600)
+    except OSError:
+        pass
+    return updates
+
+
+def get_pricing_overview(env: dict[str, str], settings: dict[str, str]) -> dict[str, Any]:
+    """Return cached OpenRouter pricing info and per-1M rates for configured models."""
+    table = _load_openrouter_pricing(env)
+    cache_file = _pricing_cache_path(env)
+    cache_age_sec: int | None = None
+    if cache_file.is_file():
+        try:
+            cache_age_sec = max(0, int(time.time() - cache_file.stat().st_mtime))
+        except OSError:
+            pass
+
+    model_fields = (
+        "KB_OPENCODE_MODEL",
+        "KB_WORKER_MODEL",
+        "KB_ORCHESTRATOR_MODEL",
+        "KB_AUDITOR_MODEL",
+        "KB_AGY_MODEL",
+        "KB_CLAUDE_MODEL",
+    )
+    configured: dict[str, list[dict[str, Any]]] = {}
+    for field in model_fields:
+        items: list[dict[str, Any]] = []
+        for model_name in parse_model_list(settings.get(field)):
+            rates = _lookup_model_rates(model_name, table)
+            items.append(
+                {
+                    "model": model_name,
+                    "input_per_m": round(rates[0] * 1_000_000, 4) if rates else None,
+                    "output_per_m": round(rates[1] * 1_000_000, 4) if rates else None,
+                    "cache_read_per_m": round(rates[2] * 1_000_000, 4) if rates else None,
+                }
+            )
+        configured[field] = items
+
+    return {
+        "openrouter_key_configured": bool((env.get("OPENROUTER_API_KEY") or "").strip()),
+        "cached_models_count": len(table),
+        "cache_age_sec": cache_age_sec,
+        "configured": configured,
+    }
+
+
+def list_pricing_models(env: dict[str, str], query: str = "", limit: int = 2000) -> list[dict[str, Any]]:
+    """Return searchable OpenRouter models with per-1M USD rates."""
+    table = _load_openrouter_pricing(env)
+    q = query.strip().lower()
+    out: list[dict[str, Any]] = []
+    for model_id in sorted(table):
+        if "/" not in model_id:
+            continue
+        if q and q not in model_id:
+            continue
+        r = table[model_id]
+        out.append(
+            {
+                "id": model_id,
+                "openrouter_id": f"openrouter/{model_id}",
+                "input_per_m": round(r[0] * 1_000_000, 4),
+                "output_per_m": round(r[1] * 1_000_000, 4),
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
+DEFAULT_AGY_MODELS: list[dict[str, str]] = [
+    {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
+    {"id": "gemini-4-neon-xhigh", "label": "Gemini 4 Neon (XHigh)"},
+    {"id": "gemini-4-neon-medium", "label": "Gemini 4 Neon (Medium)"},
+    {"id": "gemini-4-neon-low", "label": "Gemini 4 Neon (Low)"},
+    {"id": "gemini-4-carbon-medium", "label": "Gemini 4 Carbon (Medium)"},
+    {"id": "gemini-4-carbon-high", "label": "Gemini 4 Carbon (High)"},
+    {"id": "gemini-4-carbon-low", "label": "Gemini 4 Carbon (Low)"},
+    {"id": "gemini-4-argon-medium", "label": "Gemini 4 Argon (Medium)"},
+    {"id": "gemini-4-argon-high", "label": "Gemini 4 Argon (High)"},
+    {"id": "gemini-4-argon-low", "label": "Gemini 4 Argon (Low)"},
+    {"id": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High)"},
+    {"id": "gemini-4-hydrogen-xhigh", "label": "Gemini 4 Hydrogen (XHigh)"},
+    {"id": "gemini-4-hydrogen-medium", "label": "Gemini 4 Hydrogen (Medium)"},
+    {"id": "gemini-4-hydrogen-low", "label": "Gemini 4 Hydrogen (Low)"},
+    {"id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)"},
+    {"id": "gemini-pro-orchestrator", "label": "Orchestrator (Carbon)"},
+    {"id": "gemini-pro-orchestrator-argon", "label": "Orchestrator (Argon)"},
+    {"id": "gemini-3.8-flash-high", "label": "Gemini 3.8 Flash (High)"},
+    {"id": "gemini-3.8-flash-medium", "label": "Gemini 3.8 Flash (Medium)"},
+    {"id": "gemini-3.8-flash-low", "label": "Gemini 3.8 Flash (Low)"},
+    {"id": "claude-opus-5-5-low", "label": "Claude Opus 5.5 (Low)"},
+    {"id": "claude-opus-5-5-medium", "label": "Claude Opus 5.5 (Medium)"},
+    {"id": "claude-opus-5-5-high", "label": "Claude Opus 5.5 (High)"},
+    {"id": "claude-sonnet-5-5-low", "label": "Claude Sonnet 5.5 (Low)"},
+    {"id": "claude-sonnet-5-5-medium", "label": "Claude Sonnet 5.5 (Medium)"},
+    {"id": "claude-sonnet-5-5-high", "label": "Claude Sonnet 5.5 (High)"},
+    {"id": "gpt-oss-120b-medium", "label": "GPT-OSS 120B (Medium)"},
+]
+_agy_models_cache: tuple[float, list[dict[str, str]]] | None = None
+
+
+def _refresh_agy_models_bg(agy_bin: str) -> None:
+    global _agy_models_cache
+    try:
+        proc = subprocess.run(
+            [agy_bin, "models"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            parsed: list[dict[str, str]] = []
+            for raw in proc.stdout.splitlines():
+                line = re.sub(r"\r.*?\r", "", raw).strip()
+                if not line or line.startswith("Fetching "):
+                    continue
+                m = re.match(r"^([a-z0-9][a-z0-9._-]+)\s{2,}(.+)$", line)
+                if m:
+                    parsed.append({"id": m.group(1).strip(), "label": m.group(2).strip()})
+            if parsed:
+                _agy_models_cache = (time.time(), parsed)
+    except Exception:
+        pass
+
+
+def list_agy_models(env: dict[str, str]) -> list[dict[str, str]]:
+    """Return available `agy models` (cached 1h), refreshing in background without blocking UI."""
+    global _agy_models_cache
+    now = time.time()
+    if _agy_models_cache and (now - _agy_models_cache[0]) < 3600:
+        return _agy_models_cache[1]
+    agy_bin = env.get("AGY_BIN") or shutil.which("agy")
+    if agy_bin:
+        import threading
+
+        _agy_models_cache = (now, list(DEFAULT_AGY_MODELS))
+        threading.Thread(target=_refresh_agy_models_bg, args=(agy_bin,), daemon=True).start()
+    return list(DEFAULT_AGY_MODELS)
+
+
+DEFAULT_OPENCODE_MODELS: list[dict[str, str]] = [
+    {"id": "opencode-go/deepseek-v4.1-flash", "label": "opencode-go/deepseek-v4.1-flash"},
+    {"id": "opencode/deepseek-v4.1-flash", "label": "opencode/deepseek-v4.1-flash"},
+]
+_opencode_models_cache: tuple[float, list[dict[str, str]]] | None = None
+
+
+def _refresh_opencode_models_bg(opencode_bin: str) -> None:
+    global _opencode_models_cache
+    try:
+        proc = subprocess.run(
+            [opencode_bin, "models"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            parsed: list[dict[str, str]] = []
+            for raw in proc.stdout.splitlines():
+                line = re.sub(r"\r.*?\r", "", raw).strip()
+                if not line or "/" not in line:
+                    continue
+                parsed.append({"id": line, "label": line})
+            if parsed:
+                _opencode_models_cache = (time.time(), parsed)
+    except Exception:
+        pass
+
+
+def list_opencode_models(env: dict[str, str]) -> list[dict[str, str]]:
+    """Return available `opencode models` (cached 1h), refreshing in background without blocking UI."""
+    global _opencode_models_cache
+    now = time.time()
+    if _opencode_models_cache and (now - _opencode_models_cache[0]) < 3600:
+        return _opencode_models_cache[1]
+    opencode_bin = env.get("KB_OPENCODE_BIN") or shutil.which("opencode")
+    if opencode_bin:
+        import threading
+
+        _opencode_models_cache = (now, list(DEFAULT_OPENCODE_MODELS))
+        threading.Thread(target=_refresh_opencode_models_bg, args=(opencode_bin,), daemon=True).start()
+    return list(DEFAULT_OPENCODE_MODELS)
+
+
+def list_recent_logs(logs_dir: Path, limit: int = 30) -> list[dict[str, Any]]:
+    """List recent session JSONL logs sorted newest-first."""
+    if not logs_dir.is_dir():
+        return []
+    entries: list[tuple[float, Path]] = []
+    try:
+        for p in logs_dir.iterdir():
+            if p.is_file() and p.suffix == ".jsonl":
+                try:
+                    entries.append((p.stat().st_mtime, p))
+                except OSError:
+                    continue
+    except OSError:
+        return []
+    entries.sort(key=lambda item: item[0], reverse=True)
+    out: list[dict[str, Any]] = []
+    for mtime, p in entries[:limit]:
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = 0
+        out.append(
+            {
+                "session_id": p.stem,
+                "size_bytes": size,
+                "mtime": int(mtime),
+            }
+        )
+    return out
+
+
+_TASK_DIR_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
+
+
+def _dir_size_bytes(path: Path) -> int:
+    """Sum of file sizes under `path`, skipping symlinks/follow-links; never raises."""
+    total = 0
+
+    def _on_error(_exc: OSError) -> None:
+        return
+
+    try:
+        for dirpath, dirnames, filenames in os.walk(path, onerror=_on_error, followlinks=False):
+            # Never descend into symlinked directories (guard against cycles).
+            dirnames[:] = [d for d in dirnames if not (Path(dirpath) / d).is_symlink()]
+            for fname in filenames:
+                fp = Path(dirpath) / fname
+                if fp.is_symlink():
+                    continue
+                try:
+                    total += fp.stat().st_size
+                except OSError:
+                    continue
+    except OSError:
+        return total
+    return total
+
+
+def list_task_dirs(tasks_root: Path) -> dict[str, Any]:
+    """Return the tasks root path (str), existence, total size, and per-child-dir sizes/mtimes."""
+    root = tasks_root.expanduser()
+    try:
+        root_display = str(root.resolve())
+    except OSError:
+        root_display = str(root)
+    result: dict[str, Any] = {
+        "root": root_display,
+        "exists": False,
+        "total_bytes": 0,
+        "count": 0,
+        "dirs": [],
+    }
+    if not root.is_dir():
+        return result
+    result["exists"] = True
+    try:
+        children = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return result
+
+    dirs: list[dict[str, Any]] = []
+    total = 0
+    for child in children:
+        try:
+            if child.is_symlink():
+                continue
+            if child.is_dir():
+                size = _dir_size_bytes(child)
+                try:
+                    mtime = int(child.stat().st_mtime)
+                except OSError:
+                    mtime = 0
+                dirs.append({"name": child.name, "size_bytes": size, "mtime": mtime})
+                total += size
+            elif child.is_file():
+                try:
+                    total += child.stat().st_size
+                except OSError:
+                    pass
+        except OSError:
+            continue
+
+    result["dirs"] = dirs
+    result["count"] = len(dirs)
+    result["total_bytes"] = total
+    return result
+
+
+def _git_worktree_mainrepo(target: Path) -> Path | None:
+    """Return the main repo root for a git-worktree dir, or None; never raises.
+
+    A linked worktree stores ``gitdir: <mainrepo>/.git/worktrees/<name>`` in its
+    ``.git`` file, so the main repo is three parents above ``gitdir``.
+    """
+    try:
+        git_file = target / ".git"
+        if not git_file.is_file():
+            return None
+        content = git_file.read_text(encoding="utf-8", errors="replace").strip()
+        if not content.startswith("gitdir:"):
+            return None
+        gitdir = Path(content.split(":", 1)[1].strip())
+        if not gitdir.is_absolute():
+            gitdir = (target / gitdir).resolve()
+        if gitdir.parent.name != "worktrees" or gitdir.parent.parent.name != ".git":
+            return None
+        return gitdir.parent.parent.parent
+    except Exception:
+        return None
+
+
+def _prune_git_worktree(mainrepo: Path) -> None:
+    """Best-effort `git worktree prune` for a main repo; never raises.
+
+    Must run AFTER the worktree directory has been removed so prune can drop the
+    now-dangling registration.
+    """
+    try:
+        subprocess.run(
+            ["git", "-C", str(mainrepo), "worktree", "prune"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+def _remove_child_dir(root: Path, name: str) -> dict[str, Any]:
+    """Delete an already-validated immediate child dir; capture mainrepo, rmtree, then prune."""
+    target = (root / name).resolve()
+    freed = _dir_size_bytes(target)
+    mainrepo = _git_worktree_mainrepo(target)
+    shutil.rmtree(target)
+    if mainrepo is not None:
+        _prune_git_worktree(mainrepo)
+    return {"deleted": name, "path": str(target), "freed_bytes": freed}
+
+
+def delete_task_dir(tasks_root: Path, name: str) -> dict[str, Any]:
+    """Delete a single immediate child directory under the tasks root, with traversal guards."""
+    raw = (name or "").strip()
+    if not raw or raw in (".", "..") or not _TASK_DIR_NAME_RE.match(raw):
+        raise ValueError("Invalid task directory name")
+    root = tasks_root.expanduser().resolve()
+    target = (root / raw).resolve()
+    if target.parent != root:
+        raise ValueError("Invalid task directory path")
+    if not target.is_dir():
+        raise FileNotFoundError(f"Task directory not found: {raw}")
+    return _remove_child_dir(root, raw)
+
+
+def delete_all_task_dirs(tasks_root: Path) -> dict[str, Any]:
+    """Delete every immediate subdirectory under the tasks root (never the root itself)."""
+    root = tasks_root.expanduser()
+    try:
+        root = root.resolve()
+    except OSError:
+        pass
+    deleted: list[str] = []
+    failed: list[dict[str, str]] = []
+    freed = 0
+    if not root.is_dir():
+        return {"deleted": deleted, "freed_bytes": 0, "failed": failed}
+    try:
+        children = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError as e:
+        return {"deleted": deleted, "freed_bytes": 0, "failed": [{"name": str(root), "error": str(e)}]}
+    for child in children:
+        try:
+            if child.is_symlink() or not child.is_dir():
+                continue
+        except OSError:
+            continue
+        try:
+            res = _remove_child_dir(root, child.name)
+            deleted.append(str(res["deleted"]))
+            freed += int(res.get("freed_bytes") or 0)
+        except Exception as e:
+            failed.append({"name": child.name, "error": str(e)})
+    return {"deleted": deleted, "freed_bytes": freed, "failed": failed}
+
+
+def task_dir_conflicts_active(name: str, active_task_ids: Iterable[str]) -> bool:
+    """True if `name` belongs to an in-flight task (`task-<id>` word-boundary match)."""
+    n = str(name or "")
+    for tid in active_task_ids:
+        t = str(tid or "").strip()
+        if not t:
+            continue
+        if re.search(rf"(?:^|-)task-{re.escape(t)}(?:-|$)", n):
+            return True
+    return False
+
+
+def read_log_tail(logs_dir: Path, session_id: str, tail: int = 200) -> dict[str, Any]:
+    """Safely read the last `tail` lines of a session log."""
+    sid = (session_id or "").strip()
+    if not sid or not _SAFE_SESSION_RE.match(sid):
+        raise ValueError("Invalid session_id")
+    path = (logs_dir / f"{sid}.jsonl").resolve()
+    root = logs_dir.resolve()
+    if root not in path.parents:
+        raise ValueError("Invalid log path")
+    if not path.is_file():
+        raise FileNotFoundError(f"Log not found: {sid}")
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    total = len(lines)
+    capped = max(1, min(1000, tail))
+    return {
+        "session_id": sid,
+        "total_lines": total,
+        "lines": lines[-capped:],
+    }

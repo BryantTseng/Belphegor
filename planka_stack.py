@@ -1,0 +1,385 @@
+"""Planka stack for kb-agent.
+
+The only file a user edits is ~/.config/kb-agent/env. Everything Planka needs
+(compose env, board, bot user, lists, labels) is derived from it.
+
+The bridge serves the console at KB_PUBLIC_URL and Planka under /board on the
+same host and port. Planka itself listens only on 127.0.0.1.
+
+CLI:
+  python3 planka_stack.py init   create or repair the env file and derive planka.env
+  python3 planka_stack.py up     start Planka, wait for it, provision the board (idempotent)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger("planka_stack")
+
+ROOT = Path(__file__).resolve().parent
+ENV_PATH = Path(os.environ.get("KB_ENV_FILE", "~/.config/kb-agent/env")).expanduser()
+PLANKA_ENV_PATH = Path("~/.config/kb-agent/planka.env").expanduser()
+LEGACY_HOST_ENV_PATH = ROOT / "planka" / ".env"
+COMPOSE_FILE = ROOT / "planka" / "docker-compose.yml"
+ENV_TEMPLATE_PATH = ROOT / "env.example"
+
+PLANKA_HOST = "127.0.0.1"
+PLANKA_PORT = 3000
+PLANKA_PATH = "/board"
+PLANKA_INTERNAL_URL = f"http://{PLANKA_HOST}:{PLANKA_PORT}"
+DB_PORT = 5433
+DEFAULT_KB_PORT = 8787
+DEFAULT_PUBLIC_URL = f"http://localhost:{DEFAULT_KB_PORT}"
+DEFAULT_BOARD_NAME = "General"
+
+BOARD_LISTS: list[tuple[str, str]] = [
+    ("Backlog", "active"),
+    ("To-Do", "active"),
+    ("Need Action", "active"),
+    ("Doing", "active"),
+    ("Pending", "active"),
+    ("Auditing", "active"),
+    ("Done", "closed"),
+    ("Flagged", "active"),
+]
+
+_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+
+
+def is_planka_path(path: str) -> bool:
+    return path == PLANKA_PATH or path.startswith(PLANKA_PATH + "/")
+
+
+def upstream_target(target: str) -> str:
+    """Planka serves from the root; strip the /board prefix, keeping the query string."""
+    parts = urllib.parse.urlsplit(target)
+    rest = parts.path[len(PLANKA_PATH):] or "/"
+    return urllib.parse.urlunsplit(("", "", rest, parts.query, ""))
+
+
+def read_env(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not path.is_file():
+        return out
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = _LINE_RE.match(line)
+        if m:
+            out[m.group(1)] = _unquote(m.group(2))
+    return out
+
+
+def _unquote(raw: str) -> str:
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+        return s[1:-1]
+    return s
+
+
+def _quote(value: str) -> str:
+    if value and any(ch in value for ch in " #\"'$`\\"):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return value
+
+
+def _write_private(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
+def set_env(path: Path, updates: dict[str, str | None]) -> None:
+    """Set KEY=value lines in place, preserving everything else. None removes the key."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in lines:
+        m = _LINE_RE.match(line)
+        if m and m.group(1) in updates:
+            key = m.group(1)
+            seen.add(key)
+            if updates[key] is not None:
+                out.append(f"{key}={_quote(updates[key])}")
+            continue
+        out.append(line)
+    out += [f"{k}={_quote(v)}" for k, v in updates.items() if v is not None and k not in seen]
+    _write_private(path, "\n".join(out) + "\n")
+
+
+def write_planka_env(env: dict[str, str], path: Path = PLANKA_ENV_PATH) -> None:
+    pw = env["PLANKA_DB_PASSWORD"]
+    entries = [
+        ("POSTGRES_DB", "planka"),
+        ("POSTGRES_USER", "postgres"),
+        ("POSTGRES_PASSWORD", pw),
+        ("DATABASE_URL", f"postgresql://postgres:{pw}@{PLANKA_HOST}:{DB_PORT}/planka"),
+        ("SECRET_KEY", env["PLANKA_SECRET_KEY"]),
+        ("HOST", PLANKA_HOST),
+        ("PORT", str(PLANKA_PORT)),
+        ("BASE_URL", env["PLANKA_URL"]),
+        ("TRUST_PROXY", "false"),
+        ("SWAGGER_EXPOSED", "true"),
+        ("OUTGOING_BLOCKED_HOSTS", ""),
+    ]
+    for key, env_key in (
+        ("DEFAULT_ADMIN_EMAIL", "PLANKA_ADMIN_EMAIL"),
+        ("DEFAULT_ADMIN_PASSWORD", "PLANKA_ADMIN_PASSWORD"),
+        ("DEFAULT_ADMIN_NAME", "PLANKA_ADMIN_NAME"),
+        ("DEFAULT_ADMIN_USERNAME", "PLANKA_ADMIN_USERNAME"),
+    ):
+        if env.get(env_key):
+            entries.append((key, env[env_key]))
+    _write_private(path, "".join(f"{k}={_quote(v)}\n" for k, v in entries))
+
+
+def ensure_config(
+    env_path: Path = ENV_PATH,
+    planka_env_path: Path = PLANKA_ENV_PATH,
+    legacy_host_env_path: Path = LEGACY_HOST_ENV_PATH,
+) -> dict[str, str]:
+    """Create or repair the env file, generate missing secrets, migrate legacy files, derive planka.env."""
+    if not env_path.is_file():
+        env_path.parent.mkdir(parents=True, exist_ok=True)
+        env_path.parent.chmod(0o700)
+        _write_private(env_path, ENV_TEMPLATE_PATH.read_text(encoding="utf-8"))
+        log.info("created %s", env_path)
+
+    env = read_env(env_path)
+    legacy_planka = read_env(planka_env_path)
+    legacy_host = read_env(legacy_host_env_path)
+
+    updates: dict[str, str | None] = {}
+    if not env.get("WEBHOOK_SECRET"):
+        updates["WEBHOOK_SECRET"] = secrets.token_hex(24)
+    if not env.get("PLANKA_DB_PASSWORD"):
+        updates["PLANKA_DB_PASSWORD"] = legacy_planka.get("POSTGRES_PASSWORD") or secrets.token_hex(20)
+    if not env.get("PLANKA_SECRET_KEY"):
+        updates["PLANKA_SECRET_KEY"] = legacy_planka.get("SECRET_KEY") or secrets.token_hex(32)
+
+    if env.get("KB_PUBLIC_URL"):
+        public = env["KB_PUBLIC_URL"]
+    elif env.get("KB_APPROVAL_BASE"):
+        public = env["KB_APPROVAL_BASE"]
+    elif legacy_host.get("KANBAN_HOST"):
+        port = env.get("KB_PORT") or str(DEFAULT_KB_PORT)
+        public = f"http://{legacy_host['KANBAN_HOST']}:{port}"
+    else:
+        public = DEFAULT_PUBLIC_URL
+    public = public.rstrip("/")
+    updates["KB_PUBLIC_URL"] = public
+    updates["PLANKA_URL"] = public + PLANKA_PATH
+    updates["KB_APPROVAL_BASE"] = None
+
+    set_env(env_path, updates)
+    env = read_env(env_path)
+    write_planka_env(env, planka_env_path)
+    return env
+
+
+def _compose(cli: str, *args: str) -> None:
+    if not shutil.which(cli):
+        raise RuntimeError(f"{cli!r} is not on PATH; Planka needs a compose-capable container CLI")
+    subprocess.run([cli, "compose", "-f", str(COMPOSE_FILE), *args], check=True)
+
+
+def start_stack(cli: str = "docker", timeout: float = 180) -> None:
+    _compose(cli, "up", "-d")
+    deadline = time.monotonic() + timeout
+    url = f"http://{PLANKA_HOST}:{PLANKA_PORT}/"
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=3) as r:
+                if r.status == 200:
+                    return
+        except OSError:
+            pass
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"Planka did not become ready at {url} within {timeout:.0f}s")
+        time.sleep(2)
+
+
+class PlankaApi:
+    def __init__(self, base: str):
+        self.base = base.rstrip("/") + "/api"
+
+    def call(
+        self,
+        method: str,
+        path: str,
+        body: Any = None,
+        *,
+        key: str | None = None,
+        bearer: str | None = None,
+    ) -> Any:
+        headers = {"Content-Type": "application/json"}
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        elif key:
+            headers["X-Api-Key"] = key
+        req = urllib.request.Request(
+            self.base + path,
+            method=method,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers=headers,
+        )
+        with urllib.request.urlopen(req, timeout=20) as r:
+            raw = r.read()
+        return json.loads(raw) if raw else None
+
+    def key_valid(self, key: str) -> bool:
+        if not key:
+            return False
+        try:
+            self.call("GET", "/users/me", key=key)
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                return False
+            raise
+
+
+def _mint_admin_key(api: PlankaApi, env: dict[str, str]) -> str:
+    email = env.get("PLANKA_ADMIN_EMAIL", "")
+    password = env.get("PLANKA_ADMIN_PASSWORD", "")
+    if not email or not password:
+        raise RuntimeError(
+            "PLANKA_ADMIN_EMAIL and PLANKA_ADMIN_PASSWORD must be set in the env file "
+            "for first-time Planka setup"
+        )
+    tok = api.call("POST", "/access-tokens", {"emailOrUsername": email, "password": password})["item"]
+    me = api.call("GET", "/users/me", bearer=tok)["item"]
+    return api.call("POST", f"/users/{me['id']}/api-key", bearer=tok)["included"]["apiKey"]
+
+
+def _find_or_create_board(api: PlankaApi, key: str, name: str) -> str:
+    projects = api.call("GET", "/projects", key=key) or {}
+    for b in (projects.get("included") or {}).get("boards") or []:
+        if b.get("name") == name:
+            return str(b["id"])
+    proj = next((p for p in projects.get("items") or [] if p.get("name") == name), None)
+    if proj is None:
+        proj = api.call(
+            "POST",
+            "/projects",
+            {"type": "shared", "name": name, "description": f"Kanban board for {name} agent tasks"},
+            key=key,
+        )["item"]
+    board = api.call("POST", f"/projects/{proj['id']}/boards", {"name": name, "position": 65536}, key=key)["item"]
+    log.info("created Planka board %s", name)
+    return str(board["id"])
+
+
+def provision(env: dict[str, str]) -> dict[str, str]:
+    """Idempotently create the admin key, bot user, board, memberships, lists, and labels."""
+    api = PlankaApi(PLANKA_INTERNAL_URL)
+    admin_key = env.get("PLANKA_API_KEY", "")
+    if not api.key_valid(admin_key):
+        admin_key = _mint_admin_key(api, env)
+    admin_id = str(api.call("GET", "/users/me", key=admin_key)["item"]["id"])
+
+    board_name = env.get("PLANKA_BOARD_NAME") or DEFAULT_BOARD_NAME
+    bot_name = env.get("BOT_USERNAME") or "agy"
+    trigger = env.get("KB_TRIGGER_LABEL") or bot_name
+
+    users = (api.call("GET", "/users", key=admin_key) or {}).get("items") or []
+    bot = next((u for u in users if u.get("username") == bot_name), None)
+    if bot is None:
+        pw = "KanbanBot!" + secrets.token_hex(12) + "9aZ"
+        bot = api.call(
+            "POST",
+            "/users",
+            {
+                "email": f"{bot_name}@kanban.local",
+                "password": pw,
+                "role": "boardUser",
+                "name": board_name,
+                "username": bot_name,
+            },
+            key=admin_key,
+        )["item"]
+    bot_id = str(bot["id"])
+    bot_key = env.get("PLANKA_BOT_API_KEY", "")
+    if not api.key_valid(bot_key):
+        bot_key = api.call("POST", f"/users/{bot_id}/api-key", key=admin_key)["included"]["apiKey"]
+
+    bid = _find_or_create_board(api, admin_key, board_name)
+    bundle = api.call("GET", f"/boards/{bid}", key=admin_key) or {}
+    inc = bundle.get("included") or {}
+
+    members = inc.get("boardMemberships") or []
+    for uid in (admin_id, bot_id):
+        m = next((m for m in members if str(m.get("userId")) == uid), None)
+        if m is None:
+            api.call("POST", f"/boards/{bid}/board-memberships", {"userId": uid, "role": "editor"}, key=admin_key)
+        elif m.get("role") != "editor":
+            api.call("PATCH", f"/board-memberships/{m['id']}", {"role": "editor"}, key=admin_key)
+
+    existing_lists = {(l.get("name") or "").strip().lower() for l in inc.get("lists") or [] if l.get("name")}
+    for idx, (name, ltype) in enumerate(BOARD_LISTS, start=1):
+        if name.lower() not in existing_lists:
+            api.call("POST", f"/boards/{bid}/lists", {"name": name, "type": ltype, "position": idx * 65536}, key=admin_key)
+
+    default_labels = [
+        (trigger, "lagoon-blue"),
+        ("plan-first", "egg-yellow"),
+        ("direct", "sunny-grass"),
+        ("orchestrator", "lilac-eyes"),
+        ("just-do-it", "pink-tulip"),
+        ("worktree", "lagoon-blue"),
+        ("scratch", "muddy-grey"),
+    ]
+    existing_labels = {l.get("name") for l in inc.get("labels") or [] if l.get("name")}
+    for idx, (name, color) in enumerate(default_labels, start=1):
+        if name not in existing_labels:
+            api.call("POST", f"/boards/{bid}/labels", {"name": name, "color": color, "position": idx * 65536}, key=admin_key)
+
+    log.info("Planka board %s ready (bot=%s, trigger=%s)", board_name, bot_name, trigger)
+    return {"PLANKA_API_KEY": admin_key, "PLANKA_BOT_API_KEY": bot_key}
+
+
+def bring_up(env_path: Path = ENV_PATH) -> dict[str, str]:
+    """Used by the bridge on startup and by `up`. Returns the full env after provisioning."""
+    env = ensure_config(env_path)
+    start_stack(env.get("KB_CONTAINER_CLI") or "docker")
+    keys = provision(env)
+    set_env(env_path, keys)
+    env.update(keys)
+    return env
+
+
+def main(argv: list[str]) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "init":
+        env = ensure_config()
+        print(f"Config ready: {ENV_PATH}")
+        print(f"Console: {env['KB_PUBLIC_URL']}   Planka: {env['PLANKA_URL']}")
+        return 0
+    if cmd == "up":
+        env = bring_up()
+        print(f"Planka: {env['PLANKA_URL']}")
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
