@@ -24,6 +24,7 @@ class PromptRegistryTests(unittest.TestCase):
             "system.identity",
             "system.workspace",
             "system.standalone",
+            "system.limits",
             "system.plan_first",
             "system.orchestrator",
             "system.access_granted",

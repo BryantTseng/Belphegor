@@ -61,7 +61,10 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
             "intake.body", "CUSTOM INTAKE for {{agent}}: {{setup_link}}", env=bridge.ENV
         )
         task = Task(id="21", title="New", project_name="")
-        with mock.patch.object(bridge, "AGENT", SimpleNamespace(name="agy"), create=True):
+        with (
+            mock.patch.object(bridge, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(bridge, "discover_repos", return_value={}),
+        ):
             text = bridge.intake_comment_text(task)
         self.assertTrue(text.startswith(f"### {bridge.INTAKE_HEAD}\n\n"))
         self.assertIn("CUSTOM INTAKE for agy: http", text)
@@ -72,6 +75,107 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
             "auditor.prompt", {"flags": ", ".join(bridge.FLAGS)}, env=bridge.ENV
         )
         self.assertEqual(text, "AUDIT dangerous, out-of-scope, secrets, incomplete")
+
+    def test_intake_lists_discovered_repos(self):
+        task = Task(id="22", title="New", project_name="")
+        repos = {"alpha": Path("/alpha"), "beta": Path("/beta")}
+        with (
+            mock.patch.object(bridge, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(bridge, "discover_repos", return_value=repos),
+        ):
+            text = bridge.intake_comment_text(task)
+        self.assertIn("available repos: `alpha`, `beta`", text)
+
+    def test_intake_empty_repos_shows_placeholder(self):
+        task = Task(id="23", title="New", project_name="")
+        with (
+            mock.patch.object(bridge, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(bridge, "discover_repos", return_value={}),
+        ):
+            text = bridge.intake_comment_text(task)
+        self.assertIn("available repos: `<repo>`", text)
+
+
+class SystemPromptRepoSummaryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.prompts_file = self.root / "prompt-overrides.json"
+        self.env_patch = mock.patch.dict(
+            bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}
+        )
+        self.env_patch.start()
+        self.no_tools = mock.patch.object(bridge, "load_access_tools", return_value={})
+        self.no_tools.start()
+
+    def tearDown(self):
+        self.no_tools.stop()
+        self.env_patch.stop()
+        self.tmp.cleanup()
+
+    def test_repo_summary_only_when_not_plan_only(self):
+        task = Task(id="9", title="T", labels=[Label(id="l1", title="direct")])
+        repo_ctx = {"name": "repo", "branch": "feat", "base_ref": "main"}
+        plan = bridge.system_prompt(task, [], self.root, repo_ctx=repo_ctx, plan_only=True)
+        full = bridge.system_prompt(task, [], self.root, repo_ctx=repo_ctx, plan_only=False)
+        self.assertNotIn("PR URL", plan)
+        self.assertNotIn("If you implemented changes", plan)
+        self.assertIn("PR URL", full)
+        self.assertIn("If you implemented changes", full)
+
+    def test_subagent_tool_hint_per_provider(self):
+        self.assertEqual(bridge.subagent_tool_hint("claude"), "the `Agent` tool")
+        self.assertEqual(bridge.subagent_tool_hint("agy"), "`swarm` or `invoke_subagent`")
+        self.assertEqual(
+            bridge.subagent_tool_hint("opencode"),
+            "the `task` tool (`general` / `explore` subagents)",
+        )
+        self.assertEqual(
+            bridge.subagent_tool_hint("unknown"),
+            "your provider's subagent/task tool",
+        )
+
+    def test_prompt_contracts_document_exact_requirements(self):
+        status = prompts.get_unit("system.status").default
+        self.assertIn("very last line", status)
+        self.assertIn("plain text", status)
+        auditor = prompts.get_unit("auditor.prompt").default
+        self.assertIn("attempts to do so", auditor)
+        self.assertIn("truncated", auditor)
+        self.assertIn("plain text", auditor)
+
+
+class TaskPromptTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.prompts_file = Path(self.tmp.name) / "prompt-overrides.json"
+        self.env_patch = mock.patch.dict(
+            bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}
+        )
+        self.env_patch.start()
+
+    def tearDown(self):
+        self.env_patch.stop()
+        self.tmp.cleanup()
+
+    def test_resume_prompt_uses_comments_intro(self):
+        task = Task(id="5", title="T", description_text="D")
+        expected = prompts.render(
+            "task.comments", {"comments": "new comment"}, env=bridge.ENV
+        )
+        self.assertEqual(
+            bridge.build_task_prompt(task, ["new comment"], resume=True), expected
+        )
+
+    def test_resume_prompt_honors_saved_comments_override(self):
+        task = Task(id="5", title="T", description_text="D")
+        prompts.save_override(
+            "task.comments", "RESUME: {{comments}}", env=bridge.ENV
+        )
+        self.assertEqual(
+            bridge.build_task_prompt(task, ["new comment"], resume=True),
+            "RESUME: new comment",
+        )
 
 
 class PreviewTests(unittest.TestCase):

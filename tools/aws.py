@@ -58,8 +58,10 @@ class AwsTool(AccessTool):
         return None
 
     def describe(self) -> str:
-        profiles = ", ".join(self.variants()) or "(none found)"
-        return f"aws:<profile> ({self.description}; profiles: {profiles})"
+        profiles = self.variants()
+        shown = ", ".join(profiles[:10]) or "(none found)"
+        suffix = f", +{len(profiles) - 10} more" if len(profiles) > 10 else ""
+        return f"aws:<profile> ({self.description}; profiles: {shown}{suffix})"
 
     def _cmd(self, profile: str, *args: str) -> list[str]:
         if self.have_ap:
