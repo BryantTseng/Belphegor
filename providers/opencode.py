@@ -1,11 +1,12 @@
-"""OpenCode (`opencode`) agent provider — native OpenRouter / multi-provider CLI runtime.
+"""OpenCode (`opencode`) agent provider — multi-provider CLI runtime.
 
 Runs `opencode run --format json` in headless mode on the host:
   - Streams OpenCode JSONL events (`step_start`, `text`, `tool_use`, `step_finish`, `error`)
     into `~/.local/share/kb-agent/logs/<session>.jsonl` for tamper-proof auditing.
   - Persists session IDs (`ses_...`) via `--session <id>` for multi-turn card conversations.
-  - Supports OpenRouter models natively via `OPENROUTER_API_KEY` and
-    `KB_OPENCODE_MODEL=openrouter/<vendor>/<model>` (or any provider configured in OpenCode).
+  - Supports any provider configured in OpenCode, e.g.
+    `KB_OPENCODE_MODEL=openrouter/<vendor>/<model>`. Provider credentials live in
+    OpenCode's own configuration, not in the bridge environment.
   - `KB_ORCHESTRATOR_MODEL`, `KB_AUDITOR_MODEL` and `KB_WORKER_MODEL`
     pin the coordinator, auditor and built-in subagent models independently.
   - Uses `OPENCODE_CONFIG_CONTENT` to auto-allow tool execution headlessly in `run_task` and
@@ -54,6 +55,7 @@ KB_SECRET_KEYS = {
     "BOT_PASSWORD",
     "CLAUDE_OAUTH_TOKEN",
     "TEAMS_WEBHOOK_URL",
+    "OPENROUTER_API_KEY",
 }
 
 PROGRESS_EVERY = 30
@@ -183,9 +185,9 @@ class OpenCodeAgent(AgentProvider):
     @classmethod
     def from_env(cls, env: dict[str, str]) -> "OpenCodeAgent":
         # Strip bridge-only secrets so agent subprocesses never inherit them,
-        # while forwarding OPENROUTER_API_KEY (and any other provider keys) from env.
+        # while forwarding OpenCode configuration (provider keys live in OpenCode's config).
         base = {k: v for k, v in os.environ.items() if k not in KB_SECRET_KEYS}
-        for key in ("OPENROUTER_API_KEY", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"):
+        for key in ("OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"):
             if env.get(key):
                 base[key] = env[key]
         opencode_bin = (

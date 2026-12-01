@@ -12,9 +12,11 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from providers import (
+    _count_pricing_models,
     _load_openrouter_pricing,
     _lookup_model_rates,
     _pricing_cache_path,
+    _pricing_cache_ttl,
     parse_model_list,
 )
 
@@ -156,11 +158,27 @@ def get_pricing_overview(env: dict[str, str], settings: dict[str, str]) -> dict[
     table = _load_openrouter_pricing(env)
     cache_file = _pricing_cache_path(env)
     cache_age_sec: int | None = None
+    cache_fetched_at: int | None = None
     if cache_file.is_file():
+        fetched_at: float | None = None
         try:
-            cache_age_sec = max(0, int(time.time() - cache_file.stat().st_mtime))
-        except OSError:
-            pass
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            raw_fetched_at = float(cached.get("fetched_at") or 0.0)
+            if raw_fetched_at > 0:
+                fetched_at = raw_fetched_at
+        except (OSError, ValueError, TypeError):
+            fetched_at = None
+        if fetched_at is None:
+            try:
+                fetched_at = cache_file.stat().st_mtime
+            except OSError:
+                fetched_at = None
+        if fetched_at is not None:
+            cache_fetched_at = int(fetched_at)
+            cache_age_sec = max(0, int(time.time() - fetched_at))
+
+    ttl = _pricing_cache_ttl(env)
+    cache_stale = cache_age_sec is not None and cache_age_sec >= ttl
 
     model_fields = (
         "KB_OPENCODE_MODEL",
@@ -186,9 +204,10 @@ def get_pricing_overview(env: dict[str, str], settings: dict[str, str]) -> dict[
         configured[field] = items
 
     return {
-        "openrouter_key_configured": bool((env.get("OPENROUTER_API_KEY") or "").strip()),
-        "cached_models_count": len(table),
+        "cached_models_count": _count_pricing_models(table),
         "cache_age_sec": cache_age_sec,
+        "cache_fetched_at": cache_fetched_at,
+        "cache_stale": cache_stale,
         "configured": configured,
     }
 
