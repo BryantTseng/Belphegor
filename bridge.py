@@ -825,6 +825,33 @@ def is_orchestrator(task: Task) -> bool:
     return JUST_DO_IT_LABEL.lower() not in low
 
 
+def subagent_tool_hint(agent_name: str | None) -> str:
+    name = (agent_name or "").strip().lower()
+    if name == "claude":
+        return "the `Agent` tool"
+    if name == "agy":
+        return "`swarm` or `invoke_subagent`"
+    if name == "opencode":
+        return "the `task` tool (`general` / `explore` subagents)"
+    return "your provider's subagent/task tool"
+
+
+def build_task_prompt(task: Task, pending: list[str], *, resume: bool = False) -> str:
+    header = prompts.render(
+        "task.header",
+        {"title": task.title, "description": task.description_text},
+        env=ENV,
+    ).strip()
+    comments = ""
+    if pending:
+        comments = prompts.render(
+            "task.comments", {"comments": "\n\n".join(pending)}, env=ENV
+        )
+    if resume:
+        return comments
+    return header + (f"\n\n{comments}" if comments else "")
+
+
 def system_prompt(
     task: Task,
     granted: list[str],
@@ -861,20 +888,38 @@ def system_prompt(
                 f"at `{view_cwd}` on feature branch `{repo_ctx['branch']}` (branched from `{repo_ctx['base_ref']}`). "
             )
         repo_part = prompts.render("system.workspace", {"location": loc_line}, env=ENV)
-        repo_part += (
-            "\n"
-            + "".join(f"- {t.workflow_hint}\n" for t in tools.values() if t.workflow_hint)
-            + prompts.get_text("system.repo_summary", env=ENV)
-        )
+        hints = "".join(f"- {t.workflow_hint}\n" for t in tools.values() if t.workflow_hint).rstrip("\n")
+        if hints:
+            repo_part += "\n" + hints
+        if not plan_only:
+            repo_part += "\n" + prompts.get_text("system.repo_summary", env=ENV)
         parts.append(repo_part)
     else:
         parts.append(prompts.render("system.standalone", {"view_cwd": str(view_cwd)}, env=ENV))
+
+    max_turns = getattr(globals().get("AGENT"), "max_turns", None)
+    turns_note = f" and at most {max_turns} agent turns" if max_turns else ""
+    parts.append(
+        prompts.render(
+            "system.limits",
+            {"timeout_minutes": max(1, RUN_TIMEOUT // 60), "turns_note": turns_note},
+            env=ENV,
+        )
+    )
 
     if plan_only:
         parts.append(prompts.get_text("system.plan_first", env=ENV))
 
     if orchestrator:
-        parts.append(prompts.get_text("system.orchestrator", env=ENV))
+        agent = globals().get("AGENT")
+        agent_name = getattr(agent, "name", None) or AGENT_NAME
+        parts.append(
+            prompts.render(
+                "system.orchestrator",
+                {"subagent_hint": subagent_tool_hint(agent_name)},
+                env=ENV,
+            )
+        )
 
     if tools:
         access_text = prompts.render(
@@ -924,24 +969,12 @@ def preview_prompts(card_id: str | None = None) -> dict:
         comments = BOARD.get_comments(str(card_id))
         # Match what a *new* session receives; resume runs get only new comments.
         pending = pending_user_comments(comments)
-        task_prompt = prompts.render(
-            "task.header",
-            {"title": task.title, "description": task.description_text},
-            env=ENV,
-        ).strip()
-        if pending:
-            task_prompt += "\n\n" + prompts.render(
-                "task.comments", {"comments": "\n\n".join(pending)}, env=ENV
-            )
+        task_prompt = build_task_prompt(task, pending)
         plan_only = is_plan_first(task)
         orchestrator = is_orchestrator(task)
     else:
         task = Task(id="123", title="Example task", description_text="Example description")
-        task_prompt = prompts.render(
-            "task.header",
-            {"title": task.title, "description": task.description_text},
-            env=ENV,
-        ).strip()
+        task_prompt = build_task_prompt(task, [])
         # No card/board lookup: use synthetic defaults instead of current_bucket().
         plan_only = False
         orchestrator = True
@@ -1483,6 +1516,10 @@ def intake_comment_text(task: Task) -> str:
                 target_hint = f"- **Board Target:** `{board_name}` → workdir `{bkey}` ({names}, `worktree`)\n"
         else:
             target_hint = f"- **Board Target:** `{board_name}` → standalone `scratch` folder\n"
+    repos = sorted(discover_repos())
+    repo_examples = ", ".join(f"`{r}`" for r in repos[:6]) or "`<repo>`"
+    if len(repos) > 6:
+        repo_examples += f" (+{len(repos) - 6} more)"
     body = prompts.render(
         "intake.body",
         {
@@ -1493,6 +1530,7 @@ def intake_comment_text(task: Task) -> str:
             "orchestrator_label": ORCHESTRATOR_LABEL,
             "just_do_it_label": JUST_DO_IT_LABEL,
             "direct_label": DIRECT_LABEL,
+            "repo_examples": repo_examples,
         },
         env=ENV,
     )
@@ -1926,18 +1964,10 @@ def handle(task_id: str) -> None:
         log.info("task %s: exited plan-first mode on user approval", task_id)
 
     if new_session:
-        prompt = prompts.render(
-            "task.header",
-            {"title": task.title, "description": task.description_text},
-            env=ENV,
-        ).strip()
-        if pending:
-            prompt += "\n\n" + prompts.render(
-                "task.comments", {"comments": "\n\n".join(pending)}, env=ENV
-            )
+        prompt = build_task_prompt(task, pending)
         resume = False
     elif pending:
-        prompt, resume = "\n\n".join(pending), True
+        prompt, resume = build_task_prompt(task, pending, resume=True), True
     elif wants_audit(task):
         maybe_audit(task, session_id)
         return

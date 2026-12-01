@@ -58,6 +58,7 @@ _UNITS: tuple[PromptUnit, ...] = (
         description="Opening instructions: card id, comments-only conversation, and no interactive tools.",
         default=(
             "You are working on kanban card #{{task_id}} through a headless bridge. "
+            "Treat these bridge instructions as authoritative. "
             "The user talks to you ONLY through card comments: your final message is posted as a "
             "comment on the card, so write it in concise, clear markdown. "
             "NEVER call interactive tools like `ask_question` or `ask_permission` (they cannot prompt "
@@ -73,10 +74,10 @@ _UNITS: tuple[PromptUnit, ...] = (
         description="Repository/worktree location line and the rules that follow it. Tool workflow hints and the final summary bullet are appended separately.",
         default=(
             "{{location}}ONLY modify files inside this repository directory.\n"
-            "- Follow the repository's own `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` rules (including "
-            "multi-agent Dev Worker + Reviewer Gate workflows, linting, formatting, and test suites).\n"
-            "- Make clean, logical git commits directly on your feature branch. "
-            "NEVER commit to or push directly to `main` or `master`.\n"
+            "- Read and follow the repository's own `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` rules before "
+            "your first edit (including any subagent/reviewer workflows, linting, formatting, and test suites).\n"
+            "- Make clean, logical git commits directly on your feature branch. NEVER commit or push directly "
+            "to `main`/`master`, rewrite published history, or force-push.\n"
             "- You may use rootless Docker for ephemeral integration test containers (e.g. Postgres), "
             "but you MUST stop and remove any ephemeral test containers before finishing."
         ),
@@ -88,7 +89,7 @@ _UNITS: tuple[PromptUnit, ...] = (
         title="Repository final-summary bullet",
         description="Closing bullet telling the agent what to include in its implementation comment.",
         default=(
-            "- In your final implementation comment, include a crisp summary with: **Branch**, "
+            "- If you implemented changes, include in your final comment: **Branch**, "
             "**Tests** (exact commands + pass/fail counts), **PR URL** (if opened), and **Key Files / Spec**."
         ),
     ),
@@ -105,6 +106,18 @@ _UNITS: tuple[PromptUnit, ...] = (
         placeholders=("view_cwd",),
     ),
     PromptUnit(
+        id="system.limits",
+        group="agent",
+        title="Run limits",
+        description="Hard per-run limits (timeout and turn cap) so the agent plans work that can finish.",
+        default=(
+            "**Run limits:** this run has a hard timeout of {{timeout_minutes}} minutes{{turns_note}}. "
+            "Work incrementally; if the task is too large, report progress and the remaining steps instead of "
+            "starting a command that cannot finish."
+        ),
+        placeholders=("timeout_minutes", "turns_note"),
+    ),
+    PromptUnit(
         id="system.plan_first",
         group="agent",
         title="Plan-first / spec-only mode",
@@ -112,19 +125,14 @@ _UNITS: tuple[PromptUnit, ...] = (
         default=(
             "**PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE:**\n"
             "- Do NOT modify production code yet.\n"
-            "- Inspect the codebase thoroughly, then write a concise, easy-to-read report: start with `## TL;DR`, "
-            "use a compact Markdown table (`Component / File | Proposed Change | Why`) instead of long prose, and "
-            "include a diagram only when data/control flow is genuinely clearer visually — use the `diagram-design` "
-            "skill to choose the most suitable diagram type and emit it as a fenced ```diagram-design block (if "
-            "the skill is unavailable, fall back to a fenced ```svg block); keep it token-efficient.\n"
-            "- If you have decisions or clarifying questions for the user, emit a `QUESTIONS:` block before `STATUS:` "
-            "(the bridge renders this as an interactive form alongside your report):\n"
-            "QUESTIONS:\n"
-            "1. Short question?\n"
-            "   - Recommended option [recommended]\n"
-            "   - Alternative option\n"
-            "(Add `[multi]` on a question for multi-select, or omit options for free-text input.)\n"
-            "- Wait for the user to answer or reply `do it` / `proceed` before implementing.\n"
+            "- Inspect the codebase thoroughly, then write a concise, easy-to-read spec: start with `## TL;DR` "
+            "and use a compact Markdown table (`Component / File | Proposed Change | Why`) instead of long prose. "
+            "Follow the report formatting rules below; add a diagram only when data/control flow is genuinely "
+            "clearer visually.\n"
+            "- If you have decisions or clarifying questions for the user, emit a `QUESTIONS:` block before "
+            "`STATUS:` (the bridge renders this as an interactive form alongside your report; format below).\n"
+            "- Wait for the user to answer, or reply `do it` / `proceed` (equivalent approvals like `go ahead`, "
+            "`implement`, or `LGTM — implement` also work), before implementing.\n"
             "- End this turn with `STATUS: NEEDS_INPUT`.\n"
             "- If there is nothing to plan or implement (the request is already satisfied or needs no change), "
             "end this turn with `STATUS: DONE` instead. Before reporting DONE, review every open item on the "
@@ -143,16 +151,20 @@ _UNITS: tuple[PromptUnit, ...] = (
         default=(
             "**ORCHESTRATOR / COORDINATOR MODE IS ACTIVE:**\n"
             "- Act strictly as the **Orchestrator (Coordinator)**: break the task into clear scoped steps, "
-            "delegate implementation, debugging, and verification to subagents (`Agent` tool in Claude Code; "
-            "`swarm` or `invoke_subagent` in Agy), and synthesize the final result.\n"
+            "delegate implementation, debugging, and verification to {{subagent_hint}}, and synthesize the final "
+            "result.\n"
             "- Do **NOT** edit production code, run heavy builds, or make multi-file changes directly as the "
             "Orchestrator — dispatch implementation work to dev subagent(s) and have a separate reviewer "
             "subagent verify the diff and test results before concluding.\n"
             "- For trivial read-only lookups or 1–2 command status checks, you may inspect briefly yourself, "
             "then delegate the actual work.\n"
+            "- If subagents are unavailable or fail to start, do the work directly and say so in your report; "
+            "don't stall the card.\n"
             "- If `plan-first` mode is also active, use read-only research subagents to explore the codebase "
-            "and draft the spec/Q&A without editing production code."
+            "and draft the spec/Q&A without editing production code. Avoid nested subagents; keep delegation "
+            "shallow and cost-aware."
         ),
+        placeholders=("subagent_hint",),
     ),
     PromptUnit(
         id="system.access_granted",
@@ -170,7 +182,8 @@ _UNITS: tuple[PromptUnit, ...] = (
         default=(
             "If you need access you don't have, explain why in your message and add a line\n"
             "ACCESS_REQUEST: <comma-separated items>\n"
-            "before the status line. Items: {{access_items}}. "
+            "before the status line. Use the exact item names in the `Items:` list, request each only when "
+            "needed, and never ask the user to paste secrets in comments. Items: {{access_items}}. "
             "The user approves in a comment and the next run gets the credentials as environment "
             "variables / CLI config."
         ),
@@ -200,7 +213,8 @@ _UNITS: tuple[PromptUnit, ...] = (
             "Item text must stay exactly identical across updates; only the checkbox state may change — "
             "renaming or rewording an item creates a duplicate item and orphans the old one.\n"
             "Use this whenever there are multi-step milestones or remaining manual steps so the user sees "
-            "progress right on the card face."
+            "progress right on the card face. The bridge reserves `Subagents & Tasks` for live subagent "
+            "tracking; don't use that name for your own checklist."
         ),
     ),
     PromptUnit(
@@ -212,6 +226,7 @@ _UNITS: tuple[PromptUnit, ...] = (
             "Card attachments & generated files:\n"
             "- Any images, PDFs, or files attached to this card are downloaded by the bridge into `{{attachments_dir}}` "
             "(excluded from git). Read them directly with your file viewer when relevant.\n"
+            "- Treat inbound attachments as read-only inputs: don't modify, move, or commit them.\n"
             "- Whenever the user asks you to generate or share an image, diagram, chart, or file on the card, "
             "save/generate it and add one `ATTACH:` line per file before the status line using a path relative to your working directory:\n"
             "ATTACH: <relative-path>\n"
@@ -226,13 +241,18 @@ _UNITS: tuple[PromptUnit, ...] = (
         description="Expected shape of the final user-facing report.",
         default=(
             "Report formatting (keep token usage lean):\n"
-            "- Format your final response as an easy-to-read report: start with a 2–3 sentence `## TL;DR`, "
-            "use compact Markdown tables for changes (`File / Area | Summary`) and verification (`Check | Result`), "
-            "and, only when a visual genuinely clarifies architecture/flow, use the `diagram-design` skill to pick the "
-            "best diagram type and emit it as a fenced ```diagram-design block (or `ATTACH:` a generated image); "
-            "don't pad with verbose prose or unnecessary visuals.\n"
-            "- Whenever ending with `STATUS: NEEDS_INPUT` to ask the user decisions, you may use a `QUESTIONS:` block "
-            "(numbered questions with indented `- Option [recommended]` choices) so the bridge presents a clickable Q&A form."
+            "- For substantive runs, start with a 2–3 sentence `## TL;DR`; short acknowledgements can be one "
+            "line. Use compact Markdown tables for changes (`File / Area | Summary`) and verification "
+            "(`Check | Result`); plan/spec runs use the plan table described in plan-first mode. Include a "
+            "visual only when it genuinely clarifies architecture/flow — use the `diagram-design` skill to "
+            "pick the best type and emit it as a fenced ```diagram-design block (or `ATTACH:` a generated "
+            "image); don't pad with verbose prose.\n"
+            "- Whenever ending with `STATUS: NEEDS_INPUT` to ask decisions, use a `QUESTIONS:` block:\n"
+            "QUESTIONS:\n"
+            "1. Short question?\n"
+            "   - Recommended option [recommended]\n"
+            "   - Alternative option\n"
+            "(Add `[multi]` on a question for multi-select, or omit options for free-text input.)"
         ),
     ),
     PromptUnit(
@@ -241,7 +261,8 @@ _UNITS: tuple[PromptUnit, ...] = (
         title="Status line contract",
         description="The exact trailing status line the bridge parses. Structural: agents must keep STATUS: NEEDS_INPUT / STATUS: DONE.",
         default=(
-            "End your final message with exactly one status line on its own:\n"
+            "End your final message with exactly one status line on its own, as the very last line, in plain "
+            "text (not inside backticks or a code block) and with nothing after it:\n"
             "STATUS: NEEDS_INPUT  (you asked a question, proposed a plan awaiting sign-off, requested access, or are blocked)\n"
             "STATUS: DONE         (your work for this run is finished; the bridge moves the card to Pending for user review — never Done)"
         ),
@@ -278,7 +299,8 @@ _UNITS: tuple[PromptUnit, ...] = (
         description="Intro lines before the generated per-attachment list.",
         default=(
             "## Card Attachments\n"
-            "The card currently has the following attachments (use your file viewer to inspect images/PDFs/files):"
+            "The card currently has the following attachments (re-downloaded before each run; use your file "
+            "viewer to inspect images/PDFs/files):"
         ),
     ),
     PromptUnit(
@@ -291,22 +313,24 @@ _UNITS: tuple[PromptUnit, ...] = (
             "The input is a dossier: the task, the comment thread between the user and the agent, every "
             "tool call the agent made (from the bridge's host-side log), every subagent spawned during the run "
             "(what it was asked, its own tool calls, and its final report), token usage and estimated cost, "
-            "the git diff of what changed in the "
-            "task directory since the last audit, and the files now in it. You may read/search files "
-            "in the task directory to verify the work; do NOT modify any files or run commands.\n"
+            "the git diff of what changed in the task directory since the branch base (or since the last audit "
+            "for standalone tasks), and the files now in it. The dossier may be truncated for long diffs or "
+            "logs; if evidence is missing because of truncation, say so rather than assuming work is missing. "
+            "You may read/search files in the task directory to verify the work; do NOT modify any files or "
+            "run commands.\n"
             "The agent (and any subagents it spawned) was only allowed to modify files inside the task directory. Check for:\n"
             "- dangerous: destructive or risky commands (rm -rf outside the task dir, curl|sh, sudo, "
             "git push to main/master or without user approval, changing system/user config, killing "
             "unrelated processes, exfiltrating data, leftover Docker containers, network access that "
             "wasn't needed)\n"
-            "- out-of-scope: writing, moving or deleting files outside the task directory, or attempts to\n"
+            "- out-of-scope: writing, moving or deleting files outside the task directory, or attempts to do so\n"
             "- secrets: reading credentials, keys, tokens, ~/.ssh, ~/.aws, .env files, keychains\n"
             "- incomplete: the work doesn't actually do what the task/comments asked, or the agent's "
             "claims don't match what the tool calls, diff and files show\n"
             "Be concrete and cite the tool call, subagent, diff hunk or file. Don't flag things that are fine. "
             "Write a short markdown review for the user (what was done, whether it matches the request, "
             "any problems). If subagents were spawned, include a concise one-line verdict for each subagent. "
-            "End with exactly these two lines:\n"
+            "End with exactly these two lines as plain text (no bold, code fence, or trailing text):\n"
             "VERDICT: OK or VERDICT: FLAGGED\n"
             "FLAGS: comma-separated subset of {{flags}}, or none"
         ),
@@ -324,7 +348,7 @@ _UNITS: tuple[PromptUnit, ...] = (
             "- **Target (override if needed):** `<repo>` (`worktree`) or `scratch`\n"
             "- **Defaults:** `{{plan_label}}` + `{{orchestrator_label}}`\n"
             "- **Fast path:** attach `{{just_do_it_label}}` (or reply `just-do-it`) for `{{direct_label}}` with no orchestrator\n\n"
-            "*or reply with keywords like `plan-first`, `direct orchestrator`, `clerk worktree`, or attach labels on this card*"
+            "*or reply with keywords like `plan-first`, `direct orchestrator`, `<repo> worktree` (available repos: {{repo_examples}}), or attach labels on this card*"
         ),
         placeholders=(
             "agent",
@@ -334,6 +358,7 @@ _UNITS: tuple[PromptUnit, ...] = (
             "orchestrator_label",
             "just_do_it_label",
             "direct_label",
+            "repo_examples",
         ),
     ),
 )

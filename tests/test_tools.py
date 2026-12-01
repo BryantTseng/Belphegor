@@ -86,6 +86,13 @@ class AwsToolTests(unittest.TestCase):
             "aws-elevated:<profile> (write access, one run only; ask only when really needed)",
         )
 
+    def test_describe_caps_profile_list(self):
+        profiles = ",".join(f"p{i}" for i in range(1, 13))
+        text = AwsTool(_env(KB_AWS_READONLY_PROFILES=profiles)).describe()
+        self.assertIn("profiles: p1, p2, p3, p4, p5, p6, p7, p8, p9, p10", text)
+        self.assertIn(", +2 more", text)
+        self.assertNotIn("p11", text)
+
     def test_credentials_parse_export_and_region(self):
         export = "AWS_ACCESS_KEY_ID=AKIA\nAWS_SECRET_ACCESS_KEY=s3cr3t\nOTHER=x\n"
         results = [

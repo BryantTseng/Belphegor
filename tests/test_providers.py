@@ -1600,6 +1600,7 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
 class TestOrchestratorMode(unittest.TestCase):
     def test_is_orchestrator_and_system_prompt(self):
         import os
+        from types import SimpleNamespace
         from unittest import mock
 
         from providers import Label
@@ -1637,11 +1638,18 @@ class TestOrchestratorMode(unittest.TestCase):
                 {"KB_PROMPTS_FILE": str(cwd / "prompt-overrides.json")},
             ):
                 p_plain = bridge.system_prompt(plain, [], cwd, orchestrator=False)
-                p_orch = bridge.system_prompt(orch, [], cwd, orchestrator=True)
+                with mock.patch.object(
+                    bridge, "AGENT", SimpleNamespace(name="claude"), create=True
+                ):
+                    p_orch = bridge.system_prompt(orch, [], cwd, orchestrator=True)
+                with mock.patch.object(
+                    bridge, "AGENT", SimpleNamespace(name="agy"), create=True
+                ):
+                    p_orch_agy = bridge.system_prompt(orch, [], cwd, orchestrator=True)
                 self.assertNotIn("ORCHESTRATOR / COORDINATOR MODE IS ACTIVE", p_plain)
                 self.assertIn("ORCHESTRATOR / COORDINATOR MODE IS ACTIVE", p_orch)
-                self.assertIn("`Agent` tool in Claude Code", p_orch)
-                self.assertIn("`swarm` or `invoke_subagent` in Agy", p_orch)
+                self.assertIn("`Agent` tool", p_orch)
+                self.assertIn("`swarm` or `invoke_subagent`", p_orch_agy)
 
                 # The prompt should steer to the `diagram-design` skill (fenced ```diagram-design
                 # block) rather than a Mermaid/other code-diagram DSL.

@@ -1,17 +1,19 @@
 ---
 name: kb-agent
 description: >-
-  Operate, inspect, debug, modify, and back up the Planka v2 <-> Agy
-  kanban board (local or remote) and the local kb-agent service
-  (~/workspace/kb-agent/). Trigger whenever listing/creating/moving/
+  Operate, inspect, debug, modify, and back up the Planka v2 <-> headless agent
+  kanban board (local or remote) and the local kb-agent service (default install
+  at `~/workspace/kb-agent/`; adjust if installed elsewhere). Supports Agy,
+  Claude Code, and OpenCode (`KB_AGENT_PROVIDER=agy|claude|opencode`). Trigger
+  whenever listing/creating/moving/
   commenting on kanban cards, checking board or kb-agent status, managing the
   kb-agent systemd service, inspecting kanban task directories, or adding
   new board, agent, or access-tool providers (e.g. Trello, Linear, Claude, kubectl).
 ---
 
-# KB Agent (`~/workspace/kb-agent/`)
+# KB Agent (default install at `~/workspace/kb-agent/`; adjust if installed elsewhere)
 
-**Planka v2** board (live WebSockets + PostgreSQL; may be hosted on this machine or remotely) bridged to headless **`agy --sandbox`** or **Claude Code (`claude`)** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`KB_AGENT_PROVIDER=agy|claude`).
+**Planka v2** board (live WebSockets + PostgreSQL; may be hosted on this machine or remotely) bridged to headless **Agy (`agy --sandbox`)**, **Claude Code (`claude`)**, or **OpenCode** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`KB_AGENT_PROVIDER=agy|claude|opencode`).
 
 ## Critical Safety Rules
 
@@ -30,7 +32,7 @@ description: >-
 Always prefer the bundled helper CLI (it loads `PLANKA_API_KEY` from `~/.config/kb-agent/env` silently and enforces all safety guardrails in code):
 
 ```bash
-KB=~/workspace/kb-agent/skills/kb-agent/scripts/kb-agent.py
+KB=~/workspace/kb-agent/skills/kb-agent/scripts/kb-agent.py  # adjust if installed elsewhere
 
 # Check Planka API (at PLANKA_URL, may be remote) + bridge health
 $KB health
@@ -42,7 +44,7 @@ $KB board --json
 # Inspect a card's details and full comment thread
 $KB show <card_id>
 
-# Create a card (defaults to Backlog, does NOT trigger an agy run)
+# Create a card (defaults to Backlog, does NOT start an agent run)
 $KB create "Task title" --desc "Details..." --list "To-Do"
 
 # Create a repo-backed, plan-first card (isolated git worktree of clerk, spec/Q&A before coding)
@@ -58,7 +60,7 @@ $KB create "Multi-module refactor" --desc "Details..." --list "To-Do" --repo cle
 $KB create "Quick fix" --desc "Details..." --list "To-Do" --repo clerk --just-do-it
 $KB create "Scratch note" --desc "Details..." --list "To-Do" --workspace scratch --just-do-it
 
-# Create AND immediately start an agy run (ONLY when user explicitly asks!)
+# Create AND immediately start an agent run (ONLY when user explicitly asks!)
 $KB create "Task title" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --plan-first --trigger
 
 # Move a card between columns (e.g. drag to Auditing to trigger read-only audit)
@@ -67,7 +69,7 @@ $KB move <card_id> "Auditing"
 # Edit title/description (automatically preserves <!-- agy-session:... -->)
 $KB edit <card_id> --desc "Updated details"
 
-# Post a comment (resumes the card's agy session if triggered)
+# Post a comment (resumes the card's agent session if triggered)
 $KB comment <card_id> "Please also add unit tests."
 
 # Manage non-access labels (--confirm-trigger required for 'agy')
@@ -105,7 +107,7 @@ $KB delete <card_id>
 
 ## Paths, Repo Worktrees, Service Management & Backups
 
-- **Source of truth:** this repository, checked out at `~/workspace/kb-agent/` (the old `kanban-bridge` package now lives here).
+- **Source of truth:** this repository, checked out at `~/workspace/kb-agent/` by default (adjust if installed elsewhere; the old `kanban-bridge` package now lives here).
 - **Task repos & worktrees:**
   - Dedicated bridge repos dir: `~/workspace/kb-agent/repos/<name>` (auto-discovered via `KB_REPOS_ROOT`; keeps the user's personal `~/workspace` untouched).
   - Scratch cards: `~/workspace/kanban-tasks/task-<id>-<slug>/`
