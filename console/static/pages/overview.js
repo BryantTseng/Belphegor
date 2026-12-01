@@ -15,11 +15,43 @@ Console.onStatus(function (data) {
     "Repos: " + (data.repos && data.repos.length ? data.repos.join(", ") : "none");
 
   const pricing = data.pricing || {};
-  document.getElementById("stat-or").textContent =
-    pricing.openrouter_key_configured ? "Key Configured" : "Key Not Set";
-  document.getElementById("stat-pricing-cache").textContent =
-    `${pricing.cached_models_count || 0} models cached` +
-    (pricing.cache_age_sec != null ? ` (${Console.fmtDur(pricing.cache_age_sec)} ago)` : "");
+  const modelFields = {
+    opencode: "KB_OPENCODE_MODEL",
+    agy: "KB_AGY_MODEL",
+    claude: "KB_CLAUDE_MODEL",
+  };
+  const configured = pricing.configured || {};
+  const firstModel = (field) => {
+    const items = configured[field];
+    return items && items.length ? items[0] : null;
+  };
+  let entry = firstModel(modelFields[data.agent]);
+  if (!entry) {
+    for (const field of Object.values(modelFields)) {
+      entry = firstModel(field);
+      if (entry) break;
+    }
+  }
+  const fmtRate = (v) => Number(Number(v).toFixed(3)).toString();
+  const pricingEl = document.getElementById("stat-pricing");
+  if (entry && entry.input_per_m != null && entry.output_per_m != null) {
+    pricingEl.textContent =
+      `$${fmtRate(entry.input_per_m)}/M in · $${fmtRate(entry.output_per_m)}/M out`;
+  } else {
+    pricingEl.textContent = "No cached price";
+  }
+
+  const modelName = entry ? entry.model : "no model configured";
+  let pricingHint = modelName;
+  if (pricing.cache_age_sec != null) {
+    pricingHint += ` · ${pricing.cached_models_count || 0} models cached` +
+      ` · ${Console.fmtDur(pricing.cache_age_sec)} ago`;
+  } else {
+    pricingHint += " · no pricing cache";
+  }
+  if (pricing.cache_stale) pricingHint += " · stale";
+  document.getElementById("stat-pricing-hint").textContent = pricingHint;
+
   document.getElementById("stat-uptime").textContent = Console.fmtDur(data.uptime_sec);
   document.getElementById("stat-env-path").textContent = data.env_path || "";
 });

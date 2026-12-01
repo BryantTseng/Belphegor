@@ -235,6 +235,17 @@ _pricing_lock = threading.Lock()
 _pricing_mem_cache: tuple[float, dict[str, tuple[float, float, float, float]]] | None = None
 
 
+def _pricing_cache_ttl(env: dict[str, str] | None = None) -> int:
+    """Return the pricing cache TTL, falling back safely on empty/invalid/negative values."""
+    src = env if env is not None else os.environ
+    raw = str(src.get("KB_PRICING_CACHE_TTL", "") or "").strip()
+    try:
+        ttl = int(raw)
+    except (TypeError, ValueError):
+        return PRICING_CACHE_TTL
+    return ttl if ttl >= 0 else PRICING_CACHE_TTL
+
+
 def _pricing_cache_path(env: dict[str, str] | None = None) -> Path:
     src = env if env is not None else os.environ
     state_root = Path(src.get("KB_STATE_ROOT", "~/.local/share/kb-agent")).expanduser()
@@ -266,6 +277,13 @@ def _parse_openrouter_models(payload: dict) -> dict[str, tuple[float, float, flo
     return rates
 
 
+def _count_pricing_models(table: dict[str, tuple[float, float, float, float]]) -> int:
+    """Count unique canonical model ids, excluding bare-slug aliases of canonical ids."""
+    canonical = {k for k in table if "/" in k}
+    aliases = {k.split("/", 1)[1] for k in canonical}
+    return len(canonical) + sum(1 for k in table if "/" not in k and k not in aliases)
+
+
 def _load_openrouter_pricing(
     env: dict[str, str] | None = None,
     *,
@@ -275,7 +293,7 @@ def _load_openrouter_pricing(
     """Load OpenRouter per-token USD pricing with a 6-hour disk + in-memory cache."""
     global _pricing_mem_cache
     src = env if env is not None else os.environ
-    ttl = int(src.get("KB_PRICING_CACHE_TTL", str(PRICING_CACHE_TTL)) or PRICING_CACHE_TTL)
+    ttl = _pricing_cache_ttl(src)
     url = src.get("KB_PRICING_URL", OPENROUTER_MODELS_URL).strip()
     ts_now = time.time() if now is None else now
     cache_file = _pricing_cache_path(src)

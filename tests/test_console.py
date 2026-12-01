@@ -56,6 +56,14 @@ class TestPageRendering(unittest.TestCase):
         with self.assertRaises(ValueError):
             console.render("does-not-exist")
 
+    def test_overview_uses_model_pricing_card(self):
+        html = console.render("overview")
+        self.assertIn("Model Pricing", html)
+        self.assertIn('id="stat-pricing"', html)
+        self.assertIn('id="stat-pricing-hint"', html)
+        self.assertNotIn("OpenRouter BYOK", html)
+        self.assertNotIn('id="stat-or"', html)
+
 
 class TestDashboardBackCompat(unittest.TestCase):
     def test_dashboard_html_importable_from_ui(self):

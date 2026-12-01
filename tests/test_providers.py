@@ -1491,6 +1491,19 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
             )
             self.assertAlmostEqual(c5 or 0.0, 3.0, places=6)
 
+    def test_invalid_pricing_cache_ttl_does_not_raise(self):
+        from unittest import mock
+        from providers import _load_openrouter_pricing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "KB_STATE_ROOT": tmp,
+                "KB_PRICING_URL": "",
+                "KB_PRICING_CACHE_TTL": "not-a-number",
+            }
+            with mock.patch("providers._pricing_mem_cache", None):
+                self.assertEqual(_load_openrouter_pricing(env), {})
+
     def test_agy_swarm_worker_cost_rollup_from_transcript(self):
         from unittest import mock
 
@@ -1868,6 +1881,7 @@ class TestOpenCodeAgent(unittest.TestCase):
             "PLANKA_API_KEY": "secret-planka",
             "WEBHOOK_SECRET": "secret-webhook",
             "CLAUDE_OAUTH_TOKEN": "secret-claude",
+            "OPENROUTER_API_KEY": "sk-or-os-env-key",
         }
         with mock.patch.dict(os.environ, fake_os_env, clear=True):
             agent = load_agent_provider(
@@ -1881,8 +1895,8 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertIsInstance(agent, OpenCodeAgent)
         self.assertEqual(agent.name, "opencode")
         self.assertFalse(agent.needs_auth_proxy)
-        self.assertEqual(agent.base_env.get("OPENROUTER_API_KEY"), "sk-or-test-key")
-        for secret in ("PLANKA_API_KEY", "WEBHOOK_SECRET", "CLAUDE_OAUTH_TOKEN"):
+        self.assertNotIn("OPENROUTER_API_KEY", agent.base_env)
+        for secret in ("PLANKA_API_KEY", "WEBHOOK_SECRET", "CLAUDE_OAUTH_TOKEN", "OPENROUTER_API_KEY"):
             self.assertNotIn(secret, agent.base_env)
 
     def test_opencode_worker_model_loaded_from_env(self):
@@ -2010,7 +2024,7 @@ class TestOpenCodeAgent(unittest.TestCase):
             agent = OpenCodeAgent(
                 opencode_bin=sys.executable,
                 model="openrouter/anthropic/claude-sonnet-4.6",
-                base_env={"OPENROUTER_API_KEY": "sk-or-test"},
+                base_env={},
             )
             seen_sids: list[str] = []
             seen_subtasks: list[tuple[str, str, bool]] = []

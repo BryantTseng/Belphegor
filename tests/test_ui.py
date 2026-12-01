@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -115,17 +116,20 @@ class TestUiLogsAndPricing(unittest.TestCase):
         fake_table = {
             "google/gemini-2.5-flash": (0.3e-6, 2.5e-6, 0.0, 0.0),
             "anthropic/claude-haiku-5.5": (0.1e-6, 0.5e-6, 0.0, 0.0),
+            "gemini-2.5-flash": (0.3e-6, 2.5e-6, 0.0, 0.0),
+            "claude-haiku-5.5": (0.1e-6, 0.5e-6, 0.0, 0.0),
         }
-        env = {"OPENROUTER_API_KEY": "sk-or-test"}
         settings = {
             "KB_OPENCODE_MODEL": "openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
         }
-        with mock.patch("ui._load_openrouter_pricing", return_value=fake_table):
-            overview = get_pricing_overview(env, settings)
-            models = list_pricing_models(env, query="gemini")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"KB_STATE_ROOT": tmp}
+            with mock.patch("ui._load_openrouter_pricing", return_value=fake_table):
+                overview = get_pricing_overview(env, settings)
+                models = list_pricing_models(env, query="gemini")
 
-        self.assertTrue(overview["openrouter_key_configured"])
-        self.assertNotIn("sk-or-test", json.dumps(overview))
+        self.assertNotIn("openrouter_key_configured", overview)
+        self.assertEqual(overview["cached_models_count"], 2)
         items = overview["configured"]["KB_OPENCODE_MODEL"]
         self.assertEqual(len(items), 2)
         self.assertEqual(items[0]["input_per_m"], 0.3)
@@ -140,9 +144,61 @@ class TestUiLogsAndPricing(unittest.TestCase):
             "deepseek-v4.1-flash": (0.1e-6, 0.2e-6, 0.0, 0.0),
         }
         with mock.patch("ui._load_openrouter_pricing", return_value=fake_table):
-            models = list_pricing_models({"OPENROUTER_API_KEY": "sk-or-test"})
+            models = list_pricing_models({"KB_PRICING_URL": ""})
 
         self.assertEqual([m["openrouter_id"] for m in models], ["openrouter/deepseek/deepseek-v4.1-flash"])
+
+    def test_pricing_overview_without_key_or_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": ""}
+            with mock.patch("providers._pricing_mem_cache", None):
+                overview = get_pricing_overview(env, {})
+
+        self.assertNotIn("openrouter_key_configured", overview)
+        self.assertEqual(overview["cached_models_count"], 0)
+        self.assertIsNone(overview["cache_age_sec"])
+        self.assertIsNone(overview["cache_fetched_at"])
+        self.assertFalse(overview["cache_stale"])
+
+    def test_pricing_overview_stale_cache_uses_fetched_at(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": ""}
+            cache_file = Path(tmp) / "openrouter-pricing-cache.json"
+            fetched_at = int(time.time()) - 100_000
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "fetched_at": fetched_at,
+                        "models": {
+                            "google/gemini-2.5-flash": [0.3e-6, 2.5e-6, 0.0, 0.0],
+                            "gemini-2.5-flash": [0.3e-6, 2.5e-6, 0.0, 0.0],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Fresh file mtime: age must come from fetched_at, not the file timestamp.
+            now = time.time()
+            os.utime(cache_file, (now, now))
+            with mock.patch("providers._pricing_mem_cache", None):
+                overview = get_pricing_overview(env, {})
+
+        self.assertAlmostEqual(overview["cache_age_sec"], 100_000, delta=5)
+        self.assertEqual(overview["cache_fetched_at"], fetched_at)
+        self.assertTrue(overview["cache_stale"])
+        self.assertEqual(overview["cached_models_count"], 1)
+
+    def test_pricing_overview_invalid_ttl_does_not_raise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "KB_STATE_ROOT": tmp,
+                "KB_PRICING_URL": "",
+                "KB_PRICING_CACHE_TTL": "not-a-number",
+            }
+            with mock.patch("providers._pricing_mem_cache", None):
+                overview = get_pricing_overview(env, {})
+
+        self.assertFalse(overview["cache_stale"])
 
     def test_list_opencode_models_parses_local_catalog(self):
         fake = mock.Mock(
