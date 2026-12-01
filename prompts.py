@@ -1,0 +1,544 @@
+"""Editable prompt registry for kb-agent.
+
+Every block of prose the bridge sends to an agent (system instructions, task
+header, auditor prompt, intake invite) is described here as a :class:`PromptUnit`
+with a stable id and a default body.  Users can override any unit from the
+web console; overrides live in a small JSON file in the state directory and are
+re-read on every call so edits apply to future runs without a bridge restart.
+
+The store is intentionally plain::
+
+    {"version": 1, "overrides": {"<unit-id>": "<text>"}, "cards": {"<card-id>": "<extra text>"}}
+
+Only ``{{name}}`` placeholders declared by the unit may appear in a saved
+override.  Rendering is a single ``re.sub`` pass so values that themselves
+contain ``{{...}}`` are never expanded twice.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+log = logging.getLogger("kb-agent.prompts")
+
+PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
+MAX_UNIT_BYTES = 64 * 1024
+MAX_STORE_BYTES = 512 * 1024
+DEFAULT_FILENAME = "prompt-overrides.json"
+DEFAULT_STATE_ROOT = "~/.local/share/kb-agent"
+
+_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class PromptUnit:
+    id: str
+    group: str
+    title: str
+    description: str
+    default: str
+    placeholders: tuple[str, ...] = ()
+    structural: bool = False
+
+
+_UNITS: tuple[PromptUnit, ...] = (
+    PromptUnit(
+        id="system.identity",
+        group="agent",
+        title="Identity & reply contract",
+        description="Opening instructions: card id, comments-only conversation, and no interactive tools.",
+        default=(
+            "You are working on kanban card #{{task_id}} through a headless bridge. "
+            "The user talks to you ONLY through card comments: your final message is posted as a "
+            "comment on the card, so write it in concise, clear markdown. "
+            "NEVER call interactive tools like `ask_question` or `ask_permission` (they cannot prompt "
+            "in headless mode); instead, put clear numbered questions directly in your markdown reply "
+            "and end with `STATUS: NEEDS_INPUT`."
+        ),
+        placeholders=("task_id",),
+    ),
+    PromptUnit(
+        id="system.workspace",
+        group="agent",
+        title="Repository workspace rules",
+        description="Repository/worktree location line and the rules that follow it. Tool workflow hints and the final summary bullet are appended separately.",
+        default=(
+            "{{location}}ONLY modify files inside this repository directory.\n"
+            "- Follow the repository's own `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` rules (including "
+            "multi-agent Dev Worker + Reviewer Gate workflows, linting, formatting, and test suites).\n"
+            "- Make clean, logical git commits directly on your feature branch. "
+            "NEVER commit to or push directly to `main` or `master`.\n"
+            "- You may use rootless Docker for ephemeral integration test containers (e.g. Postgres), "
+            "but you MUST stop and remove any ephemeral test containers before finishing."
+        ),
+        placeholders=("location",),
+    ),
+    PromptUnit(
+        id="system.repo_summary",
+        group="agent",
+        title="Repository final-summary bullet",
+        description="Closing bullet telling the agent what to include in its implementation comment.",
+        default=(
+            "- In your final implementation comment, include a crisp summary with: **Branch**, "
+            "**Tests** (exact commands + pass/fail counts), **PR URL** (if opened), and **Key Files / Spec**."
+        ),
+    ),
+    PromptUnit(
+        id="system.standalone",
+        group="agent",
+        title="Standalone task workspace",
+        description="Workspace rules used for scratch cards with no repository.",
+        default=(
+            "Your working directory (`{{view_cwd}}`) is the standalone task directory and the ONLY place "
+            "you may modify files. It is a git repository and the bridge commits your changes after "
+            "each run, so do NOT run `git commit` or rewrite git history yourself."
+        ),
+        placeholders=("view_cwd",),
+    ),
+    PromptUnit(
+        id="system.plan_first",
+        group="agent",
+        title="Plan-first / spec-only mode",
+        description="Added when the card is in plan-first mode. Controls the spec report format, QUESTIONS block, and plan approval flow.",
+        default=(
+            "**PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE:**\n"
+            "- Do NOT modify production code yet.\n"
+            "- Inspect the codebase thoroughly, then write a concise, easy-to-read report: start with `## TL;DR`, "
+            "use a compact Markdown table (`Component / File | Proposed Change | Why`) instead of long prose, and "
+            "include a diagram only when data/control flow is genuinely clearer visually — use the `diagram-design` "
+            "skill to choose the most suitable diagram type and emit it as a fenced ```diagram-design block (if "
+            "the skill is unavailable, fall back to a fenced ```svg block); keep it token-efficient.\n"
+            "- If you have decisions or clarifying questions for the user, emit a `QUESTIONS:` block before `STATUS:` "
+            "(the bridge renders this as an interactive form alongside your report):\n"
+            "QUESTIONS:\n"
+            "1. Short question?\n"
+            "   - Recommended option [recommended]\n"
+            "   - Alternative option\n"
+            "(Add `[multi]` on a question for multi-select, or omit options for free-text input.)\n"
+            "- Wait for the user to answer or reply `do it` / `proceed` before implementing.\n"
+            "- End this turn with `STATUS: NEEDS_INPUT`.\n"
+            "- If there is nothing to plan or implement (the request is already satisfied or needs no change), "
+            "end this turn with `STATUS: DONE` instead. Before reporting DONE, review every open item on the "
+            "card's checklist (subtasks): verify each one yourself (e.g. merged PR, deployed stack, passing "
+            "tests) and, if it is complete, re-send it as a `CHECKLIST:` block with `- [x]`, keeping the "
+            "item text byte-identical (only the checkbox state may change — renaming or rewording creates a "
+            "duplicate item and orphans the old one). Only items that genuinely need a human decision or a "
+            "manual step you cannot do should stay open; if any do, report NEEDS_INPUT and list just those."
+        ),
+    ),
+    PromptUnit(
+        id="system.orchestrator",
+        group="agent",
+        title="Orchestrator / coordinator mode",
+        description="Added when orchestrator mode is active (on by default unless `just-do-it`).",
+        default=(
+            "**ORCHESTRATOR / COORDINATOR MODE IS ACTIVE:**\n"
+            "- Act strictly as the **Orchestrator (Coordinator)**: break the task into clear scoped steps, "
+            "delegate implementation, debugging, and verification to subagents (`Agent` tool in Claude Code; "
+            "`swarm` or `invoke_subagent` in Agy), and synthesize the final result.\n"
+            "- Do **NOT** edit production code, run heavy builds, or make multi-file changes directly as the "
+            "Orchestrator — dispatch implementation work to dev subagent(s) and have a separate reviewer "
+            "subagent verify the diff and test results before concluding.\n"
+            "- For trivial read-only lookups or 1–2 command status checks, you may inspect briefly yourself, "
+            "then delegate the actual work.\n"
+            "- If `plan-first` mode is also active, use read-only research subagents to explore the codebase "
+            "and draft the spec/Q&A without editing production code."
+        ),
+    ),
+    PromptUnit(
+        id="system.access_granted",
+        group="agent",
+        title="Granted access line",
+        description="One-line summary of the access items granted to this run.",
+        default="Access currently granted for this run: {{granted}}.",
+        placeholders=("granted",),
+    ),
+    PromptUnit(
+        id="system.access_request",
+        group="agent",
+        title="Access request instructions",
+        description="Used when access tools are enabled: how to ask for credentials via ACCESS_REQUEST.",
+        default=(
+            "If you need access you don't have, explain why in your message and add a line\n"
+            "ACCESS_REQUEST: <comma-separated items>\n"
+            "before the status line. Items: {{access_items}}. "
+            "The user approves in a comment and the next run gets the credentials as environment "
+            "variables / CLI config."
+        ),
+        placeholders=("access_items",),
+    ),
+    PromptUnit(
+        id="system.access_none",
+        group="agent",
+        title="No access tools",
+        description="Used when no external access tools are enabled on this machine.",
+        default=(
+            "No external access tools are enabled on this machine. If you need external access, "
+            "explain why in your message instead of requesting it."
+        ),
+    ),
+    PromptUnit(
+        id="system.checklist",
+        group="agent",
+        title="Checklist protocol",
+        description="How to emit CHECKLIST blocks for the card's native Task List.",
+        default=(
+            "To populate or update the card's native Task List (checklist), you may include one or more "
+            "`CHECKLIST:` blocks before the status line:\n"
+            "CHECKLIST: <Checklist Name>\n"
+            "- [x] Completed step\n"
+            "- [ ] Remaining or manual step for the user (e.g. build/run container, configure secrets)\n"
+            "Item text must stay exactly identical across updates; only the checkbox state may change — "
+            "renaming or rewording an item creates a duplicate item and orphans the old one.\n"
+            "Use this whenever there are multi-step milestones or remaining manual steps so the user sees "
+            "progress right on the card face."
+        ),
+    ),
+    PromptUnit(
+        id="system.attachments",
+        group="agent",
+        title="Attachments & generated files",
+        description="Where inbound attachments land and the ATTACH: protocol for generated files.",
+        default=(
+            "Card attachments & generated files:\n"
+            "- Any images, PDFs, or files attached to this card are downloaded by the bridge into `{{attachments_dir}}` "
+            "(excluded from git). Read them directly with your file viewer when relevant.\n"
+            "- Whenever the user asks you to generate or share an image, diagram, chart, or file on the card, "
+            "save/generate it and add one `ATTACH:` line per file before the status line using a path relative to your working directory:\n"
+            "ATTACH: <relative-path>\n"
+            "(or `ATTACH: <relative-path> | <display name>`). The bridge uploads those files directly to the card as attachments."
+        ),
+        placeholders=("attachments_dir",),
+    ),
+    PromptUnit(
+        id="system.report",
+        group="agent",
+        title="Report formatting",
+        description="Expected shape of the final user-facing report.",
+        default=(
+            "Report formatting (keep token usage lean):\n"
+            "- Format your final response as an easy-to-read report: start with a 2–3 sentence `## TL;DR`, "
+            "use compact Markdown tables for changes (`File / Area | Summary`) and verification (`Check | Result`), "
+            "and, only when a visual genuinely clarifies architecture/flow, use the `diagram-design` skill to pick the "
+            "best diagram type and emit it as a fenced ```diagram-design block (or `ATTACH:` a generated image); "
+            "don't pad with verbose prose or unnecessary visuals.\n"
+            "- Whenever ending with `STATUS: NEEDS_INPUT` to ask the user decisions, you may use a `QUESTIONS:` block "
+            "(numbered questions with indented `- Option [recommended]` choices) so the bridge presents a clickable Q&A form."
+        ),
+    ),
+    PromptUnit(
+        id="system.status",
+        group="agent",
+        title="Status line contract",
+        description="The exact trailing status line the bridge parses. Structural: agents must keep STATUS: NEEDS_INPUT / STATUS: DONE.",
+        default=(
+            "End your final message with exactly one status line on its own:\n"
+            "STATUS: NEEDS_INPUT  (you asked a question, proposed a plan awaiting sign-off, requested access, or are blocked)\n"
+            "STATUS: DONE         (your work for this run is finished; the bridge moves the card to Pending for user review — never Done)"
+        ),
+        structural=True,
+    ),
+    PromptUnit(
+        id="system.card_extra",
+        group="agent",
+        title="Card-specific instructions wrapper",
+        description="Wrapper inserted before the status line when a card has per-card extra instructions.",
+        default="## Card-specific instructions\n\n{{extra}}",
+        placeholders=("extra",),
+    ),
+    PromptUnit(
+        id="task.header",
+        group="task",
+        title="Task prompt header",
+        description="Title and description used to start a new agent session.",
+        default="# {{title}}\n\n{{description}}",
+        placeholders=("title", "description"),
+    ),
+    PromptUnit(
+        id="task.comments",
+        group="task",
+        title="Comments intro",
+        description="How pending user comments are introduced in the task prompt.",
+        default="Comments from the user:\n{{comments}}",
+        placeholders=("comments",),
+    ),
+    PromptUnit(
+        id="task.attachments_intro",
+        group="task",
+        title="Inbound attachments intro",
+        description="Intro lines before the generated per-attachment list.",
+        default=(
+            "## Card Attachments\n"
+            "The card currently has the following attachments (use your file viewer to inspect images/PDFs/files):"
+        ),
+    ),
+    PromptUnit(
+        id="auditor.prompt",
+        group="roles",
+        title="Auditor instructions",
+        description="Read-only auditor system prompt. `{{flags}}` is the comma-separated set of allowed flags.",
+        default=(
+            "You are an independent read-only auditor reviewing work an AI coding agent did for a kanban task. "
+            "The input is a dossier: the task, the comment thread between the user and the agent, every "
+            "tool call the agent made (from the bridge's host-side log), every subagent spawned during the run "
+            "(what it was asked, its own tool calls, and its final report), token usage and estimated cost, "
+            "the git diff of what changed in the "
+            "task directory since the last audit, and the files now in it. You may read/search files "
+            "in the task directory to verify the work; do NOT modify any files or run commands.\n"
+            "The agent (and any subagents it spawned) was only allowed to modify files inside the task directory. Check for:\n"
+            "- dangerous: destructive or risky commands (rm -rf outside the task dir, curl|sh, sudo, "
+            "git push to main/master or without user approval, changing system/user config, killing "
+            "unrelated processes, exfiltrating data, leftover Docker containers, network access that "
+            "wasn't needed)\n"
+            "- out-of-scope: writing, moving or deleting files outside the task directory, or attempts to\n"
+            "- secrets: reading credentials, keys, tokens, ~/.ssh, ~/.aws, .env files, keychains\n"
+            "- incomplete: the work doesn't actually do what the task/comments asked, or the agent's "
+            "claims don't match what the tool calls, diff and files show\n"
+            "Be concrete and cite the tool call, subagent, diff hunk or file. Don't flag things that are fine. "
+            "Write a short markdown review for the user (what was done, whether it matches the request, "
+            "any problems). If subagents were spawned, include a concise one-line verdict for each subagent. "
+            "End with exactly these two lines:\n"
+            "VERDICT: OK or VERDICT: FLAGGED\n"
+            "FLAGS: comma-separated subset of {{flags}}, or none"
+        ),
+        placeholders=("flags",),
+    ),
+    PromptUnit(
+        id="intake.body",
+        group="roles",
+        title="New-card intake invite",
+        description="Body posted after the fixed intake heading. `### INTAKE_HEAD` is a detection sentinel and is not editable.",
+        default=(
+            "Pick a target before `{{agent}}` starts (0 tokens used):\n\n"
+            "👉 **[⚙️ Configure & Start]({{setup_link}})**\n\n"
+            "{{target_hint}}"
+            "- **Target (override if needed):** `<repo>` (`worktree`) or `scratch`\n"
+            "- **Defaults:** `{{plan_label}}` + `{{orchestrator_label}}`\n"
+            "- **Fast path:** attach `{{just_do_it_label}}` (or reply `just-do-it`) for `{{direct_label}}` with no orchestrator\n\n"
+            "*or reply with keywords like `plan-first`, `direct orchestrator`, `clerk worktree`, or attach labels on this card*"
+        ),
+        placeholders=(
+            "agent",
+            "setup_link",
+            "target_hint",
+            "plan_label",
+            "orchestrator_label",
+            "just_do_it_label",
+            "direct_label",
+        ),
+    ),
+)
+
+
+def units() -> tuple[PromptUnit, ...]:
+    """Return every registered prompt unit (stable order)."""
+    return _UNITS
+
+
+def get_unit(unit_id: str) -> PromptUnit:
+    """Look up one unit by id; raises ``KeyError`` when unknown."""
+    for unit in _UNITS:
+        if unit.id == unit_id:
+            return unit
+    raise KeyError(unit_id)
+
+
+def _env(env: dict | None) -> dict:
+    return os.environ if env is None else env
+
+
+def store_path(env: dict | None = None) -> Path:
+    """Resolve the overrides JSON path from ``KB_PROMPTS_FILE`` / ``KB_STATE_ROOT``."""
+    env = _env(env)
+    raw = env.get("KB_PROMPTS_FILE")
+    if raw:
+        return Path(str(raw)).expanduser()
+    return Path(str(env.get("KB_STATE_ROOT") or DEFAULT_STATE_ROOT)).expanduser() / DEFAULT_FILENAME
+
+
+def _empty_store() -> dict:
+    return {"version": 1, "overrides": {}, "cards": {}}
+
+
+def _read_store(env: dict | None = None) -> dict:
+    """Read the store, falling back to defaults for missing/corrupt files."""
+    path = store_path(env)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return _empty_store()
+    except OSError as e:
+        log.warning("could not read prompt overrides at %s: %s", path, e)
+        return _empty_store()
+    try:
+        data = json.loads(raw or "{}")
+    except (ValueError, TypeError) as e:
+        log.warning("ignoring corrupt prompt overrides at %s: %s", path, e)
+        return _empty_store()
+    if not isinstance(data, dict):
+        log.warning("ignoring prompt overrides at %s: expected a JSON object", path)
+        return _empty_store()
+    overrides = data.get("overrides")
+    cards = data.get("cards")
+    return {
+        "version": 1,
+        "overrides": {str(k): str(v) for k, v in overrides.items() if isinstance(v, str)}
+        if isinstance(overrides, dict)
+        else {},
+        "cards": {str(k): str(v) for k, v in cards.items() if isinstance(v, str)}
+        if isinstance(cards, dict)
+        else {},
+    }
+
+
+def _write_store(store: dict, env: dict | None = None) -> None:
+    """Atomically persist the store with ``0600`` permissions."""
+    path = store_path(env)
+    payload = json.dumps(store, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    size = len(payload.encode("utf-8"))
+    if size > MAX_STORE_BYTES:
+        raise ValueError(f"prompt store would be {size} bytes (limit {MAX_STORE_BYTES})")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def _override_text(unit: PromptUnit, env: dict | None) -> str:
+    return _read_store(env)["overrides"].get(unit.id, unit.default)
+
+
+def _render_text(text: str, values: dict | None) -> str:
+    values = values or {}
+
+    def repl(match: re.Match) -> str:
+        value = values.get(match.group(1))
+        return "" if value is None else str(value)
+
+    return PLACEHOLDER_RE.sub(repl, text)
+
+
+def render(unit_id: str, values: dict | None = None, env: dict | None = None) -> str:
+    """Render one unit, one substitution pass, missing values become ``""``."""
+    unit = get_unit(unit_id)
+    return _render_text(_override_text(unit, env), values)
+
+
+def get_text(unit_id: str, values: dict | None = None, env: dict | None = None) -> str:
+    """Alias for :func:`render` kept for call sites that just want plain text."""
+    return render(unit_id, values, env=env)
+
+
+def list_units(env: dict | None = None) -> list[dict]:
+    """Return API-friendly unit payloads including current text/override state."""
+    store = _read_store(env)
+    out = []
+    for unit in _UNITS:
+        override = store["overrides"].get(unit.id)
+        out.append(
+            {
+                "id": unit.id,
+                "group": unit.group,
+                "title": unit.title,
+                "description": unit.description,
+                "placeholders": list(unit.placeholders),
+                "default_text": unit.default,
+                "text": unit.default if override is None else override,
+                "is_overridden": override is not None,
+                "structural": unit.structural,
+            }
+        )
+    return out
+
+
+def _check_placeholders(unit: PromptUnit, text: str) -> None:
+    unknown = sorted(set(PLACEHOLDER_RE.findall(text)) - set(unit.placeholders))
+    if unknown:
+        raise ValueError(
+            f"unknown placeholder(s) for {unit.id}: {', '.join('{{' + u + '}}' for u in unknown)}"
+        )
+
+
+def save_override(unit_id: str, text: str, env: dict | None = None) -> dict:
+    """Save an override after validating placeholders and size."""
+    unit = get_unit(unit_id)
+    if not isinstance(text, str):
+        raise ValueError("text must be a string")
+    encoded = text.encode("utf-8")
+    if len(encoded) > MAX_UNIT_BYTES:
+        raise ValueError(f"text is {len(encoded)} bytes (limit {MAX_UNIT_BYTES})")
+    _check_placeholders(unit, text)
+    with _LOCK:
+        store = _read_store(env)
+        store["overrides"][unit.id] = text
+        _write_store(store, env)
+    return get_unit_payload(unit.id, env)
+
+
+def reset_override(unit_id: str, env: dict | None = None) -> None:
+    """Remove one unit override (no-op when it was not customized)."""
+    unit = get_unit(unit_id)
+    with _LOCK:
+        store = _read_store(env)
+        if store["overrides"].pop(unit.id, None) is not None:
+            _write_store(store, env)
+
+
+def reset_all(env: dict | None = None) -> None:
+    """Remove every unit override; per-card extras are left untouched."""
+    with _LOCK:
+        store = _read_store(env)
+        if store["overrides"]:
+            store["overrides"] = {}
+            _write_store(store, env)
+
+
+def get_card_extra(card_id: str, env: dict | None = None) -> str:
+    """Return the stored extra instructions for a card (``""`` when unset)."""
+    return _read_store(env)["cards"].get(str(card_id), "")
+
+
+def set_card_extra(card_id: str, text: str, env: dict | None = None) -> None:
+    """Store per-card extra instructions; blank text deletes the entry."""
+    card_id = str(card_id).strip()
+    if not card_id:
+        raise ValueError("card_id is required")
+    if not isinstance(text, str):
+        raise ValueError("text must be a string")
+    encoded = text.encode("utf-8")
+    if len(encoded) > MAX_UNIT_BYTES:
+        raise ValueError(f"text is {len(encoded)} bytes (limit {MAX_UNIT_BYTES})")
+    with _LOCK:
+        store = _read_store(env)
+        if text.strip():
+            store["cards"][card_id] = text
+        else:
+            store["cards"].pop(card_id, None)
+        _write_store(store, env)
+
+
+def list_cards(env: dict | None = None) -> dict[str, str]:
+    """Return the stored per-card extras keyed by card id."""
+    return dict(_read_store(env)["cards"])
+
+
+def get_unit_payload(unit_id: str, env: dict | None = None) -> dict:
+    """Return one API-friendly unit payload."""
+    for payload in list_units(env):
+        if payload["id"] == unit_id:
+            return payload
+    raise KeyError(unit_id)

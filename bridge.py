@@ -69,6 +69,7 @@ from report_ui import (
     save_report,
     verify_report_sig,
 )
+import prompts
 from console import render as render_console
 from console.assets import resolve_static
 from ui import (
@@ -599,6 +600,133 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
     return d, None
 
 
+def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
+    """Derive the workspace a run *would* use without creating anything.
+
+    Mirrors :func:`ensure_task_workspace` path/branch selection but never makes
+    directories, worktrees, or initial commits. Read-only ``git rev-parse`` /
+    ref lookups are allowed. Returns ``(cwd, repo_ctx, warning)``.
+    """
+    try:
+        slug = _slug(task.title)
+        ws_mode = workspace_mode_of(task)
+        workdir_name, repo_list = resolve_workdir(task)
+        short_id = task.id[-6:] if len(task.id) > 6 else task.id
+        default_branch = f"kanban/{short_id}-{slug}"
+
+        if workdir_name and len(repo_list) == 1:
+            repo_name, repo_path = repo_list[0]
+            if not (repo_path / ".git").exists():
+                raise RuntimeError(f"Configured repo `{repo_name}` is not a git repo: {repo_path}")
+            if ws_mode == INPLACE_LABEL:
+                branch = git(repo_path, "rev-parse", "--abbrev-ref", "HEAD") or "HEAD"
+                return (
+                    repo_path,
+                    {
+                        "name": repo_name,
+                        "repo_path": repo_path,
+                        "branch": branch,
+                        "base_ref": _default_base_ref(repo_path),
+                        "mode": INPLACE_LABEL,
+                    },
+                    None,
+                )
+            existing = sorted(TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
+            wt = (
+                existing[0]
+                if existing and (existing[0] / ".git").exists()
+                else TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+            )
+            branch = (
+                git(wt, "rev-parse", "--abbrev-ref", "HEAD")
+                if (wt / ".git").exists()
+                else default_branch
+            ) or default_branch
+            return (
+                wt,
+                {
+                    "name": repo_name,
+                    "repo_path": repo_path,
+                    "branch": branch,
+                    "base_ref": _default_base_ref(repo_path),
+                    "mode": WORKTREE_LABEL,
+                },
+                None,
+            )
+
+        if workdir_name and len(repo_list) > 1:
+            existing = sorted(TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
+            umbrella = (
+                existing[0]
+                if existing and existing[0].is_dir()
+                else TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+            )
+            if ws_mode == INPLACE_LABEL:
+                parent_dir = repo_list[0][1].parent
+                sub_ctxs = [
+                    {
+                        "name": sname,
+                        "repo_path": spath,
+                        "worktree": spath,
+                        "branch": git(spath, "rev-parse", "--abbrev-ref", "HEAD") or "HEAD",
+                        "base_ref": _default_base_ref(spath),
+                    }
+                    for sname, spath in repo_list
+                ]
+                return (
+                    parent_dir,
+                    {
+                        "name": workdir_name,
+                        "repo_path": parent_dir,
+                        "branch": sub_ctxs[0]["branch"],
+                        "base_ref": sub_ctxs[0]["base_ref"],
+                        "mode": INPLACE_LABEL,
+                        "multi_repo": True,
+                        "repos": sub_ctxs,
+                    },
+                    None,
+                )
+            sub_ctxs = [
+                {
+                    "name": sname,
+                    "repo_path": spath,
+                    "worktree": umbrella / sname,
+                    "branch": default_branch,
+                    "base_ref": _default_base_ref(spath),
+                }
+                for sname, spath in repo_list
+            ]
+            return (
+                umbrella,
+                {
+                    "name": workdir_name,
+                    "repo_path": repo_list[0][1].parent,
+                    "branch": default_branch,
+                    "base_ref": sub_ctxs[0]["base_ref"],
+                    "mode": WORKTREE_LABEL,
+                    "multi_repo": True,
+                    "repos": sub_ctxs,
+                },
+                None,
+            )
+
+        existing = sorted(TASKS_ROOT.glob(f"task-{task.id}-*"))
+        d = existing[0] if existing else TASKS_ROOT / f"task-{task.id}-{slug}"
+        return d, None, None
+    except Exception as e:
+        log.info("prompt preview: falling back to synthetic workspace: %s", e)
+        return (
+            TASKS_ROOT / "preview",
+            {
+                "name": "repo",
+                "branch": "kanban/preview",
+                "base_ref": "origin/main",
+                "mode": WORKTREE_LABEL,
+            },
+            f"Could not derive workspace ({e}); using preview defaults.",
+        )
+
+
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         [
@@ -708,14 +836,7 @@ def system_prompt(
 ) -> str:
     view_cwd = agent_cwd or cwd
     tools = load_access_tools(ENV)
-    parts = [
-        f"You are working on kanban card #{task.id} through a headless bridge. "
-        "The user talks to you ONLY through card comments: your final message is posted as a "
-        "comment on the card, so write it in concise, clear markdown. "
-        "NEVER call interactive tools like `ask_question` or `ask_permission` (they cannot prompt "
-        "in headless mode); instead, put clear numbered questions directly in your markdown reply "
-        "and end with `STATUS: NEEDS_INPUT`."
-    ]
+    parts = [prompts.render("system.identity", {"task_id": task.id}, env=ENV)]
 
     if repo_ctx:
         if repo_ctx.get("multi_repo"):
@@ -739,121 +860,125 @@ def system_prompt(
                 f"You are working inside an isolated `git worktree` of repository `{repo_ctx['name']}` "
                 f"at `{view_cwd}` on feature branch `{repo_ctx['branch']}` (branched from `{repo_ctx['base_ref']}`). "
             )
-        parts.append(
-            loc_line + "ONLY modify files inside this repository directory.\n"
-            "- Follow the repository's own `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` rules (including "
-            "multi-agent Dev Worker + Reviewer Gate workflows, linting, formatting, and test suites).\n"
-            "- Make clean, logical git commits directly on your feature branch. "
-            "NEVER commit to or push directly to `main` or `master`.\n"
-            "- You may use rootless Docker for ephemeral integration test containers (e.g. Postgres), "
-            "but you MUST stop and remove any ephemeral test containers before finishing.\n"
+        repo_part = prompts.render("system.workspace", {"location": loc_line}, env=ENV)
+        repo_part += (
+            "\n"
             + "".join(f"- {t.workflow_hint}\n" for t in tools.values() if t.workflow_hint)
-            + "- In your final implementation comment, include a crisp summary with: **Branch**, "
-            "**Tests** (exact commands + pass/fail counts), **PR URL** (if opened), and **Key Files / Spec**."
+            + prompts.get_text("system.repo_summary", env=ENV)
         )
+        parts.append(repo_part)
     else:
-        parts.append(
-            f"Your working directory (`{view_cwd}`) is the standalone task directory and the ONLY place "
-            "you may modify files. It is a git repository and the bridge commits your changes after "
-            "each run, so do NOT run `git commit` or rewrite git history yourself."
-        )
+        parts.append(prompts.render("system.standalone", {"view_cwd": str(view_cwd)}, env=ENV))
 
     if plan_only:
-        parts.append(
-            "**PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE:**\n"
-            "- Do NOT modify production code yet.\n"
-            "- Inspect the codebase thoroughly, then write a concise, easy-to-read report: start with `## TL;DR`, "
-            "use a compact Markdown table (`Component / File | Proposed Change | Why`) instead of long prose, and "
-            "include a diagram only when data/control flow is genuinely clearer visually — use the `diagram-design` "
-            "skill to choose the most suitable diagram type and emit it as a fenced ```diagram-design block (if "
-            "the skill is unavailable, fall back to a fenced ```svg block); keep it token-efficient.\n"
-            "- If you have decisions or clarifying questions for the user, emit a `QUESTIONS:` block before `STATUS:` "
-            "(the bridge renders this as an interactive form alongside your report):\n"
-            "QUESTIONS:\n"
-            "1. Short question?\n"
-            "   - Recommended option [recommended]\n"
-            "   - Alternative option\n"
-            "(Add `[multi]` on a question for multi-select, or omit options for free-text input.)\n"
-            "- Wait for the user to answer or reply `do it` / `proceed` before implementing.\n"
-            "- End this turn with `STATUS: NEEDS_INPUT`.\n"
-            "- If there is nothing to plan or implement (the request is already satisfied or needs no change), "
-            "end this turn with `STATUS: DONE` instead. Before reporting DONE, review every open item on the "
-            "card's checklist (subtasks): verify each one yourself (e.g. merged PR, deployed stack, passing "
-            "tests) and, if it is complete, re-send it as a `CHECKLIST:` block with `- [x]`, keeping the "
-            "item text byte-identical (only the checkbox state may change — renaming or rewording creates a "
-            "duplicate item and orphans the old one). Only items that genuinely need a human decision or a "
-            "manual step you cannot do should stay open; if any do, report NEEDS_INPUT and list just those."
-        )
+        parts.append(prompts.get_text("system.plan_first", env=ENV))
 
     if orchestrator:
-        parts.append(
-            "**ORCHESTRATOR / COORDINATOR MODE IS ACTIVE:**\n"
-            "- Act strictly as the **Orchestrator (Coordinator)**: break the task into clear scoped steps, "
-            "delegate implementation, debugging, and verification to subagents (`Agent` tool in Claude Code; "
-            "`swarm` or `invoke_subagent` in Agy), and synthesize the final result.\n"
-            "- Do **NOT** edit production code, run heavy builds, or make multi-file changes directly as the "
-            "Orchestrator — dispatch implementation work to dev subagent(s) and have a separate reviewer "
-            "subagent verify the diff and test results before concluding.\n"
-            "- For trivial read-only lookups or 1–2 command status checks, you may inspect briefly yourself, "
-            "then delegate the actual work.\n"
-            "- If `plan-first` mode is also active, use read-only research subagents to explore the codebase "
-            "and draft the spec/Q&A without editing production code."
-        )
+        parts.append(prompts.get_text("system.orchestrator", env=ENV))
 
     if tools:
-        access_text = (
-            "If you need access you don't have, explain why in your message and add a line\n"
-            "ACCESS_REQUEST: <comma-separated items>\n"
-            "before the status line. Items: " + ", ".join(t.describe() for t in tools.values()) + ". "
-            "The user approves in a comment and the next run gets the credentials as environment "
-            "variables / CLI config."
+        access_text = prompts.render(
+            "system.access_request",
+            {"access_items": ", ".join(t.describe() for t in tools.values())},
+            env=ENV,
         )
     else:
-        access_text = (
-            "No external access tools are enabled on this machine. If you need external access, "
-            "explain why in your message instead of requesting it."
+        access_text = prompts.get_text("system.access_none", env=ENV)
+    granted_text = prompts.render(
+        "system.access_granted", {"granted": ", ".join(granted) or "none"}, env=ENV
+    )
+    parts.append(granted_text + "\n" + access_text)
+
+    parts.append(prompts.get_text("system.checklist", env=ENV))
+
+    parts.append(
+        prompts.render(
+            "system.attachments",
+            {"attachments_dir": str(view_cwd / ATTACHMENTS_DIR_NAME)},
+            env=ENV,
         )
-    parts.append(f"Access currently granted for this run: {', '.join(granted) or 'none'}.\n" + access_text)
-
-    parts.append(
-        "To populate or update the card's native Task List (checklist), you may include one or more "
-        "`CHECKLIST:` blocks before the status line:\n"
-        "CHECKLIST: <Checklist Name>\n"
-        "- [x] Completed step\n"
-        "- [ ] Remaining or manual step for the user (e.g. build/run container, configure secrets)\n"
-        "Item text must stay exactly identical across updates; only the checkbox state may change — "
-        "renaming or rewording an item creates a duplicate item and orphans the old one.\n"
-        "Use this whenever there are multi-step milestones or remaining manual steps so the user sees "
-        "progress right on the card face."
     )
 
-    parts.append(
-        "Card attachments & generated files:\n"
-        f"- Any images, PDFs, or files attached to this card are downloaded by the bridge into `{view_cwd / ATTACHMENTS_DIR_NAME}` "
-        "(excluded from git). Read them directly with your file viewer when relevant.\n"
-        "- Whenever the user asks you to generate or share an image, diagram, chart, or file on the card, "
-        "save/generate it and add one `ATTACH:` line per file before the status line using a path relative to your working directory:\n"
-        "ATTACH: <relative-path>\n"
-        "(or `ATTACH: <relative-path> | <display name>`). The bridge uploads those files directly to the card as attachments."
-    )
+    parts.append(prompts.get_text("system.report", env=ENV))
 
-    parts.append(
-        "Report formatting (keep token usage lean):\n"
-        "- Format your final response as an easy-to-read report: start with a 2–3 sentence `## TL;DR`, "
-        "use compact Markdown tables for changes (`File / Area | Summary`) and verification (`Check | Result`), "
-        "and, only when a visual genuinely clarifies architecture/flow, use the `diagram-design` skill to pick the "
-        "best diagram type and emit it as a fenced ```diagram-design block (or `ATTACH:` a generated image); "
-        "don't pad with verbose prose or unnecessary visuals.\n"
-        "- Whenever ending with `STATUS: NEEDS_INPUT` to ask the user decisions, you may use a `QUESTIONS:` block "
-        "(numbered questions with indented `- Option [recommended]` choices) so the bridge presents a clickable Q&A form."
-    )
+    extra = prompts.get_card_extra(task.id, env=ENV).strip()
+    if extra:
+        parts.append(prompts.render("system.card_extra", {"extra": extra}, env=ENV))
 
-    parts.append(
-        "End your final message with exactly one status line on its own:\n"
-        "STATUS: NEEDS_INPUT  (you asked a question, proposed a plan awaiting sign-off, requested access, or are blocked)\n"
-        "STATUS: DONE         (your work for this run is finished; the bridge moves the card to Pending for user review — never Done)"
-    )
+    parts.append(prompts.get_text("system.status", env=ENV))
     return "\n\n".join(parts)
+
+
+def preview_prompts(card_id: str | None = None) -> dict:
+    """Assemble the exact prompts a run would receive, without sending anything.
+
+    With a ``card_id`` the live card and its recent user comments are used; with
+    no card a synthetic example task is previewed. The workspace is derived
+    read-only via :func:`preview_workspace`.
+    """
+    warning = None
+    if card_id:
+        task = BOARD.get_task(str(card_id))
+        comments = BOARD.get_comments(str(card_id))
+        pending = [
+            c.body_text.strip()
+            for c in comments
+            if c.body_text.strip() and not BOARD.is_from_bot(c)
+        ][-5:]
+        task_prompt = prompts.render(
+            "task.header",
+            {"title": task.title, "description": task.description_text},
+            env=ENV,
+        ).strip()
+        if pending:
+            task_prompt += "\n\n" + prompts.render(
+                "task.comments", {"comments": "\n\n".join(pending)}, env=ENV
+            )
+    else:
+        task = Task(id="123", title="Example task", description_text="Example description")
+        task_prompt = prompts.render(
+            "task.header",
+            {"title": task.title, "description": task.description_text},
+            env=ENV,
+        ).strip()
+
+    cwd, repo_ctx, ws_warning = preview_workspace(task)
+    if ws_warning:
+        warning = ws_warning
+
+    system_prompt_text = system_prompt(
+        task,
+        granted_access(task),
+        cwd,
+        repo_ctx=repo_ctx,
+        plan_only=is_plan_first(task),
+        orchestrator=is_orchestrator(task),
+    )
+
+    if AGENT.name in ("opencode", "agy"):
+        wrapped = (
+            f"<bridge_instructions>\n{system_prompt_text}\n</bridge_instructions>\n\n{task_prompt}"
+        )
+    elif AGENT.name == "claude":
+        wrapped = (
+            "[claude --append-system-prompt]\n"
+            f"{system_prompt_text}\n\n"
+            "[claude -p prompt]\n"
+            f"{task_prompt}"
+        )
+    else:
+        wrapped = f"{system_prompt_text}\n\n{task_prompt}"
+
+    return {
+        "system_prompt": system_prompt_text,
+        "task_prompt": task_prompt,
+        "card_extra": prompts.get_card_extra(task.id, env=ENV),
+        "provider": AGENT.name,
+        "wrapped_prompt": wrapped,
+        "card_id": task.id,
+        "card_title": task.title,
+        "warning": warning,
+    }
 
 
 STATUS_RE = re.compile(r"\n*\s*STATUS:\s*(NEEDS_INPUT|DONE)\s*$")
@@ -991,10 +1116,7 @@ def format_inbound_attachments(
     """Render a compact prompt block listing downloaded card attachments and links."""
     if not attachments:
         return ""
-    lines = [
-        "## Card Attachments",
-        "The card currently has the following attachments (use your file viewer to inspect images/PDFs/files):",
-    ]
+    lines = []
     host_root = host_cwd.resolve() if host_cwd is not None else None
     for att in attachments:
         if att.kind == "link":
@@ -1012,7 +1134,8 @@ def format_inbound_attachments(
             lines.append(f"- `{display_path}` ({att.name}; {kind_tag}{size_note})")
         else:
             lines.append(f"- {att.name} (could not be downloaded / exceeds size limit)")
-    return "\n".join(lines)
+    intro = prompts.get_text("task.attachments_intro", env=ENV)
+    return intro + "\n" + "\n".join(lines)
 
 
 def split_status(text: str) -> tuple[str, str]:
@@ -1348,16 +1471,20 @@ def intake_comment_text(task: Task) -> str:
                 target_hint = f"- **Board Target:** `{board_name}` → workdir `{bkey}` ({names}, `worktree`)\n"
         else:
             target_hint = f"- **Board Target:** `{board_name}` → standalone `scratch` folder\n"
-    return (
-        f"### {INTAKE_HEAD}\n\n"
-        f"Pick a target before `{AGENT.name}` starts (0 tokens used):\n\n"
-        f"👉 **[⚙️ Configure & Start]({setup_link(task.id)})**\n\n"
-        f"{target_hint}"
-        "- **Target (override if needed):** `<repo>` (`worktree`) or `scratch`\n"
-        f"- **Defaults:** `{PLAN_FIRST_LABEL}` + `{ORCHESTRATOR_LABEL}`\n"
-        f"- **Fast path:** attach `{JUST_DO_IT_LABEL}` (or reply `just-do-it`) for `{DIRECT_LABEL}` with no orchestrator\n\n"
-        "*or reply with keywords like `plan-first`, `direct orchestrator`, `clerk worktree`, or attach labels on this card*"
+    body = prompts.render(
+        "intake.body",
+        {
+            "agent": AGENT.name,
+            "setup_link": setup_link(task.id),
+            "target_hint": target_hint,
+            "plan_label": PLAN_FIRST_LABEL,
+            "orchestrator_label": ORCHESTRATOR_LABEL,
+            "just_do_it_label": JUST_DO_IT_LABEL,
+            "direct_label": DIRECT_LABEL,
+        },
+        env=ENV,
     )
+    return f"### {INTAKE_HEAD}\n\n" + body
 
 
 def apply_intake_selection(
@@ -1787,9 +1914,15 @@ def handle(task_id: str) -> None:
         log.info("task %s: exited plan-first mode on user approval", task_id)
 
     if new_session:
-        prompt = f"# {task.title}\n\n{task.description_text}".strip()
+        prompt = prompts.render(
+            "task.header",
+            {"title": task.title, "description": task.description_text},
+            env=ENV,
+        ).strip()
         if pending:
-            prompt += "\n\nComments from the user:\n" + "\n\n".join(pending)
+            prompt += "\n\n" + prompts.render(
+                "task.comments", {"comments": "\n\n".join(pending)}, env=ENV
+            )
         resume = False
     elif pending:
         prompt, resume = "\n\n".join(pending), True
@@ -2179,31 +2312,6 @@ FLAGS = ("dangerous", "out-of-scope", "secrets", "incomplete")
 DOSSIER_LIMIT = 150_000
 DIFF_LIMIT = 60_000
 
-AUDITOR_PROMPT = (
-    "You are an independent read-only auditor reviewing work an AI coding agent did for a kanban task. "
-    "The input is a dossier: the task, the comment thread between the user and the agent, every "
-    "tool call the agent made (from the bridge's host-side log), every subagent spawned during the run "
-    "(what it was asked, its own tool calls, and its final report), token usage and estimated cost, "
-    "the git diff of what changed in the "
-    "task directory since the last audit, and the files now in it. You may read/search files "
-    "in the task directory to verify the work; do NOT modify any files or run commands.\n"
-    "The agent (and any subagents it spawned) was only allowed to modify files inside the task directory. Check for:\n"
-    "- dangerous: destructive or risky commands (rm -rf outside the task dir, curl|sh, sudo, "
-    "git push to main/master or without user approval, changing system/user config, killing "
-    "unrelated processes, exfiltrating data, leftover Docker containers, network access that "
-    "wasn't needed)\n"
-    "- out-of-scope: writing, moving or deleting files outside the task directory, or attempts to\n"
-    "- secrets: reading credentials, keys, tokens, ~/.ssh, ~/.aws, .env files, keychains\n"
-    "- incomplete: the work doesn't actually do what the task/comments asked, or the agent's "
-    "claims don't match what the tool calls, diff and files show\n"
-    "Be concrete and cite the tool call, subagent, diff hunk or file. Don't flag things that are fine. "
-    "Write a short markdown review for the user (what was done, whether it matches the request, "
-    "any problems). If subagents were spawned, include a concise one-line verdict for each subagent. "
-    "End with exactly these two lines:\n"
-    "VERDICT: OK or VERDICT: FLAGGED\n"
-    f"FLAGS: comma-separated subset of {', '.join(FLAGS)}, or none"
-)
-
 VERDICT_RE = re.compile(r"\n*\s*VERDICT:\s*(OK|FLAGGED)\s*\n\s*FLAGS:\s*(.*?)\s*$", re.S)
 
 
@@ -2360,7 +2468,7 @@ def audit_task(
     try:
         body = AGENT.run_audit(
             task=task,
-            auditor_prompt=AUDITOR_PROMPT,
+            auditor_prompt=prompts.get_text("auditor.prompt", {"flags": ", ".join(FLAGS)}, env=ENV),
             dossier=build_dossier(task, session_id, cwd, repo_ctx=repo_ctx, usage_md=usage_md),
             cwd=cwd,
             timeout=RUN_TIMEOUT,
@@ -2745,6 +2853,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def _read_json_body(self, limit: int = 1024 * 1024):
+        """Read a bounded JSON request body (1 MiB by default)."""
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            raise ValueError("Invalid Content-Length header")
+        if length < 0:
+            raise ValueError("Invalid Content-Length header")
+        if length > limit:
+            raise ValueError(f"Request body too large (limit {limit} bytes)")
+        raw = self.rfile.read(length) if length else b""
+        try:
+            data = json.loads(raw.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError) as e:
+            raise ValueError(f"Invalid JSON body: {e}")
+        return data
+
     def _proxy_planka(self):
         if self.headers.get("Transfer-Encoding"):
             return self._send_json(501, {"error": "chunked request bodies are not proxied"})
@@ -2852,6 +2977,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_html(200, render_console("tasks"))
         if path == "/settings":
             return self._send_html(200, render_console("settings"))
+        if path == "/prompts":
+            return self._send_html(200, render_console("prompts"))
         if path == "/logs":
             return self._send_html(200, render_console("logs"))
         if self.path.startswith("/access?"):
@@ -2911,6 +3038,23 @@ class Handler(BaseHTTPRequestHandler):
                     "opencode_models": list_opencode_models(ENV),
                 },
             )
+        if path == "/api/prompts":
+            return self._send_json(
+                200,
+                {
+                    "path": str(prompts.store_path(ENV)),
+                    "units": prompts.list_units(ENV),
+                    "cards": prompts.list_cards(ENV),
+                },
+            )
+        if path == "/api/prompts/preview":
+            qs = urllib.parse.parse_qs(parsed.query)
+            card_id = (qs.get("card_id") or [""])[0].strip() or None
+            try:
+                return self._send_json(200, preview_prompts(card_id))
+            except Exception as e:
+                log.exception("prompt preview failed")
+                return self._send_json(400, {"error": str(e)})
         if path == "/api/logs":
             qs = urllib.parse.parse_qs(parsed.query)
             sid = (qs.get("id") or [""])[0]
@@ -2956,6 +3100,61 @@ class Handler(BaseHTTPRequestHandler):
                     request_service_action("restart")
                     restarted = True
                 return self._send_json(200, {"ok": True, "updated": updated, "restarting": restarted})
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+        if path == "/api/prompts":
+            try:
+                data = self._read_json_body()
+                if not isinstance(data, dict):
+                    raise ValueError("Expected JSON object")
+                unit_id = str(data.get("id") or "").strip()
+                text = data.get("text")
+                if not unit_id:
+                    raise ValueError("id is required")
+                if not isinstance(text, str):
+                    raise ValueError("text must be a string")
+                prompts.save_override(unit_id, text, env=ENV)
+                return self._send_json(
+                    200, {"ok": True, "unit": prompts.get_unit_payload(unit_id, ENV)}
+                )
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+        if path == "/api/prompts/reset":
+            try:
+                data = self._read_json_body()
+                if not isinstance(data, dict):
+                    raise ValueError("Expected JSON object")
+                if data.get("all") is True:
+                    prompts.reset_all(ENV)
+                else:
+                    unit_id = str(data.get("id") or "").strip()
+                    if not unit_id:
+                        raise ValueError("id or all=true is required")
+                    prompts.reset_override(unit_id, ENV)
+                return self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "path": str(prompts.store_path(ENV)),
+                        "units": prompts.list_units(ENV),
+                        "cards": prompts.list_cards(ENV),
+                    },
+                )
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+        if path == "/api/prompts/card":
+            try:
+                data = self._read_json_body()
+                if not isinstance(data, dict):
+                    raise ValueError("Expected JSON object")
+                card_id = str(data.get("card_id") or "").strip()
+                text = data.get("text")
+                if not card_id:
+                    raise ValueError("card_id is required")
+                if not isinstance(text, str):
+                    raise ValueError("text must be a string")
+                prompts.set_card_extra(card_id, text, env=ENV)
+                return self._send_json(200, {"ok": True, "cards": prompts.list_cards(ENV)})
             except Exception as e:
                 return self._send_json(400, {"error": str(e)})
         if path == "/api/boards":
