@@ -132,10 +132,12 @@ class TestMultiBoardRouting(unittest.TestCase):
     def test_missing_execution_mode_still_triggers_intake_with_board_hint(self):
         task = Task(id="c5", title="New feature", project_name="clerk", labels=[Label(id="1", title="agy")])
         with (
+            tempfile.TemporaryDirectory() as prompt_dir,
             mock.patch.object(bridge, "discover_repos", return_value=self.repos),
             mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(bridge, "BOARD", self.mock_board, create=True),
             mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+            mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(Path(prompt_dir) / "prompts.json")}),
         ):
             # Execution mode now defaults to plan-first, so a repo board needs no intake.
             self.assertFalse(bridge.needs_intake(task))

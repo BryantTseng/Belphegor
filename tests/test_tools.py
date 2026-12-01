@@ -121,7 +121,9 @@ class BridgeIntegrationTests(unittest.TestCase):
 
     def test_prompt_lists_only_enabled_tools(self):
         task = bridge.Task(id="1", title="t")
-        with mock.patch.dict(bridge.ENV, _env(KB_TOOLS="aws"), clear=True), tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(
+            bridge.ENV, _env(KB_TOOLS="aws"), clear=True
+        ), mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(Path(d) / "prompts.json")}):
             prompt = bridge.system_prompt(task, [], Path(d))
         self.assertIn("aws:<profile> (read-only; profiles: dev, stage)", prompt)
         self.assertNotIn("GitHub CLI", prompt)
@@ -129,7 +131,9 @@ class BridgeIntegrationTests(unittest.TestCase):
 
     def test_prompt_without_tools_says_so(self):
         task = bridge.Task(id="1", title="t")
-        with mock.patch.dict(bridge.ENV, _env(KB_TOOLS="kubectl"), clear=True), tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(
+            bridge.ENV, _env(KB_TOOLS="kubectl"), clear=True
+        ), mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(Path(d) / "prompts.json")}):
             prompt = bridge.system_prompt(task, [], Path(d))
         self.assertIn("No external access tools are enabled", prompt)
 

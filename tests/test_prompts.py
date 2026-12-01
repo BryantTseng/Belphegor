@@ -1,0 +1,216 @@
+"""Prompt registry and override store: defaults, rendering, persistence, caps."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import prompts  # noqa: E402
+
+
+class PromptRegistryTests(unittest.TestCase):
+    def test_expected_units_and_groups(self):
+        ids = {u.id for u in prompts.units()}
+        for unit_id in (
+            "system.identity",
+            "system.workspace",
+            "system.standalone",
+            "system.plan_first",
+            "system.orchestrator",
+            "system.access_granted",
+            "system.access_request",
+            "system.access_none",
+            "system.checklist",
+            "system.attachments",
+            "system.report",
+            "system.status",
+            "system.card_extra",
+            "system.repo_summary",
+            "task.header",
+            "task.comments",
+            "task.attachments_intro",
+            "auditor.prompt",
+            "intake.body",
+        ):
+            self.assertIn(unit_id, ids)
+        groups = {u.group for u in prompts.units()}
+        self.assertEqual(groups, {"agent", "task", "roles"})
+        self.assertTrue(prompts.get_unit("system.status").structural)
+
+    def test_defaults_only_use_declared_placeholders(self):
+        for unit in prompts.units():
+            with self.subTest(unit=unit.id):
+                found = set(prompts.PLACEHOLDER_RE.findall(unit.default))
+                self.assertLessEqual(found, set(unit.placeholders))
+
+    def test_get_unit_unknown_raises(self):
+        with self.assertRaises(KeyError):
+            prompts.get_unit("nope")
+
+    def test_intake_body_excludes_detection_heading(self):
+        unit = prompts.get_unit("intake.body")
+        self.assertNotIn("### ⚙️ Configure this run", unit.default)
+        self.assertIn("{{setup_link}}", unit.default)
+
+
+class PromptRenderingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = {"KB_PROMPTS_FILE": str(Path(self.tmp.name) / "prompt-overrides.json")}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_placeholders_are_substituted_in_one_pass(self):
+        out = prompts.render("system.identity", {"task_id": "{{nested}}"}, env=self.env)
+        self.assertIn("kanban card #{{nested}}", out)
+        self.assertNotIn("{{task_id}}", out)
+
+    def test_missing_value_becomes_empty(self):
+        out = prompts.render("system.identity", {}, env=self.env)
+        self.assertIn("kanban card # through", out)
+
+    def test_default_used_until_overridden(self):
+        self.assertIn("{{task_id}}", prompts.get_unit("system.identity").default)
+        self.assertIn("kanban card #7 through", prompts.render("system.identity", {"task_id": "7"}, env=self.env))
+
+
+class PromptStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "state" / "prompt-overrides.json"
+        self.env = {"KB_PROMPTS_FILE": str(self.path)}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_save_get_reset_one_unit(self):
+        prompts.save_override("system.identity", "Custom {{task_id}} prompt", env=self.env)
+        self.assertEqual(prompts.get_text("system.identity", {"task_id": "9"}, env=self.env), "Custom 9 prompt")
+        payload = prompts.get_unit_payload("system.identity", env=self.env)
+        self.assertTrue(payload["is_overridden"])
+        self.assertEqual(payload["text"], "Custom {{task_id}} prompt")
+        prompts.reset_override("system.identity", env=self.env)
+        self.assertFalse(prompts.get_unit_payload("system.identity", env=self.env)["is_overridden"])
+        self.assertIn("headless bridge", prompts.get_text("system.identity", env=self.env))
+
+    def test_reset_all_overrides(self):
+        prompts.save_override("system.identity", "one", env=self.env)
+        prompts.save_override("system.status", "two", env=self.env)
+        prompts.reset_all(env=self.env)
+        units = {u["id"]: u for u in prompts.list_units(env=self.env)}
+        self.assertFalse(units["system.identity"]["is_overridden"])
+        self.assertFalse(units["system.status"]["is_overridden"])
+
+    def test_per_card_extras_save_and_delete(self):
+        self.assertEqual(prompts.get_card_extra("42", env=self.env), "")
+        prompts.set_card_extra("42", "Focus on the CLI.", env=self.env)
+        self.assertEqual(prompts.get_card_extra("42", env=self.env), "Focus on the CLI.")
+        self.assertIn("42", prompts.list_cards(env=self.env))
+        prompts.set_card_extra("42", "   \n", env=self.env)
+        self.assertEqual(prompts.get_card_extra("42", env=self.env), "")
+
+    def test_unknown_placeholder_rejected(self):
+        with self.assertRaises(ValueError) as ctx:
+            prompts.save_override("system.identity", "Hello {{not_declared}}", env=self.env)
+        self.assertIn("unknown placeholder", str(ctx.exception))
+        self.assertFalse(self.path.exists())
+
+    def test_case_wrong_or_malformed_placeholders_rejected(self):
+        for text in ("Hello {{Task_ID}}", "Hello {{1st}}", "Hello {{not-declared}}"):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    prompts.save_override("system.identity", text, env=self.env)
+
+    def test_declared_placeholder_accepted(self):
+        prompts.save_override("system.identity", "Hello {{ task_id }}", env=self.env)
+        self.assertEqual(prompts.get_text("system.identity", {"task_id": "3"}, env=self.env), "Hello 3")
+
+    def test_api_unit_payload_shape(self):
+        units = {u["id"]: u for u in prompts.list_units(env=self.env)}
+        payload = units["system.identity"]
+        for key in (
+            "id",
+            "group",
+            "title",
+            "description",
+            "placeholders",
+            "default_text",
+            "text",
+            "is_overridden",
+            "structural",
+        ):
+            self.assertIn(key, payload)
+        self.assertFalse(payload["is_overridden"])
+        self.assertEqual(payload["text"], payload["default_text"])
+        prompts.save_override("system.identity", "Custom", env=self.env)
+        payload = prompts.get_unit_payload("system.identity", env=self.env)
+        self.assertTrue(payload["is_overridden"])
+        self.assertEqual(payload["text"], "Custom")
+
+    def test_unit_size_cap(self):
+        with self.assertRaises(ValueError):
+            prompts.save_override("system.identity", "x" * (prompts.MAX_UNIT_BYTES + 1), env=self.env)
+
+    def test_corrupt_json_falls_back_to_defaults(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text("{not json", encoding="utf-8")
+        with self.assertLogs("kb-agent.prompts", level="WARNING"):
+            text = prompts.get_text("system.identity", {"task_id": "1"}, env=self.env)
+        self.assertIn("kanban card #1 through", text)
+
+    def test_atomic_write_is_private_and_leaves_no_tmp(self):
+        prompts.save_override("system.identity", "Custom {{task_id}}", env=self.env)
+        self.assertTrue(self.path.exists())
+        mode = stat.S_IMODE(os.stat(self.path).st_mode)
+        self.assertEqual(mode, 0o600)
+        leftovers = [p.name for p in self.path.parent.iterdir() if p.name.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["version"], 1)
+        self.assertEqual(data["overrides"]["system.identity"], "Custom {{task_id}}")
+
+    def test_explicit_file_path_wins(self):
+        self.assertEqual(prompts.store_path(self.env), self.path)
+
+    def test_state_root_fallback_path(self):
+        env = {"KB_STATE_ROOT": self.tmp.name}
+        self.assertEqual(
+            prompts.store_path(env),
+            Path(self.tmp.name) / "prompt-overrides.json",
+        )
+
+    def test_hot_reload_after_save(self):
+        self.assertIn("headless bridge", prompts.render("system.identity", {"task_id": "1"}, env=self.env))
+        prompts.save_override("system.identity", "Hot {{task_id}}", env=self.env)
+        self.assertEqual(prompts.render("system.identity", {"task_id": "1"}, env=self.env), "Hot 1")
+
+    def test_total_store_cap(self):
+        # 8 near-limit units exceed the 512 KiB store cap.
+        chunk = "y" * (prompts.MAX_UNIT_BYTES - 10)
+        units_to_fill = [
+            "system.repo_summary",
+            "system.standalone",
+            "system.access_none",
+            "system.checklist",
+            "system.report",
+            "system.status",
+            "task.attachments_intro",
+            "auditor.prompt",
+        ]
+        with self.assertRaises(ValueError):
+            for unit_id in units_to_fill:
+                prompts.save_override(unit_id, chunk, env=self.env)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,6 +9,7 @@ NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
     ("tools", "/tools", "Tools"),
     ("tasks", "/tasks", "Tasks"),
     ("settings", "/settings", "Settings"),
+    ("prompts", "/prompts", "Prompts"),
     ("logs", "/logs", "Logs"),
 )
 
