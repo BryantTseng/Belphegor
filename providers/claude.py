@@ -151,9 +151,11 @@ def resolve_skills_dir(env: dict[str, str]) -> Path | None:
     """Locate the skills directory to expose to the containerized agent.
 
     Resolution order:
-      1. `KB_SKILLS_DIR` when it points at a real directory;
-      2. `~/workspace/dotfiles/skills/shared` when that shared checkout exists;
-      3. this repo's own `skills/` directory (one level above `providers/`);
+      1. `KB_SKILLS_DIR` when it points at a real directory (use a merged
+         directory if you need dotfiles shared skills plus the board CLI);
+      2. this repo's own `skills/` directory (one level above `providers/`),
+         so containerized Claude always gets `scripts/kb-agent.py`;
+      3. `~/workspace/dotfiles/skills/shared` when that shared checkout exists;
       4. None.
     """
     cand = env.get("KB_SKILLS_DIR")
@@ -161,11 +163,11 @@ def resolve_skills_dir(env: dict[str, str]) -> Path | None:
         p = Path(cand).expanduser()
         if p.is_dir():
             return p
-    dotfiles_shared = Path.home() / "workspace" / "dotfiles" / "skills" / "shared"
-    if dotfiles_shared.is_dir():
-        return dotfiles_shared
     repo_skills = Path(__file__).resolve().parents[1] / "skills"
-    return repo_skills if repo_skills.is_dir() else None
+    if repo_skills.is_dir():
+        return repo_skills
+    dotfiles_shared = Path.home() / "workspace" / "dotfiles" / "skills" / "shared"
+    return dotfiles_shared if dotfiles_shared.is_dir() else None
 
 
 class ClaudeAgent(AgentProvider):

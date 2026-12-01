@@ -38,7 +38,7 @@ class TestRewriteEnvText(unittest.TestCase):
             "BRIDGE_REPOS_ROOT=~/workspace/dotfiles/kanban-bridge/repos\n"
             "BRIDGE_TASKS_ROOT=~/workspace/kanban-tasks\n"
             "BRIDGE_ENV_FILE=~/.config/kanban-bridge/env\n"
-            "BRIDGE_AGENT_IMAGE=kanban-" "agent:latest\n"
+            "BRIDGE_AGENT_IMAGE=kanban-agent:latest\n"
         )
         out, changed = rewrite_env_text(text)
         self.assertEqual(changed, 4)
@@ -47,6 +47,25 @@ class TestRewriteEnvText(unittest.TestCase):
         self.assertIn("KB_TASKS_ROOT=~/workspace/kanban-tasks\n", out)
         self.assertIn("KB_ENV_FILE=~/.config/kb-agent/env\n", out)
         self.assertIn("KB_AGENT_IMAGE=kb-agent:latest\n", out)
+
+    def test_export_prefix_is_preserved(self):
+        text = (
+            "export BRIDGE_PORT=8787\n"
+            "  export BRIDGE_PUBLIC_URL='http://localhost:8787'\n"
+        )
+        out, changed = rewrite_env_text(text)
+        self.assertEqual(changed, 2)
+        self.assertIn("export KB_PORT=8787\n", out)
+        self.assertIn("  export KB_PUBLIC_URL='http://localhost:8787'\n", out)
+
+    def test_crlf_line_endings_are_preserved(self):
+        text = "BRIDGE_PORT=8787\r\n# BRIDGE_PUBLIC_URL comment\r\nPLANKA_URL=x\r\n"
+        out, changed = rewrite_env_text(text)
+        self.assertEqual(changed, 2)
+        self.assertIn("KB_PORT=8787\r\n", out)
+        self.assertIn("# KB_PUBLIC_URL comment\r\n", out)
+        self.assertIn("PLANKA_URL=x\r\n", out)
+        self.assertNotIn("\n", out.replace("\r\n", ""))
 
     def test_idempotent_text(self):
         migrated = "KB_PUBLIC_URL=http://localhost:8787\nKB_PORT=8787\n"
@@ -107,7 +126,27 @@ class TestRewriteEnvFile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = rewrite_env_file(Path(tmp) / "missing")
             self.assertEqual(result["changed"], 0)
+            self.assertFalse(result["exists"])
             self.assertIsNone(result["backup"])
+
+    def test_symlinked_env_rewrites_target_and_keeps_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "real-env"
+            target.write_text("BRIDGE_PORT=8787\n", encoding="utf-8")
+            os.chmod(target, 0o600)
+            link = root / "env-link"
+            link.symlink_to(target)
+
+            result = rewrite_env_file(link)
+
+            self.assertEqual(result["changed"], 1)
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.resolve(), target)
+            self.assertIn("KB_PORT=8787", target.read_text(encoding="utf-8"))
+            self.assertEqual(mode_of(target), 0o600)
+            self.assertIsNotNone(result["backup"])
+            self.assertEqual(mode_of(Path(str(result["backup"]))), 0o600)
 
 
 if __name__ == "__main__":

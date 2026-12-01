@@ -14,6 +14,7 @@
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
+SRC_REAL="$(cd "$SRC_DIR" && pwd -P)"
 CFG_DIR="${HOME}/.config/kb-agent"
 LEGACY_CFG_DIR="${HOME}/.config/kanban-bridge"
 SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
@@ -32,11 +33,17 @@ mkdir -p "$CFG_DIR" "$SYSTEMD_USER_DIR" "${HOME}/workspace/kanban-tasks" "$SRC_D
 chmod 700 "$CFG_DIR"
 
 # 1. Symlink ~/workspace/kb-agent -> this repository
-if [ ! -e "$WORKSPACE_LINK" ]; then
-  ln -s "$SRC_DIR" "$WORKSPACE_LINK"
-  echo "Linked $WORKSPACE_LINK -> $SRC_DIR"
-elif [ -L "$WORKSPACE_LINK" ]; then
-  echo "Symlink already exists: $WORKSPACE_LINK -> $(readlink "$WORKSPACE_LINK")"
+if [ -L "$WORKSPACE_LINK" ]; then
+  current="$(readlink -f "$WORKSPACE_LINK" 2>/dev/null || true)"
+  if [ "$current" = "$SRC_REAL" ]; then
+    echo "Symlink already correct: $WORKSPACE_LINK -> $SRC_REAL"
+  else
+    ln -sfn "$SRC_REAL" "$WORKSPACE_LINK"
+    echo "Repointed $WORKSPACE_LINK -> $SRC_REAL"
+  fi
+elif [ ! -e "$WORKSPACE_LINK" ]; then
+  ln -s "$SRC_REAL" "$WORKSPACE_LINK"
+  echo "Linked $WORKSPACE_LINK -> $SRC_REAL"
 else
   echo "Note: $WORKSPACE_LINK exists and is not a symlink; leaving it as-is."
 fi
@@ -57,9 +64,9 @@ systemctl --user enable kb-agent.service
 #    Remove stale links left behind by the former kanban-bridge repo.
 for target_root in "${HOME}/workspace/.agents/skills" "${HOME}/workspace/.claude/skills"; do
   [ -d "$target_root" ] || continue
-  if [ -L "$target_root/kanban-bridge" ] && [ ! -e "$target_root/kanban-bridge" ]; then
+  if [ -L "$target_root/kanban-bridge" ]; then
     rm -f "$target_root/kanban-bridge"
-    echo "Removed stale $target_root/kanban-bridge"
+    echo "Removed legacy $target_root/kanban-bridge"
   fi
   for skill_dir in "$SRC_DIR"/skills/*/; do
     skill_dir="${skill_dir%/}"
@@ -74,9 +81,9 @@ done
 #     OpenCode reads ~/.config/opencode/skills; Claude Code reads ~/.claude/skills.
 mkdir -p "${HOME}/.config/opencode/skills" "${HOME}/.claude/skills"
 for target_root in "${HOME}/.config/opencode/skills" "${HOME}/.claude/skills"; do
-  if [ -L "$target_root/kanban-bridge" ] && [ ! -e "$target_root/kanban-bridge" ]; then
+  if [ -L "$target_root/kanban-bridge" ]; then
     rm -f "$target_root/kanban-bridge"
-    echo "Removed stale $target_root/kanban-bridge"
+    echo "Removed legacy $target_root/kanban-bridge"
   fi
   for skill_dir in "$SRC_DIR"/skills/*/; do
     skill_dir="${skill_dir%/}"

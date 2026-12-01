@@ -4,17 +4,10 @@
 # This script is intentionally NOT executed by the packaging step. It preserves
 # secrets/state, installs the new service, and keeps compatibility symlinks so
 # old paths keep working. It never prints env values and never touches Planka.
-#
-# Usage:
-#   ./migrate.sh [--dry-run] [--no-start] [--build-image]
-#
-# Flags:
-#   --dry-run       print what would happen, change nothing
-#   --no-start      install and enable the service but do not start it
-#   --build-image   build the kb-agent:latest Docker image after installing
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
+SRC_REAL="$(cd "$SRC_DIR" && pwd -P)"
 CFG_OLD="${HOME}/.config/kanban-bridge"
 CFG_NEW="${HOME}/.config/kb-agent"
 STATE_OLD="${HOME}/.local/share/kanban-bridge"
@@ -24,21 +17,35 @@ WS_NEW="${HOME}/workspace/kb-agent"
 SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
 UNIT_OLD="kanban-bridge.service"
 UNIT_NEW="kb-agent.service"
-HEALTH_URL="http://127.0.0.1:8787/health"
+PREFLIGHT_PORT=8787
+ENV_FILE=""
 
 DRY_RUN=0
 NO_START=0
 BUILD_IMAGE=0
+
+usage() {
+  cat <<'EOF'
+Usage: ./migrate.sh [--dry-run] [--no-start] [--build-image]
+
+Upgrade an existing kanban-bridge install to kb-agent and start the new unit.
+
+Options:
+  --dry-run       print what would happen, change nothing
+  --no-start      install and enable kb-agent.service but do not start it
+  --build-image   build the kb-agent:latest Docker image after installing
+  -h, --help      show this help
+
+The script never prints env values and never stops or restarts Planka.
+EOF
+}
 
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --no-start) NO_START=1 ;;
     --build-image) BUILD_IMAGE=1 ;;
-    -h|--help)
-      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
-      exit 0
-      ;;
+    -h|--help) usage; exit 0 ;;
     *)
       echo "Unknown flag: $arg (try --help)" >&2
       exit 2
@@ -67,9 +74,29 @@ port_in_use() {
   fi
 }
 
+# Read a single env value without sourcing the file or printing secrets.
+env_get() {
+  local key="$1" file="$2" default="${3:-}" line val
+  [ -f "$file" ] || { printf '%s' "$default"; return 0; }
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$file" | tail -n 1 || true)"
+  [ -n "$line" ] || { printf '%s' "$default"; return 0; }
+  val="${line#*=}"
+  val="${val%%#*}"
+  val="${val#"${val%%[![:space:]]*}"}"
+  val="${val%"${val##*[![:space:]]}"}"
+  val="${val%\"}"; val="${val#\"}"
+  val="${val%\'}"; val="${val#\'}"
+  if [ -n "$val" ]; then printf '%s' "$val"; else printf '%s' "$default"; fi
+}
+
 # --- Preflight ---------------------------------------------------------------
 [ "$(uname -s)" = "Linux" ] || die "kb-agent migration supports Linux/systemd only (found $(uname -s))."
 command -v systemctl >/dev/null 2>&1 || die "systemctl not found; a systemd user session is required."
+command -v python3 >/dev/null 2>&1 || die "python3 not found; install it and re-run."
+command -v curl >/dev/null 2>&1 || die "curl not found; install it and re-run."
+if [ "$BUILD_IMAGE" = 1 ]; then
+  command -v docker >/dev/null 2>&1 || die "docker not found but --build-image was requested."
+fi
 for f in install.sh planka_stack.py migrate_env.py env.example; do
   [ -f "$SRC_DIR/$f" ] || die "missing $SRC_DIR/$f; run this script from the kb-agent repo root."
 done
@@ -78,18 +105,31 @@ if systemctl --user is-active --quiet "$UNIT_NEW"; then
   die "$UNIT_NEW is already active; stop it before migrating (systemctl --user stop $UNIT_NEW)."
 fi
 
-if port_in_use 8787; then
+if port_in_use "$PREFLIGHT_PORT"; then
   if systemctl --user is-active --quiet "$UNIT_OLD"; then
-    say "Port 8787 is held by the old $UNIT_OLD; it will be stopped during migration."
+    say "Port $PREFLIGHT_PORT is held by the old $UNIT_OLD; it will be stopped during migration."
   else
-    die "port 8787 is already in use by another process; stop it and re-run."
+    die "port $PREFLIGHT_PORT is already in use by another process; stop it and re-run."
   fi
 fi
 
 say "kb-agent migration (dry-run=$DRY_RUN, no-start=$NO_START)"
-say "repo: $SRC_DIR"
+say "repo: $SRC_REAL"
 
-# --- 1. Config: move/back up and rewrite ------------------------------------
+# --- 1. Stop the old service before touching config -------------------------
+# N7: do this after preflight but before moving/rewriting the env file so no
+# running bridge can write to it mid-migration.
+if [ -f "$SYSTEMD_USER_DIR/$UNIT_OLD" ] || systemctl --user is-active --quiet "$UNIT_OLD"; then
+  say "Stopping and removing $UNIT_OLD"
+  do_cmd systemctl --user stop "$UNIT_OLD" || true
+  do_cmd systemctl --user disable "$UNIT_OLD" || true
+  do_cmd rm -f "$SYSTEMD_USER_DIR/$UNIT_OLD"
+  do_cmd systemctl --user daemon-reload
+else
+  say "No legacy $UNIT_OLD found; skipping service removal."
+fi
+
+# --- 2. Config: move/back up and rewrite ------------------------------------
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
 if [ -d "$CFG_NEW" ] && [ -d "$CFG_OLD" ]; then
@@ -113,22 +153,20 @@ elif [ -L "$CFG_OLD" ]; then
   say "Note: $CFG_OLD is already a symlink ($(readlink "$CFG_OLD"))."
 fi
 
-say "Rewriting env keys/paths in $CFG_NEW/env (values are never printed)"
-if [ "$DRY_RUN" = 1 ]; then
-  python3 "$SRC_DIR/migrate_env.py" --path "$CFG_NEW/env" --dry-run
+# S9: in dry-run the config dir was not actually moved, so preview the real
+# legacy env file instead of reporting "not found".
+if [ -f "$CFG_NEW/env" ]; then
+  ENV_FILE="$CFG_NEW/env"
+elif [ "$DRY_RUN" = 1 ] && [ -f "$CFG_OLD/env" ]; then
+  ENV_FILE="$CFG_OLD/env"
 else
-  python3 "$SRC_DIR/migrate_env.py" --path "$CFG_NEW/env"
+  ENV_FILE="$CFG_NEW/env"
 fi
-
-# --- 2. Stop/disable/remove the legacy service ------------------------------
-if [ -f "$SYSTEMD_USER_DIR/$UNIT_OLD" ] || systemctl --user is-active --quiet "$UNIT_OLD"; then
-  say "Stopping and removing $UNIT_OLD"
-  do_cmd systemctl --user stop "$UNIT_OLD" || true
-  do_cmd systemctl --user disable "$UNIT_OLD" || true
-  do_cmd rm -f "$SYSTEMD_USER_DIR/$UNIT_OLD"
-  do_cmd systemctl --user daemon-reload
+say "Rewriting env keys/paths in $ENV_FILE (values are never printed)"
+if [ "$DRY_RUN" = 1 ]; then
+  python3 "$SRC_DIR/migrate_env.py" --path "$ENV_FILE" --dry-run
 else
-  say "No legacy $UNIT_OLD found; skipping service removal."
+  python3 "$SRC_DIR/migrate_env.py" --path "$ENV_FILE"
 fi
 
 # --- 3. Move legacy state ---------------------------------------------------
@@ -140,17 +178,25 @@ elif [ -d "$STATE_OLD" ] && [ -e "$STATE_NEW" ]; then
 fi
 
 # --- 4. Workspace symlinks + repos -----------------------------------------
+# Compute the old workspace target BEFORE repointing the compat symlink.
 OLD_TARGET=""
 if [ -e "$WS_OLD" ] || [ -L "$WS_OLD" ]; then
   OLD_TARGET="$(readlink -f "$WS_OLD" 2>/dev/null || true)"
 fi
 
+# B1: never create a self-referential ~/workspace/kb-agent -> kb-agent link
+# when this repo is itself reached through that symlink.
 if [ -L "$WS_NEW" ]; then
-  do_cmd ln -sfn "$SRC_DIR" "$WS_NEW"
-  say "Repointed $WS_NEW -> $SRC_DIR"
+  CUR_TARGET="$(readlink -f "$WS_NEW" 2>/dev/null || true)"
+  if [ "$CUR_TARGET" = "$SRC_REAL" ]; then
+    say "Workspace link already points at the repo: $WS_NEW -> $SRC_REAL"
+  else
+    do_cmd ln -sfn "$SRC_REAL" "$WS_NEW"
+    say "Repointed $WS_NEW -> $SRC_REAL"
+  fi
 elif [ ! -e "$WS_NEW" ]; then
-  do_cmd ln -s "$SRC_DIR" "$WS_NEW"
-  say "Linked $WS_NEW -> $SRC_DIR"
+  do_cmd ln -s "$SRC_REAL" "$WS_NEW"
+  say "Linked $WS_NEW -> $SRC_REAL"
 else
   say "Note: $WS_NEW exists and is not a symlink; leaving it as-is."
 fi
@@ -177,11 +223,20 @@ fi
 
 # Compat: older docs/scripts still cd into ~/workspace/kanban-bridge.
 if [ -L "$WS_OLD" ]; then
-  do_cmd ln -sfn "$WS_NEW" "$WS_OLD"
-  say "Repointed compat $WS_OLD -> $WS_NEW"
+  CUR_COMPAT="$(readlink -f "$WS_OLD" 2>/dev/null || true)"
+  NEW_COMPAT="$(readlink -f "$WS_NEW" 2>/dev/null || true)"
+  [ -n "$NEW_COMPAT" ] || NEW_COMPAT="$SRC_REAL"
+  if [ "$CUR_COMPAT" = "$NEW_COMPAT" ]; then
+    say "Compat link already points at the new workspace: $WS_OLD -> $NEW_COMPAT"
+  else
+    do_cmd ln -sfn "$NEW_COMPAT" "$WS_OLD"
+    say "Repointed compat $WS_OLD -> $NEW_COMPAT"
+  fi
 elif [ ! -e "$WS_OLD" ]; then
-  do_cmd ln -s "$WS_NEW" "$WS_OLD"
-  say "Linked compat $WS_OLD -> $WS_NEW"
+  NEW_COMPAT="$(readlink -f "$WS_NEW" 2>/dev/null || true)"
+  [ -n "$NEW_COMPAT" ] || NEW_COMPAT="$SRC_REAL"
+  do_cmd ln -s "$NEW_COMPAT" "$WS_OLD"
+  say "Linked compat $WS_OLD -> $NEW_COMPAT"
 else
   say "Note: $WS_OLD is a real directory; leaving it as-is."
 fi
@@ -195,6 +250,13 @@ else
 fi
 
 # --- 6. Start + health check ------------------------------------------------
+HEALTH_BIND="$(env_get KB_BIND "$ENV_FILE" 127.0.0.1)"
+HEALTH_PORT="$(env_get KB_PORT "$ENV_FILE" 8787)"
+if [ "$HEALTH_BIND" = "0.0.0.0" ] || [ "$HEALTH_BIND" = "*" ]; then
+  HEALTH_BIND="127.0.0.1"
+fi
+HEALTH_URL="http://${HEALTH_BIND}:${HEALTH_PORT}/health"
+
 if [ "$NO_START" = 1 ]; then
   say "Skipping start (--no-start). Start later with: systemctl --user start $UNIT_NEW"
 elif [ "$DRY_RUN" = 1 ]; then
@@ -212,18 +274,19 @@ else
     sleep 1
   done
   if [ "$healthy" = 1 ]; then
-    say "kb-agent is healthy at http://127.0.0.1:8787"
+    say "kb-agent is healthy at http://${HEALTH_BIND}:${HEALTH_PORT}"
   else
     say "warning: health check did not pass within 60s; check: journalctl --user -u $UNIT_NEW -f"
   fi
 fi
 
 # --- 7. Optional image build ------------------------------------------------
+CONTAINER_CLI="$(env_get KB_CONTAINER_CLI "$ENV_FILE" docker)"
 if [ "$BUILD_IMAGE" = 1 ]; then
-  say "Building kb-agent:latest"
-  do_cmd docker build -t kb-agent:latest "$SRC_DIR/agent/"
+  say "Building kb-agent:latest with $CONTAINER_CLI"
+  do_cmd "$CONTAINER_CLI" build -t kb-agent:latest "$SRC_DIR/agent/"
 else
-  say "Optional: build the Claude container image with: docker build -t kb-agent:latest $SRC_DIR/agent/"
+  say "Optional: build the Claude container image with: $CONTAINER_CLI build -t kb-agent:latest $SRC_DIR/agent/"
 fi
 
 say ""
@@ -232,5 +295,8 @@ say "  Config:  $CFG_NEW (legacy compat: $CFG_OLD)"
 say "  Service: systemctl --user status $UNIT_NEW"
 say "  Health:  curl -sf $HEALTH_URL"
 say "  Console: http://localhost:8787"
-say "Rollback: restore the timestamped config backup ($CFG_OLD.bak.*) and the"
-say "          legacy service from your old dotfiles checkout if needed."
+say "Rollback: copy the env backup created by migrate_env.py back into place:"
+say "          cp $CFG_NEW/env.bak.<timestamp> $CFG_NEW/env"
+say "          State and repos were moved (not backed up); move them back if needed."
+say "          The old unit file was deleted; reinstall kanban-bridge.service from your"
+say "          previous dotfiles checkout to roll back the service."

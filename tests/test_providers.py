@@ -289,21 +289,7 @@ class TestClaudeSharedSkillsDiscovery(unittest.TestCase):
             # Tilde expansion is applied to the override.
             self.assertEqual(resolve_skills_dir({"KB_SKILLS_DIR": "~"}), Path("~").expanduser())
 
-    def test_resolve_skills_dir_prefers_dotfiles_shared(self):
-        from unittest import mock
-
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            dotfiles_shared = home / "workspace" / "dotfiles" / "skills" / "shared"
-            dotfiles_shared.mkdir(parents=True)
-            with mock.patch("providers.claude.Path.home", return_value=home):
-                self.assertEqual(resolve_skills_dir({}), dotfiles_shared)
-                # The dotfiles dir wins over this repo's own skills/ when present.
-                self.assertEqual(
-                    resolve_skills_dir({"KB_SKILLS_DIR": "/no/such/skills"}), dotfiles_shared
-                )
-
-    def test_resolve_skills_dir_falls_back_to_repo_skills(self):
+    def test_resolve_skills_dir_prefers_repo_skills(self):
         from unittest import mock
 
         repo_skills = Path(__file__).resolve().parents[1] / "skills"
@@ -312,10 +298,45 @@ class TestClaudeSharedSkillsDiscovery(unittest.TestCase):
             home = Path(tmp)
             with mock.patch("providers.claude.Path.home", return_value=home):
                 self.assertEqual(resolve_skills_dir({}), repo_skills)
-                # A stale override that is not a directory falls back too.
+                # A stale override that is not a directory falls through.
                 self.assertEqual(
                     resolve_skills_dir({"KB_SKILLS_DIR": "/no/such/skills"}), repo_skills
                 )
+
+    def test_resolve_skills_dir_falls_back_to_dotfiles_shared(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            dotfiles_shared = home / "workspace" / "dotfiles" / "skills" / "shared"
+            dotfiles_shared.mkdir(parents=True)
+            # Fake a repo checkout with no skills/ directory of its own.
+            fake_file = root / "repo" / "providers" / "claude.py"
+            fake_file.parent.mkdir(parents=True)
+            with mock.patch("providers.claude.Path.home", return_value=home), mock.patch(
+                "providers.claude.__file__", str(fake_file)
+            ):
+                self.assertEqual(resolve_skills_dir({}), dotfiles_shared)
+                self.assertEqual(
+                    resolve_skills_dir({"KB_SKILLS_DIR": "/no/such/skills"}), dotfiles_shared
+                )
+
+    def test_resolve_skills_dir_env_override_wins(self):
+        from unittest import mock
+
+        repo_skills = Path(__file__).resolve().parents[1] / "skills"
+        with tempfile.TemporaryDirectory() as tmp:
+            merged = Path(tmp) / "merged-skills"
+            merged.mkdir()
+            home = Path(tmp) / "home"
+            dotfiles_shared = home / "workspace" / "dotfiles" / "skills" / "shared"
+            dotfiles_shared.mkdir(parents=True)
+            with mock.patch("providers.claude.Path.home", return_value=home):
+                self.assertEqual(
+                    resolve_skills_dir({"KB_SKILLS_DIR": str(merged)}), merged
+                )
+            self.assertNotEqual(merged, repo_skills)
 
     def test_resolve_skills_dir_none_when_neither_exists(self):
         from unittest import mock
