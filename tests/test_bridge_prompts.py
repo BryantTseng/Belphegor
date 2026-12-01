@@ -93,9 +93,11 @@ class PreviewTests(unittest.TestCase):
         board = mock.Mock()
         board.get_task.return_value = task
         board.get_comments.return_value = [
-            SimpleNamespace(body_text="please add tests", author_username="user"),
+            SimpleNamespace(body_text="old comment", author_username="user"),
+            SimpleNamespace(body_text="bot reply", author_username="bot"),
+            SimpleNamespace(body_text="new comment", author_username="user"),
         ]
-        board.is_from_bot.return_value = False
+        board.is_from_bot.side_effect = lambda c: c.author_username == "bot"
         board.current_bucket.return_value = "doing"
         with (
             mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}),
@@ -109,16 +111,41 @@ class PreviewTests(unittest.TestCase):
             result = bridge.preview_prompts("555")
 
         self.assertIn("Preview card", result["task_prompt"])
-        self.assertIn("please add tests", result["task_prompt"])
+        self.assertIn("new comment", result["task_prompt"])
+        self.assertNotIn("old comment", result["task_prompt"])
         self.assertIn("kanban card #555", result["system_prompt"])
         self.assertTrue(result["system_prompt"])
         self.assertEqual(result["provider"], "opencode")
         self.assertIn("<bridge_instructions>", result["wrapped_prompt"])
         self.assertEqual(result["card_id"], "555")
-        self.assertIsNone(result["warning"])
+        self.assertIn("new-session", result["warning"])
         # The read-only preview must not create the task directory.
         self.assertFalse((self.root / "task-555-preview-card").exists())
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_preview_without_card_never_queries_the_board(self):
+        board = mock.Mock()
+        board.current_bucket.side_effect = AssertionError("synthetic preview must not query the board")
+        with (
+            mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}),
+            mock.patch.object(bridge, "BOARD", board, create=True),
+            mock.patch.object(bridge, "AGENT", SimpleNamespace(name="opencode"), create=True),
+            mock.patch.object(bridge, "TASKS_ROOT", self.root),
+            mock.patch.object(bridge, "discover_workdirs", return_value={}),
+            mock.patch.object(bridge, "discover_repos", return_value={}),
+            mock.patch.object(bridge, "load_access_tools", return_value={}),
+        ):
+            result = bridge.preview_prompts()
+
+        self.assertIn("Example task", result["task_prompt"])
+        self.assertIn("Example description", result["task_prompt"])
+        self.assertIn("Synthetic example task", result["warning"])
+        self.assertIn("new-session", result["warning"])
+        self.assertNotIn("PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE", result["system_prompt"])
+        self.assertIn("ORCHESTRATOR / COORDINATOR MODE IS ACTIVE", result["system_prompt"])
+        board.current_bucket.assert_not_called()
+        board.get_task.assert_not_called()
+        board.get_comments.assert_not_called()
 
 
 if __name__ == "__main__":

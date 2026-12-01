@@ -30,8 +30,9 @@ BODY = """  <div class="card">
   <div class="card">
     <h2>Preview Assembled Prompt</h2>
     <div class="hint" style="margin-bottom:10px;">
-      Read-only preview of what a run would receive. Leave the card id empty for a synthetic example task.
-      Previews never post, move, or create anything.
+      Read-only assembly of a <strong>new-session</strong> prompt (resume runs receive only new comments;
+      inbound attachments and container workdir mapping are not included). Leave the card id empty for a
+      synthetic example task. Previews never post, move, or create anything.
     </div>
     <div class="row-actions" style="margin-bottom:10px;">
       <input id="preview-card-id" type="text" placeholder="Card id (optional)" style="max-width:240px;">

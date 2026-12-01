@@ -125,9 +125,37 @@ class PromptStoreTests(unittest.TestCase):
         self.assertIn("unknown placeholder", str(ctx.exception))
         self.assertFalse(self.path.exists())
 
+    def test_case_wrong_or_malformed_placeholders_rejected(self):
+        for text in ("Hello {{Task_ID}}", "Hello {{1st}}", "Hello {{not-declared}}"):
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    prompts.save_override("system.identity", text, env=self.env)
+
     def test_declared_placeholder_accepted(self):
-        prompts.save_override("system.identity", "Hello {{task_id}}", env=self.env)
+        prompts.save_override("system.identity", "Hello {{ task_id }}", env=self.env)
         self.assertEqual(prompts.get_text("system.identity", {"task_id": "3"}, env=self.env), "Hello 3")
+
+    def test_api_unit_payload_shape(self):
+        units = {u["id"]: u for u in prompts.list_units(env=self.env)}
+        payload = units["system.identity"]
+        for key in (
+            "id",
+            "group",
+            "title",
+            "description",
+            "placeholders",
+            "default_text",
+            "text",
+            "is_overridden",
+            "structural",
+        ):
+            self.assertIn(key, payload)
+        self.assertFalse(payload["is_overridden"])
+        self.assertEqual(payload["text"], payload["default_text"])
+        prompts.save_override("system.identity", "Custom", env=self.env)
+        payload = prompts.get_unit_payload("system.identity", env=self.env)
+        self.assertTrue(payload["is_overridden"])
+        self.assertEqual(payload["text"], "Custom")
 
     def test_unit_size_cap(self):
         with self.assertRaises(ValueError):

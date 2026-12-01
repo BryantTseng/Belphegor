@@ -28,6 +28,9 @@ from pathlib import Path
 log = logging.getLogger("kb-agent.prompts")
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
+# Any brace-delimited token, used for validation so unknown/case-wrong tokens
+# such as `{{Task_ID}}` or `{{1st}}` cannot slip through as literal text.
+ANY_PLACEHOLDER_RE = re.compile(r"\{\{([^{}]*)\}\}")
 MAX_UNIT_BYTES = 64 * 1024
 MAX_STORE_BYTES = 512 * 1024
 DEFAULT_FILENAME = "prompt-overrides.json"
@@ -407,9 +410,30 @@ def _write_store(store: dict, env: dict | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_text(payload, encoding="utf-8")
-        os.chmod(tmp, 0o600)
+        # Create private from the first byte, then fsync before the atomic rename
+        # so a crash cannot leave a readable or partial override file behind.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.write(payload.encode("utf-8"))
+                f.flush()
+                os.fsync(f.fileno())
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
         os.replace(tmp, path)
+        try:
+            dir_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
     finally:
         try:
             if tmp.exists():
@@ -466,7 +490,10 @@ def list_units(env: dict | None = None) -> list[dict]:
 
 
 def _check_placeholders(unit: PromptUnit, text: str) -> None:
-    unknown = sorted(set(PLACEHOLDER_RE.findall(text)) - set(unit.placeholders))
+    allowed = set(unit.placeholders)
+    unknown = sorted(
+        {token.strip() for token in ANY_PLACEHOLDER_RE.findall(text)} - allowed
+    )
     if unknown:
         raise ValueError(
             f"unknown placeholder(s) for {unit.id}: {', '.join('{{' + u + '}}' for u in unknown)}"

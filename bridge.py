@@ -912,19 +912,18 @@ def system_prompt(
 def preview_prompts(card_id: str | None = None) -> dict:
     """Assemble the exact prompts a run would receive, without sending anything.
 
-    With a ``card_id`` the live card and its recent user comments are used; with
-    no card a synthetic example task is previewed. The workspace is derived
-    read-only via :func:`preview_workspace`.
+    With a ``card_id`` the live card and its pending user comments are used; with
+    no card a synthetic example task is previewed (no board lookups). The result
+    models a **new-session** prompt only — resume runs receive just new comments,
+    and inbound attachments / container workdir mapping are not previewed. The
+    workspace is derived read-only via :func:`preview_workspace`.
     """
-    warning = None
+    notes: list[str] = []
     if card_id:
         task = BOARD.get_task(str(card_id))
         comments = BOARD.get_comments(str(card_id))
-        pending = [
-            c.body_text.strip()
-            for c in comments
-            if c.body_text.strip() and not BOARD.is_from_bot(c)
-        ][-5:]
+        # Match what a *new* session receives; resume runs get only new comments.
+        pending = pending_user_comments(comments)
         task_prompt = prompts.render(
             "task.header",
             {"title": task.title, "description": task.description_text},
@@ -934,6 +933,8 @@ def preview_prompts(card_id: str | None = None) -> dict:
             task_prompt += "\n\n" + prompts.render(
                 "task.comments", {"comments": "\n\n".join(pending)}, env=ENV
             )
+        plan_only = is_plan_first(task)
+        orchestrator = is_orchestrator(task)
     else:
         task = Task(id="123", title="Example task", description_text="Example description")
         task_prompt = prompts.render(
@@ -941,18 +942,29 @@ def preview_prompts(card_id: str | None = None) -> dict:
             {"title": task.title, "description": task.description_text},
             env=ENV,
         ).strip()
+        # No card/board lookup: use synthetic defaults instead of current_bucket().
+        plan_only = False
+        orchestrator = True
+        notes.append(
+            "Synthetic example task: plan-first is off, orchestrator is on, and no "
+            "card/board lookups were made."
+        )
 
     cwd, repo_ctx, ws_warning = preview_workspace(task)
     if ws_warning:
-        warning = ws_warning
+        notes.append(ws_warning)
+    notes.append(
+        "Preview shows a new-session prompt; resume runs receive only new pending "
+        "comments. Inbound attachments and container workdir mapping are not included."
+    )
 
     system_prompt_text = system_prompt(
         task,
         granted_access(task),
         cwd,
         repo_ctx=repo_ctx,
-        plan_only=is_plan_first(task),
-        orchestrator=is_orchestrator(task),
+        plan_only=plan_only,
+        orchestrator=orchestrator,
     )
 
     if AGENT.name in ("opencode", "agy"):
@@ -977,7 +989,7 @@ def preview_prompts(card_id: str | None = None) -> dict:
         "wrapped_prompt": wrapped,
         "card_id": task.id,
         "card_title": task.title,
-        "warning": warning,
+        "warning": " ".join(notes) if notes else None,
     }
 
 
