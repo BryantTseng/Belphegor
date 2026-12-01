@@ -13,8 +13,14 @@ existing install in place.
 ## Architecture & Workflow
 
 - **Live Board UI:** Self-hosted Planka v2 at `KB_PUBLIC_URL/board` (default `http://localhost:8787/board`), proxied by the bridge from the same host and port as the console, backed by PostgreSQL 16 with real-time WebSocket auto-refresh (no manual page reloads).
-- **Multi-Page Console:** A stdlib-only web console served from the same host/port as Planka, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Overview** (`/` — status + stat cards), **Boards** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — provider/model fallbacks), and **Logs** (`/logs`). The legacy `/ui` route still serves the Overview page, and pages read slimmer per-page JSON endpoints (`/api/status`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/logs`) instead of one over-fetching `/api/status`. No build step or third-party deps.
+- **Multi-Page Console:** A stdlib-only web console served from the same host/port as Planka, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Overview** (`/` — status + stat cards), **Boards** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — provider/model fallbacks), **Prompts** (`/prompts` — hot-editable agent prompts + per-card extras), and **Logs** (`/logs`). The legacy `/ui` route still serves the Overview page, and pages read slimmer per-page JSON endpoints (`/api/status`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/prompts`, `/api/logs`) instead of one over-fetching `/api/status`. No build step or third-party deps.
 - **Console Task Monitoring:** The **Tasks** page (`/tasks`) lists the tasks root (`KB_TASKS_ROOT`) with per-directory and total sizes plus modified times, and provides **Delete** / **Delete All Task Directories** buttons (directories owned by an active run are protected; deletion is permanent).
+
+### Prompt editor
+
+The **Prompts** page (`/prompts`) lists every prompt unit the bridge sends to an agent, grouped as **Agent** system instructions (identity, workspace, plan-first, orchestrator, access, checklist, attachments, report, status), the **Task** prompt (header + comments intro), and **Roles** (auditor instructions + new-card intake). Each unit can be edited in place: saved edits are re-read on every run, so they apply to future sessions immediately — no bridge restart. Use the `{{placeholder}}` chips shown for a unit; unknown placeholders are rejected. **Reset to default** restores one unit and **Reset all overrides** restores every unit. A read-only preview assembles the exact system + task + provider-wrapped prompt for a card id (or a synthetic example when left blank) without posting or creating anything. **Per-card instructions** add extra text to one card's system prompt (blank text deletes the entry).
+
+Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT`, default `~/.local/share/kb-agent/`), written atomically with `0600` permissions; override the path with `KB_PROMPTS_FILE`. A corrupt or missing file falls back to the built-in defaults. The fixed `### ⚙️ Configure this run` intake heading and the `STATUS:` parsing contract remain structural and cannot be removed (the status unit is editable but must keep the lines the bridge parses).
 - **Trigger:** Applying the configured trigger label (`KB_TRIGGER_LABEL`, default `agy` — or `claude`) to any open card outside **Backlog** starts a headless `agy --sandbox` or `claude` session in `~/workspace/kanban-tasks/task-<id>-<slug>/`.
 - **Session Persistence:** The session/conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->` (`agy-session` or `claude-session`), keeping Planka's label picker clean. Every human comment on the card resumes that exact session.
 - **Bot User:** Card moves, live checklist updates, labels, attachments, and replies are performed as a dedicated Planka `boardUser` (`BOT_USERNAME`, board `editor` role) so Planka's **Actions** feed cleanly separates bot updates from your manual drags/edits.
@@ -63,8 +69,9 @@ kb-agent/
 │   ├── __init__.py           # Page registry + render() (+ back-compat DASHBOARD_HTML)
 │   ├── layout.py             # Shared HTML shell (head, nav, header, scripts)
 │   ├── assets.py             # Traversal-safe /static resolver
-│   ├── pages/                # One module per page: overview, boards, tools, tasks, settings, logs
+│   ├── pages/                # One module per page: overview, boards, tools, tasks, settings, prompts, logs
 │   └── static/               # console.css, common.js, pages/*.js
+├── prompts.py                # Editable prompt registry + JSON override store (hot reload)
 ├── providers/
 │   ├── __init__.py           # Pluggable BoardProvider & AgentProvider ABCs + proxy token registry
 │   ├── planka.py             # Planka v2 provider (WebSockets, X-Api-Key, webhooks)

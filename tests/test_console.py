@@ -19,10 +19,11 @@ PAGES = {
     "tools": ("/tools", 'id="tools-body"'),
     "tasks": ("/tasks", 'id="tasks-body"'),
     "settings": ("/settings", 'id="settings-form"'),
+    "prompts": ("/prompts", 'id="prompt-list"'),
     "logs": ("/logs", 'id="log-list"'),
 }
 
-ALL_NAV_HREFS = ["/", "/boards", "/tools", "/tasks", "/settings", "/logs"]
+ALL_NAV_HREFS = ["/", "/boards", "/tools", "/tasks", "/settings", "/prompts", "/logs"]
 
 
 class TestPageRendering(unittest.TestCase):
@@ -138,6 +139,36 @@ class TestSettingsCombobox(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(".combo-option", css)
         self.assertIn(".combo-list", css)
+
+
+class TestPromptsConsole(unittest.TestCase):
+    """The Prompts page ships the editor, preview, and per-card extras."""
+
+    def test_prompts_page_has_editor_and_preview(self):
+        html = console.render("prompts")
+        self.assertIn('id="prompt-list"', html)
+        self.assertIn('id="prompt-text"', html)
+        self.assertIn('id="preview-card-id"', html)
+        self.assertIn('id="card-extra-text"', html)
+        self.assertIn('src="/static/pages/prompts.js"', html)
+
+    def test_prompts_js_calls_api_and_uses_textarea(self):
+        status, _content_type, js = resolve_static("/static/pages/prompts.js")
+        self.assertEqual(status, 200)
+        self.assertIn("/api/prompts", js)
+        self.assertIn("/api/prompts/preview", js)
+        self.assertIn("/api/prompts/card", js)
+        self.assertIn("/api/prompts/reset", js)
+        self.assertIn("textarea", js)
+        self.assertIn("prompt-text", js)
+        self.assertIn("Console.escapeHtml", js)
+
+    def test_prompts_css_styles_layout_and_editor(self):
+        status, _content_type, css = resolve_static("/static/console.css")
+        self.assertEqual(status, 200)
+        for cls in (".prompts-layout", ".prompt-list", ".prompt-item", ".prompt-preview"):
+            self.assertIn(cls, css)
+        self.assertIn("@media (max-width: 900px)", css)
 
 
 if __name__ == "__main__":
