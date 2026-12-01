@@ -68,7 +68,7 @@ for target_root in "${HOME}/workspace/.agents/skills" "${HOME}/workspace/.claude
     rm -f "$target_root/kanban-bridge"
     echo "Removed legacy $target_root/kanban-bridge"
   fi
-  for skill_dir in "$SRC_DIR"/skills/*/; do
+  for skill_dir in "$SRC_REAL"/skills/*/; do
     skill_dir="${skill_dir%/}"
     [ -f "$skill_dir/SKILL.md" ] || continue
     skill="$(basename "$skill_dir")"
@@ -85,7 +85,7 @@ for target_root in "${HOME}/.config/opencode/skills" "${HOME}/.claude/skills"; d
     rm -f "$target_root/kanban-bridge"
     echo "Removed legacy $target_root/kanban-bridge"
   fi
-  for skill_dir in "$SRC_DIR"/skills/*/; do
+  for skill_dir in "$SRC_REAL"/skills/*/; do
     skill_dir="${skill_dir%/}"
     [ -f "$skill_dir/SKILL.md" ] || continue
     skill="$(basename "$skill_dir")"

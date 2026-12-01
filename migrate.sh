@@ -75,10 +75,15 @@ port_in_use() {
 }
 
 # Read a single env value without sourcing the file or printing secrets.
+# Falls back to the legacy BRIDGE_<name> key (useful for --dry-run previews).
 env_get() {
-  local key="$1" file="$2" default="${3:-}" line val
+  local key="$1" file="$2" default="${3:-}" line val legacy
   [ -f "$file" ] || { printf '%s' "$default"; return 0; }
   line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$file" | tail -n 1 || true)"
+  if [ -z "$line" ] && [ "${key#KB_}" != "$key" ]; then
+    legacy="BRIDGE_${key#KB_}"
+    line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${legacy}[[:space:]]*=" "$file" | tail -n 1 || true)"
+  fi
   [ -n "$line" ] || { printf '%s' "$default"; return 0; }
   val="${line#*=}"
   val="${val%%#*}"
@@ -94,8 +99,15 @@ env_get() {
 command -v systemctl >/dev/null 2>&1 || die "systemctl not found; a systemd user session is required."
 command -v python3 >/dev/null 2>&1 || die "python3 not found; install it and re-run."
 command -v curl >/dev/null 2>&1 || die "curl not found; install it and re-run."
+# N8b: resolve the container CLI now (KB_CONTAINER_CLI, else legacy
+# BRIDGE_CONTAINER_CLI, else docker) and check the binary actually requested.
+PREFLIGHT_ENV="$CFG_NEW/env"
+if [ ! -f "$PREFLIGHT_ENV" ] && [ -f "$CFG_OLD/env" ]; then
+  PREFLIGHT_ENV="$CFG_OLD/env"
+fi
+CONTAINER_CLI="$(env_get KB_CONTAINER_CLI "$PREFLIGHT_ENV" docker)"
 if [ "$BUILD_IMAGE" = 1 ]; then
-  command -v docker >/dev/null 2>&1 || die "docker not found but --build-image was requested."
+  command -v "$CONTAINER_CLI" >/dev/null 2>&1 || die "$CONTAINER_CLI not found but --build-image was requested (set KB_CONTAINER_CLI)."
 fi
 for f in install.sh planka_stack.py migrate_env.py env.example; do
   [ -f "$SRC_DIR/$f" ] || die "missing $SRC_DIR/$f; run this script from the kb-agent repo root."
@@ -118,15 +130,15 @@ say "repo: $SRC_REAL"
 
 # --- 1. Stop the old service before touching config -------------------------
 # N7: do this after preflight but before moving/rewriting the env file so no
-# running bridge can write to it mid-migration.
+# running bridge can write to it mid-migration. Disabling/deleting the unit is
+# deferred until the repos move succeeds (B2 recovery safety).
+OLD_UNIT_PRESENT=0
 if [ -f "$SYSTEMD_USER_DIR/$UNIT_OLD" ] || systemctl --user is-active --quiet "$UNIT_OLD"; then
-  say "Stopping and removing $UNIT_OLD"
+  OLD_UNIT_PRESENT=1
+  say "Stopping $UNIT_OLD (unit removed after the repos move succeeds)"
   do_cmd systemctl --user stop "$UNIT_OLD" || true
-  do_cmd systemctl --user disable "$UNIT_OLD" || true
-  do_cmd rm -f "$SYSTEMD_USER_DIR/$UNIT_OLD"
-  do_cmd systemctl --user daemon-reload
 else
-  say "No legacy $UNIT_OLD found; skipping service removal."
+  say "No legacy $UNIT_OLD found; skipping service stop."
 fi
 
 # --- 2. Config: move/back up and rewrite ------------------------------------
@@ -215,10 +227,32 @@ if [ -n "$OLD_TARGET" ] && [ -d "$OLD_TARGET/repos" ]; then
     say "Repo dir is already $WS_NEW/repos; nothing to move."
   elif [ -z "$(find "$WS_NEW/repos" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null || true)" ]; then
     say "Moving cloned repos $OLD_REPOS -> $WS_NEW/repos"
-    do_cmd mv "$OLD_REPOS/." "$WS_NEW/repos/"
+    if [ "$DRY_RUN" = 1 ]; then
+      say "[dry-run] find $OLD_REPOS -mindepth 1 -maxdepth 1 -exec mv -t $WS_NEW/repos {} +"
+    else
+      # B2: GNU coreutils 9.7 rejects `mv "$OLD_REPOS/."`, so move each entry
+      # (including hidden ones) instead. Check the result before removing the
+      # legacy unit so a failure is visible and recoverable.
+      if ! find "$OLD_REPOS" -mindepth 1 -maxdepth 1 -exec mv -t "$WS_NEW/repos" {} +; then
+        die "failed to move cloned repos from $OLD_REPOS to $WS_NEW/repos. Config was migrated and state moved, but $UNIT_OLD is still installed (stopped). Recover with: find '$OLD_REPOS' -mindepth 1 -maxdepth 1 -exec mv -t '$WS_NEW/repos' {} + ; then re-run ./migrate.sh or ./install.sh."
+      fi
+      if [ -n "$(find "$OLD_REPOS" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null || true)" ]; then
+        die "cloned repos remain in $OLD_REPOS after the move (partial failure). $UNIT_OLD is still installed (stopped). Finish moving them manually into $WS_NEW/repos, then re-run ./migrate.sh or ./install.sh."
+      fi
+      rmdir "$OLD_REPOS" 2>/dev/null || true
+      say "Moved cloned repos to $WS_NEW/repos"
+    fi
   else
     say "Note: $WS_NEW/repos is not empty; leaving $OLD_REPOS in place."
   fi
+fi
+
+# Repos move succeeded (or dry-run); now it is safe to remove the old unit.
+if [ "$OLD_UNIT_PRESENT" = 1 ]; then
+  say "Disabling and removing $UNIT_OLD"
+  do_cmd systemctl --user disable "$UNIT_OLD" || true
+  do_cmd rm -f "$SYSTEMD_USER_DIR/$UNIT_OLD"
+  do_cmd systemctl --user daemon-reload
 fi
 
 # Compat: older docs/scripts still cd into ~/workspace/kanban-bridge.
@@ -281,7 +315,8 @@ else
 fi
 
 # --- 7. Optional image build ------------------------------------------------
-CONTAINER_CLI="$(env_get KB_CONTAINER_CLI "$ENV_FILE" docker)"
+# Re-resolve from the migrated env; fall back to the preflight value.
+CONTAINER_CLI="$(env_get KB_CONTAINER_CLI "$ENV_FILE" "$CONTAINER_CLI")"
 if [ "$BUILD_IMAGE" = 1 ]; then
   say "Building kb-agent:latest with $CONTAINER_CLI"
   do_cmd "$CONTAINER_CLI" build -t kb-agent:latest "$SRC_DIR/agent/"
