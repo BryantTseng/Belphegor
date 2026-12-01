@@ -12,7 +12,7 @@ for the back-compat ``DASHBOARD_HTML`` symbol.
 from __future__ import annotations
 
 from . import layout
-from .pages import boards, logs, overview, settings, tasks, tools
+from .pages import boards, logs, overview, prompts, settings, tasks, tools
 
 # Registry of page name -> page module. Each module exposes TITLE, NAV, BODY and
 # SCRIPTS (see console/layout.py).
@@ -22,6 +22,7 @@ PAGES = {
     "tools": tools,
     "tasks": tasks,
     "settings": settings,
+    "prompts": prompts,
     "logs": logs,
 }
 
