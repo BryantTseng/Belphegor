@@ -141,6 +141,14 @@ class TestSettingsCombobox(unittest.TestCase):
         self.assertIn("/api/models?q=", js)
         # OpenCode picker is sourced from the local `opencode models` catalog.
         self.assertIn("opencode_models", js)
+        # The page consumes per-provider catalog metadata and retries while the
+        # bridge is still warming up its real catalogs.
+        self.assertIn("data.catalogs", js)
+        self.assertIn("catalogMeta", js)
+        self.assertIn("catalogRetryCount", js)
+        self.assertIn("Loading model catalog", js)
+        # Remote search merges local opencode/agy catalogs per provider.
+        self.assertIn("agy_models", js)
 
     def test_console_css_styles_combobox(self):
         status, _content_type, css = resolve_static("/static/console.css")
