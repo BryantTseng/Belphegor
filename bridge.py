@@ -56,6 +56,7 @@ from providers import (
     is_valid_proxy_token,
     load_agent_provider,
     load_board_provider,
+    parse_model_list,
 )
 from tools import describe_access_tools, load_access_tools
 from report_ui import (
@@ -826,14 +827,21 @@ def is_orchestrator(task: Task) -> bool:
     return JUST_DO_IT_LABEL.lower() not in low
 
 
-def subagent_tool_hint(agent_name: str | None) -> str:
+def subagent_tool_hint(agent_name: str | None, reviewer_model: str | None = None) -> str:
     name = (agent_name or "").strip().lower()
     if name == "claude":
-        return "the `Agent` tool"
+        return "the `Agent` tool (use the read-only `reviewer` subagent for review)"
     if name == "agy":
-        return "`swarm` or `invoke_subagent`"
+        hint = "`swarm` or `invoke_subagent`"
+        models = parse_model_list(reviewer_model)
+        if models:
+            hint += f" (for the reviewer subagent, pass `model: {models[0]}`)"
+        return hint
     if name == "opencode":
-        return "the `task` tool (`general` / `explore` subagents)"
+        return (
+            "the `task` tool (use the read-only `reviewer` subagent for review; "
+            "`general` / `explore` for implementation and research)"
+        )
     return "your provider's subagent/task tool"
 
 
@@ -917,7 +925,7 @@ def system_prompt(
         parts.append(
             prompts.render(
                 "system.orchestrator",
-                {"subagent_hint": subagent_tool_hint(agent_name)},
+                {"subagent_hint": subagent_tool_hint(agent_name, ENV.get("KB_REVIEWER_MODEL"))},
                 env=ENV,
             )
         )

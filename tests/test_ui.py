@@ -58,10 +58,12 @@ class TestUiEnvSettings(unittest.TestCase):
                     "KB_AGENT_PROVIDER": "opencode",
                     "KB_OPENCODE_MODEL": "openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
                     "KB_MAX_CONCURRENT": "3",
+                    "KB_REVIEWER_MODEL": "openrouter/x/reviewer",
                 },
             )
             self.assertEqual(updated["KB_AGENT_PROVIDER"], "opencode")
             self.assertEqual(updated["KB_MAX_CONCURRENT"], "3")
+            self.assertEqual(updated["KB_REVIEWER_MODEL"], "openrouter/x/reviewer")
 
             raw = env_path.read_text(encoding="utf-8")
             self.assertIn("# Secret section", raw)
@@ -73,6 +75,7 @@ class TestUiEnvSettings(unittest.TestCase):
                 raw,
             )
             self.assertIn("KB_MAX_CONCURRENT=3", raw)
+            self.assertIn("KB_REVIEWER_MODEL=openrouter/x/reviewer", raw)
 
             mode = stat.S_IMODE(env_path.stat().st_mode)
             self.assertEqual(mode, 0o600)
@@ -83,6 +86,7 @@ class TestUiEnvSettings(unittest.TestCase):
                 read_back["KB_OPENCODE_MODEL"],
                 "openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
             )
+            self.assertEqual(read_back["KB_REVIEWER_MODEL"], "openrouter/x/reviewer")
             self.assertNotIn("PLANKA_API_KEY", read_back)
             self.assertNotIn("OPENROUTER_API_KEY", read_back)
 
@@ -126,6 +130,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
         }
         settings = {
             "KB_OPENCODE_MODEL": "openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
+            "KB_REVIEWER_MODEL": "openrouter/anthropic/claude-haiku-5.5",
         }
         with tempfile.TemporaryDirectory() as tmp:
             env = {"KB_STATE_ROOT": tmp}
@@ -140,6 +145,10 @@ class TestUiLogsAndPricing(unittest.TestCase):
         self.assertEqual(items[0]["input_per_m"], 0.3)
         self.assertEqual(items[0]["output_per_m"], 2.5)
         self.assertEqual(items[1]["input_per_m"], 0.1)
+        reviewer_items = overview["configured"]["KB_REVIEWER_MODEL"]
+        self.assertEqual(len(reviewer_items), 1)
+        self.assertEqual(reviewer_items[0]["input_per_m"], 0.1)
+        self.assertEqual(reviewer_items[0]["output_per_m"], 0.5)
         self.assertEqual(len(models), 1)
         self.assertEqual(models[0]["openrouter_id"], "openrouter/google/gemini-2.5-flash")
 

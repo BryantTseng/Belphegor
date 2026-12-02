@@ -19,12 +19,13 @@ const CATALOG_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000];
 const MODEL_FIELDS = [
   "KB_OPENCODE_MODEL",
   "KB_WORKER_MODEL",
+  "KB_REVIEWER_MODEL",
   "KB_ORCHESTRATOR_MODEL",
   "KB_AUDITOR_MODEL",
   "KB_AGY_MODEL",
   "KB_CLAUDE_MODEL",
 ];
-const SINGLE_MODEL_FIELDS = new Set(["KB_WORKER_MODEL"]);
+const SINGLE_MODEL_FIELDS = new Set(["KB_WORKER_MODEL", "KB_REVIEWER_MODEL"]);
 
 const STATIC_CATALOGS = {
   opencode: [
@@ -432,6 +433,7 @@ function onProviderChange() {
   formDirty = true;
   updateProviderVisibility();
   renderModelField("KB_ORCHESTRATOR_MODEL", readModelFieldValues("KB_ORCHESTRATOR_MODEL"));
+  renderModelField("KB_REVIEWER_MODEL", readModelFieldValues("KB_REVIEWER_MODEL"));
   renderModelField("KB_AUDITOR_MODEL", readModelFieldValues("KB_AUDITOR_MODEL"));
 }
 

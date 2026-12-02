@@ -127,6 +127,19 @@ class TestResolveStatic(unittest.TestCase):
 class TestSettingsCombobox(unittest.TestCase):
     """The Settings page model selectors are searchable comboboxes."""
 
+    def test_settings_page_has_reviewer_model_field(self):
+        html = console.render("settings")
+        self.assertIn("KB_REVIEWER_MODEL", html)
+        self.assertIn("Reviewer Subagent Model (read-only)", html)
+        self.assertNotIn("addFallback('KB_REVIEWER_MODEL')", html)
+        status, _content_type, js = resolve_static("/static/pages/settings.js")
+        self.assertEqual(status, 200)
+        self.assertIn("KB_REVIEWER_MODEL", js)
+        self.assertIn(
+            'SINGLE_MODEL_FIELDS = new Set(["KB_WORKER_MODEL", "KB_REVIEWER_MODEL"])',
+            js,
+        )
+
     def test_settings_js_ships_searchable_combobox(self):
         status, _content_type, js = resolve_static("/static/pages/settings.js")
         self.assertEqual(status, 200)

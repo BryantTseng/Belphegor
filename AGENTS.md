@@ -23,6 +23,7 @@ Operational notes for AI agents (`agy`, `claudecode`, etc.) working in this repo
 - `providers/planka.py`: Planka v2 backend (live WebSocket UI, `X-Api-Key`, board `editor` bot user for moves/checklists/labels/attachments/comments, provider-specific description session tag, webhooks).
 - `providers/agy.py`: Host `agy --sandbox` backend (`stream-json`, immediate session capture, live `Subagents & Tasks` checklist emission, subagent transcript audit extraction, host audit log, read-only `--mode plan` auditor).
 - `providers/claude.py`: Claude Code backend (isolated `kb-agent:latest` Docker containers + `:8788` OAuth proxy, or `KB_CLAUDE_MODE=host`, container workdir mapping, live `Subagents & Tasks` checklist emission, subagent audit extraction, plus host read-only `--allowedTools Read,Grep,Glob` auditor).
+- **Reviewer subagent (`KB_REVIEWER_MODEL`):** read-only reviewer that verifies diffs/test results inside normal task turns (distinct from the manually triggered Auditor). Pinned natively on `opencode` (dedicated `reviewer` agent, falling back to `KB_WORKER_MODEL`), via `--agents` on `claude`, and via a prompt hint on `agy`.
 - `agent/Dockerfile`: Debian bookworm-slim image for containerized Claude Code runs (`claude`, `gh`, `aws`, `az>=2.70`, `uv`, `git`, `ripgrep`, `nodejs`, optional gitignored `ca-bundle.pem`).
 - `swiftbar/kb-agent.30s.py`: Optional macOS SwiftBar menu-bar plugin.
 - `skills/kb-agent/`: The agent-facing `SKILL.md` and bundled `scripts/kb-agent.py` board CLI (installed by `install.sh`, formerly `skills/shared/kanban-bridge`).

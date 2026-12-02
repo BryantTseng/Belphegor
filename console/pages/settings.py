@@ -82,6 +82,11 @@ BODY = """  <div class="card">
           <div class="prices" id="prices-KB_ORCHESTRATOR_MODEL"></div>
         </div>
         <div data-providers="all">
+          <label>Reviewer Subagent Model (read-only)</label>
+          <div class="model-stack" id="stack-KB_REVIEWER_MODEL"></div>
+          <div class="prices" id="prices-KB_REVIEWER_MODEL"></div>
+        </div>
+        <div data-providers="all">
           <label>Auditor Model(s)</label>
           <div class="model-stack" id="stack-KB_AUDITOR_MODEL"></div>
           <div class="row-actions" style="margin-top:6px;">
