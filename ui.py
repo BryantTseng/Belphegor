@@ -468,6 +468,7 @@ def _catalog_info(
     cache: tuple[float, list[dict[str, str]]] | None,
     default: list[dict[str, str]],
     refreshing: bool,
+    available: bool,
     now: float,
 ) -> dict[str, Any]:
     if not cache:
@@ -481,6 +482,7 @@ def _catalog_info(
     return {
         "source": source,
         "refreshing": bool(refreshing),
+        "available": bool(available),
         "fetched_at": int(cache[0]) if cache else None,
         "count": len(models),
     }
@@ -489,6 +491,8 @@ def _catalog_info(
 def model_catalog_info(env: dict[str, str]) -> dict[str, dict[str, Any]]:
     """Describe catalog provenance without triggering a refresh."""
     now = time.time()
+    agy_available = bool(env.get("AGY_BIN") or shutil.which("agy"))
+    opencode_available = bool(env.get("KB_OPENCODE_BIN") or shutil.which("opencode"))
     with _agy_models_lock:
         agy_cache = _agy_models_cache
         agy_refreshing = _agy_models_refreshing
@@ -497,9 +501,15 @@ def model_catalog_info(env: dict[str, str]) -> dict[str, dict[str, Any]]:
         opencode_refreshing = _opencode_models_refreshing
     return {
         "opencode": _catalog_info(
-            opencode_cache, DEFAULT_OPENCODE_MODELS, opencode_refreshing, now
+            opencode_cache,
+            DEFAULT_OPENCODE_MODELS,
+            opencode_refreshing,
+            opencode_available,
+            now,
         ),
-        "agy": _catalog_info(agy_cache, DEFAULT_AGY_MODELS, agy_refreshing, now),
+        "agy": _catalog_info(
+            agy_cache, DEFAULT_AGY_MODELS, agy_refreshing, agy_available, now
+        ),
     }
 
 

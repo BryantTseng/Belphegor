@@ -8,9 +8,13 @@ let opencodeModels = [];
 let currentSettings = {};
 let catalogMeta = {};
 let catalogFetchedAt = 0;
-let catalogRetryCount = 0;
+let catalogRetryAttempt = 0;
+let catalogRetryDeadline = 0;
 let catalogRetryTimer = null;
 let catalogFetchPromise = null;
+
+const CATALOG_RETRY_WINDOW_MS = 90000;
+const CATALOG_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000];
 
 const MODEL_FIELDS = [
   "KB_OPENCODE_MODEL",
@@ -155,7 +159,10 @@ function renderComboOptions(input, opts, truncated) {
 
 function catalogIsPending(prov) {
   const meta = catalogMeta[prov];
-  return !!meta && (meta.refreshing || meta.source === "default");
+  if (!meta) return false;
+  // A default catalog is only "warming up" when the provider binary exists.
+  // With no binary, the static defaults are final and must not trigger polling.
+  return !!meta.refreshing || (meta.source === "default" && meta.available === true);
 }
 
 function renderCatalogHint(input, prov, matchCount) {
@@ -167,11 +174,12 @@ function renderCatalogHint(input, prov, matchCount) {
   );
 }
 
-function renderComboList(input, queryOverride) {
+function renderComboList(input, queryOverride, skipRemote) {
   const field = input.getAttribute("data-model-field");
   const list = input.parentElement.querySelector(".combo-list");
   if (!list) return;
   const query = queryOverride == null ? (input.value || "") : queryOverride;
+  input._comboQuery = query;
   // Exclude the focused input itself so the transient query text is not treated
   // as a committed value (which would always "match" and defeat remote search).
   const { matches, truncated } = comboMatches(field, query, readModelFieldValues(field, input));
@@ -183,7 +191,14 @@ function renderComboList(input, queryOverride) {
   clearTimeout(input._comboRemoteTimer);
   const seq = (input._comboSeq || 0) + 1;
   input._comboSeq = seq;
-  if (!matches.length) maybeRemoteComboSearch(input, field, query, seq);
+  if (!matches.length && !skipRemote) maybeRemoteComboSearch(input, field, query, seq);
+}
+
+function refreshOpenCombos() {
+  const active = document.activeElement;
+  if (!active || !active.classList || !active.classList.contains("combo-input")) return;
+  if (!active._comboOpen) return;
+  renderComboList(active, active._comboQuery == null ? "" : active._comboQuery, true);
 }
 
 function filterCatalogModels(models, query) {
@@ -210,6 +225,7 @@ function maybeRemoteComboSearch(input, field, query, seq) {
       if (data.agy_models) agyModels = data.agy_models;
       if (data.catalogs) catalogMeta = data.catalogs;
       catalogFetchedAt = Date.now();
+      refreshOpenCombos(); // a freshly loaded catalog may replace stale seed rows
       if (prov === "agy") {
         const agyOpts = filterCatalogModels(data.agy_models || agyModels, q).map(function (m) {
           return { val: m.id, label: m.label ? `${m.id} — ${m.label}` : m.id };
@@ -446,6 +462,7 @@ function updateModelCaches(data) {
   opencodeModels = data.opencode_models || [];
   catalogMeta = data.catalogs || {};
   catalogFetchedAt = Date.now();
+  refreshOpenCombos(); // update a currently open picker without waiting for a blur
 }
 
 function fetchModelsData() {
@@ -472,12 +489,23 @@ function catalogsArePending() {
   });
 }
 
+function resetCatalogRetry() {
+  catalogRetryAttempt = 0;
+  catalogRetryDeadline = 0;
+  if (catalogRetryTimer) {
+    clearTimeout(catalogRetryTimer);
+    catalogRetryTimer = null;
+  }
+}
+
 function scheduleCatalogRetry() {
   if (catalogRetryTimer || catalogFetchPromise) return;
-  if (catalogRetryCount >= 5) return;
-  const delays = [1000, 2000, 4000, 8000, 8000];
-  const delay = delays[catalogRetryCount] || 8000;
-  catalogRetryCount += 1;
+  const now = Date.now();
+  if (!catalogRetryDeadline) catalogRetryDeadline = now + CATALOG_RETRY_WINDOW_MS;
+  const remaining = catalogRetryDeadline - now;
+  if (remaining <= 0) return; // bounded: stop polling ~90s after the first retry
+  const delay = Math.min(CATALOG_RETRY_DELAYS_MS[catalogRetryAttempt] || 8000, remaining);
+  catalogRetryAttempt += 1;
   catalogRetryTimer = setTimeout(function () {
     catalogRetryTimer = null;
     loadModelSuggestions();
@@ -488,10 +516,12 @@ async function loadModelSuggestions() {
   try {
     await fetchModelsData();
   } catch (_) {
+    // Network/HTTP failure: keep retrying within the same bounded window.
+    scheduleCatalogRetry();
     return;
   }
   if (catalogsArePending()) scheduleCatalogRetry();
-  else catalogRetryCount = 0; // catalogs are real; stop backing off
+  else resetCatalogRetry(); // catalogs are real; stop backing off
 }
 
 async function saveSettings(andRestart) {

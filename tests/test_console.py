@@ -145,7 +145,8 @@ class TestSettingsCombobox(unittest.TestCase):
         # bridge is still warming up its real catalogs.
         self.assertIn("data.catalogs", js)
         self.assertIn("catalogMeta", js)
-        self.assertIn("catalogRetryCount", js)
+        self.assertIn("catalogRetryDeadline", js)
+        self.assertIn("meta.available", js)
         self.assertIn("Loading model catalog", js)
         # Remote search merges local opencode/agy catalogs per provider.
         self.assertIn("agy_models", js)
