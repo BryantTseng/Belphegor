@@ -81,6 +81,7 @@ from ui import (
     list_pricing_models,
     list_recent_logs,
     list_task_dirs,
+    model_catalog_info,
     read_editable_settings,
     read_log_tail,
     task_dir_conflicts_active,
@@ -3078,6 +3079,7 @@ class Handler(BaseHTTPRequestHandler):
                     "models": list_pricing_models(ENV, query=q, limit=limit),
                     "agy_models": list_agy_models(ENV),
                     "opencode_models": list_opencode_models(ENV),
+                    "catalogs": model_catalog_info(ENV),
                 },
             )
         if path == "/api/prompts":

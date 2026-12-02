@@ -17,15 +17,20 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ui import (  # noqa: E402
+    DEFAULT_AGY_MODELS,
+    DEFAULT_OPENCODE_MODELS,
     _git_worktree_mainrepo,
+    _model_catalog_timeout,
     _refresh_opencode_models_bg,
     delete_all_task_dirs,
     delete_task_dir,
     get_pricing_overview,
+    list_agy_models,
     list_opencode_models,
     list_pricing_models,
     list_recent_logs,
     list_task_dirs,
+    model_catalog_info,
     read_editable_settings,
     read_log_tail,
     task_dir_conflicts_active,
@@ -292,6 +297,174 @@ class TestUiLogsAndPricing(unittest.TestCase):
         )
         self.assertEqual(models[0]["label"], "openrouter/google/gemini-2.5-flash")
         self.assertEqual(models[1]["label"], "opencode-go/deepseek-v4.1-flash")
+
+
+class TestModelCatalog(unittest.TestCase):
+    """The model catalog is fetched synchronously on a cold/stale cache."""
+
+    CATALOG_OUT = (
+        "openrouter/google/gemini-2.5-flash\n"
+        "opencode-go/deepseek-v4.1-flash\n"
+        "\r\r"
+        "opencode/deepseek-v4.1-flash\n"
+        "no-slash-line\n"
+        "\n"
+    )
+    AGY_CATALOG_OUT = (
+        "Fetching models...\n"
+        "gemini-4-neon-high  Gemini 4 Neon (High)\n"
+        "gemini-4-carbon-low  Gemini 4 Carbon (Low)\n"
+    )
+
+    def _patch_opencode_state(self, cache, refreshing=False, retry_after=0.0):
+        return (
+            mock.patch("ui._opencode_models_cache", cache),
+            mock.patch("ui._opencode_models_refreshing", refreshing),
+            mock.patch("ui._opencode_models_retry_after", retry_after),
+        )
+
+    def _patch_agy_state(self, cache, refreshing=False, retry_after=0.0):
+        return (
+            mock.patch("ui._agy_models_cache", cache),
+            mock.patch("ui._agy_models_refreshing", refreshing),
+            mock.patch("ui._agy_models_retry_after", retry_after),
+        )
+
+    def test_cold_cache_returns_full_catalog_on_first_call(self):
+        fake = mock.Mock(returncode=0, stdout=self.CATALOG_OUT, stderr="")
+        patches = self._patch_opencode_state(None)
+        with mock.patch("ui.subprocess.run", return_value=fake) as run_mock, \
+                patches[0], patches[1], patches[2]:
+            models = list_opencode_models({"KB_OPENCODE_BIN": "/usr/bin/opencode"})
+
+        run_mock.assert_called_once_with(
+            ["/usr/bin/opencode", "models"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            check=False,
+        )
+        self.assertEqual(
+            [m["id"] for m in models],
+            [
+                "openrouter/google/gemini-2.5-flash",
+                "opencode-go/deepseek-v4.1-flash",
+                "opencode/deepseek-v4.1-flash",
+            ],
+        )
+
+    def test_refresh_failure_without_last_good_falls_back_to_default(self):
+        patches = self._patch_opencode_state(None)
+        with mock.patch(
+            "ui.subprocess.run",
+            side_effect=subprocess.TimeoutExpired("opencode", 10),
+        ), mock.patch("ui._start_opencode_refresh_bg") as bg_mock, \
+                patches[0], patches[1], patches[2]:
+            models = list_opencode_models({"KB_OPENCODE_BIN": "/usr/bin/opencode"})
+
+        self.assertEqual([m["id"] for m in models],
+                         [m["id"] for m in DEFAULT_OPENCODE_MODELS])
+        bg_mock.assert_called_once_with("/usr/bin/opencode", reserved=True)
+
+    def test_refresh_failure_keeps_last_known_good_catalog(self):
+        known = [{"id": "opencode-go/known", "label": "opencode-go/known"}]
+        patches = self._patch_opencode_state((time.time() - 4000, known))
+        with mock.patch(
+            "ui.subprocess.run",
+            return_value=mock.Mock(returncode=1, stdout="", stderr=""),
+        ), mock.patch("ui._start_opencode_refresh_bg") as bg_mock, \
+                patches[0], patches[1], patches[2]:
+            models = list_opencode_models({"KB_OPENCODE_BIN": "/usr/bin/opencode"})
+
+        self.assertEqual(models, known)
+        bg_mock.assert_not_called()
+
+    def test_agy_cold_cache_returns_full_catalog_on_first_call(self):
+        fake = mock.Mock(returncode=0, stdout=self.AGY_CATALOG_OUT, stderr="")
+        patches = self._patch_agy_state(None)
+        with mock.patch("ui.subprocess.run", return_value=fake) as run_mock, \
+                patches[0], patches[1], patches[2]:
+            models = list_agy_models({"AGY_BIN": "/usr/bin/agy"})
+
+        run_mock.assert_called_once_with(
+            ["/usr/bin/agy", "models"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            check=False,
+        )
+        self.assertEqual(
+            models,
+            [
+                {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
+                {"id": "gemini-4-carbon-low", "label": "Gemini 4 Carbon (Low)"},
+            ],
+        )
+
+    def test_agy_refresh_failure_without_last_good_falls_back_to_default(self):
+        patches = self._patch_agy_state(None)
+        with mock.patch(
+            "ui.subprocess.run",
+            side_effect=subprocess.TimeoutExpired("agy", 10),
+        ), mock.patch("ui._start_agy_refresh_bg") as bg_mock, \
+                patches[0], patches[1], patches[2]:
+            models = list_agy_models({"AGY_BIN": "/usr/bin/agy"})
+
+        self.assertEqual([m["id"] for m in models],
+                         [m["id"] for m in DEFAULT_AGY_MODELS])
+        bg_mock.assert_called_once_with("/usr/bin/agy", reserved=True)
+
+    def test_agy_refresh_failure_keeps_last_known_good_catalog(self):
+        known = [{"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"}]
+        patches = self._patch_agy_state((time.time() - 4000, known))
+        with mock.patch(
+            "ui.subprocess.run",
+            return_value=mock.Mock(returncode=1, stdout="", stderr=""),
+        ), mock.patch("ui._start_agy_refresh_bg") as bg_mock, \
+                patches[0], patches[1], patches[2]:
+            models = list_agy_models({"AGY_BIN": "/usr/bin/agy"})
+
+        self.assertEqual(models, known)
+        bg_mock.assert_not_called()
+
+    def test_model_catalog_timeout_clamps(self):
+        cases = [
+            ({}, 10.0),
+            ({"KB_MODEL_CATALOG_TIMEOUT": ""}, 10.0),
+            ({"KB_MODEL_CATALOG_TIMEOUT": "garbage"}, 10.0),
+            ({"KB_MODEL_CATALOG_TIMEOUT": "0"}, 1.0),
+            ({"KB_MODEL_CATALOG_TIMEOUT": "-5"}, 1.0),
+            ({"KB_MODEL_CATALOG_TIMEOUT": "999"}, 60.0),
+            ({"KB_MODEL_CATALOG_TIMEOUT": "2.5"}, 2.5),
+        ]
+        for env, expected in cases:
+            self.assertEqual(_model_catalog_timeout(env), expected)
+
+    def test_model_catalog_info_reports_without_refreshing(self):
+        known = [{"id": "opencode-go/known", "label": "opencode-go/known"}]
+        fetched_at = int(time.time())
+        with mock.patch("ui.subprocess.run") as run_mock, \
+                mock.patch("ui.shutil.which", return_value=None), \
+                mock.patch("ui._opencode_models_cache", (fetched_at, known)), \
+                mock.patch("ui._opencode_models_refreshing", False), \
+                mock.patch("ui._agy_models_cache", None), \
+                mock.patch("ui._agy_models_refreshing", False):
+            info = model_catalog_info({})
+            info_with_bins = model_catalog_info(
+                {"KB_OPENCODE_BIN": "/usr/bin/opencode", "AGY_BIN": "/usr/bin/agy"}
+            )
+
+        run_mock.assert_not_called()
+        self.assertEqual(info["opencode"]["source"], "binary")
+        self.assertEqual(info["opencode"]["count"], 1)
+        self.assertEqual(info["opencode"]["fetched_at"], fetched_at)
+        self.assertFalse(info["opencode"]["refreshing"])
+        self.assertFalse(info["opencode"]["available"])
+        self.assertEqual(info["agy"]["source"], "default")
+        self.assertIsNone(info["agy"]["fetched_at"])
+        self.assertFalse(info["agy"]["available"])
+        self.assertTrue(info_with_bins["opencode"]["available"])
+        self.assertTrue(info_with_bins["agy"]["available"])
 
 
 class TestUiTaskDirs(unittest.TestCase):
