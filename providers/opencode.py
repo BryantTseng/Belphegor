@@ -7,8 +7,10 @@ Runs `opencode run --format json` in headless mode on the host:
   - Supports any provider configured in OpenCode, e.g.
     `KB_OPENCODE_MODEL=openrouter/<vendor>/<model>`. Provider credentials live in
     OpenCode's own configuration, not in the bridge environment.
-  - `KB_ORCHESTRATOR_MODEL`, `KB_AUDITOR_MODEL` and `KB_WORKER_MODEL`
-    pin the coordinator, auditor and built-in subagent models independently.
+  - `KB_ORCHESTRATOR_MODEL`, `KB_AUDITOR_MODEL`, `KB_WORKER_MODEL` and
+    `KB_REVIEWER_MODEL` pin the coordinator, auditor, built-in subagent and
+    read-only reviewer models independently (`KB_REVIEWER_MODEL` falls back to
+    `KB_WORKER_MODEL`).
   - Uses `OPENCODE_CONFIG_CONTENT` to auto-allow tool execution headlessly in `run_task` and
     enforce strict read-only permissions (`edit`/`write`/`bash` denied) in `run_audit`.
   - Runs agent subprocesses in their own session (`start_new_session=True`) so Ctrl-C drains
@@ -167,6 +169,7 @@ class OpenCodeAgent(AgentProvider):
         agent_name: str | None = None,
         auditor_model: str | None = None,
         worker_model: str | None = None,
+        reviewer_model: str | None = None,
         base_env: dict[str, str],
     ):
         self.opencode_bin = opencode_bin
@@ -177,6 +180,8 @@ class OpenCodeAgent(AgentProvider):
         self.auditor_model = self.auditor_models[0] if self.auditor_models else None
         worker_models = parse_model_list(worker_model)
         self.worker_model = worker_models[0] if worker_models else None
+        reviewer_models = parse_model_list(reviewer_model)
+        self.reviewer_model = reviewer_models[0] if reviewer_models else self.worker_model
         self.base_env = base_env
 
     def executables(self) -> list[str]:
@@ -201,16 +206,39 @@ class OpenCodeAgent(AgentProvider):
             agent_name=env.get("KB_OPENCODE_AGENT"),
             auditor_model=env.get("KB_AUDITOR_MODEL"),
             worker_model=env.get("KB_WORKER_MODEL"),
+            reviewer_model=env.get("KB_REVIEWER_MODEL"),
             base_env=base,
         )
 
     def _config_content(self, base: str | dict) -> str:
-        """Build OPENCODE_CONFIG_CONTENT, pinning subagent models when configured."""
+        """Build OPENCODE_CONFIG_CONTENT, merging model pins into any existing agents."""
         cfg = json.loads(base) if isinstance(base, str) else dict(base)
+        raw_agents = cfg.get("agents")
+        agents = dict(raw_agents) if isinstance(raw_agents, dict) else {}
+        cfg["agents"] = agents
+
+        def merge_agent(name: str, updates: dict) -> None:
+            existing = agents.get(name)
+            merged = dict(existing) if isinstance(existing, dict) else {}
+            merged.update(updates)
+            agents[name] = merged
+
         if self.worker_model:
-            cfg["agents"] = {
-                name: {"model": self.worker_model} for name in WORKER_AGENTS
-            }
+            for name in WORKER_AGENTS:
+                merge_agent(name, {"model": self.worker_model})
+        reviewer: dict = {
+            "description": "Independent read-only reviewer for diffs and test results",
+            "mode": "subagent",
+            "permissions": [
+                {"action": "*", "resource": "*", "effect": "deny"},
+                {"action": "read", "resource": "*", "effect": "allow"},
+                {"action": "glob", "resource": "*", "effect": "allow"},
+                {"action": "grep", "resource": "*", "effect": "allow"},
+            ],
+        }
+        if self.reviewer_model:
+            reviewer["model"] = self.reviewer_model
+        merge_agent("reviewer", reviewer)
         return json.dumps(cfg)
 
     def _build_cmd(

@@ -187,6 +187,7 @@ class ClaudeAgent(AgentProvider):
         docker_user: str | None = None,
         model: str | None = None,
         auditor_model: str | None = None,
+        reviewer_model: str | None = None,
         base_env: dict[str, str] | None = None,
     ):
         self.claude_bin = claude_bin
@@ -214,6 +215,8 @@ class ClaudeAgent(AgentProvider):
         self.model = self.models[0] if self.models else None
         self.auditor_models = parse_model_list(auditor_model) or list(self.models)
         self.auditor_model = self.auditor_models[0] if self.auditor_models else None
+        reviewer_models = parse_model_list(reviewer_model)
+        self.reviewer_model = reviewer_models[0] if reviewer_models else None
         self.base_env = {
             k: v for k, v in (base_env or os.environ).items() if k not in KB_SECRET_KEYS
         }
@@ -240,8 +243,19 @@ class ClaudeAgent(AgentProvider):
             docker_user=env.get("KB_DOCKER_USER"),
             model=env.get("KB_CLAUDE_MODEL"),
             auditor_model=env.get("KB_AUDITOR_MODEL"),
+            reviewer_model=env.get("KB_REVIEWER_MODEL"),
             base_env=env,
         )
+
+    def _reviewer_agents_json(self) -> str:
+        spec = {
+            "description": "Independent read-only reviewer for diffs and test results",
+            "prompt": "Review the supplied diff and test evidence. Report findings in severity order with file and line references. Do not modify files or run shell commands.",
+            "tools": ["Read", "Grep", "Glob"],
+        }
+        if self.reviewer_model:
+            spec["model"] = self.reviewer_model
+        return json.dumps({"reviewer": spec})
 
     def _claude_state_dir(self, task: Task, session_id: str, container_workdir: str) -> Path:
         """Per-task Claude config/transcripts, mounted into the container as ~/.claude."""
@@ -506,6 +520,8 @@ class ClaudeAgent(AgentProvider):
             "bypassPermissions",
             "--append-system-prompt",
             system_instructions,
+            "--agents",
+            self._reviewer_agents_json(),
         ]
         effective_model = model_override or self.model
         if effective_model:
@@ -534,6 +550,8 @@ class ClaudeAgent(AgentProvider):
             "bypassPermissions",
             "--append-system-prompt",
             system_instructions,
+            "--agents",
+            self._reviewer_agents_json(),
         ]
         effective_model = model_override or self.model
         if effective_model:

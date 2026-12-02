@@ -29,6 +29,7 @@ EDITABLE_SETTINGS_KEYS: tuple[str, ...] = (
     "KB_AGENT_PROVIDER",
     "KB_OPENCODE_MODEL",
     "KB_WORKER_MODEL",
+    "KB_REVIEWER_MODEL",
     "KB_ORCHESTRATOR_MODEL",
     "KB_AUDITOR_MODEL",
     "KB_OPENCODE_AGENT",
@@ -183,6 +184,7 @@ def get_pricing_overview(env: dict[str, str], settings: dict[str, str]) -> dict[
     model_fields = (
         "KB_OPENCODE_MODEL",
         "KB_WORKER_MODEL",
+        "KB_REVIEWER_MODEL",
         "KB_ORCHESTRATOR_MODEL",
         "KB_AUDITOR_MODEL",
         "KB_AGY_MODEL",

@@ -1961,7 +1961,78 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertEqual(audit_cfg["agents"]["general"]["model"], worker_model)
 
         plain = OpenCodeAgent(opencode_bin="opencode", base_env={})
-        self.assertNotIn("agents", json.loads(plain._config_content(TASK_PERMISSION_CONFIG)))
+        plain_cfg = json.loads(plain._config_content(TASK_PERMISSION_CONFIG))
+        self.assertEqual(plain_cfg["agents"]["reviewer"]["mode"], "subagent")
+        self.assertNotIn("model", plain_cfg["agents"]["reviewer"])
+
+    def test_opencode_reviewer_model_pins_readonly_subagent(self):
+        from providers.opencode import TASK_PERMISSION_CONFIG, OpenCodeAgent
+
+        agent = OpenCodeAgent(
+            opencode_bin="opencode",
+            base_env={},
+            reviewer_model="openrouter/x/reviewer",
+        )
+        cfg = json.loads(agent._config_content(TASK_PERMISSION_CONFIG))
+        reviewer = cfg["agents"]["reviewer"]
+        self.assertEqual(reviewer["model"], "openrouter/x/reviewer")
+        self.assertEqual(reviewer["mode"], "subagent")
+        self.assertEqual(
+            reviewer["permissions"],
+            [
+                {"action": "*", "resource": "*", "effect": "deny"},
+                {"action": "read", "resource": "*", "effect": "allow"},
+                {"action": "glob", "resource": "*", "effect": "allow"},
+                {"action": "grep", "resource": "*", "effect": "allow"},
+            ],
+        )
+
+    def test_opencode_reviewer_model_falls_back_to_worker(self):
+        from providers.opencode import TASK_PERMISSION_CONFIG, OpenCodeAgent
+
+        worker_model = "openrouter/mistralai/devstral-2512"
+        agent = OpenCodeAgent(
+            opencode_bin="opencode", base_env={}, worker_model=worker_model
+        )
+        cfg = json.loads(agent._config_content(TASK_PERMISSION_CONFIG))
+        self.assertEqual(cfg["agents"]["reviewer"]["model"], worker_model)
+
+    def test_opencode_config_merges_existing_agents(self):
+        from providers.opencode import OpenCodeAgent
+
+        agent = OpenCodeAgent(
+            opencode_bin="opencode", base_env={}, worker_model="openrouter/worker"
+        )
+        base = json.dumps(
+            {
+                "$schema": "https://opencode.ai/config.json",
+                "agents": {
+                    "custom": {"model": "openrouter/custom", "description": "keep me"},
+                    "general": {"description": "existing general"},
+                },
+            }
+        )
+        cfg = json.loads(agent._config_content(base))
+        self.assertEqual(cfg["agents"]["custom"]["model"], "openrouter/custom")
+        self.assertEqual(cfg["agents"]["custom"]["description"], "keep me")
+        self.assertEqual(cfg["agents"]["general"]["description"], "existing general")
+        self.assertEqual(cfg["agents"]["general"]["model"], "openrouter/worker")
+
+    def test_claude_reviewer_subagent_passed_via_agents_flag(self):
+        agent = ClaudeAgent(
+            claude_bin="claude", mode="host", reviewer_model="sonnet", base_env={}
+        )
+        cmd = agent._build_host_cmd(
+            session_id="11111111-2222-3333-4444-555555555555",
+            prompt="Review the diff",
+            system_instructions="Be coordinator.",
+            resume=False,
+        )
+        self.assertIn("--agents", cmd)
+        spec = json.loads(cmd[cmd.index("--agents") + 1])
+        self.assertEqual(spec["reviewer"]["model"], "sonnet")
+        self.assertEqual(spec["reviewer"]["tools"], ["Read", "Grep", "Glob"])
+        self.assertIn("read-only reviewer", spec["reviewer"]["description"])
 
     def test_opencode_streaming_subtasks_audit_and_usage(self):
         from providers.opencode import AUDIT_PERMISSION_CONFIG, OpenCodeAgent, TASK_PERMISSION_CONFIG

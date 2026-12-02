@@ -124,11 +124,22 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
         self.assertIn("If you implemented changes", full)
 
     def test_subagent_tool_hint_per_provider(self):
-        self.assertEqual(bridge.subagent_tool_hint("claude"), "the `Agent` tool")
-        self.assertEqual(bridge.subagent_tool_hint("agy"), "`swarm` or `invoke_subagent`")
+        self.assertEqual(
+            bridge.subagent_tool_hint("claude"),
+            "the `Agent` tool (use the read-only `reviewer` subagent for review)",
+        )
+        self.assertEqual(
+            bridge.subagent_tool_hint("agy"), "`swarm` or `invoke_subagent`"
+        )
+        self.assertEqual(
+            bridge.subagent_tool_hint("agy", "gemini-4-neon-high"),
+            "`swarm` or `invoke_subagent` "
+            "(for the reviewer subagent, pass `model: gemini-4-neon-high`)",
+        )
         self.assertEqual(
             bridge.subagent_tool_hint("opencode"),
-            "the `task` tool (`general` / `explore` subagents)",
+            "the `task` tool (use the read-only `reviewer` subagent for review; "
+            "`general` / `explore` for implementation and research)",
         )
         self.assertEqual(
             bridge.subagent_tool_hint("unknown"),

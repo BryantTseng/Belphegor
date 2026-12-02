@@ -53,10 +53,12 @@ class TestUiEnvSettings(unittest.TestCase):
                     "KB_AGENT_PROVIDER": "opencode",
                     "KB_OPENCODE_MODEL": "openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
                     "KB_MAX_CONCURRENT": "3",
+                    "KB_REVIEWER_MODEL": "openrouter/x/reviewer",
                 },
             )
             self.assertEqual(updated["KB_AGENT_PROVIDER"], "opencode")
             self.assertEqual(updated["KB_MAX_CONCURRENT"], "3")
+            self.assertEqual(updated["KB_REVIEWER_MODEL"], "openrouter/x/reviewer")
 
             raw = env_path.read_text(encoding="utf-8")
             self.assertIn("# Secret section", raw)
@@ -68,6 +70,7 @@ class TestUiEnvSettings(unittest.TestCase):
                 raw,
             )
             self.assertIn("KB_MAX_CONCURRENT=3", raw)
+            self.assertIn("KB_REVIEWER_MODEL=openrouter/x/reviewer", raw)
 
             mode = stat.S_IMODE(env_path.stat().st_mode)
             self.assertEqual(mode, 0o600)
@@ -78,6 +81,7 @@ class TestUiEnvSettings(unittest.TestCase):
                 read_back["KB_OPENCODE_MODEL"],
                 "openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
             )
+            self.assertEqual(read_back["KB_REVIEWER_MODEL"], "openrouter/x/reviewer")
             self.assertNotIn("PLANKA_API_KEY", read_back)
             self.assertNotIn("OPENROUTER_API_KEY", read_back)
 
