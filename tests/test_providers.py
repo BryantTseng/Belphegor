@@ -2018,6 +2018,94 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertEqual(cfg["agents"]["general"]["description"], "existing general")
         self.assertEqual(cfg["agents"]["general"]["model"], "openrouter/worker")
 
+    def test_opencode_run_task_merges_existing_config_content(self):
+        from unittest import mock
+        from providers import AgentResult
+        from providers.opencode import OpenCodeAgent
+
+        agent = OpenCodeAgent(
+            opencode_bin="opencode",
+            base_env={},
+            worker_model="openrouter/worker",
+            reviewer_model="openrouter/reviewer",
+        )
+        captured: dict = {}
+
+        def fake_streaming(**kwargs):
+            captured["env"] = kwargs["env"]
+            return AgentResult(text="done", session_id="ses_cfg", is_error=False)
+
+        existing = json.dumps(
+            {
+                "$schema": "https://opencode.ai/config.json",
+                "permission": "allow",
+                "agents": {"custom": {"model": "openrouter/custom"}},
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            task = Task(id="c-cfg", title="Config merge")
+            with mock.patch.object(agent, "_run_streaming", side_effect=fake_streaming):
+                agent.run_task(
+                    task=task,
+                    session_id=None,
+                    prompt="hi",
+                    system_instructions="sys",
+                    resume=False,
+                    cwd=Path(tmp),
+                    env_extra={"OPENCODE_CONFIG_CONTENT": existing},
+                    on_progress=None,
+                    on_session_id=None,
+                    log_dir=Path(tmp),
+                    timeout=30,
+                    procs=set(),
+                )
+        cfg = json.loads(captured["env"]["OPENCODE_CONFIG_CONTENT"])
+        self.assertEqual(cfg["agents"]["custom"]["model"], "openrouter/custom")
+        self.assertEqual(cfg["agents"]["reviewer"]["model"], "openrouter/reviewer")
+        self.assertEqual(cfg["agents"]["general"]["model"], "openrouter/worker")
+
+    def test_opencode_run_task_falls_back_on_invalid_config_content(self):
+        from unittest import mock
+        from providers import AgentResult
+        from providers.opencode import OpenCodeAgent
+
+        agent = OpenCodeAgent(
+            opencode_bin="opencode",
+            base_env={},
+            worker_model="openrouter/worker",
+            reviewer_model="openrouter/reviewer",
+        )
+
+        for bad_value in ("not-json", "[]"):
+            with self.subTest(value=bad_value):
+                captured: dict = {}
+
+                def fake_streaming(**kwargs):
+                    captured["env"] = kwargs["env"]
+                    return AgentResult(text="done", session_id="ses_bad", is_error=False)
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    task = Task(id="c-bad", title="Invalid config")
+                    with mock.patch.object(agent, "_run_streaming", side_effect=fake_streaming):
+                        agent.run_task(
+                            task=task,
+                            session_id=None,
+                            prompt="hi",
+                            system_instructions="sys",
+                            resume=False,
+                            cwd=Path(tmp),
+                            env_extra={"OPENCODE_CONFIG_CONTENT": bad_value},
+                            on_progress=None,
+                            on_session_id=None,
+                            log_dir=Path(tmp),
+                            timeout=30,
+                            procs=set(),
+                        )
+                cfg = json.loads(captured["env"]["OPENCODE_CONFIG_CONTENT"])
+                self.assertEqual(cfg["permission"], "allow")
+                self.assertEqual(cfg["agents"]["reviewer"]["model"], "openrouter/reviewer")
+                self.assertEqual(cfg["agents"]["general"]["model"], "openrouter/worker")
+
     def test_claude_reviewer_subagent_passed_via_agents_flag(self):
         agent = ClaudeAgent(
             claude_bin="claude", mode="host", reviewer_model="sonnet", base_env={}
@@ -2028,6 +2116,36 @@ class TestOpenCodeAgent(unittest.TestCase):
             system_instructions="Be coordinator.",
             resume=False,
         )
+        self.assertIn("--agents", cmd)
+        spec = json.loads(cmd[cmd.index("--agents") + 1])
+        self.assertEqual(spec["reviewer"]["model"], "sonnet")
+        self.assertEqual(spec["reviewer"]["tools"], ["Read", "Grep", "Glob"])
+        self.assertIn("read-only reviewer", spec["reviewer"]["description"])
+
+    def test_claude_reviewer_subagent_in_docker_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cwd = tmp_path / "work"
+            cwd.mkdir()
+            agent = ClaudeAgent(
+                claude_bin="claude",
+                mode="docker",
+                state_root=tmp_path / "state",
+                reviewer_model="sonnet",
+                base_env={},
+            )
+            cmd = agent._build_docker_cmd(
+                task=Task(id="10", title="Review"),
+                session_id="11111111-2222-3333-4444-555555555555",
+                prompt="Review the diff",
+                system_instructions="Be coordinator.",
+                resume=False,
+                cwd=cwd,
+                env_extra={},
+                run_token="tok",
+                tmp_dir=tmp_path,
+                container_name="kanban-task-10-abcd",
+            )
         self.assertIn("--agents", cmd)
         spec = json.loads(cmd[cmd.index("--agents") + 1])
         self.assertEqual(spec["reviewer"]["model"], "sonnet")

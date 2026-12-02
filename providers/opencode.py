@@ -478,6 +478,24 @@ class OpenCodeAgent(AgentProvider):
                 model=model_label,
             )
 
+    def _task_config_content(self, existing: str | None = None) -> str:
+        """Merge task permissions + agent pins into a user config, falling back safely."""
+        if existing:
+            try:
+                cfg = json.loads(existing)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                log.warning(
+                    "ignoring invalid OPENCODE_CONFIG_CONTENT; using default task config",
+                    exc_info=True,
+                )
+            else:
+                if isinstance(cfg, dict):
+                    return self._config_content(cfg)
+                log.warning(
+                    "ignoring non-object OPENCODE_CONFIG_CONTENT; using default task config"
+                )
+        return self._config_content(TASK_PERMISSION_CONFIG)
+
     def run_task(
         self,
         task: Task,
@@ -507,7 +525,9 @@ class OpenCodeAgent(AgentProvider):
             )
 
         env = {**self.base_env, "GIT_TERMINAL_PROMPT": "0", **env_extra}
-        env.setdefault("OPENCODE_CONFIG_CONTENT", self._config_content(TASK_PERMISSION_CONFIG))
+        env["OPENCODE_CONFIG_CONTENT"] = self._task_config_content(
+            env.get("OPENCODE_CONFIG_CONTENT")
+        )
         candidates = resolve_model_candidates(model_override, self.models)
         attempt_session_id = session_id
         attempt_resume = resume

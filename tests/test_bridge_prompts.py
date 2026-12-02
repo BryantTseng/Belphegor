@@ -137,6 +137,11 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
             "(for the reviewer subagent, pass `model: gemini-4-neon-high`)",
         )
         self.assertEqual(
+            bridge.subagent_tool_hint("agy", "gemini-4-neon-high, claude-sonnet-5-5-high"),
+            "`swarm` or `invoke_subagent` "
+            "(for the reviewer subagent, pass `model: gemini-4-neon-high`)",
+        )
+        self.assertEqual(
             bridge.subagent_tool_hint("opencode"),
             "the `task` tool (use the read-only `reviewer` subagent for review; "
             "`general` / `explore` for implementation and research)",

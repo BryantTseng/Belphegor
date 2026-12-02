@@ -56,6 +56,7 @@ from providers import (
     is_valid_proxy_token,
     load_agent_provider,
     load_board_provider,
+    parse_model_list,
 )
 from tools import describe_access_tools, load_access_tools
 from report_ui import (
@@ -831,8 +832,9 @@ def subagent_tool_hint(agent_name: str | None, reviewer_model: str | None = None
         return "the `Agent` tool (use the read-only `reviewer` subagent for review)"
     if name == "agy":
         hint = "`swarm` or `invoke_subagent`"
-        if reviewer_model:
-            hint += f" (for the reviewer subagent, pass `model: {reviewer_model}`)"
+        models = parse_model_list(reviewer_model)
+        if models:
+            hint += f" (for the reviewer subagent, pass `model: {models[0]}`)"
         return hint
     if name == "opencode":
         return (
