@@ -183,6 +183,7 @@ class OpenCodeAgent(AgentProvider):
         reviewer_models = parse_model_list(reviewer_model)
         self.reviewer_model = reviewer_models[0] if reviewer_models else self.worker_model
         self.base_env = base_env
+        self.config_env = dict(base_env)
 
     def executables(self) -> list[str]:
         return [self.opencode_bin]
@@ -200,7 +201,7 @@ class OpenCodeAgent(AgentProvider):
             or shutil.which("opencode")
             or "opencode"
         )
-        return cls(
+        agent = cls(
             opencode_bin=opencode_bin,
             model=env.get("KB_OPENCODE_MODEL"),
             agent_name=env.get("KB_OPENCODE_AGENT"),
@@ -209,10 +210,18 @@ class OpenCodeAgent(AgentProvider):
             reviewer_model=env.get("KB_REVIEWER_MODEL"),
             base_env=base,
         )
+        agent.config_env = dict(env)
+        return agent
 
-    def _config_content(self, base: str | dict) -> str:
+    def _config_content(self, base: str | dict, *, with_ecc: bool = True) -> str:
         """Build OPENCODE_CONFIG_CONTENT, merging model pins into any existing agents."""
         cfg = json.loads(base) if isinstance(base, str) else dict(base)
+        if with_ecc:
+            import ecc
+
+            pack = ecc.resolve(self.config_env)
+            if pack is not None:
+                cfg = ecc.opencode_config(pack, cfg)
         raw_agents = cfg.get("agents")
         agents = dict(raw_agents) if isinstance(raw_agents, dict) else {}
         cfg["agents"] = agents
@@ -597,7 +606,9 @@ class OpenCodeAgent(AgentProvider):
         env = {
             **self.base_env,
             "GIT_TERMINAL_PROMPT": "0",
-            "OPENCODE_CONFIG_CONTENT": self._config_content(AUDIT_PERMISSION_CONFIG),
+            "OPENCODE_CONFIG_CONTENT": self._config_content(
+                AUDIT_PERMISSION_CONFIG, with_ecc=False
+            ),
         }
         candidates: list[str | None] = list(self.auditor_models) or [None]
         last_res: AgentResult | None = None

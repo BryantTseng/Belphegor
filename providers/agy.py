@@ -114,6 +114,7 @@ class AgyAgent(AgentProvider):
         self.base_env = {
             k: v for k, v in (base_env or os.environ).items() if k not in KB_SECRET_KEYS
         }
+        self.config_env = dict(base_env or {})
 
     def executables(self) -> list[str]:
         return [self.agy_bin]

@@ -71,6 +71,7 @@ from report_ui import (
     verify_report_sig,
 )
 import prompts
+import ecc
 from console import render as render_console
 from console.assets import resolve_static
 from ui import (
@@ -827,20 +828,29 @@ def is_orchestrator(task: Task) -> bool:
     return JUST_DO_IT_LABEL.lower() not in low
 
 
-def subagent_tool_hint(agent_name: str | None, reviewer_model: str | None = None) -> str:
+def subagent_tool_hint(
+    agent_name: str | None, reviewer_model: str | None = None, ecc_enabled: bool = False
+) -> str:
     name = (agent_name or "").strip().lower()
+    ecc_note = (
+        "; delegate review/planning/TDD work to the ECC specialist subagents"
+        if ecc_enabled
+        else ""
+    )
     if name == "claude":
-        return "the `Agent` tool (use the read-only `reviewer` subagent for review)"
+        return f"the `Agent` tool (use the read-only `reviewer` subagent for review{ecc_note})"
     if name == "agy":
         hint = "`swarm` or `invoke_subagent`"
         models = parse_model_list(reviewer_model)
         if models:
             hint += f" (for the reviewer subagent, pass `model: {models[0]}`)"
+        if ecc_enabled:
+            hint += "; ECC specialist subagents are available for review/planning/TDD"
         return hint
     if name == "opencode":
         return (
             "the `task` tool (use the read-only `reviewer` subagent for review; "
-            "`general` / `explore` for implementation and research)"
+            f"`general` / `explore` for implementation and research{ecc_note})"
         )
     return "your provider's subagent/task tool"
 
@@ -922,13 +932,25 @@ def system_prompt(
     if orchestrator:
         agent = globals().get("AGENT")
         agent_name = getattr(agent, "name", None) or AGENT_NAME
+        ecc_on = ecc.enabled(ENV)
         parts.append(
             prompts.render(
                 "system.orchestrator",
-                {"subagent_hint": subagent_tool_hint(agent_name, ENV.get("KB_REVIEWER_MODEL"))},
+                {
+                    "subagent_hint": subagent_tool_hint(
+                        agent_name, ENV.get("KB_REVIEWER_MODEL"), ecc_on
+                    )
+                },
                 env=ENV,
             )
         )
+
+    agent = globals().get("AGENT")
+    agent_name = getattr(agent, "name", None) or AGENT_NAME
+    if ecc.enabled(ENV) and agent_name in ("agy", "claude"):
+        pack = ecc.resolve(ENV)
+        if pack is not None:
+            parts.append(ecc.prompt_block(pack, agent_name))
 
     if tools:
         access_text = prompts.render(
@@ -2067,6 +2089,14 @@ def run_task(
             cwd, repo_ctx = ensure_task_workspace(task)
             agent_cwd = AGENT.agent_workdir(cwd)
             _ensure_git_exclude(cwd, f"{ATTACHMENTS_DIR_NAME}/")
+            if AGENT.name == "agy" and ecc.enabled(ENV):
+                pack = ecc.resolve(ENV)
+                if pack is not None:
+                    try:
+                        ecc.materialize_agy(pack, cwd)
+                        _ensure_git_exclude(cwd, ".agents/")
+                    except Exception:
+                        log.warning("task %s: ECC materialisation failed", task_id, exc_info=True)
             try:
                 inbound_atts = BOARD.sync_attachments_in(
                     task_id, cwd / ATTACHMENTS_DIR_NAME, max_bytes=MAX_ATTACHMENT_BYTES
@@ -3042,6 +3072,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._report("GET")
         if path == "/health":
             return self._send_json(200, {"ok": True, "board": BOARD.name, "agent": AGENT.name})
+        if path == "/api/ecc/status":
+            return self._send_json(200, ecc.status(ENV))
         if path == "/api/status":
             settings = read_editable_settings(ENV_FILE_PATH, ENV)
             return self._send_json(
