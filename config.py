@@ -376,10 +376,10 @@ def write_config_atomic(path: Path, text: str) -> Path:
 
 def _backup_path(path: Path) -> Path:
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    candidate = path.with_name(f".{path.name}.bak.{stamp}")
+    candidate = path.with_name(f"{path.name}.bak.{stamp}")
     counter = 1
     while candidate.exists():
-        candidate = path.with_name(f".{path.name}.bak.{stamp}.{counter}")
+        candidate = path.with_name(f"{path.name}.bak.{stamp}.{counter}")
         counter += 1
     return candidate
 

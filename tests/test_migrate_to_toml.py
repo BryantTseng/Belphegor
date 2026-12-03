@@ -22,7 +22,7 @@ def mode_of(path: Path) -> int:
 
 
 def backups_for(path: Path) -> list[Path]:
-    prefix = f".{path.name}.bak."
+    prefix = f"{path.name}.bak."
     return sorted(
         item for item in path.parent.iterdir() if item.name.startswith(prefix)
     )
@@ -81,6 +81,7 @@ class TestMigrate(unittest.TestCase):
 
             backup = Path(result["env_backup"])
             self.assertTrue(backup.is_file())
+            self.assertTrue(backup.name.startswith("env.bak."))
             self.assertEqual(mode_of(backup), 0o600)
             self.assertEqual(backup.read_bytes(), original)
             self.assertEqual(env.read_bytes(), original)
@@ -157,6 +158,7 @@ class TestMigrate(unittest.TestCase):
             self.assertTrue(result["changed"])
             self.assertTrue(result["output_backup"])
             backup = Path(result["output_backup"])
+            self.assertTrue(backup.name.startswith("config.toml.bak."))
             self.assertEqual(backup.read_text(encoding="utf-8"), old)
             self.assertEqual(mode_of(backup), 0o600)
             self.assertIn("[runtime]", output.read_text(encoding="utf-8"))
