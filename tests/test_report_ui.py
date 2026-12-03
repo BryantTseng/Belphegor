@@ -45,6 +45,20 @@ class ReportUiTests(unittest.TestCase):
         self.assertEqual(len(qs[1]["options"]), 2)
         self.assertEqual(qs[2]["options"], [])
 
+    def test_extract_questions_keeps_multi_on_wrapped_prompt(self):
+        src = (
+            "QUESTIONS:\n"
+            "1. Which checks should run? [multi]\n"
+            "   and should they block?\n"
+            "   - clippy\n"
+            "   - fmt\n"
+        )
+        _, qs = report_ui.extract_questions(src)
+        self.assertEqual(len(qs), 1)
+        self.assertTrue(qs[0]["multi"])
+        self.assertEqual(qs[0]["prompt"], "Which checks should run? and should they block?")
+        self.assertEqual([o["label"] for o in qs[0]["options"]], ["clippy", "fmt"])
+
     def test_extract_questions_tolerates_header_variants(self):
         variants = {
             "singular": "QUESTION:\n1. Question?\n   - Alpha\n   - Beta\n",

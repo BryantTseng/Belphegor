@@ -2254,7 +2254,7 @@ def run_task(
             attach_footer += "\n\n⚠️ Could not attach: " + "; ".join(attach_errors)
 
     reply, questions = extract_questions(reply)
-    if status == "NEEDS_INPUT" and not questions:
+    if status == "NEEDS_INPUT" and not questions and not plan_only and not access_footer:
         log.warning("task %s: NEEDS_INPUT report has no parsed QUESTIONS block", task_id)
     mode_label = (
         "plan-first" if plan_only else ("orchestrator" if is_orchestrator(task) else "direct")

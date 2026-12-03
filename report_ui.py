@@ -175,7 +175,7 @@ def _parse_questions_block(
         ):
             q = parsed[-1]
             q["prompt"] = f"{q['prompt']} {stripped}".strip()
-            q["multi"] = bool(_MULTI_TAG_RE.search(q["prompt"]))
+            q["multi"] = q["multi"] or bool(_MULTI_TAG_RE.search(q["prompt"]))
             q["prompt"] = _MULTI_TAG_RE.sub(" ", q["prompt"]).strip()
             j += 1
             continue
