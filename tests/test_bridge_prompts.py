@@ -143,13 +143,32 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
         )
         self.assertEqual(
             bridge.subagent_tool_hint("opencode"),
-            "the `task` tool (use the read-only `reviewer` subagent for review; "
+            "the `subagent` tool (use the read-only `reviewer` subagent for review; "
             "`general` / `explore` for implementation and research)",
         )
         self.assertEqual(
             bridge.subagent_tool_hint("unknown"),
             "your provider's subagent/task tool",
         )
+
+    def test_system_prompt_delivers_ecc_routing_to_opencode(self):
+        task = Task(id="31", title="T", labels=[Label(id="l1", title="direct")])
+        pack = SimpleNamespace(
+            version="9.9.9",
+            skills=[SimpleNamespace(name="tdd-workflow")],
+            agents={},
+            instructions="",
+        )
+        with (
+            mock.patch.object(bridge.ecc, "enabled", return_value=True),
+            mock.patch.object(bridge.ecc, "resolve", return_value=pack),
+            mock.patch.object(bridge, "AGENT", SimpleNamespace(name="opencode"), create=True),
+        ):
+            text = bridge.system_prompt(task, [], self.root, orchestrator=False)
+        self.assertIn("## ECC harness pack 9.9.9", text)
+        self.assertIn("tdd-workflow", text)
+        self.assertIn("`subagent` tool", text)
+        self.assertNotIn("`task` tool", text)
 
     def test_prompt_contracts_document_exact_requirements(self):
         status = prompts.get_unit("system.status").default
@@ -277,6 +296,18 @@ class EccSkillsFooterTests(unittest.TestCase):
         used = bridge.ecc_skills_footer(["a", "b"])
         self.assertIn("ECC skills used: a, b", used)
         self.assertTrue(used.startswith("\n\n"))
+
+    def test_filter_ecc_skills_used_drops_non_pack_skills(self):
+        pack = SimpleNamespace(
+            skills=[SimpleNamespace(name="a"), SimpleNamespace(name="b")]
+        )
+        self.assertEqual(
+            bridge.filter_ecc_skills_used(
+                ["a", "kb-agent", "b", "diagram-design", "a"], pack
+            ),
+            ["a", "b"],
+        )
+        self.assertEqual(bridge.filter_ecc_skills_used(["a"], None), [])
 
 
 if __name__ == "__main__":

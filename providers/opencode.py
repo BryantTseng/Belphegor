@@ -712,6 +712,8 @@ class OpenCodeAgent(AgentProvider):
                 ev = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(ev, dict):
+                continue
             if str(ev.get("type") or "").lower() != "tool_use":
                 continue
             part = ev.get("part") if isinstance(ev.get("part"), dict) else {}

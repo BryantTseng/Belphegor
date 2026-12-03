@@ -598,6 +598,11 @@ def prompt_block(pack: HarnessPack, provider: str) -> str:
         "agy": "Use the matching skill from `.agents/skills`",
     }
     hint = hints.get(provider, "Load the matching skill")
+    usage = {
+        "agy": "Use `invoke_subagent`/`swarm` to delegate to them.",
+        "claude": "Use the `Agent` tool to delegate to them.",
+        "opencode": "Use the `subagent` tool to delegate to them.",
+    }.get(provider, "Use your provider's subagent tool to delegate to them.")
 
     # Each tuple is one compact line; a row is kept only when it has a usable skill.
     route_groups = (
@@ -644,20 +649,23 @@ def prompt_block(pack: HarnessPack, provider: str) -> str:
         if rows:
             routes.append("- " + "; ".join(rows))
 
+    skill_guidance = "Load the matching skill before starting"
+    if "verification-loop" in available:
+        skill_guidance += (
+            "; run `verification-loop` before final verification of any code change"
+        )
     lines = [
         f"## ECC harness pack {pack.version}",
         "",
         f"{len(pack.skills)} skills are available. {hint} when a task matches:",
-        "Load the matching skill before starting; run `verification-loop` before final "
-        "verification of any code change.",
+        skill_guidance + ".",
     ]
     if routes:
         lines.extend(["", *routes])
     lines.extend(
         [
             "",
-            f"Specialist subagents: {names}. Use the `task` tool to delegate "
-            "review/planning/TDD.",
+            f"Specialist subagents: {names}. {usage}",
         ]
     )
     return "\n".join(lines)

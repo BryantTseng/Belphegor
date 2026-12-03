@@ -683,28 +683,21 @@ class AgyAgent(AgentProvider):
         used: list[str] = []
         seen: set[str] = set()
         skill_tools = {"skill", "use_skill", "load_skill", "activate_skill"}
-        read_tools = {
-            "read",
-            "read_file",
-            "view",
-            "view_file",
-            "glob",
-            "grep",
-            "grep_search",
-            "find",
-            "find_by_name",
-            "list",
-            "list_dir",
-        }
+        read_tools = {"read", "read_file", "view", "view_file"}
         for line in log_file.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 ev = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(ev, dict):
+                continue
             if ev.get("event") != "step_update":
                 continue
             su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
             if str(su.get("step_type") or "").lower() != "tool":
+                continue
+            state = str(su.get("state") or "").upper()
+            if state in ("ERROR", "FAILED", "DENIED") or su.get("error"):
                 continue
             tinfo = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
             tool_name = str(su.get("tool_name") or tinfo.get("name") or "").strip().lower()
@@ -732,11 +725,7 @@ class AgyAgent(AgentProvider):
                     "",
                 )
             if not skill:
-                is_read_tool = tool_name in read_tools or any(
-                    token in tool_name
-                    for token in ("read", "view", "glob", "grep", "find", "list")
-                )
-                if not is_read_tool:
+                if tool_name not in read_tools:
                     continue
                 match = re.search(r"skills/([A-Za-z0-9._-]+)/SKILL\.md", params_text)
                 if match:
