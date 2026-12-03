@@ -26,6 +26,7 @@ import os
 import shutil
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -96,6 +97,26 @@ _AGY_TOOL_MAP = {
 }
 
 _AGY_READ_ONLY_TOOLS = ["view_file", "grep_search", "find_by_name"]
+
+#: Specialist subagents worth naming in the (size-sensitive) bridge prompt.
+_CORE_AGENTS: tuple[str, ...] = (
+    "planner",
+    "architect",
+    "code-reviewer",
+    "security-reviewer",
+    "tdd-guide",
+    "build-error-resolver",
+    "refactor-cleaner",
+    "database-reviewer",
+    "e2e-runner",
+)
+
+#: ``(version, source)`` pairs already reported as missing, so repeated
+#: :func:`resolve` calls in one run do not spam the log.
+_WARNED_MISSING: set[tuple[str, str]] = set()
+
+#: Serialises rebuilt/swap of the shared merged-skills directory (two bridge slots).
+_MERGED_SKILLS_LOCK = threading.Lock()
 
 
 @dataclass
@@ -216,6 +237,7 @@ def _load_agents(root: Path) -> dict[str, dict]:
         tools = entry.get("tools") if isinstance(entry.get("tools"), dict) else {}
         agent = {
             "description": str(entry.get("description") or ""),
+            "mode": str(entry.get("mode") or "").strip().lower(),
             "prompt": _resolve_prompt(root, name, entry.get("prompt")),
             "tools": dict(tools),
             "read_only": not bool(tools.get("write") or tools.get("edit")),
@@ -248,10 +270,13 @@ def resolve(env: dict[str, str] | None = None) -> HarnessPack | None:
     try:
         root, version, source = _locate(env)
         if root is None:
-            log.warning(
-                "KB_ECC is enabled but no ECC package was found (version %s); continuing without it",
-                version,
-            )
+            key = (version, source)
+            if key not in _WARNED_MISSING:
+                _WARNED_MISSING.add(key)
+                log.warning(
+                    "KB_ECC is enabled but no ECC package was found (version %s); continuing without it",
+                    version,
+                )
             return None
         skills = _select_skills(root, _mode(env))
         agents = _load_agents(root)
@@ -296,6 +321,11 @@ def _add_skills(cfg: dict, paths: list[str]) -> None:
         cfg["skills"] = list(paths)
 
 
+def _is_primary(name: str, spec: dict) -> bool:
+    """Primary agents (notably OpenCode's built-in ``build``) must not be shadowed."""
+    return spec.get("mode") == "primary" or name == "build"
+
+
 def opencode_config(pack: HarnessPack, base: dict) -> dict:
     """Merge a pack into an OpenCode config dict without mutating ``base``."""
     cfg = json.loads(json.dumps(base)) if base else {}
@@ -317,7 +347,7 @@ def opencode_config(pack: HarnessPack, base: dict) -> dict:
     if not isinstance(agents, dict):
         agents = {}
     for name, spec in pack.agents.items():
-        if name == "reviewer":
+        if name == "reviewer" or _is_primary(name, spec):
             continue
         entry = {
             "description": spec.get("description", ""),
@@ -336,6 +366,8 @@ def claude_agents(pack: HarnessPack) -> dict:
     """Convert pack agents to Claude Code ``--agents`` specs."""
     out: dict[str, dict] = {}
     for name, spec in pack.agents.items():
+        if _is_primary(name, spec):
+            continue
         if spec.get("read_only"):
             tools = ["Read", "Grep", "Glob"]
         else:
@@ -375,38 +407,39 @@ def merged_skills_dir(pack: HarnessPack, base_dir: Path | None = None) -> Path:
         ecc_dir = state_root() / "ecc"
 
     target = ecc_dir / "merged" / pack.version / "skills"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix="skills-", dir=str(target.parent)))
-    try:
-        seen: set[str] = set()
-        for skill in pack.skills:
-            _symlink_or_copy(skill, tmp / skill.name)
-            seen.add(skill.name)
-        if base_dir is not None and Path(base_dir).is_dir():
-            for child in sorted(Path(base_dir).iterdir()):
-                if not child.is_dir() or child.name.startswith(".") or child.name in seen:
-                    continue
-                _symlink_or_copy(child, tmp / child.name)
-                seen.add(child.name)
-        if target.exists():
-            backup = target.parent / f"{target.name}.old-{os.getpid()}"
-            if backup.exists():
+    with _MERGED_SKILLS_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix="skills-", dir=str(target.parent)))
+        try:
+            seen: set[str] = set()
+            for skill in pack.skills:
+                _symlink_or_copy(skill, tmp / skill.name)
+                seen.add(skill.name)
+            if base_dir is not None and Path(base_dir).is_dir():
+                for child in sorted(Path(base_dir).iterdir()):
+                    if not child.is_dir() or child.name.startswith(".") or child.name in seen:
+                        continue
+                    _symlink_or_copy(child, tmp / child.name)
+                    seen.add(child.name)
+            if target.exists():
+                backup = target.parent / f"{target.name}.old-{os.getpid()}"
+                if backup.exists():
+                    shutil.rmtree(backup, ignore_errors=True)
+                target.rename(backup)
+                try:
+                    tmp.rename(target)
+                except Exception:
+                    backup.rename(target)
+                    raise
                 shutil.rmtree(backup, ignore_errors=True)
-            target.rename(backup)
-            try:
+            elif target.is_symlink():
+                target.unlink()
                 tmp.rename(target)
-            except Exception:
-                backup.rename(target)
-                raise
-            shutil.rmtree(backup, ignore_errors=True)
-        elif target.is_symlink():
-            target.unlink()
-            tmp.rename(target)
-        else:
-            tmp.rename(target)
-    except Exception:
-        shutil.rmtree(tmp, ignore_errors=True)
-        raise
+            else:
+                tmp.rename(target)
+        except Exception:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
     return target
 
 
@@ -443,6 +476,14 @@ def materialize_agy(pack: HarnessPack, cwd: Path) -> Path:
     agents_dir = agents_root / "agents"
     skills_dir.mkdir(parents=True, exist_ok=True)
     agents_dir.mkdir(parents=True, exist_ok=True)
+    # Aggressive materialisation: clear bridge-owned contents so removed or
+    # renamed agents/skills do not linger from a previous run.
+    for owned in (skills_dir, agents_dir):
+        for child in owned.iterdir():
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
 
     for skill in pack.skills:
         _symlink_or_copy(skill, skills_dir / skill.name)
@@ -465,7 +506,16 @@ def materialize_agy(pack: HarnessPack, cwd: Path) -> Path:
 
 def prompt_block(pack: HarnessPack, provider: str) -> str:
     """Short markdown hint appended to the bridge system prompt."""
-    names = ", ".join(sorted(pack.agents))
+    shortlist = [name for name in _CORE_AGENTS if name in pack.agents]
+    remaining = len(pack.agents) - len(shortlist)
+    if shortlist:
+        names = ", ".join(shortlist)
+        if remaining > 0:
+            names += f", and {remaining} more"
+    elif pack.agents:
+        names = f"{len(pack.agents)} specialists"
+    else:
+        names = "none"
     if provider == "agy":
         usage = "Use `invoke_subagent`/`swarm` to delegate to them."
     elif provider == "claude":

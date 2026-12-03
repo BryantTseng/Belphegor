@@ -55,6 +55,12 @@ def build_pack(base: Path) -> Path:
                             "bash": True,
                         },
                     },
+                    "build": {
+                        "description": "OpenCode's built-in primary agent",
+                        "mode": "primary",
+                        "prompt": "must not shadow the built-in build agent",
+                        "tools": {"read": True, "bash": True},
+                    },
                     "reviewer": {
                         "description": "Package reviewer",
                         "prompt": "should be skipped",
@@ -133,7 +139,7 @@ class TestEccResolution(unittest.TestCase):
         self.assertEqual(stats["version"], "9.9.9")
         self.assertEqual(stats["source"], "env-root")
         self.assertEqual(stats["skills"], 2)
-        self.assertEqual(stats["agents"], 3)
+        self.assertEqual(stats["agents"], 4)
         self.assertGreater(stats["instructions_bytes"], 0)
         self.assertEqual(stats["state_root"], str(ecc.state_root(self.env())))
 
@@ -159,6 +165,7 @@ class TestEccConversions(unittest.TestCase):
         self.assertEqual(cfg["agents"]["code-reviewer"]["mode"], "subagent")
         self.assertIn("Review the diff", cfg["agents"]["code-reviewer"]["prompt"])
         self.assertNotIn("reviewer", cfg["agents"])
+        self.assertNotIn("build", cfg["agents"])
         self.assertNotIn("default_agent", cfg)
         self.assertEqual(len(cfg["instructions"]), 1)
         self.assertTrue(cfg["instructions"][0].endswith("INSTRUCTIONS.md"))
@@ -168,6 +175,7 @@ class TestEccConversions(unittest.TestCase):
 
     def test_claude_agents_tools(self):
         agents = ecc.claude_agents(self.pack)
+        self.assertNotIn("build", agents)
         self.assertEqual(agents["code-reviewer"]["tools"], ["Read", "Grep", "Glob"])
         self.assertEqual(set(agents["planner"]["tools"]), {"Read", "Write", "Edit", "Bash"})
         self.assertEqual(agents["planner"]["prompt"], "Plan the implementation.")
@@ -187,6 +195,39 @@ class TestEccConversions(unittest.TestCase):
         planner = (cwd / ".agents" / "agents" / "planner.md").read_text()
         self.assertIn("model: flash", planner)
         self.assertIn("write_to_file", planner)
+
+    def test_materialize_agy_removes_stale_entries(self):
+        cwd = self.tmp / "work"
+        _write(cwd / ".agents" / "skills" / "stale-skill" / "SKILL.md", "# stale\n")
+        _write(cwd / ".agents" / "agents" / "stale-agent.md", "stale\n")
+        ecc.materialize_agy(self.pack, cwd)
+        self.assertTrue((cwd / ".agents").is_dir())
+        self.assertFalse((cwd / ".agents" / "skills" / "stale-skill").exists())
+        self.assertFalse((cwd / ".agents" / "agents" / "stale-agent.md").exists())
+        self.assertTrue((cwd / ".agents" / "agents" / "code-reviewer.md").is_file())
+
+    def test_prompt_block_uses_core_shortlist(self):
+        block = ecc.prompt_block(self.pack, "claude")
+        self.assertIn("planner, code-reviewer", block)
+        self.assertIn("and 2 more", block)
+        self.assertNotIn("build", block)
+
+    def test_merged_skills_dir_concurrent_calls(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        old_state = os.environ.get("KB_STATE_ROOT")
+        os.environ["KB_STATE_ROOT"] = str(self.tmp / "state")
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda _: ecc.merged_skills_dir(self.pack), range(2)))
+        finally:
+            if old_state is None:
+                os.environ.pop("KB_STATE_ROOT", None)
+            else:
+                os.environ["KB_STATE_ROOT"] = old_state
+        for merged in results:
+            self.assertTrue(merged.is_dir())
+            self.assertTrue((merged / "tdd-workflow").is_dir())
 
     def test_merged_skills_dir_includes_base(self):
         base = self.tmp / "base-skills"
