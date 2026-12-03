@@ -819,6 +819,60 @@ class ClaudeAgent(AgentProvider):
             for cid in order
         ]
 
+    def extract_skills_used(
+        self, session_id: str, log_dir: Path, task_id: str | None = None
+    ) -> list[str]:
+        """Return ECC skill ids loaded via Claude's `Skill` tool across all transcripts."""
+        skill_calls: list[tuple[str, str]] = []
+        errors: set[str] = set()
+        for f in self._transcript_files(session_id, log_dir, task_id=task_id):
+            try:
+                lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                message = entry.get("message")
+                if not isinstance(message, dict):
+                    continue
+                content = message.get("content")
+                if not isinstance(content, list):
+                    continue
+                for item in content:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("type") == "tool_use":
+                        if str(item.get("name") or "").strip().lower() != "skill":
+                            continue
+                        inp = item.get("input") if isinstance(item.get("input"), dict) else {}
+                        skill = next(
+                            (
+                                str(inp[key]).strip().lstrip("/")
+                                for key in ("skill", "name", "id", "command")
+                                if inp.get(key)
+                            ),
+                            "",
+                        )
+                        if skill:
+                            skill_calls.append((str(item.get("id") or ""), skill))
+                    elif item.get("type") == "tool_result" and item.get("is_error"):
+                        errors.add(str(item.get("tool_use_id") or ""))
+
+        used: list[str] = []
+        seen: set[str] = set()
+        for call_id, skill in skill_calls:
+            if call_id and call_id in errors:
+                continue
+            if skill not in seen:
+                seen.add(skill)
+                used.append(skill)
+        return used
+
     def extract_subagent_audits(
         self, session_id: str, log_dir: Path, task_id: str | None = None
     ) -> list[SubagentAudit]:

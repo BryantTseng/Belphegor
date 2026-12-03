@@ -307,6 +307,33 @@ class TestEccConversions(unittest.TestCase):
         self.assertNotIn("build", block)
         self.assertNotIn("curated", block)
         self.assertNotIn(str(self.pack.root), block)
+        self.assertNotIn("verification-loop", block)
+
+        rich = ecc.HarnessPack(
+            self.pack.version,
+            self.pack.root,
+            self.pack.skills
+            + (
+                self.pack_root / "skills" / "verification-loop",
+                self.pack_root / "skills" / "plan-orchestrate",
+            ),
+            self.pack.agents,
+            self.pack.instructions,
+        )
+        claude_block = ecc.prompt_block(rich, "claude")
+        opencode_block = ecc.prompt_block(rich, "opencode")
+        for name in ("tdd-workflow", "verification-loop", "plan-orchestrate"):
+            self.assertIn(name, claude_block)
+        self.assertIn("`Skill` tool", claude_block)
+        self.assertIn("`skill` tool", opencode_block)
+        self.assertIn("`subagent` tool", opencode_block)
+        self.assertNotIn("`task` tool", opencode_block)
+        self.assertIn("`Agent` tool", claude_block)
+        self.assertIn("Specialist subagents: planner, code-reviewer", claude_block)
+        self.assertIn("verification-loop` before final verification", claude_block)
+        # Skills absent from the pack must not be advertised in the routing map.
+        self.assertNotIn("security-review", claude_block)
+        self.assertNotIn("golang-patterns", claude_block)
 
     def test_merged_skills_dir_concurrent_calls(self):
         from concurrent.futures import ThreadPoolExecutor

@@ -857,7 +857,7 @@ def subagent_tool_hint(
         return hint
     if name == "opencode":
         return (
-            "the `task` tool (use the read-only `reviewer` subagent for review; "
+            "the `subagent` tool (use the read-only `reviewer` subagent for review; "
             f"`general` / `explore` for implementation and research{ecc_note})"
         )
     return "your provider's subagent/task tool"
@@ -953,7 +953,7 @@ def system_prompt(
             )
         )
 
-    if pack is not None and agent_name in ("agy", "claude"):
+    if pack is not None:
         parts.append(ecc.prompt_block(pack, agent_name))
 
     if tools:
@@ -1216,6 +1216,29 @@ def format_inbound_attachments(
             lines.append(f"- {att.name} (could not be downloaded / exceeds size limit)")
     intro = prompts.get_text("task.attachments_intro", env=ENV)
     return intro + "\n" + "\n".join(lines)
+
+
+def filter_ecc_skills_used(
+    skills: list[str], pack: ecc.HarnessPack | None
+) -> list[str]:
+    """Keep only skills provided by the resolved ECC pack, preserving order."""
+    if pack is None:
+        return []
+    available = {p.name for p in pack.skills}
+    kept: list[str] = []
+    seen: set[str] = set()
+    for skill in skills:
+        if skill in available and skill not in seen:
+            seen.add(skill)
+            kept.append(skill)
+    return kept
+
+
+def ecc_skills_footer(skills: list[str]) -> str:
+    """Report which ECC skills the agent loaded (report-only, never gates status)."""
+    if not skills:
+        return "\n\n*ECC skills used: none*"
+    return "\n\n*ECC skills used: " + ", ".join(skills) + "*"
 
 
 def split_status(text: str) -> tuple[str, str]:
@@ -2163,6 +2186,16 @@ def run_task(
                         log.warning("task %s: attaching model label %s failed", task_id, model_lbl, exc_info=True)
 
             reply, status = split_status(result.text)
+            if ecc.enabled(ENV):
+                used: list[str] = []
+                sid = result.session_id or attached_session_id or session_id or ""
+                if sid:
+                    try:
+                        used = AGENT.extract_skills_used(sid, LOGS_DIR)
+                    except Exception:
+                        used = []
+                used = filter_ecc_skills_used(used, ecc.resolve(ENV))
+                reply += ecc_skills_footer(used)
             if plan_only and status != "DONE":
                 status = "NEEDS_INPUT"
             if result.is_error:

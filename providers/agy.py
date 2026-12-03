@@ -673,6 +673,71 @@ class AgyAgent(AgentProvider):
             for k in order
         ]
 
+    def extract_skills_used(
+        self, session_id: str, log_dir: Path, task_id: str | None = None
+    ) -> list[str]:
+        """Return skills explicitly loaded or read from `.agents/skills`.
+
+        Best effort: agy may also auto-apply skills without a visible tool call.
+        """
+        log_file = log_dir / f"{session_id}.jsonl"
+        if not log_file.exists():
+            return []
+        used: list[str] = []
+        seen: set[str] = set()
+        skill_tools = {"skill", "use_skill", "load_skill", "activate_skill"}
+        read_tools = {"read", "read_file", "view", "view_file"}
+        for line in log_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("event") != "step_update":
+                continue
+            su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
+            if str(su.get("step_type") or "").lower() != "tool":
+                continue
+            state = str(su.get("state") or "").upper()
+            if state in ("ERROR", "FAILED", "DENIED") or su.get("error"):
+                continue
+            tinfo = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+            tool_name = str(su.get("tool_name") or tinfo.get("name") or "").strip().lower()
+            params = tinfo.get("parameters")
+            if params is None:
+                params = su.get("parameters")
+            if isinstance(params, str):
+                params_text = params
+                try:
+                    parsed = json.loads(params)
+                except json.JSONDecodeError:
+                    parsed = None
+            else:
+                params_text = json.dumps(params or {}, ensure_ascii=False)
+                parsed = params if isinstance(params, dict) else None
+
+            skill = ""
+            if tool_name in skill_tools and isinstance(parsed, dict):
+                skill = next(
+                    (
+                        str(parsed[key]).strip()
+                        for key in ("skill", "name", "id")
+                        if parsed.get(key)
+                    ),
+                    "",
+                )
+            if not skill:
+                if tool_name not in read_tools:
+                    continue
+                match = re.search(r"skills/([A-Za-z0-9._-]+)/SKILL\.md", params_text)
+                if match:
+                    skill = match.group(1)
+            if skill and skill not in seen:
+                seen.add(skill)
+                used.append(skill)
+        return used
+
     def extract_subagent_audits(
         self, session_id: str, log_dir: Path, task_id: str | None = None
     ) -> list[SubagentAudit]:

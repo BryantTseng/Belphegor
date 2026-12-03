@@ -574,7 +574,11 @@ def materialize_agy(pack: HarnessPack, cwd: Path) -> Path:
 
 
 def prompt_block(pack: HarnessPack, provider: str) -> str:
-    """Short markdown hint appended to the bridge system prompt."""
+    """Short markdown hint appended to the bridge system prompt.
+
+    Names skills and maps common task types to them. The agent-session prompt
+    previously only mentioned subagents, so models never loaded ECC skills.
+    """
     specialists = [name for name, spec in pack.agents.items() if not _is_primary(name, spec)]
     shortlist = [name for name in _CORE_AGENTS if name in specialists]
     remaining = len(specialists) - len(shortlist)
@@ -586,20 +590,85 @@ def prompt_block(pack: HarnessPack, provider: str) -> str:
         names = f"{len(specialists)} specialists"
     else:
         names = "none"
-    if provider == "agy":
-        usage = "Use `invoke_subagent`/`swarm` to delegate to them."
-    elif provider == "claude":
-        usage = "Use the `Agent` tool to delegate to them."
-    elif provider == "opencode":
-        usage = "Use the `task` tool to delegate to them."
-    else:
-        usage = "Use your provider's subagent tool to delegate to them."
-    return (
-        f"## ECC harness pack {pack.version}\n\n"
-        f"{len(pack.skills)} skills are available. "
-        f"Specialist subagents: {names}. "
-        f"Use them for review/planning/TDD. {usage}"
+
+    available = {p.name for p in pack.skills}
+    hints = {
+        "opencode": "Use the `skill` tool",
+        "claude": "Use the `Skill` tool",
+        "agy": "Use the matching skill from `.agents/skills`",
+    }
+    hint = hints.get(provider, "Load the matching skill")
+    usage = {
+        "agy": "Use `invoke_subagent`/`swarm` to delegate to them.",
+        "claude": "Use the `Agent` tool to delegate to them.",
+        "opencode": "Use the `subagent` tool to delegate to them.",
+    }.get(provider, "Use your provider's subagent tool to delegate to them.")
+
+    # Each tuple is one compact line; a row is kept only when it has a usable skill.
+    route_groups = (
+        (
+            ("New feature / bug fix / refactor", ("tdd-workflow",)),
+            ("Multi-step plan or orchestration", ("plan-orchestrate",)),
+        ),
+        (
+            ("Before final verification / PR", ("verification-loop",)),
+            ("Auth, input handling, secrets, payments", ("security-review",)),
+        ),
+        (
+            ("Python work", ("python-patterns",)),
+            ("Python tests", ("python-testing",)),
+            ("Go", ("golang-patterns", "golang-testing")),
+            ("Rust", ("rust-patterns", "rust-testing")),
+            ("Java", ("java-coding-standards",)),
+        ),
+        (
+            ("React/frontend", ("react-patterns", "frontend-patterns")),
+            ("API design", ("api-design",)),
+            ("FastAPI", ("fastapi-patterns",)),
+        ),
+        (
+            ("PostgreSQL/schema/migrations", ("postgres-patterns", "database-migrations")),
+            ("Docker/deploy/E2E", ("docker-patterns", "deployment-patterns", "e2e-testing")),
+        ),
+        (
+            ("Git history/PR cleanup", ("git-workflow",)),
+            ("GitHub operations", ("github-ops",)),
+        ),
+        (
+            ("Unfamiliar repo", ("codebase-onboarding",)),
+            ("Context pressure", ("strategic-compact", "context-budget")),
+        ),
     )
+    routes: list[str] = []
+    for group in route_groups:
+        rows = []
+        for label, choices in group:
+            present = [name for name in choices if name in available]
+            if present:
+                rows.append(f"{label} → " + "/".join(f"`{name}`" for name in present))
+        if rows:
+            routes.append("- " + "; ".join(rows))
+
+    skill_guidance = "Load the matching skill before starting"
+    if "verification-loop" in available:
+        skill_guidance += (
+            "; run `verification-loop` before final verification of any code change"
+        )
+    lines = [
+        f"## ECC harness pack {pack.version}",
+        "",
+        f"{len(pack.skills)} skills are available. {hint} when a task matches:",
+        skill_guidance + ".",
+    ]
+    if routes:
+        lines.extend(["", *routes])
+    lines.extend(
+        [
+            "",
+            f"Specialist subagents: {names}. {usage}",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def status(env: dict[str, str] | None = None) -> dict:

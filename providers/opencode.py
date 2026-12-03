@@ -701,6 +701,42 @@ class OpenCodeAgent(AgentProvider):
             calls.append(_describe_tool(tool_name, state) + suffix)
         return calls
 
+    def extract_skills_used(
+        self, session_id: str, log_dir: Path, task_id: str | None = None
+    ) -> list[str]:
+        """Return ECC skill ids loaded via the `skill` tool (OpenCode v2 JSONL)."""
+        path = log_dir / f"{session_id}.jsonl"
+        if not path.is_file():
+            return []
+        used: list[str] = []
+        seen: set[str] = set()
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                ev = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            if str(ev.get("type") or "").lower() != "tool_use":
+                continue
+            part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+            tool_name = str(part.get("tool") or part.get("name") or "").strip().lower()
+            if tool_name != "skill":
+                continue
+            state = part.get("state") if isinstance(part.get("state"), dict) else {}
+            status = str(state.get("status") or "").strip().lower()
+            if status and status not in ("completed", "done"):
+                continue
+            inp = state.get("input") if isinstance(state.get("input"), dict) else {}
+            skill = next(
+                (str(inp[key]).strip() for key in ("id", "skill", "name") if inp.get(key)),
+                "",
+            )
+            if skill and skill not in seen:
+                seen.add(skill)
+                used.append(skill)
+        return used
+
     def extract_subagent_audits(
         self, session_id: str, log_dir: Path, task_id: str | None = None
     ) -> list[SubagentAudit]:
