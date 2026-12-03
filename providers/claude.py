@@ -220,6 +220,7 @@ class ClaudeAgent(AgentProvider):
         self.base_env = {
             k: v for k, v in (base_env or os.environ).items() if k not in KB_SECRET_KEYS
         }
+        self.config_env = dict(base_env or {})
 
     def executables(self) -> list[str]:
         return [self.claude_bin] + (["docker"] if self.mode == "docker" else [])
@@ -247,7 +248,16 @@ class ClaudeAgent(AgentProvider):
             base_env=env,
         )
 
-    def _reviewer_agents_json(self) -> str:
+    def _agents_json(self) -> str:
+        agents: dict[str, dict] = {}
+        try:
+            import ecc
+
+            pack = ecc.resolve(self.config_env)
+            if pack is not None:
+                agents.update(ecc.claude_agents(pack))
+        except Exception:  # noqa: BLE001 - ECC must never break a task
+            log.warning("Claude: failed to apply ECC agents; continuing without them", exc_info=True)
         spec = {
             "description": "Independent read-only reviewer for diffs and test results",
             "prompt": "Review the supplied diff and test evidence. Report findings in severity order with file and line references. Do not modify files or run shell commands.",
@@ -255,7 +265,11 @@ class ClaudeAgent(AgentProvider):
         }
         if self.reviewer_model:
             spec["model"] = self.reviewer_model
-        return json.dumps({"reviewer": spec})
+        agents["reviewer"] = spec
+        return json.dumps(agents)
+
+    def _reviewer_agents_json(self) -> str:
+        return self._agents_json()
 
     def _claude_state_dir(self, task: Task, session_id: str, container_workdir: str) -> Path:
         """Per-task Claude config/transcripts, mounted into the container as ~/.claude."""
@@ -496,6 +510,17 @@ class ClaudeAgent(AgentProvider):
         # lands inside the mounted config dir instead of being shadowed.
         skills_mounts: list[str] = []
         skills_dir = resolve_skills_dir({**self.base_env, **env_extra})
+        try:
+            import ecc
+
+            pack = ecc.resolve(self.config_env)
+            if pack is not None:
+                skills_dir = ecc.merged_skills_dir(pack, skills_dir, env=self.config_env)
+        except Exception:  # noqa: BLE001 - ECC must never break a task
+            log.warning(
+                "Claude: failed to prepare ECC skills; continuing without them",
+                exc_info=True,
+            )
         if skills_dir is not None:
             skills_mounts = ["-v", f"{skills_dir}:/home/agent/.claude/skills:ro"]
 

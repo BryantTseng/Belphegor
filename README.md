@@ -293,6 +293,27 @@ Uses your local `claude` CLI login directly in `cwd` (stripping all bridge secre
 
 ---
 
+## ECC Harness Pack (optional, default off)
+
+`KB_ECC` is a single switch for the [ECC](https://www.npmjs.com/package/ecc-universal) skills + specialist subagents package:
+
+```bash
+python3 ecc.py install            # latest pinned version (2.2.3); or: ./install.sh --with-ecc
+# KB_ECC=curated                 # 33 curated skills (lower token + context cost)
+# KB_ECC=all                     # every skill in the package (high context)
+# KB_ECC_VERSION=2.2.3           # install/select another version
+# KB_ECC_ROOT=~/path/to/package  # use an already unpacked package (offline)
+# KB_ECC_SHA256=...              # override the pinned tarball digest
+```
+
+`./install.sh --with-ecc` runs the pinned install (2.2.3 is verified against
+`KB_ECC_SHA256` / the built-in digest; downloads are capped at 50 MB and only
+replace an installed version after the new tarball validates).
+
+When off (the default) prompts and provider config are unchanged. When on, `opencode` merges skill paths, instructions and subagents into its task config; `claude` passes `--agents` in **both** Docker and host modes, and Docker mode additionally mounts a merged skills copy. Host Claude mode therefore gets the ECC agents/rules but **not** ECC skills. `agy` gets a materialised `.agents/` directory in the task worktree. Check `GET /api/ecc/status` or run `python3 ecc.py status`. Curated mode keeps context cost low; `all` loads the full package and is deliberately high-context.
+
+---
+
 ## Tests
 
 ```bash

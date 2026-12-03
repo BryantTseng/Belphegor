@@ -39,6 +39,8 @@ EDITABLE_SETTINGS_KEYS: tuple[str, ...] = (
     "KB_CLAUDE_MODEL",
     "KB_MAX_CONCURRENT",
     "KB_RUN_TIMEOUT",
+    "KB_ECC",
+    "KB_ECC_VERSION",
 )
 
 VALID_PROVIDERS = {"opencode", "agy", "claude"}
@@ -97,6 +99,8 @@ def validate_settings_updates(raw: dict[str, Any]) -> dict[str, str]:
             raise ValueError(f"KB_AGENT_PROVIDER must be one of {sorted(VALID_PROVIDERS)}")
         if key == "KB_AGY_EFFORT" and sval.lower() not in VALID_EFFORTS:
             raise ValueError(f"KB_AGY_EFFORT must be one of {sorted(VALID_EFFORTS - {''})} or empty")
+        if key == "KB_ECC" and sval.lower() not in {"", "off", "curated", "all"}:
+            raise ValueError("KB_ECC must be one of 'off', 'curated', 'all' (or empty)")
         if key == "KB_MAX_CONCURRENT" and sval:
             try:
                 n = int(sval)
@@ -113,7 +117,7 @@ def validate_settings_updates(raw: dict[str, Any]) -> dict[str, str]:
             if t < 30 or t > 86400:
                 raise ValueError("KB_RUN_TIMEOUT must be between 30 and 86400 seconds")
             sval = str(t)
-        updates[key] = sval.lower() if key in ("KB_AGENT_PROVIDER", "KB_AGY_EFFORT") else sval
+        updates[key] = sval.lower() if key in ("KB_AGENT_PROVIDER", "KB_AGY_EFFORT", "KB_ECC") else sval
     return updates
 
 
