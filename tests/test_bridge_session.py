@@ -78,7 +78,11 @@ class TestReportStillOpen(unittest.TestCase):
         comments = [
             self.comment("report"),
             self.comment("pr1", "🔗 Pull request: https://github.com/acme/repo/pull/1"),
-            self.comment("pr2", "🔗 Pull request: https://github.com/acme/repo/pull/2"),
+            self.comment(
+                "pr2",
+                "**🤖 Bridge**\n\n"
+                "🔗 Pull request: https://github.com/acme/repo/pull/2",
+            ),
         ]
         self.assertTrue(bridge._report_still_open(comments, "report"))
 
@@ -86,6 +90,15 @@ class TestReportStillOpen(unittest.TestCase):
         self.assertTrue(
             bridge._is_pr_link_comment(
                 self.comment("pr", "🔗 Pull request: https://github.com/acme/repo/pull/1")
+            )
+        )
+        self.assertTrue(
+            bridge._is_pr_link_comment(
+                self.comment(
+                    "pr-marker",
+                    "**🤖 Bridge**\n\n"
+                    "🔗 Pull request: https://github.com/acme/repo/pull/1",
+                )
             )
         )
         self.assertFalse(
