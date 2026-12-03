@@ -453,6 +453,11 @@ def merged_skills_dir(
                 for child in sorted(Path(base_dir).iterdir()):
                     if not child.is_dir() or child.name.startswith(".") or child.name in seen:
                         continue
+                    # The merged target lives inside ``ecc_dir``; copying it (or
+                    # any other ECC state) would recurse into the tree we are
+                    # building, so skip everything under the state directory.
+                    if _inside(child, ecc_dir):
+                        continue
                     _symlink_or_copy(child, tmp / child.name)
                     seen.add(child.name)
             if target.exists():

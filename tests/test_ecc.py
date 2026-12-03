@@ -297,6 +297,21 @@ class TestEccConversions(unittest.TestCase):
         self.assertFalse((merged / "api-design").is_symlink())
         self.assertTrue((merged / "board-cli" / "SKILL.md").is_file())
 
+    def test_merged_skills_dir_skips_ecc_state_in_base(self):
+        # Regression: a base_dir that is (or contains) the ECC state root used
+        # to copy the merged target into itself, recursing until RecursionError.
+        state_root = self.tmp / "state"
+        _write(state_root / "board-cli" / "SKILL.md", "# board\n")
+        env = {"KB_STATE_ROOT": str(state_root)}
+        merged = ecc.merged_skills_dir(self.pack, state_root, env=env)
+        self.assertTrue(merged.is_dir())
+        names = {p.name for p in merged.iterdir()}
+        self.assertIn("tdd-workflow", names)
+        self.assertIn("board-cli", names)
+        self.assertNotIn("ecc", names)
+        self.assertFalse((merged / "ecc").exists())
+        self.assertTrue((merged / "board-cli" / "SKILL.md").is_file())
+
 
 class TestAgyAuditIsolation(unittest.TestCase):
     def test_audit_task_removes_agy_agents_dir(self):
