@@ -16,6 +16,16 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from settings_schema import (  # noqa: E402
+    EDITABLE_SETTINGS_KEYS,
+    READ_ONLY_SETTINGS,
+    READ_ONLY_SETTING_KEYS,
+    RESTART_REQUIRED_KEYS,
+    SECRET_SETTINGS,
+    SECRET_SETTING_KEYS,
+    SETTINGS,
+    SETTINGS_GROUPS,
+)
 from ui import (  # noqa: E402
     DEFAULT_AGY_MODELS,
     DEFAULT_OPENCODE_MODELS,
@@ -25,6 +35,7 @@ from ui import (  # noqa: E402
     delete_all_task_dirs,
     delete_task_dir,
     get_pricing_overview,
+    get_settings_meta,
     list_agy_models,
     list_opencode_models,
     list_pricing_models,
@@ -33,9 +44,324 @@ from ui import (  # noqa: E402
     model_catalog_info,
     read_editable_settings,
     read_log_tail,
+    read_settings_values,
+    secret_status,
     task_dir_conflicts_active,
     update_env_file,
+    validate_settings_updates,
 )
+
+
+class TestSettingsSchema(unittest.TestCase):
+    def test_schema_keys_are_unique_and_well_formed(self):
+        keys = [s.key for s in SETTINGS]
+        self.assertEqual(len(keys), len(set(keys)))
+        group_ids = {group_id for group_id, _title, _desc in SETTINGS_GROUPS}
+        kinds = {
+            "text", "path", "int", "float", "bool", "select",
+            "url", "list", "json", "model", "models",
+        }
+        for setting in SETTINGS:
+            with self.subTest(key=setting.key):
+                self.assertTrue(setting.label)
+                self.assertIn(setting.group, group_ids)
+                self.assertIn(setting.kind, kinds)
+                if setting.kind == "select":
+                    self.assertTrue(setting.choices)
+        self.assertEqual(
+            set(EDITABLE_SETTINGS_KEYS),
+            {s.key for s in SETTINGS if not s.secret and not s.read_only},
+        )
+        self.assertFalse(set(EDITABLE_SETTINGS_KEYS) & set(SECRET_SETTING_KEYS))
+        self.assertFalse(set(EDITABLE_SETTINGS_KEYS) & set(READ_ONLY_SETTING_KEYS))
+        self.assertIn("KB_NOTIFY", EDITABLE_SETTINGS_KEYS)
+        self.assertIn("KB_PORT", READ_ONLY_SETTING_KEYS)
+        self.assertIn("OPENROUTER_API_KEY", SECRET_SETTING_KEYS)
+        self.assertEqual(len(SECRET_SETTINGS), len(SECRET_SETTING_KEYS))
+        self.assertEqual(len(READ_ONLY_SETTINGS), len(READ_ONLY_SETTING_KEYS))
+
+    def test_every_editable_schema_default_validates(self):
+        for setting in SETTINGS:
+            if setting.secret or setting.read_only:
+                continue
+            with self.subTest(key=setting.key):
+                updates = validate_settings_updates({setting.key: setting.default})
+                self.assertIn(setting.key, updates)
+
+    def test_bool_normalization(self):
+        for raw, expected in (
+            ("1", "1"), ("true", "1"), ("TRUE", "1"), ("yes", "1"), ("on", "1"),
+            ("0", "0"), ("false", "0"), ("no", "0"), ("off", "0"), ("", "0"),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(
+                    validate_settings_updates({"KB_REQUIRE_INTAKE": raw})["KB_REQUIRE_INTAKE"],
+                    expected,
+                )
+        with self.assertRaises(ValueError):
+            validate_settings_updates({"KB_REQUIRE_INTAKE": "maybe"})
+
+    def test_int_and_float_bounds(self):
+        self.assertEqual(
+            validate_settings_updates({"KB_MAX_CONCURRENT": "3"})["KB_MAX_CONCURRENT"], "3"
+        )
+        for key, value in (
+            ("KB_MAX_CONCURRENT", "0"),
+            ("KB_MAX_CONCURRENT", "17"),
+            ("KB_MAX_CONCURRENT", ""),
+            ("KB_RUN_TIMEOUT", "5"),
+            ("KB_RUN_TIMEOUT", "100000"),
+            ("KB_MODEL_CATALOG_TIMEOUT", "0.5"),
+            ("KB_MODEL_CATALOG_TIMEOUT", "61"),
+            ("KB_MODEL_CATALOG_TIMEOUT", "nan"),
+        ):
+            with self.subTest(key=key, value=value):
+                with self.assertRaises(ValueError):
+                    validate_settings_updates({key: value})
+        self.assertEqual(
+            validate_settings_updates({"KB_MODEL_CATALOG_TIMEOUT": "2.5"})[
+                "KB_MODEL_CATALOG_TIMEOUT"
+            ],
+            "2.5",
+        )
+
+    def test_url_path_and_json_validation(self):
+        self.assertEqual(
+            validate_settings_updates({"KB_PRICING_URL": ""})["KB_PRICING_URL"],
+            "https://openrouter.ai/api/v1/models",
+        )
+        self.assertEqual(
+            validate_settings_updates({"KB_PRICING_URL": "https://example.com/models"})[
+                "KB_PRICING_URL"
+            ],
+            "https://example.com/models",
+        )
+        self.assertEqual(
+            validate_settings_updates({"KB_PRICING_URL": "off"})["KB_PRICING_URL"],
+            "off",
+        )
+        with self.assertRaises(ValueError):
+            validate_settings_updates({"KB_PRICING_URL": "ftp://example.com"})
+        self.assertEqual(
+            validate_settings_updates({"SSL_CERT_FILE": "~/ca.pem"})["SSL_CERT_FILE"],
+            "~/ca.pem",
+        )
+        with self.assertRaises(ValueError):
+            validate_settings_updates({"SSL_CERT_FILE": "bad\x00path"})
+        self.assertEqual(
+            validate_settings_updates({"KB_MODEL_PRICING": '{"a": [1, 2, 3, 4]}'})[
+                "KB_MODEL_PRICING"
+            ],
+            '{"a": [1, 2, 3, 4]}',
+        )
+        for key, value in (
+            ("KB_MODEL_PRICING", "not json"),
+            ("KB_MODEL_PRICING", '["a"]'),
+            ("KB_MODEL_PRICING", '{"a": [1]}'),
+            ("KB_MODEL_PRICING", '{"a": ["x", 2]}'),
+            ("OPENCODE_CONFIG_CONTENT", '{"agent": {}}'),
+        ):
+            with self.subTest(key=key, value=value):
+                with self.assertRaises(ValueError):
+                    validate_settings_updates({key: value})
+
+    def test_empty_text_path_and_url_values_use_schema_defaults(self):
+        cases = {
+            "KB_TASKS_ROOT": "~/workspace/kanban-tasks",
+            "KB_STATE_ROOT": "~/.local/share/kb-agent",
+            "KB_REPOS_ROOT": "~/workspace/kb-agent/repos",
+            "KB_AGENT_IMAGE": "kb-agent:latest",
+            "KB_PROMPTS_FILE": "~/.local/share/kb-agent/prompt-overrides.json",
+            "KB_OPENCODE_BIN": "opencode",
+            "KB_ECC_VERSION": "2.2.3",
+            "KB_PRICING_URL": "https://openrouter.ai/api/v1/models",
+        }
+        for key, expected in cases.items():
+            with self.subTest(key=key):
+                self.assertEqual(
+                    validate_settings_updates({key: ""})[key], expected
+                )
+        # Binary paths are blank by default so runtime PATH detection works.
+        for key in ("CLAUDE_BIN", "AP_BIN"):
+            with self.subTest(key=key):
+                self.assertEqual(validate_settings_updates({key: ""})[key], "")
+        # Fields whose schema default is empty stay empty (dynamic fallbacks).
+        self.assertEqual(
+            validate_settings_updates({"PLANKA_WEBHOOK_URL": ""})[
+                "PLANKA_WEBHOOK_URL"
+            ],
+            "",
+        )
+        self.assertEqual(
+            validate_settings_updates({"KB_DOCKER_USER": ""})["KB_DOCKER_USER"], ""
+        )
+
+    def test_list_model_and_ecc_validation(self):
+        self.assertEqual(
+            validate_settings_updates({"KB_TOOLS": "gh, aws"})["KB_TOOLS"], "gh,aws"
+        )
+        with self.assertRaises(ValueError):
+            validate_settings_updates({"KB_TOOLS": "gh,kubectl"})
+        self.assertEqual(
+            validate_settings_updates({"KB_REPOS": "extra=/tmp/x,other=~/y"})[
+                "KB_REPOS"
+            ],
+            "extra=/tmp/x,other=~/y",
+        )
+        for value in ("noequals", "=path", "name="):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    validate_settings_updates({"KB_REPOS": value})
+        self.assertEqual(
+            validate_settings_updates({"KB_WORKER_MODEL": "openrouter/x"})[
+                "KB_WORKER_MODEL"
+            ],
+            "openrouter/x",
+        )
+        with self.assertRaises(ValueError):
+            validate_settings_updates({"KB_WORKER_MODEL": "a,b"})
+        with self.assertRaises(ValueError):
+            validate_settings_updates({"KB_WORKER_MODEL": ""})
+        self.assertEqual(
+            validate_settings_updates({"KB_REVIEWER_MODEL": ""})["KB_REVIEWER_MODEL"], ""
+        )
+        self.assertEqual(
+            validate_settings_updates({"KB_ECC_VERSION": "1.2.3-rc_1"})[
+                "KB_ECC_VERSION"
+            ],
+            "1.2.3-rc_1",
+        )
+        self.assertEqual(
+            validate_settings_updates({"KB_ECC_VERSION": ""})["KB_ECC_VERSION"],
+            "2.2.3",
+        )
+        for value in ("../x", "!bad"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    validate_settings_updates({"KB_ECC_VERSION": value})
+        self.assertEqual(
+            validate_settings_updates({"KB_ECC_SHA256": "a" * 64})["KB_ECC_SHA256"],
+            "a" * 64,
+        )
+        self.assertEqual(
+            validate_settings_updates({"KB_ECC_SHA256": ""})["KB_ECC_SHA256"], ""
+        )
+        with self.assertRaises(ValueError):
+            validate_settings_updates({"KB_ECC_SHA256": "abc"})
+
+    def test_rejects_secret_readonly_and_unknown(self):
+        for key in (
+            "OPENROUTER_API_KEY",
+            "OPENCODE_CONFIG_CONTENT",
+            "KB_PORT",
+            "KB_ENV_FILE",
+            "NOT_A_SETTING",
+        ):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    validate_settings_updates({key: "x"})
+
+    def test_read_settings_values_includes_read_only_and_hides_secrets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / "env"
+            env_path.write_text(
+                "KB_PORT=9000\n"
+                "OPENROUTER_API_KEY=super-secret\n"
+                'OPENCODE_CONFIG_CONTENT={"token":"config-secret"}\n'
+                "KB_NOTIFY=off\n",
+                encoding="utf-8",
+            )
+            values = read_settings_values(env_path, {"KB_PUBLIC_URL": "http://host:1234"})
+
+        self.assertEqual(values["KB_PORT"], "9000")
+        self.assertEqual(values["KB_NOTIFY"], "off")
+        self.assertEqual(values["KB_ENV_FILE"], str(env_path))
+        self.assertEqual(values["PLANKA_URL"], "http://host:1234/board")
+        self.assertNotIn("OPENROUTER_API_KEY", values)
+        self.assertNotIn("OPENCODE_CONFIG_CONTENT", values)
+        self.assertNotIn("super-secret", str(values))
+        self.assertNotIn("config-secret", str(values))
+
+    def test_planka_url_falls_back_to_approval_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / "env"
+            values = read_settings_values(
+                env_path, {"KB_APPROVAL_BASE": "http://approval:5678"}
+            )
+
+        self.assertEqual(values["PLANKA_URL"], "http://approval:5678/board")
+
+    def test_env_file_strips_inline_comments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / "env"
+            env_path.write_text(
+                "KB_BIND=127.0.0.1   # note\n"
+                "KB_TOOLS='gh, aws' # note\n",
+                encoding="utf-8",
+            )
+            values = read_settings_values(env_path, {})
+
+        self.assertEqual(values["KB_BIND"], "127.0.0.1")
+        self.assertEqual(values["KB_TOOLS"], "gh, aws")
+
+    def test_secret_status_only_returns_booleans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / "env"
+            env_path.write_text(
+                "OPENROUTER_API_KEY=super-secret\n"
+                'OPENCODE_CONFIG_CONTENT={"token":"config-secret"}\n'
+                "TEAMS_WEBHOOK_URL=\n",
+                encoding="utf-8",
+            )
+            status = secret_status(env_path, {})
+
+        self.assertIs(status["OPENROUTER_API_KEY"], True)
+        self.assertIs(status["OPENCODE_CONFIG_CONTENT"], True)
+        self.assertIs(status["TEAMS_WEBHOOK_URL"], False)
+        self.assertTrue(all(isinstance(v, bool) for v in status.values()))
+        self.assertNotIn("super-secret", str(status))
+        self.assertNotIn("config-secret", str(status))
+
+    def test_get_settings_meta_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / "env"
+            env_path.write_text(
+                "OPENROUTER_API_KEY=super-secret\n"
+                'OPENCODE_CONFIG_CONTENT={"token":"config-secret"}\n',
+                encoding="utf-8",
+            )
+            meta = get_settings_meta(env_path, {"KB_NOTIFY": "off"})
+
+        self.assertEqual(meta["env_path"], str(env_path))
+        self.assertEqual(meta["values"]["KB_NOTIFY"], "off")
+        self.assertIn("KB_PORT", meta["values"])
+        self.assertNotIn("OPENROUTER_API_KEY", meta["values"])
+        self.assertNotIn("OPENCODE_CONFIG_CONTENT", meta["values"])
+        self.assertNotIn("config-secret", str(meta))
+        self.assertIs(meta["secrets"]["OPENROUTER_API_KEY"], True)
+        self.assertIs(meta["secrets"]["OPENCODE_CONFIG_CONTENT"], True)
+        self.assertEqual(meta["restart_keys"], sorted(RESTART_REQUIRED_KEYS))
+
+    def test_update_env_file_round_trips_new_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / "env"
+            env_path.write_text("# keep me\nPLANKA_API_KEY=secret\n", encoding="utf-8")
+            updates = {
+                "KB_NOTIFY": "off",
+                "KB_TOOLS": "gh,aws",
+                "KB_REPOS": "extra=/tmp/x",
+                "KB_MODEL_PRICING": '{"m":[1,2,3,4]}',
+            }
+            update_env_file(env_path, updates)
+            read_back = read_editable_settings(env_path, {})
+            raw = env_path.read_text(encoding="utf-8")
+            mode = stat.S_IMODE(env_path.stat().st_mode)
+
+        for key, value in updates.items():
+            self.assertEqual(read_back[key], value)
+        self.assertIn("# keep me", raw)
+        self.assertIn("PLANKA_API_KEY=secret", raw)
+        self.assertEqual(mode, 0o600)
 
 
 class TestUiEnvSettings(unittest.TestCase):
@@ -158,13 +484,13 @@ class TestUiLogsAndPricing(unittest.TestCase):
             "deepseek-v4.1-flash": (0.1e-6, 0.2e-6, 0.0, 0.0),
         }
         with mock.patch("ui._load_openrouter_pricing", return_value=fake_table):
-            models = list_pricing_models({"KB_PRICING_URL": ""})
+            models = list_pricing_models({"KB_PRICING_URL": "off"})
 
         self.assertEqual([m["openrouter_id"] for m in models], ["openrouter/deepseek/deepseek-v4.1-flash"])
 
     def test_pricing_overview_without_key_or_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": ""}
+            env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": "off"}
             with mock.patch("providers._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
@@ -176,7 +502,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
 
     def test_pricing_overview_stale_cache_uses_fetched_at(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": ""}
+            env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": "off"}
             cache_file = Path(tmp) / "openrouter-pricing-cache.json"
             fetched_at = int(time.time()) - 100_000
             cache_file.write_text(
@@ -204,7 +530,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
 
     def test_pricing_overview_mtime_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": ""}
+            env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": "off"}
             cache_file = Path(tmp) / "openrouter-pricing-cache.json"
             cache_file.write_text(
                 json.dumps(
@@ -227,7 +553,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             env = {
                 "KB_STATE_ROOT": tmp,
-                "KB_PRICING_URL": "",
+                "KB_PRICING_URL": "off",
                 "KB_PRICING_CACHE_TTL": "100",
             }
             cache_file = Path(tmp) / "openrouter-pricing-cache.json"
@@ -251,7 +577,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             env = {
                 "KB_STATE_ROOT": tmp,
-                "KB_PRICING_URL": "",
+                "KB_PRICING_URL": "off",
                 "KB_PRICING_CACHE_TTL": "not-a-number",
             }
             cache_file = Path(tmp) / "openrouter-pricing-cache.json"

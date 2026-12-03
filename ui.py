@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -23,37 +25,43 @@ from providers import (
 
 # Back-compat: the single-page dashboard moved to the ``console`` package.
 from console import DASHBOARD_HTML  # noqa: E402,F401
-
-# Strict allowlist of non-secret operational settings editable via the Web UI.
-# Secrets (API keys, tokens, passwords, webhook secrets) are NEVER read or exposed here.
-EDITABLE_SETTINGS_KEYS: tuple[str, ...] = (
-    "KB_AGENT_PROVIDER",
-    "KB_OPENCODE_MODEL",
-    "KB_WORKER_MODEL",
-    "KB_REVIEWER_MODEL",
-    "KB_ORCHESTRATOR_MODEL",
-    "KB_AUDITOR_MODEL",
-    "KB_OPENCODE_AGENT",
-    "KB_AGY_MODEL",
-    "KB_AGY_EFFORT",
-    "KB_CLAUDE_MODEL",
-    "KB_MAX_CONCURRENT",
-    "KB_RUN_TIMEOUT",
-    "KB_ECC",
-    "KB_ECC_VERSION",
+from settings_schema import (  # noqa: E402
+    EDITABLE_SETTINGS_KEYS,
+    RESTART_REQUIRED_KEYS,
+    SECRET_SETTINGS,
+    SETTINGS,
+    SETTINGS_BY_KEY,
+    Setting,
 )
 
-VALID_PROVIDERS = {"opencode", "agy", "claude"}
-VALID_EFFORTS = {"", "minimal", "low", "medium", "high", "max"}
+_ALLOWED_ACCESS_TOOLS = {"gh", "azure", "aws", "aws-elevated"}
+_ECC_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _SAFE_SESSION_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 
 
 def _strip_quotes(val: str) -> str:
     s = val.strip()
-    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
-        return s[1:-1]
-    return s
+    if s.startswith('"'):
+        # Find the closing quote, honoring backslash escapes, then ignore any
+        # trailing whitespace/comment after it.
+        i = 1
+        while i < len(s):
+            if s[i] == "\\":
+                i += 2
+                continue
+            if s[i] == '"':
+                inner = s[1:i]
+                # _format_env_value escapes backslashes and double quotes.
+                return re.sub(r'\\(["\\])', r"\1", inner)
+            i += 1
+    elif s.startswith("'"):
+        end = s.find("'", 1)
+        if end != -1:
+            return s[1:end]
+    # Unquoted values may be followed by an inline comment: KEY=value   # note
+    return re.split(r"\s+#", s, maxsplit=1)[0].strip()
 
 
 def _format_env_value(val: str) -> str:
@@ -64,15 +72,15 @@ def _format_env_value(val: str) -> str:
     return s
 
 
-def read_editable_settings(env_path: Path, env: dict[str, str]) -> dict[str, str]:
-    """Read only allowlisted non-secret settings from env_path (falling back to env)."""
-    out = {k: str(env.get(k, "") or "").strip() for k in EDITABLE_SETTINGS_KEYS}
+def _read_env_file_values(env_path: Path) -> dict[str, str]:
+    """Parse simple KEY=VALUE lines from env_path; later entries win."""
+    values: dict[str, str] = {}
     if not env_path.is_file():
-        return out
+        return values
     try:
         lines = env_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return out
+        return values
     for line in lines:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
@@ -80,44 +88,220 @@ def read_editable_settings(env_path: Path, env: dict[str, str]) -> dict[str, str
         m = _ENV_LINE_RE.match(line)
         if not m:
             continue
-        key, raw_val = m.group(1), m.group(2)
+        values[m.group(1)] = _strip_quotes(m.group(2))
+    return values
+
+
+def read_editable_settings(env_path: Path, env: dict[str, str]) -> dict[str, str]:
+    """Read only allowlisted non-secret settings from env_path (falling back to env)."""
+    out = {k: str(env.get(k, "") or "").strip() for k in EDITABLE_SETTINGS_KEYS}
+    for key, val in _read_env_file_values(env_path).items():
         if key in out:
-            out[key] = _strip_quotes(raw_val)
+            out[key] = val
     return out
+
+
+def read_settings_values(env_path: Path, env: dict[str, str]) -> dict[str, str]:
+    """Read every non-secret setting (editable + read-only) from env_path over env.
+
+    Secret values are never included. ``KB_ENV_FILE`` and ``PLANKA_URL`` are
+    special-cased because they are derived rather than literal env entries.
+    """
+    out = {
+        s.key: str(env.get(s.key, "") or "").strip()
+        for s in SETTINGS
+        if not s.secret
+    }
+    for key, val in _read_env_file_values(env_path).items():
+        if key in out:
+            out[key] = val
+    out["KB_ENV_FILE"] = str(env_path)
+    planka_url = out.get("PLANKA_URL", "").strip()
+    if not planka_url:
+        base_url = (
+            out.get("KB_PUBLIC_URL", "").strip()
+            or out.get("KB_APPROVAL_BASE", "").strip()
+        ).rstrip("/")
+        planka_url = f"{base_url}/board" if base_url else ""
+    out["PLANKA_URL"] = planka_url
+    return out
+
+
+def secret_status(env_path: Path, env: dict[str, str]) -> dict[str, bool]:
+    """Return {secret_key: is_set}; secret values are never returned."""
+    values = {
+        s.key: str(env.get(s.key, "") or "").strip() for s in SECRET_SETTINGS
+    }
+    for key, val in _read_env_file_values(env_path).items():
+        if key in values:
+            values[key] = val
+    return {key: bool(val.strip()) for key, val in values.items()}
+
+
+def get_settings_meta(env_path: Path, env: dict[str, str]) -> dict[str, Any]:
+    """Return the console settings payload: values, secret status, and restart keys."""
+    return {
+        "env_path": str(env_path),
+        "values": read_settings_values(env_path, env),
+        "secrets": secret_status(env_path, env),
+        "restart_keys": sorted(RESTART_REQUIRED_KEYS),
+    }
+
+
+def _validate_setting_value(setting: Setting, sval: str) -> str:
+    """Validate/normalize one already-trimmed single-line value by schema kind."""
+    key, kind = setting.key, setting.kind
+
+    # Safe empty handling: clearing a text/path/url field with a non-empty
+    # schema default restores that default instead of persisting "".
+    if kind in ("text", "path", "url") and not sval and setting.default:
+        return setting.default
+
+    if key == "KB_ECC_VERSION":
+        if not _ECC_VERSION_RE.match(sval):
+            raise ValueError(
+                "KB_ECC_VERSION must start with a letter/digit and contain only "
+                "letters, digits, dots, underscores, or dashes"
+            )
+        return sval
+    if key == "KB_ECC_SHA256":
+        if sval and not _SHA256_RE.match(sval):
+            raise ValueError("KB_ECC_SHA256 must be empty or 64 hexadecimal characters")
+        return sval
+
+    if kind == "select":
+        lowered = sval.lower()
+        if lowered not in setting.choices:
+            shown = [c for c in setting.choices if c]
+            suffix = " (or empty)" if "" in setting.choices else ""
+            raise ValueError(f"{key} must be one of {shown}{suffix}")
+        return lowered
+
+    if kind == "bool":
+        lowered = sval.lower()
+        if lowered in ("1", "true", "yes", "on"):
+            return "1"
+        if lowered in ("", "0", "false", "no", "off"):
+            return "0"
+        raise ValueError(
+            f"{key} must be a boolean (1/0, true/false, yes/no, on/off)"
+        )
+
+    if kind in ("int", "float"):
+        if not sval:
+            if setting.default == "":
+                return ""
+            raise ValueError(f"{key} is required")
+        try:
+            number = int(sval) if kind == "int" else float(sval)
+        except ValueError as e:
+            noun = "an integer" if kind == "int" else "a number"
+            raise ValueError(f"{key} must be {noun}") from e
+        if kind == "float" and not math.isfinite(number):
+            raise ValueError(f"{key} must be a finite number")
+        if setting.minimum is not None and number < setting.minimum:
+            raise ValueError(
+                f"{key} must be at least {setting.minimum:g}"
+            )
+        if setting.maximum is not None and number > setting.maximum:
+            raise ValueError(
+                f"{key} must be at most {setting.maximum:g}"
+            )
+        if kind == "float":
+            if float(number).is_integer():
+                return str(int(number))
+            return str(number)
+        return str(number)
+
+    if kind == "url":
+        if key == "KB_PRICING_URL" and sval.lower() in ("off", "none", "disabled"):
+            return "off"
+        if not sval:
+            return ""
+        parsed = urllib.parse.urlsplit(sval)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"{key} must be an http:// or https:// URL")
+        return sval
+
+    if kind == "path":
+        if "\x00" in sval:
+            raise ValueError(f"{key} must not contain null bytes")
+        return sval
+
+    if kind == "list":
+        if key == "KB_TOOLS":
+            items = [item.strip().lower() for item in sval.split(",") if item.strip()]
+            invalid = [item for item in items if item not in _ALLOWED_ACCESS_TOOLS]
+            if invalid:
+                raise ValueError(
+                    f"KB_TOOLS may only contain {sorted(_ALLOWED_ACCESS_TOOLS)}"
+                )
+            return ",".join(items)
+        if key == "KB_REPOS":
+            entries = [entry.strip() for entry in sval.split(",") if entry.strip()]
+            for entry in entries:
+                if "=" not in entry:
+                    raise ValueError("KB_REPOS entries must be name=path")
+                name, path = entry.split("=", 1)
+                if not name.strip() or not path.strip():
+                    raise ValueError("KB_REPOS entries must be name=path")
+            return ",".join(entries)
+        return sval
+
+    if kind == "json":
+        if not sval:
+            return ""
+        try:
+            parsed = json.loads(sval)
+        except ValueError as e:
+            raise ValueError(f"{key} must be valid JSON") from e
+        if key == "KB_MODEL_PRICING":
+            if not isinstance(parsed, dict):
+                raise ValueError("KB_MODEL_PRICING must be a JSON object")
+            for model, rates in parsed.items():
+                if not isinstance(model, str) or not isinstance(rates, list):
+                    raise ValueError(
+                        "KB_MODEL_PRICING values must be lists of 2-4 numbers"
+                    )
+                if not 2 <= len(rates) <= 4:
+                    raise ValueError(
+                        "KB_MODEL_PRICING values must be lists of 2-4 numbers"
+                    )
+                for rate in rates:
+                    if isinstance(rate, bool) or not isinstance(rate, (int, float)):
+                        raise ValueError(
+                            "KB_MODEL_PRICING values must be lists of 2-4 numbers"
+                        )
+        return sval
+
+    if kind == "model":
+        if not sval:
+            # Optional single-model fields (empty schema default) may be unset.
+            if setting.default == "":
+                return ""
+            raise ValueError(f"{key} must be a single non-empty model id")
+        if "," in sval:
+            raise ValueError(f"{key} accepts a single model id, not a list")
+        return sval
+
+    if kind == "models":
+        return sval
+
+    # text and any unknown kind: single-line text is always acceptable.
+    return sval
 
 
 def validate_settings_updates(raw: dict[str, Any]) -> dict[str, str]:
     """Validate and normalize incoming settings updates."""
     updates: dict[str, str] = {}
     for key, val in raw.items():
-        if key not in EDITABLE_SETTINGS_KEYS:
+        setting = SETTINGS_BY_KEY.get(key)
+        if setting is None or setting.secret or setting.read_only:
             raise ValueError(f"Setting {key!r} is not editable via UI")
         sval = str(val if val is not None else "").strip()
         if "\n" in sval or "\r" in sval:
             raise ValueError(f"Setting {key!r} must be single-line")
-        if key == "KB_AGENT_PROVIDER" and sval.lower() not in VALID_PROVIDERS:
-            raise ValueError(f"KB_AGENT_PROVIDER must be one of {sorted(VALID_PROVIDERS)}")
-        if key == "KB_AGY_EFFORT" and sval.lower() not in VALID_EFFORTS:
-            raise ValueError(f"KB_AGY_EFFORT must be one of {sorted(VALID_EFFORTS - {''})} or empty")
-        if key == "KB_ECC" and sval.lower() not in {"", "off", "curated", "all"}:
-            raise ValueError("KB_ECC must be one of 'off', 'curated', 'all' (or empty)")
-        if key == "KB_MAX_CONCURRENT" and sval:
-            try:
-                n = int(sval)
-            except ValueError as e:
-                raise ValueError("KB_MAX_CONCURRENT must be an integer") from e
-            if n < 1 or n > 16:
-                raise ValueError("KB_MAX_CONCURRENT must be between 1 and 16")
-            sval = str(n)
-        if key == "KB_RUN_TIMEOUT" and sval:
-            try:
-                t = int(sval)
-            except ValueError as e:
-                raise ValueError("KB_RUN_TIMEOUT must be an integer") from e
-            if t < 30 or t > 86400:
-                raise ValueError("KB_RUN_TIMEOUT must be between 30 and 86400 seconds")
-            sval = str(t)
-        updates[key] = sval.lower() if key in ("KB_AGENT_PROVIDER", "KB_AGY_EFFORT", "KB_ECC") else sval
+        updates[key] = _validate_setting_value(setting, sval)
     return updates
 
 

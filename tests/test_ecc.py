@@ -127,13 +127,16 @@ class TestEccResolution(unittest.TestCase):
         self.assertEqual(len(names), 3)
 
     def test_missing_pack_returns_none(self):
+        # Isolate the state root so an ECC pack installed in the real home
+        # directory cannot leak into this resolution test.
+        state = {"KB_STATE_ROOT": str(self.tmp / "state")}
         env = {
             "KB_ECC": "curated",
             "KB_ECC_ROOT": str(self.tmp / "missing"),
-            "KB_STATE_ROOT": str(self.tmp / "state"),
+            **state,
         }
         self.assertIsNone(ecc.resolve(env))
-        self.assertIsNone(ecc.resolve({}))
+        self.assertIsNone(ecc.resolve(state))
 
     def test_status_fields(self):
         stats = ecc.status(self.env())

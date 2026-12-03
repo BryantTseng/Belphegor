@@ -1,0 +1,505 @@
+"""Schema for every non-secret kb-agent setting.
+
+This module is intentionally dependency-free (stdlib only, no project imports) so
+both the bridge/UI layer and the server-rendered console page can import it
+without creating an import cycle.
+
+Secret settings (API keys, tokens, passwords) are declared here only so the
+console can show a read-only "Set / Not set" badge; their values are never read
+or written through the Web UI.
+
+Lockout-risk settings (port/bind/public URL) and board/label/column names are
+marked ``read_only`` for the same safety reason: editing them in the console
+could strand the user out of the UI or break the board mapping.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Setting:
+    """One configurable environment variable."""
+
+    key: str
+    label: str
+    group: str
+    kind: str
+    default: str = ""
+    choices: tuple[str, ...] = ()
+    minimum: float | None = None
+    maximum: float | None = None
+    help: str = ""
+    provider: str | None = None
+    restart: bool = True
+    advanced: bool = False
+    secret: bool = False
+    read_only: bool = False
+    placeholder: str = ""
+    single: bool = False
+
+
+SETTINGS_GROUPS: tuple[tuple[str, str, str], ...] = (
+    ("runtime", "Runtime", "Core bridge behaviour, ports, notifications, and limits."),
+    ("models", "Provider & Models", "Agent providers and model fallback stacks."),
+    ("board", "Board & Workflow", "Board integration, labels, and workflow buckets."),
+    ("tools", "Access Tools", "Optional credential/access tools offered to agents."),
+    ("paths", "Paths & Storage", "Workspace, task, state, and repository locations."),
+    ("containers", "Containers & Proxy", "Docker/nerdctl execution and auth proxy settings."),
+    ("ecc", "ECC", "Optional ECC harness pack selection and integrity settings."),
+    ("pricing", "Pricing & Catalog", "Model catalog refresh and pricing overrides."),
+    ("secrets", "Secrets", "Secret values are never displayed; edit them in the env file."),
+    ("derived", "Derived & Setup", "Values derived from the environment or setup wizard."),
+)
+
+
+SETTINGS: tuple[Setting, ...] = (
+    # --- Runtime ---------------------------------------------------------
+    Setting(
+        "KB_AGENT_PROVIDER", "Agent Provider", "runtime", "select",
+        default="agy", choices=("opencode", "agy", "claude"),
+        help="Headless agent runtime used to run cards.",
+    ),
+    Setting(
+        "KB_BOARD_PROVIDER", "Board Provider", "runtime", "select",
+        default="planka", choices=("planka",),
+        help="Board integration backend.",
+    ),
+    Setting(
+        "KB_MAX_CONCURRENT", "Max Concurrent Runs", "runtime", "int",
+        default="2", minimum=1, maximum=16,
+        help="Maximum number of task directories running at once (1-16).",
+    ),
+    Setting(
+        "KB_RUN_TIMEOUT", "Run Timeout (seconds)", "runtime", "int",
+        default="3600", minimum=30, maximum=86400,
+        help="Per-run wall-clock timeout (30-86400 seconds).",
+    ),
+    Setting(
+        "KB_REQUIRE_INTAKE", "Require Intake Setup", "runtime", "bool",
+        default="1",
+        help="Park cards in Need Action when a run's workspace cannot be inferred.",
+    ),
+    Setting(
+        "KB_NOTIFY", "Desktop Notifications", "runtime", "select",
+        default="auto", choices=("auto", "off"),
+        help="auto uses notify-send when available; off disables desktop popups.",
+    ),
+    Setting(
+        "KB_MAX_ATTACHMENT_MB", "Max Attachment Size (MB)", "runtime", "int",
+        default="25", minimum=1, maximum=1024,
+        help="Largest inbound/outbound card attachment accepted (1-1024 MB).",
+    ),
+    Setting(
+        "KB_RECONCILE_EVERY", "Reconcile Interval (seconds)", "runtime", "int",
+        default="60", minimum=5, maximum=3600,
+        help="How often the bridge reconciles board cards (5-3600 seconds).",
+    ),
+    Setting(
+        "SSL_CERT_FILE", "Custom CA Bundle", "runtime", "path",
+        default="", advanced=True,
+        help="Optional CA bundle path used for outbound TLS requests.",
+    ),
+    Setting(
+        "KB_PORT", "Console Port", "runtime", "int",
+        default="8787", minimum=1, maximum=65535, read_only=True,
+        help="Lockout-risk: edit the env file and restart the bridge.",
+    ),
+    Setting(
+        "KB_BIND", "Bind Address", "runtime", "text",
+        default="127.0.0.1", read_only=True,
+        help="Lockout-risk: edit the env file and restart the bridge.",
+    ),
+    Setting(
+        "KB_PUBLIC_URL", "Public URL", "runtime", "url",
+        default="http://localhost:8787", read_only=True,
+        help="Lockout-risk: edit the env file and restart the bridge.",
+    ),
+
+    # --- Provider & Models ----------------------------------------------
+    Setting(
+        "KB_OPENCODE_MODEL", "OpenCode Primary Model(s)", "models", "models",
+        default="openrouter/anthropic/claude-haiku-5.5", provider="opencode",
+        help="Comma-separated fallback list, tried in order.",
+    ),
+    Setting(
+        "KB_OPENCODE_AGENT", "OpenCode Agent Name", "models", "text",
+        default="", provider="opencode", placeholder="build",
+        help="Optional --agent name passed to opencode.",
+    ),
+    Setting(
+        "KB_OPENCODE_BIN", "OpenCode Binary", "models", "path",
+        default="opencode", provider="opencode", advanced=True,
+        help="Path or command name for the opencode binary.",
+    ),
+    Setting(
+        "KB_WORKER_MODEL", "OpenCode Worker Subagent Model", "models", "model",
+        default="openrouter/mistralai/devstral-2512", provider="opencode", single=True,
+        help="Model used by built-in general/explore subagents.",
+    ),
+    Setting(
+        "KB_REVIEWER_MODEL", "Reviewer Subagent Model (read-only)", "models", "model",
+        default="", provider=None, single=True,
+        help="Read-only reviewer subagent; falls back to the worker/parent model.",
+    ),
+    Setting(
+        "KB_ORCHESTRATOR_MODEL", "Orchestrator Model(s)", "models", "models",
+        default="", provider=None,
+        help="Model used by the orchestrator/coordinator; blank uses the "
+        "provider default (agy: gemini-pro-orchestrator-neon).",
+    ),
+    Setting(
+        "KB_AUDITOR_MODEL", "Auditor Model(s)", "models", "models",
+        default="", provider=None,
+        help="Model used by the read-only auditor; comma-separated fallbacks.",
+    ),
+    Setting(
+        "KB_AGY_MODEL", "Agy Model(s)", "models", "models",
+        default="", provider="agy",
+        help="Comma-separated fallback list for agy runs.",
+    ),
+    Setting(
+        "KB_AGY_EFFORT", "Agy Effort", "models", "select",
+        default="", choices=("", "minimal", "low", "medium", "high", "max"),
+        provider="agy",
+        help="Reasoning effort hint for agy (blank uses the provider default).",
+    ),
+    Setting(
+        "KB_AGY_DISABLE_SLASH_COMMANDS", "Disable Agy Slash Commands", "models", "bool",
+        default="0", provider="agy", advanced=True,
+        help="Disable slash commands/skills in agy runs.",
+    ),
+    Setting(
+        "AGY_BIN", "Agy Binary", "models", "path",
+        default="", provider="agy", advanced=True, placeholder="agy",
+        help="Path or command name for the agy binary.",
+    ),
+    Setting(
+        "KB_CLAUDE_MODEL", "Claude Model(s)", "models", "models",
+        default="", provider="claude",
+        help="Comma-separated fallback list for Claude Code runs.",
+    ),
+    Setting(
+        "CLAUDE_BIN", "Claude Binary", "models", "path",
+        default="", provider="claude", advanced=True,
+        placeholder="~/.local/bin/claude",
+        help="Blank auto-detects claude on PATH or ~/.local/bin/claude.",
+    ),
+    Setting(
+        "KB_SKILLS_DIR", "Skills Directory", "models", "path",
+        default="", provider="claude", advanced=True,
+        help="Directory mounted into the Claude container as skills.",
+    ),
+    Setting(
+        "OPENCODE_CONFIG", "OpenCode Config Path", "models", "path",
+        default="", provider="opencode", advanced=True,
+        help="Optional opencode.json config file path.",
+    ),
+
+    # --- Board & Workflow (read-only) -----------------------------------
+    Setting(
+        "KB_TRIGGER_LABEL", "Trigger Label", "board", "text",
+        default="agy", read_only=True,
+        help="Label that starts a run; edit the env file and restart.",
+    ),
+    Setting(
+        "BOT_USERNAME", "Bot Username", "board", "text",
+        default="agy", read_only=True,
+        help="Planka board bot user; edit the env file and restart.",
+    ),
+    Setting(
+        "BOT_MARKER", "Bot Marker", "board", "text",
+        default="", read_only=True,
+        help="Prefix used on bot comments; edit the env file and restart.",
+    ),
+    Setting(
+        "KB_BACKLOG_BUCKET", "Backlog Column", "board", "text",
+        default="backlog", read_only=True,
+        help="Cards here stay parked; edit the env file and restart.",
+    ),
+    Setting(
+        "KB_PLANNING_BUCKET", "Planning Column", "board", "text",
+        default="planning", read_only=True,
+        help="Plan-first parking column; edit the env file and restart.",
+    ),
+    Setting(
+        "KB_PENDING_BUCKET", "Pending Column", "board", "text",
+        default="pending", read_only=True,
+        help="Finished runs land here; edit the env file and restart.",
+    ),
+    Setting(
+        "KB_AUDIT_BUCKET", "Auditing Column", "board", "text",
+        default="auditing", read_only=True,
+        help="Manual audit trigger column; edit the env file and restart.",
+    ),
+    Setting(
+        "KB_PLAN_FIRST_LABEL", "Plan-First Label", "board", "text",
+        default="plan-first", read_only=True,
+        help="Plan-first gate label; edit the env file and restart.",
+    ),
+    Setting(
+        "KB_ORCHESTRATOR_LABEL", "Orchestrator Label", "board", "text",
+        default="orchestrator", read_only=True,
+        help="Orchestrator mode label; edit the env file and restart.",
+    ),
+    Setting(
+        "KB_JUST_DO_IT_LABEL", "Just-Do-It Label", "board", "text",
+        default="just-do-it", read_only=True,
+        help="Escape-hatch label; edit the env file and restart.",
+    ),
+    Setting(
+        "PLANKA_BOARD_NAME", "Planka Board Name", "board", "text",
+        default="General", read_only=True,
+        help="Initial Planka board name; edit the env file and restart.",
+    ),
+    Setting(
+        "PLANKA_WEBHOOK_URL", "Planka Webhook URL", "board", "url",
+        default="", advanced=True,
+        help="URL Planka calls for card webhooks; blank uses "
+        "http://127.0.0.1:<KB_PORT>/planka.",
+    ),
+
+    # --- Access Tools ----------------------------------------------------
+    Setting(
+        "KB_TOOLS", "Enabled Access Tools", "tools", "list",
+        default="", restart=False,
+        help="Comma list of gh,azure,aws,aws-elevated; blank = all available.",
+    ),
+    Setting(
+        "KB_AWS_READONLY_PROFILES", "AWS Read-Only Profiles", "tools", "list",
+        default="", restart=False,
+        help="Comma-separated AWS profiles exposed by the aws access tool.",
+    ),
+    Setting(
+        "AP_BIN", "AWS Profile Helper (ap)", "tools", "path",
+        default="", advanced=True, restart=False,
+        placeholder="~/.cargo/bin/ap",
+        help="Blank auto-detects the ap AWS profile helper on PATH or ~/.cargo/bin/ap.",
+    ),
+
+    # --- Paths & Storage -------------------------------------------------
+    Setting(
+        "KB_TASKS_ROOT", "Tasks Root", "paths", "path",
+        default="~/workspace/kanban-tasks",
+        help="Root directory for per-card task directories.",
+    ),
+    Setting(
+        "KB_STATE_ROOT", "State Root", "paths", "path",
+        default="~/.local/share/kb-agent",
+        help="Directory for logs, reports, and runtime state.",
+    ),
+    Setting(
+        "KB_REPOS_ROOT", "Repos Root", "paths", "path",
+        default="~/workspace/kb-agent/repos",
+        help="Directory scanned for repos (KB_REPOS_ROOT/*/.git).",
+    ),
+    Setting(
+        "KB_REPOS", "Extra Repos", "paths", "list",
+        default="",
+        help="Comma-separated name=path entries for extra repositories.",
+    ),
+    Setting(
+        "KB_SHARE_CARGO_TARGET", "Share Cargo Target", "paths", "bool",
+        default="1",
+        help="Share CARGO_TARGET_DIR across worktrees to speed up Rust builds.",
+    ),
+    Setting(
+        "KB_PROMPTS_FILE", "Prompt Overrides File", "paths", "path",
+        default="~/.local/share/kb-agent/prompt-overrides.json", advanced=True,
+        help="Where console prompt overrides are stored.",
+    ),
+
+    # --- Containers & Proxy ----------------------------------------------
+    Setting(
+        "KB_CONTAINER_CLI", "Container CLI", "containers", "select",
+        default="docker", choices=("docker", "nerdctl"),
+        help="CLI used to run Planka and optional agent containers.",
+    ),
+    Setting(
+        "KB_CLAUDE_MODE", "Claude Mode", "containers", "select",
+        default="docker", choices=("docker", "host"),
+        help="Run Claude Code in an isolated container or directly on the host.",
+    ),
+    Setting(
+        "KB_AGENT_IMAGE", "Agent Image", "containers", "text",
+        default="kb-agent:latest",
+        help="Container image used for Claude Code runs.",
+    ),
+    Setting(
+        "KB_MAX_TURNS", "Max Agent Turns", "containers", "int",
+        default="100", minimum=1, maximum=10000,
+        help="Maximum agent turns per Claude Code run (1-10000).",
+    ),
+    Setting(
+        "KB_PROXY_PORT", "Auth Proxy Port", "containers", "int",
+        default="8788", minimum=1, maximum=65535,
+        help="Local OAuth proxy port used by containerized Claude runs.",
+    ),
+    Setting(
+        "KB_PROXY_URL", "Auth Proxy URL", "containers", "url",
+        default="", advanced=True,
+        help="Optional externally reachable auth proxy URL.",
+    ),
+    Setting(
+        "KB_DOCKER_NET", "Docker Network Mode", "containers", "select",
+        default="host", choices=("", "host", "bridge"),
+        help="host on Linux/rootless; bridge on macOS/Docker Desktop.",
+    ),
+    Setting(
+        "KB_DOCKER_USER", "Docker User", "containers", "text",
+        default="", advanced=True,
+        help="Optional container user/group mapping.",
+    ),
+
+    # --- ECC -------------------------------------------------------------
+    Setting(
+        "KB_ECC", "ECC Pack", "ecc", "select",
+        default="off", choices=("", "off", "curated", "all"),
+        help="off, curated (selected skills), or all (full package).",
+    ),
+    Setting(
+        "KB_ECC_VERSION", "ECC Version", "ecc", "text",
+        default="2.2.3", placeholder="2.2.3",
+        help="ECC package version to install.",
+    ),
+    Setting(
+        "KB_ECC_ROOT", "ECC Root", "ecc", "path",
+        default="", advanced=True,
+        help="Optional unpacked ECC package root.",
+    ),
+    Setting(
+        "KB_ECC_SHA256", "ECC SHA256", "ecc", "text",
+        default="", advanced=True,
+        help="Optional expected sha256 of the ECC tarball (64 hex chars).",
+    ),
+
+    # --- Pricing & Catalog ----------------------------------------------
+    Setting(
+        "KB_MODEL_CATALOG_TIMEOUT", "Model Catalog Timeout (seconds)", "pricing", "float",
+        default="10", minimum=1, maximum=60, restart=False,
+        help="Catalog refresh timeout when the Settings page loads (1-60s).",
+    ),
+    Setting(
+        "KB_PRICING_URL", "Pricing URL", "pricing", "url",
+        default="https://openrouter.ai/api/v1/models", restart=False,
+        help="Blank uses the OpenRouter catalog URL. Set to off in the env "
+        "file to disable pricing fetches.",
+    ),
+    Setting(
+        "KB_PRICING_CACHE_TTL", "Pricing Cache TTL (seconds)", "pricing", "int",
+        default="21600", minimum=0, maximum=2592000, restart=False,
+        help="How long cached pricing is considered fresh (0-2592000s).",
+    ),
+    Setting(
+        "KB_MODEL_PRICING", "Model Pricing Overrides JSON", "pricing", "json",
+        default="", restart=False,
+        help='JSON object: {"model-name": [input, output, cache_read, cache_write]}.',
+    ),
+
+    # --- Secrets (status only; never read/displayed) --------------------
+    Setting("WEBHOOK_SECRET", "Webhook Secret", "secrets", "text", secret=True),
+    Setting("PLANKA_DB_PASSWORD", "Planka DB Password", "secrets", "text", secret=True),
+    Setting("PLANKA_SECRET_KEY", "Planka Secret Key", "secrets", "text", secret=True),
+    Setting("PLANKA_API_KEY", "Planka API Key", "secrets", "text", secret=True),
+    Setting("PLANKA_BOT_API_KEY", "Planka Bot API Key", "secrets", "text", secret=True),
+    Setting("PLANKA_ADMIN_PASSWORD", "Planka Admin Password", "secrets", "text", secret=True),
+    Setting("CLAUDE_OAUTH_TOKEN", "Claude OAuth Token", "secrets", "text", secret=True),
+    Setting("OPENROUTER_API_KEY", "OpenRouter API Key", "secrets", "text", secret=True),
+    Setting(
+        "OPENCODE_CONFIG_CONTENT", "OpenCode Config JSON (may contain secrets)",
+        "secrets", "json", secret=True,
+        help="Inline JSON merged into opencode's headless config; may contain "
+        "provider API keys, so it is status-only here.",
+    ),
+    Setting("TEAMS_WEBHOOK_URL", "Teams Webhook URL", "secrets", "text", secret=True),
+    Setting("BOT_TOKEN", "Bot Token", "secrets", "text", secret=True),
+    Setting("BOT_PASSWORD", "Bot Password", "secrets", "text", secret=True),
+    Setting("VIKUNJA_TOKEN", "Vikunja Token", "secrets", "text", secret=True),
+
+    # --- Derived & Setup (read-only) ------------------------------------
+    Setting(
+        "KB_ENV_FILE", "Env File", "derived", "path",
+        default="~/.config/kb-agent/env", read_only=True,
+        help="Active configuration file.",
+    ),
+    Setting(
+        "PLANKA_URL", "Planka URL", "derived", "url",
+        default="http://localhost:8787/board", read_only=True,
+        help="Derived from KB_PUBLIC_URL by planka_stack.py.",
+    ),
+    Setting(
+        "KB_APPROVAL_BASE", "Approval Base URL", "derived", "url",
+        default="", read_only=True,
+        help="Optional base URL used for access/approval links.",
+    ),
+    Setting(
+        "PLANKA_ADMIN_EMAIL", "Planka Admin Email", "derived", "text",
+        default="", read_only=True,
+        help="Read once when the Planka database is created.",
+    ),
+    Setting(
+        "PLANKA_ADMIN_NAME", "Planka Admin Name", "derived", "text",
+        default="Admin", read_only=True,
+        help="Read once when the Planka database is created.",
+    ),
+    Setting(
+        "PLANKA_ADMIN_USERNAME", "Planka Admin Username", "derived", "text",
+        default="admin", read_only=True,
+        help="Read once when the Planka database is created.",
+    ),
+)
+
+
+SETTINGS_BY_KEY: dict[str, Setting] = {s.key: s for s in SETTINGS}
+
+EDITABLE_SETTINGS_KEYS: tuple[str, ...] = tuple(
+    s.key for s in SETTINGS if not s.secret and not s.read_only
+)
+
+SECRET_SETTINGS: tuple[Setting, ...] = tuple(s for s in SETTINGS if s.secret)
+SECRET_SETTING_KEYS: tuple[str, ...] = tuple(s.key for s in SECRET_SETTINGS)
+
+READ_ONLY_SETTINGS: tuple[Setting, ...] = tuple(s for s in SETTINGS if s.read_only)
+READ_ONLY_SETTING_KEYS: tuple[str, ...] = tuple(s.key for s in READ_ONLY_SETTINGS)
+
+RESTART_REQUIRED_KEYS: tuple[str, ...] = tuple(
+    s.key for s in SETTINGS if s.restart and not s.secret and not s.read_only
+)
+
+
+def group_settings(group_id: str) -> tuple[Setting, ...]:
+    """Return the settings belonging to one group, in schema order."""
+    return tuple(s for s in SETTINGS if s.group == group_id)
+
+
+def settings_meta() -> dict[str, Any]:
+    """Return a JSON-friendly description of the schema (labels/choices/etc.)."""
+    return {
+        "groups": [
+            {"id": gid, "title": title, "description": desc}
+            for gid, title, desc in SETTINGS_GROUPS
+        ],
+        "settings": [
+            {
+                "key": s.key,
+                "label": s.label,
+                "group": s.group,
+                "kind": s.kind,
+                "default": s.default,
+                "choices": list(s.choices),
+                "minimum": s.minimum,
+                "maximum": s.maximum,
+                "help": s.help,
+                "provider": s.provider,
+                "restart": s.restart,
+                "advanced": s.advanced,
+                "secret": s.secret,
+                "read_only": s.read_only,
+                "placeholder": s.placeholder,
+                "single": s.single,
+            }
+            for s in SETTINGS
+        ],
+    }

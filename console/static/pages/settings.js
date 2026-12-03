@@ -437,24 +437,72 @@ function onProviderChange() {
   renderModelField("KB_AUDITOR_MODEL", readModelFieldValues("KB_AUDITOR_MODEL"));
 }
 
+function effectiveModelValues(field) {
+  const stack = document.getElementById("stack-" + field);
+  const stored = currentSettings[field] || "";
+  const fallback = (stack && stack.getAttribute("data-default")) || "";
+  return Console.parseList(stored === "" && fallback ? fallback : stored);
+}
+
 function applySettings(settings) {
   currentSettings = settings || {};
   if (formDirty) return;
-  for (const k of ["KB_AGENT_PROVIDER", "KB_MAX_CONCURRENT", "KB_RUN_TIMEOUT", "KB_OPENCODE_AGENT", "KB_AGY_EFFORT"]) {
-    const el = document.getElementById(k);
-    if (el) el.value = currentSettings[k] || "";
+  const form = document.getElementById("settings-form");
+  if (form) {
+    for (const el of form.querySelectorAll("[name]")) {
+      const key = el.name;
+      if (!(key in currentSettings)) continue;
+      const stored = currentSettings[key] || "";
+      const fallback = el.getAttribute("data-default") || "";
+      if (el.type === "checkbox") {
+        // An absent env entry means "use the effective default".
+        el.checked = (stored === "" ? fallback : stored) === "1";
+      } else if (el.tagName === "SELECT") {
+        const hasEmpty = Array.from(el.options).some(function (o) { return o.value === ""; });
+        el.value = stored === "" && !hasEmpty ? fallback : stored;
+      } else {
+        el.value = stored === "" ? fallback : stored;
+      }
+    }
   }
   updateProviderVisibility();
   for (const f of MODEL_FIELDS) {
-    renderModelField(f, Console.parseList(currentSettings[f]));
+    renderModelField(f, effectiveModelValues(f));
   }
 }
 
+async function loadSettingsMeta() {
+  const meta = await Console.fetchJSON("/api/settings/meta");
+  const values = meta.values || {};
+  for (const [key, val] of Object.entries(values)) {
+    const el = document.getElementById("ro-" + key);
+    if (el) el.value = val == null ? "" : String(val);
+  }
+  const secrets = meta.secrets || {};
+  for (const [key, isSet] of Object.entries(secrets)) {
+    const el = document.getElementById("secret-" + key);
+    if (!el) continue;
+    el.textContent = isSet ? "Set" : "Not set";
+    el.classList.toggle("set", !!isSet);
+  }
+  const pathEl = document.getElementById("settings-env-path");
+  if (pathEl) pathEl.textContent = meta.env_path || "";
+  return meta;
+}
+
 async function loadSettings() {
+  let settings;
   try {
-    applySettings(await Console.fetchJSON("/api/settings"));
+    settings = await Console.fetchJSON("/api/settings");
   } catch (e) {
     Console.setToast("Failed to load settings: " + e.message, true);
+    return;
+  }
+  applySettings(settings);
+  try {
+    await loadSettingsMeta();
+  } catch (e) {
+    Console.setToast("Failed to load settings metadata: " + e.message, true);
   }
 }
 
@@ -474,7 +522,7 @@ function fetchModelsData() {
     updateModelCaches(data);
     if (!formDirty) {
       for (const f of MODEL_FIELDS) {
-        renderModelField(f, Console.parseList(currentSettings[f]));
+        renderModelField(f, effectiveModelValues(f));
       }
     }
     return data;
@@ -530,19 +578,32 @@ async function saveSettings(andRestart) {
   const form = document.getElementById("settings-form");
   const payload = { restart: !!andRestart, settings: {} };
   for (const el of form.elements) {
-    if (el.name) payload.settings[el.name] = el.value;
+    if (!el.name) continue;
+    payload.settings[el.name] = el.type === "checkbox"
+      ? (el.checked ? "1" : "0")
+      : el.value;
   }
   for (const f of MODEL_FIELDS) {
     payload.settings[f] = readModelFieldValues(f).join(", ");
   }
   try {
-    await Console.fetchJSON("/api/settings", {
+    const result = await Console.fetchJSON("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
     formDirty = false;
-    Console.setToast(andRestart ? "Settings saved. Restarting bridge..." : "Settings saved to env file.", false);
+    const restartKeys = (result && result.restart_keys) || [];
+    if (andRestart) {
+      Console.setToast("Settings saved. Restarting bridge...", false);
+    } else if (result && result.restart_required) {
+      Console.setToast(
+        "Settings saved. Restart bridge to apply: " + restartKeys.join(", "),
+        false
+      );
+    } else {
+      Console.setToast("Settings saved to env file.", false);
+    }
     if (!andRestart) await loadSettings();
   } catch (e) {
     Console.setToast(e.message, true);
@@ -550,8 +611,22 @@ async function saveSettings(andRestart) {
   return false;
 }
 
+function bindStandardFieldEvents() {
+  const handler = function (e) {
+    const el = e.target;
+    if (!el || !el.name) return;
+    if (el.classList && el.classList.contains("combo-input")) return;
+    formDirty = true;
+    const wrap = el.closest && el.closest("[data-setting-key]");
+    if (wrap) wrap.classList.add("dirty");
+  };
+  document.addEventListener("input", handler);
+  document.addEventListener("change", handler);
+}
+
 document.addEventListener("DOMContentLoaded", function () {
   bindComboEvents();
+  bindStandardFieldEvents();
   loadSettings().then(loadModelSuggestions);
 });
 Console.setPageRefresh(loadSettings);
