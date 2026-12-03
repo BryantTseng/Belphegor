@@ -405,8 +405,11 @@ def opencode_config(pack: HarnessPack, base: dict) -> dict:
             "system": spec.get("prompt", ""),
             "permissions": _opencode_permissions(spec),
         }
-        if spec.get("model"):
-            entry["model"] = str(spec["model"])
+        # OpenCode v2 requires a fully qualified ``provider/model``; a shorthand
+        # (e.g. "sonnet") is treated as malformed and drops the whole agent.
+        model = str(spec.get("model") or "").strip()
+        if "/" in model:
+            entry["model"] = model
         merged = dict(agents[name]) if isinstance(agents.get(name), dict) else {}
         merged.update(entry)
         agents[name] = merged

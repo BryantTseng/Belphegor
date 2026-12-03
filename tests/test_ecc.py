@@ -211,6 +211,8 @@ class TestEccConversions(unittest.TestCase):
         self.assertIn("Review the diff", reviewer["system"])
         self.assertNotIn("prompt", reviewer)
         self.assertNotIn("tools", reviewer)
+        # Shorthand models are not valid OpenCode v2 values and must be omitted.
+        self.assertNotIn("model", reviewer)
         self.assertIn(
             {"action": "edit", "resource": "*", "effect": "deny"}, reviewer["permissions"]
         )
@@ -220,6 +222,7 @@ class TestEccConversions(unittest.TestCase):
         planner = cfg["agents"]["planner"]
         self.assertEqual(planner["system"], "Plan the implementation.")
         self.assertEqual(planner["permissions"], [])
+        self.assertNotIn("model", planner)
         self.assertNotIn("reviewer", cfg["agents"])
         self.assertNotIn("build", cfg["agents"])
         self.assertNotIn("default_agent", cfg)
@@ -228,6 +231,23 @@ class TestEccConversions(unittest.TestCase):
         joined = " ".join(cfg["instructions"])
         self.assertNotIn("AGENTS.md", joined)
         self.assertNotIn("CONTRIBUTING.md", joined)
+
+    def test_opencode_config_preserves_qualified_model(self):
+        self.pack.agents["planner"]["model"] = "openrouter/anthropic/claude-sonnet-4"
+        cfg = ecc.opencode_config(self.pack, {})
+        self.assertEqual(
+            cfg["agents"]["planner"]["model"], "openrouter/anthropic/claude-sonnet-4"
+        )
+
+    def test_opencode_permissions_mixed_tools(self):
+        self.assertEqual(
+            ecc._opencode_permissions({"tools": {"bash": True, "write": False, "edit": False}}),
+            [{"action": "edit", "resource": "*", "effect": "deny"}],
+        )
+        self.assertEqual(
+            ecc._opencode_permissions({"tools": {"write": True, "bash": False}}),
+            [{"action": "shell", "resource": "*", "effect": "deny"}],
+        )
 
     def test_claude_agents_tools(self):
         agents = ecc.claude_agents(self.pack)
