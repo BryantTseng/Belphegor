@@ -14,7 +14,7 @@ from unittest import mock
 
 import config
 import migrate_to_toml
-from migrate_to_toml import MigrationError, migrate, to_env
+from migrate_to_toml import MigrationError, build_config_data, migrate, to_env
 
 
 def mode_of(path: Path) -> int:
@@ -213,6 +213,70 @@ class TestMigrate(unittest.TestCase):
             self.assertEqual(values["OPENROUTER_API_KEY"], "sk-test-secret")
             self.assertEqual(result["shim"], str(env))
             self.assertIsNotNone(result["env_backup"])
+
+    def test_build_config_data_includes_planka_admin_setup_keys(self):
+        data = build_config_data(
+            {
+                "PLANKA_ADMIN_EMAIL": "admin@example.com",
+                "PLANKA_ADMIN_NAME": "Admin Person",
+                "PLANKA_ADMIN_USERNAME": "adminuser",
+                "PLANKA_ADMIN_PASSWORD": "admin-password",
+                "PLANKA_URL": "http://example:8787/board",
+                "KB_ENV_FILE": "~/.config/kb-agent/env",
+            }
+        )
+        self.assertEqual(data["board"]["planka_admin_email"], "admin@example.com")
+        self.assertEqual(data["board"]["planka_admin_name"], "Admin Person")
+        self.assertEqual(data["board"]["planka_admin_username"], "adminuser")
+        self.assertEqual(
+            data["secrets"]["planka_admin_password"], "admin-password"
+        )
+        self.assertNotIn("PLANKA_URL", data.get("board", {}))
+        self.assertNotIn("KB_ENV_FILE", data.get("extra", {}))
+        self.assertNotIn("planka_admin_email", data.get("secrets", {}))
+
+    def test_planka_admin_setup_keys_migrate_and_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = root / "env"
+            output = root / "config.toml"
+            write_env(
+                env,
+                "PLANKA_ADMIN_EMAIL=admin@example.com\n"
+                "PLANKA_ADMIN_NAME=Admin Person\n"
+                "PLANKA_ADMIN_USERNAME=adminuser\n"
+                "PLANKA_ADMIN_PASSWORD=admin-password\n"
+                "KB_PUBLIC_URL=http://example:8787\n"
+                "PLANKA_URL=http://example:8787/board\n",
+            )
+
+            result = migrate(env, output)
+
+            self.assertTrue(result["changed"])
+            data = tomllib.loads(output.read_text(encoding="utf-8"))
+            flat = config.flatten_config(data)
+            self.assertEqual(
+                data["board"]["planka_admin_email"], "admin@example.com"
+            )
+            self.assertEqual(
+                data["board"]["planka_admin_name"], "Admin Person"
+            )
+            self.assertEqual(
+                data["board"]["planka_admin_username"], "adminuser"
+            )
+            self.assertEqual(
+                data["secrets"]["planka_admin_password"], "admin-password"
+            )
+            self.assertNotIn("planka_admin_email", data["secrets"])
+            self.assertNotIn("planka_admin_password", data["board"])
+            self.assertEqual(flat["PLANKA_ADMIN_EMAIL"], "admin@example.com")
+            self.assertEqual(flat["PLANKA_ADMIN_NAME"], "Admin Person")
+            self.assertEqual(flat["PLANKA_ADMIN_USERNAME"], "adminuser")
+            self.assertEqual(flat["PLANKA_ADMIN_PASSWORD"], "admin-password")
+            self.assertEqual(flat["PLANKA_URL"], "http://example:8787/board")
+
+            second = migrate(env, output)
+            self.assertFalse(second["changed"])
 
     def test_check_reports_counts_without_writing(self):
         with tempfile.TemporaryDirectory() as tmp:

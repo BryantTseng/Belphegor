@@ -178,7 +178,7 @@ def flatten_config(data: dict) -> dict[str, str]:
             continue
         for key, value in table.items():
             setting = SETTINGS_BY_TOML.get((str(section), str(key)))
-            if setting is None or setting.group == "derived":
+            if setting is None:
                 continue
             try:
                 flat[setting.key] = decode_setting_value(setting, value)
@@ -424,13 +424,17 @@ def _default_config_data() -> dict[str, object]:
     return data
 
 
-def _validate_update(key: str, raw: object) -> tuple[Setting, object]:
+def _validate_update(
+    key: str,
+    raw: object,
+    allow_secret: bool = False,
+) -> tuple[Setting, object]:
     setting = SETTINGS_BY_KEY.get(key)
     if setting is None:
         raise ValueError(f"unknown setting {key!r}")
-    if setting.group == "derived":
+    if setting.group == "derived" and toml_section_for(key) is None:
         raise ValueError(f"setting {key!r} is derived and cannot be persisted")
-    if setting.secret:
+    if setting.secret and not allow_secret:
         raise ValueError(f"setting {key!r} is secret and cannot be updated here")
     text = str(raw if raw is not None else "")
     if "\n" in text or "\r" in text:
@@ -525,17 +529,21 @@ def update_config(
     updates: Mapping[str, str],
     *,
     create_if_missing: bool = True,
+    allow_secret: bool = False,
 ) -> dict[str, str]:
     """Apply validated env-key updates to a TOML config, preserving layout.
 
-    Unknown, derived, and secret keys raise :class:`ValueError`. When the file
-    is absent it is created from schema defaults plus ``updates``.
+    Unknown keys always raise :class:`ValueError`. True derived keys raise too;
+    explicitly mapped derived-group keys such as the Planka admin inputs are
+    allowed. Secret keys raise unless ``allow_secret`` is true (used for
+    internal secret generation). When the file is absent it is created from
+    schema defaults plus ``updates``.
     """
     config_file = Path(path).expanduser()
     parsed: list[tuple[Setting, object]] = [
         (setting, native)
         for key, raw in updates.items()
-        for setting, native in [_validate_update(key, raw)]
+        for setting, native in [_validate_update(key, raw, allow_secret)]
     ]
 
     if not config_file.is_file():

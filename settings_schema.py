@@ -105,17 +105,17 @@ SETTINGS: tuple[Setting, ...] = (
     Setting(
         "KB_PORT", "Console Port", "runtime", "int",
         default="8787", minimum=1, maximum=65535, read_only=True,
-        help="Lockout-risk: edit the env file and restart the bridge.",
+        help="Lockout-risk: edit config.toml and restart the bridge.",
     ),
     Setting(
         "KB_BIND", "Bind Address", "runtime", "text",
         default="127.0.0.1", read_only=True,
-        help="Lockout-risk: edit the env file and restart the bridge.",
+        help="Lockout-risk: edit config.toml and restart the bridge.",
     ),
     Setting(
         "KB_PUBLIC_URL", "Public URL", "runtime", "url",
         default="http://localhost:8787", read_only=True,
-        help="Lockout-risk: edit the env file and restart the bridge.",
+        help="Lockout-risk: edit config.toml and restart the bridge.",
     ),
 
     # --- Provider & Models ----------------------------------------------
@@ -202,57 +202,57 @@ SETTINGS: tuple[Setting, ...] = (
     Setting(
         "KB_TRIGGER_LABEL", "Trigger Label", "board", "text",
         default="agy", read_only=True,
-        help="Label that starts a run; edit the env file and restart.",
+        help="Label that starts a run; edit config.toml and restart.",
     ),
     Setting(
         "BOT_USERNAME", "Bot Username", "board", "text",
         default="agy", read_only=True,
-        help="Planka board bot user; edit the env file and restart.",
+        help="Planka board bot user; edit config.toml and restart.",
     ),
     Setting(
         "BOT_MARKER", "Bot Marker", "board", "text",
         default="", read_only=True,
-        help="Prefix used on bot comments; edit the env file and restart.",
+        help="Prefix used on bot comments; edit config.toml and restart.",
     ),
     Setting(
         "KB_BACKLOG_BUCKET", "Backlog Column", "board", "text",
         default="backlog", read_only=True,
-        help="Cards here stay parked; edit the env file and restart.",
+        help="Cards here stay parked; edit config.toml and restart.",
     ),
     Setting(
         "KB_PLANNING_BUCKET", "Planning Column", "board", "text",
         default="planning", read_only=True,
-        help="Plan-first parking column; edit the env file and restart.",
+        help="Plan-first parking column; edit config.toml and restart.",
     ),
     Setting(
         "KB_PENDING_BUCKET", "Pending Column", "board", "text",
         default="pending", read_only=True,
-        help="Finished runs land here; edit the env file and restart.",
+        help="Finished runs land here; edit config.toml and restart.",
     ),
     Setting(
         "KB_AUDIT_BUCKET", "Auditing Column", "board", "text",
         default="auditing", read_only=True,
-        help="Manual audit trigger column; edit the env file and restart.",
+        help="Manual audit trigger column; edit config.toml and restart.",
     ),
     Setting(
         "KB_PLAN_FIRST_LABEL", "Plan-First Label", "board", "text",
         default="plan-first", read_only=True,
-        help="Plan-first gate label; edit the env file and restart.",
+        help="Plan-first gate label; edit config.toml and restart.",
     ),
     Setting(
         "KB_ORCHESTRATOR_LABEL", "Orchestrator Label", "board", "text",
         default="orchestrator", read_only=True,
-        help="Orchestrator mode label; edit the env file and restart.",
+        help="Orchestrator mode label; edit config.toml and restart.",
     ),
     Setting(
         "KB_JUST_DO_IT_LABEL", "Just-Do-It Label", "board", "text",
         default="just-do-it", read_only=True,
-        help="Escape-hatch label; edit the env file and restart.",
+        help="Escape-hatch label; edit config.toml and restart.",
     ),
     Setting(
         "PLANKA_BOARD_NAME", "Planka Board Name", "board", "text",
         default="General", read_only=True,
-        help="Initial Planka board name; edit the env file and restart.",
+        help="Initial Planka board name; edit config.toml and restart.",
     ),
     Setting(
         "PLANKA_WEBHOOK_URL", "Planka Webhook URL", "board", "url",
@@ -384,8 +384,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting(
         "KB_PRICING_URL", "Pricing URL", "pricing", "url",
         default="https://openrouter.ai/api/v1/models", restart=False,
-        help="Blank uses the OpenRouter catalog URL. Set to off in the env "
-        "file to disable pricing fetches.",
+        help="Blank uses the OpenRouter catalog URL. Set to off in config.toml "
+        "to disable pricing fetches.",
     ),
     Setting(
         "KB_PRICING_CACHE_TTL", "Pricing Cache TTL (seconds)", "pricing", "int",
@@ -540,18 +540,30 @@ TOML_KEY_OVERRIDES: dict[str, tuple[str, str]] = {
     "KB_MODEL_CATALOG_TIMEOUT": ("pricing", "catalog_timeout"),
     "KB_MODEL_PRICING": ("pricing", "model_pricing"),
     "KB_AWS_READONLY_PROFILES": ("tools", "aws_readonly_profiles"),
+    # First-time Planka setup inputs. They live in the ``derived`` group for
+    # console grouping/read-only status, but must still be persisted.
+    "PLANKA_ADMIN_EMAIL": ("board", "planka_admin_email"),
+    "PLANKA_ADMIN_NAME": ("board", "planka_admin_name"),
+    "PLANKA_ADMIN_USERNAME": ("board", "planka_admin_username"),
 }
 
 
 def toml_section_for(key: str) -> str | None:
     """Return the TOML section for an env-style setting key.
 
-    Derived settings are never persisted, so they return ``None``. Secret
-    settings always live in the ``[secrets]`` table, regardless of the group
-    they are declared in.
+    Unknown settings and true derived settings are never persisted, so they
+    return ``None``. Explicit overrides win over the group rule (this is how
+    the first-time Planka admin inputs are persisted even though they live in
+    the ``derived`` console group). Secret settings always live in the
+    ``[secrets]`` table.
     """
     setting = SETTINGS_BY_KEY.get(key)
-    if setting is None or setting.group == "derived":
+    if setting is None:
+        return None
+    override = TOML_KEY_OVERRIDES.get(key)
+    if override is not None:
+        return override[0]
+    if setting.group == "derived":
         return None
     if setting.secret:
         return "secrets"
@@ -561,11 +573,13 @@ def toml_section_for(key: str) -> str | None:
 def toml_key_for(key: str) -> str | None:
     """Return the TOML key for an env-style setting key (``None`` if derived)."""
     setting = SETTINGS_BY_KEY.get(key)
-    if setting is None or setting.group == "derived":
+    if setting is None:
         return None
     override = TOML_KEY_OVERRIDES.get(key)
     if override is not None:
         return override[1]
+    if setting.group == "derived":
+        return None
     lowered = key.lower()
     if lowered.startswith("kb_"):
         lowered = lowered[3:]

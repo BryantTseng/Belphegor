@@ -56,8 +56,6 @@ def build_config_data(values: dict[str, str]) -> dict[str, Any]:
     for key, raw in values.items():
         setting = SETTINGS_BY_KEY.get(key)
         if setting is not None:
-            if setting.group == "derived":
-                continue
             section = toml_section_for(key)
             toml_key = toml_key_for(key)
             if section is None or toml_key is None:
@@ -78,7 +76,7 @@ def _count_values(values: dict[str, str]) -> dict[str, int]:
         setting = SETTINGS_BY_KEY.get(key)
         if setting is None:
             counts["extras"] += 1
-        elif setting.group == "derived":
+        elif toml_section_for(key) is None:
             counts["derived"] += 1
         elif setting.secret:
             counts["secrets"] += 1
@@ -90,7 +88,7 @@ def _count_values(values: dict[str, str]) -> dict[str, int]:
 
 def _normalize(key: str, raw: str) -> str:
     setting = SETTINGS_BY_KEY.get(key)
-    if setting is None or setting.group == "derived":
+    if setting is None or toml_section_for(key) is None:
         return raw
     try:
         native = encode_setting_value(setting, raw)
@@ -103,7 +101,7 @@ def _verify_round_trip(values: dict[str, str], flat: dict[str, str]) -> None:
     expected: dict[str, str] = {}
     for key, raw in values.items():
         setting = SETTINGS_BY_KEY.get(key)
-        if setting is not None and setting.group == "derived":
+        if setting is not None and toml_section_for(key) is None:
             continue
         expected[key] = _normalize(key, raw)
 
@@ -221,7 +219,7 @@ def check_config(
         setting = SETTINGS_BY_KEY.get(key)
         if setting is None:
             extras += 1
-        elif setting.group == "derived":
+        elif toml_section_for(key) is None:
             continue
         elif setting.secret:
             secrets += 1

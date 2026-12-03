@@ -92,6 +92,11 @@ orchestrator_label = "orchestrator"
 just_do_it_label = "just-do-it"
 # Initial Planka board name.
 planka_board_name = "General"
+# First-time Planka setup values, read once when the database is created.
+# May stay blank if the Planka database already exists.
+planka_admin_email = ""
+planka_admin_name = "Admin"
+planka_admin_username = "admin"
 # URL Planka calls for card webhooks; blank uses http://127.0.0.1:<port>/planka.
 planka_webhook_url = ""
 

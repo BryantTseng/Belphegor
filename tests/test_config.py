@@ -128,9 +128,6 @@ class TestSchemaMapping(unittest.TestCase):
             "KB_ENV_FILE",
             "KB_CONFIG_FILE",
             "KB_APPROVAL_BASE",
-            "PLANKA_ADMIN_EMAIL",
-            "PLANKA_ADMIN_NAME",
-            "PLANKA_ADMIN_USERNAME",
         ):
             with self.subTest(key=key):
                 self.assertIsNone(schema.toml_section_for(key))
@@ -138,6 +135,28 @@ class TestSchemaMapping(unittest.TestCase):
                 self.assertFalse(
                     any(s.key == key for s in schema.SETTINGS_BY_TOML.values())
                 )
+
+    def test_planka_admin_setup_keys_are_persisted(self):
+        expected = {
+            "PLANKA_ADMIN_EMAIL": ("board", "planka_admin_email"),
+            "PLANKA_ADMIN_NAME": ("board", "planka_admin_name"),
+            "PLANKA_ADMIN_USERNAME": ("board", "planka_admin_username"),
+        }
+        for key, (section, toml_key) in expected.items():
+            with self.subTest(key=key):
+                self.assertEqual(schema.toml_section_for(key), section)
+                self.assertEqual(schema.toml_key_for(key), toml_key)
+                self.assertEqual(schema.env_key_for_toml(section, toml_key), key)
+                self.assertIn(
+                    (section, toml_key),
+                    schema.SETTINGS_BY_TOML,
+                )
+        self.assertEqual(
+            schema.toml_section_for("PLANKA_ADMIN_PASSWORD"), "secrets"
+        )
+        self.assertEqual(
+            schema.toml_key_for("PLANKA_ADMIN_PASSWORD"), "planka_admin_password"
+        )
 
     def test_secrets_always_in_secrets_table(self):
         for secret in schema.SECRET_SETTINGS:
@@ -156,6 +175,16 @@ class TestSchemaMapping(unittest.TestCase):
         self.assertEqual(schema.toml_key_for("KB_AGY_EFFORT"), "agy_effort")
         self.assertEqual(schema.toml_key_for("SSL_CERT_FILE"), "ssl_cert_file")
         self.assertEqual(
+            schema.toml_section_for("PLANKA_ADMIN_EMAIL"), "board"
+        )
+        self.assertEqual(
+            schema.toml_key_for("PLANKA_ADMIN_EMAIL"), "planka_admin_email"
+        )
+        self.assertEqual(
+            schema.env_key_for_toml("board", "planka_admin_username"),
+            "PLANKA_ADMIN_USERNAME",
+        )
+        self.assertEqual(
             schema.env_key_for_toml("pricing", "catalog_timeout"),
             "KB_MODEL_CATALOG_TIMEOUT",
         )
@@ -172,6 +201,11 @@ class TestFlattenRender(unittest.TestCase):
                 "public_url": "http://example:8787/",
             },
             "models": {"opencode": ["a", "b"]},
+            "board": {
+                "planka_admin_email": "admin@example.com",
+                "planka_admin_name": "Admin Person",
+                "planka_admin_username": "adminuser",
+            },
             "pricing": {
                 "catalog_timeout": 10.5,
                 "model_pricing": '{"m": [1, 2]}',
@@ -195,6 +229,9 @@ class TestFlattenRender(unittest.TestCase):
         self.assertEqual(flat["KB_OPENCODE_MODEL"], "a,b")
         self.assertEqual(flat["KB_MODEL_CATALOG_TIMEOUT"], "10.5")
         self.assertEqual(flat["KB_MODEL_PRICING"], '{"m": [1, 2]}')
+        self.assertEqual(flat["PLANKA_ADMIN_EMAIL"], "admin@example.com")
+        self.assertEqual(flat["PLANKA_ADMIN_NAME"], "Admin Person")
+        self.assertEqual(flat["PLANKA_ADMIN_USERNAME"], "adminuser")
         self.assertEqual(flat["OPENROUTER_API_KEY"], "sk-secret")
         self.assertEqual(flat["LEGACY_KEY"], "legacy value")
         self.assertEqual(flat["QUOTED.KEY"], "x")
@@ -398,6 +435,83 @@ class TestUpdateConfig(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         config.update_config(path, {key: "x"})
             self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_update_config_accepts_persisted_admin_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                "# keep this comment\n"
+                "[runtime]\n"
+                "max_concurrent = 2\n",
+                encoding="utf-8",
+            )
+            updated = config.update_config(
+                path,
+                {
+                    "PLANKA_ADMIN_EMAIL": "admin@example.com",
+                    "PLANKA_ADMIN_NAME": "Admin Person",
+                    "PLANKA_ADMIN_USERNAME": "adminuser",
+                },
+            )
+            text = path.read_text(encoding="utf-8")
+            parsed = tomllib.loads(text)
+
+        self.assertEqual(updated["PLANKA_ADMIN_EMAIL"], "admin@example.com")
+        self.assertEqual(parsed["board"]["planka_admin_email"], "admin@example.com")
+        self.assertEqual(parsed["board"]["planka_admin_name"], "Admin Person")
+        self.assertEqual(parsed["board"]["planka_admin_username"], "adminuser")
+        self.assertIn("# keep this comment", text)
+
+    def test_update_config_allow_secret_preserves_comments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                "# head comment\n"
+                "[runtime]\n"
+                "max_concurrent = 2  # inline note\n"
+                "\n"
+                "[secrets]\n"
+                "# existing secret comment\n"
+                'webhook_secret = "old"  # keep note\n',
+                encoding="utf-8",
+            )
+            original = path.read_text(encoding="utf-8")
+            with self.assertRaises(ValueError):
+                config.update_config(path, {"PLANKA_API_KEY": "api-key-value"})
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+            updated = config.update_config(
+                path,
+                {
+                    "PLANKA_API_KEY": "api-key-value",
+                    "PLANKA_ADMIN_PASSWORD": "admin-password",
+                },
+                allow_secret=True,
+            )
+            text = path.read_text(encoding="utf-8")
+            parsed = tomllib.loads(text)
+            file_mode = mode_of(path)
+
+        self.assertEqual(updated["PLANKA_API_KEY"], "api-key-value")
+        self.assertEqual(parsed["secrets"]["planka_api_key"], "api-key-value")
+        self.assertEqual(
+            parsed["secrets"]["planka_admin_password"], "admin-password"
+        )
+        self.assertIn("# head comment", text)
+        self.assertIn("# existing secret comment", text)
+        self.assertIn("# inline note", text)
+        self.assertIn("# keep note", text)
+        self.assertEqual(file_mode, 0o600)
+
+    def test_update_config_allow_secret_creates_secrets_section(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text("[runtime]\nmax_concurrent = 2\n", encoding="utf-8")
+            config.update_config(
+                path, {"PLANKA_API_KEY": "api-key-value"}, allow_secret=True
+            )
+            parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(parsed["secrets"]["planka_api_key"], "api-key-value")
 
     def test_create_if_missing_false(self):
         with tempfile.TemporaryDirectory() as tmp:
