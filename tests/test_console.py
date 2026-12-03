@@ -63,6 +63,7 @@ class TestPageRendering(unittest.TestCase):
         self.assertIn("Model Pricing", html)
         self.assertIn('id="stat-pricing"', html)
         self.assertIn('id="stat-pricing-hint"', html)
+        self.assertIn('id="stat-config-path"', html)
         self.assertNotIn("OpenRouter BYOK", html)
         self.assertNotIn('id="stat-or"', html)
 
@@ -212,10 +213,12 @@ class TestSettingsPageCoverage(unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertNotIn("name=", match.group(0))
         self.assertIn('class="readonly-input"', match.group(0))
-        self.assertIn("Edit the env file shown above and restart to change.", html)
+        self.assertIn("Edit config.toml shown above and restart to change.", html)
         # Board names and derived values use the same read-only pattern.
         self.assertIn('id="ro-KB_TRIGGER_LABEL"', html)
-        self.assertIn('id="ro-KB_ENV_FILE"', html)
+        self.assertIn('id="ro-KB_CONFIG_FILE"', html)
+        self.assertIn('id="settings-config-path"', html)
+        self.assertIn("~/.config/kb-agent/config.toml", html)
 
     def test_secrets_are_status_only(self):
         html = console.render("settings")
@@ -224,7 +227,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
         self.assertIn("OpenCode Config JSON (may contain secrets)", html)
         self.assertIn('class="secret-badge"', html)
         self.assertIn(
-            "Edit the env file shown above and restart the bridge to change one.",
+            "Edit config.toml shown above and restart the bridge to change one.",
             html,
         )
         self.assertNotIn('name="OPENROUTER_API_KEY"', html)
@@ -244,6 +247,8 @@ class TestSettingsPageCoverage(unittest.TestCase):
         status, _content_type, js = resolve_static("/static/pages/settings.js")
         self.assertEqual(status, 200)
         self.assertIn("/api/settings/meta", js)
+        self.assertIn("meta.config_path", js)
+        self.assertIn("Settings saved to config.toml.", js)
         self.assertIn('el.type === "checkbox"', js)
         self.assertIn("restart_keys", js)
         self.assertIn("restart_required", js)

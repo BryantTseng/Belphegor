@@ -485,8 +485,9 @@ async function loadSettingsMeta() {
     el.textContent = isSet ? "Set" : "Not set";
     el.classList.toggle("set", !!isSet);
   }
-  const pathEl = document.getElementById("settings-env-path");
-  if (pathEl) pathEl.textContent = meta.env_path || "";
+  const pathEl = document.getElementById("settings-config-path") ||
+    document.getElementById("settings-env-path");
+  if (pathEl) pathEl.textContent = meta.config_path || meta.env_path || "";
   return meta;
 }
 
@@ -602,7 +603,7 @@ async function saveSettings(andRestart) {
         false
       );
     } else {
-      Console.setToast("Settings saved to env file.", false);
+      Console.setToast("Settings saved to config.toml.", false);
     }
     if (!andRestart) await loadSettings();
   } catch (e) {

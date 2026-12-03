@@ -74,8 +74,26 @@ port_in_use() {
   fi
 }
 
-# Read a single env value without sourcing the file or printing secrets.
-# Falls back to the legacy BRIDGE_<name> key (useful for --dry-run previews).
+# Read a single config.toml value (flat view) without printing secrets.
+# Falls back to the legacy env file and then to the provided default.
+config_get() {
+  local key="$1" default="${2:-}"
+  if [ ! -f "$CFG_NEW/config.toml" ]; then
+    env_get "$key" "$ENV_FILE" "$default"
+    return
+  fi
+  python3 - "$SRC_DIR" "$CFG_NEW/config.toml" "$key" "$default" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+try:
+    from config import load_config_env
+except Exception:
+    print(sys.argv[4])
+    raise SystemExit(0)
+env = load_config_env(path=sys.argv[2])
+print(env.get(sys.argv[3]) or sys.argv[4])
+PY
+}
 env_get() {
   local key="$1" file="$2" default="${3:-}" line val legacy
   [ -f "$file" ] || { printf '%s' "$default"; return 0; }
@@ -109,7 +127,7 @@ CONTAINER_CLI="$(env_get KB_CONTAINER_CLI "$PREFLIGHT_ENV" docker)"
 if [ "$BUILD_IMAGE" = 1 ]; then
   command -v "$CONTAINER_CLI" >/dev/null 2>&1 || die "$CONTAINER_CLI not found but --build-image was requested (set KB_CONTAINER_CLI)."
 fi
-for f in install.sh planka_stack.py migrate_env.py env.example; do
+for f in install.sh planka_stack.py migrate_env.py migrate_to_toml.py config.example.toml; do
   [ -f "$SRC_DIR/$f" ] || die "missing $SRC_DIR/$f; run this script from the kb-agent repo root."
 done
 
@@ -179,6 +197,15 @@ if [ "$DRY_RUN" = 1 ]; then
   python3 "$SRC_DIR/migrate_env.py" --path "$ENV_FILE" --dry-run
 else
   python3 "$SRC_DIR/migrate_env.py" --path "$ENV_FILE"
+fi
+
+# Convert the rewritten legacy env file into the new sectioned TOML config.
+CONFIG_FILE="$CFG_NEW/config.toml"
+say "Migrating $ENV_FILE -> $CONFIG_FILE (values are never printed)"
+if [ "$DRY_RUN" = 1 ]; then
+  python3 "$SRC_DIR/migrate_to_toml.py" --path "$ENV_FILE" --output "$CONFIG_FILE" --dry-run
+else
+  python3 "$SRC_DIR/migrate_to_toml.py" --path "$ENV_FILE" --output "$CONFIG_FILE"
 fi
 
 # --- 3. Move legacy state ---------------------------------------------------
@@ -284,8 +311,8 @@ else
 fi
 
 # --- 6. Start + health check ------------------------------------------------
-HEALTH_BIND="$(env_get KB_BIND "$ENV_FILE" 127.0.0.1)"
-HEALTH_PORT="$(env_get KB_PORT "$ENV_FILE" 8787)"
+HEALTH_BIND="$(config_get KB_BIND 127.0.0.1)"
+HEALTH_PORT="$(config_get KB_PORT 8787)"
 if [ "$HEALTH_BIND" = "0.0.0.0" ] || [ "$HEALTH_BIND" = "*" ]; then
   HEALTH_BIND="127.0.0.1"
 fi
@@ -315,8 +342,8 @@ else
 fi
 
 # --- 7. Optional image build ------------------------------------------------
-# Re-resolve from the migrated env; fall back to the preflight value.
-CONTAINER_CLI="$(env_get KB_CONTAINER_CLI "$ENV_FILE" "$CONTAINER_CLI")"
+# Re-resolve from the migrated config; fall back to the preflight value.
+CONTAINER_CLI="$(config_get KB_CONTAINER_CLI "$CONTAINER_CLI")"
 if [ "$BUILD_IMAGE" = 1 ]; then
   say "Building kb-agent:latest with $CONTAINER_CLI"
   do_cmd "$CONTAINER_CLI" build -t kb-agent:latest "$SRC_DIR/agent/"
@@ -330,8 +357,9 @@ say "  Config:  $CFG_NEW (legacy compat: $CFG_OLD)"
 say "  Service: systemctl --user status $UNIT_NEW"
 say "  Health:  curl -sf $HEALTH_URL"
 say "  Console: http://localhost:8787"
-say "Rollback: copy the env backup created by migrate_env.py back into place:"
+say "Rollback: restore the legacy env backup and remove the TOML config:"
 say "          cp $CFG_NEW/env.bak.<timestamp> $CFG_NEW/env"
+say "          mv $CFG_NEW/config.toml $CFG_NEW/config.toml.migrated  (or delete it)"
 say "          State and repos were moved (not backed up); move them back if needed."
 say "          The old unit file was deleted; reinstall kanban-bridge.service from your"
 say "          previous dotfiles checkout to roll back the service."

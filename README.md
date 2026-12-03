@@ -15,7 +15,7 @@ existing install in place.
 - **Live Board UI:** Self-hosted Planka v2 at `KB_PUBLIC_URL/board` (default `http://localhost:8787/board`), proxied by the bridge from the same host and port as the console, backed by PostgreSQL 16 with real-time WebSocket auto-refresh (no manual page reloads).
 - **Multi-Page Console:** A stdlib-only web console served from the same host/port as Planka, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Overview** (`/` — status + stat cards), **Boards** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — all non-secret settings), **Prompts** (`/prompts` — hot-editable agent prompts + per-card extras), and **Logs** (`/logs`). The legacy `/ui` route still serves the Overview page, and pages read slimmer per-page JSON endpoints (`/api/status`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/settings/meta`, `/api/prompts`, `/api/logs`) instead of one over-fetching `/api/status`. No build step or third-party deps.
 - **Console Task Monitoring:** The **Tasks** page (`/tasks`) lists the tasks root (`KB_TASKS_ROOT`) with per-directory and total sizes plus modified times, and provides **Delete** / **Delete All Task Directories** buttons (directories owned by an active run are protected; deletion is permanent).
-- **Console Settings (`/settings`):** The Settings page is schema-driven and covers every non-secret kanban-agent setting: runtime limits/notifications, provider/model fallback stacks, access tools, paths, containers/proxy, ECC, and pricing/catalog overrides. Per-field **restart required** badges plus **Save Settings** / **Save & Restart Bridge** make it clear what needs a restart. Secrets are status-only (**Set** / **Not set**): they are never displayed or written by the console; only their presence is checked. Lockout-risk values (port/bind/public URL) and board/label/column names are read-only; edit `~/.config/kb-agent/env` and restart to change them.
+- **Console Settings (`/settings`):** The Settings page is schema-driven and covers every non-secret kanban-agent setting: runtime limits/notifications, provider/model fallback stacks, access tools, paths, containers/proxy, ECC, and pricing/catalog overrides. Per-field **restart required** badges plus **Save Settings** / **Save & Restart Bridge** make it clear what needs a restart. Secrets are status-only (**Set** / **Not set**): they are never displayed or written by the console; only their presence is checked. Lockout-risk values (port/bind/public URL) and board/label/column names are read-only; edit `~/.config/kb-agent/config.toml` and restart to change them.
 
 ### Prompt editor
 
@@ -49,7 +49,7 @@ Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT
   - **Legacy in-place cards (`repo:<name>` + `in-place`):** No longer offered by intake or the CLI, but existing cards labeled `in-place` still resolve and run directly inside `~/workspace/kb-agent/repos/<name>`.
   - Both repo modes defer to the repo's `AGENTS.md` (e.g., Dev Worker + Mandatory Reviewer Gate swarm), let the agent make clean PR commits, share `CARGO_TARGET_DIR` for fast Rust builds, and diff against `merge-base origin/main HEAD` during manual **Auditing**.
 - **Plan-First Spec Gate (`plan-first` is the default):** New cards run `plan-first`: the agent explores the codebase, writes a design spec, and asks numbered clarifying questions on the card without touching production code. Reply `do it` / `proceed` (equivalent approvals like `go ahead`, `implement`, or `LGTM — implement` also work) to unlock implementation (the bridge swaps `plan-first` → `direct`). Attach `direct` or the `just-do-it` escape hatch to implement right away.
-- **Orchestrator Mode (`orchestrator` is ON by default):** Cards run their agent as a **Coordinator** that delegates coding, debugging, and review to subagents (`Agent` in Claude Code; `swarm` / `invoke_subagent` in Agy; the `task` tool with its `general` / `explore` subagents in OpenCode) instead of editing production code directly. There is no opt-out label — attach the `just-do-it` escape hatch (or `kb-agent.py create --just-do-it`) to turn the orchestrator off along with the plan-first default. On `agy`, orchestrator mode automatically switches to `gemini-pro-orchestrator-neon` by default (override or set for `claude` via `KB_ORCHESTRATOR_MODEL` in `~/.config/kb-agent/env`).
+- **Orchestrator Mode (`orchestrator` is ON by default):** Cards run their agent as a **Coordinator** that delegates coding, debugging, and review to subagents (`Agent` in Claude Code; `swarm` / `invoke_subagent` in Agy; the `task` tool with its `general` / `explore` subagents in OpenCode) instead of editing production code directly. There is no opt-out label — attach the `just-do-it` escape hatch (or `kb-agent.py create --just-do-it`) to turn the orchestrator off along with the plan-first default. On `agy`, orchestrator mode automatically switches to `gemini-pro-orchestrator-neon` by default (override or set for `claude` via `KB_ORCHESTRATOR_MODEL` in `~/.config/kb-agent/config.toml`).
 - **Reviewer Subagent Model (`KB_REVIEWER_MODEL`):** The **Settings** page exposes a read-only reviewer picker (all providers). OpenCode pins a dedicated `reviewer` subagent and falls back to `KB_WORKER_MODEL` when unset. Claude Code defines the reviewer natively via its `--agents` CLI flag; Agy passes the reviewer model as a prompt hint only (no dedicated subagent definition). The reviewer verifies diffs and test results inside normal task turns — unlike the **Auditor**, which is a separate, manually triggered whole-run audit from the **Auditing** column.
 - **Long Runs & Skills:** Default `KB_RUN_TIMEOUT=3600` (60 min) with slash-commands/skills enabled by default so heavy Rust builds, ephemeral Docker Postgres integration tests, and multi-agent swarm reviews finish cleanly.
 - **Explicit Access Grants:** The agent never gets `gh`, AWS, or Azure credentials by default. It requests them with `ACCESS_REQUEST: <items>`, and the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served on `http://localhost:8787/access?...`. Approving attaches `access:<item>` and injects credentials for the run (`aws-elevated:*` is removed after one run).
@@ -95,7 +95,10 @@ kb-agent/
 ├── install.sh                # Idempotent fresh-install bootstrap
 ├── migrate.sh                # Upgrade an existing kanban-bridge install
 ├── migrate_env.py            # Env-file rewriter used by migrate.sh
-├── env.example               # Template for ~/.config/kb-agent/env (no secrets)
+├── migrate_to_toml.py        # Explicit env -> config.toml converter (install/migrate)
+├── config.py                 # TOML config loader/writer (secrets, flat env view)
+├── config.example.toml       # Sectioned template for ~/.config/kb-agent/config.toml
+├── planka.env                # Generated runtime env for Docker Compose (not edited)
 └── .gitignore                # venv, bytecode, cloned repos, image CA bundle, Planka .env
 ```
 
@@ -106,7 +109,7 @@ kb-agent/
 ### Prerequisites
 - Linux (tested on EndeavourOS / Arch with COSMIC desktop)
 - `docker` + `docker compose`, `uv`, `agy` (authenticated), `git`, `python3`, `openssl`, `notify-send`
-- Optional CLIs for approved access grants: `gh`, `aws`, `az`. Each access tool lives in `tools/<name>.py`; set `KB_TOOLS` in `~/.config/kb-agent/env` to limit which ones this machine offers (unset = all available).
+- Optional CLIs for approved access grants: `gh`, `aws`, `az`. Each access tool lives in `tools/<name>.py`; set `KB_TOOLS` in `~/.config/kb-agent/config.toml` to limit which ones this machine offers (unset = all available).
 
 ### Step 1 — Rootless Docker Host Loopback (if using Rootless Docker)
 On rootless Docker (`rootlesskit`), `planka` runs with `network_mode: host` (bound strictly to `HOST=127.0.0.1` and `PORT=3000`) so it can POST webhooks to `http://127.0.0.1:8787/planka` reliably even offline or across Wi-Fi changes.
@@ -125,23 +128,41 @@ systemctl --user restart docker.service
 git clone git@github.com:BryantTseng/kanban-agent.git ~/workspace/kb-agent
 ~/workspace/kb-agent/install.sh
 ```
-This links `~/workspace/kb-agent` to the repository, creates `~/.config/kb-agent/env` from
-`env.example` (`chmod 600` in a `700` dir), generates the secrets, installs and enables
-`kb-agent.service` (it does not start it), and links the bundled skill. Re-running it never
-overwrites existing values.
+This links `~/workspace/kb-agent` to the repository, creates `~/.config/kb-agent/config.toml`
+from `config.example.toml` (`chmod 600` in a `700` dir), generates the secrets, installs and
+enables `kb-agent.service` (it does not start it), and links the bundled skill. Re-running it
+never overwrites existing values. If a legacy `~/.config/kb-agent/env` exists, `install.sh`
+converts it with `migrate_to_toml.py` first.
 
 ### Step 3 — Configure
-Edit **`~/.config/kb-agent/env`**. It is the only file you edit:
-- `KB_PUBLIC_URL` — the address you open in a browser (default `http://localhost:8787`). The console is served at `/` and Planka at `/board` on this host and port, so `PLANKA_URL` (`…/board`) is derived from it.
-- `PLANKA_ADMIN_EMAIL` / `PLANKA_ADMIN_PASSWORD` — the Planka admin, created on first database init. Leave empty if Planka already exists.
-- `PLANKA_BOARD_NAME`, `BOT_USERNAME`, `KB_TRIGGER_LABEL` — board, bot, and trigger label.
+Edit **`~/.config/kb-agent/config.toml`**. It is the only file you edit (sectioned TOML with
+native types; the legacy `env` file is only a fallback):
+```toml
+[runtime]
+public_url = "http://localhost:8787"   # the address you open in a browser
+port = 8787                            # must match public_url
+
+[board]
+planka_board_name = "General"
+bot_username = "agy"
+trigger_label = "agy"
+planka_admin_email = "you@example.com"   # first Planka database init only
+planka_admin_name = "Admin"
+planka_admin_username = "admin"
+
+[secrets]
+planka_admin_password = "..."            # first Planka database init only
+```
+The console is served at `/` and Planka at `/board` on this host and port, so the Planka URL
+(`…/board`) is derived from `[runtime] public_url`. Leave the admin values empty if Planka
+already exists.
 
 Planka itself listens only on `127.0.0.1:3000`. The bridge proxies `/board` (HTTP and WebSockets) to it, so you never need a second port.
 
 ### Step 3b — Skill (agent board CLI)
 The agent-facing skill ships in this repo at `skills/kb-agent/`: `SKILL.md` (board semantics and
-safety guardrails) plus `scripts/kb-agent.py` (the board CLI that reads `PLANKA_*` from the env
-file and never prints secrets). `install.sh` links it into `~/.config/opencode/skills/kb-agent`,
+safety guardrails) plus `scripts/kb-agent.py` (the board CLI that reads `PLANKA_*` from
+`config.toml`, falling back to the legacy env file, and never prints secrets). `install.sh` links it into `~/.config/opencode/skills/kb-agent`,
 `~/.claude/skills/kb-agent`, and the workspace skill dirs when present, removing stale
 `kanban-bridge` links.
 
@@ -167,10 +188,10 @@ systemctl --user start kb-agent.service
 systemctl --user status kb-agent.service
 curl -sf http://127.0.0.1:8787/health
 ```
-On startup the bridge runs `planka_stack.py`: it starts the `planka` + `planka-postgres` containers, waits for health, and idempotently creates the admin key, bot user, board, lists, and labels. The minted `PLANKA_API_KEY` and `PLANKA_BOT_API_KEY` are written back into the env file. To run only the Planka step: `python3 ~/workspace/kb-agent/planka_stack.py up`.
+On startup the bridge runs `planka_stack.py`: it starts the `planka` + `planka-postgres` containers, waits for health, and idempotently creates the admin key, bot user, board, lists, and labels. The minted `PLANKA_API_KEY` and `PLANKA_BOT_API_KEY` are written back into `[secrets]` in `config.toml`. To run only the Planka step: `python3 ~/workspace/kb-agent/planka_stack.py up`.
 
 
-Open **`$KB_PUBLIC_URL/board`** (default **http://localhost:8787/board**), open the board, create a card in **To-Do**, and attach the trigger label (`KB_TRIGGER_LABEL`).
+Open **`[runtime] public_url` + `/board`** (default **http://localhost:8787/board**), open the board, create a card in **To-Do**, and attach the trigger label (`[board] trigger_label`).
 
 ---
 
@@ -189,14 +210,17 @@ What it does, in order:
 
 - preflights Linux + systemd, `python3`, `curl`, a free port (or the old service holding it),
   and that `kb-agent.service` is not already active;
-- stops the old `kanban-bridge.service` before touching config, so no run can rewrite the env
-  file mid-migration;
+- stops the old `kanban-bridge.service` before touching config, so no run can rewrite the
+  config files mid-migration;
 - moves `~/.config/kanban-bridge` to `~/.config/kb-agent` (or backs the old dir up with a
   timestamp when both exist, then links the old path for compatibility);
 - rewrites `~/.config/kb-agent/env` with `migrate_env.py` (`BRIDGE_*` → `KB_*`, legacy paths,
   legacy image name → `kb-agent:latest`). This creates a mode-`600` timestamped backup next to
   it whenever the rewrite changes anything (always for a legacy file):
   `~/.config/kb-agent/env.bak.<timestamp>`;
+- converts the rewritten env file into `~/.config/kb-agent/config.toml` with
+  `migrate_to_toml.py` (sectioned TOML, native types, `[secrets]` kept 0600). The legacy `env`
+  file is retained as a fallback, so the bridge keeps working either way;
 - disables and deletes the old unit file;
 - moves `~/.local/share/kanban-bridge` → `~/.local/share/kb-agent` and the old repos directory
   into `~/workspace/kb-agent/repos` when the destination is empty (these are **moved**, not
@@ -206,11 +230,16 @@ What it does, in order:
 
 It never prints env values and never stops or restarts Planka.
 
-**Rollback:** copy the env backup created by `migrate_env.py` back into place
-(`cp ~/.config/kb-agent/env.bak.<timestamp> ~/.config/kb-agent/env`). If both config dirs
-existed before migration, a `~/.config/kanban-bridge.bak.<timestamp>` copy also exists. State and
-repos were **moved**, so move them back if needed. The old unit file was deleted; re-install it
-from your previous dotfiles checkout and re-enable `kanban-bridge.service`.
+**Rollback:** restore the legacy env backup and stop using the TOML config:
+```bash
+cp ~/.config/kb-agent/env.bak.<timestamp> ~/.config/kb-agent/env
+mv ~/.config/kb-agent/config.toml ~/.config/kb-agent/config.toml.migrated   # or delete it
+```
+If a `config.toml.bak.<timestamp>` exists (created when converting an existing TOML file),
+restore that instead. If both config dirs existed before migration, a
+`~/.config/kanban-bridge.bak.<timestamp>` copy also exists. State and repos were **moved**, so
+move them back if needed. The old unit file was deleted; re-install it from your previous
+dotfiles checkout and re-enable `kanban-bridge.service`.
 
 ## Legacy compatibility
 
@@ -219,8 +248,8 @@ During and after migration these paths keep working:
 - `~/workspace/kanban-bridge` → symlink to `~/workspace/kb-agent`
 - `~/.config/kanban-bridge` → symlink to `~/.config/kb-agent`
 
-Old service/unit names (`kanban-bridge.service`) and `BRIDGE_*` env keys are not supported after
-migration; `migrate.sh` rewrites the env file for you.
+Old service/unit names (`kanban-bridge.service`) and `BRIDGE_*` keys are not supported after
+migration; `migrate.sh` rewrites the legacy env file and converts it to `config.toml` for you.
 
 ---
 
@@ -238,7 +267,7 @@ migration; `migrate.sh` rewrites the env file for you.
   # Optional SwiftBar plugin (shows Need Action / Flagged / Doing / Auditing counts & click-through links):
   ln -sf ~/workspace/kb-agent/swiftbar/kb-agent.30s.py ~/Library/Application\ Support/SwiftBar/kb-agent.30s.py
   ```
-  Set `KB_NOTIFY=off` in `~/.config/kb-agent/env` when using SwiftBar.
+  Set `[runtime] notify = "off"` in `~/.config/kb-agent/config.toml` when using SwiftBar.
   Behind corporate TLS inspection (e.g. Netskope/Zscaler), place your PEM CA bundle at `~/workspace/kb-agent/agent/ca-bundle.pem` (gitignored) before building `kb-agent:latest`.
 
 ### Backup & Restore
@@ -266,17 +295,24 @@ Containers never see your real `CLAUDE_OAUTH_TOKEN`; each run receives a per-run
    docker build -t kb-agent:latest ~/workspace/kb-agent/agent/
    docker run --rm kb-agent:latest sh -c 'claude --version; gh --version; aws --version; az version'
    ```
-2. **Generate a Claude OAuth token** in your own terminal (`claude setup-token`) and add to `~/.config/kb-agent/env`:
-   ```bash
-   KB_AGENT_PROVIDER=claude
-   KB_CLAUDE_MODE=docker
-   CLAUDE_OAUTH_TOKEN=<token-from-claude-setup-token>
-   # Optional: rename trigger/bot from agy -> claude (set BOT_USERNAME and KB_TRIGGER_LABEL, then restart)
-   # KB_TRIGGER_LABEL=claude
-   # BOT_USERNAME=claude
+2. **Generate a Claude OAuth token** in your own terminal (`claude setup-token`) and add it to `~/.config/kb-agent/config.toml`:
+   ```toml
+   [runtime]
+   agent_provider = "claude"
+
+   [containers]
+   claude_mode = "docker"
    # On Linux rootless Docker so container-created files stay owned by your host UID:
-   # KB_DOCKER_NET=host
-   # KB_DOCKER_USER=0:0
+   # docker_net = "host"
+   # docker_user = "0:0"
+
+   [board]
+   # Optional: rename trigger/bot from agy -> claude
+   # trigger_label = "claude"
+   # bot_username = "claude"
+
+   [secrets]
+   claude_oauth_token = "<token-from-claude-setup-token>"
    ```
 3. **Restart the bridge:**
    ```bash
@@ -286,9 +322,12 @@ Containers never see your real `CLAUDE_OAUTH_TOKEN`; each run receives a per-run
 
 ### Option B — Host Claude CLI (`KB_CLAUDE_MODE=host`)
 Skip Docker and the auth proxy when cards need local toolchains (e.g. Rust/Cargo or rootless Docker integration tests):
-```bash
-KB_AGENT_PROVIDER=claude
-KB_CLAUDE_MODE=host
+```toml
+[runtime]
+agent_provider = "claude"
+
+[containers]
+claude_mode = "host"
 ```
 Uses your local `claude` CLI login directly in `cwd` (stripping all bridge secrets from the child environment).
 
@@ -300,11 +339,11 @@ Uses your local `claude` CLI login directly in `cwd` (stripping all bridge secre
 
 ```bash
 python3 ecc.py install            # latest pinned version (2.2.3); or: ./install.sh --with-ecc
-# KB_ECC=curated                 # 33 curated skills (lower token + context cost)
-# KB_ECC=all                     # every skill in the package (high context)
-# KB_ECC_VERSION=2.2.3           # install/select another version
-# KB_ECC_ROOT=~/path/to/package  # use an already unpacked package (offline)
-# KB_ECC_SHA256=...              # override the pinned tarball digest
+# [ecc] pack = "curated"          # 33 curated skills (lower token + context cost)
+# [ecc] pack = "all"              # every skill in the package (high context)
+# [ecc] version = "2.2.3"         # install/select another version
+# [ecc] root = "~/path/to/package"  # use an already unpacked package (offline)
+# [ecc] sha256 = "..."            # override the pinned tarball digest
 ```
 
 `./install.sh --with-ecc` runs the pinned install (2.2.3 is verified against
@@ -329,5 +368,5 @@ The suite is offline-safe (no network, no live Planka/Docker calls).
 
 ## Adding New Providers Later
 
-- **New Board (`BoardProvider`):** Implement `providers/<board>.py`, register in `providers/__init__.py`, set `KB_BOARD_PROVIDER=<board>` in `~/.config/kb-agent/env`, and restart `kb-agent.service`.
-- **New Agent (`AgentProvider`):** Implement `providers/<agent>.py`, register in `providers/__init__.py`, set `KB_AGENT_PROVIDER=<agent>`, and restart `kb-agent.service`.
+- **New Board (`BoardProvider`):** Implement `providers/<board>.py`, register in `providers/__init__.py`, set `[runtime] board_provider = "<board>"` in `~/.config/kb-agent/config.toml`, and restart `kb-agent.service`.
+- **New Agent (`AgentProvider`):** Implement `providers/<agent>.py`, register in `providers/__init__.py`, set `[runtime] agent_provider = "<agent>"` in `~/.config/kb-agent/config.toml`, and restart `kb-agent.service`.

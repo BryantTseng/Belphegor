@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Idempotent bootstrap for the standalone kb-agent repo:
 #   1. Links ~/workspace/kb-agent -> this repository (unless already present)
-#   2. Creates ~/.config/kb-agent/env from env.example and fills generated secrets
-#      (planka_stack.py init; migrates the legacy planka.env / planka/.env if present)
+#   2. Creates ~/.config/kb-agent/config.toml from config.example.toml and fills
+#      generated secrets (planka_stack.py init; migrates a legacy env file and the
+#      legacy planka.env / planka/.env if present)
 #   3. Installs & enables ~/.config/systemd/user/kb-agent.service (does NOT start it)
 #   4. Links every skill (skills/<skill>/SKILL.md) into the workspace skill dirs
 #      (~/workspace/.agents & ~/workspace/.claude, when present) and into the
@@ -27,6 +28,10 @@ CFG_DIR="${HOME}/.config/kb-agent"
 LEGACY_CFG_DIR="${HOME}/.config/kanban-bridge"
 SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
 WORKSPACE_LINK="${HOME}/workspace/kb-agent"
+
+for f in config.example.toml planka_stack.py; do
+  [ -f "$SRC_DIR/$f" ] || { echo "missing $SRC_DIR/$f; run this script from the kb-agent repo root." >&2; exit 1; }
+done
 
 # Refuse to create a fresh config over a legacy install; migrate.sh preserves secrets.
 if [ -d "$LEGACY_CFG_DIR" ] && [ ! -d "$CFG_DIR" ]; then
@@ -56,7 +61,11 @@ else
   echo "Note: $WORKSPACE_LINK exists and is not a symlink; leaving it as-is."
 fi
 
-# 2. Config: one env file, generated secrets, migrated legacy values (never overwrites secrets)
+# 2. Config: one TOML file, generated secrets, migrated legacy values (never overwrites secrets)
+if [ -f "$CFG_DIR/env" ] && [ ! -f "$CFG_DIR/config.toml" ]; then
+  echo "Migrating legacy env file -> $CFG_DIR/config.toml"
+  python3 "$SRC_DIR/migrate_to_toml.py" --path "$CFG_DIR/env" --output "$CFG_DIR/config.toml"
+fi
 python3 "$SRC_DIR/planka_stack.py" init
 
 # 3. Install systemd user service (enabled but not started)
@@ -109,11 +118,12 @@ fi
 
 echo ""
 echo "Bootstrap complete. Next steps:"
-echo "  1. Edit ~/.config/kb-agent/env (the only config file):"
-echo "       KB_PUBLIC_URL  the address you open in a browser (default http://localhost:8787)"
-echo "       PLANKA_ADMIN_EMAIL / PLANKA_ADMIN_PASSWORD  first install only, for the Planka admin"
+echo "  1. Edit ~/.config/kb-agent/config.toml (the only config file):"
+echo "       [runtime] public_url               the address you open in a browser (default http://localhost:8787)"
+echo "       [board] planka_admin_email         first install only, for the Planka admin"
+echo "       [secrets] planka_admin_password    first install only, for the Planka admin"
 echo "  2. Start kb-agent (it starts Planka and provisions the board):"
 echo "       systemctl --user start kb-agent.service"
 echo "  3. Check it:"
 echo "       curl -sf http://127.0.0.1:8787/health"
-echo "       open the console at KB_PUBLIC_URL and Planka at KB_PUBLIC_URL/board"
+echo "       open the console at [runtime] public_url and Planka at <public_url>/board"

@@ -1,13 +1,13 @@
 """Planka stack for kb-agent.
 
-The only file a user edits is ~/.config/kb-agent/env. Everything Planka needs
-(compose env, board, bot user, lists, labels) is derived from it.
+The only file a user edits is ~/.config/kb-agent/config.toml. Everything Planka
+needs (compose env, board, bot user, lists, labels) is derived from it.
 
 The bridge serves the console at KB_PUBLIC_URL and Planka under /board on the
 same host and port. Planka itself listens only on 127.0.0.1.
 
 CLI:
-  python3 planka_stack.py init   create or repair the env file and derive planka.env
+  python3 planka_stack.py init   create or repair config.toml and derive planka.env
   python3 planka_stack.py up     start Planka, wait for it, provision the board (idempotent)
 """
 
@@ -28,14 +28,18 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import config as config_mod
+from settings_schema import toml_key_for, toml_section_for
+
 log = logging.getLogger("planka_stack")
 
 ROOT = Path(__file__).resolve().parent
-ENV_PATH = Path(os.environ.get("KB_ENV_FILE", "~/.config/kb-agent/env")).expanduser()
+CONFIG_PATH = config_mod.config_path()
+ENV_PATH = config_mod.legacy_env_path()  # back-compat alias; legacy env file
 PLANKA_ENV_PATH = Path("~/.config/kb-agent/planka.env").expanduser()
 LEGACY_HOST_ENV_PATH = ROOT / "planka" / ".env"
 COMPOSE_FILE = ROOT / "planka" / "docker-compose.yml"
-ENV_TEMPLATE_PATH = ROOT / "env.example"
+CONFIG_TEMPLATE_PATH = ROOT / "config.example.toml"
 
 PLANKA_HOST = "127.0.0.1"
 PLANKA_PORT = 3000
@@ -72,6 +76,7 @@ def upstream_target(target: str) -> str:
 
 
 def read_env(path: Path) -> dict[str, str]:
+    """Parse a KEY=VALUE env file (planka.env and legacy files)."""
     out: dict[str, str] = {}
     if not path.is_file():
         return out
@@ -80,6 +85,41 @@ def read_env(path: Path) -> dict[str, str]:
         if m:
             out[m.group(1)] = _unquote(m.group(2))
     return out
+
+
+def read_config_env(path: Path | None = None) -> dict[str, str]:
+    """Return the flat KEY=value view of config.toml (with legacy fallback).
+
+    Process environment is deliberately ignored here: ``ensure_config`` must
+    inspect persisted config/legacy files, not ambient secrets that would mask
+    a needed legacy migration.
+    """
+    return config_mod.load_config_env(
+        env={}, path=Path(path) if path is not None else None
+    )
+
+
+def _config_set_values(
+    config_path: Path,
+    updates: dict[str, str | None],
+) -> None:
+    """Merge values into config.toml, preserving comments and unknown keys.
+
+    ``config.update_config`` normally rejects secrets; ``allow_secret=True`` is
+    the narrow setup/migration path used here (minted Planka keys, generated
+    passwords). Derived values without a TOML location are skipped.
+    """
+    persistable: dict[str, str] = {}
+    for env_key, value in updates.items():
+        if value is None:
+            continue
+        if toml_section_for(env_key) is None or toml_key_for(env_key) is None:
+            # Derived values (PLANKA_URL, KB_APPROVAL_BASE, ...) are computed.
+            continue
+        persistable[env_key] = value
+    if not persistable:
+        return
+    config_mod.update_config(Path(config_path), persistable, allow_secret=True)
 
 
 def _unquote(raw: str) -> str:
@@ -151,18 +191,25 @@ def write_planka_env(env: dict[str, str], path: Path = PLANKA_ENV_PATH) -> None:
 
 
 def ensure_config(
-    env_path: Path = ENV_PATH,
+    config_path: Path = CONFIG_PATH,
     planka_env_path: Path = PLANKA_ENV_PATH,
     legacy_host_env_path: Path = LEGACY_HOST_ENV_PATH,
 ) -> dict[str, str]:
-    """Create or repair the env file, generate missing secrets, migrate legacy files, derive planka.env."""
-    if not env_path.is_file():
-        env_path.parent.mkdir(parents=True, exist_ok=True)
-        env_path.parent.chmod(0o700)
-        _write_private(env_path, ENV_TEMPLATE_PATH.read_text(encoding="utf-8"))
-        log.info("created %s", env_path)
+    """Create or repair config.toml, generate missing secrets, derive planka.env."""
+    path = Path(config_path)
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.parent.chmod(0o700)
+        except OSError:
+            pass
+        if CONFIG_TEMPLATE_PATH.is_file():
+            _write_private(path, CONFIG_TEMPLATE_PATH.read_text(encoding="utf-8"))
+        else:
+            _write_private(path, config_mod.render_config({}))
+        log.info("created %s", path)
 
-    env = read_env(env_path)
+    env = read_config_env(path)
     legacy_planka = read_env(planka_env_path)
     legacy_host = read_env(legacy_host_env_path)
 
@@ -188,8 +235,13 @@ def ensure_config(
     updates["PLANKA_URL"] = public + PLANKA_PATH
     updates["KB_APPROVAL_BASE"] = None
 
-    set_env(env_path, updates)
-    env = read_env(env_path)
+    _config_set_values(path, updates)
+    env = read_config_env(path)
+    for key, value in updates.items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
     write_planka_env(env, planka_env_path)
     return env
 
@@ -261,7 +313,7 @@ def _mint_admin_key(api: PlankaApi, env: dict[str, str]) -> str:
     password = env.get("PLANKA_ADMIN_PASSWORD", "")
     if not email or not password:
         raise RuntimeError(
-            "PLANKA_ADMIN_EMAIL and PLANKA_ADMIN_PASSWORD must be set in the env file "
+            "PLANKA_ADMIN_EMAIL and PLANKA_ADMIN_PASSWORD must be set in config.toml "
             "for first-time Planka setup"
         )
     tok = api.call("POST", "/access-tokens", {"emailOrUsername": email, "password": password})["item"]
@@ -355,12 +407,12 @@ def provision(env: dict[str, str]) -> dict[str, str]:
     return {"PLANKA_API_KEY": admin_key, "PLANKA_BOT_API_KEY": bot_key}
 
 
-def bring_up(env_path: Path = ENV_PATH) -> dict[str, str]:
+def bring_up(config_path: Path = CONFIG_PATH) -> dict[str, str]:
     """Used by the bridge on startup and by `up`. Returns the full env after provisioning."""
-    env = ensure_config(env_path)
+    env = ensure_config(config_path)
     start_stack(env.get("KB_CONTAINER_CLI") or "docker")
     keys = provision(env)
-    set_env(env_path, keys)
+    _config_set_values(config_path, keys)
     env.update(keys)
     return env
 
@@ -370,7 +422,7 @@ def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "init":
         env = ensure_config()
-        print(f"Config ready: {ENV_PATH}")
+        print(f"Config ready: {CONFIG_PATH}")
         print(f"Console: {env['KB_PUBLIC_URL']}   Planka: {env['PLANKA_URL']}")
         return 0
     if cmd == "up":

@@ -3,10 +3,10 @@ Description=kb-agent (Planka <-> headless agent sessions)
 After=network-online.target docker.service
 Wants=docker.service
 
+# The bridge loads ~/.config/kb-agent/config.toml itself (no EnvironmentFile).
 [Service]
 Type=simple
 WorkingDirectory=%h/workspace/kb-agent
-EnvironmentFile=%h/.config/kb-agent/env
 Environment="PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 ExecStart=/bin/sh -c 'exec uv run bridge.py'
 

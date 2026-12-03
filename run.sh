@@ -5,7 +5,6 @@
 #   - Ctrl-C once                        -> running jobs finish, then stops cleanly
 #   - Ctrl-C twice                       -> running jobs interrupted (marked on cards), then stops
 
-set -a; . ~/.config/kb-agent/env; set +a
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 cd "$(dirname "$0")"
 
@@ -17,7 +16,7 @@ while true; do
   code=$?
   case $code in
     0) echo "kb-agent stopped."; exit 0 ;;
-    3) echo "source changed: restarting…"; set -a; . ~/.config/kb-agent/env; set +a ;;
+    3) echo "source changed: restarting…" ;;
     *) echo "kb-agent exited with code $code; restarting in 5s (Ctrl-C to quit)…"
        sleep 5 || exit 0 ;;
   esac

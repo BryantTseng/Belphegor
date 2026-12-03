@@ -35,7 +35,7 @@ def _readonly_html(setting: Setting) -> str:
     return f"""        <div data-providers="{_providers(setting)}">
           <label for="ro-{key}">{_escape(setting.label)}</label>
           <input id="ro-{key}" class="readonly-input" disabled>
-          <div class="field-help">Edit the env file shown above and restart to change.</div>
+          <div class="field-help">Edit config.toml shown above and restart to change.</div>
         </div>"""
 
 
@@ -151,7 +151,7 @@ def _secrets_html() -> str:
         <h2>Secrets</h2>
         <div class="settings-note">
           Secret values are never read, displayed, or accepted here. The badge only
-          shows whether each value is present. Edit the env file shown above and restart the bridge to change one.
+          shows whether each value is present. Edit config.toml shown above and restart the bridge to change one.
         </div>
         <div class="secret-grid">
 {chr(10).join(rows)}
@@ -180,10 +180,10 @@ def _build_body() -> str:
     return f"""  <div class="card">
     <h2>Settings</h2>
     <div class="settings-note">
-      <p><strong>Editable</strong> fields are written to the env file by the buttons below.
+      <p><strong>Editable</strong> fields are written to config.toml by the buttons below.
       <strong>Read-only</strong> fields (lockout-risk, board/label names, derived values)
-      and <strong>secrets</strong> are display-only — edit the env file and restart.</p>
-      <p>Configuration file: <span id="settings-env-path">~/.config/kb-agent/env</span></p>
+      and <strong>secrets</strong> are display-only — edit config.toml and restart.</p>
+      <p>Configuration file: <span id="settings-config-path">~/.config/kb-agent/config.toml</span></p>
     </div>
   </div>
   <form id="settings-form" onsubmit="return saveSettings(false)" style="display:grid;gap:18px;">
