@@ -929,28 +929,24 @@ def system_prompt(
     if plan_only:
         parts.append(prompts.get_text("system.plan_first", env=ENV))
 
+    agent = globals().get("AGENT")
+    agent_name = getattr(agent, "name", None) or AGENT_NAME
+    pack = ecc.resolve(ENV) if ecc.enabled(ENV) else None
     if orchestrator:
-        agent = globals().get("AGENT")
-        agent_name = getattr(agent, "name", None) or AGENT_NAME
-        ecc_on = ecc.enabled(ENV)
         parts.append(
             prompts.render(
                 "system.orchestrator",
                 {
                     "subagent_hint": subagent_tool_hint(
-                        agent_name, ENV.get("KB_REVIEWER_MODEL"), ecc_on
+                        agent_name, ENV.get("KB_REVIEWER_MODEL"), pack is not None
                     )
                 },
                 env=ENV,
             )
         )
 
-    agent = globals().get("AGENT")
-    agent_name = getattr(agent, "name", None) or AGENT_NAME
-    if ecc.enabled(ENV) and agent_name in ("agy", "claude"):
-        pack = ecc.resolve(ENV)
-        if pack is not None:
-            parts.append(ecc.prompt_block(pack, agent_name))
+    if pack is not None and agent_name in ("agy", "claude"):
+        parts.append(ecc.prompt_block(pack, agent_name))
 
     if tools:
         access_text = prompts.render(
@@ -2546,6 +2542,10 @@ def audit_task(
     verdict, flags = "FLAGGED", []
     usage_summary = AGENT.extract_usage_summary(session_id, LOGS_DIR, task_id=task.id)
     usage_md = format_usage_summary(usage_summary)
+    if getattr(AGENT, "name", None) == "agy":
+        # ECC materialises agents/skills into cwd/.agents for the task run; the
+        # auditor must not see them (read-only isolation, no ECC prompt surface).
+        shutil.rmtree(Path(cwd) / ".agents", ignore_errors=True)
     try:
         body = AGENT.run_audit(
             task=task,

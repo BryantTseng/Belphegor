@@ -250,11 +250,14 @@ class ClaudeAgent(AgentProvider):
 
     def _agents_json(self) -> str:
         agents: dict[str, dict] = {}
-        import ecc
+        try:
+            import ecc
 
-        pack = ecc.resolve(self.config_env)
-        if pack is not None:
-            agents.update(ecc.claude_agents(pack))
+            pack = ecc.resolve(self.config_env)
+            if pack is not None:
+                agents.update(ecc.claude_agents(pack))
+        except Exception:  # noqa: BLE001 - ECC must never break a task
+            log.warning("Claude: failed to apply ECC agents; continuing without them", exc_info=True)
         spec = {
             "description": "Independent read-only reviewer for diffs and test results",
             "prompt": "Review the supplied diff and test evidence. Report findings in severity order with file and line references. Do not modify files or run shell commands.",
@@ -507,11 +510,17 @@ class ClaudeAgent(AgentProvider):
         # lands inside the mounted config dir instead of being shadowed.
         skills_mounts: list[str] = []
         skills_dir = resolve_skills_dir({**self.base_env, **env_extra})
-        import ecc
+        try:
+            import ecc
 
-        pack = ecc.resolve(self.config_env)
-        if pack is not None:
-            skills_dir = ecc.merged_skills_dir(pack, skills_dir)
+            pack = ecc.resolve(self.config_env)
+            if pack is not None:
+                skills_dir = ecc.merged_skills_dir(pack, skills_dir, env=self.config_env)
+        except Exception:  # noqa: BLE001 - ECC must never break a task
+            log.warning(
+                "Claude: failed to prepare ECC skills; continuing without them",
+                exc_info=True,
+            )
         if skills_dir is not None:
             skills_mounts = ["-v", f"{skills_dir}:/home/agent/.claude/skills:ro"]
 

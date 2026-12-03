@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -35,6 +36,17 @@ from pathlib import Path
 log = logging.getLogger("bridge.ecc")
 
 DEFAULT_VERSION = "2.2.3"
+
+#: Known-good tarball digests (verified unless ``KB_ECC_SHA256`` overrides).
+KNOWN_SHA256: dict[str, str] = {
+    "2.2.3": "6512a24f2eb370a9f4d49a9966ebb049a191948aeafe297f6340a3acbebc6e5d",
+}
+
+#: Refuse oversized downloads tarballs (zip-bomb / disk-fill guard).
+MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
+
+#: Safe single path segment (versions, agent names, skill directory names).
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 #: Skills curated for kb-agent runs (the full package is opt-in via ``KB_ECC=all``).
 CURATED_SKILLS: tuple[str, ...] = (
@@ -137,6 +149,23 @@ def _env(env: dict[str, str] | None) -> dict[str, str]:
     return dict(env) if env is not None else dict(os.environ)
 
 
+def _valid_name(name: object) -> bool:
+    return bool(_SAFE_NAME.match(str(name or "")))
+
+
+def _validate_version(version: str) -> str:
+    if not _valid_name(version):
+        raise ValueError(f"invalid ECC version: {version!r}")
+    return version
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+
+
 def state_root(env: dict[str, str] | None = None) -> Path:
     return Path(_env(env).get("KB_STATE_ROOT") or "~/.local/share/kb-agent").expanduser()
 
@@ -179,6 +208,7 @@ def _locate(env: dict[str, str]) -> tuple[Path | None, str, str]:
 
     ecc_dir = state_root(env) / "ecc"
     version = _active_version(ecc_dir) or (env.get("KB_ECC_VERSION") or "").strip() or DEFAULT_VERSION
+    _validate_version(version)
     root = ecc_dir / "versions" / version / "package"
     if _is_package(root):
         source = "active" if _active_version(ecc_dir) == version else "version"
@@ -204,7 +234,7 @@ def _read_text(path: Path) -> str:
 def _resolve_prompt(root: Path, name: str, raw: object) -> str:
     """Resolve an agent prompt: inline text or ``{file:...}`` reference."""
     prompt_file = root / ".opencode" / "prompts" / "agents" / f"{name}.txt"
-    if prompt_file.is_file():
+    if _inside(prompt_file, root) and prompt_file.is_file():
         return _read_text(prompt_file)
 
     text = raw if isinstance(raw, str) else ""
@@ -215,8 +245,9 @@ def _resolve_prompt(root: Path, name: str, raw: object) -> str:
             root / ".opencode" / rel,
             root / rel,
         ):
-            if cand.is_file():
+            if _inside(cand, root) and cand.is_file():
                 return _read_text(cand)
+        log.warning("ECC: ignored prompt file outside %s: %s", root, rel)
         return ""
     return text
 
@@ -232,7 +263,9 @@ def _load_agents(root: Path) -> dict[str, dict]:
         return {}
     agents: dict[str, dict] = {}
     for name, entry in raw.items():
-        if not isinstance(entry, dict):
+        if not _valid_name(name) or not isinstance(entry, dict):
+            if not _valid_name(name):
+                log.warning("ECC: ignoring agent with unsafe name %r", name)
             continue
         tools = entry.get("tools") if isinstance(entry.get("tools"), dict) else {}
         agent = {
@@ -255,7 +288,7 @@ def _select_skills(root: Path, mode: str) -> tuple[Path, ...]:
     available = {
         child.name: child
         for child in sorted(base.iterdir())
-        if child.is_dir() and not child.name.startswith(".")
+        if child.is_dir() and not child.name.startswith(".") and _valid_name(child.name)
     }
     if mode == "all":
         return tuple(available.values())
@@ -385,27 +418,28 @@ def claude_agents(pack: HarnessPack) -> dict:
 
 
 def _symlink_or_copy(src: Path, dest: Path) -> None:
+    """Materialise ``src`` at ``dest``.
+
+    Always copies (never symlinks) so the result is self-contained: provider
+    mounts (notably Claude's Docker ``/home/agent/.claude/skills`` bind mount)
+    cannot see host-only paths.
+    """
     if dest.exists() or dest.is_symlink():
         return
-    try:
-        os.symlink(src.resolve(), dest, target_is_directory=src.is_dir())
-    except OSError:
-        if src.is_dir():
-            shutil.copytree(src, dest)
-        else:
-            shutil.copy2(src, dest)
+    if src.is_dir():
+        shutil.copytree(src, dest, symlinks=False)
+    else:
+        shutil.copy2(src, dest)
 
 
-def merged_skills_dir(pack: HarnessPack, base_dir: Path | None = None) -> Path:
+def merged_skills_dir(
+    pack: HarnessPack,
+    base_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> Path:
     """Build a skills directory of curated ECC skills (plus optional base skills)."""
-    ecc_dir: Path | None = None
-    for parent in pack.root.parents:
-        if parent.name == "ecc":
-            ecc_dir = parent
-            break
-    if ecc_dir is None:
-        ecc_dir = state_root() / "ecc"
-
+    _validate_version(pack.version)
+    ecc_dir = state_root(env) / "ecc"
     target = ecc_dir / "merged" / pack.version / "skills"
     with _MERGED_SKILLS_LOCK:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -486,9 +520,15 @@ def materialize_agy(pack: HarnessPack, cwd: Path) -> Path:
                 child.unlink(missing_ok=True)
 
     for skill in pack.skills:
+        if not _valid_name(skill.name):
+            log.warning("ECC: ignoring skill with unsafe name %r", skill.name)
+            continue
         _symlink_or_copy(skill, skills_dir / skill.name)
 
     for name, spec in pack.agents.items():
+        if not _valid_name(name):
+            log.warning("ECC: ignoring agent with unsafe name %r", name)
+            continue
         if _is_primary(name, spec):
             continue
         tools = _agy_tools(spec)
@@ -508,14 +548,15 @@ def materialize_agy(pack: HarnessPack, cwd: Path) -> Path:
 
 def prompt_block(pack: HarnessPack, provider: str) -> str:
     """Short markdown hint appended to the bridge system prompt."""
-    shortlist = [name for name in _CORE_AGENTS if name in pack.agents]
-    remaining = len(pack.agents) - len(shortlist)
+    specialists = [name for name, spec in pack.agents.items() if not _is_primary(name, spec)]
+    shortlist = [name for name in _CORE_AGENTS if name in specialists]
+    remaining = len(specialists) - len(shortlist)
     if shortlist:
         names = ", ".join(shortlist)
         if remaining > 0:
             names += f", and {remaining} more"
-    elif pack.agents:
-        names = f"{len(pack.agents)} specialists"
+    elif specialists:
+        names = f"{len(specialists)} specialists"
     else:
         names = "none"
     if provider == "agy":
@@ -528,33 +569,47 @@ def prompt_block(pack: HarnessPack, provider: str) -> str:
         usage = "Use your provider's subagent tool to delegate to them."
     return (
         f"## ECC harness pack {pack.version}\n\n"
-        f"{len(pack.skills)} curated skills are available under `{pack.root}`. "
-        f"Specialist subagents: {names or 'none'}. "
+        f"{len(pack.skills)} skills are available. "
+        f"Specialist subagents: {names}. "
         f"Use them for review/planning/TDD. {usage}"
     )
 
 
 def status(env: dict[str, str] | None = None) -> dict:
     env = _env(env)
-    root, version, source = _locate(env) if enabled(env) else (None, DEFAULT_VERSION, "disabled")
-    configured = root is not None
-    skills = len(_select_skills(root, _mode(env))) if root else 0
-    agents = len(_load_agents(root)) if root else 0
-    instructions_bytes = 0
-    if root:
-        instructions_bytes = len(
-            _read_text(root / ".opencode" / "instructions" / "INSTRUCTIONS.md")
-        )
-    return {
-        "enabled": enabled(env),
-        "configured": configured,
-        "version": version,
-        "source": source,
-        "skills": skills,
-        "agents": agents,
-        "instructions_bytes": instructions_bytes,
-        "state_root": str(state_root(env)),
-    }
+    try:
+        root, version, source = _locate(env) if enabled(env) else (None, DEFAULT_VERSION, "disabled")
+        configured = root is not None
+        skills = len(_select_skills(root, _mode(env))) if root else 0
+        agents = len(_load_agents(root)) if root else 0
+        instructions_bytes = 0
+        if root:
+            instructions_bytes = len(
+                _read_text(root / ".opencode" / "instructions" / "INSTRUCTIONS.md")
+            )
+        return {
+            "enabled": enabled(env),
+            "configured": configured,
+            "version": version,
+            "source": source,
+            "skills": skills,
+            "agents": agents,
+            "instructions_bytes": instructions_bytes,
+            "state_root": str(state_root(env)),
+        }
+    except Exception as e:  # noqa: BLE001 - the status endpoint must never 500
+        log.warning("ECC: status failed", exc_info=True)
+        return {
+            "enabled": enabled(env),
+            "configured": False,
+            "version": (env.get("KB_ECC_VERSION") or "").strip() or DEFAULT_VERSION,
+            "source": "invalid",
+            "skills": 0,
+            "agents": 0,
+            "instructions_bytes": 0,
+            "state_root": str(state_root(env)),
+            "error": str(e),
+        }
 
 
 # --------------------------------------------------------------------------- #
@@ -592,7 +647,7 @@ def install(
 ) -> Path:
     """Install an ECC tarball (or download one) and mark it active."""
     env = _env(env)
-    version = (version or env.get("KB_ECC_VERSION") or DEFAULT_VERSION).strip()
+    version = _validate_version((version or env.get("KB_ECC_VERSION") or DEFAULT_VERSION).strip())
     ecc_dir = state_root(env) / "ecc"
     versions_dir = ecc_dir / "versions"
     versions_dir.mkdir(parents=True, exist_ok=True)
@@ -606,25 +661,59 @@ def install(
         fd, tmp_name = tempfile.mkstemp(prefix="ecc-", suffix=".tgz")
         os.close(fd)
         tmp_download = Path(tmp_name)
+        total = 0
         with urllib.request.urlopen(url, timeout=30) as resp, open(tmp_download, "wb") as out:
-            shutil.copyfileobj(resp, out)
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_DOWNLOAD_BYTES:
+                    raise ValueError(
+                        f"ECC tarball exceeds {MAX_DOWNLOAD_BYTES} bytes; refusing download"
+                    )
+                out.write(chunk)
         src = tmp_download
 
+    staging: Path | None = None
     try:
+        if src.stat().st_size > MAX_DOWNLOAD_BYTES:
+            raise ValueError(
+                f"ECC tarball exceeds {MAX_DOWNLOAD_BYTES} bytes; refusing to install"
+            )
         digest = _sha256_file(src)
         expected = (env.get("KB_ECC_SHA256") or "").strip().lower()
+        if not expected:
+            expected = KNOWN_SHA256.get(version, "")
         if expected and digest.lower() != expected:
             raise ValueError(
                 f"ECC tarball sha256 mismatch: expected {expected}, got {digest}"
             )
 
-        dest = versions_dir / version
-        if dest.exists():
-            shutil.rmtree(dest)
-        _safe_extract(src, dest)
-        package = dest / "package"
+        # Extract and validate in a staging directory before touching the
+        # installed version, so a bad tarball never destroys a working install.
+        staging = Path(tempfile.mkdtemp(prefix=f".{version}-", dir=str(versions_dir)))
+        _safe_extract(src, staging)
+        package = staging / "package"
         if not _is_package(package):
             raise ValueError(f"ECC tarball has no package/VERSION: {src}")
+
+        dest = versions_dir / version
+        if dest.exists() or dest.is_symlink():
+            backup = versions_dir / f".{version}.old-{os.getpid()}"
+            if backup.exists() or backup.is_symlink():
+                shutil.rmtree(backup, ignore_errors=True)
+            dest.rename(backup)
+            try:
+                staging.rename(dest)
+            except Exception:
+                backup.rename(dest)
+                raise
+            shutil.rmtree(backup, ignore_errors=True)
+        else:
+            staging.rename(dest)
+        staging = None
+        package = dest / "package"
 
         previous = _active_version(ecc_dir)
         if previous and previous != version:
@@ -645,6 +734,8 @@ def install(
         )
         return package
     finally:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
         if tmp_download is not None:
             tmp_download.unlink(missing_ok=True)
 
@@ -659,6 +750,7 @@ def rollback(env: dict[str, str] | None = None) -> Path:
         raise ValueError("No ECC previous version recorded") from e
     if not previous:
         raise ValueError("No ECC previous version recorded")
+    _validate_version(previous)
     package = ecc_dir / "versions" / previous / "package"
     if not _is_package(package):
         raise ValueError(f"Previous ECC version {previous} is not installed")

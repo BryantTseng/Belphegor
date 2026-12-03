@@ -28,6 +28,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -182,8 +183,8 @@ class OpenCodeAgent(AgentProvider):
         self.worker_model = worker_models[0] if worker_models else None
         reviewer_models = parse_model_list(reviewer_model)
         self.reviewer_model = reviewer_models[0] if reviewer_models else self.worker_model
-        self.base_env = base_env
-        self.config_env = dict(base_env)
+        self.base_env = dict(base_env or {})
+        self.config_env = dict(base_env or {})
 
     def executables(self) -> list[str]:
         return [self.opencode_bin]
@@ -217,11 +218,17 @@ class OpenCodeAgent(AgentProvider):
         """Build OPENCODE_CONFIG_CONTENT, merging model pins into any existing agents."""
         cfg = json.loads(base) if isinstance(base, str) else dict(base)
         if with_ecc:
-            import ecc
+            try:
+                import ecc
 
-            pack = ecc.resolve(self.config_env)
-            if pack is not None:
-                cfg = ecc.opencode_config(pack, cfg)
+                pack = ecc.resolve(self.config_env)
+                if pack is not None:
+                    cfg = ecc.opencode_config(pack, cfg)
+            except Exception:  # noqa: BLE001 - ECC must never break a task
+                log.warning(
+                    "OpenCode: failed to apply ECC pack; continuing without it",
+                    exc_info=True,
+                )
         raw_agents = cfg.get("agents")
         agents = dict(raw_agents) if isinstance(raw_agents, dict) else {}
         cfg["agents"] = agents
@@ -534,9 +541,33 @@ class OpenCodeAgent(AgentProvider):
             )
 
         env = {**self.base_env, "GIT_TERMINAL_PROMPT": "0", **env_extra}
-        env["OPENCODE_CONFIG_CONTENT"] = self._task_config_content(
-            env.get("OPENCODE_CONFIG_CONTENT")
-        )
+        content = self._task_config_content(env.get("OPENCODE_CONFIG_CONTENT"))
+        pack = None
+        try:
+            import ecc
+
+            if ecc.enabled(self.config_env):
+                pack = ecc.resolve(self.config_env)
+        except Exception:  # noqa: BLE001 - ECC must never break a task
+            log.warning("OpenCode: ECC resolution failed; continuing without it", exc_info=True)
+        if pack is not None:
+            # An ECC pack inlines every agent prompt; on ``KB_ECC=all`` that can
+            # exceed the kernel's per-variable env limit (E2BIG).  Pass a config
+            # file instead (written outside the worktree).
+            try:
+                log_dir.mkdir(parents=True, exist_ok=True)
+                cfg_path = log_dir / f"{session_id or uuid.uuid4().hex}.ecc-opencode.json"
+                cfg_path.write_text(content, encoding="utf-8")
+                env["OPENCODE_CONFIG"] = str(cfg_path.resolve())
+                env.pop("OPENCODE_CONFIG_CONTENT", None)
+            except OSError:
+                log.warning(
+                    "OpenCode: could not write ECC config file; falling back to env content",
+                    exc_info=True,
+                )
+                env["OPENCODE_CONFIG_CONTENT"] = content
+        else:
+            env["OPENCODE_CONFIG_CONTENT"] = content
         candidates = resolve_model_candidates(model_override, self.models)
         attempt_session_id = session_id
         attempt_resume = resume
