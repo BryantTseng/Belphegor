@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import config  # noqa: E402
+import version  # noqa: E402
 from settings_schema import (  # noqa: E402
     EDITABLE_SETTINGS_KEYS,
     READ_ONLY_SETTINGS,
@@ -300,6 +301,8 @@ class TestSettingsSchema(unittest.TestCase):
         self.assertEqual(values["KB_PORT"], "9000")
         self.assertEqual(values["KB_NOTIFY"], "off")
         self.assertEqual(values["KB_CONFIG_FILE"], str(config_path))
+        self.assertEqual(values["KB_VERSION"], version.VERSION)
+        self.assertNotIn("KB_VERSION", EDITABLE_SETTINGS_KEYS)
         self.assertEqual(values["KB_ENV_FILE"], str(config.legacy_env_path()))
         self.assertEqual(values["PLANKA_URL"], "http://host:1234/board")
         self.assertNotIn("OPENROUTER_API_KEY", values)

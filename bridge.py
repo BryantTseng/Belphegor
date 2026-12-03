@@ -76,6 +76,7 @@ import ecc
 from console import render as render_console
 from console.assets import resolve_static
 from settings_schema import RESTART_REQUIRED_KEYS
+from version import VERSION
 from ui import (
     delete_all_task_dirs,
     delete_task_dir,
@@ -3151,7 +3152,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/report?"):
             return self._report("GET")
         if path == "/health":
-            return self._send_json(200, {"ok": True, "board": BOARD.name, "agent": AGENT.name})
+            return self._send_json(
+                200,
+                {"ok": True, "board": BOARD.name, "agent": AGENT.name, "version": VERSION},
+            )
         if path == "/api/ecc/status":
             return self._send_json(200, ecc.status(ENV))
         if path == "/api/status":
@@ -3162,6 +3166,7 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True,
                     "board": BOARD.name,
                     "agent": AGENT.name,
+                    "version": VERSION,
                     "trigger_label": TRIGGER_LABEL,
                     "max_concurrent": MAX_CONCURRENT,
                     "run_timeout": RUN_TIMEOUT,
@@ -3531,6 +3536,9 @@ def watched_sources() -> list[Path]:
     schema_py = root / "settings_schema.py"
     if schema_py.is_file():
         files.append(schema_py)
+    version_py = root / "version.py"
+    if version_py.is_file():
+        files.append(version_py)
     for pkg in ("providers", "tools"):
         pkg_dir = root / pkg
         if pkg_dir.is_dir():
@@ -3595,9 +3603,10 @@ def main() -> None:
     threading.Thread(target=reconcile_loop, daemon=True).start()
 
     log.info(
-        "listening on %s:%s | board=%s | agent=%s | trigger=%s | max_concurrent=%s | timeout=%ss | repos=%s",
+        "listening on %s:%s | version=%s | board=%s | agent=%s | trigger=%s | max_concurrent=%s | timeout=%ss | repos=%s",
         BIND,
         PORT,
+        VERSION,
         BOARD.name,
         AGENT.name,
         TRIGGER_LABEL,

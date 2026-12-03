@@ -27,6 +27,7 @@ from providers import (
 
 # Back-compat: the single-page dashboard moved to the ``console`` package.
 from console import DASHBOARD_HTML  # noqa: E402,F401
+from version import VERSION as APP_VERSION  # noqa: E402
 from settings_schema import (  # noqa: E402
     EDITABLE_SETTINGS_KEYS,
     RESTART_REQUIRED_KEYS,
@@ -75,6 +76,7 @@ def read_settings_values(config_path: Path, env: dict[str, str]) -> dict[str, st
         if key in out:
             out[key] = val
     out["KB_CONFIG_FILE"] = str(config_path)
+    out["KB_VERSION"] = APP_VERSION
     out["KB_ENV_FILE"] = str(config_mod.legacy_env_path())
     planka_url = out.get("PLANKA_URL", "").strip()
     if not planka_url:

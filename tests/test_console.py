@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import console  # noqa: E402
+import version  # noqa: E402
 from console.assets import resolve_static  # noqa: E402
 from ui import DASHBOARD_HTML  # noqa: E402
 
@@ -40,6 +41,9 @@ class TestPageRendering(unittest.TestCase):
                 for href in ALL_NAV_HREFS:
                     self.assertIn(f'href="{href}"', html)
                 self.assertIn('class="nav"', html)
+                # The version badge is rendered in the shared header.
+                self.assertIn('id="version-pill"', html)
+                self.assertIn(f"v{version.VERSION}", html)
                 # The page's own section marker is present.
                 self.assertIn(marker, html)
 
