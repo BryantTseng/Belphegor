@@ -2842,6 +2842,490 @@ class TestExtractSkillsUsed(unittest.TestCase):
             self.assertNotIn("diagram-design", used)
             self.assertEqual(agent.extract_skills_used("missing", log_dir), [])
 
+    def test_opencode_child_session_ids_all_sources(self):
+        from providers.opencode import OpenCodeAgent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            events = [
+                {"malformed": True},
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "subagent",
+                        "state": {
+                            "metadata": {
+                                "metadata": {"sessionID": "ses_meta_nested"},
+                                "sessionID": "ses_meta",
+                            }
+                        },
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "subagent",
+                        "state": {
+                            "input": {
+                                "sessionID": "ses_input",
+                                "session_id": "ses_input_snake",
+                            },
+                            "output": "child ses_output-with_sep also ses_meta_nested",
+                        },
+                    },
+                },
+                {
+                    "type": "background_wait",
+                    "jobs": [
+                        {"id": "ses_bg", "kind": "subagent"},
+                        {"id": "not-a-session", "kind": "other"},
+                    ],
+                },
+            ]
+            (log_dir / "ses_parent.jsonl").write_text(
+                "\n".join(
+                    ["not-json", "[]", '"text"'] + [json.dumps(e) for e in events]
+                ),
+                encoding="utf-8",
+            )
+            agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+            self.assertEqual(
+                agent._child_session_ids("ses_parent", log_dir),
+                [
+                    "ses_meta_nested",
+                    "ses_meta",
+                    "ses_input",
+                    "ses_input_snake",
+                    "ses_output-with_sep",
+                    "ses_bg",
+                ],
+            )
+            self.assertEqual(agent._child_session_ids("missing", log_dir), [])
+
+    def test_opencode_skills_from_export_skips_malformed(self):
+        from providers.opencode import OpenCodeAgent
+
+        data = {
+            "messages": [
+                "not-a-message",
+                {"content": "not-a-list"},
+                {
+                    "content": [
+                        "not-an-item",
+                        {
+                            "type": "tool",
+                            "name": "skill",
+                            "state": {
+                                "status": "completed",
+                                "input": {"id": "tdd-workflow"},
+                            },
+                        },
+                        {
+                            "type": "tool",
+                            "name": "skill",
+                            "state": {
+                                "status": "error",
+                                "input": {"id": "security-review"},
+                            },
+                        },
+                        {
+                            "type": "tool",
+                            "name": "skill",
+                            "state": {
+                                "status": "completed",
+                                "input": {"skill": "verification-loop"},
+                            },
+                        },
+                        {
+                            "type": "tool",
+                            "name": "skill",
+                            "state": {
+                                "status": "completed",
+                                "input": {"name": "tdd-workflow"},
+                            },
+                        },
+                    ]
+                },
+                {
+                    "parts": [
+                        {
+                            "type": "tool",
+                            "tool": "skill",
+                            "state": {
+                                "status": "completed",
+                                "input": {"id": "api-design"},
+                            },
+                        },
+                        {
+                            "type": "tool",
+                            "tool": "skill",
+                            "state": {
+                                "status": "completed",
+                                "input": {"id": "tdd-workflow"},
+                            },
+                        },
+                    ]
+                },
+            ]
+        }
+        self.assertEqual(
+            OpenCodeAgent._skills_from_export(data),
+            ["tdd-workflow", "verification-loop", "api-design"],
+        )
+        self.assertEqual(OpenCodeAgent._skills_from_export(None), [])
+
+    def test_opencode_session_export_subprocess_contract(self):
+        from unittest import mock
+
+        from providers.opencode import OpenCodeAgent
+
+        agent = OpenCodeAgent(opencode_bin="/bin/opencode", base_env={})
+        with mock.patch(
+            "subprocess.run", return_value=mock.Mock(returncode=2, stdout="")
+        ) as run:
+            self.assertIsNone(agent._session_export("ses_fail"))
+        self.assertEqual(
+            run.call_args[0][0], ["/bin/opencode", "session", "export", "ses_fail"]
+        )
+
+        timed_out = subprocess.TimeoutExpired(cmd="opencode", timeout=30)
+        with mock.patch("subprocess.run", side_effect=timed_out):
+            self.assertIsNone(agent._session_export("ses_timeout"))
+
+        ok = mock.Mock(returncode=0, stdout='{"info": {}, "messages": []}')
+        with mock.patch.dict(os.environ, {"PATH": "/host/bin", "SECRET_X": "1"}):
+            with mock.patch("subprocess.run", return_value=ok) as run_ok:
+                self.assertEqual(
+                    agent._session_export("ses_ok"),
+                    {"info": {}, "messages": []},
+                )
+        args, kwargs = run_ok.call_args
+        self.assertEqual(args[0], ["/bin/opencode", "session", "export", "ses_ok"])
+        self.assertEqual(kwargs["env"]["PATH"], "/host/bin")
+        self.assertNotIn("SECRET_X", kwargs["env"])
+
+    def test_opencode_child_skills_from_log_and_export(self):
+        from unittest import mock
+
+        from providers.opencode import OpenCodeAgent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            parent_events = [
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "skill",
+                        "state": {"status": "completed", "input": {"id": "tdd-workflow"}},
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "subagent",
+                        "state": {"metadata": {"metadata": {"sessionID": "ses_child_log"}}},
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "subagent",
+                        "state": {"metadata": {"sessionID": "ses_child_export"}},
+                    },
+                },
+            ]
+            (log_dir / "ses_parent.jsonl").write_text(
+                "\n".join(["null"] + [json.dumps(e) for e in parent_events]),
+                encoding="utf-8",
+            )
+            (log_dir / "ses_child_log.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "tool_use",
+                        "part": {
+                            "tool": "skill",
+                            "state": {
+                                "status": "completed",
+                                "input": {"skill": "verification-loop"},
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            export = {
+                "messages": [
+                    {
+                        "content": [
+                            {
+                                "type": "tool",
+                                "name": "skill",
+                                "state": {
+                                    "status": "completed",
+                                    "input": {"id": "security-review"},
+                                },
+                            }
+                        ]
+                    }
+                ]
+            }
+            agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+            calls: list[str] = []
+
+            def fake_export(child_id: str):
+                calls.append(child_id)
+                return export if child_id == "ses_child_export" else None
+
+            with mock.patch.object(agent, "_session_export", side_effect=fake_export):
+                used = agent.extract_skills_used("ses_parent", log_dir)
+            self.assertEqual(
+                used, ["tdd-workflow", "verification-loop", "security-review"]
+            )
+            self.assertEqual(calls, ["ses_child_export"])
+
+    def test_claude_child_subagent_skills_under_state_root(self):
+        from unittest import mock
+
+        from providers.claude import ClaudeAgent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_dir = root / "logs"
+            log_dir.mkdir()
+            state_root = root / "state_root"
+            session = "sess-claude-child"
+            sub_dir = (
+                state_root
+                / "state"
+                / "task-42"
+                / "projects"
+                / "proj"
+                / session
+                / "subagents"
+            )
+            sub_dir.mkdir(parents=True)
+            parent_events = [
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "tu_parent",
+                                "name": "Skill",
+                                "input": {"skill": "tdd-workflow"},
+                            }
+                        ]
+                    },
+                }
+            ]
+            (log_dir / f"{session}.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in parent_events),
+                encoding="utf-8",
+            )
+            child_events = [
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "tu_child",
+                                "name": "Skill",
+                                "input": {"skill": "verification-loop"},
+                            },
+                            {
+                                "type": "tool_use",
+                                "id": "tu_child_read",
+                                "name": "Read",
+                                "input": {"file_path": "/work/a.py"},
+                            },
+                        ]
+                    },
+                }
+            ]
+            (sub_dir / "agent-abc.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in child_events),
+                encoding="utf-8",
+            )
+            agent = ClaudeAgent(
+                claude_bin="claude", mode="host", state_root=state_root, base_env={}
+            )
+            # Keep the real ~/.claude/projects out of the search path.
+            home = root / "home"
+            home.mkdir()
+            with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                self.assertEqual(
+                    agent.extract_skills_used(session, log_dir, task_id="42"),
+                    ["tdd-workflow", "verification-loop"],
+                )
+                # The same /state/ lookup also fixes on-disk subagent audits.
+                audits = agent.extract_subagent_audits(session, log_dir, task_id="42")
+            self.assertIn("file:agent-abc", [a.id for a in audits])
+
+    def test_agy_child_transcript_skills_from_log_uri(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            child = log_dir / "child_transcript.jsonl"
+            child_events = [
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "use_skill", "args": {"skill": "tdd-workflow"}},
+                        {
+                            "name": "read_file",
+                            "args": {
+                                "file_path": ".agents/skills/verification-loop/SKILL.md"
+                            },
+                        },
+                        {"name": "read_file", "args": {"file_path": "/work/a.py"}},
+                        {
+                            "name": "use_skill",
+                            "args": {"skill": "security-review"},
+                            "status": "ERROR",
+                        },
+                    ],
+                }
+            ]
+            child.write_text(
+                "\n".join(["null"] + [json.dumps(e) for e in child_events]),
+                encoding="utf-8",
+            )
+            parent_events = [
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "tool_name": "use_skill",
+                        "tool_info": {"parameters": {"skill": "parent-skill"}},
+                    },
+                },
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "subagent",
+                        "subagent_info": {
+                            "subagents": [
+                                {"conversation_id": "child-1", "log_uri": f"file://{child}"}
+                            ]
+                        },
+                    },
+                },
+            ]
+            (log_dir / "agy-child-skills.jsonl").write_text(
+                "\n".join(["null"] + [json.dumps(e) for e in parent_events]),
+                encoding="utf-8",
+            )
+            agent = AgyAgent(agy_bin="agy", base_env={})
+            with mock.patch.object(agent, "_transcript_path", return_value=None):
+                used = agent.extract_skills_used("agy-child-skills", log_dir)
+            self.assertEqual(
+                used, ["parent-skill", "tdd-workflow", "verification-loop"]
+            )
+            self.assertNotIn("security-review", used)
+
+    def test_agy_child_paths_conversation_id_and_swarm(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            parent_transcript = log_dir / "parent_transcript.jsonl"
+            parent_transcript.write_text(
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "use_skill", "args": {"skill": "parent-only-skill"}}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            child1 = log_dir / "child1.jsonl"
+            child1.write_text(
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {"name": "use_skill", "args": {"skill": "tdd-workflow"}}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            child2 = log_dir / "child2.jsonl"
+            child2.write_text(
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {
+                                "name": "read_file",
+                                "args": {
+                                    "file_path": ".agents/skills/verification-loop/SKILL.md"
+                                },
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            parent_events = [
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "subagent",
+                        "subagent_info": {"subagents": [{"conversation_id": "child-1"}]},
+                    },
+                },
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "tool_name": "swarm",
+                        "tool_info": {
+                            "output": '{"conversation_id": "child-2", "name": "worker"}'
+                        },
+                    },
+                },
+            ]
+            (log_dir / "agy-conv.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in parent_events), encoding="utf-8"
+            )
+
+            def fake_transcript_path(session_id):
+                return {
+                    "agy-conv": parent_transcript,
+                    "child-1": child1,
+                    "child-2": child2,
+                }.get(str(session_id or ""))
+
+            agent = AgyAgent(agy_bin="agy", base_env={})
+            with mock.patch.object(
+                agent, "_transcript_path", side_effect=fake_transcript_path
+            ):
+                paths = agent._child_transcript_paths("agy-conv", log_dir)
+                used = agent.extract_skills_used("agy-conv", log_dir)
+            self.assertEqual([p.name for p in paths], ["child1.jsonl", "child2.jsonl"])
+            self.assertNotIn(parent_transcript, paths)
+            self.assertEqual(used, ["tdd-workflow", "verification-loop"])
+            self.assertNotIn("parent-only-skill", used)
+
+    def test_agy_missing_or_unreadable_parent_log_returns_empty(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            agent = AgyAgent(agy_bin="agy", base_env={})
+            self.assertEqual(agent.extract_skills_used("missing", log_dir), [])
+            (log_dir / "agy-unreadable.jsonl").write_text("{}", encoding="utf-8")
+            with mock.patch.object(Path, "read_text", side_effect=OSError("denied")):
+                self.assertEqual(
+                    agent.extract_skills_used("agy-unreadable", log_dir), []
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

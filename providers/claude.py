@@ -746,6 +746,32 @@ class ClaudeAgent(AgentProvider):
             return Path(workdir)
         return cwd
 
+    def _project_roots(self, task_id: str | None = None) -> list[Path]:
+        """Return existing Claude project roots (host + Docker state), newest layout first."""
+        roots = [Path("~/.claude/projects").expanduser()]
+        if task_id:
+            roots.append(self.state_root / "state" / f"task-{task_id}" / "projects")
+            # Legacy layout kept for compatibility with older state dirs.
+            roots.append(self.state_root / f"task-{task_id}" / "projects")
+        return [root for root in roots if root.is_dir()]
+
+    def _subagent_transcript_files(
+        self, session_id: str, task_id: str | None = None
+    ) -> list[Path]:
+        """Return `agent-*.jsonl` transcripts spawned by the given parent session."""
+        files: list[Path] = []
+        seen: set[Path] = set()
+        for base in self._project_roots(task_id):
+            for candidate in base.glob(f"*/{session_id}/subagents/agent-*.jsonl"):
+                try:
+                    resolved = candidate.resolve()
+                except (OSError, RuntimeError):
+                    resolved = candidate
+                if resolved not in seen:
+                    seen.add(resolved)
+                    files.append(candidate)
+        return files
+
     def _transcript_files(self, session_id: str, log_dir: Path, task_id: str | None = None) -> list[Path]:
         files: list[Path] = []
         primary = log_dir / f"{session_id}.jsonl"
@@ -823,9 +849,26 @@ class ClaudeAgent(AgentProvider):
         self, session_id: str, log_dir: Path, task_id: str | None = None
     ) -> list[str]:
         """Return ECC skill ids loaded via Claude's `Skill` tool across all transcripts."""
+        files = self._transcript_files(session_id, log_dir, task_id=task_id)
+        seen_files: set[Path] = set()
+        for f in files:
+            try:
+                seen_files.add(f.resolve())
+            except (OSError, RuntimeError):
+                continue
+        for f in self._subagent_transcript_files(session_id, task_id=task_id):
+            try:
+                resolved = f.resolve()
+            except (OSError, RuntimeError):
+                resolved = f
+            if resolved in seen_files:
+                continue
+            seen_files.add(resolved)
+            files.append(f)
+
         skill_calls: list[tuple[str, str]] = []
         errors: set[str] = set()
-        for f in self._transcript_files(session_id, log_dir, task_id=task_id):
+        for f in files:
             try:
                 lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
@@ -932,12 +975,11 @@ class ClaudeAgent(AgentProvider):
         # Also check on-disk Claude subagent JSONL files (Docker state_root or host ~/.claude)
         # when child tool calls weren't streamed with parent_tool_use_id.
         sub_dirs: list[Path] = []
-        for base in [Path("~/.claude/projects").expanduser(), *(
-            [self.state_root / f"task-{task_id}" / "projects"] if task_id else []
-        )]:
-            if base.is_dir():
-                sub_dirs.extend(base.glob(f"*/{session_id}/subagents"))
-                sub_dirs.extend(base.glob("*/subagents"))
+        for sf in self._subagent_transcript_files(session_id, task_id=task_id):
+            sub_dirs.append(sf.parent)
+        # Keep the legacy session-agnostic lookup for callers that only know the task.
+        for base in self._project_roots(task_id):
+            sub_dirs.extend(base.glob("*/subagents"))
         seen_subfiles: set[Path] = set()
         for sdir in sub_dirs:
             for sf in sorted(sdir.glob("agent-*.jsonl")):

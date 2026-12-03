@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -68,6 +69,8 @@ KB_SECRET_KEYS = {
 
 PROGRESS_EVERY = 30
 SUBTASK_LIST = "Subagents & Tasks"
+# Cap `opencode session export` calls per parent task; local child logs are free.
+MAX_CHILD_EXPORTS = 12
 
 # OpenCode's built-in subagents (used by orchestrator cards) get their model
 # from the agent config, not from `opencode run --model`.
@@ -701,16 +704,15 @@ class OpenCodeAgent(AgentProvider):
             calls.append(_describe_tool(tool_name, state) + suffix)
         return calls
 
-    def extract_skills_used(
-        self, session_id: str, log_dir: Path, task_id: str | None = None
-    ) -> list[str]:
-        """Return ECC skill ids loaded via the `skill` tool (OpenCode v2 JSONL)."""
-        path = log_dir / f"{session_id}.jsonl"
-        if not path.is_file():
-            return []
+    def _skills_from_log(self, path: Path) -> list[str]:
+        """Collect completed `skill` tool ids from one OpenCode JSONL event log."""
         used: list[str] = []
         seen: set[str] = set()
-        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+        for raw in lines:
             try:
                 ev = json.loads(raw)
             except json.JSONDecodeError:
@@ -735,6 +737,175 @@ class OpenCodeAgent(AgentProvider):
             if skill and skill not in seen:
                 seen.add(skill)
                 used.append(skill)
+        return used
+
+    def _child_session_ids(self, session_id: str, log_dir: Path) -> list[str]:
+        """Return subagent session ids referenced by a parent OpenCode JSONL log.
+
+        Child sessions are not written to `log_dir`; their ids only appear inside
+        the parent event stream (tool metadata, output text and background jobs).
+        """
+        path = log_dir / f"{session_id}.jsonl"
+        if not path.is_file():
+            return []
+        ids: list[str] = []
+        seen: set[str] = set()
+
+        def add(value) -> None:
+            cid = str(value or "").strip()
+            if not cid or cid == session_id or not cid.startswith("ses_"):
+                return
+            if cid not in seen:
+                seen.add(cid)
+                ids.append(cid)
+
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+        for raw in lines:
+            try:
+                ev = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+
+            if str(ev.get("type") or "").lower() == "background_wait":
+                jobs = ev.get("jobs") if isinstance(ev.get("jobs"), list) else []
+                for job in jobs:
+                    if not isinstance(job, dict):
+                        continue
+                    kind = str(job.get("kind") or "").strip().lower()
+                    if kind and kind != "subagent":
+                        continue
+                    add(job.get("id"))
+
+            if str(ev.get("type") or "").lower() != "tool_use":
+                continue
+            part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+            state = part.get("state") if isinstance(part.get("state"), dict) else {}
+
+            metadata = state.get("metadata")
+            if isinstance(metadata, dict):
+                inner = metadata.get("metadata")
+                if isinstance(inner, dict):
+                    add(inner.get("sessionID"))
+                    add(inner.get("session_id"))
+                add(metadata.get("sessionID"))
+                add(metadata.get("session_id"))
+
+            inp = state.get("input")
+            if isinstance(inp, dict):
+                add(inp.get("sessionID"))
+                add(inp.get("session_id"))
+
+            output = state.get("output")
+            if isinstance(output, str):
+                for match in re.finditer(r"ses_[A-Za-z0-9_-]+", output):
+                    add(match.group(0))
+        return ids
+
+    def _session_export(self, session_id: str) -> dict | list | None:
+        """Export one OpenCode session as JSON, or None when unavailable."""
+        env = dict(self.base_env)
+        if "PATH" not in env:
+            env["PATH"] = os.environ.get("PATH", "")
+        try:
+            proc = subprocess.run(
+                [self.opencode_bin, "session", "export", session_id],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                env=env,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if proc.returncode != 0:
+            return None
+        try:
+            return json.loads(proc.stdout)
+        except (json.JSONDecodeError, TypeError):
+            return None
+
+    @staticmethod
+    def _skills_from_export(data: dict | list | None) -> list[str]:
+        """Collect completed `skill` tool ids from an exported OpenCode session."""
+        if isinstance(data, list):
+            messages = data
+        else:
+            messages = data.get("messages") if isinstance(data, dict) else None
+        if not isinstance(messages, list):
+            return []
+        skills: list[str] = []
+        seen: set[str] = set()
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            content = message.get("content")
+            if not isinstance(content, list) or not content:
+                content = message.get("parts")
+            if not isinstance(content, list):
+                continue
+            for item in content:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("type") or "").lower() not in ("tool", "tool_use"):
+                    continue
+                if str(item.get("name") or item.get("tool") or "").strip().lower() != "skill":
+                    continue
+                state = item.get("state") if isinstance(item.get("state"), dict) else {}
+                status = str(state.get("status") or "").strip().lower()
+                if status and status not in ("completed", "done"):
+                    continue
+                inp = state.get("input") if isinstance(state.get("input"), dict) else {}
+                skill = next(
+                    (str(inp[key]).strip() for key in ("id", "skill", "name") if inp.get(key)),
+                    "",
+                )
+                if skill and skill not in seen:
+                    seen.add(skill)
+                    skills.append(skill)
+        return skills
+
+    def extract_skills_used(
+        self, session_id: str, log_dir: Path, task_id: str | None = None
+    ) -> list[str]:
+        """Return ECC skill ids loaded via the `skill` tool (OpenCode v2 JSONL).
+
+        Includes skills loaded by one level of child/subagent sessions, which are
+        resolved from the parent log and either a local `<child>.jsonl` file or
+        `opencode session export`.
+        """
+        path = log_dir / f"{session_id}.jsonl"
+        if not path.is_file():
+            return []
+        used = self._skills_from_log(path)
+        seen = set(used)
+        exports_left = MAX_CHILD_EXPORTS
+        cap_warned = False
+        for child_id in self._child_session_ids(session_id, log_dir):
+            child_path = log_dir / f"{child_id}.jsonl"
+            if child_path.is_file():
+                child_skills = self._skills_from_log(child_path)
+            elif exports_left > 0:
+                exports_left -= 1
+                data = self._session_export(child_id)
+                child_skills = self._skills_from_export(data) if data is not None else []
+            else:
+                if not cap_warned:
+                    log.debug(
+                        "OpenCode: child skill export cap (%d) reached; skipping remaining child sessions",
+                        MAX_CHILD_EXPORTS,
+                    )
+                    cap_warned = True
+                child_skills = []
+            for skill in child_skills:
+                if skill not in seen:
+                    seen.add(skill)
+                    used.append(skill)
         return used
 
     def extract_subagent_audits(

@@ -2192,7 +2192,7 @@ def run_task(
                 sid = result.session_id or attached_session_id or session_id or ""
                 if sid:
                     try:
-                        used = AGENT.extract_skills_used(sid, LOGS_DIR)
+                        used = AGENT.extract_skills_used(sid, LOGS_DIR, task_id=task.id)
                     except Exception:
                         used = []
                 used = filter_ecc_skills_used(used, ecc.resolve(ENV))
