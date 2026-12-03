@@ -29,9 +29,18 @@ LEGACY_CFG_DIR="${HOME}/.config/kanban-bridge"
 SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
 WORKSPACE_LINK="${HOME}/workspace/kb-agent"
 
-for f in config.example.toml planka_stack.py; do
+for f in config.example.toml planka_stack.py migrate_to_toml.py; do
   [ -f "$SRC_DIR/$f" ] || { echo "missing $SRC_DIR/$f; run this script from the kb-agent repo root." >&2; exit 1; }
 done
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "python3 not found; Python 3.11+ is required (TOML config uses stdlib tomllib)." >&2
+  exit 1
+fi
+if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'; then
+  echo "Python 3.11+ is required (TOML config uses stdlib tomllib); found $(python3 -V 2>&1)." >&2
+  exit 1
+fi
 
 # Refuse to create a fresh config over a legacy install; migrate.sh preserves secrets.
 if [ -d "$LEGACY_CFG_DIR" ] && [ ! -d "$CFG_DIR" ]; then

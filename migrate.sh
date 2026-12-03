@@ -115,7 +115,9 @@ env_get() {
 # --- Preflight ---------------------------------------------------------------
 [ "$(uname -s)" = "Linux" ] || die "kb-agent migration supports Linux/systemd only (found $(uname -s))."
 command -v systemctl >/dev/null 2>&1 || die "systemctl not found; a systemd user session is required."
-command -v python3 >/dev/null 2>&1 || die "python3 not found; install it and re-run."
+command -v python3 >/dev/null 2>&1 || die "python3 not found; install Python 3.11+ and re-run."
+python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' \
+  || die "Python 3.11+ is required (TOML config uses stdlib tomllib); found $(python3 -V 2>&1)."
 command -v curl >/dev/null 2>&1 || die "curl not found; install it and re-run."
 # N8b: resolve the container CLI now (KB_CONTAINER_CLI, else legacy
 # BRIDGE_CONTAINER_CLI, else docker) and check the binary actually requested.

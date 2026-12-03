@@ -108,7 +108,7 @@ kb-agent/
 
 ### Prerequisites
 - Linux (tested on EndeavourOS / Arch with COSMIC desktop)
-- `docker` + `docker compose`, `uv`, `agy` (authenticated), `git`, `python3`, `openssl`, `notify-send`
+- `docker` + `docker compose`, `uv`, `agy` (authenticated), `git`, `python3 (3.11+)`, `openssl`, `notify-send`
 - Optional CLIs for approved access grants: `gh`, `aws`, `az`. Each access tool lives in `tools/<name>.py`; set `KB_TOOLS` in `~/.config/kb-agent/config.toml` to limit which ones this machine offers (unset = all available).
 
 ### Step 1 — Rootless Docker Host Loopback (if using Rootless Docker)
