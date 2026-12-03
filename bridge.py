@@ -3521,6 +3521,12 @@ def snapshot_mtimes() -> dict[Path, float]:
 def main() -> None:
     global BOARD, AGENT
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if not CONFIG_FILE_PATH.is_file() and ENV_FILE_PATH.is_file():
+        log.warning(
+            "using legacy env config %s; run install.sh or migrate_to_toml.py to create %s",
+            ENV_FILE_PATH,
+            CONFIG_FILE_PATH,
+        )
     TASKS_ROOT.mkdir(parents=True, exist_ok=True)
     REPOS_ROOT.mkdir(parents=True, exist_ok=True)
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
