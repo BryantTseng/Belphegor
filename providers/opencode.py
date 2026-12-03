@@ -13,6 +13,8 @@ Runs `opencode run --format json` in headless mode on the host:
     `KB_WORKER_MODEL`).
   - Uses `OPENCODE_CONFIG_CONTENT` to auto-allow tool execution headlessly in `run_task` and
     enforce strict read-only permissions (`edit`/`write`/`bash` denied) in `run_audit`.
+    Those env files only take effect under `--standalone` (a private server), because the
+    shared background service ignores `OPENCODE_CONFIG`/`OPENCODE_CONFIG_CONTENT`.
   - Runs agent subprocesses in their own session (`start_new_session=True`) so Ctrl-C drains
     cleanly and forced stop kills the process group.
 """
@@ -266,7 +268,11 @@ class OpenCodeAgent(AgentProvider):
         model: str | None = None,
         agent_name: str | None = None,
     ) -> list[str]:
-        cmd = [self.opencode_bin, "run", "--format", "json"]
+        # OpenCode v2 only honours OPENCODE_CONFIG / OPENCODE_CONFIG_CONTENT in a
+        # private server. Attached to the shared background service those vars are
+        # ignored, silently dropping the ECC pack, the reviewer subagent and the
+        # agent model pins — so always run standalone.
+        cmd = [self.opencode_bin, "run", "--standalone", "--format", "json"]
         if resume and session_id:
             cmd += ["--session", session_id]
         if model:
@@ -553,7 +559,8 @@ class OpenCodeAgent(AgentProvider):
         if pack is not None:
             # An ECC pack inlines every agent prompt; on ``KB_ECC=all`` that can
             # exceed the kernel's per-variable env limit (E2BIG).  Pass a config
-            # file instead (written outside the worktree).
+            # file instead (written outside the worktree).  ``--standalone`` makes
+            # the CLI read it, since the shared service ignores OPENCODE_CONFIG.
             try:
                 log_dir.mkdir(parents=True, exist_ok=True)
                 cfg_path = log_dir / f"{session_id or uuid.uuid4().hex}.ecc-opencode.json"
