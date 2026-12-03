@@ -190,29 +190,12 @@ def write_planka_env(env: dict[str, str], path: Path = PLANKA_ENV_PATH) -> None:
     _write_private(path, "".join(f"{k}={_quote(v)}\n" for k, v in entries))
 
 
-def ensure_config(
-    config_path: Path = CONFIG_PATH,
-    planka_env_path: Path = PLANKA_ENV_PATH,
-    legacy_host_env_path: Path = LEGACY_HOST_ENV_PATH,
-) -> dict[str, str]:
-    """Create or repair config.toml, generate missing secrets, derive planka.env."""
-    path = Path(config_path)
-    if not path.is_file():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            path.parent.chmod(0o700)
-        except OSError:
-            pass
-        if CONFIG_TEMPLATE_PATH.is_file():
-            _write_private(path, CONFIG_TEMPLATE_PATH.read_text(encoding="utf-8"))
-        else:
-            _write_private(path, config_mod.render_config({}))
-        log.info("created %s", path)
-
-    env = read_config_env(path)
-    legacy_planka = read_env(planka_env_path)
-    legacy_host = read_env(legacy_host_env_path)
-
+def _derive_updates(
+    env: dict[str, str],
+    legacy_planka: dict[str, str],
+    legacy_host: dict[str, str],
+) -> dict[str, str | None]:
+    """Generate missing secrets and derive the public/Planka URLs."""
     updates: dict[str, str | None] = {}
     if not env.get("WEBHOOK_SECRET"):
         updates["WEBHOOK_SECRET"] = secrets.token_hex(24)
@@ -234,14 +217,63 @@ def ensure_config(
     updates["KB_PUBLIC_URL"] = public
     updates["PLANKA_URL"] = public + PLANKA_PATH
     updates["KB_APPROVAL_BASE"] = None
+    return updates
 
-    _config_set_values(path, updates)
-    env = read_config_env(path)
+
+def _apply_updates(
+    env: dict[str, str], updates: dict[str, str | None]
+) -> dict[str, str]:
     for key, value in updates.items():
         if value is None:
             env.pop(key, None)
         else:
             env[key] = value
+    return env
+
+
+def ensure_config(
+    config_path: Path = CONFIG_PATH,
+    planka_env_path: Path = PLANKA_ENV_PATH,
+    legacy_host_env_path: Path = LEGACY_HOST_ENV_PATH,
+    *,
+    legacy_env_path: Path | None = None,
+) -> dict[str, str]:
+    """Create or repair config.toml (or the legacy env), derive planka.env.
+
+    A legacy install with no config.toml keeps using the env file until the user
+    explicitly migrates. Only a truly fresh install (neither file exists) gets a
+    new config.toml copied from the template.
+    """
+    path = Path(config_path)
+    legacy_env = Path(legacy_env_path) if legacy_env_path is not None else ENV_PATH
+    legacy_planka = read_env(planka_env_path)
+    legacy_host = read_env(legacy_host_env_path)
+
+    if not path.is_file() and legacy_env.is_file():
+        env = read_env(legacy_env)
+        updates = _derive_updates(env, legacy_planka, legacy_host)
+        set_env(legacy_env, updates)
+        env = _apply_updates(read_env(legacy_env), updates)
+        write_planka_env(env, planka_env_path)
+        log.info("using legacy env config %s", legacy_env)
+        return env
+
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.parent.chmod(0o700)
+        except OSError:
+            pass
+        if CONFIG_TEMPLATE_PATH.is_file():
+            _write_private(path, CONFIG_TEMPLATE_PATH.read_text(encoding="utf-8"))
+        else:
+            _write_private(path, config_mod.render_config({}))
+        log.info("created %s", path)
+
+    env = read_config_env(path)
+    updates = _derive_updates(env, legacy_planka, legacy_host)
+    _config_set_values(path, updates)
+    env = _apply_updates(read_config_env(path), updates)
     write_planka_env(env, planka_env_path)
     return env
 
@@ -407,12 +439,20 @@ def provision(env: dict[str, str]) -> dict[str, str]:
     return {"PLANKA_API_KEY": admin_key, "PLANKA_BOT_API_KEY": bot_key}
 
 
-def bring_up(config_path: Path = CONFIG_PATH) -> dict[str, str]:
+def bring_up(
+    config_path: Path = CONFIG_PATH,
+    *,
+    legacy_env_path: Path | None = None,
+) -> dict[str, str]:
     """Used by the bridge on startup and by `up`. Returns the full env after provisioning."""
-    env = ensure_config(config_path)
+    legacy_env = Path(legacy_env_path) if legacy_env_path is not None else ENV_PATH
+    env = ensure_config(config_path, legacy_env_path=legacy_env)
     start_stack(env.get("KB_CONTAINER_CLI") or "docker")
     keys = provision(env)
-    _config_set_values(config_path, keys)
+    if Path(config_path).is_file():
+        _config_set_values(config_path, keys)
+    else:
+        set_env(legacy_env, keys)
     env.update(keys)
     return env
 
@@ -422,7 +462,8 @@ def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "init":
         env = ensure_config()
-        print(f"Config ready: {CONFIG_PATH}")
+        active = CONFIG_PATH if CONFIG_PATH.is_file() else ENV_PATH
+        print(f"Config ready: {active}")
         print(f"Console: {env['KB_PUBLIC_URL']}   Planka: {env['PLANKA_URL']}")
         return 0
     if cmd == "up":

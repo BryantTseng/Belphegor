@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -40,6 +41,7 @@ class EnsureConfigTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
         self.config = base / "config.toml"
+        self.legacy_env = base / "env"
         self.planka_env = base / "planka.env"
         self.legacy_host = base / "planka-dot-env"
 
@@ -47,7 +49,12 @@ class EnsureConfigTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _ensure(self):
-        return planka_stack.ensure_config(self.config, self.planka_env, self.legacy_host)
+        return planka_stack.ensure_config(
+            self.config,
+            self.planka_env,
+            self.legacy_host,
+            legacy_env_path=self.legacy_env,
+        )
 
     def _write_config(self, data: dict) -> None:
         data = dict(data)
@@ -132,6 +139,65 @@ class EnsureConfigTests(unittest.TestCase):
         text = self.planka_env.read_text()
         self.assertIn("DEFAULT_ADMIN_EMAIL=me@example.com", text)
         self.assertIn('DEFAULT_ADMIN_PASSWORD="pa ss#1"', text)
+
+    def test_legacy_env_only_mode_keeps_env_and_does_not_create_toml(self):
+        self.legacy_env.write_text(
+            "KB_PUBLIC_URL=http://legacy.example:9999\n"
+            "KB_NOTIFY=off\n"
+            "PLANKA_API_KEY=existing-admin-key\n"
+            "WEBHOOK_SECRET=\n"
+            "PLANKA_DB_PASSWORD=\n"
+            "PLANKA_SECRET_KEY=\n",
+            encoding="utf-8",
+        )
+
+        first = self._ensure()
+        second = self._ensure()
+
+        self.assertFalse(self.config.exists())
+        self.assertEqual(first["KB_PUBLIC_URL"], "http://legacy.example:9999")
+        self.assertEqual(first["PLANKA_URL"], "http://legacy.example:9999/board")
+        self.assertEqual(first["KB_NOTIFY"], "off")
+        self.assertEqual(first["PLANKA_API_KEY"], "existing-admin-key")
+        for key in ("WEBHOOK_SECRET", "PLANKA_DB_PASSWORD", "PLANKA_SECRET_KEY"):
+            self.assertTrue(first[key])
+            self.assertEqual(first[key], second[key])
+
+        raw = planka_stack.read_env(self.legacy_env)
+        self.assertEqual(raw["KB_NOTIFY"], "off")
+        self.assertEqual(raw["PLANKA_API_KEY"], "existing-admin-key")
+        self.assertEqual(raw["PLANKA_URL"], "http://legacy.example:9999/board")
+        self.assertNotIn("KB_APPROVAL_BASE", raw)
+        self.assertTrue(self.planka_env.is_file())
+        self.assertEqual(
+            planka_stack.read_env(self.planka_env)["BASE_URL"],
+            "http://legacy.example:9999/board",
+        )
+
+    def test_bring_up_persists_minted_keys_to_toml(self):
+        self._ensure()
+        keys = {"PLANKA_API_KEY": "minted-admin-key", "PLANKA_BOT_API_KEY": "minted-bot-key"}
+        with mock.patch.object(planka_stack, "start_stack"), \
+                mock.patch.object(planka_stack, "provision", return_value=dict(keys)):
+            env = planka_stack.bring_up(self.config, legacy_env_path=self.legacy_env)
+
+        self.assertEqual(env["PLANKA_API_KEY"], "minted-admin-key")
+        values = config.read_config_values(self.config)
+        self.assertEqual(values["PLANKA_API_KEY"], "minted-admin-key")
+        self.assertEqual(values["PLANKA_BOT_API_KEY"], "minted-bot-key")
+
+    def test_bring_up_persists_minted_keys_to_legacy_env(self):
+        self.legacy_env.write_text("KB_PUBLIC_URL=http://legacy.example:9999\n")
+        keys = {"PLANKA_API_KEY": "minted-admin-key", "PLANKA_BOT_API_KEY": "minted-bot-key"}
+        with mock.patch.object(planka_stack, "start_stack"), \
+                mock.patch.object(planka_stack, "provision", return_value=dict(keys)):
+            env = planka_stack.bring_up(self.config, legacy_env_path=self.legacy_env)
+
+        self.assertFalse(self.config.exists())
+        self.assertEqual(env["PLANKA_API_KEY"], "minted-admin-key")
+        raw = planka_stack.read_env(self.legacy_env)
+        self.assertEqual(raw["PLANKA_API_KEY"], "minted-admin-key")
+        self.assertEqual(raw["PLANKA_BOT_API_KEY"], "minted-bot-key")
 
 
 class StartStackTests(unittest.TestCase):
