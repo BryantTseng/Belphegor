@@ -17,12 +17,16 @@ ROOT = Path(__file__).resolve().parent.parent
 class TestVersionFile(unittest.TestCase):
     def test_version_file_is_valid_and_matches_module(self):
         text = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-        self.assertIsNotNone(version._SEMVER.fullmatch(text))
+        self.assertTrue(version.is_valid_version(text))
         self.assertEqual(text, version.VERSION)
         self.assertEqual(text, version.__version__)
 
 
 class TestReadVersion(unittest.TestCase):
+    def test_is_valid_version(self):
+        self.assertTrue(version.is_valid_version("1.2.3"))
+        self.assertFalse(version.is_valid_version("1.2"))
+
     def test_reads_valid_value_from_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "VERSION"
