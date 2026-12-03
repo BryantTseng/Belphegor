@@ -188,7 +188,7 @@ systemctl --user start kb-agent.service
 systemctl --user status kb-agent.service
 curl -sf http://127.0.0.1:8787/health
 ```
-On startup the bridge runs `planka_stack.py`: it starts the `planka` + `planka-postgres` containers, waits for health, and idempotently creates the admin key, bot user, board, lists, and labels. The minted `PLANKA_API_KEY` and `PLANKA_BOT_API_KEY` are written back into `[secrets]` in `config.toml`. To run only the Planka step: `python3 ~/workspace/kb-agent/planka_stack.py up`.
+On startup the bridge runs `planka_stack.py`: it starts the `planka` + `planka-postgres` containers, waits for health, and idempotently creates the admin key, bot user, board, lists, and labels. The minted `PLANKA_API_KEY` and `PLANKA_BOT_API_KEY` are written back into `[secrets]` in `config.toml` (or to the legacy env file while it is the active fallback). To run only the Planka step: `python3 ~/workspace/kb-agent/planka_stack.py up`.
 
 
 Open **`[runtime] public_url` + `/board`** (default **http://localhost:8787/board**), open the board, create a card in **To-Do**, and attach the trigger label (`[board] trigger_label`).

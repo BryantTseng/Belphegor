@@ -54,6 +54,9 @@ log = logging.getLogger("bridge.opencode")
 KB_SECRET_KEYS = {
     "PLANKA_API_KEY",
     "PLANKA_BOT_API_KEY",
+    "PLANKA_DB_PASSWORD",
+    "PLANKA_SECRET_KEY",
+    "PLANKA_ADMIN_PASSWORD",
     "VIKUNJA_TOKEN",
     "WEBHOOK_SECRET",
     "BOT_TOKEN",
