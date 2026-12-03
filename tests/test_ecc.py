@@ -127,7 +127,11 @@ class TestEccResolution(unittest.TestCase):
         self.assertEqual(len(names), 3)
 
     def test_missing_pack_returns_none(self):
-        env = {"KB_ECC": "curated", "KB_ECC_ROOT": str(self.tmp / "missing")}
+        env = {
+            "KB_ECC": "curated",
+            "KB_ECC_ROOT": str(self.tmp / "missing"),
+            "KB_STATE_ROOT": str(self.tmp / "state"),
+        }
         self.assertIsNone(ecc.resolve(env))
         self.assertIsNone(ecc.resolve({}))
 
@@ -202,8 +206,20 @@ class TestEccConversions(unittest.TestCase):
         self.assertFalse(any(p.endswith("/unrelated") for p in skill_paths))
         self.assertEqual(cfg["permission"], "allow")
         self.assertEqual(cfg["agents"]["keep"], {"x": 1})
-        self.assertEqual(cfg["agents"]["code-reviewer"]["mode"], "subagent")
-        self.assertIn("Review the diff", cfg["agents"]["code-reviewer"]["prompt"])
+        reviewer = cfg["agents"]["code-reviewer"]
+        self.assertEqual(reviewer["mode"], "subagent")
+        self.assertIn("Review the diff", reviewer["system"])
+        self.assertNotIn("prompt", reviewer)
+        self.assertNotIn("tools", reviewer)
+        self.assertIn(
+            {"action": "edit", "resource": "*", "effect": "deny"}, reviewer["permissions"]
+        )
+        self.assertIn(
+            {"action": "shell", "resource": "*", "effect": "deny"}, reviewer["permissions"]
+        )
+        planner = cfg["agents"]["planner"]
+        self.assertEqual(planner["system"], "Plan the implementation.")
+        self.assertEqual(planner["permissions"], [])
         self.assertNotIn("reviewer", cfg["agents"])
         self.assertNotIn("build", cfg["agents"])
         self.assertNotIn("default_agent", cfg)
@@ -433,6 +449,12 @@ class TestEccOpenCodeProvider(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.pack_root = build_pack(self.tmp)
+
+    def test_build_cmd_uses_standalone(self):
+        from providers.opencode import OpenCodeAgent
+
+        agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+        self.assertIn("--standalone", agent._build_cmd("hi"))
 
     def test_config_content_includes_ecc_only_when_enabled(self):
         from providers.opencode import TASK_PERMISSION_CONFIG, OpenCodeAgent

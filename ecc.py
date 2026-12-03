@@ -359,6 +359,23 @@ def _is_primary(name: str, spec: dict) -> bool:
     return spec.get("mode") == "primary" or name == "build"
 
 
+def _opencode_permissions(spec: dict) -> list[dict]:
+    """Translate ECC tool switches into OpenCode v2 permission rules.
+
+    v2 defaults to allow, so read-only agents need explicit deny rules;
+    agents that allow write/edit or bash keep those capabilities.
+    """
+    tools = spec.get("tools") or {}
+    allow_edit = bool(tools.get("write") or tools.get("edit"))
+    allow_shell = bool(tools.get("bash"))
+    permissions: list[dict] = []
+    if not allow_edit:
+        permissions.append({"action": "edit", "resource": "*", "effect": "deny"})
+    if not allow_shell:
+        permissions.append({"action": "shell", "resource": "*", "effect": "deny"})
+    return permissions
+
+
 def opencode_config(pack: HarnessPack, base: dict) -> dict:
     """Merge a pack into an OpenCode config dict without mutating ``base``."""
     cfg = json.loads(json.dumps(base)) if base else {}
@@ -385,9 +402,11 @@ def opencode_config(pack: HarnessPack, base: dict) -> dict:
         entry = {
             "description": spec.get("description", ""),
             "mode": "subagent",
-            "prompt": spec.get("prompt", ""),
-            "tools": dict(spec.get("tools") or {}),
+            "system": spec.get("prompt", ""),
+            "permissions": _opencode_permissions(spec),
         }
+        if spec.get("model"):
+            entry["model"] = str(spec["model"])
         merged = dict(agents[name]) if isinstance(agents.get(name), dict) else {}
         merged.update(entry)
         agents[name] = merged
