@@ -82,12 +82,36 @@ class TestReportStillOpen(unittest.TestCase):
         ]
         self.assertTrue(bridge._report_still_open(comments, "report"))
 
+    def test_pr_announcement_shape_only(self):
+        self.assertTrue(
+            bridge._is_pr_link_comment(
+                self.comment("pr", "🔗 Pull request: https://github.com/acme/repo/pull/1")
+            )
+        )
+        self.assertFalse(
+            bridge._is_pr_link_comment(
+                self.comment(
+                    "report",
+                    "PR URL: https://github.com/acme/repo/pull/1\n\nThis pull request fixes it.",
+                )
+            )
+        )
+        self.assertFalse(
+            bridge._is_pr_link_comment(
+                self.comment("bare", "https://github.com/acme/repo/pull/1")
+            )
+        )
+
     def test_user_answer_or_newer_report_closes_report(self):
         cases = {
             "user answer": self.comment("answer", "1. Alpha"),
             "newer report": self.comment("newer", "QUESTIONS:\n1. Next?"),
             "agent status": self.comment("status", "STATUS: DONE"),
             "bare PR URL": self.comment("bare", "https://github.com/acme/repo/pull/3"),
+            "report with PR URL and prose": self.comment(
+                "report-pr",
+                "PR URL: https://github.com/acme/repo/pull/3\n\nThis pull request fixes it.",
+            ),
         }
         for name, newer in cases.items():
             with self.subTest(name=name):

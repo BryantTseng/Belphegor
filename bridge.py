@@ -2623,10 +2623,17 @@ def is_busy(task_id: str) -> bool:
 # ---------- HTTP server (webhooks + access approval pages) ----------
 
 
+_PR_LINK_COMMENT_RE = re.compile(
+    r"\s*(?:🔗\s*)?pull request:\s*(?P<url>\S+)\s*",
+    re.I,
+)
+
+
 def _is_pr_link_comment(comment: Comment) -> bool:
-    """True when ``comment`` is one of the bridge's PR-link announcements."""
+    """True only for the bridge's exact ``🔗 Pull request: <url>`` announcement."""
     body = getattr(comment, "body_raw", "") or getattr(comment, "body_text", "") or ""
-    return "pull request" in body.lower() and bool(PR_URL_RE.search(body))
+    m = _PR_LINK_COMMENT_RE.fullmatch(body)
+    return bool(m and PR_URL_RE.fullmatch(m.group("url")))
 
 
 def _report_still_open(comments: list[Comment], comment_id: str) -> bool:
