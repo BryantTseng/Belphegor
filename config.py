@@ -424,6 +424,26 @@ def _default_config_data() -> dict[str, object]:
     return data
 
 
+def _seed_from_legacy_env(data: dict[str, object], env_path: Path) -> None:
+    """Merge a legacy env file into freshly created TOML config data."""
+    if not env_path.is_file():
+        return
+    for key, raw in load_env_file(env_path).items():
+        setting = SETTINGS_BY_KEY.get(key)
+        if setting is None:
+            data.setdefault("extra", {})[key] = raw
+            continue
+        section = toml_section_for(key)
+        toml_key = toml_key_for(key)
+        if section is None or toml_key is None:
+            continue
+        try:
+            native = encode_setting_value(setting, raw)
+        except ValueError:
+            continue
+        data.setdefault(section, {})[toml_key] = native
+
+
 def _validate_update(
     key: str,
     raw: object,
@@ -550,6 +570,7 @@ def update_config(
         if not create_if_missing:
             raise FileNotFoundError(config_file)
         data = _default_config_data()
+        _seed_from_legacy_env(data, legacy_env_path())
         for setting, native in parsed:
             section = toml_section_for(setting.key)
             key = toml_key_for(setting.key)

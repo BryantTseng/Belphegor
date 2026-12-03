@@ -410,7 +410,10 @@ class TestUpdateConfig(unittest.TestCase):
     def test_create_from_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "nested" / "config.toml"
-            updated = config.update_config(path, {"KB_MAX_CONCURRENT": "4"})
+            with mock.patch.dict(
+                os.environ, {"KB_ENV_FILE": str(Path(tmp) / "missing-env")}
+            ):
+                updated = config.update_config(path, {"KB_MAX_CONCURRENT": "4"})
             self.assertTrue(path.is_file())
             self.assertEqual(mode_of(path), 0o600)
             parsed = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -418,6 +421,46 @@ class TestUpdateConfig(unittest.TestCase):
         self.assertEqual(parsed["config_version"], 1)
         self.assertEqual(parsed["runtime"]["max_concurrent"], 4)
         self.assertEqual(parsed["runtime"]["run_timeout"], 3600)
+
+    def test_first_save_seeds_from_legacy_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_file = root / "env"
+            config_file = root / "config.toml"
+            env_file.write_text(
+                "KB_MAX_CONCURRENT=3\n"
+                "KB_RUN_TIMEOUT=123\n"
+                "KB_REQUIRE_INTAKE=yes\n"
+                "KB_TOOLS=gh, aws\n"
+                "KB_PUBLIC_URL=http://legacy:8787\n"
+                "PLANKA_URL=http://legacy:8787/board\n"
+                "PLANKA_ADMIN_EMAIL=admin@example.com\n"
+                "OPENROUTER_API_KEY=sk-legacy-secret\n"
+                "LEGACY_UNKNOWN=legacy value\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"KB_ENV_FILE": str(env_file)}):
+                updated = config.update_config(
+                    config_file, {"KB_MAX_CONCURRENT": "7"}
+                )
+            text = config_file.read_text(encoding="utf-8")
+            parsed = tomllib.loads(text)
+            file_mode = mode_of(config_file)
+
+        self.assertEqual(updated, {"KB_MAX_CONCURRENT": "7"})
+        self.assertEqual(parsed["config_version"], 1)
+        self.assertEqual(parsed["runtime"]["max_concurrent"], 7)
+        self.assertEqual(parsed["runtime"]["run_timeout"], 123)
+        self.assertIs(parsed["runtime"]["require_intake"], True)
+        self.assertEqual(parsed["runtime"]["public_url"], "http://legacy:8787")
+        self.assertEqual(parsed["tools"]["enabled"], ["gh", "aws"])
+        self.assertEqual(parsed["board"]["planka_admin_email"], "admin@example.com")
+        self.assertEqual(
+            parsed["secrets"]["openrouter_api_key"], "sk-legacy-secret"
+        )
+        self.assertEqual(parsed["extra"]["LEGACY_UNKNOWN"], "legacy value")
+        self.assertNotIn('PLANKA_URL =', text)
+        self.assertEqual(file_mode, 0o600)
 
     def test_rejects_secret_derived_and_unknown(self):
         with tempfile.TemporaryDirectory() as tmp:
