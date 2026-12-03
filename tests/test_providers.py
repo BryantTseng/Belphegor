@@ -2304,6 +2304,7 @@ class TestOpenCodeAgent(unittest.TestCase):
                 [
                     sys.executable,
                     "run",
+                    "--standalone",
                     "--format",
                     "json",
                     "--session",
