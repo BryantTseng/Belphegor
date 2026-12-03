@@ -195,6 +195,20 @@ class TestEccConversions(unittest.TestCase):
         planner = (cwd / ".agents" / "agents" / "planner.md").read_text()
         self.assertIn("model: flash", planner)
         self.assertIn("write_to_file", planner)
+        self.assertFalse((cwd / ".agents" / "agents" / "build.md").exists())
+
+    def test_materialize_agy_skips_primary_agents(self):
+        cwd = self.tmp / "work"
+        cwd.mkdir()
+        agents = {"build": {"mode": "primary", "prompt": "built-in primary"}}
+        agents.update(
+            {f"specialist-{i:02d}": {"prompt": f"Specialist {i}."} for i in range(25)}
+        )
+        pack = ecc.HarnessPack("9.9.9", self.pack_root, (), agents, "")
+        ecc.materialize_agy(pack, cwd)
+        written = {p.name for p in (cwd / ".agents" / "agents").glob("*.md")}
+        self.assertEqual(len(written), 25)
+        self.assertNotIn("build.md", written)
 
     def test_materialize_agy_removes_stale_entries(self):
         cwd = self.tmp / "work"

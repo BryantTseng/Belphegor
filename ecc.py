@@ -489,6 +489,8 @@ def materialize_agy(pack: HarnessPack, cwd: Path) -> Path:
         _symlink_or_copy(skill, skills_dir / skill.name)
 
     for name, spec in pack.agents.items():
+        if _is_primary(name, spec):
+            continue
         tools = _agy_tools(spec)
         lines = ["---", f"name: {name}"]
         if spec.get("description"):
