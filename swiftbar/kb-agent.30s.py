@@ -18,22 +18,62 @@ Install on macOS:
 from __future__ import annotations
 
 import json
+import os
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-ENV_PATH = Path.home() / ".config" / "kb-agent" / "env"
+CONFIG_PATH = Path(
+    os.environ.get("KB_CONFIG_FILE", "~/.config/kb-agent/config.toml")
+).expanduser()
+LEGACY_ENV_PATH = Path.home() / ".config" / "kb-agent" / "env"
 
 
-def load_env() -> dict[str, str]:
-    if not ENV_PATH.exists():
+def _load_toml(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    runtime = data.get("runtime") or {}
+    board = data.get("board") or {}
+    secrets = data.get("secrets") or {}
+    derived = data.get("derived") or {}
+    out: dict[str, str] = {}
+    for key, value in (
+        ("PLANKA_URL", derived.get("planka_url") or runtime.get("planka_url")),
+        ("KB_PUBLIC_URL", runtime.get("public_url")),
+        ("KB_PORT", runtime.get("port")),
+        ("PLANKA_API_KEY", secrets.get("planka_api_key")),
+        ("KB_TRIGGER_LABEL", board.get("trigger_label")),
+        ("KB_PENDING_BUCKET", board.get("pending_bucket")),
+        ("KB_AUDIT_BUCKET", board.get("audit_bucket")),
+    ):
+        if value not in (None, ""):
+            out[key] = str(value)
+    public = out.get("KB_PUBLIC_URL", "").rstrip("/")
+    if public and "PLANKA_URL" not in out:
+        out["PLANKA_URL"] = public + "/board"
+    return out
+
+
+def _load_legacy_env(path: Path) -> dict[str, str]:
+    if not path.exists():
         return {}
     out: dict[str, str] = {}
-    for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             out[k.strip()] = v.strip().strip("'\"")
+    return out
+
+
+def load_env() -> dict[str, str]:
+    out = _load_legacy_env(LEGACY_ENV_PATH)
+    out.update(_load_toml(CONFIG_PATH))
     return out
 
 
@@ -86,7 +126,7 @@ def main() -> None:
     if not api_key:
         print("⚠️ KB | color=orange")
         print("---")
-        print(f"Missing PLANKA_API_KEY in {ENV_PATH}")
+        print(f"Missing PLANKA_API_KEY in {CONFIG_PATH}")
         return
 
     bridge_ok, bridge_info = bridge_health(port)

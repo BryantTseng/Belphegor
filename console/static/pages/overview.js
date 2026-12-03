@@ -59,5 +59,7 @@ Console.onStatus(function (data) {
   renderPricing();
 
   document.getElementById("stat-uptime").textContent = Console.fmtDur(data.uptime_sec);
-  document.getElementById("stat-env-path").textContent = data.env_path || "";
+  const configPathEl = document.getElementById("stat-config-path") ||
+    document.getElementById("stat-env-path");
+  if (configPathEl) configPathEl.textContent = data.config_path || data.env_path || "";
 });

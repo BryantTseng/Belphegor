@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -57,17 +58,40 @@ class TestProviderLoadingAndRegistry(unittest.TestCase):
             "PATH": "/usr/bin",
             "PLANKA_API_KEY": "secret-planka",
             "PLANKA_BOT_API_KEY": "secret-bot",
+            "PLANKA_DB_PASSWORD": "secret-db",
+            "PLANKA_SECRET_KEY": "secret-key",
+            "PLANKA_ADMIN_PASSWORD": "secret-admin",
             "WEBHOOK_SECRET": "secret-hook",
             "CLAUDE_OAUTH_TOKEN": "secret-oauth",
             "TEAMS_WEBHOOK_URL": "https://secret",
             "OPENROUTER_API_KEY": "sk-or-secret",
             "SAFE_VAR": "keep-me",
         }
+        secret_keys = (
+            "PLANKA_API_KEY",
+            "PLANKA_BOT_API_KEY",
+            "PLANKA_DB_PASSWORD",
+            "PLANKA_SECRET_KEY",
+            "PLANKA_ADMIN_PASSWORD",
+            "WEBHOOK_SECRET",
+            "CLAUDE_OAUTH_TOKEN",
+            "TEAMS_WEBHOOK_URL",
+            "OPENROUTER_API_KEY",
+        )
         for name in ("agy", "claude"):
             agent = load_agent_provider(name, dirty_env)
-            for secret_key in ("PLANKA_API_KEY", "PLANKA_BOT_API_KEY", "WEBHOOK_SECRET", "CLAUDE_OAUTH_TOKEN", "TEAMS_WEBHOOK_URL", "OPENROUTER_API_KEY"):
+            for secret_key in secret_keys:
                 self.assertNotIn(secret_key, agent.base_env)
             self.assertEqual(agent.base_env.get("SAFE_VAR"), "keep-me")
+
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, dirty_env, clear=True):
+            for name in ("agy", "claude"):
+                agent = load_agent_provider(name, {})
+                for secret_key in secret_keys:
+                    self.assertNotIn(secret_key, agent.base_env)
+                self.assertEqual(agent.base_env.get("SAFE_VAR"), "keep-me")
 
 
 class TestClaudeAgent(unittest.TestCase):
@@ -86,7 +110,12 @@ class TestClaudeAgent(unittest.TestCase):
                 state_root=state_root,
                 docker_net="host",
                 docker_user="0:0",
-                base_env={"CLAUDE_OAUTH_TOKEN": "real-token-must-never-leak"},
+                base_env={
+                    "CLAUDE_OAUTH_TOKEN": "real-token-must-never-leak",
+                    "PLANKA_DB_PASSWORD": "db-password-must-not-leak",
+                    "PLANKA_SECRET_KEY": "secret-key-must-not-leak",
+                    "PLANKA_ADMIN_PASSWORD": "admin-password-must-not-leak",
+                },
             )
             task = Task(id="99", title="Test card")
             cmd = agent._build_docker_cmd(
@@ -118,6 +147,9 @@ class TestClaudeAgent(unittest.TestCase):
             self.assertIn("ANTHROPIC_BASE_URL=http://127.0.0.1:8788", env_text)
             self.assertIn("GH_TOKEN=gh-temp-tok", env_text)
             self.assertNotIn("real-token-must-never-leak", env_text)
+            self.assertNotIn("db-password-must-not-leak", env_text)
+            self.assertNotIn("secret-key-must-not-leak", env_text)
+            self.assertNotIn("admin-password-must-not-leak", env_text)
             self.assertNotIn("CARGO_TARGET_DIR", env_text)
 
     def test_worktree_git_mount_includes_parent_git_dir(self):
@@ -1957,6 +1989,9 @@ class TestOpenCodeAgent(unittest.TestCase):
         fake_os_env = {
             "PATH": "/usr/bin",
             "PLANKA_API_KEY": "secret-planka",
+            "PLANKA_DB_PASSWORD": "secret-db",
+            "PLANKA_SECRET_KEY": "secret-key",
+            "PLANKA_ADMIN_PASSWORD": "secret-admin",
             "WEBHOOK_SECRET": "secret-webhook",
             "CLAUDE_OAUTH_TOKEN": "secret-claude",
             "OPENROUTER_API_KEY": "sk-or-os-env-key",
@@ -1966,6 +2001,9 @@ class TestOpenCodeAgent(unittest.TestCase):
                 "opencode",
                 {
                     "OPENROUTER_API_KEY": "sk-or-test-key",
+                    "PLANKA_DB_PASSWORD": "secret-db-env",
+                    "PLANKA_SECRET_KEY": "secret-key-env",
+                    "PLANKA_ADMIN_PASSWORD": "secret-admin-env",
                     "KB_OPENCODE_MODEL": "openrouter/anthropic/claude-sonnet-4.6",
                     "KB_OPENCODE_BIN": "/usr/local/bin/opencode",
                 },
@@ -1974,7 +2012,15 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertEqual(agent.name, "opencode")
         self.assertFalse(agent.needs_auth_proxy)
         self.assertNotIn("OPENROUTER_API_KEY", agent.base_env)
-        for secret in ("PLANKA_API_KEY", "WEBHOOK_SECRET", "CLAUDE_OAUTH_TOKEN", "OPENROUTER_API_KEY"):
+        for secret in (
+            "PLANKA_API_KEY",
+            "PLANKA_DB_PASSWORD",
+            "PLANKA_SECRET_KEY",
+            "PLANKA_ADMIN_PASSWORD",
+            "WEBHOOK_SECRET",
+            "CLAUDE_OAUTH_TOKEN",
+            "OPENROUTER_API_KEY",
+        ):
             self.assertNotIn(secret, agent.base_env)
 
     def test_opencode_worker_model_loaded_from_env(self):

@@ -16,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import config  # noqa: E402
 from settings_schema import (  # noqa: E402
     EDITABLE_SETTINGS_KEYS,
     READ_ONLY_SETTINGS,
@@ -24,7 +25,11 @@ from settings_schema import (  # noqa: E402
     SECRET_SETTINGS,
     SECRET_SETTING_KEYS,
     SETTINGS,
+    SETTINGS_BY_KEY,
     SETTINGS_GROUPS,
+    encode_setting_value,
+    toml_key_for,
+    toml_section_for,
 )
 from ui import (  # noqa: E402
     DEFAULT_AGY_MODELS,
@@ -47,9 +52,24 @@ from ui import (  # noqa: E402
     read_settings_values,
     secret_status,
     task_dir_conflicts_active,
+    update_config_file,
     update_env_file,
     validate_settings_updates,
 )
+
+
+def write_toml(path: Path, flat: dict[str, str]) -> None:
+    """Write a TOML fixture using the schema's section/key mapping."""
+    data: dict[str, dict[str, object]] = {}
+    for key, value in flat.items():
+        section = toml_section_for(key)
+        toml_key = toml_key_for(key)
+        if section is None or toml_key is None:
+            continue
+        data.setdefault(section, {})[toml_key] = encode_setting_value(
+            SETTINGS_BY_KEY[key], str(value)
+        )
+    config.write_config_atomic(path, config.render_config(data))
 
 
 class TestSettingsSchema(unittest.TestCase):
@@ -263,19 +283,24 @@ class TestSettingsSchema(unittest.TestCase):
 
     def test_read_settings_values_includes_read_only_and_hides_secrets(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env_path = Path(tmp) / "env"
-            env_path.write_text(
-                "KB_PORT=9000\n"
-                "OPENROUTER_API_KEY=super-secret\n"
-                'OPENCODE_CONFIG_CONTENT={"token":"config-secret"}\n'
-                "KB_NOTIFY=off\n",
-                encoding="utf-8",
+            config_path = Path(tmp) / "config.toml"
+            write_toml(
+                config_path,
+                {
+                    "KB_PORT": "9000",
+                    "OPENROUTER_API_KEY": "super-secret",
+                    "OPENCODE_CONFIG_CONTENT": '{"token":"config-secret"}',
+                    "KB_NOTIFY": "off",
+                },
             )
-            values = read_settings_values(env_path, {"KB_PUBLIC_URL": "http://host:1234"})
+            values = read_settings_values(
+                config_path, {"KB_PUBLIC_URL": "http://host:1234"}
+            )
 
         self.assertEqual(values["KB_PORT"], "9000")
         self.assertEqual(values["KB_NOTIFY"], "off")
-        self.assertEqual(values["KB_ENV_FILE"], str(env_path))
+        self.assertEqual(values["KB_CONFIG_FILE"], str(config_path))
+        self.assertEqual(values["KB_ENV_FILE"], str(config.legacy_env_path()))
         self.assertEqual(values["PLANKA_URL"], "http://host:1234/board")
         self.assertNotIn("OPENROUTER_API_KEY", values)
         self.assertNotIn("OPENCODE_CONFIG_CONTENT", values)
@@ -284,36 +309,45 @@ class TestSettingsSchema(unittest.TestCase):
 
     def test_planka_url_falls_back_to_approval_base(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env_path = Path(tmp) / "env"
+            config_path = Path(tmp) / "config.toml"
             values = read_settings_values(
-                env_path, {"KB_APPROVAL_BASE": "http://approval:5678"}
+                config_path, {"KB_APPROVAL_BASE": "http://approval:5678"}
             )
 
         self.assertEqual(values["PLANKA_URL"], "http://approval:5678/board")
 
-    def test_env_file_strips_inline_comments(self):
+    def test_toml_uses_native_types_and_lists(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env_path = Path(tmp) / "env"
-            env_path.write_text(
-                "KB_BIND=127.0.0.1   # note\n"
-                "KB_TOOLS='gh, aws' # note\n",
-                encoding="utf-8",
+            config_path = Path(tmp) / "config.toml"
+            write_toml(
+                config_path,
+                {
+                    "KB_BIND": "127.0.0.1",
+                    "KB_TOOLS": "gh, aws",
+                    "KB_REQUIRE_INTAKE": "0",
+                },
             )
-            values = read_settings_values(env_path, {})
+            values = read_settings_values(config_path, {})
+            raw = config_path.read_text(encoding="utf-8")
 
         self.assertEqual(values["KB_BIND"], "127.0.0.1")
-        self.assertEqual(values["KB_TOOLS"], "gh, aws")
+        self.assertEqual(values["KB_TOOLS"], "gh,aws")
+        self.assertEqual(values["KB_REQUIRE_INTAKE"], "0")
+        self.assertIn("require_intake = false", raw)
+        self.assertIn("enabled = [", raw)
 
     def test_secret_status_only_returns_booleans(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env_path = Path(tmp) / "env"
-            env_path.write_text(
-                "OPENROUTER_API_KEY=super-secret\n"
-                'OPENCODE_CONFIG_CONTENT={"token":"config-secret"}\n'
-                "TEAMS_WEBHOOK_URL=\n",
-                encoding="utf-8",
+            config_path = Path(tmp) / "config.toml"
+            write_toml(
+                config_path,
+                {
+                    "OPENROUTER_API_KEY": "super-secret",
+                    "OPENCODE_CONFIG_CONTENT": '{"token":"config-secret"}',
+                    "TEAMS_WEBHOOK_URL": "",
+                },
             )
-            status = secret_status(env_path, {})
+            status = secret_status(config_path, {})
 
         self.assertIs(status["OPENROUTER_API_KEY"], True)
         self.assertIs(status["OPENCODE_CONFIG_CONTENT"], True)
@@ -324,15 +358,18 @@ class TestSettingsSchema(unittest.TestCase):
 
     def test_get_settings_meta_shape(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env_path = Path(tmp) / "env"
-            env_path.write_text(
-                "OPENROUTER_API_KEY=super-secret\n"
-                'OPENCODE_CONFIG_CONTENT={"token":"config-secret"}\n',
-                encoding="utf-8",
+            config_path = Path(tmp) / "config.toml"
+            write_toml(
+                config_path,
+                {
+                    "OPENROUTER_API_KEY": "super-secret",
+                    "OPENCODE_CONFIG_CONTENT": '{"token":"config-secret"}',
+                },
             )
-            meta = get_settings_meta(env_path, {"KB_NOTIFY": "off"})
+            meta = get_settings_meta(config_path, {"KB_NOTIFY": "off"})
 
-        self.assertEqual(meta["env_path"], str(env_path))
+        self.assertEqual(meta["config_path"], str(config_path))
+        self.assertEqual(meta["env_path"], str(config.legacy_env_path()))
         self.assertEqual(meta["values"]["KB_NOTIFY"], "off")
         self.assertIn("KB_PORT", meta["values"])
         self.assertNotIn("OPENROUTER_API_KEY", meta["values"])
@@ -342,44 +379,47 @@ class TestSettingsSchema(unittest.TestCase):
         self.assertIs(meta["secrets"]["OPENCODE_CONFIG_CONTENT"], True)
         self.assertEqual(meta["restart_keys"], sorted(RESTART_REQUIRED_KEYS))
 
-    def test_update_env_file_round_trips_new_keys(self):
+    def test_update_config_file_round_trips_new_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env_path = Path(tmp) / "env"
-            env_path.write_text("# keep me\nPLANKA_API_KEY=secret\n", encoding="utf-8")
+            config_path = Path(tmp) / "config.toml"
+            write_toml(config_path, {"PLANKA_API_KEY": "secret"})
             updates = {
                 "KB_NOTIFY": "off",
                 "KB_TOOLS": "gh,aws",
                 "KB_REPOS": "extra=/tmp/x",
                 "KB_MODEL_PRICING": '{"m":[1,2,3,4]}',
             }
-            update_env_file(env_path, updates)
-            read_back = read_editable_settings(env_path, {})
-            raw = env_path.read_text(encoding="utf-8")
-            mode = stat.S_IMODE(env_path.stat().st_mode)
+            update_config_file(config_path, updates)
+            read_back = read_editable_settings(config_path, {})
+            raw = config_path.read_text(encoding="utf-8")
+            mode = stat.S_IMODE(config_path.stat().st_mode)
 
         for key, value in updates.items():
             self.assertEqual(read_back[key], value)
-        self.assertIn("# keep me", raw)
-        self.assertIn("PLANKA_API_KEY=secret", raw)
+        self.assertIn("[secrets]", raw)
+        self.assertIn('planka_api_key = "secret"', raw)
         self.assertEqual(mode, 0o600)
+
+    def test_update_env_file_alias_points_at_toml_writer(self):
+        self.assertIs(update_env_file, update_config_file)
 
 
 class TestUiEnvSettings(unittest.TestCase):
-    def test_update_env_file_preserves_secrets_comments_and_mode(self):
+    def test_update_config_file_preserves_secrets_and_mode(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env_path = Path(tmp) / "env"
-            env_path.write_text(
-                "# Secret section\n"
-                "PLANKA_API_KEY=super-secret-planka\n"
-                "OPENROUTER_API_KEY=sk-or-secret\n"
-                "KB_AGENT_PROVIDER=agy\n"
-                "KB_OPENCODE_MODEL=openrouter/anthropic/claude-haiku-5.5\n",
-                encoding="utf-8",
+            config_path = Path(tmp) / "config.toml"
+            write_toml(
+                config_path,
+                {
+                    "PLANKA_API_KEY": "super-secret-planka",
+                    "OPENROUTER_API_KEY": "sk-or-secret",
+                    "KB_AGENT_PROVIDER": "agy",
+                    "KB_OPENCODE_MODEL": "openrouter/anthropic/claude-haiku-5.5",
+                },
             )
-            os.chmod(env_path, 0o600)
 
-            updated = update_env_file(
-                env_path,
+            updated = update_config_file(
+                config_path,
                 {
                     "KB_AGENT_PROVIDER": "opencode",
                     "KB_OPENCODE_MODEL": "openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
@@ -391,26 +431,26 @@ class TestUiEnvSettings(unittest.TestCase):
             self.assertEqual(updated["KB_MAX_CONCURRENT"], "3")
             self.assertEqual(updated["KB_REVIEWER_MODEL"], "openrouter/x/reviewer")
 
-            raw = env_path.read_text(encoding="utf-8")
-            self.assertIn("# Secret section", raw)
-            self.assertIn("PLANKA_API_KEY=super-secret-planka", raw)
-            self.assertIn("OPENROUTER_API_KEY=sk-or-secret", raw)
-            self.assertIn("KB_AGENT_PROVIDER=opencode", raw)
+            raw = config_path.read_text(encoding="utf-8")
+            self.assertIn("[secrets]", raw)
+            self.assertIn('planka_api_key = "super-secret-planka"', raw)
+            self.assertIn('openrouter_api_key = "sk-or-secret"', raw)
+            self.assertIn('agent_provider = "opencode"', raw)
             self.assertIn(
-                'KB_OPENCODE_MODEL="openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5"',
+                'opencode = ["openrouter/google/gemini-2.5-flash", "openrouter/anthropic/claude-haiku-5.5"]',
                 raw,
             )
-            self.assertIn("KB_MAX_CONCURRENT=3", raw)
-            self.assertIn("KB_REVIEWER_MODEL=openrouter/x/reviewer", raw)
+            self.assertIn("max_concurrent = 3", raw)
+            self.assertIn('reviewer = "openrouter/x/reviewer"', raw)
 
-            mode = stat.S_IMODE(env_path.stat().st_mode)
+            mode = stat.S_IMODE(config_path.stat().st_mode)
             self.assertEqual(mode, 0o600)
 
-            read_back = read_editable_settings(env_path, {})
+            read_back = read_editable_settings(config_path, {})
             self.assertEqual(read_back["KB_AGENT_PROVIDER"], "opencode")
             self.assertEqual(
                 read_back["KB_OPENCODE_MODEL"],
-                "openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
+                "openrouter/google/gemini-2.5-flash,openrouter/anthropic/claude-haiku-5.5",
             )
             self.assertEqual(read_back["KB_REVIEWER_MODEL"], "openrouter/x/reviewer")
             self.assertNotIn("PLANKA_API_KEY", read_back)
@@ -418,15 +458,15 @@ class TestUiEnvSettings(unittest.TestCase):
 
     def test_rejects_secret_or_invalid_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env_path = Path(tmp) / "env"
+            config_path = Path(tmp) / "config.toml"
             with self.assertRaises(ValueError):
-                update_env_file(env_path, {"OPENROUTER_API_KEY": "hack"})
+                update_config_file(config_path, {"OPENROUTER_API_KEY": "hack"})
             with self.assertRaises(ValueError):
-                update_env_file(env_path, {"KB_AGENT_PROVIDER": "unknown"})
+                update_config_file(config_path, {"KB_AGENT_PROVIDER": "unknown"})
             with self.assertRaises(ValueError):
-                update_env_file(env_path, {"KB_MAX_CONCURRENT": "0"})
+                update_config_file(config_path, {"KB_MAX_CONCURRENT": "0"})
             with self.assertRaises(ValueError):
-                update_env_file(env_path, {"KB_RUN_TIMEOUT": "5"})
+                update_config_file(config_path, {"KB_RUN_TIMEOUT": "5"})
 
 
 class TestUiLogsAndPricing(unittest.TestCase):

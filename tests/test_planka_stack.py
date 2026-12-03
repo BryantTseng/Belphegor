@@ -6,11 +6,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import config  # noqa: E402
 import planka_stack  # noqa: E402
 
 
@@ -38,7 +40,8 @@ class EnsureConfigTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
-        self.env = base / "env"
+        self.config = base / "config.toml"
+        self.legacy_env = base / "env"
         self.planka_env = base / "planka.env"
         self.legacy_host = base / "planka-dot-env"
 
@@ -46,12 +49,22 @@ class EnsureConfigTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _ensure(self):
-        return planka_stack.ensure_config(self.env, self.planka_env, self.legacy_host)
+        return planka_stack.ensure_config(
+            self.config,
+            self.planka_env,
+            self.legacy_host,
+            legacy_env_path=self.legacy_env,
+        )
+
+    def _write_config(self, data: dict) -> None:
+        data = dict(data)
+        data.setdefault("config_version", 1)
+        config.write_config_atomic(self.config, config.render_config(data))
 
     def test_migrates_legacy_db_password_and_host_and_derives_planka_urls(self):
         self.planka_env.write_text("POSTGRES_PASSWORD=legacypw\nSECRET_KEY=legacysk\n")
         self.legacy_host.write_text("KANBAN_HOST=wsl.local\nKANBAN_BIND=0.0.0.0\n")
-        self.env.write_text("PLANKA_URL=http://localhost:3000\nKB_APPROVAL_BASE=http://wsl.local:8787\n")
+        self._write_config({"runtime": {"port": 8787}})
 
         env = self._ensure()
 
@@ -61,6 +74,11 @@ class EnsureConfigTests(unittest.TestCase):
         self.assertEqual(env["PLANKA_URL"], "http://wsl.local:8787/board")
         self.assertNotIn("KB_APPROVAL_BASE", env)
 
+        values = config.read_config_values(self.config)
+        self.assertEqual(values["PLANKA_DB_PASSWORD"], "legacypw")
+        self.assertEqual(values["PLANKA_SECRET_KEY"], "legacysk")
+        self.assertEqual(values["KB_PUBLIC_URL"], "http://wsl.local:8787")
+
         derived = planka_stack.read_env(self.planka_env)
         self.assertEqual(derived["POSTGRES_PASSWORD"], "legacypw")
         self.assertEqual(derived["DATABASE_URL"], "postgresql://postgres:legacypw@127.0.0.1:5433/planka")
@@ -68,9 +86,7 @@ class EnsureConfigTests(unittest.TestCase):
         self.assertEqual(derived["HOST"], "127.0.0.1")
         self.assertEqual(derived["PORT"], "3000")
 
-    def test_fresh_install_generates_secrets_once_and_is_idempotent(self):
-        self.env.write_text("WEBHOOK_SECRET=\nPLANKA_DB_PASSWORD=\nPLANKA_SECRET_KEY=\nKB_PUBLIC_URL=http://localhost:8787\n")
-
+    def test_fresh_install_copies_template_generates_secrets_and_is_idempotent(self):
         first = self._ensure()
         second = self._ensure()
 
@@ -79,12 +95,109 @@ class EnsureConfigTests(unittest.TestCase):
             self.assertEqual(first[key], second[key])
         self.assertEqual(second["PLANKA_URL"], "http://localhost:8787/board")
 
-    def test_derived_planka_env_includes_admin_only_when_set(self):
-        self.env.write_text("PLANKA_ADMIN_EMAIL=me@example.com\nPLANKA_ADMIN_PASSWORD=pa ss#1\n")
-        self._ensure()
+        self.assertTrue(self.config.is_file())
+        self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
+        raw = self.config.read_text(encoding="utf-8")
+        # The template header/comments survive ensure_config (line-preserving update).
+        self.assertTrue(raw.startswith("# kb-agent configuration (the only file you edit)."))
+        self.assertIn("config_version = 1", raw)
+        self.assertIn("[secrets]", raw)
+        self.assertIn("[runtime]", raw)
+        values = config.read_config_values(self.config)
+        self.assertEqual(values["KB_PUBLIC_URL"], "http://localhost:8787")
+        self.assertEqual(values["PLANKA_URL"], "http://localhost:8787/board")
+        self.assertTrue(values["WEBHOOK_SECRET"])
+
+    def test_admin_fields_persist_into_board_and_secrets(self):
+        self._write_config({"runtime": {"public_url": "http://localhost:8787"}})
+        planka_stack._config_set_values(
+            self.config,
+            {
+                "PLANKA_ADMIN_EMAIL": "me@example.com",
+                "PLANKA_ADMIN_NAME": "Admin Person",
+                "PLANKA_ADMIN_USERNAME": "adminuser",
+                "PLANKA_ADMIN_PASSWORD": "pa ss#1",
+            },
+        )
+
+        env = self._ensure()
+
+        raw = self.config.read_text(encoding="utf-8")
+        board = raw.split("[board]", 1)[1].split("[", 1)[0]
+        secrets = raw.split("[secrets]", 1)[1].split("[", 1)[0]
+        self.assertIn('planka_admin_email = "me@example.com"', board)
+        self.assertIn('planka_admin_name = "Admin Person"', board)
+        self.assertIn('planka_admin_username = "adminuser"', board)
+        self.assertIn('planka_admin_password = "pa ss#1"', secrets)
+        self.assertNotIn("planka_admin_password", board)
+
+        self.assertEqual(env["PLANKA_ADMIN_EMAIL"], "me@example.com")
+        self.assertEqual(env["PLANKA_ADMIN_NAME"], "Admin Person")
+        self.assertEqual(env["PLANKA_ADMIN_USERNAME"], "adminuser")
+        self.assertEqual(env["PLANKA_ADMIN_PASSWORD"], "pa ss#1")
+
         text = self.planka_env.read_text()
         self.assertIn("DEFAULT_ADMIN_EMAIL=me@example.com", text)
         self.assertIn('DEFAULT_ADMIN_PASSWORD="pa ss#1"', text)
+
+    def test_legacy_env_only_mode_keeps_env_and_does_not_create_toml(self):
+        self.legacy_env.write_text(
+            "KB_PUBLIC_URL=http://legacy.example:9999\n"
+            "KB_NOTIFY=off\n"
+            "PLANKA_API_KEY=existing-admin-key\n"
+            "WEBHOOK_SECRET=\n"
+            "PLANKA_DB_PASSWORD=\n"
+            "PLANKA_SECRET_KEY=\n",
+            encoding="utf-8",
+        )
+
+        first = self._ensure()
+        second = self._ensure()
+
+        self.assertFalse(self.config.exists())
+        self.assertEqual(first["KB_PUBLIC_URL"], "http://legacy.example:9999")
+        self.assertEqual(first["PLANKA_URL"], "http://legacy.example:9999/board")
+        self.assertEqual(first["KB_NOTIFY"], "off")
+        self.assertEqual(first["PLANKA_API_KEY"], "existing-admin-key")
+        for key in ("WEBHOOK_SECRET", "PLANKA_DB_PASSWORD", "PLANKA_SECRET_KEY"):
+            self.assertTrue(first[key])
+            self.assertEqual(first[key], second[key])
+
+        raw = planka_stack.read_env(self.legacy_env)
+        self.assertEqual(raw["KB_NOTIFY"], "off")
+        self.assertEqual(raw["PLANKA_API_KEY"], "existing-admin-key")
+        self.assertEqual(raw["PLANKA_URL"], "http://legacy.example:9999/board")
+        self.assertNotIn("KB_APPROVAL_BASE", raw)
+        self.assertTrue(self.planka_env.is_file())
+        self.assertEqual(
+            planka_stack.read_env(self.planka_env)["BASE_URL"],
+            "http://legacy.example:9999/board",
+        )
+
+    def test_bring_up_persists_minted_keys_to_toml(self):
+        self._ensure()
+        keys = {"PLANKA_API_KEY": "minted-admin-key", "PLANKA_BOT_API_KEY": "minted-bot-key"}
+        with mock.patch.object(planka_stack, "start_stack"), \
+                mock.patch.object(planka_stack, "provision", return_value=dict(keys)):
+            env = planka_stack.bring_up(self.config, legacy_env_path=self.legacy_env)
+
+        self.assertEqual(env["PLANKA_API_KEY"], "minted-admin-key")
+        values = config.read_config_values(self.config)
+        self.assertEqual(values["PLANKA_API_KEY"], "minted-admin-key")
+        self.assertEqual(values["PLANKA_BOT_API_KEY"], "minted-bot-key")
+
+    def test_bring_up_persists_minted_keys_to_legacy_env(self):
+        self.legacy_env.write_text("KB_PUBLIC_URL=http://legacy.example:9999\n")
+        keys = {"PLANKA_API_KEY": "minted-admin-key", "PLANKA_BOT_API_KEY": "minted-bot-key"}
+        with mock.patch.object(planka_stack, "start_stack"), \
+                mock.patch.object(planka_stack, "provision", return_value=dict(keys)):
+            env = planka_stack.bring_up(self.config, legacy_env_path=self.legacy_env)
+
+        self.assertFalse(self.config.exists())
+        self.assertEqual(env["PLANKA_API_KEY"], "minted-admin-key")
+        raw = planka_stack.read_env(self.legacy_env)
+        self.assertEqual(raw["PLANKA_API_KEY"], "minted-admin-key")
+        self.assertEqual(raw["PLANKA_BOT_API_KEY"], "minted-bot-key")
 
 
 class StartStackTests(unittest.TestCase):

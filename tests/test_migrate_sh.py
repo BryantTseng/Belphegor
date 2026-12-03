@@ -86,6 +86,9 @@ class TestMigrateShWorkspaceGuard(unittest.TestCase):
             # N9: legacy BRIDGE_* values feed the dry-run preview.
             self.assertIn("poll http://127.0.0.1:9555/health", proc.stdout)
             self.assertIn("nerdctl build -t kb-agent:latest", proc.stdout)
+            # The TOML conversion is previewed but must not write in dry-run.
+            self.assertIn("Migrating", proc.stdout)
+            self.assertFalse((home / ".config" / "kb-agent" / "config.toml").exists())
 
             resolved = Path(os.path.realpath(workspace_link))
             self.assertEqual(resolved, REPO.resolve())
@@ -158,6 +161,13 @@ class TestMigrateShReposMove(unittest.TestCase):
             self.assertFalse(old_repos.exists())
             # The service install step actually ran (stubbed).
             self.assertTrue((home / "install-ran").is_file())
+            # The legacy env file was converted into the sectioned TOML config.
+            new_config = home / ".config" / "kb-agent" / "config.toml"
+            self.assertTrue(new_config.is_file())
+            self.assertEqual(new_config.stat().st_mode & 0o777, 0o600)
+            cfg_text = new_config.read_text(encoding="utf-8")
+            self.assertIn("[runtime]", cfg_text)
+            self.assertIn('public_url = "http://localhost:9555"', cfg_text)
             # Compat link now points at the new workspace.
             compat = home / "workspace" / "kanban-bridge"
             self.assertTrue(compat.is_symlink())

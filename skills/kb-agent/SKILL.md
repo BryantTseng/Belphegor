@@ -24,12 +24,12 @@ description: >-
    New cards default to `plan-first` + `orchestrator`, so pass `--just-do-it` only when the user explicitly wants to skip planning and delegation.
 2. **Trigger label starts real runs:** Adding the configured trigger label (`KB_TRIGGER_LABEL`, e.g. `agy` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). New cards default to `plan-first` + `orchestrator` and infer their workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
 3. **Never touch session metadata:** Cards persist their conversation ID as an invisible Markdown comment `<!-- <provider>-session:<conversation-id> -->` (`agy-session` or `claude-session`) at the bottom of the card description. Never add, edit, or delete it manually (`scripts/kb-agent.py edit` preserves whichever marker exists automatically).
-4. **Never grant access or click approvals:** `access:*` labels (e.g. `access:gh`, `access:azure`, `access:aws:<profile>`, `access:aws-elevated:<profile>`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access`. Which items exist depends on the machine: only tools enabled by `KB_TOOLS` and available on this host are offered (see **Access Tools** below).
-5. **Never print secrets:** `~/.config/kb-agent/env` and `~/.config/kb-agent/planka.env` hold tokens/secrets (`chmod 600`). Never echo or log their contents.
+4. **Never grant access or click approvals:** `access:*` labels (e.g. `access:gh`, `access:azure`, `access:aws:<profile>`, `access:aws-elevated:<profile>`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access`. Which items exist depends on the machine: only tools listed in `[tools] enabled` (or all available when empty) are offered (see **Access Tools** below).
+5. **Never print secrets:** `~/.config/kb-agent/config.toml` (the `[secrets]` section) and `~/.config/kb-agent/planka.env` hold tokens/secrets (`chmod 600`). Never echo or log their contents. A legacy `~/.config/kb-agent/env` is only a fallback.
 
 ## Operating the Board (`scripts/kb-agent.py`)
 
-Always prefer the bundled helper CLI (it loads `PLANKA_API_KEY` from `~/.config/kb-agent/env` silently and enforces all safety guardrails in code):
+Always prefer the bundled helper CLI (it loads `[secrets] planka_api_key` from `~/.config/kb-agent/config.toml` silently, falling back to the legacy env file, and enforces all safety guardrails in code):
 
 ```bash
 KB=~/workspace/kb-agent/skills/kb-agent/scripts/kb-agent.py  # adjust if installed elsewhere
@@ -88,15 +88,15 @@ $KB delete <card_id>
 
 ## Board & Columns (Planka v2)
 
-`scripts/kb-agent.py` resolves the board, lists, and labels dynamically from `~/.config/kb-agent/env` (defaulting to the board matching `KB_TRIGGER_LABEL`, else `Agy`), so it works across Linux and macOS installations without hardcoded IDs.
+`scripts/kb-agent.py` resolves the board, lists, and labels dynamically from `~/.config/kb-agent/config.toml` (defaulting to the board matching `[board] trigger_label`, else `Agy`), so it works across Linux and macOS installations without hardcoded IDs.
 
-- **UI / API:** `PLANKA_URL` from `~/.config/kb-agent/env` (API at `/api` via `X-Api-Key`). Never assume a host or port; the bridge derives it from `KB_PUBLIC_URL` (default `http://localhost:8787/board`) and it can point to a remote Planka.
+- **UI / API:** the Planka URL from `[runtime] public_url` + `/board` (API at `/api` via `X-Api-Key`). Never assume a host or port; the bridge derives it from `[runtime] public_url` (default `http://localhost:8787/board`) and it can point to a remote Planka.
 - **Bot user:** `BOT_USERNAME` (board `editor` role — handles moves, checklists, labels, attachments, and comments)
 - **Local hosting only:** `~/workspace/kb-agent/planka/docker-compose.yml` (`planka` + `planka-postgres` on `127.0.0.1:5433`). Only relevant when Planka runs on this machine; a remote board has no local compose stack to manage.
 
 | Order | List | Role |
 | :---: | :--- | :--- |
-| 1 | Backlog | **Parked / drafts** — ignored by the bridge even with the trigger label until moved out (`KB_BACKLOG_BUCKET`) |
+| 1 | Backlog | **Parked / drafts** — ignored by the bridge even with the trigger label until moved out (`[board] backlog_bucket`) |
 | 2 | To-Do | Ready / queued (`⏳ Queued` if 2 slots busy) |
 | 3 | Need Action | Blocked mid-run (Q&A, `/setup`, access request, or failure) |
 | 4 | Doing | Actively running (30s progress updates) |
@@ -127,7 +127,7 @@ $KB delete <card_id>
   ~/workspace/kb-agent/run.sh
   ```
 - **Editing `bridge.py`, `providers/*.py`, or `tools/*.py`** triggers graceful drain + exit `3`, and systemd restarts automatically.
-- **Access Tools (`tools/`):** each external CLI or credential source is one module (`tools/gh.py`, `tools/azure.py`, `tools/aws.py` for `aws` and `aws-elevated`) built on `AccessTool`. Set `KB_TOOLS=gh,aws,...` in `~/.config/kb-agent/env` to limit which tools this machine offers; unset = every tool whose `available()` check passes (e.g. `gh` on PATH, `~/.azure` present, AWS profiles found). Tools only control what agents may request and what credentials a run receives. They don't install anything, and the agent image (`agent/Dockerfile`) ships all of its CLIs regardless. To add a tool: create `tools/<name>.py`, register it in `_tool_classes()` in `tools/__init__.py`, and add it to `KB_TOOLS` if you restrict the list.
+- **Access Tools (`tools/`):** each external CLI or credential source is one module (`tools/gh.py`, `tools/azure.py`, `tools/aws.py` for `aws` and `aws-elevated`) built on `AccessTool`. Set `[tools] enabled = ["gh", "aws"]` in `~/.config/kb-agent/config.toml` to limit which tools this machine offers; unset/empty = every tool whose `available()` check passes (e.g. `gh` on PATH, `~/.azure` present, AWS profiles found). Tools only control what agents may request and what credentials a run receives. They don't install anything, and the agent image (`agent/Dockerfile`) ships all of its CLIs regardless. To add a tool: create `tools/<name>.py`, register it in `_tool_classes()` in `tools/__init__.py`, and add it to `[tools] enabled` if you restrict the list.
 - **Backup Planka DB** (local hosting only; for a remote board, run the equivalent on the host that runs Planka, or ask the user):
   ```bash
   docker exec planka-postgres pg_dump -U postgres planka | gzip > planka-$(date +%F).sql.gz

@@ -46,6 +46,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from providers import find_missing_executables
+from config import config_path, legacy_env_path, load_config_env
 from planka_stack import PLANKA_HOST, PLANKA_PORT, bring_up as bring_up_planka, is_planka_path, upstream_target
 from providers import (
     AgentProvider,
@@ -89,11 +90,15 @@ from ui import (
     read_editable_settings,
     read_log_tail,
     task_dir_conflicts_active,
-    update_env_file,
+    update_config_file,
 )
 
-ENV = dict(os.environ)
-ENV_FILE_PATH = Path(ENV.get("KB_ENV_FILE", "~/.config/kb-agent/env")).expanduser()
+# TOML is authoritative; ambient env fills gaps; the legacy env file is a fallback.
+ENV = load_config_env()
+CONFIG_FILE_PATH = config_path(ENV)
+ENV_FILE_PATH = legacy_env_path(ENV)
+# Child processes keep today's systemd behaviour (secrets included).
+os.environ.update(ENV)
 START_TIME = time.time()
 
 BOARD_NAME = ENV.get("KB_BOARD_PROVIDER", "planka")
@@ -1067,7 +1072,7 @@ _CHECKLIST_ITEM_RE = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.+?)\s*$")
 _ATTACH_LINE_RE = re.compile(r"^\s*ATTACH:\s*(.+?)\s*$")
 
 ATTACHMENTS_DIR_NAME = ".kanban-attachments"
-MAX_ATTACHMENT_BYTES = int(os.environ.get("KB_MAX_ATTACHMENT_MB", "25")) * 1024 * 1024
+MAX_ATTACHMENT_BYTES = int(ENV.get("KB_MAX_ATTACHMENT_MB", "25")) * 1024 * 1024
 _FORBIDDEN_ATTACH_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".kdbx")
 _FORBIDDEN_ATTACH_NAMES = {".env", ".netrc", "credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
 
@@ -1835,7 +1840,7 @@ def first_paragraph(md_text: str) -> str:
 
 class ProxyHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    _ctx = ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE") or None)
+    _ctx = ssl.create_default_context(cafile=ENV.get("SSL_CERT_FILE") or None)
 
     def _proxy(self):
         auth = self.headers.get("Authorization", "")
@@ -3117,7 +3122,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ecc/status":
             return self._send_json(200, ecc.status(ENV))
         if path == "/api/status":
-            settings = read_editable_settings(ENV_FILE_PATH, ENV)
+            settings = read_editable_settings(CONFIG_FILE_PATH, ENV)
             return self._send_json(
                 200,
                 {
@@ -3132,6 +3137,7 @@ class Handler(BaseHTTPRequestHandler):
                     "active_jobs": active_jobs(),
                     "repos": sorted(discover_repos()),
                     "planka_url": ENV.get("PLANKA_URL", "http://localhost:8787/board"),
+                    "config_path": str(CONFIG_FILE_PATH),
                     "env_path": str(ENV_FILE_PATH),
                     "pricing": get_pricing_overview(ENV, settings),
                 },
@@ -3147,9 +3153,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/tools":
             return self._send_json(200, describe_access_tools(ENV))
         if path == "/api/settings":
-            return self._send_json(200, read_editable_settings(ENV_FILE_PATH, ENV))
+            return self._send_json(200, read_editable_settings(CONFIG_FILE_PATH, ENV))
         if path == "/api/settings/meta":
-            return self._send_json(200, get_settings_meta(ENV_FILE_PATH, ENV))
+            return self._send_json(200, get_settings_meta(CONFIG_FILE_PATH, ENV))
         if path == "/api/models":
             qs = urllib.parse.parse_qs(parsed.query)
             q = (qs.get("q") or [""])[0]
@@ -3221,8 +3227,8 @@ class Handler(BaseHTTPRequestHandler):
                 raw_settings = data.get("settings") if isinstance(data, dict) else None
                 if not isinstance(raw_settings, dict):
                     raise ValueError("Expected JSON object with 'settings'")
-                old_settings = read_editable_settings(ENV_FILE_PATH, ENV)
-                updated = update_env_file(ENV_FILE_PATH, raw_settings)
+                old_settings = read_editable_settings(CONFIG_FILE_PATH, ENV)
+                updated = update_config_file(CONFIG_FILE_PATH, raw_settings)
                 ENV.update(updated)
                 changed = [
                     key for key, value in updated.items()
@@ -3515,6 +3521,12 @@ def snapshot_mtimes() -> dict[Path, float]:
 def main() -> None:
     global BOARD, AGENT
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if not CONFIG_FILE_PATH.is_file() and ENV_FILE_PATH.is_file():
+        log.warning(
+            "using legacy env config %s; run install.sh or migrate_to_toml.py to create %s",
+            ENV_FILE_PATH,
+            CONFIG_FILE_PATH,
+        )
     TASKS_ROOT.mkdir(parents=True, exist_ok=True)
     REPOS_ROOT.mkdir(parents=True, exist_ok=True)
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -3525,13 +3537,13 @@ def main() -> None:
         required.append(ENV.get("KB_CONTAINER_CLI") or "docker")
     for exe in find_missing_executables(required):
         log.error(
-            "required executable not found: %s (cards will fail until it is installed or its path is set in ~/.config/kb-agent/env)",
+            "required executable not found: %s (cards will fail until it is installed or its path is set in ~/.config/kb-agent/config.toml)",
             exe,
         )
 
     if BOARD_NAME == "planka":
         try:
-            ENV.update(bring_up_planka(ENV_FILE_PATH))
+            ENV.update(bring_up_planka(CONFIG_FILE_PATH))
         except Exception:
             log.exception("Planka setup failed")
             raise SystemExit(1)
@@ -3541,7 +3553,7 @@ def main() -> None:
     proxy = None
     if AGENT.needs_auth_proxy:
         if not CLAUDE_OAUTH_TOKEN:
-            log.error("CLAUDE_OAUTH_TOKEN missing from env file; auth proxy will return 401")
+            log.error("CLAUDE_OAUTH_TOKEN missing from config.toml; auth proxy will return 401")
         proxy = ThreadingHTTPServer(("0.0.0.0", PROXY_PORT), ProxyHandler)
         threading.Thread(target=proxy.serve_forever, daemon=True).start()
 

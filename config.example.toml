@@ -1,0 +1,183 @@
+# kb-agent configuration (the only file you edit).
+#
+# Copy this file to ~/.config/kb-agent/config.toml, then keep it private:
+#   chmod 700 ~/.config/kb-agent && chmod 600 ~/.config/kb-agent/config.toml
+#
+# Native TOML types are used: numbers are unquoted, booleans are true/false,
+# list settings are arrays, and JSON settings stay quoted strings. Secret
+# values live in [secrets] and are never printed by the console or tools.
+#
+# PLANKA_URL is derived at load time from [runtime] public_url (plus /board);
+# it is intentionally not stored in this file. Unknown keys can be kept under
+# [extra] and are passed through unchanged for backward compatibility.
+
+config_version = 1
+
+[runtime]
+# 'agy', 'claude', or 'opencode'.
+agent_provider = "agy"
+# Board integration backend.
+board_provider = "planka"
+# Maximum number of task directories running at once (1-16).
+max_concurrent = 2
+# Per-run wall-clock timeout (30-86400 seconds).
+run_timeout = 3600
+# Park cards in Need Action when a run's workspace cannot be inferred.
+require_intake = true
+# 'auto' uses notify-send when available; 'off' disables desktop popups.
+notify = "auto"
+# Largest inbound/outbound card attachment accepted (1-1024 MB).
+max_attachment_mb = 25
+# How often the bridge reconciles board cards (5-3600 seconds).
+reconcile_every = 60
+# Optional CA bundle path used for outbound TLS requests.
+ssl_cert_file = ""
+# Lockout-risk: set these before first start; the console will not edit them.
+port = 8787
+bind = "127.0.0.1"
+public_url = "http://localhost:8787"
+
+[models]
+# Comma-separated OpenCode fallback list, tried in order.
+opencode = ["openrouter/anthropic/claude-haiku-5.5"]
+# Optional --agent name passed to opencode.
+opencode_agent = ""
+# Path or command name for the opencode binary.
+opencode_bin = "opencode"
+# Model used by built-in general/explore subagents.
+worker = "openrouter/mistralai/devstral-2512"
+# Read-only reviewer subagent; blank falls back to the worker/parent model.
+reviewer = ""
+# Orchestrator model(s); blank uses the provider default.
+orchestrator = []
+# Auditor model(s); comma-separated fallbacks.
+auditor = []
+# Agy model fallback list.
+agy = []
+# Agy reasoning effort: "", "minimal", "low", "medium", "high", or "max".
+agy_effort = ""
+# Disable slash commands/skills in agy runs.
+agy_disable_slash_commands = false
+# Path or command name for the agy binary (blank auto-detects).
+agy_bin = ""
+# Claude Code fallback list.
+claude = []
+# Blank auto-detects claude on PATH or ~/.local/bin/claude.
+claude_bin = ""
+# Directory mounted into the Claude container as skills.
+skills_dir = ""
+# Optional opencode.json config file path.
+opencode_config = ""
+
+[board]
+# Label that starts a run.
+trigger_label = "agy"
+# Planka board bot user.
+bot_username = "agy"
+# Prefix used on bot comments.
+bot_marker = ""
+# Cards here stay parked until moved out.
+backlog_bucket = "backlog"
+# Plan-first parking column.
+planning_bucket = "planning"
+# Finished runs and clean audits land here.
+pending_bucket = "pending"
+# Manual audit trigger column.
+audit_bucket = "auditing"
+# Plan-first gate label.
+plan_first_label = "plan-first"
+# Orchestrator mode label.
+orchestrator_label = "orchestrator"
+# Escape-hatch label.
+just_do_it_label = "just-do-it"
+# Initial Planka board name.
+planka_board_name = "General"
+# First-time Planka setup values, read once when the database is created.
+# May stay blank if the Planka database already exists.
+planka_admin_email = ""
+planka_admin_name = "Admin"
+planka_admin_username = "admin"
+# URL Planka calls for card webhooks; blank uses http://127.0.0.1:<port>/planka.
+planka_webhook_url = ""
+
+[tools]
+# Access tools to expose: "gh", "azure", "aws", "aws-elevated".
+# An empty array means every tool whose prerequisites exist.
+enabled = []
+# AWS profiles exposed by the aws access tool.
+aws_readonly_profiles = []
+# Blank auto-detects the ap AWS profile helper.
+ap_bin = ""
+
+[paths]
+# Root directory for per-card task directories.
+tasks_root = "~/workspace/kanban-tasks"
+# Directory for logs, reports, and runtime state.
+state_root = "~/.local/share/kb-agent"
+# Directory scanned for repos (repos_root/*/.git).
+repos_root = "~/workspace/kb-agent/repos"
+# Extra repositories as "name=path" entries.
+extra_repos = []
+# Share CARGO_TARGET_DIR across worktrees to speed up Rust builds.
+share_cargo_target = true
+# Where console prompt overrides are stored.
+prompts_file = "~/.local/share/kb-agent/prompt-overrides.json"
+
+[containers]
+# Container CLI: "docker" or "nerdctl".
+cli = "docker"
+# "docker" (isolated container + auth proxy) or "host".
+claude_mode = "docker"
+# Container image used for Claude Code runs.
+agent_image = "kb-agent:latest"
+# Maximum agent turns per Claude Code run (1-10000).
+max_turns = 100
+# Local OAuth proxy port used by containerized Claude runs.
+proxy_port = 8788
+# Optional externally reachable auth proxy URL.
+proxy_url = ""
+# "host" on Linux/rootless; "bridge" on macOS/Docker Desktop.
+docker_net = "host"
+# Optional container user/group mapping.
+docker_user = ""
+
+[ecc]
+# ECC pack: "off", "curated", or "all".
+ecc = "off"
+# ECC package version to install.
+ecc_version = "2.2.3"
+# Optional unpacked ECC package root.
+ecc_root = ""
+# Optional expected sha256 of the ECC tarball.
+ecc_sha256 = ""
+
+[pricing]
+# Catalog refresh timeout when the Settings page loads (1-60s).
+catalog_timeout = 10.0
+# OpenRouter-compatible catalog URL; set to "off" to disable pricing fetches.
+url = "https://openrouter.ai/api/v1/models"
+# How long cached pricing is considered fresh (0-2592000s).
+cache_ttl = 21600
+# JSON object: {"model-name": [input, output, cache_read, cache_write]}.
+model_pricing = ""
+
+[secrets]
+# Values here are private. Leave a value empty to disable it.
+webhook_secret = ""
+planka_db_password = ""
+planka_secret_key = ""
+planka_api_key = ""
+planka_bot_api_key = ""
+planka_admin_password = ""
+claude_oauth_token = ""
+openrouter_api_key = ""
+# Inline JSON merged into opencode's headless config (may contain API keys).
+opencode_config_content = ""
+teams_webhook_url = ""
+bot_token = ""
+bot_password = ""
+vikunja_token = ""
+
+# [extra]
+# Unknown legacy keys are preserved here under their original names, for
+# example: SOME_OLD_KEY = "value"

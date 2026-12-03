@@ -14,6 +14,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Iterable
 
+import config as config_mod
+from config import ConfigError
 from providers import (
     _count_pricing_models,
     _load_openrouter_pricing,
@@ -38,84 +40,42 @@ _ALLOWED_ACCESS_TOOLS = {"gh", "azure", "aws", "aws-elevated"}
 _ECC_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _SAFE_SESSION_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
-_ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 
 
-def _strip_quotes(val: str) -> str:
-    s = val.strip()
-    if s.startswith('"'):
-        # Find the closing quote, honoring backslash escapes, then ignore any
-        # trailing whitespace/comment after it.
-        i = 1
-        while i < len(s):
-            if s[i] == "\\":
-                i += 2
-                continue
-            if s[i] == '"':
-                inner = s[1:i]
-                # _format_env_value escapes backslashes and double quotes.
-                return re.sub(r'\\(["\\])', r"\1", inner)
-            i += 1
-    elif s.startswith("'"):
-        end = s.find("'", 1)
-        if end != -1:
-            return s[1:end]
-    # Unquoted values may be followed by an inline comment: KEY=value   # note
-    return re.split(r"\s+#", s, maxsplit=1)[0].strip()
-
-
-def _format_env_value(val: str) -> str:
-    s = val.strip()
-    if any(ch in s for ch in (" ", "#", '"', "'")):
-        escaped = s.replace("\\", "\\\\").replace('"', '\\"')
-        return f'"{escaped}"'
-    return s
-
-
-def _read_env_file_values(env_path: Path) -> dict[str, str]:
-    """Parse simple KEY=VALUE lines from env_path; later entries win."""
-    values: dict[str, str] = {}
-    if not env_path.is_file():
-        return values
+def _read_config_values(config_path: Path) -> dict[str, str]:
+    """Read the flat KEY=value view of config.toml; missing files yield {}."""
     try:
-        lines = env_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return values
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        m = _ENV_LINE_RE.match(line)
-        if not m:
-            continue
-        values[m.group(1)] = _strip_quotes(m.group(2))
-    return values
+        return config_mod.read_config_values(Path(config_path))
+    except (OSError, ValueError, ConfigError):
+        return {}
 
 
-def read_editable_settings(env_path: Path, env: dict[str, str]) -> dict[str, str]:
-    """Read only allowlisted non-secret settings from env_path (falling back to env)."""
+def read_editable_settings(config_path: Path, env: dict[str, str]) -> dict[str, str]:
+    """Read only allowlisted non-secret settings from config.toml (falling back to env)."""
     out = {k: str(env.get(k, "") or "").strip() for k in EDITABLE_SETTINGS_KEYS}
-    for key, val in _read_env_file_values(env_path).items():
+    for key, val in _read_config_values(config_path).items():
         if key in out:
             out[key] = val
     return out
 
 
-def read_settings_values(env_path: Path, env: dict[str, str]) -> dict[str, str]:
-    """Read every non-secret setting (editable + read-only) from env_path over env.
+def read_settings_values(config_path: Path, env: dict[str, str]) -> dict[str, str]:
+    """Read every non-secret setting (editable + read-only) from config.toml over env.
 
-    Secret values are never included. ``KB_ENV_FILE`` and ``PLANKA_URL`` are
-    special-cased because they are derived rather than literal env entries.
+    Secret values are never included. ``KB_CONFIG_FILE``, ``KB_ENV_FILE``, and
+    ``PLANKA_URL`` are special-cased because they are derived rather than literal
+    config entries.
     """
     out = {
         s.key: str(env.get(s.key, "") or "").strip()
         for s in SETTINGS
         if not s.secret
     }
-    for key, val in _read_env_file_values(env_path).items():
+    for key, val in _read_config_values(config_path).items():
         if key in out:
             out[key] = val
-    out["KB_ENV_FILE"] = str(env_path)
+    out["KB_CONFIG_FILE"] = str(config_path)
+    out["KB_ENV_FILE"] = str(config_mod.legacy_env_path())
     planka_url = out.get("PLANKA_URL", "").strip()
     if not planka_url:
         base_url = (
@@ -127,23 +87,24 @@ def read_settings_values(env_path: Path, env: dict[str, str]) -> dict[str, str]:
     return out
 
 
-def secret_status(env_path: Path, env: dict[str, str]) -> dict[str, bool]:
+def secret_status(config_path: Path, env: dict[str, str]) -> dict[str, bool]:
     """Return {secret_key: is_set}; secret values are never returned."""
     values = {
         s.key: str(env.get(s.key, "") or "").strip() for s in SECRET_SETTINGS
     }
-    for key, val in _read_env_file_values(env_path).items():
+    for key, val in _read_config_values(config_path).items():
         if key in values:
             values[key] = val
     return {key: bool(val.strip()) for key, val in values.items()}
 
 
-def get_settings_meta(env_path: Path, env: dict[str, str]) -> dict[str, Any]:
+def get_settings_meta(config_path: Path, env: dict[str, str]) -> dict[str, Any]:
     """Return the console settings payload: values, secret status, and restart keys."""
     return {
-        "env_path": str(env_path),
-        "values": read_settings_values(env_path, env),
-        "secrets": secret_status(env_path, env),
+        "env_path": str(config_mod.legacy_env_path()),
+        "config_path": str(config_path),
+        "values": read_settings_values(config_path, env),
+        "secrets": secret_status(config_path, env),
         "restart_keys": sorted(RESTART_REQUIRED_KEYS),
     }
 
@@ -305,42 +266,19 @@ def validate_settings_updates(raw: dict[str, Any]) -> dict[str, str]:
     return updates
 
 
-def update_env_file(env_path: Path, raw_updates: dict[str, Any]) -> dict[str, str]:
-    """Update allowlisted keys in env_path while preserving comments, order, and secrets."""
+def update_config_file(config_path: Path, raw_updates: dict[str, Any]) -> dict[str, str]:
+    """Validate and persist editable settings into config.toml.
+
+    Secrets and read-only values are rejected by ``validate_settings_updates``;
+    ``config.update_config`` rewrites the sectioned TOML atomically (0600).
+    """
     updates = validate_settings_updates(raw_updates)
-    env_path.parent.mkdir(parents=True, exist_ok=True)
-    existing_lines: list[str] = []
-    if env_path.is_file():
-        existing_lines = env_path.read_text(encoding="utf-8", errors="replace").splitlines()
-
-    seen: set[str] = set()
-    new_lines: list[str] = []
-    for line in existing_lines:
-        m = _ENV_LINE_RE.match(line)
-        if m and m.group(1) in updates:
-            key = m.group(1)
-            seen.add(key)
-            new_lines.append(f"{key}={_format_env_value(updates[key])}")
-        else:
-            new_lines.append(line)
-
-    for key in EDITABLE_SETTINGS_KEYS:
-        if key in updates and key not in seen:
-            new_lines.append(f"{key}={_format_env_value(updates[key])}")
-
-    content = "\n".join(new_lines) + ("\n" if new_lines else "")
-    tmp_path = env_path.with_suffix(".tmp")
-    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, content.encode("utf-8"))
-    finally:
-        os.close(fd)
-    os.replace(tmp_path, env_path)
-    try:
-        os.chmod(env_path, 0o600)
-    except OSError:
-        pass
+    config_mod.update_config(Path(config_path), updates)
     return updates
+
+
+# Back-compat for callers that still use the old name.
+update_env_file = update_config_file
 
 
 def get_pricing_overview(env: dict[str, str], settings: dict[str, str]) -> dict[str, Any]:

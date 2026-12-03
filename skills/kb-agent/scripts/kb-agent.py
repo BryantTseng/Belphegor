@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Safe CLI for operating the local Planka v2 kanban board from agent sessions.
 
-Reads PLANKA_URL and PLANKA_API_KEY directly from ~/.config/kb-agent/env (never prints
-secrets). Enforces the kb-agent safety guardrails in code:
+Reads PLANKA_URL and PLANKA_API_KEY directly from ~/.config/kb-agent/config.toml
+(never prints secrets), falling back to the legacy ~/.config/kb-agent/env file.
+Enforces the kb-agent safety guardrails in code:
   - Refuses to add/remove `access:*` or `session:*` labels.
   - Refuses to post `approve` / `deny` comments.
   - Preserves `<!-- <provider>-session:... -->` footers when editing card descriptions.
@@ -13,26 +14,71 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-ENV_PATH = Path.home() / ".config/kb-agent/env"
+CONFIG_PATH = Path(
+    os.environ.get("KB_CONFIG_FILE", "~/.config/kb-agent/config.toml")
+).expanduser()
+LEGACY_ENV_PATH = Path.home() / ".config/kb-agent/env"
 SESSION_TAG_RE = re.compile(r"\n*<!--\s*(?:agy|claude|opencode|kanban)-session:([A-Za-z0-9._-]+)\s*-->\s*$")
 APPROVE_RE = re.compile(r"^\s*(approve|deny)\b", re.I)
 
 
-def load_env() -> dict[str, str]:
-    if not ENV_PATH.exists():
-        raise SystemExit(f"Config file not found: {ENV_PATH}")
+def _load_toml(path: Path) -> dict[str, str]:
+    """Flatten the sectioned kb-agent config into the KEY=value view."""
+    if not path.exists():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    runtime = data.get("runtime") or {}
+    board = data.get("board") or {}
+    secrets = data.get("secrets") or {}
+    derived = data.get("derived") or {}
     out: dict[str, str] = {}
-    for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
+    for key, value in (
+        ("PLANKA_URL", derived.get("planka_url") or runtime.get("planka_url")),
+        ("KB_PUBLIC_URL", runtime.get("public_url")),
+        ("KB_PORT", runtime.get("port")),
+        ("PLANKA_API_KEY", secrets.get("planka_api_key")),
+        ("KB_TRIGGER_LABEL", board.get("trigger_label")),
+        ("KB_PENDING_BUCKET", board.get("pending_bucket")),
+        ("KB_AUDIT_BUCKET", board.get("audit_bucket")),
+    ):
+        if value not in (None, ""):
+            out[key] = str(value)
+    public = out.get("KB_PUBLIC_URL", "").rstrip("/")
+    if public and "PLANKA_URL" not in out:
+        out["PLANKA_URL"] = public + "/board"
+    return out
+
+
+def _load_legacy_env(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    out: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             out[k.strip()] = v.strip().strip("'\"")
+    return out
+
+
+def load_env() -> dict[str, str]:
+    out = _load_legacy_env(LEGACY_ENV_PATH)
+    out.update(_load_toml(CONFIG_PATH))
+    if not out:
+        raise SystemExit(
+            f"Config file not found: {CONFIG_PATH} (legacy fallback: {LEGACY_ENV_PATH})"
+        )
     return out
 
 
@@ -44,7 +90,7 @@ class PlankaClient:
         self.trigger_label = env.get("KB_TRIGGER_LABEL", "agy")
         self.bridge_port = int(env.get("KB_PORT", "8787"))
         if not self.api_key:
-            raise SystemExit("PLANKA_API_KEY is missing in ~/.config/kb-agent/env")
+            raise SystemExit(f"PLANKA_API_KEY is missing in {CONFIG_PATH}")
 
     def req(self, method: str, path: str, body=None):
         r = urllib.request.Request(
