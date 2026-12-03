@@ -1,4 +1,4 @@
-"""Schema for every non-secret kb-agent setting.
+"""Schema for every non-secret kb-agent config setting.
 
 This module is intentionally dependency-free (stdlib only, no project imports) so
 both the bridge/UI layer and the server-rendered console page can import it
@@ -21,7 +21,7 @@ from typing import Any
 
 @dataclass(frozen=True)
 class Setting:
-    """One configurable environment variable."""
+    """One configurable setting."""
 
     key: str
     label: str
@@ -50,8 +50,8 @@ SETTINGS_GROUPS: tuple[tuple[str, str, str], ...] = (
     ("containers", "Containers & Proxy", "Docker/nerdctl execution and auth proxy settings."),
     ("ecc", "ECC", "Optional ECC harness pack selection and integrity settings."),
     ("pricing", "Pricing & Catalog", "Model catalog refresh and pricing overrides."),
-    ("secrets", "Secrets", "Secret values are never displayed; edit them in the env file."),
-    ("derived", "Derived & Setup", "Values derived from the environment or setup wizard."),
+    ("secrets", "Secrets", "Secret values are never displayed; edit them in config.toml."),
+    ("derived", "Derived & Setup", "Values derived from the config or setup wizard."),
 )
 
 
@@ -420,9 +420,14 @@ SETTINGS: tuple[Setting, ...] = (
 
     # --- Derived & Setup (read-only) ------------------------------------
     Setting(
-        "KB_ENV_FILE", "Env File", "derived", "path",
+        "KB_CONFIG_FILE", "Config File", "derived", "path",
+        default="~/.config/kb-agent/config.toml", read_only=True,
+        help="Active TOML configuration file.",
+    ),
+    Setting(
+        "KB_ENV_FILE", "Legacy Env File", "derived", "path",
         default="~/.config/kb-agent/env", read_only=True,
-        help="Active configuration file.",
+        help="Legacy env fallback; only read when config.toml is absent.",
     ),
     Setting(
         "PLANKA_URL", "Planka URL", "derived", "url",
@@ -503,3 +508,149 @@ def settings_meta() -> dict[str, Any]:
             for s in SETTINGS
         ],
     }
+
+
+# ---------------------------------------------------------------------------
+# TOML mapping helpers
+# ---------------------------------------------------------------------------
+
+# A handful of settings read better under a shorter/native TOML key. Everything
+# else maps mechanically: ``KB_MAX_CONCURRENT`` -> ``[runtime] max_concurrent``.
+TOML_KEY_OVERRIDES: dict[str, tuple[str, str]] = {
+    "KB_TOOLS": ("tools", "enabled"),
+    "KB_REPOS": ("paths", "extra_repos"),
+    "KB_PUBLIC_URL": ("runtime", "public_url"),
+    "KB_BIND": ("runtime", "bind"),
+    "KB_AGENT_PROVIDER": ("runtime", "agent_provider"),
+    "KB_BOARD_PROVIDER": ("runtime", "board_provider"),
+    "KB_OPENCODE_MODEL": ("models", "opencode"),
+    "KB_AGY_MODEL": ("models", "agy"),
+    "KB_CLAUDE_MODEL": ("models", "claude"),
+    "KB_WORKER_MODEL": ("models", "worker"),
+    "KB_REVIEWER_MODEL": ("models", "reviewer"),
+    "KB_ORCHESTRATOR_MODEL": ("models", "orchestrator"),
+    "KB_AUDITOR_MODEL": ("models", "auditor"),
+    "KB_OPENCODE_AGENT": ("models", "opencode_agent"),
+    "KB_OPENCODE_BIN": ("models", "opencode_bin"),
+    "KB_CONTAINER_CLI": ("containers", "cli"),
+    "KB_CLAUDE_MODE": ("containers", "claude_mode"),
+    "KB_AGENT_IMAGE": ("containers", "agent_image"),
+    "KB_PRICING_URL": ("pricing", "url"),
+    "KB_PRICING_CACHE_TTL": ("pricing", "cache_ttl"),
+    "KB_MODEL_CATALOG_TIMEOUT": ("pricing", "catalog_timeout"),
+    "KB_MODEL_PRICING": ("pricing", "model_pricing"),
+    "KB_AWS_READONLY_PROFILES": ("tools", "aws_readonly_profiles"),
+}
+
+
+def toml_section_for(key: str) -> str | None:
+    """Return the TOML section for an env-style setting key.
+
+    Derived settings are never persisted, so they return ``None``. Secret
+    settings always live in the ``[secrets]`` table, regardless of the group
+    they are declared in.
+    """
+    setting = SETTINGS_BY_KEY.get(key)
+    if setting is None or setting.group == "derived":
+        return None
+    if setting.secret:
+        return "secrets"
+    return setting.group
+
+
+def toml_key_for(key: str) -> str | None:
+    """Return the TOML key for an env-style setting key (``None`` if derived)."""
+    setting = SETTINGS_BY_KEY.get(key)
+    if setting is None or setting.group == "derived":
+        return None
+    override = TOML_KEY_OVERRIDES.get(key)
+    if override is not None:
+        return override[1]
+    lowered = key.lower()
+    if lowered.startswith("kb_"):
+        lowered = lowered[3:]
+    return lowered
+
+
+SETTINGS_BY_TOML: dict[tuple[str, str], Setting] = {}
+for _setting in SETTINGS:
+    _section = toml_section_for(_setting.key)
+    _toml_key = toml_key_for(_setting.key)
+    if _section is None or _toml_key is None:
+        continue
+    SETTINGS_BY_TOML[(_section, _toml_key)] = _setting
+del _setting, _section, _toml_key
+
+
+def env_key_for_toml(section: str, key: str) -> str | None:
+    """Reverse lookup: ``[section] key`` -> env-style setting key."""
+    setting = SETTINGS_BY_TOML.get((section, key))
+    return setting.key if setting is not None else None
+
+
+def setting_toml_type(setting: Setting) -> str:
+    """Return the native TOML value type used for ``setting``."""
+    if setting.kind in ("int", "float"):
+        return "number"
+    if setting.kind == "bool":
+        return "bool"
+    if setting.kind in ("list", "models"):
+        return "array"
+    if setting.kind == "json":
+        return "json-string"
+    return "string"
+
+
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+_FALSE_VALUES = {"0", "false", "no", "off"}
+
+
+def encode_setting_value(setting: Setting, raw: str) -> object:
+    """Encode a raw env-style string as a native TOML value."""
+    kind = setting.kind
+    if kind == "int":
+        try:
+            return int(str(raw).strip())
+        except (TypeError, ValueError):
+            raise ValueError(f"{setting.key}: expected an integer") from None
+    if kind == "float":
+        try:
+            return float(str(raw).strip())
+        except (TypeError, ValueError):
+            raise ValueError(f"{setting.key}: expected a number") from None
+    if kind == "bool":
+        text = str(raw).strip().lower()
+        if text in _TRUE_VALUES:
+            return True
+        if text in _FALSE_VALUES:
+            return False
+        raise ValueError(f"{setting.key}: expected a boolean")
+    if kind in ("list", "models"):
+        return [part.strip() for part in str(raw).split(",") if part.strip()]
+    if kind == "json":
+        # Keep JSON blobs (and secret config) byte-for-byte as a TOML string.
+        return raw
+    return str(raw)
+
+
+def decode_setting_value(setting: Setting, value: object) -> str:
+    """Decode a native TOML value back to its env-style string form."""
+    kind = setting.kind
+    if kind == "int":
+        return str(int(value))
+    if kind == "float":
+        number = float(value)
+        if number.is_integer():
+            return str(int(number))
+        return repr(number)
+    if kind == "bool":
+        if isinstance(value, str):
+            return "1" if value.strip().lower() in _TRUE_VALUES else "0"
+        return "1" if bool(value) else "0"
+    if kind in ("list", "models"):
+        if isinstance(value, (list, tuple)):
+            return ",".join(str(part) for part in value)
+        return str(value)
+    if kind == "json":
+        return str(value)
+    return str(value)

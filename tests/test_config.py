@@ -1,0 +1,440 @@
+"""Tests for the TOML configuration loader, schema mapping, and writer."""
+
+from __future__ import annotations
+
+import os
+import stat
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import config
+import settings_schema as schema
+
+
+def mode_of(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def setting(key: str) -> schema.Setting:
+    return schema.SETTINGS_BY_KEY[key]
+
+
+class TestEnvParser(unittest.TestCase):
+    def test_quotes_comments_export_crlf_and_later_wins(self):
+        text = (
+            "export A=one\r\n"
+            'B="two words"   # trailing comment\r\n'
+            "C='three # not a comment'\r\n"
+            "D=plain  # trailing comment\r\n"
+            'E="escaped \\"quote\\" and \\\\ slash"\r\n'
+            "F=first\r\n"
+            "F=second\r\n"
+            "NOT_A_SETTING\r\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "env"
+            path.write_bytes(text.encode("utf-8"))
+            values = config.load_env_file(path)
+
+        self.assertEqual(values["A"], "one")
+        self.assertEqual(values["B"], "two words")
+        self.assertEqual(values["C"], "three # not a comment")
+        self.assertEqual(values["D"], "plain")
+        self.assertEqual(values["E"], 'escaped "quote" and \\ slash')
+        self.assertEqual(values["F"], "second")
+        self.assertNotIn("NOT_A_SETTING", values)
+
+    def test_missing_and_empty_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing"
+            empty = Path(tmp) / "empty"
+            empty.write_text("\n# comment\n", encoding="utf-8")
+            self.assertEqual(config.load_env_file(missing), {})
+            self.assertEqual(config.load_env_file(empty), {})
+
+    def test_empty_values_and_spacing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "env"
+            path.write_text("  KEY = value  \nEMPTY=\n", encoding="utf-8")
+            values = config.load_env_file(path)
+        self.assertEqual(values["KEY"], "value")
+        self.assertEqual(values["EMPTY"], "")
+
+
+class TestTypeMapping(unittest.TestCase):
+    def test_toml_types(self):
+        expected = {
+            "KB_MAX_CONCURRENT": "number",
+            "KB_MODEL_CATALOG_TIMEOUT": "number",
+            "KB_REQUIRE_INTAKE": "bool",
+            "KB_TOOLS": "array",
+            "KB_OPENCODE_MODEL": "array",
+            "KB_MODEL_PRICING": "json-string",
+            "KB_PUBLIC_URL": "string",
+        }
+        for key, kind in expected.items():
+            with self.subTest(key=key):
+                self.assertEqual(schema.setting_toml_type(setting(key)), kind)
+
+    def test_int_float_bool(self):
+        int_setting = setting("KB_MAX_CONCURRENT")
+        self.assertEqual(schema.encode_setting_value(int_setting, "42"), 42)
+        self.assertEqual(schema.decode_setting_value(int_setting, 42), "42")
+        with self.assertRaises(ValueError):
+            schema.encode_setting_value(int_setting, "nope")
+
+        float_setting = setting("KB_MODEL_CATALOG_TIMEOUT")
+        self.assertEqual(schema.encode_setting_value(float_setting, "10"), 10.0)
+        self.assertEqual(schema.decode_setting_value(float_setting, 10.0), "10")
+        self.assertEqual(schema.decode_setting_value(float_setting, 10.5), "10.5")
+        with self.assertRaises(ValueError):
+            schema.encode_setting_value(float_setting, "nope")
+
+        bool_setting = setting("KB_REQUIRE_INTAKE")
+        for raw in ("1", "true", "YES", "on"):
+            self.assertIs(schema.encode_setting_value(bool_setting, raw), True)
+        for raw in ("0", "false", "NO", "off"):
+            self.assertIs(schema.encode_setting_value(bool_setting, raw), False)
+        with self.assertRaises(ValueError):
+            schema.encode_setting_value(bool_setting, "maybe")
+        self.assertEqual(schema.decode_setting_value(bool_setting, True), "1")
+        self.assertEqual(schema.decode_setting_value(bool_setting, False), "0")
+
+    def test_arrays_and_json(self):
+        tools = setting("KB_TOOLS")
+        native = schema.encode_setting_value(tools, "gh, azure,,aws")
+        self.assertEqual(native, ["gh", "azure", "aws"])
+        self.assertEqual(schema.decode_setting_value(tools, native), "gh,azure,aws")
+
+        models = setting("KB_OPENCODE_MODEL")
+        self.assertEqual(
+            schema.encode_setting_value(models, "a,b"), ["a", "b"]
+        )
+        self.assertEqual(schema.decode_setting_value(models, ["a", "b"]), "a,b")
+
+        pricing = setting("KB_MODEL_PRICING")
+        raw = '{"model": [1, 2, 3, 4]}'
+        self.assertEqual(schema.encode_setting_value(pricing, raw), raw)
+        self.assertEqual(schema.decode_setting_value(pricing, raw), raw)
+
+
+class TestSchemaMapping(unittest.TestCase):
+    def test_derived_never_persisted(self):
+        for key in (
+            "PLANKA_URL",
+            "KB_ENV_FILE",
+            "KB_CONFIG_FILE",
+            "KB_APPROVAL_BASE",
+            "PLANKA_ADMIN_EMAIL",
+            "PLANKA_ADMIN_NAME",
+            "PLANKA_ADMIN_USERNAME",
+        ):
+            with self.subTest(key=key):
+                self.assertIsNone(schema.toml_section_for(key))
+                self.assertIsNone(schema.toml_key_for(key))
+                self.assertFalse(
+                    any(s.key == key for s in schema.SETTINGS_BY_TOML.values())
+                )
+
+    def test_secrets_always_in_secrets_table(self):
+        for secret in schema.SECRET_SETTINGS:
+            with self.subTest(key=secret.key):
+                self.assertEqual(schema.toml_section_for(secret.key), "secrets")
+                key = schema.toml_key_for(secret.key)
+                self.assertEqual(schema.env_key_for_toml("secrets", key), secret.key)
+
+    def test_overrides_and_mechanical_mapping(self):
+        self.assertEqual(schema.toml_section_for("OPENROUTER_API_KEY"), "secrets")
+        self.assertEqual(schema.toml_key_for("OPENROUTER_API_KEY"), "openrouter_api_key")
+        self.assertEqual(schema.toml_section_for("KB_TOOLS"), "tools")
+        self.assertEqual(schema.toml_key_for("KB_TOOLS"), "enabled")
+        self.assertEqual(schema.toml_section_for("KB_MAX_CONCURRENT"), "runtime")
+        self.assertEqual(schema.toml_key_for("KB_MAX_CONCURRENT"), "max_concurrent")
+        self.assertEqual(schema.toml_key_for("KB_AGY_EFFORT"), "agy_effort")
+        self.assertEqual(schema.toml_key_for("SSL_CERT_FILE"), "ssl_cert_file")
+        self.assertEqual(
+            schema.env_key_for_toml("pricing", "catalog_timeout"),
+            "KB_MODEL_CATALOG_TIMEOUT",
+        )
+        self.assertIsNone(schema.env_key_for_toml("runtime", "not_a_key"))
+
+
+class TestFlattenRender(unittest.TestCase):
+    def representative_data(self) -> dict:
+        return {
+            "config_version": 1,
+            "runtime": {
+                "max_concurrent": 3,
+                "require_intake": True,
+                "public_url": "http://example:8787/",
+            },
+            "models": {"opencode": ["a", "b"]},
+            "pricing": {
+                "catalog_timeout": 10.5,
+                "model_pricing": '{"m": [1, 2]}',
+            },
+            "secrets": {"openrouter_api_key": "sk-secret"},
+            "extra": {"LEGACY_KEY": "legacy value", "QUOTED.KEY": "x"},
+        }
+
+    def test_round_trip_render_flatten(self):
+        text = config.render_config(self.representative_data())
+        self.assertTrue(text.startswith("config_version = 1\n"))
+        self.assertIn("[secrets]", text)
+        self.assertIn("[extra]", text)
+
+        parsed = tomllib.loads(text)
+        flat = config.flatten_config(parsed)
+        self.assertEqual(flat["KB_MAX_CONCURRENT"], "3")
+        self.assertEqual(flat["KB_REQUIRE_INTAKE"], "1")
+        self.assertEqual(flat["KB_PUBLIC_URL"], "http://example:8787/")
+        self.assertEqual(flat["PLANKA_URL"], "http://example:8787/board")
+        self.assertEqual(flat["KB_OPENCODE_MODEL"], "a,b")
+        self.assertEqual(flat["KB_MODEL_CATALOG_TIMEOUT"], "10.5")
+        self.assertEqual(flat["KB_MODEL_PRICING"], '{"m": [1, 2]}')
+        self.assertEqual(flat["OPENROUTER_API_KEY"], "sk-secret")
+        self.assertEqual(flat["LEGACY_KEY"], "legacy value")
+        self.assertEqual(flat["QUOTED.KEY"], "x")
+
+        self.assertEqual(config.render_config(parsed), text)
+
+    def test_render_is_deterministic_and_escapes_strings(self):
+        data = {
+            "config_version": 1,
+            "runtime": {"bind": 'a"b\\c\t'},
+            "extra": {"WEIRD.KEY": "line\nbreak"},
+        }
+        first = config.render_config(data)
+        second = config.render_config(data)
+        self.assertEqual(first, second)
+        parsed = tomllib.loads(first)
+        self.assertEqual(parsed["runtime"]["bind"], 'a"b\\c\t')
+        self.assertEqual(parsed["extra"]["WEIRD.KEY"], "line\nbreak")
+
+    def test_empty_config(self):
+        self.assertEqual(config.render_config({"config_version": 1}), "config_version = 1\n")
+
+    def test_config_version_of(self):
+        self.assertEqual(config.config_version_of({}), config.CONFIG_VERSION)
+        self.assertEqual(config.config_version_of({"config_version": 4}), 4)
+        with self.assertRaises(config.ConfigError):
+            config.config_version_of({"config_version": "nope"})
+
+
+class TestLoadConfigEnv(unittest.TestCase):
+    def test_toml_is_authoritative_and_env_fills_gaps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "config.toml"
+            env_file = root / "env"
+            config.write_config_atomic(
+                cfg,
+                config.render_config(
+                    {"config_version": 1, "runtime": {"max_concurrent": 3}}
+                ),
+            )
+            result = config.load_config_env(
+                {
+                    "KB_CONFIG_FILE": str(cfg),
+                    "KB_ENV_FILE": str(env_file),
+                    "KB_MAX_CONCURRENT": "9",
+                    "KB_RUN_TIMEOUT": "77",
+                    "UNRELATED": "x",
+                }
+            )
+        self.assertEqual(result["KB_MAX_CONCURRENT"], "3")
+        self.assertEqual(result["KB_RUN_TIMEOUT"], "77")
+        self.assertEqual(result["UNRELATED"], "x")
+        self.assertEqual(result["KB_CONFIG_FILE"], str(cfg))
+        self.assertEqual(result["KB_ENV_FILE"], str(env_file))
+
+    def test_legacy_fallback_process_env_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "config.toml"
+            env_file = root / "env"
+            env_file.write_text(
+                "KB_PORT=1111\nKB_MAX_CONCURRENT=3\n", encoding="utf-8"
+            )
+            result = config.load_config_env(
+                {
+                    "KB_CONFIG_FILE": str(cfg),
+                    "KB_ENV_FILE": str(env_file),
+                    "KB_PORT": "2222",
+                }
+            )
+        self.assertEqual(result["KB_PORT"], "2222")
+        self.assertEqual(result["KB_MAX_CONCURRENT"], "3")
+        self.assertEqual(result["KB_CONFIG_FILE"], str(cfg))
+
+    def test_missing_config_is_not_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = config.load_config_env(
+                {
+                    "KB_CONFIG_FILE": str(root / "missing.toml"),
+                    "KB_ENV_FILE": str(root / "missing.env"),
+                }
+            )
+        self.assertEqual(result["KB_CONFIG_FILE"], str(root / "missing.toml"))
+        self.assertEqual(result["KB_ENV_FILE"], str(root / "missing.env"))
+
+    def test_invalid_toml_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "config.toml"
+            cfg.write_text("[runtime\nmax_concurrent = 2\n", encoding="utf-8")
+            with self.assertRaises(config.ConfigError):
+                config.load_config_file(cfg)
+            with self.assertRaises(config.ConfigError):
+                config.load_config_env({"KB_CONFIG_FILE": str(cfg)})
+
+    def test_read_config_values_does_not_merge_environ(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "config.toml"
+            config.write_config_atomic(
+                cfg,
+                config.render_config(
+                    {"config_version": 1, "runtime": {"max_concurrent": 2}}
+                ),
+            )
+            with mock.patch.dict(os.environ, {"KB_MAX_CONCURRENT": "99"}):
+                values = config.read_config_values(cfg)
+        self.assertEqual(values["KB_MAX_CONCURRENT"], "2")
+
+    def test_path_overrides(self):
+        custom = {"KB_CONFIG_FILE": "~/custom.toml", "KB_ENV_FILE": "~/custom.env"}
+        self.assertEqual(
+            config.config_path(custom), Path("~/custom.toml").expanduser()
+        )
+        self.assertEqual(
+            config.legacy_env_path(custom), Path("~/custom.env").expanduser()
+        )
+        defaults = config.config_path({})
+        self.assertEqual(defaults, config.DEFAULT_CONFIG_PATH.expanduser())
+        self.assertEqual(
+            config.legacy_env_path({}), config.DEFAULT_ENV_PATH.expanduser()
+        )
+
+
+class TestUpdateConfig(unittest.TestCase):
+    def test_update_preserves_comments_unknown_keys_and_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parent = root / "cfg"
+            parent.mkdir()
+            os.chmod(parent, 0o755)
+            path = parent / "config.toml"
+            original = (
+                "# top comment\n"
+                "\n"
+                "[runtime]\n"
+                "# keep me\n"
+                "max_concurrent = 2  # inline note\n"
+                "custom_unknown = \"keep\"\n"
+                "\n"
+                "[models]\n"
+                "opencode = [\"a\"]\n"
+            )
+            path.write_text(original, encoding="utf-8")
+            os.chmod(path, 0o644)
+
+            updated = config.update_config(
+                path, {"KB_MAX_CONCURRENT": "5", "KB_TOOLS": "gh,aws"}
+            )
+
+            text = path.read_text(encoding="utf-8")
+            parsed = tomllib.loads(text)
+            self.assertEqual(updated["KB_MAX_CONCURRENT"], "5")
+            self.assertEqual(updated["KB_TOOLS"], "gh,aws")
+            self.assertIn("# top comment", text)
+            self.assertIn("# keep me", text)
+            self.assertIn("max_concurrent = 5  # inline note", text)
+            self.assertIn('custom_unknown = "keep"', text)
+            self.assertEqual(parsed["runtime"]["custom_unknown"], "keep")
+            self.assertEqual(parsed["tools"]["enabled"], ["gh", "aws"])
+            self.assertEqual(mode_of(path), 0o600)
+            self.assertEqual(mode_of(parent), 0o700)
+
+    def test_update_inserts_into_existing_section(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                "[runtime]\nmax_concurrent = 2\n\n[models]\nopencode = []\n",
+                encoding="utf-8",
+            )
+            config.update_config(path, {"KB_RECONCILE_EVERY": "30"})
+            parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(parsed["runtime"]["reconcile_every"], 30)
+        self.assertEqual(parsed["runtime"]["max_concurrent"], 2)
+
+    def test_create_from_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nested" / "config.toml"
+            updated = config.update_config(path, {"KB_MAX_CONCURRENT": "4"})
+            self.assertTrue(path.is_file())
+            self.assertEqual(mode_of(path), 0o600)
+            parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(updated, {"KB_MAX_CONCURRENT": "4"})
+        self.assertEqual(parsed["config_version"], 1)
+        self.assertEqual(parsed["runtime"]["max_concurrent"], 4)
+        self.assertEqual(parsed["runtime"]["run_timeout"], 3600)
+
+    def test_rejects_secret_derived_and_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            for key in ("OPENROUTER_API_KEY", "KB_ENV_FILE", "PLANKA_URL", "NOPE"):
+                with self.subTest(key=key):
+                    with self.assertRaises(ValueError):
+                        config.update_config(path, {key: "x"})
+            self.assertFalse(path.exists())
+
+            path.write_text("[runtime]\nmax_concurrent = 2\n", encoding="utf-8")
+            original = path.read_text(encoding="utf-8")
+            for key in ("OPENROUTER_API_KEY", "KB_ENV_FILE", "PLANKA_URL", "NOPE"):
+                with self.subTest(key=key):
+                    with self.assertRaises(ValueError):
+                        config.update_config(path, {key: "x"})
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_create_if_missing_false(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            with self.assertRaises(FileNotFoundError):
+                config.update_config(
+                    path, {"KB_MAX_CONCURRENT": "2"}, create_if_missing=False
+                )
+            self.assertFalse(path.exists())
+
+
+class TestExportEnv(unittest.TestCase):
+    def test_export_env_writes_private_shim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "config.toml"
+            env_file = root / "env"
+            config.write_config_atomic(
+                cfg,
+                config.render_config(
+                    {
+                        "config_version": 1,
+                        "runtime": {"max_concurrent": 3},
+                        "secrets": {"openrouter_api_key": "sk-test"},
+                    }
+                ),
+            )
+            target = config.export_env(cfg, env_file)
+            text = env_file.read_text(encoding="utf-8")
+            values = config.load_env_file(env_file)
+            env_mode = mode_of(env_file)
+        self.assertEqual(target, env_file)
+        self.assertTrue(text.startswith("# generated from config.toml; do not edit"))
+        self.assertEqual(values["KB_MAX_CONCURRENT"], "3")
+        self.assertEqual(values["OPENROUTER_API_KEY"], "sk-test")
+        self.assertEqual(env_mode, 0o600)
+
+
+if __name__ == "__main__":
+    unittest.main()
