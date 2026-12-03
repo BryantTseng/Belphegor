@@ -2548,5 +2548,164 @@ class TestModelFallbackList(unittest.TestCase):
         self.assertEqual(seen_audit, ["openrouter/google/gemini-2.5-pro", "openrouter/z-ai/glm-5.3"])
 
 
+class TestExtractSkillsUsed(unittest.TestCase):
+    def test_opencode_only_completed_skill_calls(self):
+        from providers.opencode import OpenCodeAgent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            events = [
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "skill",
+                        "state": {"status": "completed", "input": {"id": "tdd-workflow"}},
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "skill",
+                        "state": {"status": "error", "input": {"id": "security-review"}},
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "task",
+                        "state": {"status": "completed", "input": {"description": "review"}},
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "SKILL",
+                        "state": {
+                            "status": "completed",
+                            "input": {"skill": "verification-loop"},
+                        },
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "skill",
+                        "state": {"status": "completed", "input": {"id": "tdd-workflow"}},
+                    },
+                },
+            ]
+            (log_dir / "ses_skills.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in events), encoding="utf-8"
+            )
+            agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+            self.assertEqual(
+                agent.extract_skills_used("ses_skills", log_dir),
+                ["tdd-workflow", "verification-loop"],
+            )
+            self.assertEqual(agent.extract_skills_used("missing", log_dir), [])
+
+    def test_claude_skill_tool_from_message_content(self):
+        from providers.claude import ClaudeAgent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            events = [
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "tu_skill",
+                                "name": "Skill",
+                                "input": {"skill": "tdd-workflow"},
+                            },
+                            {
+                                "type": "tool_use",
+                                "id": "tu_read",
+                                "name": "Read",
+                                "input": {"file_path": "/work/a.py"},
+                            },
+                        ]
+                    },
+                },
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "tu_skill_2",
+                                "name": "Skill",
+                                "input": {"command": "/verification-loop"},
+                            }
+                        ]
+                    },
+                },
+            ]
+            (log_dir / "sess-claude-skills.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in events), encoding="utf-8"
+            )
+            agent = ClaudeAgent(claude_bin="claude", mode="host", base_env={})
+            self.assertEqual(
+                agent.extract_skills_used("sess-claude-skills", log_dir),
+                ["tdd-workflow", "verification-loop"],
+            )
+            self.assertEqual(agent.extract_skills_used("missing", log_dir), [])
+
+    def test_agy_skill_tool_and_skill_file_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            events = [
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "tool_name": "read_file",
+                        "tool_info": {
+                            "parameters": {
+                                "file_path": ".agents/skills/verification-loop/SKILL.md"
+                            }
+                        },
+                    },
+                },
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "tool_name": "use_skill",
+                        "tool_info": {"parameters": {"skill": "tdd-workflow"}},
+                    },
+                },
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "tool_name": "read_file",
+                        "parameters": {
+                            "file_path": ".agents/skills/verification-loop/SKILL.md"
+                        },
+                    },
+                },
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_type": "tool",
+                        "tool_name": "read_file",
+                        "tool_info": {"parameters": {"file_path": "/work/a.py"}},
+                    },
+                },
+            ]
+            (log_dir / "agy-skills.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in events), encoding="utf-8"
+            )
+            agent = AgyAgent(agy_bin="agy", base_env={})
+            self.assertEqual(
+                agent.extract_skills_used("agy-skills", log_dir),
+                ["verification-loop", "tdd-workflow"],
+            )
+            self.assertEqual(agent.extract_skills_used("missing", log_dir), [])
+
+
 if __name__ == "__main__":
     unittest.main()

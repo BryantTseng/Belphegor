@@ -664,6 +664,12 @@ class AgentProvider(ABC):
     def extract_tool_calls(self, session_id: str, log_dir: Path) -> list[str]:
         """Return human-readable tool-call lines from the host-side audit log for `session_id`."""
 
+    def extract_skills_used(
+        self, session_id: str, log_dir: Path, task_id: str | None = None
+    ) -> list[str]:
+        """Return ECC skill ids loaded during the session (best effort, never raises)."""
+        return []
+
     def extract_subagent_audits(
         self, session_id: str, log_dir: Path, task_id: str | None = None
     ) -> list[SubagentAudit]:

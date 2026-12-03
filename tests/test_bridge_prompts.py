@@ -268,5 +268,16 @@ class PreviewTests(unittest.TestCase):
         board.get_comments.assert_not_called()
 
 
+class EccSkillsFooterTests(unittest.TestCase):
+    def test_footer_reports_none_and_used_skills(self):
+        empty = bridge.ecc_skills_footer([])
+        self.assertIn("ECC skills used: none", empty)
+        self.assertTrue(empty.startswith("\n\n"))
+
+        used = bridge.ecc_skills_footer(["a", "b"])
+        self.assertIn("ECC skills used: a, b", used)
+        self.assertTrue(used.startswith("\n\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

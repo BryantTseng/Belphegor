@@ -1210,6 +1210,13 @@ def format_inbound_attachments(
     return intro + "\n" + "\n".join(lines)
 
 
+def ecc_skills_footer(skills: list[str]) -> str:
+    """Report which ECC skills the agent loaded (report-only, never gates status)."""
+    if not skills:
+        return "\n\n*ECC skills used: none*"
+    return "\n\n*ECC skills used: " + ", ".join(skills) + "*"
+
+
 def split_status(text: str) -> tuple[str, str]:
     """Strip the trailing status line; anything unclear counts as needing input."""
     m = STATUS_RE.search(text)
@@ -2155,6 +2162,15 @@ def run_task(
                         log.warning("task %s: attaching model label %s failed", task_id, model_lbl, exc_info=True)
 
             reply, status = split_status(result.text)
+            if ecc.enabled(ENV):
+                used: list[str] = []
+                sid = result.session_id or attached_session_id or session_id or ""
+                if sid:
+                    try:
+                        used = AGENT.extract_skills_used(sid, LOGS_DIR)
+                    except Exception:
+                        used = []
+                reply += ecc_skills_footer(used)
             if plan_only and status != "DONE":
                 status = "NEEDS_INPUT"
             if result.is_error:

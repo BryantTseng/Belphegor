@@ -816,6 +816,44 @@ class ClaudeAgent(AgentProvider):
             for cid in order
         ]
 
+    def extract_skills_used(
+        self, session_id: str, log_dir: Path, task_id: str | None = None
+    ) -> list[str]:
+        """Return ECC skill ids loaded via Claude's `Skill` tool across all transcripts."""
+        used: list[str] = []
+        seen: set[str] = set()
+        for f in self._transcript_files(session_id, log_dir, task_id=task_id):
+            try:
+                lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                content = (entry.get("message") or {}).get("content")
+                if not isinstance(content, list):
+                    continue
+                for item in content:
+                    if not isinstance(item, dict) or item.get("type") != "tool_use":
+                        continue
+                    if str(item.get("name") or "").strip().lower() != "skill":
+                        continue
+                    inp = item.get("input") if isinstance(item.get("input"), dict) else {}
+                    skill = next(
+                        (
+                            str(inp[key]).strip().lstrip("/")
+                            for key in ("skill", "name", "id", "command")
+                            if inp.get(key)
+                        ),
+                        "",
+                    )
+                    if skill and skill not in seen:
+                        seen.add(skill)
+                        used.append(skill)
+        return used
+
     def extract_subagent_audits(
         self, session_id: str, log_dir: Path, task_id: str | None = None
     ) -> list[SubagentAudit]:
