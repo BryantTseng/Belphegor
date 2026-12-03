@@ -2254,6 +2254,8 @@ def run_task(
             attach_footer += "\n\n⚠️ Could not attach: " + "; ".join(attach_errors)
 
     reply, questions = extract_questions(reply)
+    if status == "NEEDS_INPUT" and not questions:
+        log.warning("task %s: NEEDS_INPUT report has no parsed QUESTIONS block", task_id)
     mode_label = (
         "plan-first" if plan_only else ("orchestrator" if is_orchestrator(task) else "direct")
     )
@@ -2621,6 +2623,30 @@ def is_busy(task_id: str) -> bool:
 # ---------- HTTP server (webhooks + access approval pages) ----------
 
 
+def _is_pr_link_comment(comment: Comment) -> bool:
+    """True when ``comment`` is one of the bridge's PR-link announcements."""
+    body = getattr(comment, "body_raw", "") or getattr(comment, "body_text", "") or ""
+    return "pull request" in body.lower() and bool(PR_URL_RE.search(body))
+
+
+def _report_still_open(comments: list[Comment], comment_id: str) -> bool:
+    """Return whether a report link still points at an unanswered report.
+
+    ``announce_pr_links()`` posts PR-link comments after the report, so a
+    report is still answerable when it is the newest comment or every newer
+    comment is just one of those announcements. Any other newer comment (a
+    newer report, the user's answer, an agent status) closes it.
+    """
+    if not comments:
+        return False
+    if not comment_id:
+        return True
+    idx = next((i for i, c in enumerate(comments) if c.id == comment_id), None)
+    if idx is None:
+        return False
+    return all(_is_pr_link_comment(c) for c in comments[idx + 1 :])
+
+
 def handle_report_click(method: str, query: str, post_body: bytes = b"") -> tuple[int, str]:
     q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
     try:
@@ -2640,7 +2666,7 @@ def handle_report_click(method: str, query: str, post_body: bytes = b"") -> tupl
         )
 
     comments = BOARD.get_comments(task_id)
-    still_open = bool(comments and (not comment_id or comments[-1].id == comment_id))
+    still_open = _report_still_open(comments, comment_id)
     card_url = BOARD.task_url(task_id)
 
     if method == "GET":

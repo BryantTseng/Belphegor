@@ -45,6 +45,85 @@ class ReportUiTests(unittest.TestCase):
         self.assertEqual(len(qs[1]["options"]), 2)
         self.assertEqual(qs[2]["options"], [])
 
+    def test_extract_questions_tolerates_header_variants(self):
+        variants = {
+            "singular": "QUESTION:\n1. Question?\n   - Alpha\n   - Beta\n",
+            "markdown heading": "## QUESTIONS:\n1. Question?\n   - Alpha\n   - Beta\n",
+            "bold": "**QUESTIONS:**\n1. Question?\n   - Alpha\n   - Beta\n",
+            "no colon": "QUESTIONS\n1. Question?\n   - Alpha\n   - Beta\n",
+        }
+        for name, src in variants.items():
+            with self.subTest(name=name):
+                cleaned, qs = report_ui.extract_questions(src)
+                self.assertEqual(len(qs), 1, name)
+                self.assertEqual(qs[0]["prompt"], "Question?", name)
+                self.assertEqual([o["label"] for o in qs[0]["options"]], ["Alpha", "Beta"], name)
+                self.assertNotIn("Alpha", cleaned, name)
+
+    def test_extract_questions_tolerates_option_marker_and_indent_variants(self):
+        src = (
+            "QUESTIONS:\n"
+            "1. Numbered?\n"
+            "   1. Option one\n"
+            "   2) Option two\n"
+            "2. One-space and tab?\n"
+            " - One space\n"
+            "\t- Tab indented\n"
+        )
+        _, qs = report_ui.extract_questions(src)
+        self.assertEqual(len(qs), 2)
+        self.assertEqual([o["label"] for o in qs[0]["options"]], ["Option one", "Option two"])
+        self.assertEqual([o["label"] for o in qs[1]["options"]], ["One space", "Tab indented"])
+
+    def test_extract_questions_lettered_options(self):
+        src = "QUESTIONS:\n1. Pick?\n   A) Alpha\n   b. Beta\n"
+        _, qs = report_ui.extract_questions(src)
+        self.assertEqual(len(qs), 1)
+        self.assertEqual([o["label"] for o in qs[0]["options"]], ["Alpha", "Beta"])
+
+    def test_extract_questions_unindented_bullets_after_numbered_question(self):
+        src = (
+            "QUESTIONS:\n"
+            "1. First?\n"
+            "- Alpha [recommended]\n"
+            "- Beta\n"
+            "2. Second?\n"
+            "* Gamma\n"
+        )
+        _, qs = report_ui.extract_questions(src)
+        self.assertEqual([q["prompt"] for q in qs], ["First?", "Second?"])
+        self.assertEqual([o["label"] for o in qs[0]["options"]], ["Alpha", "Beta"])
+        self.assertTrue(qs[0]["options"][0]["recommended"])
+        self.assertEqual([o["label"] for o in qs[1]["options"]], ["Gamma"])
+
+    def test_extract_questions_preserves_bullet_questions(self):
+        src = (
+            "QUESTIONS:\n"
+            "- First question?\n"
+            "  - Alpha\n"
+            "  - Beta\n"
+            "- Second question?\n"
+            "  - Gamma\n"
+        )
+        _, qs = report_ui.extract_questions(src)
+        self.assertEqual([q["prompt"] for q in qs], ["First question?", "Second question?"])
+        self.assertEqual([o["label"] for o in qs[0]["options"]], ["Alpha", "Beta"])
+        self.assertEqual([o["label"] for o in qs[1]["options"]], ["Gamma"])
+
+    def test_extract_questions_does_not_swallow_status_or_prose(self):
+        src = (
+            "QUESTIONS:\n"
+            "1. Keep going?\n"
+            "   - Yes\n"
+            "\n"
+            "Some trailing prose.\n"
+            "STATUS: NEEDS_INPUT\n"
+        )
+        cleaned, qs = report_ui.extract_questions(src)
+        self.assertEqual(len(qs), 1)
+        self.assertIn("Some trailing prose.", cleaned)
+        self.assertIn("STATUS: NEEDS_INPUT", cleaned)
+
     def test_sign_and_verify_report_link(self):
         url = report_ui.report_link("http://127.0.0.1:8787", "sec", "123", "456")
         self.assertIn("/report?", url)
@@ -72,6 +151,16 @@ class ReportUiTests(unittest.TestCase):
             latest = report_ui.load_report(rdir, "t1")
             self.assertIsNotNone(latest)
             self.assertEqual(latest["comment_id"], "c1")
+
+    def test_load_report_exact_miss_does_not_return_latest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rdir = Path(tmp) / "reports"
+            report_ui.save_report(
+                rdir,
+                {"task_id": "t1", "comment_id": "c1", "title": "Old", "questions": []},
+            )
+            self.assertIsNone(report_ui.load_report(rdir, "t1", "missing"))
+            self.assertEqual(report_ui.load_report(rdir, "t1")["comment_id"], "c1")
 
     def test_format_planka_summary_short_vs_questions_vs_long(self):
         short = report_ui.format_planka_summary("All good.", [], "http://r/1", "DONE")
@@ -306,6 +395,25 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn("Submit Answers", html_page)
         self.assertIn("arch.png", html_page)
         self.assertIn("Recommended", html_page)
+
+    def test_report_page_hints_when_needs_input_has_no_questions(self):
+        page = report_ui.render_report_page(
+            {
+                "task_id": "t2",
+                "title": "Unstructured question",
+                "status": "NEEDS_INPUT",
+                "raw_markdown": "I need a decision.\n\nQUESTION:\n1. Which one?",
+                "questions": [],
+            },
+            card_url="http://localhost:3000/cards/t2",
+            still_open=True,
+        )
+        self.assertIn("panel-hint", page)
+        self.assertIn("No structured <code>QUESTIONS:</code> block was found", page)
+        self.assertIn("no quick options", page)
+        self.assertIn('name="free_reply_text"', page)
+        self.assertNotIn("Your Decisions", page)
+        self.assertNotIn("Submit Answers", page)
 
     def test_format_planka_summary_never_leaves_fence_open(self):
         reply = "\n".join(
