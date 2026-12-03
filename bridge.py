@@ -74,10 +74,12 @@ import prompts
 import ecc
 from console import render as render_console
 from console.assets import resolve_static
+from settings_schema import RESTART_REQUIRED_KEYS
 from ui import (
     delete_all_task_dirs,
     delete_task_dir,
     get_pricing_overview,
+    get_settings_meta,
     list_agy_models,
     list_opencode_models,
     list_pricing_models,
@@ -117,8 +119,9 @@ DEFAULT_AGY_ORCHESTRATOR_MODEL = "gemini-pro-orchestrator-neon"
 
 
 def _default_orchestrator_model(agent_name: str, env: dict[str, str]) -> str | None:
-    if "KB_ORCHESTRATOR_MODEL" in env:
-        return (env.get("KB_ORCHESTRATOR_MODEL") or "").strip() or None
+    configured = (env.get("KB_ORCHESTRATOR_MODEL") or "").strip()
+    if configured:
+        return configured
     if (agent_name or "").strip().lower() == "agy":
         return DEFAULT_AGY_ORCHESTRATOR_MODEL
     return None
@@ -3145,6 +3148,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, describe_access_tools(ENV))
         if path == "/api/settings":
             return self._send_json(200, read_editable_settings(ENV_FILE_PATH, ENV))
+        if path == "/api/settings/meta":
+            return self._send_json(200, get_settings_meta(ENV_FILE_PATH, ENV))
         if path == "/api/models":
             qs = urllib.parse.parse_qs(parsed.query)
             q = (qs.get("q") or [""])[0]
@@ -3216,13 +3221,29 @@ class Handler(BaseHTTPRequestHandler):
                 raw_settings = data.get("settings") if isinstance(data, dict) else None
                 if not isinstance(raw_settings, dict):
                     raise ValueError("Expected JSON object with 'settings'")
+                old_settings = read_editable_settings(ENV_FILE_PATH, ENV)
                 updated = update_env_file(ENV_FILE_PATH, raw_settings)
                 ENV.update(updated)
+                changed = [
+                    key for key, value in updated.items()
+                    if old_settings.get(key, "") != value
+                ]
+                restart_set = set(RESTART_REQUIRED_KEYS)
+                restart_keys = sorted(key for key in changed if key in restart_set)
                 restarted = False
                 if data.get("restart"):
                     request_service_action("restart")
                     restarted = True
-                return self._send_json(200, {"ok": True, "updated": updated, "restarting": restarted})
+                return self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "updated": updated,
+                        "restarting": restarted,
+                        "restart_required": bool(restart_keys),
+                        "restart_keys": restart_keys,
+                    },
+                )
             except Exception as e:
                 return self._send_json(400, {"error": str(e)})
         if path == "/api/prompts":
@@ -3468,6 +3489,9 @@ def watched_sources() -> list[Path]:
     ui_py = root / "ui.py"
     if ui_py.is_file():
         files.append(ui_py)
+    schema_py = root / "settings_schema.py"
+    if schema_py.is_file():
+        files.append(schema_py)
     for pkg in ("providers", "tools"):
         pkg_dir = root / pkg
         if pkg_dir.is_dir():

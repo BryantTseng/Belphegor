@@ -294,7 +294,8 @@ def _load_openrouter_pricing(
     global _pricing_mem_cache
     src = env if env is not None else os.environ
     ttl = _pricing_cache_ttl(src)
-    url = src.get("KB_PRICING_URL", OPENROUTER_MODELS_URL).strip()
+    raw_url = (src.get("KB_PRICING_URL") or OPENROUTER_MODELS_URL).strip()
+    url = "" if raw_url.lower() in ("off", "none", "disabled") else raw_url
     ts_now = time.time() if now is None else now
     cache_file = _pricing_cache_path(src)
 

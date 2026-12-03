@@ -136,7 +136,7 @@ class PlankaBoard(BoardProvider):
             api_base="http://127.0.0.1:3000",
             api_key=env["PLANKA_API_KEY"],
             webhook_secret=env["WEBHOOK_SECRET"],
-            webhook_url=env.get("PLANKA_WEBHOOK_URL", f"http://127.0.0.1:{port}/planka"),
+            webhook_url=env.get("PLANKA_WEBHOOK_URL") or f"http://127.0.0.1:{port}/planka",
             bot_api_key=env.get("PLANKA_BOT_API_KEY"),
             bot_username=bot_user,
             bot_marker=env.get("BOT_MARKER", f"🤖 {bot_user.capitalize()}"),

@@ -717,6 +717,19 @@ class TestAgyFinalResponseAndBridgeParsers(unittest.TestCase):
         self.assertIn(b"\x89PNGDATA", body)
 
 
+class TestPlankaBoardFromEnv(unittest.TestCase):
+    def test_empty_webhook_url_falls_back_to_port(self):
+        board = PlankaBoard.from_env(
+            {
+                "KB_PORT": "9123",
+                "PLANKA_API_KEY": "api-key",
+                "WEBHOOK_SECRET": "secret",
+                "PLANKA_WEBHOOK_URL": "",
+            }
+        )
+        self.assertEqual(board.webhook_url, "http://127.0.0.1:9123/planka")
+
+
 class TestPlankaSessionTagCompat(unittest.TestCase):
     def test_session_tag_matches_agy_claude_and_kanban(self):
         for prefix in ("agy", "claude", "kanban"):
@@ -1386,7 +1399,7 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
                 agy_bin=sys.executable,
                 base_env={
                     "KB_STATE_ROOT": str(root),
-                    "KB_PRICING_URL": "",
+                    "KB_PRICING_URL": "off",
                     "KB_MODEL_PRICING": json.dumps(
                         {
                             "gemini-4-hydrogen": [1.50, 7.50, 0.075, 0.0],
@@ -1492,6 +1505,30 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
             )
             self.assertAlmostEqual(c5 or 0.0, 3.0, places=6)
 
+    def test_pricing_url_blank_uses_openrouter_and_off_disables(self):
+        from unittest import mock
+        from providers import _load_openrouter_pricing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            calls: list[str] = []
+
+            def fetch(url: str) -> dict:
+                calls.append(url)
+                return {"data": []}
+
+            with mock.patch("providers._pricing_mem_cache", None):
+                _load_openrouter_pricing(
+                    {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": ""}, fetcher=fetch
+                )
+            self.assertEqual(calls, ["https://openrouter.ai/api/v1/models"])
+
+            calls.clear()
+            with mock.patch("providers._pricing_mem_cache", None):
+                _load_openrouter_pricing(
+                    {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": "off"}, fetcher=fetch
+                )
+            self.assertEqual(calls, [])
+
     def test_invalid_pricing_cache_ttl_does_not_raise(self):
         from unittest import mock
         from providers import _load_openrouter_pricing
@@ -1499,7 +1536,7 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             env = {
                 "KB_STATE_ROOT": tmp,
-                "KB_PRICING_URL": "",
+                "KB_PRICING_URL": "off",
                 "KB_PRICING_CACHE_TTL": "not-a-number",
             }
             with mock.patch("providers._pricing_mem_cache", None):
@@ -1576,7 +1613,7 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
                 agy_bin=sys.executable,
                 base_env={
                     "KB_STATE_ROOT": str(root),
-                    "KB_PRICING_URL": "",
+                    "KB_PRICING_URL": "off",
                     "KB_MODEL_PRICING": json.dumps(
                         {
                             "gemini-4-neon": [3.0, 15.0, 0.15, 0.0],
@@ -1625,7 +1662,11 @@ class TestOrchestratorMode(unittest.TestCase):
             bridge._default_orchestrator_model("agy", {"KB_ORCHESTRATOR_MODEL": "gemini-pro-orchestrator-argon"}),
             "gemini-pro-orchestrator-argon",
         )
-        self.assertIsNone(bridge._default_orchestrator_model("agy", {"KB_ORCHESTRATOR_MODEL": ""}))
+        self.assertEqual(
+            bridge._default_orchestrator_model("agy", {"KB_ORCHESTRATOR_MODEL": ""}),
+            "gemini-pro-orchestrator-neon",
+        )
+        self.assertIsNone(bridge._default_orchestrator_model("claude", {"KB_ORCHESTRATOR_MODEL": "   "}))
         self.assertEqual(
             bridge._default_orchestrator_model("claude", {"KB_ORCHESTRATOR_MODEL": "opus"}),
             "opus",

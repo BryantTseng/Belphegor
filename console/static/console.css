@@ -191,3 +191,45 @@ button.prompt-chip:hover { color: var(--text); border-color: var(--accent); }
   .prompt-list { max-height: 260px; }
   .prompt-editor textarea { min-height: 300px; }
 }
+
+/* Settings page: schema-driven groups, read-only values, secret status. */
+.settings-note { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; }
+.settings-note p { margin: 0 0 6px; }
+.settings-note strong { color: var(--text); font-weight: 600; }
+.field-help { font-size: 0.72rem; color: var(--muted); margin-top: 4px; }
+.restart-badge {
+  display: inline-block; margin-left: 4px; padding: 1px 7px; border-radius: 999px;
+  font-size: 0.66rem; font-weight: 500; color: var(--yellow);
+  border: 1px solid rgba(210,153,34,0.4); background: rgba(210,153,34,0.1);
+}
+.dirty .restart-badge { color: #ffcc66; border-color: rgba(210,153,34,0.8); }
+.readonly-input:disabled {
+  color: var(--muted); background: #11161c; cursor: not-allowed; opacity: 0.9;
+}
+.secret-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; }
+.secret-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--input); font-size: 0.82rem;
+}
+.secret-key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.secret-badge {
+  display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.72rem;
+  color: var(--muted); border: 1px solid var(--border); background: var(--card);
+}
+.secret-badge.set { color: var(--green); border-color: rgba(63,185,80,0.45); }
+details.advanced {
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  background: rgba(0,0,0,0.12);
+}
+details.advanced summary {
+  cursor: pointer; font-size: 0.8rem; color: var(--muted); margin-bottom: 6px;
+}
+details.advanced[open] summary { color: var(--text); margin-bottom: 8px; }
+textarea {
+  width: 100%; background: var(--input); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  font-size: 0.82rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  resize: vertical;
+}
+textarea:focus { outline: none; border-color: var(--accent); }

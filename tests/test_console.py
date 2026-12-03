@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -169,6 +170,105 @@ class TestSettingsCombobox(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(".combo-option", css)
         self.assertIn(".combo-list", css)
+
+
+class TestSettingsPageCoverage(unittest.TestCase):
+    """The Settings page is schema-driven and exposes all non-secret settings."""
+
+    def test_settings_page_has_all_group_titles(self):
+        html = console.render("settings")
+        for title in (
+            "Runtime",
+            "Provider &amp; Models",
+            "Board &amp; Workflow",
+            "Access Tools",
+            "Paths &amp; Storage",
+            "Containers &amp; Proxy",
+            "ECC",
+            "Pricing &amp; Catalog",
+            "Secrets",
+            "Derived &amp; Setup",
+        ):
+            with self.subTest(title=title):
+                self.assertIn(f"<h2>{title}</h2>", html)
+
+    def test_settings_page_has_representative_editable_keys(self):
+        html = console.render("settings")
+        for key in (
+            "KB_NOTIFY",
+            "KB_TOOLS",
+            "KB_AGENT_IMAGE",
+            "KB_ECC",
+            "KB_MODEL_PRICING",
+            "KB_REQUIRE_INTAKE",
+            "KB_MAX_ATTACHMENT_MB",
+        ):
+            with self.subTest(key=key):
+                self.assertIn(f'name="{key}"', html)
+
+    def test_read_only_fields_have_no_name_attribute(self):
+        html = console.render("settings")
+        match = re.search(r"<input[^>]*id=\"ro-KB_PORT\"[^>]*>", html)
+        self.assertIsNotNone(match)
+        self.assertNotIn("name=", match.group(0))
+        self.assertIn('class="readonly-input"', match.group(0))
+        self.assertIn("Edit the env file shown above and restart to change.", html)
+        # Board names and derived values use the same read-only pattern.
+        self.assertIn('id="ro-KB_TRIGGER_LABEL"', html)
+        self.assertIn('id="ro-KB_ENV_FILE"', html)
+
+    def test_secrets_are_status_only(self):
+        html = console.render("settings")
+        self.assertIn('id="secret-OPENROUTER_API_KEY"', html)
+        self.assertIn('id="secret-OPENCODE_CONFIG_CONTENT"', html)
+        self.assertIn("OpenCode Config JSON (may contain secrets)", html)
+        self.assertIn('class="secret-badge"', html)
+        self.assertIn(
+            "Edit the env file shown above and restart the bridge to change one.",
+            html,
+        )
+        self.assertNotIn('name="OPENROUTER_API_KEY"', html)
+        self.assertNotIn('name="OPENCODE_CONFIG_CONTENT"', html)
+        self.assertNotIn('name="WEBHOOK_SECRET"', html)
+
+    def test_settings_page_exposes_schema_defaults_for_fallbacks(self):
+        html = console.render("settings")
+        self.assertIn('data-default="kb-agent:latest"', html)
+        self.assertIn(
+            'id="stack-KB_OPENCODE_MODEL" '
+            'data-default="openrouter/anthropic/claude-haiku-5.5"',
+            html,
+        )
+
+    def test_settings_js_fetches_meta_and_serializes_checkboxes(self):
+        status, _content_type, js = resolve_static("/static/pages/settings.js")
+        self.assertEqual(status, 200)
+        self.assertIn("/api/settings/meta", js)
+        self.assertIn('el.type === "checkbox"', js)
+        self.assertIn("restart_keys", js)
+        self.assertIn("restart_required", js)
+        self.assertIn('classList.add("dirty")', js)
+        # Standard text inputs use the schema default fallback; model fields
+        # share the same logic via effectiveModelValues().
+        self.assertIn("effectiveModelValues", js)
+        self.assertIn('el.getAttribute("data-default")', js)
+        self.assertIn('el.value = stored === "" ? fallback : stored;', js)
+
+    def test_console_css_styles_settings_helpers(self):
+        status, _content_type, css = resolve_static("/static/console.css")
+        self.assertEqual(status, 200)
+        for selector in (
+            ".restart-badge",
+            ".readonly-input",
+            ".secret-badge",
+            ".secret-badge.set",
+            ".field-help",
+            ".settings-note",
+            "details.advanced",
+            ".dirty",
+        ):
+            with self.subTest(selector=selector):
+                self.assertIn(selector, css)
 
 
 class TestPromptsConsole(unittest.TestCase):
