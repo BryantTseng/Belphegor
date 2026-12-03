@@ -270,6 +270,9 @@ migration; `migrate.sh` rewrites the legacy env file and converts it to `config.
   Set `[runtime] notify = "off"` in `~/.config/kb-agent/config.toml` when using SwiftBar.
   Behind corporate TLS inspection (e.g. Netskope/Zscaler), place your PEM CA bundle at `~/workspace/kb-agent/agent/ca-bundle.pem` (gitignored) before building `kb-agent:latest`.
 
+### Versioning
+The application version lives in the root `VERSION` file. `version.py` reads and validates it against strict semver (falling back to `0.0.0` if missing or malformed). The value is exposed at `/health` and `/api/status`, shown in the console header, and surfaced as the read-only `KB_VERSION` setting. To bump the version, edit `VERSION` and restart the bridge.
+
 ### Backup & Restore
 State lives in four places:
 1. **Planka PostgreSQL DB:**

@@ -425,6 +425,11 @@ SETTINGS: tuple[Setting, ...] = (
         help="Active TOML configuration file.",
     ),
     Setting(
+        "KB_VERSION", "App Version", "derived", "text",
+        default="", read_only=True,
+        help="kb-agent application version, read from the VERSION file.",
+    ),
+    Setting(
         "KB_ENV_FILE", "Legacy Env File", "derived", "path",
         default="~/.config/kb-agent/env", read_only=True,
         help="Legacy env fallback; only read when config.toml is absent.",

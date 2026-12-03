@@ -83,8 +83,9 @@
       }
       const subtitle = document.getElementById("subtitle");
       if (subtitle) {
+        const version = data.version ? ` · v${data.version}` : "";
         subtitle.textContent =
-          `Board: ${data.board} · Trigger: ${data.trigger_label} · Agent: ${data.agent}`;
+          `Board: ${data.board} · Trigger: ${data.trigger_label} · Agent: ${data.agent}${version}`;
       }
       const link = document.getElementById("planka-link");
       if (link && data.planka_url) link.href = data.planka_url;
