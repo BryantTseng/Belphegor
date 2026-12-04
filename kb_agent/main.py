@@ -31,11 +31,11 @@ log = logging.getLogger("bridge")
 def watched_sources() -> list[Path]:
     root = Path(__file__).resolve().parents[1]
     files = [root / "bridge.py"]
-    for name in ("ui.py", "settings_schema.py", "version.py"):
+    for name in ("ui.py", "report_ui.py", "settings_schema.py", "version.py"):
         path = root / name
         if path.is_file():
             files.append(path)
-    for pkg in ("providers", "tools"):
+    for pkg in ("providers", "tools", "ui_backend", "report"):
         pkg_dir = root / pkg
         if pkg_dir.is_dir():
             files.extend(sorted(pkg_dir.glob("*.py")))
