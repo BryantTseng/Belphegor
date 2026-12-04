@@ -5,12 +5,18 @@ from __future__ import annotations
 import io
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
 from provider_test_helpers import ROOT  # noqa: F401  (sys.path bootstrap)
 
-from providers.planka import MAX_ATTACHMENT_BYTES, PlankaBoard
+from providers.planka import (
+    MAX_ATTACHMENT_BYTES,
+    PlankaBoard,
+    _NoRedirectHandler,
+    _open_attachment,
+)
 
 
 PUBLIC_URL = "http://btsg-wsl.local:8787/board"
@@ -31,8 +37,28 @@ def _board(**overrides) -> PlankaBoard:
     return PlankaBoard(**kwargs)
 
 
+def _card_with_attachment(url: str, *, size: int = 8, mime: str = "image/png") -> dict:
+    return {
+        "included": {
+            "attachments": [
+                {
+                    "id": "att1",
+                    "name": "Badge",
+                    "type": "file",
+                    "data": {
+                        "url": url,
+                        "mimeType": mime,
+                        "sizeInBytes": size,
+                        "image": {"width": 1, "height": 1},
+                    },
+                }
+            ]
+        }
+    }
+
+
 class FakeResponse:
-    """Minimal urlopen() response used by the attachment reader."""
+    """Minimal attachment response used by the patched opener."""
 
     def __init__(self, payload: bytes = b"", headers: dict | None = None, url: str = ""):
         self._buf = io.BytesIO(payload)
@@ -57,7 +83,7 @@ class TestAttachmentBytes(unittest.TestCase):
         board = _board()
         seen: list = []
 
-        def fake_urlopen(req, timeout=60):
+        def fake_open(req):
             seen.append(req)
             return FakeResponse(
                 b"payload",
@@ -68,7 +94,7 @@ class TestAttachmentBytes(unittest.TestCase):
                 url=req.full_url,
             )
 
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with mock.patch("providers.planka._open_attachment", side_effect=fake_open):
             result = board.attachment_bytes("att1")
 
         self.assertIsNotNone(result)
@@ -84,13 +110,13 @@ class TestAttachmentBytes(unittest.TestCase):
         self.assertNotIn("btsg-wsl.local", req.full_url)
         self.assertEqual(req.headers.get("X-api-key"), "secret-key")
 
-    def test_off_host_redirect_is_rejected(self):
+    def test_off_host_final_url_is_rejected(self):
         board = _board()
 
-        def fake_urlopen(req, timeout=60):
+        def fake_open(req):
             return FakeResponse(b"payload", url="http://evil.example/attachments/att1/download/att1")
 
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with mock.patch("providers.planka._open_attachment", side_effect=fake_open):
             with self.assertRaises(ValueError):
                 board.attachment_bytes("att1")
 
@@ -102,26 +128,74 @@ class TestAttachmentBytes(unittest.TestCase):
                     board.attachment_bytes(bad)
 
     def test_missing_attachment_returns_none(self):
-        import urllib.error
-
         board = _board()
 
-        def fake_urlopen(req, timeout=60):
+        def fake_open(req):
             raise urllib.error.HTTPError(req.full_url, 404, "not found", {}, None)
 
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with mock.patch("providers.planka._open_attachment", side_effect=fake_open):
             self.assertIsNone(board.attachment_bytes("att1"))
 
     def test_size_cap_is_enforced(self):
         board = _board()
         self.assertEqual(MAX_ATTACHMENT_BYTES, 25 * 1024 * 1024)
 
-        def fake_urlopen(req, timeout=60):
+        def fake_open(req):
             return FakeResponse(b"x" * 11, url=req.full_url)
 
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with mock.patch("providers.planka._open_attachment", side_effect=fake_open):
             with self.assertRaises(ValueError):
                 board.attachment_bytes("att1", max_bytes=10)
+
+
+class TestNoRedirectOpener(unittest.TestCase):
+    def test_redirect_request_is_refused(self):
+        handler = _NoRedirectHandler()
+        self.assertIsNone(
+            handler.redirect_request(
+                mock.Mock(), None, 302, "Found", {}, "http://evil.example/steal"
+            )
+        )
+
+    def test_302_raises_value_error_without_following_redirect(self):
+        board = _board()
+        redirect_target = "http://evil.example/steal"
+        seen: list = []
+
+        class FakeOpener:
+            def open(self, req, timeout=60):
+                seen.append(req)
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    302,
+                    "Found",
+                    {"Location": redirect_target},
+                    None,
+                )
+
+        with mock.patch("urllib.request.build_opener", return_value=FakeOpener()):
+            with self.assertRaisesRegex(ValueError, "redirected"):
+                board.attachment_bytes("att1")
+
+        # Only the original internal request is issued: the API key is never
+        # forwarded to the redirect target.
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0].full_url, f"{INTERNAL_URL}/attachments/att1/download/att1")
+        self.assertEqual(seen[0].headers.get("X-api-key"), "secret-key")
+        self.assertNotIn("evil.example", seen[0].full_url)
+        self.assertNotIn(redirect_target, [r.full_url for r in seen])
+
+    def test_none_response_from_opener_is_treated_as_redirect(self):
+        req = mock.Mock()
+        req.full_url = f"{INTERNAL_URL}/attachments/att1/download/att1"
+
+        class FakeOpener:
+            def open(self, request, timeout=60):
+                return None
+
+        with mock.patch("urllib.request.build_opener", return_value=FakeOpener()):
+            with self.assertRaisesRegex(ValueError, "redirected"):
+                _open_attachment(req)
 
 
 class TestInternalAttachmentUrl(unittest.TestCase):
@@ -143,9 +217,28 @@ class TestInternalAttachmentUrl(unittest.TestCase):
             f"{INTERNAL_URL}/attachments/att1/download/att1",
         )
 
-    def test_empty_path_is_returned_unchanged(self):
+    def test_pathless_urls_are_rejected(self):
         board = _board()
-        self.assertEqual(board._internal_attachment_url(""), "")
+        for raw in ("", "http://evil.example", "http://evil.example?x=1", "?x=1"):
+            with self.subTest(raw=raw):
+                self.assertEqual(board._internal_attachment_url(raw), "")
+
+    def test_pathless_url_is_not_fetched(self):
+        board = _board()
+        board._api = lambda method, path, payload=None, *, api_key=None: (  # type: ignore[method-assign]
+            _card_with_attachment("http://evil.example")
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("providers.planka._open_attachment") as opened, mock.patch(
+                "urllib.request.build_opener"
+            ) as build:
+                attachments = board.sync_attachments_in("c1", Path(tmp))
+
+            self.assertEqual(len(attachments), 1)
+            self.assertIsNone(attachments[0].local_path)
+            opened.assert_not_called()
+            build.assert_not_called()
 
 
 class TestSyncAttachmentsIn(unittest.TestCase):
@@ -154,31 +247,17 @@ class TestSyncAttachmentsIn(unittest.TestCase):
         public_attachment_url = (
             "http://btsg-wsl.local:8787/attachments/att1/download/badge.png"
         )
-        board._api = lambda method, path, payload=None, *, api_key=None: {  # type: ignore[method-assign]
-            "included": {
-                "attachments": [
-                    {
-                        "id": "att1",
-                        "name": "Badge",
-                        "type": "file",
-                        "data": {
-                            "url": public_attachment_url,
-                            "mimeType": "image/png",
-                            "sizeInBytes": 8,
-                            "image": {"width": 1, "height": 1},
-                        },
-                    }
-                ]
-            }
-        }
+        board._api = lambda method, path, payload=None, *, api_key=None: (  # type: ignore[method-assign]
+            _card_with_attachment(public_attachment_url)
+        )
         seen: list = []
 
-        def fake_urlopen(req, timeout=60):
+        def fake_open(req):
             seen.append(req)
             return FakeResponse(b"\x89PNGDATA", url=req.full_url)
 
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            with mock.patch("providers.planka._open_attachment", side_effect=fake_open):
                 attachments = board.sync_attachments_in("c1", Path(tmp))
 
             self.assertEqual(len(attachments), 1)
@@ -194,6 +273,47 @@ class TestSyncAttachmentsIn(unittest.TestCase):
         )
         self.assertNotIn("btsg-wsl.local", seen[0].full_url)
         self.assertEqual(seen[0].headers.get("X-api-key"), "secret-key")
+
+    def test_skips_off_host_redirect(self):
+        board = _board()
+        board._api = lambda method, path, payload=None, *, api_key=None: (  # type: ignore[method-assign]
+            _card_with_attachment(
+                "http://btsg-wsl.local:8787/attachments/att1/download/badge.png"
+            )
+        )
+
+        def fake_open(req):
+            return FakeResponse(
+                b"\x89PNGDATA",
+                url="http://evil.example/attachments/att1/download/badge.png",
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("providers.planka._open_attachment", side_effect=fake_open):
+                attachments = board.sync_attachments_in("c1", Path(tmp))
+
+            self.assertEqual(len(attachments), 1)
+            self.assertIsNone(attachments[0].local_path)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_skips_when_no_redirect_opener_raises(self):
+        board = _board()
+        board._api = lambda method, path, payload=None, *, api_key=None: (  # type: ignore[method-assign]
+            _card_with_attachment(
+                "http://btsg-wsl.local:8787/attachments/att1/download/badge.png"
+            )
+        )
+
+        def fake_open(req):
+            raise ValueError("attachment redirected")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("providers.planka._open_attachment", side_effect=fake_open):
+                attachments = board.sync_attachments_in("c1", Path(tmp))
+
+            self.assertEqual(len(attachments), 1)
+            self.assertIsNone(attachments[0].local_path)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
 if __name__ == "__main__":

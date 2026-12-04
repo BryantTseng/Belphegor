@@ -99,6 +99,34 @@ def _encode_multipart(
 DONE_LIST_NAMES = {"done"}
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
+# Captured once so an injected transport (tests/embedders patching
+# ``urllib.request.urlopen``) is honoured; production uses the no-redirect opener.
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects so the ``X-Api-Key`` header is never forwarded to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_attachment(req: urllib.request.Request):
+    """Open an attachment request without following redirects (3xx -> ``ValueError``)."""
+    transport = urllib.request.urlopen
+    if transport is not _STDLIB_URLOPEN:
+        return transport(req, timeout=60)
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    try:
+        resp = opener.open(req, timeout=60)
+    except urllib.error.HTTPError as e:
+        if 300 <= e.code < 400:
+            raise ValueError("attachment redirected") from None
+        raise
+    if resp is None:
+        raise ValueError("attachment redirected")
+    return resp
+
 
 class PlankaBoard(BoardProvider):
     name = "planka"
@@ -718,10 +746,11 @@ class PlankaBoard(BoardProvider):
 
         Card attachment payloads may carry absolute URLs on a public hostname that does
         not resolve from the bridge host; only the path/query matters for the download.
+        Returns an empty string when there is no path, so callers never fetch a bare host.
         """
         parsed = urllib.parse.urlparse(raw_url or "")
         if not parsed.path:
-            return raw_url
+            return ""
         url = f"{self._internal_root}{parsed.path}"
         if parsed.query:
             url += f"?{parsed.query}"
@@ -788,25 +817,46 @@ class PlankaBoard(BoardProvider):
 
             if not (local_path.exists() and local_path.stat().st_size > 0 and (not size_bytes or local_path.stat().st_size == size_bytes)):
                 dl_url = self._internal_attachment_url(url)
-                req = urllib.request.Request(
-                    dl_url,
-                    headers={"X-Api-Key": self.api_key},
-                    method="GET",
-                )
-                try:
-                    with urllib.request.urlopen(req, timeout=60) as resp:
-                        content = resp.read(max_bytes + 1)
-                        if len(content) > max_bytes:
-                            log.warning("card %s: attachment %s exceeded %d bytes; skipping", task_id, aid, max_bytes)
-                            local_path = None  # type: ignore[assignment]
-                        else:
-                            tmp_path = local_path.with_suffix(local_path.suffix + ".part")
-                            tmp_path.write_bytes(content)
-                            tmp_path.replace(local_path)
-                            size_bytes = len(content)
-                except Exception:
-                    log.warning("card %s: downloading attachment %s (%s) failed", task_id, aid, name, exc_info=True)
+                dl_parsed = urllib.parse.urlparse(dl_url)
+                root = urllib.parse.urlparse(self._internal_root)
+                if (
+                    not dl_url
+                    or dl_parsed.scheme not in ("http", "https")
+                    or root.scheme not in ("http", "https")
+                    or not root.netloc
+                    or dl_parsed.hostname != root.hostname
+                    or dl_parsed.port != root.port
+                ):
+                    log.warning(
+                        "card %s: attachment %s (%s) has no valid internal URL; skipping",
+                        task_id,
+                        aid,
+                        name,
+                    )
                     local_path = None  # type: ignore[assignment]
+                else:
+                    req = urllib.request.Request(
+                        dl_url,
+                        headers={"X-Api-Key": self.api_key},
+                        method="GET",
+                    )
+                    try:
+                        with _open_attachment(req) as resp:
+                            final = urllib.parse.urlparse(resp.geturl() or dl_url)
+                            if final.hostname != root.hostname or final.port != root.port:
+                                raise ValueError("attachment redirected off the configured Planka host")
+                            content = resp.read(max_bytes + 1)
+                            if len(content) > max_bytes:
+                                log.warning("card %s: attachment %s exceeded %d bytes; skipping", task_id, aid, max_bytes)
+                                local_path = None  # type: ignore[assignment]
+                            else:
+                                tmp_path = local_path.with_suffix(local_path.suffix + ".part")
+                                tmp_path.write_bytes(content)
+                                tmp_path.replace(local_path)
+                                size_bytes = len(content)
+                    except Exception:
+                        log.warning("card %s: downloading attachment %s (%s) failed", task_id, aid, name, exc_info=True)
+                        local_path = None  # type: ignore[assignment]
 
             results.append(
                 Attachment(
@@ -1127,7 +1177,7 @@ class PlankaBoard(BoardProvider):
 
         req = urllib.request.Request(url, headers={"X-Api-Key": self.api_key}, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with _open_attachment(req) as resp:
                 final = urllib.parse.urlparse(resp.geturl() or url)
                 if final.hostname != base.hostname or final.port != base.port:
                     raise ValueError("attachment redirected off the configured Planka host")
