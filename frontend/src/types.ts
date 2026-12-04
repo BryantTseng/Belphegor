@@ -1,0 +1,166 @@
+// API contract types for the /api/kanban/* endpoints.
+// The backend integrator exposes exactly this shape.
+
+export type ActiveRun = "run" | "audit" | null;
+
+export interface CardLabel {
+  id: string;
+  title: string;
+  color?: string | null;
+}
+
+export interface BoardSummary {
+  id: string;
+  name: string;
+  url?: string | null;
+  /** Column names in display order. */
+  columns: string[];
+  card_count: number;
+}
+
+export interface BoardColumn {
+  id: string;
+  name: string;
+  type?: string | null;
+}
+
+export interface Card {
+  id: string;
+  title: string;
+  description?: string | null;
+  list_id: string;
+  list_name: string;
+  position?: number | null;
+  index?: number | null;
+  done?: boolean;
+  has_session?: boolean;
+  session_id?: string | null;
+  labels?: CardLabel[];
+  active?: ActiveRun;
+  // Optional extras the backend may include for tiles; rendered when present.
+  checklist_total?: number;
+  checklist_done?: number;
+  checklist_count?: number;
+  branch?: string | null;
+}
+
+export interface Workspace {
+  mode?: string | null;
+  path?: string | null;
+  branch?: string | null;
+  head?: string | null;
+  dirty?: boolean | null;
+}
+
+export interface CardComment {
+  id: string;
+  author?: string | null;
+  is_bot?: boolean;
+  body_text?: string | null;
+  body_html?: string | null;
+}
+
+export interface ChecklistItem {
+  id: string;
+  text: string;
+  done?: boolean;
+}
+
+export interface Checklist {
+  name: string;
+  items: ChecklistItem[];
+}
+
+export interface Attachment {
+  id: string;
+  name: string;
+  is_image?: boolean;
+  size_bytes?: number | null;
+  url?: string | null;
+}
+
+export interface CardDetail extends Card {
+  body_html?: string | null;
+  comments?: CardComment[];
+  checklists?: Checklist[];
+  attachments?: Attachment[];
+  workspace?: Workspace | null;
+}
+
+export interface BoardData {
+  id: string;
+  name: string;
+  columns: BoardColumn[];
+  cards: Card[];
+}
+
+export interface BoardsResponse {
+  boards: BoardSummary[];
+}
+
+export interface CardResponse {
+  card: CardDetail;
+}
+
+export interface Run {
+  run_id: string;
+  session_id?: string | null;
+  status?: string | null;
+  agent?: string | null;
+  model?: string | null;
+  started_at?: string | null;
+  ended_at?: string | null;
+}
+
+export interface TokenCounts {
+  input?: number | null;
+  output?: number | null;
+  cache_read?: number | null;
+  cache_write?: number | null;
+}
+
+export interface ActivityNode {
+  id: string;
+  parent_id?: string | null;
+  name: string;
+  kind?: string | null;
+  state?: string | null;
+  model?: string | null;
+  started_at?: string | null;
+  ended_at?: string | null;
+  tokens?: TokenCounts | null;
+  cost_usd?: number | null;
+  has_transcript?: boolean;
+}
+
+export interface ActivityResponse {
+  card_id: string;
+  runs: Run[];
+  nodes: ActivityNode[];
+}
+
+export interface TranscriptEntry {
+  seq: number;
+  ts?: string | null;
+  role?: string | null;
+  kind?: string | null;
+  tool?: string | null;
+  status?: string | null;
+  text?: string | null;
+  summary?: string | null;
+}
+
+export interface TranscriptResponse {
+  node_id: string;
+  entries: TranscriptEntry[];
+  next_cursor?: number | null;
+  done?: boolean;
+  available?: boolean;
+}
+
+export interface NewCardInput {
+  board_id: string;
+  list_id: string;
+  title: string;
+  description?: string;
+}

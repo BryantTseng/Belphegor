@@ -13,9 +13,17 @@ existing install in place.
 ## Architecture & Workflow
 
 - **Live Board UI:** Self-hosted Planka v2 at `KB_PUBLIC_URL/board` (default `http://localhost:8787/board`), proxied by the bridge from the same host and port as the console, backed by PostgreSQL 16 with real-time WebSocket auto-refresh (no manual page reloads).
-- **Multi-Page Console:** A stdlib-only web console served from the same host/port as Planka, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Overview** (`/` — status + stat cards), **Boards** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — all non-secret settings), **Prompts** (`/prompts` — hot-editable agent prompts + per-card extras), and **Logs** (`/logs`). The legacy `/ui` route still serves the Overview page, and pages read slimmer per-page JSON endpoints (`/api/status`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/settings/meta`, `/api/prompts`, `/api/logs`) instead of one over-fetching `/api/status`. No build step or third-party deps.
+- **Multi-Page Console:** A stdlib-only web console served from the same host/port as Planka, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Overview** (`/` — status + stat cards), **Board** (`/kanban` — native React kanban board), **Workspaces** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — all non-secret settings), **Prompts** (`/prompts` — hot-editable agent prompts + per-card extras), and **Logs** (`/logs`). The legacy `/ui` route still serves the Overview page, and pages read slimmer per-page JSON endpoints (`/api/status`, `/api/kanban/*`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/settings/meta`, `/api/prompts`, `/api/logs`) instead of one over-fetching `/api/status`. Console pages need no build step or third-party deps; the native board ships prebuilt.
 - **Console Task Monitoring:** The **Tasks** page (`/tasks`) lists the tasks root (`KB_TASKS_ROOT`) with per-directory and total sizes plus modified times, and provides **Delete** / **Delete All Task Directories** buttons (directories owned by an active run are protected; deletion is permanent).
 - **Console Settings (`/settings`):** The Settings page is schema-driven and covers every non-secret kanban-agent setting: runtime limits/notifications, provider/model fallback stacks, access tools, paths, containers/proxy, ECC, and pricing/catalog overrides. Per-field **restart required** badges plus **Save Settings** / **Save & Restart Bridge** make it clear what needs a restart. Secrets are status-only (**Set** / **Not set**): they are never displayed or written by the console; only their presence is checked. Lockout-risk values (port/bind/public URL) and board/label/column names are read-only; edit `~/.config/kb-agent/config.toml` and restart to change them.
+
+### Native Board (`/kanban`)
+
+The **Board** page (`/kanban`) is a **React + Vite** app under `frontend/` that drives the bridge's own `/api/kanban/*` endpoints (boards, cards, moves, comments, attachments, run activity, and subagent transcripts) instead of Planka. Built assets are committed under `console/static/kanban/`, so the bridge serves them straight from the static handler — **no Node.js at runtime**. `/board` still proxies the Planka v2 UI. Rebuild the board after changing the frontend:
+
+```bash
+cd frontend && npm ci && npm run build
+```
 
 ### Prompt editor
 
@@ -103,8 +111,9 @@ kb-agent/
 │   ├── __init__.py           # Page registry + render() (+ back-compat DASHBOARD_HTML)
 │   ├── layout.py             # Shared HTML shell (head, nav, header, scripts)
 │   ├── assets.py             # Traversal-safe /static resolver
-│   ├── pages/                # One module per page: overview, boards, tools, tasks, settings, prompts, logs
-│   └── static/               # console.css, common.js, pages/*.js
+│   ├── pages/                # One module per page: overview, kanban, boards, tools, tasks, settings, prompts, logs
+│   └── static/               # console.css, common.js, pages/*.js, kanban/ (built React bundle)
+├── frontend/                 # React + Vite source for the native /kanban board (build output committed)
 ├── prompts.py                # Editable prompt registry + JSON override store (hot reload)
 ├── providers/
 │   ├── __init__.py           # Pluggable BoardProvider & AgentProvider ABCs + proxy token registry

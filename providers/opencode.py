@@ -116,6 +116,61 @@ def _describe_tool(tool_name: str, state: dict) -> str:
     return describe_tool(tool_name, str(detail))
 
 
+SUBAGENT_TOOL_NAMES = ("task", "subagent")
+
+
+def _is_subagent_tool(tool_name: str) -> bool:
+    return str(tool_name or "").strip().lower() in SUBAGENT_TOOL_NAMES
+
+
+def _subagent_description(inp: dict) -> str:
+    return str(
+        inp.get("description")
+        or inp.get("subagent_type")
+        or inp.get("agent")
+        or "subagent"
+    ).strip()
+
+
+def _subagent_type(inp: dict) -> str:
+    return str(inp.get("subagent_type") or inp.get("agent") or "").strip()
+
+
+def _subagent_label(inp: dict) -> str:
+    desc = _subagent_description(inp)
+    stype = _subagent_type(inp)
+    label = f"[subagent] {desc}"
+    if stype and stype.lower() not in desc.lower():
+        label += f" ({stype})"
+    return label[:160]
+
+
+def _subagent_child_session_id(state: dict) -> str | None:
+    """Extract the spawned child session id from tool metadata or output."""
+    metadata = state.get("metadata")
+    if isinstance(metadata, dict):
+        inner = metadata.get("metadata")
+        if isinstance(inner, dict):
+            for key in ("sessionID", "session_id"):
+                value = inner.get(key)
+                if value:
+                    return str(value).strip()
+        for key in ("sessionID", "session_id"):
+            if metadata.get(key):
+                return str(metadata[key]).strip()
+    inp = state.get("input")
+    if isinstance(inp, dict):
+        for key in ("sessionID", "session_id"):
+            if inp.get(key):
+                return str(inp[key]).strip()
+    output = state.get("output")
+    if isinstance(output, str):
+        match = re.search(r"ses_[A-Za-z0-9]{10,}", output)
+        if match:
+            return match.group(0)
+    return None
+
+
 def _extract_error_text(ev: dict) -> str:
     err = ev.get("error")
     if isinstance(err, dict):
@@ -376,13 +431,20 @@ class OpenCodeAgent(AgentProvider):
                         done = status in ("completed", "done")
                         inp = state.get("input") if isinstance(state.get("input"), dict) else {}
                         tlow = tool_name.lower()
-                        if tlow == "task":
-                            desc = str(inp.get("description") or inp.get("subagent_type") or "subagent").strip()
-                            stype = str(inp.get("subagent_type") or "").strip()
-                            lbl = f"[subagent] {desc}" + (
-                                f" ({stype})" if stype and stype.lower() not in desc.lower() else ""
-                            )
-                            emit_subtask(lbl[:160], done)
+                        if _is_subagent_tool(tlow):
+                            stype = _subagent_type(inp)
+                            label = _subagent_label(inp)
+                            child_sid = _subagent_child_session_id(state)
+                            if child_sid:
+                                log.debug(
+                                    "opencode: subagent %r spawned child session %s",
+                                    tlow,
+                                    child_sid,
+                                )
+                            # A spawn is running until its tool state reports completion.
+                            emit_subtask(label, False)
+                            if done:
+                                emit_subtask(label, True)
                         elif tlow == "todowrite":
                             todos = inp.get("todos")
                             if isinstance(todos, list):
@@ -875,13 +937,13 @@ class OpenCodeAgent(AgentProvider):
                 continue
             part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
             tool_name = str(part.get("tool") or part.get("name") or "").strip().lower()
-            if tool_name != "task":
+            if not _is_subagent_tool(tool_name):
                 continue
             state = part.get("state") if isinstance(part.get("state"), dict) else {}
             inp = state.get("input") if isinstance(state.get("input"), dict) else {}
             call_id = str(part.get("callID") or part.get("id") or f"sub-{len(audits) + 1}")
-            desc = str(inp.get("description") or inp.get("subagent_type") or "subagent").strip()
-            stype = str(inp.get("subagent_type") or "").strip()
+            desc = _subagent_description(inp)
+            stype = _subagent_type(inp)
             name = f"{desc} ({stype})" if stype and stype.lower() not in desc.lower() else desc
             prompt = str(inp.get("prompt") or "").strip()
             output = str(state.get("output") or "").strip()

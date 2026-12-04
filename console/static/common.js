@@ -128,7 +128,8 @@
           `Board: ${data.board} · Trigger: ${data.trigger_label} · Agent: ${data.agent}${version}`;
       }
       const link = document.getElementById("planka-link");
-      if (link && data.planka_url) link.href = data.planka_url;
+      const boardUrl = data.board_url || data.planka_url;
+      if (link && boardUrl) link.href = boardUrl;
       for (const fn of statusListeners) {
         try { fn(data); } catch (e) { console.error(e); }
       }

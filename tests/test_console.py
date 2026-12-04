@@ -17,6 +17,7 @@ from ui import DASHBOARD_HTML  # noqa: E402
 # page name -> (active nav href, unique section marker)
 PAGES = {
     "overview": ("/", 'id="stat-active"'),
+    "kanban": ("/kanban", 'id="board-root"'),
     "boards": ("/boards", 'id="boards-body"'),
     "tools": ("/tools", 'id="tools-body"'),
     "tasks": ("/tasks", 'id="tasks-body"'),
@@ -25,7 +26,7 @@ PAGES = {
     "logs": ("/logs", 'id="log-list"'),
 }
 
-ALL_NAV_HREFS = ["/", "/boards", "/tools", "/tasks", "/settings", "/prompts", "/logs"]
+ALL_NAV_HREFS = ["/", "/kanban", "/boards", "/tools", "/tasks", "/settings", "/prompts", "/logs"]
 
 
 class TestPageRendering(unittest.TestCase):

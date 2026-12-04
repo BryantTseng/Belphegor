@@ -1,0 +1,477 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { getActivity, getCard, queryKeys } from "./api";
+import type { ActivityNode, BoardColumn, CardComment } from "./types";
+import { useEscape, useNow } from "./hooks";
+import { ActivityTree } from "./ActivityTree";
+import { Transcript } from "./Transcript";
+import {
+  EmptyState,
+  ErrorNotice,
+  LabelChip,
+  SafeHtml,
+  Skeleton,
+  StatusDot,
+} from "./components/Shared";
+import {
+  elapsedMs,
+  fmtBytes,
+  fmtElapsed,
+  isActiveHighLevel,
+  isNodeLive,
+  isRunLive,
+  safeUrl,
+} from "./utils";
+
+type Tab = "details" | "comments" | "checks" | "files" | "activity";
+
+const TABS: ReadonlyArray<{ id: Tab; label: string }> = [
+  { id: "details", label: "Details" },
+  { id: "comments", label: "Comments" },
+  { id: "checks", label: "Checks" },
+  { id: "files", label: "Files" },
+  { id: "activity", label: "Activity" },
+];
+
+interface Props {
+  cardId: string;
+  boardId: string | null;
+  columns: BoardColumn[];
+  onClose: () => void;
+  onMove: (cardId: string, listId: string) => void;
+  movePending: boolean;
+  onComment: (cardId: string, text: string) => Promise<unknown>;
+  commentPending: boolean;
+  notify: (text: string, error?: boolean) => void;
+}
+
+export function CardDrawer({
+  cardId,
+  boardId,
+  columns,
+  onClose,
+  onMove,
+  movePending,
+  onComment,
+  commentPending,
+  notify,
+}: Props) {
+  const [tab, setTab] = useState<Tab>("details");
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [commentText, setCommentText] = useState("");
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  useEscape(true, onClose);
+
+  useEffect(() => {
+    closeRef.current?.focus();
+  }, [cardId]);
+
+  const cardQuery = useQuery({
+    queryKey: queryKeys.card(cardId),
+    queryFn: ({ signal }) => getCard(cardId, signal),
+    refetchInterval: (query) => (isActiveHighLevel(query.state.data?.card.active ?? null) ? 2_000 : 30_000),
+  });
+
+  const active = isActiveHighLevel(cardQuery.data?.card.active ?? null);
+
+  const activityQuery = useQuery({
+    queryKey: queryKeys.activity(cardId),
+    queryFn: ({ signal }) => getActivity(cardId, signal),
+    enabled: tab === "activity",
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      const live =
+        active ||
+        !!data?.runs.some((run) => isRunLive(run.status, run.ended_at)) ||
+        !!data?.nodes.some((node) => isNodeLive(node));
+      return live ? 2_000 : 10_000;
+    },
+  });
+
+  const nodes = useMemo(() => activityQuery.data?.nodes ?? [], [activityQuery.data]);
+
+  // Auto-select the most useful node when the activity tab first loads.
+  useEffect(() => {
+    if (tab !== "activity" || selectedNodeId || nodes.length === 0) return;
+    const preferred =
+      [...nodes].reverse().find((node) => isNodeLive(node)) ?? nodes[nodes.length - 1];
+    setSelectedNodeId(preferred?.id ?? null);
+  }, [tab, selectedNodeId, nodes]);
+
+  // Keep the selected node valid across polls.
+  useEffect(() => {
+    if (selectedNodeId && nodes.length > 0 && !nodes.some((node) => node.id === selectedNodeId)) {
+      setSelectedNodeId(nodes[nodes.length - 1]?.id ?? null);
+    }
+  }, [nodes, selectedNodeId]);
+
+  useEffect(() => {
+    bodyRef.current?.scrollTo({ top: 0 });
+  }, [tab, cardId]);
+
+  const card = cardQuery.data?.card;
+  const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? null;
+
+  return (
+    <div className="kb-drawer-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <aside className="kb-drawer" role="dialog" aria-modal="true" aria-label={card?.title ?? "Card"}>
+        <header className="kb-drawer-head">
+          <div className="kb-drawer-title">
+            <div className="kb-drawer-meta">
+              <span className="kb-mono">#{cardId}</span>
+              {card ? <span>{card.list_name}</span> : null}
+              {active ? <span className="kb-live-pill"><StatusDot tone="live" /> {card?.active}</span> : null}
+            </div>
+            <h2>{card?.title ?? "Loading card…"}</h2>
+          </div>
+          <button
+            type="button"
+            ref={closeRef}
+            className="kb-btn kb-btn-ghost"
+            onClick={onClose}
+            aria-label="Close card"
+            title="Close (Esc)"
+          >
+            ✕
+          </button>
+        </header>
+
+        <div className="kb-drawer-tabs" role="tablist" aria-label="Card sections">
+          {TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              className={`kb-tab${tab === item.id ? " kb-tab-active" : ""}`}
+              onClick={() => setTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="kb-drawer-body" ref={bodyRef}>
+          {cardQuery.isError ? (
+            <ErrorNotice error={cardQuery.error} onRetry={() => void cardQuery.refetch()} />
+          ) : cardQuery.isLoading || !card ? (
+            <Skeleton lines={8} />
+          ) : (
+            <>
+              {tab === "details" ? (
+                <DetailsTab card={card} active={active} columns={columns} onMove={onMove} movePending={movePending} />
+              ) : null}
+              {tab === "comments" ? (
+                <CommentsTab
+                  comments={card.comments ?? []}
+                  text={commentText}
+                  setText={setCommentText}
+                  pending={commentPending}
+                  onSubmit={async () => {
+                    const text = commentText.trim();
+                    if (!text || commentPending) return;
+                    try {
+                      await onComment(cardId, text);
+                      setCommentText("");
+                      notify("Comment posted — it may start a run");
+                    } catch (error) {
+                      notify(error instanceof Error ? error.message : "Comment failed", true);
+                    }
+                  }}
+                />
+              ) : null}
+              {tab === "checks" ? <ChecksTab checklists={card.checklists ?? []} /> : null}
+              {tab === "files" ? <FilesTab attachments={card.attachments ?? []} /> : null}
+              {tab === "activity" ? (
+                <ActivityTab
+                  cardId={cardId}
+                  runs={activityQuery.data?.runs ?? []}
+                  nodes={nodes}
+                  selectedNodeId={selectedNodeId}
+                  onSelect={setSelectedNodeId}
+                  selectedNode={selectedNode}
+                  loading={activityQuery.isLoading}
+                  error={activityQuery.error}
+                  onRetry={() => void activityQuery.refetch()}
+                  boardId={boardId}
+                />
+              ) : null}
+            </>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function DetailsTab({
+  card,
+  active,
+  columns,
+  onMove,
+  movePending,
+}: {
+  card: NonNullable<ReturnType<typeof useCardType>>;
+  active: boolean;
+  columns: BoardColumn[];
+  onMove: (cardId: string, listId: string) => void;
+  movePending: boolean;
+}) {
+  return (
+    <div className="kb-details">
+      <section>
+        <h3>Description</h3>
+        <SafeHtml html={card.body_html} text={card.description} />
+      </section>
+
+      {(card.labels ?? []).length > 0 ? (
+        <section>
+          <h3>Labels</h3>
+          <div className="kb-label-row">
+            {(card.labels ?? []).map((label) => (
+              <LabelChip key={label.id} label={label} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      <section className="kb-facts">
+        <div>
+          <span className="kb-fact-label">Column</span>
+          <div className="kb-fact-value">
+            <select
+              value={card.list_id}
+              disabled={movePending}
+              onChange={(e) => onMove(card.id, e.target.value)}
+              aria-label="Move card to column"
+            >
+              {columns.map((column) => (
+                <option key={column.id} value={column.id}>
+                  {column.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div>
+          <span className="kb-fact-label">Session</span>
+          <div className="kb-fact-value kb-mono">{card.session_id ?? (card.has_session ? "attached" : "—")}</div>
+        </div>
+        <div>
+          <span className="kb-fact-label">Status</span>
+          <div className="kb-fact-value">{active ? `Agent ${card.active}` : card.done ? "Done" : "Idle"}</div>
+        </div>
+      </section>
+
+      <section>
+        <h3>Workspace</h3>
+        {card.workspace ? (
+          <dl className="kb-workspace">
+            <dt>mode</dt>
+            <dd>{card.workspace.mode ?? "—"}</dd>
+            <dt>path</dt>
+            <dd className="kb-mono">{card.workspace.path ?? "—"}</dd>
+            <dt>branch</dt>
+            <dd className="kb-mono">{card.workspace.branch ?? "—"}</dd>
+            <dt>head</dt>
+            <dd className="kb-mono">{card.workspace.head ?? "—"}</dd>
+            <dt>dirty</dt>
+            <dd>{card.workspace.dirty == null ? "—" : card.workspace.dirty ? "yes" : "no"}</dd>
+          </dl>
+        ) : (
+          <div className="kb-muted">No workspace attached.</div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+// Type helper so DetailsTab can reference the card detail shape without a
+// second import cycle.
+function useCardType() {
+  return null as unknown as import("./types").CardDetail;
+}
+
+function CommentsTab({
+  comments,
+  text,
+  setText,
+  pending,
+  onSubmit,
+}: {
+  comments: CardComment[];
+  text: string;
+  setText: (value: string) => void;
+  pending: boolean;
+  onSubmit: () => void;
+}) {
+  return (
+    <div className="kb-comments">
+      <form
+        className="kb-composer"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSubmit();
+        }}
+      >
+        <textarea
+          value={text}
+          rows={3}
+          maxLength={20000}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Post a comment as you — this can trigger a run…"
+          aria-label="New comment"
+        />
+        <div className="kb-composer-actions">
+          <span className="kb-muted">Posting as you</span>
+          <button type="submit" className="kb-btn kb-btn-primary" disabled={pending || !text.trim()}>
+            {pending ? "Posting…" : "Comment"}
+          </button>
+        </div>
+      </form>
+
+      {comments.length === 0 ? (
+        <EmptyState>No comments yet.</EmptyState>
+      ) : (
+        <ul className="kb-comment-list">
+          {comments.map((comment) => (
+            <li key={comment.id} className="kb-comment">
+              <div className="kb-comment-head">
+                <span className="kb-comment-author">{comment.author ?? "Unknown"}</span>
+                {comment.is_bot ? <span className="kb-badge">bot</span> : null}
+              </div>
+              <SafeHtml html={comment.body_html} text={comment.body_text} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function ChecksTab({ checklists }: { checklists: import("./types").Checklist[] }) {
+  if (checklists.length === 0) return <EmptyState>No checklists yet.</EmptyState>;
+  return (
+    <div className="kb-checks">
+      {checklists.map((checklist, index) => {
+        const done = checklist.items.filter((item) => item.done).length;
+        return (
+          <section key={`${checklist.name}-${index}`} className="kb-checklist">
+            <h3>
+              {checklist.name} <span className="kb-muted">{done}/{checklist.items.length}</span>
+            </h3>
+            <ul>
+              {checklist.items.map((item) => (
+                <li key={item.id} className={item.done ? "kb-check-done" : ""}>
+                  <span className="kb-check-box" aria-hidden="true">{item.done ? "✓" : ""}</span>
+                  <span>{item.text}</span>
+                  <span className="kb-sr-only">{item.done ? "completed" : "not completed"}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function FilesTab({ attachments }: { attachments: import("./types").Attachment[] }) {
+  if (attachments.length === 0) return <EmptyState>No attachments.</EmptyState>;
+  return (
+    <ul className="kb-files">
+      {attachments.map((file) => {
+        const href = safeUrl(file.url);
+        return (
+          <li key={file.id}>
+            <span className="kb-file-name">
+              {href ? (
+                <a href={href} target="_blank" rel="noopener noreferrer">
+                  {file.name}
+                </a>
+              ) : (
+                file.name
+              )}
+            </span>
+            {file.is_image ? <span className="kb-badge">image</span> : null}
+            <span className="kb-muted">{fmtBytes(file.size_bytes)}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function ActivityTab({
+  cardId,
+  runs,
+  nodes,
+  selectedNodeId,
+  selectedNode,
+  onSelect,
+  loading,
+  error,
+  onRetry,
+  boardId,
+}: {
+  cardId: string;
+  runs: import("./types").Run[];
+  nodes: ActivityNode[];
+  selectedNodeId: string | null;
+  selectedNode: ActivityNode | null;
+  onSelect: (nodeId: string) => void;
+  loading: boolean;
+  error: unknown;
+  onRetry: () => void;
+  boardId: string | null;
+}) {
+  const now = useNow(nodes.some((node) => isNodeLive(node)) || runs.some((run) => isRunLive(run.status, run.ended_at)));
+
+  return (
+    <div className="kb-activity">
+      <section>
+        <h3>Runs</h3>
+        {runs.length === 0 ? (
+          <EmptyState>No runs recorded for this card.</EmptyState>
+        ) : (
+          <ul className="kb-run-list">
+            {runs.map((run) => {
+              const live = isRunLive(run.status, run.ended_at);
+              return (
+                <li key={run.run_id} className="kb-run">
+                  <StatusDot tone={live ? "live" : run.ended_at ? "ok" : "idle"} />
+                  <div className="kb-run-main">
+                    <div>
+                      <strong>{run.status ?? "unknown"}</strong>
+                      <span className="kb-muted"> · {run.agent ?? "agent"}</span>
+                      {run.model ? <span className="kb-mono kb-muted"> · {run.model}</span> : null}
+                    </div>
+                    <div className="kb-muted kb-small">
+                      {run.session_id ?? run.run_id} · {fmtElapsed(elapsedMs(run.started_at, run.ended_at, now))}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section className="kb-activity-body">
+        <h3>Subagents</h3>
+        {error ? (
+          <ErrorNotice error={error} onRetry={onRetry} />
+        ) : loading ? (
+          <Skeleton lines={6} />
+        ) : (
+          <div className="kb-activity-split">
+            <ActivityTree nodes={nodes} selectedId={selectedNodeId} onSelect={onSelect} now={now} />
+            <Transcript cardId={cardId} node={selectedNode} boardId={boardId} />
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
