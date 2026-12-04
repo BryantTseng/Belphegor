@@ -107,6 +107,61 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def _kanban_error(self, exc: Exception):
+        """Map native-board exceptions to JSON error responses."""
+        if isinstance(exc, (KeyError, FileNotFoundError)):
+            return self._send_json(404, {"error": str(exc) or exc.__class__.__name__})
+        if isinstance(exc, ValueError):
+            return self._send_json(400, {"error": str(exc)})
+        log.exception("kanban request failed")
+        return self._send_json(500, {"error": str(exc)})
+
+    def _send_attachment(self, data: bytes, content_type: str, filename: str):
+        """Send an attachment as a download; never inline SVG/HTML."""
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        safe_type = (content_type or "application/octet-stream").strip()
+        lowered = safe_type.lower().split(";")[0].strip()
+        if lowered in ("text/html", "application/xhtml+xml", "image/svg+xml"):
+            safe_type = "application/octet-stream"
+        safe_name = str(filename or "attachment").replace("\\", "\\\\").replace('"', '\\"')
+        safe_name = safe_name.replace("\r", "").replace("\n", "")
+        self.send_response(200)
+        self.send_header("Content-Type", safe_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _cross_origin_write(self) -> bool:
+        """True when a write request carries a foreign ``Origin`` header.
+
+        The bridge binds locally and does not require auth, so cross-origin
+        browser writes are rejected by comparing the Origin host:port with the
+        request Host header. Requests without an Origin header (curl, agents)
+        are allowed.
+        """
+        origin = self.headers.get("Origin")
+        if not origin:
+            return False
+        host_header = self.headers.get("Host", "").strip()
+        try:
+            origin_parts = urllib.parse.urlsplit(origin)
+            target = host_header if "//" in host_header else f"//{host_header}"
+            host_parts = urllib.parse.urlsplit(target)
+        except ValueError:
+            return True
+        if not origin_parts.scheme or not origin_parts.hostname:
+            return True
+        default_port = 443 if origin_parts.scheme == "https" else 80
+        origin_port = origin_parts.port if origin_parts.port is not None else default_port
+        host_port = host_parts.port if host_parts.port is not None else default_port
+        return (origin_parts.hostname.lower(), origin_port) != (
+            (host_parts.hostname or "").lower(),
+            host_port,
+        )
+
     def _read_json_body(self, limit: int = 1024 * 1024):
         """Read a bounded JSON request body (1 MiB by default)."""
         try:
@@ -235,6 +290,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_html(200, render_console("prompts"))
         if path == "/logs":
             return self._send_html(200, render_console("logs"))
+        if path == "/kanban":
+            return self._send_html(200, render_console("kanban"))
         if self.path.startswith("/access?"):
             return self._access("GET")
         if self.path.startswith("/proceed?"):
@@ -267,6 +324,7 @@ class Handler(BaseHTTPRequestHandler):
                     "active_jobs": runtime.active_jobs(),
                     "repos": sorted(workspace.discover_repos()),
                     "planka_url": runtime.ENV.get("PLANKA_URL", "http://localhost:8787/board"),
+                    "board_url": "/kanban",
                     "config_path": str(runtime.CONFIG_FILE_PATH),
                     "env_path": str(runtime.ENV_FILE_PATH),
                     "pricing": get_pricing_overview(runtime.ENV, settings),
@@ -334,6 +392,100 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(404, {"error": str(e)})
             except ValueError as e:
                 return self._send_json(400, {"error": str(e)})
+        if path == "/api/kanban/boards":
+            try:
+                from kb_agent import kanban
+
+                return self._send_json(200, kanban.boards())
+            except Exception as e:
+                return self._kanban_error(e)
+        if path == "/api/kanban/board":
+            qs = urllib.parse.parse_qs(parsed.query)
+            board_id = (qs.get("board_id") or [""])[0].strip()
+            if not board_id:
+                return self._send_json(400, {"error": "board_id is required"})
+            try:
+                from kb_agent import kanban
+
+                return self._send_json(200, kanban.board(board_id))
+            except Exception as e:
+                return self._kanban_error(e)
+        if path == "/api/kanban/card":
+            qs = urllib.parse.parse_qs(parsed.query)
+            card_id = (qs.get("card_id") or [""])[0].strip()
+            if not card_id:
+                return self._send_json(400, {"error": "card_id is required"})
+            try:
+                from kb_agent import kanban
+
+                return self._send_json(200, kanban.card(card_id))
+            except Exception as e:
+                return self._kanban_error(e)
+        if path == "/api/kanban/activity":
+            qs = urllib.parse.parse_qs(parsed.query)
+            card_id = (qs.get("card_id") or [""])[0].strip()
+            if not card_id:
+                return self._send_json(400, {"error": "card_id is required"})
+            try:
+                from kb_agent import activity, kanban
+
+                card_data = kanban.card(card_id) or {}
+                session_id = (card_data.get("session_id")
+                              or (card_data.get("card") or {}).get("session_id"))
+                if not session_id:
+                    return self._send_json(
+                        200, {"card_id": card_id, "runs": [], "nodes": []}
+                    )
+                return self._send_json(
+                    200,
+                    activity.build_activity(
+                        card_id, session_id, runtime.AGENT.name, task_id=card_id
+                    ),
+                )
+            except Exception as e:
+                return self._kanban_error(e)
+        if path == "/api/kanban/transcript":
+            qs = urllib.parse.parse_qs(parsed.query)
+            card_id = (qs.get("card_id") or [""])[0].strip()
+            node_id = (qs.get("node_id") or [""])[0].strip()
+            if not card_id or not node_id:
+                return self._send_json(400, {"error": "card_id and node_id are required"})
+            try:
+                after = max(0, int((qs.get("after") or ["0"])[0]))
+            except ValueError:
+                return self._send_json(400, {"error": "after must be an integer"})
+            try:
+                limit = max(1, min(5000, int((qs.get("limit") or ["2000"])[0])))
+            except ValueError:
+                return self._send_json(400, {"error": "limit must be an integer"})
+            try:
+                from kb_agent import activity
+
+                return self._send_json(
+                    200,
+                    activity.read_transcript(
+                        card_id,
+                        node_id,
+                        runtime.AGENT.name,
+                        after=after,
+                        limit=limit,
+                        task_id=card_id,
+                    ),
+                )
+            except Exception as e:
+                return self._kanban_error(e)
+        if path == "/api/kanban/attachment":
+            qs = urllib.parse.parse_qs(parsed.query)
+            attachment_id = (qs.get("id") or [""])[0].strip()
+            if not attachment_id:
+                return self._send_json(400, {"error": "id is required"})
+            try:
+                from kb_agent import kanban
+
+                data, content_type, filename = kanban.attachment(attachment_id)
+            except Exception as e:
+                return self._kanban_error(e)
+            return self._send_attachment(data, content_type, filename)
         self.send_response(404)
         self.end_headers()
 
@@ -496,6 +648,63 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 log.exception("delete task dir failed")
                 return self._send_json(500, {"error": str(e)})
+        if path in (
+            "/api/kanban/cards",
+            "/api/kanban/move",
+            "/api/kanban/comments",
+            "/api/kanban/stop",
+        ):
+            if self._cross_origin_write():
+                return self._send_json(403, {"error": "cross-origin writes are not allowed"})
+            try:
+                data = self._read_json_body()
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            if not isinstance(data, dict):
+                return self._send_json(400, {"error": "Expected JSON object"})
+            try:
+                from kb_agent import kanban
+
+                if path == "/api/kanban/cards":
+                    board_id = str(data.get("board_id") or "").strip()
+                    list_id = str(data.get("list_id") or "").strip()
+                    title = str(data.get("title") or "").strip()
+                    if not board_id or not list_id or not title:
+                        raise ValueError("board_id, list_id and title are required")
+                    result = kanban.create_card(
+                        board_id=board_id,
+                        list_id=list_id,
+                        title=title,
+                        description=str(data.get("description") or ""),
+                    )
+                elif path == "/api/kanban/move":
+                    card_id = str(data.get("card_id") or "").strip()
+                    list_id = str(data.get("list_id") or "").strip()
+                    if not card_id or not list_id:
+                        raise ValueError("card_id and list_id are required")
+                    result = kanban.move_card(card_id, list_id)
+                elif path == "/api/kanban/comments":
+                    card_id = str(data.get("card_id") or "").strip()
+                    text = str(data.get("text") or "").strip()
+                    if not card_id or not text:
+                        raise ValueError("card_id and text are required")
+                    result = kanban.comment(card_id, text)
+                else:
+                    card_id = str(data.get("card_id") or "").strip()
+                    if not card_id:
+                        raise ValueError("card_id is required")
+                    stop_run = getattr(kanban, "stop_run", None)
+                    if stop_run is None:
+                        raise ValueError("stop_run is not supported by this board")
+                    result = stop_run(card_id)
+                payload = {"ok": True}
+                if isinstance(result, dict):
+                    payload.update(result)
+                elif result is not None:
+                    payload["result"] = result
+                return self._send_json(200, payload)
+            except Exception as e:
+                return self._kanban_error(e)
         body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
         headers_lower = {k.lower(): v for k, v in self.headers.items()}
         try:

@@ -1,0 +1,126 @@
+import type {
+  ActivityResponse,
+  BoardData,
+  BoardsResponse,
+  CardComment,
+  CardResponse,
+  NewCardInput,
+  TranscriptResponse,
+} from "./types";
+
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/** Only same-origin /api routes are allowed; no external requests. */
+function assertApiPath(path: string): void {
+  if (!path.startsWith("/api/") || path.startsWith("//")) {
+    throw new ApiError(`Refusing non-API request: ${path}`, 0);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  assertApiPath(path);
+  const headers = new Headers(init?.headers);
+  headers.set("Accept", "application/json");
+  if (init?.body != null) headers.set("Content-Type", "application/json");
+  let res: Response;
+  try {
+    res = await fetch(path, { ...init, headers, credentials: "same-origin" });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new ApiError("Network error talking to the agent console", 0);
+  }
+  const raw = await res.text();
+  let data: unknown = null;
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    const detail =
+      data && typeof data === "object" && "error" in data
+        ? String((data as { error: unknown }).error)
+        : raw.slice(0, 200) || res.statusText;
+    throw new ApiError(detail || `Request failed (${res.status})`, res.status);
+  }
+  if (data === null) throw new ApiError("Invalid JSON response", res.status);
+  return data as T;
+}
+
+export interface Signal {
+  signal?: AbortSignal;
+}
+
+export function getBoards(signal?: AbortSignal): Promise<BoardsResponse> {
+  return request<BoardsResponse>("/api/kanban/boards", { signal });
+}
+
+export function getBoard(boardId: string, signal?: AbortSignal): Promise<BoardData> {
+  const qs = new URLSearchParams({ board_id: boardId });
+  return request<BoardData>(`/api/kanban/board?${qs.toString()}`, { signal });
+}
+
+export function getCard(cardId: string, signal?: AbortSignal): Promise<CardResponse> {
+  const qs = new URLSearchParams({ card_id: cardId });
+  return request<CardResponse>(`/api/kanban/card?${qs.toString()}`, { signal });
+}
+
+export function createCard(input: NewCardInput): Promise<CardResponse> {
+  return request<CardResponse>("/api/kanban/cards", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function moveCard(cardId: string, listId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>("/api/kanban/move", {
+    method: "POST",
+    body: JSON.stringify({ card_id: cardId, list_id: listId }),
+  });
+}
+
+export function addComment(cardId: string, text: string): Promise<{ comment: CardComment }> {
+  return request<{ comment: CardComment }>("/api/kanban/comments", {
+    method: "POST",
+    body: JSON.stringify({ card_id: cardId, text }),
+  });
+}
+
+export function getActivity(cardId: string, signal?: AbortSignal): Promise<ActivityResponse> {
+  const qs = new URLSearchParams({ card_id: cardId });
+  return request<ActivityResponse>(`/api/kanban/activity?${qs.toString()}`, { signal });
+}
+
+export function getTranscript(
+  cardId: string,
+  nodeId: string,
+  after: number,
+  limit = 200,
+  signal?: AbortSignal,
+): Promise<TranscriptResponse> {
+  const qs = new URLSearchParams({
+    card_id: cardId,
+    node_id: nodeId,
+    after: String(after),
+    limit: String(limit),
+  });
+  return request<TranscriptResponse>(`/api/kanban/transcript?${qs.toString()}`, { signal });
+}
+
+export const queryKeys = {
+  boards: ["kanban", "boards"] as const,
+  board: (boardId: string) => ["kanban", "board", boardId] as const,
+  card: (cardId: string) => ["kanban", "card", cardId] as const,
+  activity: (cardId: string) => ["kanban", "activity", cardId] as const,
+  transcript: (cardId: string, nodeId: string) =>
+    ["kanban", "transcript", cardId, nodeId] as const,
+};

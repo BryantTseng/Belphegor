@@ -97,6 +97,7 @@ def _encode_multipart(
 
 # Lists of this name are created (or repaired) as `closed`, so cards in them count as completed.
 DONE_LIST_NAMES = {"done"}
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
 
 class PlankaBoard(BoardProvider):
@@ -842,6 +843,286 @@ class PlankaBoard(BoardProvider):
             is_image=bool(adata.get("image")) or mime_type.startswith("image/"),
             local_path=file_path,
         )
+
+    # ---------- board API (React /kanban frontend) ----------
+
+    def _build_card_dict(
+        self,
+        card: dict,
+        labels_by_id: dict[str, dict],
+        card_label_ids: list[str],
+        lists_by_id: dict[str, dict],
+    ) -> dict[str, Any]:
+        """Map a raw Planka card into the provider-agnostic frontend card shape."""
+        raw_desc = card.get("description") or ""
+        m = SESSION_TAG_RE.search(raw_desc)
+        if m:
+            session_id: str | None = m.group(1)
+            description = raw_desc[: m.start()].rstrip()
+        else:
+            session_id = None
+            description = raw_desc.strip()
+
+        labels: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for lid in card_label_ids:
+            key = str(lid)
+            if key in seen:
+                continue
+            seen.add(key)
+            lbl = labels_by_id.get(key)
+            if lbl and lbl.get("name"):
+                labels.append(
+                    {
+                        "id": str(lbl.get("id") or key),
+                        "title": str(lbl["name"]),
+                        "color": str(lbl.get("color") or ""),
+                    }
+                )
+
+        lst = lists_by_id.get(str(card.get("listId") or "")) or {}
+        list_name = str(lst.get("name") or "").strip()
+        done = list_name.lower() in DONE_LIST_NAMES or lst.get("type") == "closed"
+        card_id = str(card.get("id") or "")
+        return {
+            "id": card_id,
+            "title": card.get("name") or "",
+            "description": description,
+            "list_id": str(card.get("listId") or ""),
+            "list_name": list_name,
+            "position": card.get("position"),
+            "index": card_id[-4:],
+            "done": done,
+            "has_session": bool(session_id),
+            "session_id": session_id,
+            "labels": labels,
+        }
+
+    def board_snapshot(self, board_id: str) -> dict[str, Any]:
+        """Return columns and cards for a board in the frontend's snapshot shape."""
+        bid = str(board_id or "").strip()
+        if not bid:
+            raise ValueError("board_id is required")
+        bundle = self._get_board_bundle(bid) or {}
+        item = bundle.get("item") or {}
+        inc = bundle.get("included") or {}
+
+        lists = [
+            l
+            for l in (inc.get("lists") or [])
+            if l.get("name") and l.get("type") in ("active", "closed")
+        ]
+        lists.sort(key=lambda l: (l.get("position") or 0, str(l.get("id") or "")))
+        lists_by_id = {str(l["id"]): l for l in lists}
+        labels_by_id = {str(l["id"]): l for l in (inc.get("labels") or [])}
+
+        cl_by_card: dict[str, list[str]] = {}
+        for cl in inc.get("cardLabels") or []:
+            cl_by_card.setdefault(str(cl.get("cardId")), []).append(str(cl.get("labelId")))
+
+        order = {str(l["id"]): i for i, l in enumerate(lists)}
+        cards: list[dict[str, Any]] = []
+        for card in inc.get("cards") or []:
+            lid = str(card.get("listId") or "")
+            if lid not in lists_by_id:
+                continue
+            cards.append(
+                self._build_card_dict(
+                    card, labels_by_id, cl_by_card.get(str(card.get("id")), []), lists_by_id
+                )
+            )
+        cards.sort(
+            key=lambda c: (
+                order.get(c["list_id"], 0),
+                c.get("position") or 0,
+                c["id"],
+            )
+        )
+
+        return {
+            "id": str(item.get("id") or bid),
+            "name": item.get("name") or "",
+            "columns": [
+                {"id": str(l["id"]), "name": str(l["name"]), "type": str(l.get("type") or "active")}
+                for l in lists
+            ],
+            "cards": cards,
+        }
+
+    def card_detail(self, task_id: str) -> dict[str, Any]:
+        """Return one card with rendered comments, checklists, and attachments."""
+        tid = str(task_id or "").strip()
+        if not tid:
+            raise ValueError("task_id is required")
+        data = self._api("GET", f"/cards/{tid}") or {}
+        raw = data.get("item") or {}
+        if not raw:
+            raise ValueError(f"card {tid} not found")
+        inc = data.get("included") or {}
+
+        board_id = str(raw.get("boardId") or "")
+        bundle = self._get_board_bundle(board_id) if board_id else {}
+        binc = (bundle or {}).get("included") or {}
+        lists_by_id = {str(l["id"]): l for l in (binc.get("lists") or [])}
+        labels_by_id = {str(l["id"]): l for l in (binc.get("labels") or [])}
+
+        card_label_ids = [
+            str(cl.get("labelId"))
+            for cl in (inc.get("cardLabels") or [])
+            if str(cl.get("cardId")) == tid
+        ]
+        if not card_label_ids:
+            card_label_ids = [
+                str(cl.get("labelId"))
+                for cl in (binc.get("cardLabels") or [])
+                if str(cl.get("cardId")) == tid
+            ]
+
+        card = self._build_card_dict(raw, labels_by_id, card_label_ids, lists_by_id)
+
+        comments: list[dict[str, Any]] = []
+        try:
+            from report.markdown import markdown_to_html
+
+            for c in self.get_comments(tid):
+                comments.append(
+                    {
+                        "id": c.id,
+                        "author": c.author_username,
+                        "is_bot": bool(self.is_from_bot(c)),
+                        "body_text": c.body_text,
+                        "body_html": markdown_to_html(c.body_text),
+                    }
+                )
+        except Exception:
+            log.warning("card %s: loading comments failed", tid, exc_info=True)
+
+        task_lists = inc.get("taskLists") or []
+        tasks = inc.get("tasks") or []
+        checklists: list[dict[str, Any]] = []
+        for tl in sorted(task_lists, key=lambda t: (t.get("position") or 0, str(t.get("id") or ""))):
+            tl_id = str(tl.get("id") or "")
+            items = [
+                {
+                    "id": str(t.get("id") or ""),
+                    "text": t.get("name") or "",
+                    "done": bool(t.get("isCompleted")),
+                }
+                for t in tasks
+                if str(t.get("taskListId") or "") == tl_id
+            ]
+            checklists.append({"name": tl.get("name") or "", "items": items})
+
+        attachments: list[dict[str, Any]] = []
+        for att in inc.get("attachments") or []:
+            aid = str(att.get("id") or "")
+            adata = att.get("data") or {}
+            mime = str(adata.get("mimeType") or "")
+            attachments.append(
+                {
+                    "id": aid,
+                    "name": att.get("name") or "",
+                    "is_image": bool(adata.get("image")) or mime.startswith("image/"),
+                    "size_bytes": int(adata.get("sizeInBytes") or 0),
+                    "url": f"/api/kanban/attachment?id={urllib.parse.quote(aid, safe='')}",
+                }
+            )
+
+        card["comments"] = comments
+        card["checklists"] = checklists
+        card["attachments"] = attachments
+        return {"card": card, "session_id": card.get("session_id")}
+
+    def create_card(
+        self, board_id: str, list_id: str, title: str, description: str = ""
+    ) -> dict[str, Any]:
+        """Create a card in a list and return it in the frontend card shape."""
+        bid = str(board_id or "").strip()
+        lid = str(list_id or "").strip()
+        if not bid or not lid:
+            raise ValueError("board_id and list_id are required")
+        name = str(title or "").strip()
+        if not name:
+            raise ValueError("card title is required")
+
+        bundle = self._get_board_bundle(bid) or {}
+        inc = bundle.get("included") or {}
+        lists_by_id = {str(l["id"]): l for l in (inc.get("lists") or [])}
+        existing = [
+            c for c in (inc.get("cards") or []) if str(c.get("listId") or "") == lid
+        ]
+        max_pos = max((c.get("position") or 0 for c in existing), default=0)
+        position = (max_pos + 1) if existing else 65536
+        created = self._api(
+            "POST",
+            f"/lists/{lid}/cards",
+            {"name": name, "description": description or "", "position": position},
+            api_key=self.bot_api_key,
+        ) or {}
+        raw = created.get("item") or {}
+        if not raw:
+            raise RuntimeError("Planka did not return the created card")
+        return self._build_card_dict(raw, {}, [], lists_by_id)
+
+    def move_card(self, task_id: str, list_id: str, position: float | None = None) -> bool:
+        """Move a card to another list (optionally to a specific position)."""
+        tid = str(task_id or "").strip()
+        lid = str(list_id or "").strip()
+        if not tid or not lid:
+            raise ValueError("task_id and list_id are required")
+        payload: dict[str, Any] = {
+            "listId": lid,
+            "position": 65536 if position is None else position,
+        }
+        try:
+            self._api("PATCH", f"/cards/{tid}", payload, api_key=self.bot_api_key)
+            return True
+        except urllib.error.HTTPError as e:
+            log.warning("card %s: moving to list %s failed: %s", tid, lid, e)
+            return False
+
+    def attachment_bytes(
+        self, attachment_id: str, max_bytes: int = MAX_ATTACHMENT_BYTES
+    ) -> tuple[bytes, str, str] | None:
+        """Download an attachment from the configured Planka host (bounded, no redirects off-host)."""
+        aid = str(attachment_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", aid):
+            raise ValueError("invalid attachment id")
+        base = urllib.parse.urlparse(self.base_url)
+        if base.scheme not in ("http", "https") or not base.netloc:
+            raise ValueError("invalid Planka base URL")
+
+        url = f"{self.base_url}/attachments/{aid}/download/{aid}"
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError("refusing non-http(s) attachment URL")
+        if parsed.hostname != base.hostname or parsed.port != base.port:
+            raise ValueError("attachment URL is not on the configured Planka host")
+
+        req = urllib.request.Request(url, headers={"X-Api-Key": self.api_key}, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                final = urllib.parse.urlparse(resp.geturl() or url)
+                if final.hostname != base.hostname or final.port != base.port:
+                    raise ValueError("attachment redirected off the configured Planka host")
+                content = resp.read(max_bytes + 1)
+                if len(content) > max_bytes:
+                    raise ValueError("attachment exceeds the maximum allowed size")
+                content_type = (
+                    resp.headers.get("Content-Type")
+                    or mimetypes.guess_type(aid)[0]
+                    or "application/octet-stream"
+                )
+                filename = aid
+                cd = resp.headers.get("Content-Disposition") or ""
+                fm = re.search(r"filename\*?=(?:UTF-8'')?\"?([^\";]+)\"?", cd, re.I)
+                if fm:
+                    filename = urllib.parse.unquote(fm.group(1).strip())
+                return content, content_type, filename
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
 
     def parse_webhook(self, headers: dict[str, str], body: bytes) -> WebhookEvent | None:
         auth = headers.get("authorization", "")

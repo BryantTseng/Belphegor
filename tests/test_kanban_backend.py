@@ -1,0 +1,373 @@
+"""Tests for the provider-agnostic board API used by the /kanban frontend."""
+
+from __future__ import annotations
+
+import io
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+for p in (str(ROOT), str(ROOT / "tests")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
+
+from providers.planka import PlankaBoard  # noqa: E402
+from kb_agent import jobs, kanban, runtime  # noqa: E402
+
+
+def _board() -> PlankaBoard:
+    return PlankaBoard(
+        base_url="http://127.0.0.1:3000",
+        api_key="admin-key",
+        webhook_url="http://127.0.0.1:8787/planka",
+        webhook_secret="sec",
+        bot_api_key="bot-key",
+        bot_username="bridge",
+    )
+
+
+def _bundle() -> dict:
+    return {
+        "item": {"id": "b1", "name": "KB"},
+        "included": {
+            "lists": [
+                {"id": "l1", "name": "To-Do", "type": "active", "position": 1},
+                {"id": "l2", "name": "Done", "type": "closed", "position": 2},
+            ],
+            "labels": [{"id": "lb1", "name": "agy", "color": "lagoon-blue"}],
+            "cardLabels": [{"cardId": "c1", "labelId": "lb1"}],
+            "cards": [
+                {
+                    "id": "c1",
+                    "name": "Fix it",
+                    "description": "Body\n\n<!-- agy-session:sess-1 -->",
+                    "listId": "l1",
+                    "position": 65536,
+                },
+                {"id": "c2", "name": "Gone", "description": "", "listId": "l9", "position": 1},
+            ],
+        },
+    }
+
+
+class TestPlankaBoardSnapshot(unittest.TestCase):
+    def test_snapshot_strips_session_tag_and_maps_lists_labels(self):
+        board = _board()
+        board._api = lambda method, path, payload=None, *, api_key=None: _bundle()  # type: ignore[method-assign]
+
+        snap = board.board_snapshot("b1")
+
+        self.assertEqual(snap["id"], "b1")
+        self.assertEqual(snap["name"], "KB")
+        self.assertEqual(
+            snap["columns"],
+            [
+                {"id": "l1", "name": "To-Do", "type": "active"},
+                {"id": "l2", "name": "Done", "type": "closed"},
+            ],
+        )
+        self.assertEqual([c["id"] for c in snap["cards"]], ["c1"])
+        card = snap["cards"][0]
+        self.assertEqual(card["title"], "Fix it")
+        self.assertEqual(card["description"], "Body")
+        self.assertEqual(card["list_name"], "To-Do")
+        self.assertEqual(card["index"], "c1")
+        self.assertFalse(card["done"])
+        self.assertTrue(card["has_session"])
+        self.assertEqual(card["session_id"], "sess-1")
+        self.assertEqual(card["labels"], [{"id": "lb1", "title": "agy", "color": "lagoon-blue"}])
+
+
+class TestPlankaCardDetail(unittest.TestCase):
+    def _fake_api(self, method, path, payload=None, *, api_key=None):
+        if path == "/cards/c1":
+            return {
+                "item": {
+                    "id": "c1",
+                    "boardId": "b1",
+                    "listId": "l1",
+                    "name": "Fix it",
+                    "description": "Body\n\n<!-- agy-session:sess-1 -->",
+                    "position": 65536,
+                },
+                "included": {
+                    "cardLabels": [{"cardId": "c1", "labelId": "lb1"}],
+                    "taskLists": [{"id": "tl1", "name": "Implementation", "position": 1}],
+                    "tasks": [
+                        {"id": "t1", "taskListId": "tl1", "name": "Do it", "isCompleted": False},
+                        {"id": "t2", "taskListId": "tl1", "name": "Done", "isCompleted": True},
+                    ],
+                    "attachments": [
+                        {
+                            "id": "a1",
+                            "name": "pic.png",
+                            "type": "file",
+                            "data": {"mimeType": "image/png", "sizeInBytes": 5, "image": {"width": 1}},
+                        }
+                    ],
+                },
+            }
+        if path == "/boards/b1":
+            return _bundle()
+        if path == "/cards/c1/comments":
+            return {
+                "items": [
+                    {"id": "11", "text": "**hi** <script>alert(1)</script>", "userId": "u1", "createdAt": "2026-01-01"},
+                    {"id": "12", "text": "human", "userId": "u2", "createdAt": "2026-01-02"},
+                ],
+                "included": {
+                    "users": [
+                        {"id": "u1", "username": "bridge"},
+                        {"id": "u2", "username": "bryant"},
+                    ]
+                },
+            }
+        return {}
+
+    def test_card_detail_includes_comments_checklists_attachments_and_sanitized_html(self):
+        board = _board()
+        board._api = self._fake_api  # type: ignore[method-assign]
+
+        detail = board.card_detail("c1")
+
+        card = detail["card"]
+        self.assertEqual(card["session_id"], "sess-1")
+        self.assertEqual(card["list_name"], "To-Do")
+        self.assertEqual(card["labels"][0]["title"], "agy")
+        self.assertEqual(detail["session_id"], "sess-1")
+
+        self.assertEqual(len(card["comments"]), 2)
+        self.assertTrue(card["comments"][0]["is_bot"])
+        self.assertFalse(card["comments"][1]["is_bot"])
+        html = card["comments"][0]["body_html"]
+        self.assertIn("<strong>hi</strong>", html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;", html)
+
+        self.assertEqual(
+            card["checklists"],
+            [
+                {
+                    "name": "Implementation",
+                    "items": [
+                        {"id": "t1", "text": "Do it", "done": False},
+                        {"id": "t2", "text": "Done", "done": True},
+                    ],
+                }
+            ],
+        )
+        self.assertEqual(
+            card["attachments"],
+            [
+                {
+                    "id": "a1",
+                    "name": "pic.png",
+                    "is_image": True,
+                    "size_bytes": 5,
+                    "url": "/api/kanban/attachment?id=a1",
+                }
+            ],
+        )
+
+
+class TestPlankaMutations(unittest.TestCase):
+    def test_create_card_posts_to_list_with_append_position(self):
+        board = _board()
+        calls = []
+
+        def fake_api(method, path, payload=None, *, api_key=None):
+            calls.append((method, path, payload, api_key))
+            if method == "GET" and path == "/boards/b1":
+                return _bundle()
+            if method == "POST" and path == "/lists/l1/cards":
+                return {"item": {"id": "c9", "name": "New", "description": "", "listId": "l1", "position": 65537}}
+            return {}
+
+        board._api = fake_api  # type: ignore[method-assign]
+        card = board.create_card("b1", "l1", "New", "desc")
+
+        self.assertEqual(card["id"], "c9")
+        self.assertEqual(card["title"], "New")
+        post = [c for c in calls if c[0] == "POST"][0]
+        self.assertEqual(post[1], "/lists/l1/cards")
+        self.assertEqual(post[2]["position"], 65537)
+        self.assertEqual(post[2]["name"], "New")
+        self.assertEqual(post[3], "bot-key")
+
+    def test_move_card_patches_with_bot_key(self):
+        board = _board()
+        calls = []
+
+        def fake_api(method, path, payload=None, *, api_key=None):
+            calls.append((method, path, payload, api_key))
+            return {"item": {}}
+
+        board._api = fake_api  # type: ignore[method-assign]
+        self.assertTrue(board.move_card("c1", "l2", 123.0))
+        self.assertEqual(calls, [("PATCH", "/cards/c1", {"listId": "l2", "position": 123.0}, "bot-key")])
+
+
+class _FakeBoard:
+    def __init__(self):
+        self.list_count = 0
+        self.snapshot_count = 0
+        self.created = []
+        self.moved = []
+        self.comments = []
+        self.added_labels = []
+
+    def list_boards(self):
+        self.list_count += 1
+        return [{"id": "b1", "name": "KB"}]
+
+    def board_snapshot(self, board_id):
+        self.snapshot_count += 1
+        return {"id": board_id, "name": "KB", "columns": [], "cards": []}
+
+    def create_card(self, board_id, list_id, title, description=""):
+        self.created.append((board_id, list_id, title, description))
+        return {"id": "c9", "title": title, "labels": [{"id": "lb1", "title": runtime.TRIGGER_LABEL}]}
+
+    def add_label(self, task_id, title, color):
+        self.added_labels.append((task_id, title, color))
+
+    def card_detail(self, task_id):
+        return {"card": {"id": task_id, "title": "Card", "list_name": "Doing"}, "session_id": "s1"}
+
+    def move_card(self, task_id, list_id, position=None):
+        self.moved.append((task_id, list_id, position))
+        return True
+
+    def post_user_comment(self, task_id, text):
+        self.comments.append((task_id, text))
+
+
+class TestKanbanService(unittest.TestCase):
+    def setUp(self):
+        self.fake = _FakeBoard()
+        self.patches = [
+            mock.patch.object(runtime, "BOARD", self.fake),
+            mock.patch.object(jobs, "enqueue"),
+        ]
+        self.enqueue = self.patches[1].start()
+        self.patches[0].start()
+        kanban.invalidate()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        kanban.invalidate()
+
+    def test_boards_and_board_cache_invalidate(self):
+        a = kanban.boards()
+        b = kanban.boards()
+        self.assertEqual(a, {"boards": [{"id": "b1", "name": "KB"}]})
+        self.assertEqual(a, b)
+        self.assertEqual(self.fake.list_count, 1)
+
+        kanban.board("b1")
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 1)
+        kanban.invalidate()
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 2)
+
+    def test_create_card_invalidates_and_enqueues_trigger(self):
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 1)
+
+        created = kanban.create_card("b1", "l1", "New", "desc", labels=[{"title": "agy", "color": "4f7cff"}])
+
+        self.assertEqual(created["id"], "c9")
+        self.assertEqual(self.fake.created, [("b1", "l1", "New", "desc")])
+        self.assertEqual(self.fake.added_labels, [("c9", "agy", "4f7cff")])
+        self.enqueue.assert_called_once_with("c9")
+
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 2)
+
+    def test_move_to_action_list_enqueues_and_comment_enqueues(self):
+        self.assertTrue(kanban.move_card("c1", "l2"))
+        self.assertEqual(self.fake.moved, [("c1", "l2", None)])
+        self.enqueue.assert_called_once_with("c1")
+
+        self.enqueue.reset_mock()
+        kanban.comment("c1", "please continue")
+        self.assertEqual(self.fake.comments, [("c1", "please continue")])
+        self.enqueue.assert_called_once_with("c1")
+
+    def test_card_returns_runs_and_workspace_shape(self):
+        out = kanban.card("c1")
+        self.assertEqual(out["card"]["id"], "c1")
+        self.assertEqual([r["session_id"] for r in out["runs"] if r["kind"] == "session"], ["s1"])
+        self.assertIn("workspace", out)
+
+
+class _FakeResp(io.BytesIO):
+    def __init__(self, data: bytes, headers: dict, url: str):
+        super().__init__(data)
+        self.headers = headers
+        self._url = url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def geturl(self):
+        return self._url
+
+
+class TestAttachmentBytes(unittest.TestCase):
+    def test_downloads_bounded_bytes_from_configured_host(self):
+        board = _board()
+        seen = []
+
+        def fake_urlopen(req, timeout=60):
+            seen.append(req)
+            return _FakeResp(
+                b"pngdata",
+                {"Content-Type": "image/png", "Content-Disposition": 'attachment; filename="pic.png"'},
+                "http://127.0.0.1:3000/attachments/a1/download/a1",
+            )
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            content, ctype, filename = board.attachment_bytes("a1")
+
+        self.assertEqual(content, b"pngdata")
+        self.assertEqual(ctype, "image/png")
+        self.assertEqual(filename, "pic.png")
+        self.assertEqual(seen[0].full_url, "http://127.0.0.1:3000/attachments/a1/download/a1")
+
+    def test_rejects_unsafe_ids_and_non_http_hosts(self):
+        board = _board()
+        for bad in ("", "../etc/passwd", "a/b", "a" * 129):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    board.attachment_bytes(bad)
+
+        bad_board = PlankaBoard(
+            base_url="file:///tmp",
+            api_key="k",
+            webhook_url="http://127.0.0.1:8787/planka",
+            webhook_secret="s",
+        )
+        with self.assertRaises(ValueError):
+            bad_board.attachment_bytes("a1")
+
+    def test_rejects_redirect_off_host(self):
+        board = _board()
+        resp = _FakeResp(b"x", {"Content-Type": "text/plain"}, "http://evil.test/attachments/a1")
+        with mock.patch("urllib.request.urlopen", return_value=resp):
+            with self.assertRaises(ValueError):
+                board.attachment_bytes("a1")
+
+
+if __name__ == "__main__":
+    unittest.main()
