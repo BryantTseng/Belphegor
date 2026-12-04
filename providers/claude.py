@@ -23,7 +23,6 @@ import logging
 import os
 import secrets
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -42,33 +41,22 @@ from providers import (
     UsageSummary,
     estimate_model_cost_usd,
     is_model_fallback_error,
-    describe_step,
     parse_model_list,
     cwd_env,
     register_proxy_token,
     resolve_model_candidates,
     unregister_proxy_token,
 )
+from providers.common import (
+    CLAUDE_SECRET_KEYS as KB_SECRET_KEYS,
+    PROGRESS_EVERY,
+    SUBTASK_LIST,
+    describe_tool,
+    kill_proc_group as _kill_proc_group,
+)
+from providers.transcripts import format_tool_call, iter_jsonl
 
 log = logging.getLogger("bridge.claude")
-
-KB_SECRET_KEYS = {
-    "PLANKA_API_KEY",
-    "PLANKA_BOT_API_KEY",
-    "PLANKA_DB_PASSWORD",
-    "PLANKA_SECRET_KEY",
-    "PLANKA_ADMIN_PASSWORD",
-    "VIKUNJA_TOKEN",
-    "WEBHOOK_SECRET",
-    "BOT_TOKEN",
-    "BOT_PASSWORD",
-    "CLAUDE_OAUTH_TOKEN",
-    "TEAMS_WEBHOOK_URL",
-    "OPENROUTER_API_KEY",
-}
-
-PROGRESS_EVERY = 30
-SUBTASK_LIST = "Subagents & Tasks"
 
 
 def _describe_tool(item: dict) -> str:
@@ -81,21 +69,7 @@ def _describe_tool(item: dict) -> str:
         or inp.get("url")
         or ""
     )
-    return describe_step(str(item.get("name") or "?"), str(detail))
-
-
-def _kill_proc_group(p: subprocess.Popen, container: str | None = None) -> None:
-    if container:
-        subprocess.run(["docker", "kill", container], capture_output=True)
-    try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except Exception:
-        try:
-            p.kill()
-        except Exception:
-            pass
+    return describe_tool(str(item.get("name") or "?"), str(detail))
 
 
 def _resolve_parent_git(repo_dir: Path) -> Path | None:
@@ -808,11 +782,7 @@ class ClaudeAgent(AgentProvider):
         calls: list[tuple[str, str, str]] = []
         errors: set[str] = set()
         for f in files:
-            for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+            for entry in iter_jsonl(f):
                 # Tool calls executed inside a child subagent belong under that subagent, not parent.
                 if entry.get("parent_tool_use_id"):
                     continue
@@ -840,10 +810,7 @@ class ClaudeAgent(AgentProvider):
 
         if not order:
             return ["(no tool calls recorded)"]
-        return [
-            f"- {unique[cid][0]}{' [ERROR/DENIED]' if cid in errors else ''}: {unique[cid][1]}"
-            for cid in order
-        ]
+        return [format_tool_call(unique[cid][0], unique[cid][1], cid in errors) for cid in order]
 
     def extract_skills_used(
         self, session_id: str, log_dir: Path, task_id: str | None = None
