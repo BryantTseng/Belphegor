@@ -290,6 +290,8 @@ def append(run_id: str, type: str, **fields: Any) -> bool:
         if events is None:
             return False
         with _LOCK:
+            if not events.parent.is_dir():
+                return False
             _ensure_dir(events.parent)
             if not events.exists():
                 _open_private(events)

@@ -35,6 +35,7 @@ from kb_agent import (
     jobs,
     notifications,
     prompt_build,
+    run_events,
     runtime,
     task_model,
     workspace,
@@ -249,6 +250,22 @@ def run_task(
     repo_ctx: dict | None = None
     git_footer: str | None = None
     attached_session_id = session_id
+    journal_run_id: str | None = None
+
+    def _journal_start(sid: str | None) -> None:
+        """Start the append-only run journal once per run (telemetry only)."""
+        nonlocal journal_run_id
+        if journal_run_id:
+            return
+        try:
+            journal_run_id = run_events.start_run(
+                task_id,
+                sid or task_id,
+                runtime.AGENT.name,
+                cwd=cwd,
+            )
+        except Exception:  # noqa: BLE001 - telemetry must never break a run
+            log.warning("task %s: starting run journal failed", task_id, exc_info=True)
 
     try:
         def progress(elapsed: int, steps: int, last_step: str):
@@ -271,6 +288,7 @@ def run_task(
                 )
                 attached_session_id = cid
                 log.info("task %s: attached session label %s (%s)", task_id, cid, runtime.AGENT.name)
+                _journal_start(cid)
 
         subtask_q: queue.Queue[tuple[str, str, bool] | None] = queue.Queue()
 
@@ -327,6 +345,8 @@ def run_task(
             runtime.BOARD.remove_labels(task, lambda t: t == audit.AUDITED_LABEL)
 
             subtask_thread.start()
+            if not new_session:
+                _journal_start(attached_session_id or session_id)
             try:
                 with tempfile.TemporaryDirectory() as tmp:
                     creds_env, cred_errors = approvals.credentials_for(granted, tmp)
@@ -363,6 +383,7 @@ def run_task(
                 subtask_thread.join(timeout=10)
             if result.session_id and not attached_session_id and new_session:
                 on_session_id(result.session_id)
+            _journal_start(result.session_id or attached_session_id)
             if result.model:
                 model_lbl = f"{runtime.MODEL_LABEL_PREFIX}{result.model}"
                 if model_lbl not in task.label_titles:
@@ -437,6 +458,14 @@ def run_task(
                 if commit:
                     git_footer = f"commit `{commit}`"
     finally:
+        try:
+            if not journal_run_id:
+                _journal_start(attached_session_id or task_id)
+            if journal_run_id:
+                model = getattr(result, "model", None) if "result" in locals() else None
+                run_events.finish_run(journal_run_id, status, model=model, git_footer=git_footer)
+        except Exception:  # noqa: BLE001 - never change run outcome for telemetry
+            log.warning("task %s: finishing run journal failed", task_id, exc_info=True)
         runtime.RUN_SLOTS.release()
         runtime.BOARD.remove_labels(
             runtime.BOARD.get_task(task_id),

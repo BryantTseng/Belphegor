@@ -11,7 +11,7 @@ from pathlib import Path
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-_TEXT_SUFFIXES = {".css", ".js", ".svg", ".json"}
+_TEXT_SUFFIXES = {".css", ".js", ".svg", ".json", ".map"}
 
 _CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
@@ -19,6 +19,13 @@ _CONTENT_TYPES = {
     ".svg": "image/svg+xml",
     ".ico": "image/x-icon",
     ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".png": "image/png",
+    ".webp": "image/webp",
 }
 
 _NOT_FOUND_TYPE = "text/plain; charset=utf-8"

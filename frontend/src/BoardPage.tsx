@@ -98,7 +98,7 @@ export function BoardPage() {
       }
       return { previous };
     },
-    onError: (error, vars, context) => {
+    onError: (error, _vars, context) => {
       if (effectiveBoardId && context?.previous) {
         queryClient.setQueryData(queryKeys.board(effectiveBoardId), context.previous);
       }

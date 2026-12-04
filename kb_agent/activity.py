@@ -1,0 +1,1012 @@
+"""Live run/subagent activity and transcript readers for the native board.
+
+The public surface is intentionally small:
+
+- ``build_activity(card_id, session_id, agent_name, task_id=None)``
+- ``read_transcript(card_id, node_id, agent_name, after=0, limit=200, task_id=None)``
+
+OpenCode is the live runtime: sessions and parts come from its persistent
+SQLite store, opened strictly read-only. Claude and agy use their JSONL
+transcripts. Provider failures degrade to an empty root node instead of a 500.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from kb_agent import run_events
+
+log = logging.getLogger("bridge.activity")
+
+MAX_NODES = 200
+MAX_ENTRY_TEXT = 8000
+MAX_ENTRY_SUMMARY = 240
+DEFAULT_LIMIT = 200
+MAX_LIMIT = 500
+_SAFE_NODE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+# Only session_* columns are ever selected from OpenCode's store. Account,
+# credential and control tables are never touched.
+_OC_SESSION_COLUMNS = (
+    "id, parent_id, title, agent, model, cost, "
+    "tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, "
+    "time_created, time_updated, time_busy, time_idle, idle_outcome"
+)
+
+
+# ---------------------------------------------------------------------------
+# Generic helpers
+# ---------------------------------------------------------------------------
+
+
+def _iso(ts: Any) -> str | None:
+    if ts is None:
+        return None
+    try:
+        value = float(ts)
+    except (TypeError, ValueError):
+        return str(ts) if isinstance(ts, str) and ts.strip() else None
+    # OpenCode timestamps are milliseconds; accept seconds too.
+    if value > 10_000_000_000:
+        value /= 1000.0
+    try:
+        return (
+            datetime.fromtimestamp(value, tz=timezone.utc)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def _iso_from_any(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return _iso(value)
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _clip(text: Any, limit: int) -> str:
+    if text is None:
+        return ""
+    if not isinstance(text, str):
+        try:
+            text = json.dumps(text, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            text = str(text)
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
+
+
+def _first_line(text: str, limit: int = MAX_ENTRY_SUMMARY) -> str:
+    for line in str(text or "").splitlines():
+        if line.strip():
+            return _clip(line.strip(), limit)
+    return ""
+
+
+def _entry(
+    seq: int,
+    ts: Any,
+    role: str,
+    kind: str,
+    text: Any,
+    *,
+    tool: str | None = None,
+    status: str | None = None,
+    summary: str | None = None,
+) -> dict:
+    return {
+        "seq": int(seq),
+        "ts": _iso_from_any(ts),
+        "role": role,
+        "kind": kind,
+        "tool": tool,
+        "status": status,
+        "text": _clip(text, MAX_ENTRY_TEXT),
+        "summary": _clip(summary if summary is not None else _first_line(str(text or "")), MAX_ENTRY_SUMMARY),
+    }
+
+
+def _state_root() -> Path:
+    try:
+        from kb_agent import runtime
+
+        return Path(runtime.STATE_ROOT)
+    except Exception:  # noqa: BLE001
+        return Path(os.environ.get("KB_STATE_ROOT") or "~/.local/share/kb-agent").expanduser()
+
+
+def _logs_dir() -> Path:
+    try:
+        from kb_agent import runtime
+
+        return Path(runtime.LOGS_DIR)
+    except Exception:  # noqa: BLE001
+        return _state_root() / "logs"
+
+
+def _active_jobs() -> dict[str, str]:
+    try:
+        from kb_agent import runtime
+
+        return runtime.active_jobs()
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _safe_node_id(node_id: str | None) -> str | None:
+    value = str(node_id or "").strip()
+    if not value or not _SAFE_NODE_RE.match(value):
+        return None
+    return value
+
+
+def _empty_root(
+    card_id: str,
+    session_id: str | None,
+    agent_name: str,
+    *,
+    available: bool = False,
+    state: str = "unknown",
+) -> dict:
+    node_id = session_id or "main"
+    return {
+        "id": node_id,
+        "parent_id": None,
+        "name": f"{agent_name or 'agent'} main session",
+        "kind": "main",
+        "state": state,
+        "model": None,
+        "started_at": None,
+        "ended_at": None,
+        "tokens": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
+        "cost_usd": None,
+        "has_transcript": False,
+        "available": available,
+    }
+
+
+# ---------------------------------------------------------------------------
+# OpenCode (SQLite, read-only)
+# ---------------------------------------------------------------------------
+
+
+def _opencode_db_path() -> Path:
+    raw = os.environ.get("KB_OPENCODE_DB") or "~/.local/share/opencode/opencode.db"
+    return Path(raw).expanduser()
+
+
+def _connect_ro(path: Path) -> sqlite3.Connection | None:
+    if not path.is_file():
+        return None
+    uri = path.resolve().as_uri() + "?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=1")
+        return conn
+    except sqlite3.Error:
+        return None
+
+
+def _oc_rows(conn: sqlite3.Connection, ids: list[str]) -> dict[str, sqlite3.Row]:
+    if not ids:
+        return {}
+    out: dict[str, sqlite3.Row] = {}
+    # Batch to stay under SQLite's variable limit.
+    for start in range(0, len(ids), 100):
+        batch = ids[start : start + 100]
+        placeholders = ",".join("?" for _ in batch)
+        try:
+            rows = conn.execute(
+                f"SELECT {_OC_SESSION_COLUMNS} FROM session_v2 WHERE id IN ({placeholders})",
+                batch,
+            ).fetchall()
+        except sqlite3.Error:
+            continue
+        for row in rows:
+            out[str(row["id"])] = row
+    return out
+
+
+def _oc_descendant_rows(conn: sqlite3.Connection, root_id: str) -> list[sqlite3.Row]:
+    """Breadth-first walk of ``session_v2.parent_id`` starting at *root_id*."""
+    rows = _oc_rows(conn, [root_id])
+    if root_id not in rows:
+        return []
+    ordered: list[sqlite3.Row] = [rows[root_id]]
+    frontier = [root_id]
+    seen = {root_id}
+    while frontier and len(ordered) < MAX_NODES:
+        children: list[str] = []
+        for start in range(0, len(frontier), 100):
+            batch = frontier[start : start + 100]
+            placeholders = ",".join("?" for _ in batch)
+            try:
+                found = conn.execute(
+                    f"SELECT id FROM session_v2 WHERE parent_id IN ({placeholders})",
+                    batch,
+                ).fetchall()
+            except sqlite3.Error:
+                continue
+            for row in found:
+                cid = str(row["id"])
+                if cid not in seen and len(seen) < MAX_NODES:
+                    seen.add(cid)
+                    children.append(cid)
+        if not children:
+            break
+        child_rows = _oc_rows(conn, children)
+        for cid in children:
+            row = child_rows.get(cid)
+            if row is not None:
+                ordered.append(row)
+        frontier = children
+    return ordered
+
+
+def _oc_model_label(raw: Any) -> str | None:
+    if not raw:
+        return None
+    if isinstance(raw, dict):
+        model_id = raw.get("id") or raw.get("modelID")
+        provider = raw.get("providerID") or raw.get("provider")
+        if model_id:
+            return f"{provider}/{model_id}" if provider and "/" not in str(model_id) else str(model_id)
+        return None
+    text = str(raw).strip()
+    if text.startswith("{"):
+        try:
+            return _oc_model_label(json.loads(text))
+        except (json.JSONDecodeError, TypeError):
+            return None
+    return text or None
+
+
+def _oc_state(row: sqlite3.Row, *, root: bool, active: bool) -> str:
+    if root and active:
+        return "running"
+    timed_out = row["time_idle"] is None
+    busy = row["time_busy"]
+    idle = row["time_idle"]
+    if timed_out:
+        return "running"
+    if busy and idle and _int(busy) > _int(idle):
+        return "running"
+    outcome = str(row["idle_outcome"] or "").strip().lower()
+    if outcome in ("succeeded", "success", "completed", "done", "ok"):
+        return "completed"
+    if outcome in ("failed", "error", "errored"):
+        return "failed"
+    if outcome in ("cancelled", "canceled", "aborted", "interrupted"):
+        return "cancelled"
+    return "idle"
+
+
+def _oc_node(row: sqlite3.Row, root_id: str, active: bool) -> dict:
+    is_root = str(row["id"]) == root_id
+    return {
+        "id": str(row["id"]),
+        "parent_id": None if is_root else (str(row["parent_id"]) if row["parent_id"] else None),
+        "name": str(row["title"] or row["agent"] or f"session {str(row['id'])[:8]}"),
+        "kind": "main" if is_root else "subagent",
+        "state": _oc_state(row, root=is_root, active=active),
+        "model": _oc_model_label(row["model"]),
+        "started_at": _iso(row["time_created"]),
+        "ended_at": _iso(row["time_idle"]),
+        "tokens": {
+            "input": _int(row["tokens_input"]),
+            "output": _int(row["tokens_output"]),
+            "cache_read": _int(row["tokens_cache_read"]),
+            "cache_write": _int(row["tokens_cache_write"]),
+        },
+        "cost_usd": _float(row["cost"]),
+        "has_transcript": True,
+        "available": True,
+    }
+
+
+def _oc_session_running(conn: sqlite3.Connection, session_id: str) -> bool:
+    rows = _oc_rows(conn, [session_id])
+    row = rows.get(session_id)
+    if row is None:
+        return False
+    return _oc_state(row, root=False, active=False) == "running"
+
+
+def _oc_build(card_id: str, session_id: str | None, agent_name: str, task_id: str | None) -> tuple[list[dict], bool]:
+    active = bool(task_id and _active_jobs().get(task_id))
+    conn = _connect_ro(_opencode_db_path())
+    if conn is None:
+        return [], False
+    try:
+        if not session_id:
+            return [], False
+        rows = _oc_descendant_rows(conn, session_id)
+        if not rows:
+            return [], False
+        return [_oc_node(row, session_id, active) for row in rows], True
+    except sqlite3.Error:
+        log.warning("activity: opencode query failed", exc_info=True)
+        return [], False
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Claude Code (JSONL transcripts)
+# ---------------------------------------------------------------------------
+
+
+def _claude_agent():
+    from providers.claude import ClaudeAgent
+
+    return ClaudeAgent(claude_bin="claude", state_root=_state_root())
+
+
+def _claude_main_files(session_id: str, task_id: str | None) -> list[Path]:
+    files: list[Path] = []
+    primary = _logs_dir() / f"{session_id}.jsonl"
+    if primary.is_file():
+        files.append(primary)
+    try:
+        agent = _claude_agent()
+        for path in agent._transcript_files(session_id, _logs_dir(), task_id=task_id):
+            if path.is_file() and path not in files:
+                files.append(path)
+    except Exception:  # noqa: BLE001
+        pass
+    return files
+
+
+def _claude_subagent_files(session_id: str, task_id: str | None) -> list[Path]:
+    try:
+        return [p for p in _claude_agent()._subagent_transcript_files(session_id, task_id=task_id) if p.is_file()]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _jsonl_objects(path: Path) -> list[dict]:
+    out: list[dict] = []
+    try:
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                value = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if isinstance(value, dict):
+                out.append(value)
+    except OSError:
+        pass
+    return out
+
+
+def _claude_child_name(path: Path, objects: list[dict]) -> str:
+    for obj in objects:
+        message = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return _clip(content.strip().splitlines()[0], 80)
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
+                    return _clip(str(block["text"]).strip().splitlines()[0], 80)
+    return path.stem
+
+
+def _claude_usage(objects: list[dict]) -> tuple[dict, str | None]:
+    tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    model = None
+    for obj in objects:
+        message = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+        usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+        tokens["input"] += _int(usage.get("input_tokens"))
+        tokens["output"] += _int(usage.get("output_tokens"))
+        tokens["cache_read"] += _int(usage.get("cache_read_input_tokens"))
+        tokens["cache_write"] += _int(usage.get("cache_creation_input_tokens"))
+        if message.get("model"):
+            model = str(message["model"])
+    return tokens, model
+
+
+def _claude_state(objects: list[dict], *, active: bool) -> str:
+    if active:
+        return "running"
+    for obj in reversed(objects):
+        if obj.get("type") == "result":
+            return "failed" if obj.get("is_error") else "completed"
+        message = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+        if message.get("stop_reason") in ("end_turn", "stop_sequence"):
+            return "completed"
+    return "idle"
+
+
+def _claude_node(
+    node_id: str,
+    objects: list[dict],
+    *,
+    parent_id: str | None,
+    name: str,
+    kind: str,
+    active: bool,
+    path: Path,
+) -> dict:
+    tokens, model = _claude_usage(objects)
+    started = objects[0].get("timestamp") if objects else None
+    ended = objects[-1].get("timestamp") if objects else None
+    if not started or not ended:
+        try:
+            mtime = path.stat().st_mtime
+            started = started or _iso(mtime)
+            ended = ended or _iso(mtime)
+        except OSError:
+            pass
+    return {
+        "id": node_id,
+        "parent_id": parent_id,
+        "name": name,
+        "kind": kind,
+        "state": _claude_state(objects, active=active),
+        "model": model,
+        "started_at": _iso_from_any(started),
+        "ended_at": _iso_from_any(ended),
+        "tokens": tokens,
+        "cost_usd": None,
+        "has_transcript": True,
+        "available": True,
+    }
+
+
+def _claude_build(card_id: str, session_id: str | None, agent_name: str, task_id: str | None) -> tuple[list[dict], bool]:
+    if not session_id:
+        return [], False
+    active = bool(task_id and _active_jobs().get(task_id))
+    main_files = _claude_main_files(session_id, task_id)
+    main_objects = _jsonl_objects(main_files[0]) if main_files else []
+    nodes = [
+        _claude_node(
+            session_id,
+            main_objects,
+            parent_id=None,
+            name=(main_objects and _claude_child_name(main_files[0], main_objects)) or "main session",
+            kind="main",
+            active=active,
+            path=main_files[0] if main_files else _logs_dir() / f"{session_id}.jsonl",
+        )
+    ]
+    if not main_files:
+        nodes[0]["has_transcript"] = False
+        nodes[0]["available"] = False
+    for path in _claude_subagent_files(session_id, task_id):
+        objects = _jsonl_objects(path)
+        nodes.append(
+            _claude_node(
+                path.stem,
+                objects,
+                parent_id=session_id,
+                name=_claude_child_name(path, objects),
+                kind="subagent",
+                active=active,
+                path=path,
+            )
+        )
+    return nodes, bool(main_files)
+
+
+# ---------------------------------------------------------------------------
+# agy (best effort)
+# ---------------------------------------------------------------------------
+
+
+def _agy_agent():
+    from providers.agy import AgyAgent
+
+    return AgyAgent
+
+
+def _agy_transcript(session_id: str | None) -> Path | None:
+    if not session_id:
+        return None
+    try:
+        cls = _agy_agent()
+        return cls._transcript_path(session_id)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _agy_usage(path: Path | None) -> tuple[dict, str | None]:
+    tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    model = None
+    if path is None:
+        return tokens, model
+    try:
+        cls = _agy_agent()
+        by_model = cls._usage_from_transcript(path)
+    except Exception:  # noqa: BLE001
+        return tokens, model
+    total_input = total_output = total_read = total_write = 0
+    for name, usage in (by_model or {}).items():
+        model = model or name
+        total_input += _int(getattr(usage, "input_tokens", 0))
+        total_output += _int(getattr(usage, "output_tokens", 0))
+        total_read += _int(getattr(usage, "cache_read_tokens", 0))
+        total_write += _int(getattr(usage, "cache_write_tokens", 0))
+    tokens.update(input=total_input, output=total_output, cache_read=total_read, cache_write=total_write)
+    return tokens, model
+
+
+def _agy_discovered_children(session_id: str, task_id: str | None) -> list[dict]:
+    """Return best-effort child descriptors from stream events and transcripts."""
+    found: dict[str, dict] = {}
+    log_file = _logs_dir() / f"{session_id}.jsonl"
+    for obj in _jsonl_objects(log_file):
+        if obj.get("event") != "step_update":
+            continue
+        step = obj.get("step_update") if isinstance(obj.get("step_update"), dict) else {}
+        step_type = str(step.get("step_type") or "").lower()
+        tool_name = str(step.get("tool_name") or "").lower()
+        if step_type == "subagent":
+            subs = (step.get("subagent_info") or {}).get("subagents") or []
+            for sub in subs if isinstance(subs, list) else []:
+                if not isinstance(sub, dict):
+                    continue
+                cid = str(sub.get("conversation_id") or "").strip()
+                if not cid:
+                    continue
+                role = str(sub.get("role") or sub.get("type_name") or "subagent").strip()
+                ttype = str(sub.get("type_name") or "").strip()
+                found[cid] = {
+                    "id": cid,
+                    "name": role + (f" ({ttype})" if ttype and ttype.lower() not in role.lower() else ""),
+                }
+        elif step_type == "tool" and tool_name in ("invoke_subagent", "swarm"):
+            info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
+            params = info.get("parameters") if isinstance(info.get("parameters"), dict) else {}
+            cid = str(params.get("conversation_id") or info.get("conversation_id") or "").strip()
+            if cid:
+                found.setdefault(cid, {"id": cid, "name": f"{tool_name} {cid[:8]}"})
+    parent = _agy_transcript(session_id)
+    if parent is not None:
+        try:
+            cls = _agy_agent()
+            for cid, name, _path in cls._discover_child_agents_in_transcript(parent):
+                found.setdefault(cid, {"id": cid, "name": name})
+        except Exception:  # noqa: BLE001
+            pass
+    return list(found.values())
+
+
+def _agy_node(
+    node_id: str,
+    *,
+    parent_id: str | None,
+    name: str,
+    kind: str,
+    active: bool,
+) -> dict:
+    path = _agy_transcript(node_id)
+    tokens, model = _agy_usage(path)
+    started = ended = None
+    state = "running" if active else "idle"
+    if path is not None:
+        try:
+            started = _iso(path.stat().st_ctime)
+            ended = _iso(path.stat().st_mtime)
+        except OSError:
+            pass
+    return {
+        "id": node_id,
+        "parent_id": parent_id,
+        "name": name,
+        "kind": kind,
+        "state": state,
+        "model": model,
+        "started_at": started,
+        "ended_at": ended,
+        "tokens": tokens,
+        "cost_usd": None,
+        "has_transcript": path is not None,
+        "available": path is not None,
+    }
+
+
+def _agy_build(card_id: str, session_id: str | None, agent_name: str, task_id: str | None) -> tuple[list[dict], bool]:
+    if not session_id:
+        return [], False
+    active = bool(task_id and _active_jobs().get(task_id))
+    main = _agy_node(session_id, parent_id=None, name="main session", kind="main", active=active)
+    nodes = [main]
+    for child in _agy_discovered_children(session_id, task_id):
+        nodes.append(
+            _agy_node(
+                child["id"],
+                parent_id=session_id,
+                name=child.get("name") or "subagent",
+                kind="subagent",
+                active=active,
+            )
+        )
+    return nodes, main["has_transcript"]
+
+
+# ---------------------------------------------------------------------------
+# Public activity API
+# ---------------------------------------------------------------------------
+
+
+def _normalize_agent(agent_name: str | None) -> str:
+    return str(agent_name or "").strip().lower()
+
+
+def build_activity(
+    card_id: str,
+    session_id: str | None,
+    agent_name: str,
+    task_id: str | None = None,
+) -> dict:
+    """Return the run history and agent tree for one card."""
+    runs: list[dict] = []
+    try:
+        if task_id:
+            runs = run_events.list_runs(task_id)
+    except Exception:  # noqa: BLE001
+        runs = []
+
+    agent = _normalize_agent(agent_name)
+    nodes: list[dict] = []
+    available = False
+    try:
+        if agent == "opencode":
+            nodes, available = _oc_build(card_id, session_id, agent, task_id)
+        elif agent == "claude":
+            nodes, available = _claude_build(card_id, session_id, agent, task_id)
+        elif agent == "agy":
+            nodes, available = _agy_build(card_id, session_id, agent, task_id)
+    except Exception:  # noqa: BLE001 - activity must never 500
+        log.warning("activity: %s provider failed for card %s", agent or "unknown", card_id, exc_info=True)
+        nodes, available = [], False
+
+    if not nodes:
+        root = _empty_root(card_id, session_id, agent_name, available=False)
+        return {"card_id": card_id, "runs": runs, "nodes": [root], "available": False}
+
+    # Merge runtime/job state into the latest run and the root node.
+    active = bool(task_id and _active_jobs().get(task_id))
+    if runs:
+        latest = runs[0]
+        if active and latest.get("status") not in ("failed", "cancelled"):
+            latest["status"] = "running"
+        elif nodes and nodes[0].get("state") == "running" and latest.get("status") in ("running", None):
+            latest["status"] = "running"
+    if nodes and active:
+        root = nodes[0]
+        if root.get("state") not in ("completed", "failed", "cancelled"):
+            root["state"] = "running"
+
+    return {"card_id": card_id, "runs": runs, "nodes": nodes, "available": available}
+
+
+# ---------------------------------------------------------------------------
+# Transcripts
+# ---------------------------------------------------------------------------
+
+
+def _empty_transcript(node_id: str, after: int) -> dict:
+    return {
+        "node_id": node_id,
+        "entries": [],
+        "next_cursor": max(0, _int(after)),
+        "done": True,
+        "available": False,
+    }
+
+
+def _oc_transcript(node_id: str, after: int, limit: int) -> dict:
+    conn = _connect_ro(_opencode_db_path())
+    if conn is None:
+        return _empty_transcript(node_id, after)
+    try:
+        try:
+            exists = conn.execute("SELECT 1 FROM session_v2 WHERE id = ? LIMIT 1", (node_id,)).fetchone()
+        except sqlite3.Error:
+            exists = None
+        if exists is None:
+            return _empty_transcript(node_id, after)
+        cursor = max(0, _int(after))
+        rows = conn.execute(
+            """
+            SELECT sp.rowid AS rid, sp.ordinal, sp.type AS ptype, sp.call_id,
+                   sp.data AS pdata, sp.time_created AS ptime,
+                   sm.type AS mtype, sm.seq AS mseq
+              FROM session_part sp
+              JOIN session_message sm ON sm.id = sp.message_id
+             WHERE sp.session_id = ? AND sp.rowid > ?
+             ORDER BY sp.rowid
+             LIMIT ?
+            """,
+            (node_id, cursor, limit + 1),
+        ).fetchall()
+        has_more = len(rows) > limit
+        entries: list[dict] = []
+        for row in rows[:limit]:
+            data = _parse_part(row["pdata"])
+            ptype = str(row["ptype"] or data.get("type") or "").strip().lower()
+            if ptype not in ("text", "reasoning", "tool"):
+                continue
+            ts = _iso(row["ptime"])
+            rid = _int(row["rid"])
+            if ptype == "tool":
+                state = data.get("state") if isinstance(data.get("state"), dict) else {}
+                tool = str(data.get("name") or data.get("tool") or "tool")
+                status = str(state.get("status") or "").strip() or None
+                text = _tool_state_text(state)
+                summary = f"{tool}: {_tool_input_hint(state.get('input'))}" if state.get("input") else tool
+                entries.append(_entry(rid, ts, "tool", "tool", text, tool=tool, status=status, summary=summary))
+            else:
+                text = data.get("text") or data.get("content") or ""
+                role = "assistant"
+                entries.append(_entry(rid, ts, role, ptype, text))
+        next_cursor = _int(rows[min(limit, len(rows)) - 1]["rid"]) if rows else cursor
+        running = _oc_session_running(conn, node_id)
+        return {
+            "node_id": node_id,
+            "entries": entries,
+            "next_cursor": next_cursor,
+            "done": (not has_more) and not running,
+            "available": True,
+        }
+    except sqlite3.Error:
+        log.warning("activity: opencode transcript query failed", exc_info=True)
+        return _empty_transcript(node_id, after)
+    finally:
+        conn.close()
+
+
+def _parse_part(raw: Any) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    try:
+        value = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _tool_state_text(state: dict) -> str:
+    content = state.get("content")
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("text"):
+                parts.append(str(item["text"]))
+            elif isinstance(item, str):
+                parts.append(item)
+        if parts:
+            return "\n".join(parts)
+    output = state.get("output")
+    if isinstance(output, str) and output:
+        return output
+    if isinstance(output, (dict, list)):
+        return json.dumps(output, ensure_ascii=False)
+    inp = state.get("input")
+    if isinstance(inp, (dict, list)):
+        return json.dumps(inp, ensure_ascii=False)
+    return str(inp or "")
+
+
+def _tool_input_hint(inp: Any) -> str:
+    if isinstance(inp, dict):
+        for key in ("description", "command", "filePath", "file_path", "path", "pattern", "url", "prompt"):
+            if inp.get(key):
+                return _clip(str(inp[key]).replace("\n", " "), 120)
+        return _clip(json.dumps(inp, ensure_ascii=False), 120)
+    return _clip(str(inp or ""), 120)
+
+
+def _claude_transcript_file(node_id: str, session_id: str | None, task_id: str | None) -> Path | None:
+    if not _SAFE_NODE_RE.match(node_id):
+        return None
+    main_session = session_id or node_id
+    files = _claude_main_files(main_session, task_id)
+    for path in files:
+        if node_id == main_session or path.stem == node_id:
+            return path
+    for path in _claude_subagent_files(session_id or "", task_id):
+        if path.stem == node_id:
+            return path
+    # Subagent transcripts live under project/<session>/subagents/. When the
+    # caller did not pass a session id, search the known project roots.
+    if not session_id:
+        roots = [Path("~/.claude/projects").expanduser(), _state_root() / "state"]
+        for base in roots:
+            if not base.is_dir():
+                continue
+            for pattern in (f"*/subagents/{node_id}.jsonl", f"*/**/subagents/{node_id}.jsonl"):
+                try:
+                    found = next((p for p in base.glob(pattern) if p.is_file()), None)
+                except OSError:
+                    found = None
+                if found is not None:
+                    return found
+    # Direct path in the log dir is the safest fallback.
+    candidate = _logs_dir() / f"{node_id}.jsonl"
+    return candidate if candidate.is_file() else None
+
+
+def _claude_transcript(node_id: str, session_id: str | None, task_id: str | None, after: int, limit: int) -> dict:
+    path = _claude_transcript_file(node_id, session_id, task_id)
+    if path is None:
+        return _empty_transcript(node_id, after)
+    cursor = max(0, _int(after))
+    start_line = cursor // 1000
+    entries: list[dict] = []
+    has_more = False
+    last_line = start_line
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line_no, raw in enumerate(fh, 1):
+                if line_no <= start_line:
+                    continue
+                try:
+                    obj = json.loads(raw)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                message = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+                role = str(message.get("role") or obj.get("type") or "assistant")
+                content = message.get("content")
+                blocks = content if isinstance(content, list) else ([{"type": "text", "text": content}] if content else [])
+                ts = obj.get("timestamp")
+                for idx, block in enumerate(blocks):
+                    if not isinstance(block, dict):
+                        continue
+                    seq = line_no * 1000 + idx
+                    if seq <= cursor:
+                        continue
+                    kind = str(block.get("type") or "").lower()
+                    if kind == "text" and block.get("text"):
+                        entries.append(_entry(seq, ts, role, "text", block["text"]))
+                    elif kind == "tool_use":
+                        tool = str(block.get("name") or "tool")
+                        summary = f"{tool}: {_tool_input_hint(block.get('input'))}"
+                        entries.append(
+                            _entry(seq, ts, "assistant", "tool", block.get("input"), tool=tool, status="running", summary=summary)
+                        )
+                    elif kind == "tool_result":
+                        text = block.get("content")
+                        status = "error" if block.get("is_error") else "completed"
+                        entries.append(_entry(seq, ts, "tool", "tool", text, status=status, summary="tool result"))
+                    if len(entries) > limit:
+                        has_more = True
+                        break
+                last_line = line_no
+                if has_more:
+                    break
+    except OSError:
+        return _empty_transcript(node_id, after)
+    visible = entries[:limit]
+    next_cursor = visible[-1]["seq"] if visible else cursor
+    running = bool(task_id and _active_jobs().get(task_id))
+    return {
+        "node_id": node_id,
+        "entries": visible,
+        "next_cursor": next_cursor,
+        "done": (not has_more) and not running,
+        "available": True,
+    }
+
+
+def _agy_transcript_entries(node_id: str, after: int, limit: int) -> dict:
+    path = _agy_transcript(node_id)
+    if path is None:
+        return _empty_transcript(node_id, after)
+    cursor = max(0, _int(after))
+    start_line = cursor // 1000
+    entries: list[dict] = []
+    has_more = False
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line_no, raw in enumerate(fh, 1):
+                if line_no <= start_line:
+                    continue
+                try:
+                    obj = json.loads(raw)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                kind = str(obj.get("type") or "")
+                ts = obj.get("timestamp") or obj.get("time_created")
+                if kind == "PLANNER_RESPONSE":
+                    text = obj.get("content")
+                    if text:
+                        seq = line_no * 1000
+                        if seq > cursor:
+                            entries.append(_entry(seq, ts, "assistant", "text", text))
+                    for idx, call in enumerate(obj.get("tool_calls") or []):
+                        if not isinstance(call, dict):
+                            continue
+                        seq = line_no * 1000 + idx + 1
+                        if seq <= cursor:
+                            continue
+                        tool = str(call.get("name") or "tool")
+                        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+                        entries.append(
+                            _entry(seq, ts, "tool", "tool", args, tool=tool, status="completed", summary=f"{tool}: {_tool_input_hint(args)}")
+                        )
+                elif kind in ("USER_REQUEST", "USER_MESSAGE") and obj.get("content"):
+                    seq = line_no * 1000
+                    if seq > cursor:
+                        entries.append(_entry(seq, ts, "user", "text", obj["content"]))
+                if len(entries) > limit:
+                    has_more = True
+                    break
+    except OSError:
+        return _empty_transcript(node_id, after)
+    visible = entries[:limit]
+    next_cursor = visible[-1]["seq"] if visible else cursor
+    return {
+        "node_id": node_id,
+        "entries": visible,
+        "next_cursor": next_cursor,
+        "done": not has_more,
+        "available": True,
+    }
+
+
+def read_transcript(
+    card_id: str,
+    node_id: str,
+    agent_name: str,
+    after: int = 0,
+    limit: int = DEFAULT_LIMIT,
+    task_id: str | None = None,
+) -> dict:
+    """Return a page of transcript entries for one activity node."""
+    try:
+        node = _safe_node_id(node_id)
+    except Exception:  # noqa: BLE001
+        node = None
+    if node is None:
+        return _empty_transcript(str(node_id or ""), after)
+    try:
+        page = max(1, min(MAX_LIMIT, _int(limit) or DEFAULT_LIMIT))
+    except Exception:  # noqa: BLE001
+        page = DEFAULT_LIMIT
+    agent = _normalize_agent(agent_name)
+    try:
+        if agent == "opencode":
+            return _oc_transcript(node, after, page)
+        if agent == "claude":
+            return _claude_transcript(node, None, task_id, after, page)
+        if agent == "agy":
+            return _agy_transcript_entries(node, after, page)
+    except Exception:  # noqa: BLE001 - never 500 a live poll
+        log.warning("activity: transcript read failed for %s/%s", agent, node, exc_info=True)
+    return _empty_transcript(node, after)
+
+
+__all__ = ["build_activity", "read_transcript"]

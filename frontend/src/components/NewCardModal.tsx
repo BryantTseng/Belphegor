@@ -36,7 +36,10 @@ export function NewCardModal({
     setTouched(false);
     setListId(initialListId ?? columns[0]?.id ?? "");
     titleRef.current?.focus();
-  }, [open, initialListId, columns]);
+    // Intentionally not keyed on `columns`: polling refreshes its identity and
+    // must not wipe a half-typed card.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialListId]);
 
   if (!open) return null;
 

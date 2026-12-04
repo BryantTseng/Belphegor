@@ -13,6 +13,9 @@ export default defineConfig({
     manifest: "manifest.json",
     sourcemap: false,
     rollupOptions: {
+      // Named input so the extracted stylesheet is assets/app.css (Vite names
+      // CSS after the entry chunk, which would otherwise be "index").
+      input: { app: "index.html" },
       output: {
         entryFileNames: "app.js",
         chunkFileNames: "chunks/[name]-[hash].js",

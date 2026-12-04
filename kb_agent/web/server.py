@@ -455,7 +455,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self._send_json(400, {"error": "after must be an integer"})
             try:
-                limit = max(1, min(5000, int((qs.get("limit") or ["2000"])[0])))
+                limit = max(1, min(500, int((qs.get("limit") or ["2000"])[0])))
             except ValueError:
                 return self._send_json(400, {"error": "limit must be an integer"})
             try:
@@ -482,7 +482,20 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 from kb_agent import kanban
 
-                data, content_type, filename = kanban.attachment(attachment_id)
+                loader = getattr(kanban, "attachment", None)
+                if callable(loader):
+                    result = loader(attachment_id)
+                else:
+                    board = getattr(runtime, "BOARD", None)
+                    provider_loader = getattr(board, "attachment_bytes", None)
+                    if not callable(provider_loader):
+                        return self._send_json(
+                            501, {"error": "attachments are not supported by this board"}
+                        )
+                    result = provider_loader(attachment_id)
+                if not result:
+                    return self._send_json(404, {"error": "attachment not found"})
+                data, content_type, filename = result
             except Exception as e:
                 return self._kanban_error(e)
             return self._send_attachment(data, content_type, filename)

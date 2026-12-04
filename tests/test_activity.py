@@ -1,0 +1,400 @@
+"""Tests for live activity trees, transcripts, and OpenCode subagent detection."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from kb_agent import activity  # noqa: E402
+from providers.opencode import OpenCodeAgent  # noqa: E402
+
+
+def _make_opencode_db(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE session_v2 (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                parent_id TEXT,
+                title TEXT,
+                agent TEXT,
+                model TEXT,
+                cost REAL DEFAULT 0 NOT NULL,
+                tokens_input INTEGER DEFAULT 0 NOT NULL,
+                tokens_output INTEGER DEFAULT 0 NOT NULL,
+                tokens_reasoning INTEGER DEFAULT 0 NOT NULL,
+                tokens_cache_read INTEGER DEFAULT 0 NOT NULL,
+                tokens_cache_write INTEGER DEFAULT 0 NOT NULL,
+                time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL,
+                time_busy INTEGER,
+                time_idle INTEGER,
+                idle_outcome TEXT
+            );
+            CREATE TABLE session_message (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                type TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL,
+                data TEXT NOT NULL
+            );
+            CREATE TABLE session_part (
+                message_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                type TEXT NOT NULL,
+                call_id TEXT,
+                time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL,
+                data TEXT NOT NULL,
+                PRIMARY KEY (message_id, ordinal)
+            );
+            CREATE TABLE account (id TEXT PRIMARY KEY, email TEXT, access_token TEXT);
+            """
+        )
+        now = 1_700_000_000_000
+        conn.execute(
+            "INSERT INTO session_v2 (id, project_id, parent_id, title, agent, model, cost, "
+            "tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, "
+            "time_created, time_updated, time_busy, time_idle, idle_outcome) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "ses_root",
+                "proj",
+                None,
+                "Main task",
+                None,
+                '{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}',
+                0.25,
+                100,
+                20,
+                300,
+                4,
+                now,
+                now + 1000,
+                now + 10,
+                now + 900,
+                "succeeded",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO session_v2 (id, project_id, parent_id, title, agent, model, cost, "
+            "tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, "
+            "time_created, time_updated, time_busy, time_idle, idle_outcome) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "ses_child",
+                "proj",
+                "ses_root",
+                "Explore code",
+                "explore",
+                '{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}',
+                0.1,
+                50,
+                10,
+                60,
+                0,
+                now + 100,
+                now + 500,
+                now + 200,
+                None,
+                None,
+            ),
+        )
+        conn.execute(
+            "INSERT INTO account (id, email, access_token) VALUES ('a1','x@example.com','SEKRET_TOKEN')"
+        )
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) "
+            "VALUES (?,?,?,?,?,?,?)",
+            ("msg_1", "ses_root", "assistant", 1, now + 200, now + 200, "{}"),
+        )
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) "
+            "VALUES (?,?,?,?,?,?,?)",
+            ("msg_2", "ses_root", "assistant", 2, now + 300, now + 300, "{}"),
+        )
+        parts = [
+            ("msg_1", "ses_root", 0, "text", None, now + 210, json.dumps({"type": "text", "text": "hello"})),
+            ("msg_1", "ses_root", 1, "reasoning", None, now + 220, json.dumps({"type": "reasoning", "text": "thinking"})),
+            (
+                "msg_1",
+                "ses_root",
+                2,
+                "tool",
+                "call_1",
+                now + 230,
+                json.dumps(
+                    {
+                        "type": "tool",
+                        "name": "bash",
+                        "state": {
+                            "status": "completed",
+                            "input": {"command": "ls"},
+                            "content": [{"type": "text", "text": "a\nb"}],
+                        },
+                    }
+                ),
+            ),
+            ("msg_2", "ses_root", 0, "text", None, now + 310, json.dumps({"type": "text", "text": "done"})),
+        ]
+        for part in parts:
+            conn.execute(
+                "INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, "
+                "time_created, time_updated, data) VALUES (?,?,?,?,?,?,?,?)",
+                (*part[:5], part[5], part[5], part[6]),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class TestOpenCodeActivity(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db = self.tmp / "opencode.db"
+        _make_opencode_db(self.db)
+        self.patches = [
+            mock.patch.object(activity, "_opencode_db_path", return_value=self.db),
+            mock.patch.object(activity, "_active_jobs", return_value={}),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+        self._tmp.cleanup()
+
+    def test_build_activity_tree_and_security(self):
+        result = activity.build_activity("card-1", "ses_root", "opencode")
+        self.assertEqual(result["card_id"], "card-1")
+        self.assertTrue(result["available"])
+        self.assertEqual(len(result["nodes"]), 2)
+        root, child = result["nodes"]
+        self.assertEqual(root["id"], "ses_root")
+        self.assertEqual(root["kind"], "main")
+        self.assertEqual(root["state"], "completed")
+        self.assertEqual(root["model"], "opencode-go/deepseek-v4.1-flash")
+        self.assertEqual(root["tokens"], {"input": 100, "output": 20, "cache_read": 300, "cache_write": 4})
+        self.assertEqual(root["cost_usd"], 0.25)
+        self.assertTrue(root["has_transcript"])
+        self.assertEqual(child["id"], "ses_child")
+        self.assertEqual(child["parent_id"], "ses_root")
+        self.assertEqual(child["kind"], "subagent")
+        self.assertEqual(child["state"], "running")
+        self.assertTrue(child["started_at"].endswith("Z"))
+        self.assertNotIn("SEKRET_TOKEN", json.dumps(result))
+
+    def test_build_activity_provider_failure_degrades(self):
+        with mock.patch.object(activity, "_opencode_db_path", return_value=self.tmp / "missing.db"):
+            result = activity.build_activity("card-2", "ses_root", "opencode")
+        self.assertFalse(result["available"])
+        self.assertEqual(len(result["nodes"]), 1)
+        root = result["nodes"][0]
+        self.assertEqual(root["id"], "ses_root")
+        self.assertFalse(root["has_transcript"])
+        self.assertFalse(root["available"])
+
+    def test_read_transcript_cursor_and_limit(self):
+        page = activity.read_transcript("card-1", "ses_root", "opencode", after=0, limit=200)
+        self.assertTrue(page["available"])
+        self.assertEqual([e["kind"] for e in page["entries"]], ["text", "reasoning", "tool", "text"])
+        self.assertEqual(page["entries"][2]["tool"], "bash")
+        self.assertEqual(page["entries"][2]["status"], "completed")
+        self.assertIn("a\nb", page["entries"][2]["text"])
+        self.assertEqual(page["next_cursor"], page["entries"][-1]["seq"])
+        self.assertTrue(page["done"])
+
+        tail = activity.read_transcript("card-1", "ses_root", "opencode", after=2, limit=200)
+        self.assertEqual([e["seq"] for e in tail["entries"]], [3, 4])
+
+        empty = activity.read_transcript("card-1", "ses_root", "opencode", after=page["next_cursor"])
+        self.assertEqual(empty["entries"], [])
+        self.assertEqual(empty["next_cursor"], page["next_cursor"])
+
+        one = activity.read_transcript("card-1", "ses_root", "opencode", after=0, limit=1)
+        self.assertEqual(len(one["entries"]), 1)
+        self.assertFalse(one["done"])
+
+    def test_read_transcript_rejects_bad_node_and_unknown_session(self):
+        bad = activity.read_transcript("card-1", "../etc/passwd", "opencode")
+        self.assertFalse(bad["available"])
+        missing = activity.read_transcript("card-1", "ses_missing", "opencode")
+        self.assertFalse(missing["available"])
+        self.assertEqual(missing["entries"], [])
+
+
+class TestFallbackTranscripts(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_claude_main_and_subagent_nodes(self):
+        main = self.tmp / "ses_claude.jsonl"
+        main.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "user",
+                            "timestamp": "2026-01-01T00:00:00Z",
+                            "message": {"role": "user", "content": [{"type": "text", "text": "Do work"}]},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "assistant",
+                            "timestamp": "2026-01-01T00:00:01Z",
+                            "message": {
+                                "role": "assistant",
+                                "model": "claude-sonnet",
+                                "usage": {"input_tokens": 10, "output_tokens": 5},
+                                "content": [
+                                    {"type": "text", "text": "Working"},
+                                    {"type": "tool_use", "name": "Read", "input": {"file_path": "a.py"}},
+                                ],
+                            },
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        sub = self.tmp / "agent-abc123.jsonl"
+        sub.write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "timestamp": "2026-01-01T00:00:02Z",
+                    "message": {"role": "user", "content": [{"type": "text", "text": "Explore repo"}]},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(activity, "_claude_main_files", return_value=[main]), mock.patch.object(
+            activity, "_claude_subagent_files", return_value=[sub]
+        ), mock.patch.object(activity, "_active_jobs", return_value={}):
+            result = activity.build_activity("card-c", "ses_claude", "claude")
+            self.assertTrue(result["available"])
+            self.assertEqual({n["id"] for n in result["nodes"]}, {"ses_claude", "agent-abc123"})
+            page = activity.read_transcript("card-c", "ses_claude", "claude")
+            self.assertTrue(page["available"])
+            self.assertEqual([e["kind"] for e in page["entries"]], ["text", "text", "tool"])
+            self.assertEqual(page["entries"][2]["tool"], "Read")
+
+    def test_agy_root_and_child_nodes(self):
+        transcript = self.tmp / "transcript.jsonl"
+        transcript.write_text(
+            "\n".join(
+                [
+                    json.dumps({"type": "USER_REQUEST", "content": "do it"}),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "model": "gemini",
+                            "content": "working",
+                            "input_tokens": 7,
+                            "output_tokens": 3,
+                            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(activity, "_agy_transcript", return_value=transcript), mock.patch.object(
+            activity, "_agy_discovered_children", return_value=[{"id": "conv-child", "name": "worker"}]
+        ), mock.patch.object(activity, "_active_jobs", return_value={}):
+            result = activity.build_activity("card-a", "conv", "agy")
+            self.assertEqual(len(result["nodes"]), 2)
+            self.assertEqual(result["nodes"][1]["parent_id"], "conv")
+            page = activity.read_transcript("card-a", "conv", "agy")
+            self.assertTrue(page["available"])
+            self.assertEqual([e["kind"] for e in page["entries"]], ["text", "text", "tool"])
+
+
+class TestOpenCodeSubagentToolNormalization(unittest.TestCase):
+    def test_subagent_and_task_tools_emit_running_then_done(self):
+        events = [
+            {"type": "step_start", "sessionID": "ses_norm", "part": {"type": "step-start"}},
+            {
+                "type": "tool_use",
+                "sessionID": "ses_norm",
+                "part": {
+                    "id": "prt_1",
+                    "callID": "call_1",
+                    "tool": "subagent",
+                    "state": {
+                        "status": "completed",
+                        "input": {"description": "Explore repo", "agent": "explore", "prompt": "Look"},
+                        "metadata": {"metadata": {"sessionID": "ses_child_1"}},
+                        "output": "done",
+                    },
+                },
+            },
+            {
+                "type": "tool_use",
+                "sessionID": "ses_norm",
+                "part": {
+                    "id": "prt_2",
+                    "callID": "call_2",
+                    "tool": "task",
+                    "state": {
+                        "status": "running",
+                        "input": {"description": "Review diff", "subagent_type": "reviewer", "prompt": "Check"},
+                    },
+                },
+            },
+            {"type": "text", "sessionID": "ses_norm", "part": {"type": "text", "text": "ok"}},
+        ]
+        fake_cmd = [
+            sys.executable,
+            "-c",
+            "print(" + repr("\n".join(json.dumps(e) for e in events)) + ")",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            agent = OpenCodeAgent(opencode_bin=sys.executable, base_env={})
+            seen: list[tuple[str, str, bool]] = []
+            res = agent._run_streaming(
+                cmd=fake_cmd,
+                cwd=tmp_path,
+                env={},
+                timeout=30,
+                procs=set(),
+                on_subtask=lambda _list, label, done: seen.append((_list, label, done)),
+                log_dir=tmp_path,
+            )
+            self.assertFalse(res.is_error)
+            self.assertIn(("Subagents & Tasks", "[subagent] Explore repo", False), seen)
+            self.assertIn(("Subagents & Tasks", "[subagent] Explore repo", True), seen)
+            self.assertIn(("Subagents & Tasks", "[subagent] Review diff (reviewer)", False), seen)
+            self.assertNotIn(("Subagents & Tasks", "[subagent] Review diff (reviewer)", True), seen)
+
+            audits = agent.extract_subagent_audits("ses_norm", tmp_path)
+            self.assertEqual([a.name for a in audits], ["Explore repo", "Review diff (reviewer)"])
+            self.assertEqual(audits[0].prompt, "Look")
+            self.assertEqual(audits[1].prompt, "Check")
+
+
+if __name__ == "__main__":
+    unittest.main()

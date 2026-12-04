@@ -7,7 +7,8 @@ from version import VERSION as APP_VERSION
 # (nav key, href, label) - order defines the rendered navigation.
 NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
     ("overview", "/", "Overview"),
-    ("boards", "/boards", "Boards"),
+    ("kanban", "/kanban", "Board"),
+    ("boards", "/boards", "Workspaces"),
     ("tools", "/tools", "Tools"),
     ("tasks", "/tasks", "Tasks"),
     ("settings", "/settings", "Settings"),
@@ -48,7 +49,7 @@ def page(*, title: str, active: str, body: str, scripts: tuple[str, ...]) -> str
       <nav class="nav">{_nav_html(active)}</nav>
     </div>
     <div class="actions">
-      <a id="planka-link" href="http://localhost:8787/board" target="_blank" rel="noopener"><button type="button">Open Planka</button></a>
+      <a id="planka-link" href="/kanban" target="_blank" rel="noopener"><button type="button">Open Board</button></a>
       <button type="button" onclick="Console.refreshAll(true)">Refresh</button>
       <button type="button" class="primary" onclick="Console.serviceAction('restart')">Restart Bridge</button>
       <button type="button" class="danger" onclick="Console.serviceAction('stop')">Stop Bridge</button>

@@ -18,7 +18,7 @@ Operational notes for AI agents (`agy`, `claudecode`, etc.) working in this repo
 ## Architecture
 - `bridge.py`: Thin `uv run` PEP 723 entrypoint (provider setup, servers, signals, auto-reload via exit code `3`) plus compatibility re-exports so the historical `bridge.<name>` surface keeps resolving.
 - `kb_agent/`: Extracted implementation package — `runtime.py` (config snapshot + mutable process state), `workspace.py` (repo discovery, git, worktrees), `task_model.py`/`agent_output.py`/`prompt_build.py` (task classification, reply parsing, prompt assembly), `overview.py`, `notifications.py`, `jobs.py`, `audit.py`/`approvals.py`/`intake.py` (audits, signed access/proceed links, setup form), `runner.py` (task dispatch + run loop), `reports.py` (report/Q&A pages), `lifecycle.py` (recovery, reconcile loop, force stop), `main.py` (startup, signals, reload), and `web/` (`server.py` HTTP routes/Planka proxy, `proxy.py` auth proxy).
-- `console/`: Multi-page web console (stdlib-only, no build step) that replaced the old single embedded `DASHBOARD_HTML` string. `console/__init__.py` holds the page registry + `render(name)` (and re-exports `DASHBOARD_HTML`); `console/layout.py` renders the shared HTML shell (head, nav, header, per-page scripts); `console/pages/*.py` hold one page each (overview, boards, tools, tasks, settings, logs); `console/assets.py::resolve_static` is a traversal-safe `/static/...` resolver; `console/static/` holds `console.css`, `common.js`, and `pages/*.js`. `bridge.py` serves pages + static assets and exposes slimmer per-page JSON endpoints.
+- `console/`: Multi-page web console (stdlib-only, no build step) that replaced the old single embedded `DASHBOARD_HTML` string. `console/__init__.py` holds the page registry + `render(name)` (and re-exports `DASHBOARD_HTML`); `console/layout.py` renders the shared HTML shell (head, nav, header, per-page scripts); `console/pages/*.py` hold one page each (overview, kanban, boards, tools, tasks, settings, logs); `console/assets.py::resolve_static` is a traversal-safe `/static/...` resolver; `console/static/` holds `console.css`, `common.js`, `pages/*.js`, and the prebuilt `kanban/` bundle. `bridge.py` serves pages + static assets and exposes slimmer per-page JSON endpoints.
 - `ui.py`: Thin compatibility facade re-exporting `ui_backend` (kept for historical imports); `report_ui.py`: thin compatibility facade re-exporting `report`.
 - `report/`: Report implementation package — `markdown.py` (markdown/SVG hardening, Planka/Q&A formatting), `questions.py` (Q&A marker parsing), `page.py` (HTML report page), `store.py` (persistence + signed links).
 - `ui_backend/`: Web UI implementation package — `settings.py` (TOML settings read/update/validation), `pricing.py` (OpenRouter pricing overview), `catalog.py` (model catalog refresh/cache), `tasks.py` (task-dir sizes/deletion), `logs.py` (session log listing/tail).
@@ -33,6 +33,13 @@ Operational notes for AI agents (`agy`, `claudecode`, etc.) working in this repo
 - `swiftbar/kb-agent.30s.py`: Optional macOS SwiftBar menu-bar plugin.
 - `skills/kb-agent/`: The agent-facing `SKILL.md` and bundled `scripts/kb-agent.py` board CLI (installed by `install.sh`, formerly `skills/shared/kanban-bridge`).
 - `tui/`: Optional read-only Rust terminal UI (`cargo run --release` in `tui/`).
+
+## Native Board (`/kanban`)
+
+The console's **Board** page (`/kanban`) is a React + Vite app under `frontend/`, talking to
+the bridge's own `/api/kanban/*` endpoints. Build output is committed to
+`console/static/kanban/`, so the bridge serves it with no Node.js at runtime. `/board` still
+proxies the Planka v2 UI. Rebuild with `cd frontend && npm ci && npm run build`.
 
 ## Running & Checking
 - **Linux (`systemd`):** `~/.config/systemd/user/kb-agent.service` (`systemctl --user status kb-agent`, `journalctl --user -u kb-agent -f`).
