@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-from kb_agent import runtime
+from kb_agent import runtime, workspace
 
 
 def comment(body):
@@ -30,18 +30,18 @@ class TestBranchPrUrls(unittest.TestCase):
             stdout="https://github.com/o/r/pull/55\nhttps://github.com/o/r/pull/54\n",
             stderr="",
         )
-        with mock.patch.object(bridge.subprocess, "run", return_value=res) as run:
+        with mock.patch.object(workspace.subprocess, "run", return_value=res) as run:
             urls = bridge.branch_pr_urls(Path("/tmp"), "kanban/x")
         self.assertEqual(urls, ["https://github.com/o/r/pull/55", "https://github.com/o/r/pull/54"])
         self.assertIn("kanban/x", run.call_args.args[0])
 
     def test_gh_failure_returns_empty(self):
         res = SimpleNamespace(returncode=1, stdout="", stderr="not logged in")
-        with mock.patch.object(bridge.subprocess, "run", return_value=res):
+        with mock.patch.object(workspace.subprocess, "run", return_value=res):
             self.assertEqual(bridge.branch_pr_urls(Path("/tmp"), "kanban/x"), [])
 
     def test_no_branch_skips_gh(self):
-        with mock.patch.object(bridge.subprocess, "run") as run:
+        with mock.patch.object(workspace.subprocess, "run") as run:
             self.assertEqual(bridge.branch_pr_urls(Path("/tmp"), ""), [])
         run.assert_not_called()
 
@@ -54,7 +54,7 @@ class TestAnnouncePrLinks(unittest.TestCase):
         )
         urls = ["https://github.com/o/r/pull/5", "https://github.com/o/r/pull/55"]
         with mock.patch.object(runtime, "BOARD", board, create=True), mock.patch.object(
-            bridge, "branch_pr_urls", return_value=urls
+            workspace, "branch_pr_urls", return_value=urls
         ):
             bridge.announce_pr_links("t1", [(Path("/tmp"), "kanban/x")])
         board.post_comment.assert_called_once_with("t1", "🔗 Pull request: https://github.com/o/r/pull/55")
@@ -62,7 +62,7 @@ class TestAnnouncePrLinks(unittest.TestCase):
     def test_no_prs_posts_nothing(self):
         board = SimpleNamespace(get_comments=mock.Mock(return_value=[]), post_comment=mock.Mock())
         with mock.patch.object(runtime, "BOARD", board, create=True), mock.patch.object(
-            bridge, "branch_pr_urls", return_value=[]
+            workspace, "branch_pr_urls", return_value=[]
         ):
             bridge.announce_pr_links("t1", [(Path("/tmp"), "kanban/x")])
         board.post_comment.assert_not_called()

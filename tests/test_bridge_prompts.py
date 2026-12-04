@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-from kb_agent import runtime
+from kb_agent import runtime, workspace
 import prompts  # noqa: E402
 from providers import Label, Task  # noqa: E402
 
@@ -64,7 +64,7 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
         task = Task(id="21", title="New", project_name="")
         with (
             mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
-            mock.patch.object(bridge, "discover_repos", return_value={}),
+            mock.patch.object(workspace, "discover_repos", return_value={}),
         ):
             text = bridge.intake_comment_text(task)
         self.assertTrue(text.startswith(f"### {bridge.INTAKE_HEAD}\n\n"))
@@ -82,7 +82,7 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
         repos = {"alpha": Path("/alpha"), "beta": Path("/beta")}
         with (
             mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
-            mock.patch.object(bridge, "discover_repos", return_value=repos),
+            mock.patch.object(workspace, "discover_repos", return_value=repos),
         ):
             text = bridge.intake_comment_text(task)
         self.assertIn("available repos: `alpha`, `beta`", text)
@@ -91,7 +91,7 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
         task = Task(id="23", title="New", project_name="")
         with (
             mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
-            mock.patch.object(bridge, "discover_repos", return_value={}),
+            mock.patch.object(workspace, "discover_repos", return_value={}),
         ):
             text = bridge.intake_comment_text(task)
         self.assertIn("available repos: `<repo>`", text)
@@ -244,8 +244,8 @@ class PreviewTests(unittest.TestCase):
             mock.patch.object(runtime, "BOARD", board, create=True),
             mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
             mock.patch.object(runtime, "TASKS_ROOT", self.root),
-            mock.patch.object(bridge, "discover_workdirs", return_value={}),
-            mock.patch.object(bridge, "discover_repos", return_value={}),
+            mock.patch.object(workspace, "discover_workdirs", return_value={}),
+            mock.patch.object(workspace, "discover_repos", return_value={}),
             mock.patch.object(bridge, "load_access_tools", return_value={}),
         ):
             result = bridge.preview_prompts("555")
@@ -271,8 +271,8 @@ class PreviewTests(unittest.TestCase):
             mock.patch.object(runtime, "BOARD", board, create=True),
             mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
             mock.patch.object(runtime, "TASKS_ROOT", self.root),
-            mock.patch.object(bridge, "discover_workdirs", return_value={}),
-            mock.patch.object(bridge, "discover_repos", return_value={}),
+            mock.patch.object(workspace, "discover_workdirs", return_value={}),
+            mock.patch.object(workspace, "discover_repos", return_value={}),
             mock.patch.object(bridge, "load_access_tools", return_value={}),
         ):
             result = bridge.preview_prompts()

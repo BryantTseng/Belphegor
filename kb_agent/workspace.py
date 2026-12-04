@@ -1,0 +1,514 @@
+"""Repo discovery, git helpers, and task workspace/worktree management.
+
+Extracted from ``bridge.py`` so the canonical implementations live here and can
+be patched at the module boundary. ``bridge`` re-exports the public names for
+backwards compatibility.
+"""
+
+from __future__ import annotations
+
+import logging
+import subprocess
+import threading
+from pathlib import Path
+
+from providers import Task
+
+from kb_agent import runtime, task_model
+from kb_agent.agent_output import PR_URL_RE
+
+
+log = logging.getLogger("bridge")
+
+_repo_locks: dict[str, threading.Lock] = {}
+_repo_locks_guard = threading.Lock()
+
+
+def discover_repos() -> dict[str, Path]:
+    """Return available single git repos under REPOS_ROOT plus any explicit KB_REPOS."""
+    out: dict[str, Path] = {}
+    if runtime.REPOS_ROOT.is_dir():
+        for child in sorted(runtime.REPOS_ROOT.iterdir()):
+            if child.name.startswith("."):
+                continue
+            if child.is_dir() and (child / ".git").exists():
+                out[child.name.lower()] = child.resolve()
+    out.update(runtime.EXPLICIT_REPOS)
+    return out
+
+
+def discover_workdirs() -> dict[str, list[tuple[str, Path]]]:
+    """Return board-name -> list of `(repo_name, repo_path)` under REPOS_ROOT / KB_REPOS.
+
+    Supports both:
+      - Single-repo directory: `REPOS_ROOT/<name>/.git` -> `[(name, path)]`
+      - Multi-repo workspace directory: `REPOS_ROOT/<name>/<subrepo>/.git` -> `[(sub1, path1), ...]`
+    """
+    out: dict[str, list[tuple[str, Path]]] = {}
+    if runtime.REPOS_ROOT.is_dir():
+        for child in sorted(runtime.REPOS_ROOT.iterdir()):
+            if child.name.startswith(".") or not child.is_dir():
+                continue
+            key = child.name.lower()
+            if (child / ".git").exists():
+                out[key] = [(key, child.resolve())]
+            else:
+                subs = [
+                    (sub.name.lower(), sub.resolve())
+                    for sub in sorted(child.iterdir())
+                    if not sub.name.startswith(".") and sub.is_dir() and (sub / ".git").exists()
+                ]
+                if subs:
+                    out[key] = subs
+    for name, p in runtime.EXPLICIT_REPOS.items():
+        if (p / ".git").exists():
+            out[name] = [(name, p)]
+        elif p.is_dir():
+            subs = [
+                (sub.name.lower(), sub.resolve())
+                for sub in sorted(p.iterdir())
+                if not sub.name.startswith(".") and sub.is_dir() and (sub / ".git").exists()
+            ]
+            if subs:
+                out[name] = subs
+    return out
+
+
+def _repo_lock(repo_name: str) -> threading.Lock:
+    with _repo_locks_guard:
+        if repo_name not in _repo_locks:
+            _repo_locks[repo_name] = threading.Lock()
+        return _repo_locks[repo_name]
+
+
+def resolve_repo(task: Task) -> tuple[str | None, Path | None]:
+    """Match a card to a local git repo via `repo:<name|path>` label or matching board name."""
+    lower_labels = {l.strip().lower() for l in task.label_titles}
+    if runtime.SCRATCH_LABEL in lower_labels:
+        return None, None
+    repos = discover_repos()
+    for lbl in task.label_titles:
+        raw = lbl.strip()
+        low = raw.lower()
+        if low.startswith(runtime.REPO_LABEL_PREFIX):
+            val = raw[len(runtime.REPO_LABEL_PREFIX):].strip()
+            key = val.lower()
+            if key in repos:
+                return key, repos[key]
+            p = Path(val).expanduser().resolve()
+            if p.is_dir() and (p / ".git").exists():
+                return p.name.lower(), p
+            raise RuntimeError(
+                f"Card requests `repo:{val}`, which was not found under {runtime.REPOS_ROOT} or KB_REPOS "
+                f"(available: {', '.join(sorted(repos)) or 'none'})."
+            )
+    board_key = (task.project_name or "").strip().lower()
+    if board_key and board_key in repos:
+        return board_key, repos[board_key]
+    return None, None
+
+
+def resolve_workdir(task: Task) -> tuple[str | None, list[tuple[str, Path]]]:
+    """Match a card to a workdir (1 or more git repos) via board name or `repo:` label.
+
+    Cards on the general board (any named board not matching a directory under
+    REPOS_ROOT / KB_REPOS) always run as empty scratch tasks.
+    """
+    lower_labels = {l.strip().lower() for l in task.label_titles}
+    if runtime.SCRATCH_LABEL in lower_labels:
+        return None, []
+    workdirs = discover_workdirs()
+    board_key = (task.project_name or "").strip().lower()
+    if board_key:
+        if board_key in workdirs:
+            return board_key, workdirs[board_key]
+        return None, []
+    repos = discover_repos()
+    for lbl in task.label_titles:
+        raw = lbl.strip()
+        low = raw.lower()
+        if low.startswith(runtime.REPO_LABEL_PREFIX):
+            val = raw[len(runtime.REPO_LABEL_PREFIX):].strip()
+            key = val.lower()
+            if key in workdirs:
+                return key, workdirs[key]
+            if key in repos:
+                return key, [(key, repos[key])]
+            p = Path(val).expanduser().resolve()
+            if p.is_dir() and (p / ".git").exists():
+                return p.name.lower(), [(p.name.lower(), p)]
+            raise RuntimeError(
+                f"Card requests `repo:{val}`, which was not found under {runtime.REPOS_ROOT} or KB_REPOS "
+                f"(available: {', '.join(sorted(workdirs)) or 'none'})."
+            )
+    return None, []
+
+
+def workspace_mode_of(task: Task) -> str | None:
+    """Return 'scratch', 'worktree', 'in-place', or None if not yet chosen.
+
+    Cards on a non-workdir (general) board always use 'scratch'. On workdir
+    boards, explicit labels take precedence and default to 'worktree'.
+    """
+    return task_model.workspace_mode_of(
+        task,
+        workdirs=discover_workdirs,
+        scratch_label=runtime.SCRATCH_LABEL,
+        worktree_label=runtime.WORKTREE_LABEL,
+        inplace_label=runtime.INPLACE_LABEL,
+        just_do_it_label=runtime.JUST_DO_IT_LABEL,
+        repo_label_prefix=runtime.REPO_LABEL_PREFIX,
+    )
+
+
+def _default_base_ref(repo_path: Path) -> str:
+    for ref in ("origin/main", "origin/master", "main", "master"):
+        if git(repo_path, "rev-parse", "-q", "--verify", ref):
+            return ref
+    return "HEAD"
+
+
+def _ensure_git_worktree(repo_path: Path, wt: Path, branch: str, lock_key: str) -> tuple[str, str]:
+    """Create or reuse a git worktree at `wt` for `repo_path`. Returns `(branch, base_ref)`."""
+    if not (repo_path / ".git").exists():
+        raise RuntimeError(f"Configured repo `{repo_path.name}` is not a git repo: {repo_path}")
+    with _repo_lock(lock_key):
+        if wt.exists() and (wt / ".git").exists():
+            cur_branch = git(wt, "rev-parse", "--abbrev-ref", "HEAD") or branch
+            return cur_branch, _default_base_ref(repo_path)
+        subprocess.run(
+            ["git", "-C", str(repo_path), "fetch", "--prune", "origin"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        base_ref = _default_base_ref(repo_path)
+        if git(repo_path, "rev-parse", "-q", "--verify", f"refs/heads/{branch}"):
+            cmd = ["git", "-C", str(repo_path), "worktree", "add", str(wt), branch]
+        else:
+            cmd = ["git", "-C", str(repo_path), "worktree", "add", "-b", branch, str(wt), base_ref]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"git worktree add failed for {repo_path.name}: {res.stderr.strip() or res.stdout.strip()}")
+        log.info("created worktree %s on branch %s (base %s)", wt, branch, base_ref)
+        return branch, base_ref
+
+
+def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
+    """Return `(cwd, repo_ctx)`.
+
+    - Single repo (`repos/<name>/.git`): creates/reuses an isolated `git worktree` (or `in-place`).
+    - Multi-repo workdir (`repos/<name>/<subrepo>/.git`): creates/reuses an umbrella directory
+      containing one `git worktree` per sub-repo on branch `kanban/<id-tail>-<slug>`.
+    - `scratch` (or no matching workdir): creates/reuses a standalone scratch git repo in `TASKS_ROOT`.
+    """
+    slug = task_model._slug(task.title)
+    ws_mode = workspace_mode_of(task)
+    workdir_name, repo_list = resolve_workdir(task)
+    if workdir_name and len(repo_list) == 1:
+        repo_name, repo_path = repo_list[0]
+        if not (repo_path / ".git").exists():
+            raise RuntimeError(f"Configured repo `{repo_name}` is not a git repo: {repo_path}")
+        if ws_mode == runtime.INPLACE_LABEL:
+            branch = git(repo_path, "rev-parse", "--abbrev-ref", "HEAD") or "HEAD"
+            base_ref = _default_base_ref(repo_path)
+            return repo_path, {
+                "name": repo_name,
+                "repo_path": repo_path,
+                "branch": branch,
+                "base_ref": base_ref,
+                "mode": runtime.INPLACE_LABEL,
+            }
+        existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
+        short_id = task.id[-6:] if len(task.id) > 6 else task.id
+        default_branch = f"kanban/{short_id}-{slug}"
+        wt = existing[0] if existing and (existing[0] / ".git").exists() else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+        branch, base_ref = _ensure_git_worktree(repo_path, wt, default_branch, repo_name)
+        return wt, {
+            "name": repo_name,
+            "repo_path": repo_path,
+            "branch": branch,
+            "base_ref": base_ref,
+            "mode": runtime.WORKTREE_LABEL,
+        }
+
+    if workdir_name and len(repo_list) > 1:
+        short_id = task.id[-6:] if len(task.id) > 6 else task.id
+        default_branch = f"kanban/{short_id}-{slug}"
+        if ws_mode == runtime.INPLACE_LABEL:
+            parent_dir = repo_list[0][1].parent
+            sub_ctxs = [
+                {
+                    "name": sname,
+                    "repo_path": spath,
+                    "worktree": spath,
+                    "branch": git(spath, "rev-parse", "--abbrev-ref", "HEAD") or "HEAD",
+                    "base_ref": _default_base_ref(spath),
+                }
+                for sname, spath in repo_list
+            ]
+            return parent_dir, {
+                "name": workdir_name,
+                "repo_path": parent_dir,
+                "branch": sub_ctxs[0]["branch"],
+                "base_ref": sub_ctxs[0]["base_ref"],
+                "mode": runtime.INPLACE_LABEL,
+                "multi_repo": True,
+                "repos": sub_ctxs,
+            }
+        existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
+        umbrella = existing[0] if existing and existing[0].is_dir() else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+        umbrella.mkdir(parents=True, exist_ok=True)
+        sub_ctxs = []
+        for sname, spath in repo_list:
+            wt = umbrella / sname
+            branch, base_ref = _ensure_git_worktree(spath, wt, default_branch, f"{workdir_name}/{sname}")
+            sub_ctxs.append(
+                {
+                    "name": sname,
+                    "repo_path": spath,
+                    "worktree": wt,
+                    "branch": branch,
+                    "base_ref": base_ref,
+                }
+            )
+        return umbrella, {
+            "name": workdir_name,
+            "repo_path": repo_list[0][1].parent,
+            "branch": default_branch,
+            "base_ref": sub_ctxs[0]["base_ref"],
+            "mode": runtime.WORKTREE_LABEL,
+            "multi_repo": True,
+            "repos": sub_ctxs,
+        }
+
+    existing = sorted(runtime.TASKS_ROOT.glob(f"task-{task.id}-*"))
+    d = existing[0] if existing else runtime.TASKS_ROOT / f"task-{task.id}-{slug}"
+    d.mkdir(parents=True, exist_ok=True)
+    ensure_repo(d)
+    return d, None
+
+
+def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
+    """Derive the workspace a run *would* use without creating anything.
+
+    Mirrors :func:`ensure_task_workspace` path/branch selection but never makes
+    directories, worktrees, or initial commits. Read-only ``git rev-parse`` /
+    ref lookups are allowed. Returns ``(cwd, repo_ctx, warning)``.
+    """
+    try:
+        slug = task_model._slug(task.title)
+        ws_mode = workspace_mode_of(task)
+        workdir_name, repo_list = resolve_workdir(task)
+        short_id = task.id[-6:] if len(task.id) > 6 else task.id
+        default_branch = f"kanban/{short_id}-{slug}"
+
+        if workdir_name and len(repo_list) == 1:
+            repo_name, repo_path = repo_list[0]
+            if not (repo_path / ".git").exists():
+                raise RuntimeError(f"Configured repo `{repo_name}` is not a git repo: {repo_path}")
+            if ws_mode == runtime.INPLACE_LABEL:
+                branch = git(repo_path, "rev-parse", "--abbrev-ref", "HEAD") or "HEAD"
+                return (
+                    repo_path,
+                    {
+                        "name": repo_name,
+                        "repo_path": repo_path,
+                        "branch": branch,
+                        "base_ref": _default_base_ref(repo_path),
+                        "mode": runtime.INPLACE_LABEL,
+                    },
+                    None,
+                )
+            existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
+            wt = (
+                existing[0]
+                if existing and (existing[0] / ".git").exists()
+                else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+            )
+            branch = (
+                git(wt, "rev-parse", "--abbrev-ref", "HEAD")
+                if (wt / ".git").exists()
+                else default_branch
+            ) or default_branch
+            return (
+                wt,
+                {
+                    "name": repo_name,
+                    "repo_path": repo_path,
+                    "branch": branch,
+                    "base_ref": _default_base_ref(repo_path),
+                    "mode": runtime.WORKTREE_LABEL,
+                },
+                None,
+            )
+
+        if workdir_name and len(repo_list) > 1:
+            existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
+            umbrella = (
+                existing[0]
+                if existing and existing[0].is_dir()
+                else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+            )
+            if ws_mode == runtime.INPLACE_LABEL:
+                parent_dir = repo_list[0][1].parent
+                sub_ctxs = [
+                    {
+                        "name": sname,
+                        "repo_path": spath,
+                        "worktree": spath,
+                        "branch": git(spath, "rev-parse", "--abbrev-ref", "HEAD") or "HEAD",
+                        "base_ref": _default_base_ref(spath),
+                    }
+                    for sname, spath in repo_list
+                ]
+                return (
+                    parent_dir,
+                    {
+                        "name": workdir_name,
+                        "repo_path": parent_dir,
+                        "branch": sub_ctxs[0]["branch"],
+                        "base_ref": sub_ctxs[0]["base_ref"],
+                        "mode": runtime.INPLACE_LABEL,
+                        "multi_repo": True,
+                        "repos": sub_ctxs,
+                    },
+                    None,
+                )
+            sub_ctxs = [
+                {
+                    "name": sname,
+                    "repo_path": spath,
+                    "worktree": umbrella / sname,
+                    "branch": default_branch,
+                    "base_ref": _default_base_ref(spath),
+                }
+                for sname, spath in repo_list
+            ]
+            return (
+                umbrella,
+                {
+                    "name": workdir_name,
+                    "repo_path": repo_list[0][1].parent,
+                    "branch": default_branch,
+                    "base_ref": sub_ctxs[0]["base_ref"],
+                    "mode": runtime.WORKTREE_LABEL,
+                    "multi_repo": True,
+                    "repos": sub_ctxs,
+                },
+                None,
+            )
+
+        existing = sorted(runtime.TASKS_ROOT.glob(f"task-{task.id}-*"))
+        d = existing[0] if existing else runtime.TASKS_ROOT / f"task-{task.id}-{slug}"
+        return d, None, None
+    except Exception as e:
+        log.info("prompt preview: falling back to synthetic workspace: %s", e)
+        return (
+            runtime.TASKS_ROOT / "preview",
+            {
+                "name": "repo",
+                "branch": "kanban/preview",
+                "base_ref": "origin/main",
+                "mode": runtime.WORKTREE_LABEL,
+            },
+            f"Could not derive workspace ({e}); using preview defaults.",
+        )
+
+
+def git(cwd: Path, *args: str) -> str:
+    agent_name = getattr(runtime.AGENT, "name", None) or runtime.AGENT_NAME
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            f"user.name={agent_name}",
+            "-c",
+            f"user.email={agent_name}@kanban.local",
+            "-c",
+            "commit.gpgsign=false",
+            *args,
+        ],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def branch_pr_urls(cwd: Path, branch: str) -> list[str]:
+    """PR URLs for `branch` (any state), as seen by the host's `gh` CLI."""
+    if not branch:
+        return []
+    try:
+        res = subprocess.run(
+            ["gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url", "-q", ".[].url"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        log.warning("gh pr list for %s failed in %s", branch, cwd, exc_info=True)
+        return []
+    if res.returncode != 0:
+        log.info("gh pr list for %s exited %d: %s", branch, res.returncode, res.stderr.strip()[:200])
+        return []
+    return [u for u in res.stdout.split() if PR_URL_RE.fullmatch(u)]
+
+
+def announce_pr_links(task_id: str, targets: list[tuple[Path, str]]) -> None:
+    """Post one card comment per PR opened on the run's branches, skipping PRs already announced."""
+    urls = list(dict.fromkeys(u for cwd, branch in targets for u in branch_pr_urls(cwd, branch)))
+    if not urls:
+        return
+    try:
+        known = set(PR_URL_RE.findall("\n".join(c.body_raw or c.body_text for c in runtime.BOARD.get_comments(task_id))))
+    except Exception:
+        log.warning("task %s: reading comments for PR links failed", task_id, exc_info=True)
+        return
+    for url in urls:
+        if url in known:
+            continue
+        try:
+            runtime.BOARD.post_comment(task_id, f"🔗 Pull request: {url}")
+            log.info("task %s: announced PR %s", task_id, url)
+        except Exception:
+            log.warning("task %s: posting PR link failed", task_id, exc_info=True)
+
+
+def ensure_repo(cwd: Path) -> None:
+    if (cwd / ".git").exists():
+        return
+    git(cwd, "init", "-q")
+    git(cwd, "add", "-A")
+    git(cwd, "commit", "-q", "--allow-empty", "-m", "start (files present before git tracking)")
+
+
+def commit_run(cwd: Path, message: str) -> str | None:
+    """Commit whatever the run changed; returns the short hash, or None if nothing changed."""
+    git(cwd, "add", "-A")
+    if not git(cwd, "status", "--porcelain"):
+        return None
+    git(cwd, "commit", "-q", "-m", message)
+    return git(cwd, "rev-parse", "--short", "HEAD")
+
+
+def _ensure_git_exclude(cwd: Path, pattern: str) -> None:
+    """Add `pattern` to the repository's `.git/info/exclude` (works for worktrees too)."""
+    common = git(cwd, "rev-parse", "--git-common-dir")
+    if not common:
+        return
+    git_dir = Path(common)
+    if not git_dir.is_absolute():
+        git_dir = (cwd / git_dir).resolve()
+    exclude = git_dir / "info" / "exclude"
+    try:
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        existing = exclude.read_text(encoding="utf-8", errors="replace").splitlines() if exclude.exists() else []
+        if pattern not in [ln.strip() for ln in existing]:
+            with exclude.open("a", encoding="utf-8") as f:
+                if existing and not exclude.read_text(encoding="utf-8", errors="replace").endswith("\n"):
+                    f.write("\n")
+                f.write(f"{pattern}\n")
+    except Exception:
+        log.warning("could not update git exclude at %s", exclude, exc_info=True)

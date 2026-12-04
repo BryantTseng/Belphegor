@@ -651,7 +651,6 @@ class TestAgyFinalResponseAndBridgeParsers(unittest.TestCase):
         import os
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
-        from kb_agent import runtime
 
         raw = (
             "Summary of work.\n\n"
@@ -685,7 +684,6 @@ class TestAgyFinalResponseAndBridgeParsers(unittest.TestCase):
         import os
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
-        from kb_agent import runtime
 
         raw = (
             "Here is the chart and example:\n\n"
@@ -1083,7 +1081,6 @@ class TestPlankaChecklistReplace(unittest.TestCase):
         import os
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
-        from kb_agent import runtime
 
         self.assertTrue(bridge._is_reserved_checklist("Subagents & Tasks"))
         self.assertTrue(bridge._is_reserved_checklist("subagents & tasks"))
@@ -1094,7 +1091,6 @@ class TestPlankaChecklistReplace(unittest.TestCase):
         import os
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
-        from kb_agent import runtime
 
         raw = "Summary of work.\n\nCHECKLIST: Implementation\n\nAll ready for your review."
         cleaned, cls = bridge.extract_checklists(raw)
@@ -1137,7 +1133,6 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
 
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
-        from kb_agent import runtime
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

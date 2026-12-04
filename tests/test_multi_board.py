@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-from kb_agent import runtime
+from kb_agent import runtime, workspace
 from providers import Label, Task  # noqa: E402
 from providers.claude import _worktree_git_mount  # noqa: E402
 from providers.planka import PlankaBoard  # noqa: E402
@@ -79,8 +79,8 @@ class TestMultiBoardRouting(unittest.TestCase):
             labels=[Label(id="1", title="agy"), Label(id="2", title="direct")],
         )
         with (
-            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
-            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", self.mock_board, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
@@ -98,8 +98,8 @@ class TestMultiBoardRouting(unittest.TestCase):
             labels=[Label(id="1", title="agy"), Label(id="2", title="plan-first"), Label(id="3", title="repo:clerk")],
         )
         with (
-            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
-            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", self.mock_board, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
@@ -121,8 +121,8 @@ class TestMultiBoardRouting(unittest.TestCase):
             labels=[Label(id="1", title="in-place"), Label(id="2", title="direct")],
         )
         with (
-            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
-            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", self.mock_board, create=True),
         ):
             self.assertEqual(bridge.workspace_mode_of(task_scratch_on_repo), "scratch")
@@ -134,8 +134,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         task = Task(id="c5", title="New feature", project_name="clerk", labels=[Label(id="1", title="agy")])
         with (
             tempfile.TemporaryDirectory() as prompt_dir,
-            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
-            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", self.mock_board, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
             mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(Path(prompt_dir) / "prompts.json")}),
@@ -152,8 +152,8 @@ class TestMultiBoardRouting(unittest.TestCase):
     def test_unknown_workspace_still_triggers_intake(self):
         task = Task(id="c5b", title="New feature", project_name="", labels=[Label(id="1", title="agy")])
         with (
-            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
-            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", self.mock_board, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
@@ -164,8 +164,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         task = Task(id="c6", title="New feature", project_name="clerk", labels=[Label(id="1", title="agy")])
         fake = _FakeBoard(task)
         with (
-            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
-            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", fake, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
@@ -186,8 +186,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         )
         fake = _FakeBoard(task)
         with (
-            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
-            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", fake, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
@@ -212,8 +212,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         )
         fake = _FakeBoard(task)
         with (
-            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
-            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", fake, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
@@ -236,8 +236,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         )
         fake = _FakeBoard(task)
         with (
-            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
-            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", fake, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
@@ -254,8 +254,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         task = Task(id="c10", title="Quick fix", project_name="clerk", labels=[Label(id="1", title="agy")])
         fake = _FakeBoard(task)
         with (
-            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
-            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", fake, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
@@ -287,8 +287,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         )
         fake = _FakeBoard(task)
         with (
-            mock.patch.object(bridge, "discover_repos", return_value=self.repos),
-            mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", fake, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
@@ -325,7 +325,7 @@ class TestBoardsOverviewAndPlankaListBoards(unittest.TestCase):
         ]
         mock_board = SimpleNamespace(list_boards=lambda: fake_boards)
         with (
-            mock.patch.object(bridge, "discover_workdirs", return_value=workdirs),
+            mock.patch.object(workspace, "discover_workdirs", return_value=workdirs),
             mock.patch.object(runtime, "BOARD", mock_board, create=True),
         ):
             ov = bridge.boards_overview(force=True)
@@ -351,7 +351,7 @@ class TestBoardsOverviewAndPlankaListBoards(unittest.TestCase):
 
         mock_board = SimpleNamespace(list_boards=boom)
         with (
-            mock.patch.object(bridge, "discover_repos", return_value={}),
+            mock.patch.object(workspace, "discover_repos", return_value={}),
             mock.patch.object(runtime, "BOARD", mock_board, create=True),
         ):
             ov = bridge.boards_overview(force=True)
@@ -417,17 +417,17 @@ class TestMultiRepoWorkdirWorktrees(unittest.TestCase):
                 mock.patch.object(runtime, "EXPLICIT_REPOS", {}),
                 mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
             ):
-                wds = bridge.discover_workdirs()
+                wds = workspace.discover_workdirs()
                 self.assertEqual([n for n, _ in wds["clerk"]], ["clerk"])
                 self.assertEqual([n for n, _ in wds["suite"]], ["api", "web"])
 
                 t_single = Task(id="1001", title="Single fix", project_name="clerk")
-                cwd_s, ctx_s = bridge.ensure_task_workspace(t_single)
+                cwd_s, ctx_s = workspace.ensure_task_workspace(t_single)
                 self.assertTrue((cwd_s / ".git").is_file())
                 self.assertFalse(ctx_s.get("multi_repo", False))
 
                 t_multi = Task(id="1002", title="Cross repo feature", project_name="suite")
-                cwd_m, ctx_m = bridge.ensure_task_workspace(t_multi)
+                cwd_m, ctx_m = workspace.ensure_task_workspace(t_multi)
                 self.assertTrue(ctx_m["multi_repo"])
                 self.assertEqual([r["name"] for r in ctx_m["repos"]], ["api", "web"])
                 self.assertTrue((cwd_m / "api" / ".git").is_file())

@@ -13,7 +13,6 @@ name is aliased back into ``bridge`` for backwards compatibility.
 
 from __future__ import annotations
 
-import logging
 import os
 import threading
 import time
@@ -159,5 +158,3 @@ def active_jobs() -> dict[str, str]:
 
 
 MAX_ATTACHMENT_BYTES = int(ENV.get("KB_MAX_ATTACHMENT_MB", "25")) * 1024 * 1024
-
-log = logging.getLogger("bridge")
