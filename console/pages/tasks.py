@@ -5,8 +5,8 @@ NAV = "tasks"
 
 BODY = """  <div class="card">
     <h2>Task Directories <span class="pill" id="tasks-total">-</span></h2>
-    <div class="hint" id="tasks-root" style="margin-bottom:10px;">Loading tasks root...</div>
-    <div style="overflow-x:auto;">
+    <div class="hint mb-10" id="tasks-root">Loading tasks root...</div>
+    <div class="table-wrap">
       <table class="board-table">
         <thead>
           <tr><th>Directory</th><th>Size</th><th>Modified</th><th>Actions</th></tr>

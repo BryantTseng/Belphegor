@@ -1,0 +1,530 @@
+"""HTTP server: web console, webhooks, approval pages, and Planka reverse proxy.
+
+Extracted from ``bridge.py``; routing and response behaviour are unchanged.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import logging
+import socket
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler
+
+import ecc
+import prompts
+from console import render as render_console
+from console.assets import resolve_static
+from planka_stack import PLANKA_HOST, PLANKA_PORT, is_planka_path, upstream_target
+from settings_schema import RESTART_REQUIRED_KEYS
+from tools import describe_access_tools
+from ui import (
+    delete_all_task_dirs,
+    delete_task_dir,
+    get_pricing_overview,
+    get_settings_meta,
+    list_agy_models,
+    list_opencode_models,
+    list_pricing_models,
+    list_recent_logs,
+    model_catalog_info,
+    read_editable_settings,
+    read_log_tail,
+    task_dir_conflicts_active,
+    update_config_file,
+)
+from version import VERSION
+
+from kb_agent import approvals, intake, jobs, overview, prompt_build, reports, runtime, workspace
+from kb_agent.web.proxy import HOP_BY_HOP_HEADERS
+
+log = logging.getLogger("bridge")
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _send_bytes(self, status: int, data: bytes | str, content_type: str, cache_control: str | None = None):
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_html(self, status: int, page: str):
+        self._send_bytes(status, page, "text/html; charset=utf-8")
+
+    def _access(self, method: str):
+        if method == "POST":
+            self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+        try:
+            status, page = approvals.handle_access_click(method, urllib.parse.urlsplit(self.path).query)
+        except Exception as e:
+            log.exception("access click failed")
+            status, page = 500, approvals.access_page("Error", f"<p>{html.escape(str(e))}</p>")
+        self._send_html(status, page)
+
+    def _proceed(self, method: str):
+        try:
+            status, page = approvals.handle_proceed_click(method, urllib.parse.urlsplit(self.path).query)
+        except Exception as e:
+            log.exception("proceed click failed")
+            status, page = 500, approvals.access_page("Error", f"<p>{html.escape(str(e))}</p>")
+        self._send_html(status, page)
+
+    def _setup(self, method: str):
+        post_body = b""
+        if method == "POST":
+            post_body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+        try:
+            status, page = intake.handle_setup_click(method, urllib.parse.urlsplit(self.path).query, post_body)
+        except Exception as e:
+            log.exception("setup form failed")
+            status, page = 500, approvals.access_page("Error", f"<p>{html.escape(str(e))}</p>")
+        self._send_html(status, page)
+
+    def _report(self, method: str):
+        post_body = b""
+        if method == "POST":
+            post_body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+        try:
+            status, page = reports.handle_report_click(method, urllib.parse.urlsplit(self.path).query, post_body)
+        except Exception as e:
+            log.exception("report page failed")
+            status, page = 500, approvals.access_page("Error", f"<p>{html.escape(str(e))}</p>")
+        self._send_html(status, page)
+
+    def _send_json(self, status: int, data: dict | list):
+        payload = json.dumps(data).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _read_json_body(self, limit: int = 1024 * 1024):
+        """Read a bounded JSON request body (1 MiB by default)."""
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+        except ValueError:
+            raise ValueError("Invalid Content-Length header")
+        if length < 0:
+            raise ValueError("Invalid Content-Length header")
+        if length > limit:
+            raise ValueError(f"Request body too large (limit {limit} bytes)")
+        raw = self.rfile.read(length) if length else b""
+        try:
+            data = json.loads(raw.decode("utf-8") or "{}")
+        except (ValueError, UnicodeDecodeError) as e:
+            raise ValueError(f"Invalid JSON body: {e}")
+        return data
+
+    def _proxy_planka(self):
+        if self.headers.get("Transfer-Encoding"):
+            return self._send_json(501, {"error": "chunked request bodies are not proxied"})
+        upgrade = "upgrade" in self.headers.get("Connection", "").lower()
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        body = self.rfile.read(length) if length else b""
+        try:
+            upstream = socket.create_connection((PLANKA_HOST, PLANKA_PORT), timeout=10)
+        except OSError:
+            return self._send_json(502, {"error": "Planka is not reachable"})
+        upstream.settimeout(None)
+        head = [f"{self.command} {upstream_target(self.path)} HTTP/1.1"]
+        for k, v in self.headers.items():
+            if k.lower() in HOP_BY_HOP_HEADERS:
+                continue
+            head.append(f"{k}: {v}")
+        if upgrade:
+            head += ["Connection: Upgrade", f"Upgrade: {self.headers.get('Upgrade', '')}"]
+        else:
+            head.append("Connection: close")
+        try:
+            upstream.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + body)
+        except OSError:
+            upstream.close()
+            return self._send_json(502, {"error": "Planka is not reachable"})
+        if upgrade:
+            return self._tunnel(upstream)
+        try:
+            while True:
+                chunk = upstream.recv(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        except OSError:
+            log.warning("Planka proxy connection dropped")
+        finally:
+            upstream.close()
+        self.close_connection = True
+
+    def _tunnel(self, upstream):
+        def pump_up():
+            try:
+                while True:
+                    data = self.rfile.read1(65536)
+                    if not data:
+                        break
+                    upstream.sendall(data)
+            except OSError:
+                pass
+            finally:
+                try:
+                    upstream.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+
+        threading.Thread(target=pump_up, daemon=True).start()
+        try:
+            while True:
+                data = upstream.recv(65536)
+                if not data:
+                    break
+                self.wfile.write(data)
+        except OSError:
+            pass
+        finally:
+            upstream.close()
+            self.close_connection = True
+
+    def _planka_or_404(self):
+        if is_planka_path(urllib.parse.urlsplit(self.path).path):
+            return self._proxy_planka()
+        self.send_response(404)
+        self.end_headers()
+
+    def do_PUT(self):
+        return self._planka_or_404()
+
+    def do_PATCH(self):
+        return self._planka_or_404()
+
+    def do_DELETE(self):
+        return self._planka_or_404()
+
+    def do_HEAD(self):
+        return self._planka_or_404()
+
+    def do_OPTIONS(self):
+        return self._planka_or_404()
+
+    def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        if is_planka_path(path):
+            return self._proxy_planka()
+        if path.startswith("/static/"):
+            status, content_type, content = resolve_static(path)
+            return self._send_bytes(status, content, content_type, cache_control="no-cache")
+        if path == "/" or path == "/ui":
+            return self._send_html(200, render_console("overview"))
+        if path == "/boards":
+            return self._send_html(200, render_console("boards"))
+        if path == "/tools":
+            return self._send_html(200, render_console("tools"))
+        if path == "/tasks":
+            return self._send_html(200, render_console("tasks"))
+        if path == "/settings":
+            return self._send_html(200, render_console("settings"))
+        if path == "/prompts":
+            return self._send_html(200, render_console("prompts"))
+        if path == "/logs":
+            return self._send_html(200, render_console("logs"))
+        if self.path.startswith("/access?"):
+            return self._access("GET")
+        if self.path.startswith("/proceed?"):
+            return self._proceed("GET")
+        if self.path.startswith("/setup?"):
+            return self._setup("GET")
+        if self.path.startswith("/report?"):
+            return self._report("GET")
+        if path == "/health":
+            return self._send_json(
+                200,
+                {"ok": True, "board": runtime.BOARD.name, "agent": runtime.AGENT.name, "version": VERSION},
+            )
+        if path == "/api/ecc/status":
+            return self._send_json(200, ecc.status(runtime.ENV))
+        if path == "/api/status":
+            settings = read_editable_settings(runtime.CONFIG_FILE_PATH, runtime.ENV)
+            return self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "board": runtime.BOARD.name,
+                    "agent": runtime.AGENT.name,
+                    "version": VERSION,
+                    "trigger_label": runtime.TRIGGER_LABEL,
+                    "max_concurrent": runtime.MAX_CONCURRENT,
+                    "run_timeout": runtime.RUN_TIMEOUT,
+                    "shutting_down": runtime.SHUTDOWN.is_set(),
+                    "uptime_sec": max(0, int(time.time() - runtime.START_TIME)),
+                    "active_jobs": runtime.active_jobs(),
+                    "repos": sorted(workspace.discover_repos()),
+                    "planka_url": runtime.ENV.get("PLANKA_URL", "http://localhost:8787/board"),
+                    "config_path": str(runtime.CONFIG_FILE_PATH),
+                    "env_path": str(runtime.ENV_FILE_PATH),
+                    "pricing": get_pricing_overview(runtime.ENV, settings),
+                },
+            )
+        if path == "/api/boards":
+            qs = urllib.parse.parse_qs(parsed.query)
+            force_boards = (qs.get("force") or ["0"])[0] == "1"
+            return self._send_json(200, overview.boards_overview(force=force_boards))
+        if path == "/api/tasks":
+            qs = urllib.parse.parse_qs(parsed.query)
+            force_tasks = (qs.get("force") or ["0"])[0] == "1"
+            return self._send_json(200, overview.tasks_overview(force=force_tasks))
+        if path == "/api/tools":
+            return self._send_json(200, describe_access_tools(runtime.ENV))
+        if path == "/api/settings":
+            return self._send_json(200, read_editable_settings(runtime.CONFIG_FILE_PATH, runtime.ENV))
+        if path == "/api/settings/meta":
+            return self._send_json(200, get_settings_meta(runtime.CONFIG_FILE_PATH, runtime.ENV))
+        if path == "/api/models":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = (qs.get("q") or [""])[0]
+            try:
+                limit = max(1, min(2000, int((qs.get("limit") or ["2000"])[0])))
+            except ValueError:
+                limit = 2000
+            return self._send_json(
+                200,
+                {
+                    "models": list_pricing_models(runtime.ENV, query=q, limit=limit),
+                    "agy_models": list_agy_models(runtime.ENV),
+                    "opencode_models": list_opencode_models(runtime.ENV),
+                    "catalogs": model_catalog_info(runtime.ENV),
+                },
+            )
+        if path == "/api/prompts":
+            return self._send_json(
+                200,
+                {
+                    "path": str(prompts.store_path(runtime.ENV)),
+                    "units": prompts.list_units(runtime.ENV),
+                    "cards": prompts.list_cards(runtime.ENV),
+                },
+            )
+        if path == "/api/prompts/preview":
+            qs = urllib.parse.parse_qs(parsed.query)
+            card_id = (qs.get("card_id") or [""])[0].strip() or None
+            try:
+                return self._send_json(200, prompt_build.preview_prompts(card_id))
+            except Exception as e:
+                log.exception("prompt preview failed")
+                return self._send_json(400, {"error": str(e)})
+        if path == "/api/logs":
+            qs = urllib.parse.parse_qs(parsed.query)
+            sid = (qs.get("id") or [""])[0]
+            if not sid:
+                return self._send_json(200, {"recent_logs": list_recent_logs(runtime.LOGS_DIR)})
+            try:
+                tail = int((qs.get("tail") or ["200"])[0])
+            except ValueError:
+                tail = 200
+            try:
+                return self._send_json(200, read_log_tail(runtime.LOGS_DIR, sid, tail=tail))
+            except FileNotFoundError as e:
+                return self._send_json(404, {"error": str(e)})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        if is_planka_path(path):
+            return self._proxy_planka()
+        if self.path.startswith("/access?"):
+            return self._access("POST")
+        if self.path.startswith("/proceed?"):
+            return self._proceed("POST")
+        if self.path.startswith("/setup?"):
+            return self._setup("POST")
+        if self.path.startswith("/report?"):
+            return self._report("POST")
+        if path == "/api/settings":
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            try:
+                data = json.loads(body.decode("utf-8"))
+                raw_settings = data.get("settings") if isinstance(data, dict) else None
+                if not isinstance(raw_settings, dict):
+                    raise ValueError("Expected JSON object with 'settings'")
+                old_settings = read_editable_settings(runtime.CONFIG_FILE_PATH, runtime.ENV)
+                updated = update_config_file(runtime.CONFIG_FILE_PATH, raw_settings)
+                runtime.ENV.update(updated)
+                changed = [
+                    key for key, value in updated.items()
+                    if old_settings.get(key, "") != value
+                ]
+                restart_set = set(RESTART_REQUIRED_KEYS)
+                restart_keys = sorted(key for key in changed if key in restart_set)
+                restarted = False
+                if data.get("restart"):
+                    runtime.request_service_action("restart")
+                    restarted = True
+                return self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "updated": updated,
+                        "restarting": restarted,
+                        "restart_required": bool(restart_keys),
+                        "restart_keys": restart_keys,
+                    },
+                )
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+        if path == "/api/prompts":
+            try:
+                data = self._read_json_body()
+                if not isinstance(data, dict):
+                    raise ValueError("Expected JSON object")
+                unit_id = str(data.get("id") or "").strip()
+                text = data.get("text")
+                if not unit_id:
+                    raise ValueError("id is required")
+                if not isinstance(text, str):
+                    raise ValueError("text must be a string")
+                prompts.save_override(unit_id, text, env=runtime.ENV)
+                return self._send_json(
+                    200, {"ok": True, "unit": prompts.get_unit_payload(unit_id, runtime.ENV)}
+                )
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+        if path == "/api/prompts/reset":
+            try:
+                data = self._read_json_body()
+                if not isinstance(data, dict):
+                    raise ValueError("Expected JSON object")
+                if data.get("all") is True:
+                    prompts.reset_all(runtime.ENV)
+                else:
+                    unit_id = str(data.get("id") or "").strip()
+                    if not unit_id:
+                        raise ValueError("id or all=true is required")
+                    prompts.reset_override(unit_id, runtime.ENV)
+                return self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "path": str(prompts.store_path(runtime.ENV)),
+                        "units": prompts.list_units(runtime.ENV),
+                        "cards": prompts.list_cards(runtime.ENV),
+                    },
+                )
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+        if path == "/api/prompts/card":
+            try:
+                data = self._read_json_body()
+                if not isinstance(data, dict):
+                    raise ValueError("Expected JSON object")
+                card_id = str(data.get("card_id") or "").strip()
+                text = data.get("text")
+                if not card_id:
+                    raise ValueError("card_id is required")
+                if not isinstance(text, str):
+                    raise ValueError("text must be a string")
+                prompts.set_card_extra(card_id, text, env=runtime.ENV)
+                return self._send_json(200, {"ok": True, "cards": prompts.list_cards(runtime.ENV)})
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+        if path == "/api/boards":
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+                result = overview.create_board_workspace(str(data.get("name") or ""), data.get("git_url"))
+                return self._send_json(200, {"ok": True, **result})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                log.exception("create board failed")
+                return self._send_json(500, {"error": str(e)})
+        if path == "/api/service":
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            try:
+                data = json.loads(body.decode("utf-8"))
+                action = str((data or {}).get("action") or "").strip().lower()
+                msg = runtime.request_service_action(action)
+                return self._send_json(200, {"ok": True, "message": msg})
+            except Exception as e:
+                return self._send_json(400, {"error": str(e)})
+        if path == "/api/tasks/delete":
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                return self._send_json(400, {"error": "Invalid JSON body"})
+            if not isinstance(data, dict):
+                return self._send_json(400, {"error": "Expected JSON object"})
+            active = runtime.active_jobs()
+            try:
+                if data.get("all") is True:
+                    if active:
+                        ids = ", ".join(sorted(active))
+                        return self._send_json(
+                            409,
+                            {"error": f"Refusing to delete all task dirs while {len(active)} run(s) are active: {ids}"},
+                        )
+                    result = delete_all_task_dirs(runtime.TASKS_ROOT)
+                else:
+                    name = str(data.get("name") or "").strip()
+                    if task_dir_conflicts_active(name, active):
+                        return self._send_json(
+                            409,
+                            {"error": f"Refusing to delete {name!r}: this task directory is owned by an active run"},
+                        )
+                    result = delete_task_dir(runtime.TASKS_ROOT, name)
+                overview.invalidate_tasks_cache()
+                return self._send_json(
+                    200, {"ok": True, **result, "tasks_overview": overview.tasks_overview(force=True)}
+                )
+            except FileNotFoundError as e:
+                return self._send_json(404, {"error": str(e)})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except OSError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                log.exception("delete task dir failed")
+                return self._send_json(500, {"error": str(e)})
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+        headers_lower = {k.lower(): v for k, v in self.headers.items()}
+        try:
+            event = runtime.BOARD.parse_webhook(headers_lower, body)
+        except PermissionError:
+            self.send_response(401)
+            self.end_headers()
+            return
+        except Exception:
+            log.exception("failed to parse webhook")
+            self.send_response(400)
+            self.end_headers()
+            return
+
+        if runtime.SHUTDOWN.is_set():
+            self.send_response(503)
+            self.end_headers()
+            return
+
+        self.send_response(200)
+        self.end_headers()
+
+        if event is None:
+            return
+        log.info("event %s task %s", event.event_type, event.task_id)
+        if event.event_type == "task.comment.created" and event.comment:
+            if runtime.BOARD.is_from_bot(event.comment, event.doer_username):
+                return
+        jobs.enqueue(event.task_id)
+
+    def log_message(self, *args):
+        pass

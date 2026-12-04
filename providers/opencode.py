@@ -26,9 +26,7 @@ import logging
 import os
 import re
 import shutil
-import signal
 import subprocess
-import tempfile
 import threading
 import time
 import uuid
@@ -44,31 +42,15 @@ from providers import (
     UsageSummary,
     estimate_model_cost_usd,
     is_model_fallback_error,
-    describe_step,
     parse_model_list,
-    cwd_env,
     resolve_model_candidates,
 )
+from providers.common import OPENCODE_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool
+from providers.streaming import stream_process
+from providers.transcripts import iter_jsonl, parse_json_line
 
 log = logging.getLogger("bridge.opencode")
 
-KB_SECRET_KEYS = {
-    "PLANKA_API_KEY",
-    "PLANKA_BOT_API_KEY",
-    "PLANKA_DB_PASSWORD",
-    "PLANKA_SECRET_KEY",
-    "PLANKA_ADMIN_PASSWORD",
-    "VIKUNJA_TOKEN",
-    "WEBHOOK_SECRET",
-    "BOT_TOKEN",
-    "BOT_PASSWORD",
-    "CLAUDE_OAUTH_TOKEN",
-    "TEAMS_WEBHOOK_URL",
-    "OPENROUTER_API_KEY",
-}
-
-PROGRESS_EVERY = 30
-SUBTASK_LIST = "Subagents & Tasks"
 # Cap `opencode session export` calls per parent task; local child logs are free.
 MAX_CHILD_EXPORTS = 12
 
@@ -106,18 +88,6 @@ AUDIT_PERMISSION_CONFIG = json.dumps(
 )
 
 
-def _kill_proc_group(p: subprocess.Popen) -> None:
-    try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except Exception:
-        try:
-            p.kill()
-        except Exception:
-            pass
-
-
 def _normalize_model_label(model: str | None) -> str | None:
     """Strip OpenCode's `openrouter/` routing prefix for cleaner card labels and pricing lookup."""
     if not model:
@@ -143,7 +113,7 @@ def _describe_tool(tool_name: str, state: dict) -> str:
         or inp.get("url")
         or ""
     )
-    return describe_step(tool_name, str(detail))
+    return describe_tool(tool_name, str(detail))
 
 
 def _extract_error_text(ev: dict) -> str:
@@ -322,27 +292,8 @@ class OpenCodeAgent(AgentProvider):
         if session_id and log_dir:
             open_log(session_id)
 
-        with tempfile.TemporaryFile("w+", encoding="utf-8") as err:
-            p = subprocess.Popen(
-                cmd,
-                cwd=cwd,
-                env=cwd_env(env, cwd),
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=err,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            procs.add(p)
-
-            timed_out = threading.Event()
-
-            def on_timeout():
-                timed_out.set()
-                _kill_proc_group(p)
-
-            timer = threading.Timer(timeout, on_timeout)
-            timer.start()
+        with stream_process(cmd, cwd=cwd, env=env, timeout=timeout, procs=procs) as sp:
+            p, err, timed_out = sp.proc, sp.stderr, sp.timed_out
 
             started = time.time()
             steps = 0
@@ -372,11 +323,8 @@ class OpenCodeAgent(AgentProvider):
                     line = raw.strip()
                     if not line:
                         continue
-                    try:
-                        ev = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(ev, dict):
+                    ev = parse_json_line(line)
+                    if ev is None:
                         continue
                     saw_event = True
 
@@ -450,11 +398,7 @@ class OpenCodeAgent(AgentProvider):
                         errors.append(_extract_error_text(ev))
                 p.wait()
             finally:
-                procs.discard(p)
                 stop_ticker.set()
-                timer.cancel()
-                if p.stdout:
-                    p.stdout.close()
                 if log_file:
                     log_file.close()
 
@@ -689,11 +633,7 @@ class OpenCodeAgent(AgentProvider):
         if not path.is_file():
             return []
         calls: list[str] = []
-        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                ev = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
+        for ev in iter_jsonl(path):
             if str(ev.get("type") or "").lower() != "tool_use":
                 continue
             part = ev.get("part") if isinstance(ev.get("part"), dict) else {}

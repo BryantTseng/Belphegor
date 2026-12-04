@@ -503,7 +503,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             env = {"KB_STATE_ROOT": tmp}
-            with mock.patch("ui._load_openrouter_pricing", return_value=fake_table):
+            with mock.patch("ui_backend.pricing._load_openrouter_pricing", return_value=fake_table):
                 overview = get_pricing_overview(env, settings)
                 models = list_pricing_models(env, query="gemini")
 
@@ -526,7 +526,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
             "deepseek/deepseek-v4.1-flash": (0.1e-6, 0.2e-6, 0.0, 0.0),
             "deepseek-v4.1-flash": (0.1e-6, 0.2e-6, 0.0, 0.0),
         }
-        with mock.patch("ui._load_openrouter_pricing", return_value=fake_table):
+        with mock.patch("ui_backend.pricing._load_openrouter_pricing", return_value=fake_table):
             models = list_pricing_models({"KB_PRICING_URL": "off"})
 
         self.assertEqual([m["openrouter_id"] for m in models], ["openrouter/deepseek/deepseek-v4.1-flash"])
@@ -534,7 +534,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
     def test_pricing_overview_without_key_or_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": "off"}
-            with mock.patch("providers._pricing_mem_cache", None):
+            with mock.patch("providers.pricing._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
         self.assertNotIn("openrouter_key_configured", overview)
@@ -563,7 +563,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
             # Fresh file mtime: age must come from fetched_at, not the file timestamp.
             now = time.time()
             os.utime(cache_file, (now, now))
-            with mock.patch("providers._pricing_mem_cache", None):
+            with mock.patch("providers.pricing._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
         self.assertAlmostEqual(overview["cache_age_sec"], 100_000, delta=5)
@@ -584,7 +584,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
             now = time.time()
             os.utime(cache_file, (now, now))
             expected_fetched_at = int(cache_file.stat().st_mtime)
-            with mock.patch("providers._pricing_mem_cache", None):
+            with mock.patch("providers.pricing._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
         self.assertEqual(overview["cache_fetched_at"], expected_fetched_at)
@@ -609,8 +609,8 @@ class TestUiLogsAndPricing(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            with mock.patch("ui.time.time", return_value=1000.0), \
-                    mock.patch("providers._pricing_mem_cache", None):
+            with mock.patch("ui_backend.pricing.time.time", return_value=1000.0), \
+                    mock.patch("providers.pricing._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
         self.assertEqual(overview["cache_age_sec"], 100)
@@ -634,7 +634,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            with mock.patch("providers._pricing_mem_cache", None):
+            with mock.patch("providers.pricing._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
         self.assertAlmostEqual(overview["cache_age_sec"], 30_000, delta=5)
@@ -653,8 +653,8 @@ class TestUiLogsAndPricing(unittest.TestCase):
             ),
             stderr="",
         )
-        with mock.patch("ui.subprocess.run", return_value=fake) as run_mock, \
-                mock.patch("ui._opencode_models_cache", None):
+        with mock.patch("ui_backend.catalog.subprocess.run", return_value=fake) as run_mock, \
+                mock.patch("ui_backend.catalog._opencode_models_cache", None):
             _refresh_opencode_models_bg("/usr/bin/opencode")
             models = list_opencode_models({})
 
@@ -696,22 +696,22 @@ class TestModelCatalog(unittest.TestCase):
 
     def _patch_opencode_state(self, cache, refreshing=False, retry_after=0.0):
         return (
-            mock.patch("ui._opencode_models_cache", cache),
-            mock.patch("ui._opencode_models_refreshing", refreshing),
-            mock.patch("ui._opencode_models_retry_after", retry_after),
+            mock.patch("ui_backend.catalog._opencode_models_cache", cache),
+            mock.patch("ui_backend.catalog._opencode_models_refreshing", refreshing),
+            mock.patch("ui_backend.catalog._opencode_models_retry_after", retry_after),
         )
 
     def _patch_agy_state(self, cache, refreshing=False, retry_after=0.0):
         return (
-            mock.patch("ui._agy_models_cache", cache),
-            mock.patch("ui._agy_models_refreshing", refreshing),
-            mock.patch("ui._agy_models_retry_after", retry_after),
+            mock.patch("ui_backend.catalog._agy_models_cache", cache),
+            mock.patch("ui_backend.catalog._agy_models_refreshing", refreshing),
+            mock.patch("ui_backend.catalog._agy_models_retry_after", retry_after),
         )
 
     def test_cold_cache_returns_full_catalog_on_first_call(self):
         fake = mock.Mock(returncode=0, stdout=self.CATALOG_OUT, stderr="")
         patches = self._patch_opencode_state(None)
-        with mock.patch("ui.subprocess.run", return_value=fake) as run_mock, \
+        with mock.patch("ui_backend.catalog.subprocess.run", return_value=fake) as run_mock, \
                 patches[0], patches[1], patches[2]:
             models = list_opencode_models({"KB_OPENCODE_BIN": "/usr/bin/opencode"})
 
@@ -734,9 +734,9 @@ class TestModelCatalog(unittest.TestCase):
     def test_refresh_failure_without_last_good_falls_back_to_default(self):
         patches = self._patch_opencode_state(None)
         with mock.patch(
-            "ui.subprocess.run",
+            "ui_backend.catalog.subprocess.run",
             side_effect=subprocess.TimeoutExpired("opencode", 10),
-        ), mock.patch("ui._start_opencode_refresh_bg") as bg_mock, \
+        ), mock.patch("ui_backend.catalog._start_opencode_refresh_bg") as bg_mock, \
                 patches[0], patches[1], patches[2]:
             models = list_opencode_models({"KB_OPENCODE_BIN": "/usr/bin/opencode"})
 
@@ -748,9 +748,9 @@ class TestModelCatalog(unittest.TestCase):
         known = [{"id": "opencode-go/known", "label": "opencode-go/known"}]
         patches = self._patch_opencode_state((time.time() - 4000, known))
         with mock.patch(
-            "ui.subprocess.run",
+            "ui_backend.catalog.subprocess.run",
             return_value=mock.Mock(returncode=1, stdout="", stderr=""),
-        ), mock.patch("ui._start_opencode_refresh_bg") as bg_mock, \
+        ), mock.patch("ui_backend.catalog._start_opencode_refresh_bg") as bg_mock, \
                 patches[0], patches[1], patches[2]:
             models = list_opencode_models({"KB_OPENCODE_BIN": "/usr/bin/opencode"})
 
@@ -760,7 +760,7 @@ class TestModelCatalog(unittest.TestCase):
     def test_agy_cold_cache_returns_full_catalog_on_first_call(self):
         fake = mock.Mock(returncode=0, stdout=self.AGY_CATALOG_OUT, stderr="")
         patches = self._patch_agy_state(None)
-        with mock.patch("ui.subprocess.run", return_value=fake) as run_mock, \
+        with mock.patch("ui_backend.catalog.subprocess.run", return_value=fake) as run_mock, \
                 patches[0], patches[1], patches[2]:
             models = list_agy_models({"AGY_BIN": "/usr/bin/agy"})
 
@@ -782,9 +782,9 @@ class TestModelCatalog(unittest.TestCase):
     def test_agy_refresh_failure_without_last_good_falls_back_to_default(self):
         patches = self._patch_agy_state(None)
         with mock.patch(
-            "ui.subprocess.run",
+            "ui_backend.catalog.subprocess.run",
             side_effect=subprocess.TimeoutExpired("agy", 10),
-        ), mock.patch("ui._start_agy_refresh_bg") as bg_mock, \
+        ), mock.patch("ui_backend.catalog._start_agy_refresh_bg") as bg_mock, \
                 patches[0], patches[1], patches[2]:
             models = list_agy_models({"AGY_BIN": "/usr/bin/agy"})
 
@@ -796,9 +796,9 @@ class TestModelCatalog(unittest.TestCase):
         known = [{"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"}]
         patches = self._patch_agy_state((time.time() - 4000, known))
         with mock.patch(
-            "ui.subprocess.run",
+            "ui_backend.catalog.subprocess.run",
             return_value=mock.Mock(returncode=1, stdout="", stderr=""),
-        ), mock.patch("ui._start_agy_refresh_bg") as bg_mock, \
+        ), mock.patch("ui_backend.catalog._start_agy_refresh_bg") as bg_mock, \
                 patches[0], patches[1], patches[2]:
             models = list_agy_models({"AGY_BIN": "/usr/bin/agy"})
 
@@ -821,12 +821,12 @@ class TestModelCatalog(unittest.TestCase):
     def test_model_catalog_info_reports_without_refreshing(self):
         known = [{"id": "opencode-go/known", "label": "opencode-go/known"}]
         fetched_at = int(time.time())
-        with mock.patch("ui.subprocess.run") as run_mock, \
-                mock.patch("ui.shutil.which", return_value=None), \
-                mock.patch("ui._opencode_models_cache", (fetched_at, known)), \
-                mock.patch("ui._opencode_models_refreshing", False), \
-                mock.patch("ui._agy_models_cache", None), \
-                mock.patch("ui._agy_models_refreshing", False):
+        with mock.patch("ui_backend.catalog.subprocess.run") as run_mock, \
+                mock.patch("ui_backend.catalog.shutil.which", return_value=None), \
+                mock.patch("ui_backend.catalog._opencode_models_cache", (fetched_at, known)), \
+                mock.patch("ui_backend.catalog._opencode_models_refreshing", False), \
+                mock.patch("ui_backend.catalog._agy_models_cache", None), \
+                mock.patch("ui_backend.catalog._agy_models_refreshing", False):
             info = model_catalog_info({})
             info_with_bins = model_catalog_info(
                 {"KB_OPENCODE_BIN": "/usr/bin/opencode", "AGY_BIN": "/usr/bin/agy"}

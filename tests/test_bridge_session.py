@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
+from kb_agent import runtime
 from providers import Comment, Label, Task  # noqa: E402
 
 AGY_SID = "e4ccc07f-dd84-44dd-997a-9dd9436b935d"
@@ -49,19 +50,19 @@ class TestSessionIdCompatibility(unittest.TestCase):
 
 class TestSessionOf(unittest.TestCase):
     def test_ignores_stale_agy_marker_when_running_opencode(self):
-        with mock.patch.object(bridge, "AGENT", SimpleNamespace(name="opencode"), create=True):
+        with mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True):
             self.assertIsNone(bridge.session_of(task_with_session(AGY_SID)))
 
     def test_returns_opencode_marker_when_running_opencode(self):
-        with mock.patch.object(bridge, "AGENT", SimpleNamespace(name="opencode"), create=True):
+        with mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True):
             self.assertEqual(bridge.session_of(task_with_session(OPENCODE_SID)), OPENCODE_SID)
 
     def test_ignores_stale_opencode_marker_when_running_agy(self):
-        with mock.patch.object(bridge, "AGENT", SimpleNamespace(name="agy"), create=True):
+        with mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True):
             self.assertIsNone(bridge.session_of(task_with_session(OPENCODE_SID)))
 
     def test_returns_agy_marker_when_running_agy(self):
-        with mock.patch.object(bridge, "AGENT", SimpleNamespace(name="agy"), create=True):
+        with mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True):
             self.assertEqual(bridge.session_of(task_with_session(AGY_SID)), AGY_SID)
 
 

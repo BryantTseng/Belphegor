@@ -19,6 +19,11 @@
     return v.toFixed(1) + " " + units[i];
   }
 
+  function fmtTime(sec) {
+    if (sec == null) return "-";
+    return new Date(sec * 1000).toLocaleString();
+  }
+
   function setToast(msg, isErr) {
     let el = document.getElementById("toast");
     if (!el) {
@@ -57,6 +62,41 @@
       throw new Error(msg);
     }
     return data;
+  }
+
+  function postJSON(url, data) {
+    return fetchJSON(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  }
+
+  // Fetch a JSON list, clear the container, then let the page render it.
+  // Table bodies get a full-width error row; other containers get an error block.
+  async function loadTable(opts) {
+    const options = opts || {};
+    const body = typeof options.tbody === "string"
+      ? document.getElementById(options.tbody)
+      : options.tbody;
+    if (!body) {
+      console.warn("loadTable: container not found", options.tbody || options.url);
+      return;
+    }
+    try {
+      const data = await fetchJSON(options.url);
+      body.innerHTML = "";
+      return await options.render(data);
+    } catch (e) {
+      const label = escapeHtml(options.errorLabel || "Failed to load");
+      const message = escapeHtml(String(e && e.message ? e.message : e));
+      if (body.tagName === "TBODY") {
+        body.innerHTML =
+          `<tr><td colspan="${options.colspan || 1}" class="error">${label}: ${message}</td></tr>`;
+      } else {
+        body.innerHTML = `<div class="error">${label}: ${message}</div>`;
+      }
+    }
   }
 
   const statusListeners = [];
@@ -132,10 +172,13 @@
   window.Console = {
     fmtDur: fmtDur,
     fmtBytes: fmtBytes,
+    fmtTime: fmtTime,
     setToast: setToast,
     escapeHtml: escapeHtml,
     parseList: parseList,
     fetchJSON: fetchJSON,
+    postJSON: postJSON,
+    loadTable: loadTable,
     onStatus: onStatus,
     setPageRefresh: setPageRefresh,
     refreshStatus: refreshStatus,

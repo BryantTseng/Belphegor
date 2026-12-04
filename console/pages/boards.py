@@ -5,10 +5,10 @@ NAV = "boards"
 
 BODY = """  <div class="card">
     <h2>Boards &amp; Workspaces</h2>
-    <div class="hint" id="boards-hint" style="margin-bottom:10px;">
+    <div class="hint mb-10" id="boards-hint">
       Boards matching a repo directory name run in isolated git worktrees; other boards (e.g. General) run standalone scratch tasks.
     </div>
-    <div style="overflow-x:auto;">
+    <div class="table-wrap">
       <table class="board-table">
         <thead>
           <tr><th>Board</th><th>Mode</th><th>Target Directory</th><th>Columns</th><th>Cards</th></tr>

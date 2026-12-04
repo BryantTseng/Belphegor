@@ -54,7 +54,7 @@ Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT
 - **Long Runs & Skills:** Default `KB_RUN_TIMEOUT=3600` (60 min) with slash-commands/skills enabled by default so heavy Rust builds, ephemeral Docker Postgres integration tests, and multi-agent swarm reviews finish cleanly.
 - **Explicit Access Grants:** The agent never gets `gh`, AWS, or Azure credentials by default. It requests them with `ACCESS_REQUEST: <items>`, and the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served on `http://localhost:8787/access?...`. Approving attaches `access:<item>` and injects credentials for the run (`aws-elevated:*` is removed after one run).
 - **Board as Source of Truth:** On startup and every 60 seconds, the bridge reconciles all `agy`-labelled cards, recovers interrupted placeholders, and catches any comments posted while offline.
-- **Auto-Reload & Graceful Stop:** Editing `bridge.py`, `ui.py`, `settings_schema.py`, `providers/*.py`, `tools/*.py`, or `console/**/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
+- **Auto-Reload & Graceful Stop:** Editing `bridge.py`, `ui.py`, `report_ui.py`, `settings_schema.py`, `version.py`, `kb_agent/**/*.py`, `providers/*.py`, `tools/*.py`, `console/**/*.py`, `report/*.py`, or `ui_backend/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
 
 ---
 
@@ -64,9 +64,41 @@ Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT
 kb-agent/
 ├── README.md                 # This setup plan & runbook
 ├── AGENTS.md                 # Operational guardrails (symlinked as CLAUDE.md & GEMINI.md)
-├── bridge.py                 # Core orchestrator (uv PEP 723 script)
-├── ui.py                     # Web UI backend helpers (settings, pricing, logs, tasks) + console back-compat
-├── report_ui.py              # Report rendering + Q&A helpers
+├── bridge.py                 # Thin uv PEP 723 entrypoint + compat re-exports
+├── kb_agent/                 # Extracted implementation package
+│   ├── runtime.py            # Config snapshot + mutable process state
+│   ├── task_model.py         # Task/session classification helpers
+│   ├── workspace.py          # Repo discovery, git, task workspaces/worktrees
+│   ├── agent_output.py       # Agent reply/checklist/attachment parsing
+│   ├── prompt_build.py       # Task/system prompt assembly
+│   ├── overview.py           # Board/task overview endpoints + board creation
+│   ├── notifications.py      # Desktop notifications
+│   ├── jobs.py               # Run slots, per-task queueing, job cleanup
+│   ├── audit.py              # Read-only auditor (dossier + verification run)
+│   ├── approvals.py          # Signed access/proceed approval links
+│   ├── intake.py             # Pre-run setup form + default labels
+│   ├── runner.py             # Task dispatch + agent run loop
+│   ├── reports.py            # Saved report page + Q&A handling
+│   ├── lifecycle.py          # Recovery, reconcile loop, force stop
+│   ├── main.py               # uv entrypoint: providers, servers, signals, reload
+│   └── web/                  # HTTP layer
+│       ├── server.py         # Console/webhooks/approval routes + Planka proxy
+│       └── proxy.py          # Auth proxy for containerized providers
+├── ui.py                     # Thin compatibility facade over ui_backend (settings, pricing, logs, tasks)
+├── report_ui.py              # Thin compatibility facade over report (rendering, Q&A, signed links)
+├── report/                   # Report implementation package
+│   ├── __init__.py           # Public surface + __all__
+│   ├── markdown.py           # Markdown/SVG hardening + Planka/Q&A formatting
+│   ├── questions.py          # Q&A marker/option parsing
+│   ├── page.py               # HTML report page rendering
+│   └── store.py              # Report persistence + signed links
+├── ui_backend/               # Web UI implementation package (facade behind ui.py)
+│   ├── __init__.py           # Public surface + __all__
+│   ├── settings.py           # TOML settings read/update + validation
+│   ├── pricing.py            # OpenRouter pricing overview
+│   ├── catalog.py            # Model catalog refresh/cache
+│   ├── tasks.py              # Task-dir sizes/deletion
+│   └── logs.py               # Session log listing/tail
 ├── console/                  # Multi-page web console (stdlib static handler, no build step)
 │   ├── __init__.py           # Page registry + render() (+ back-compat DASHBOARD_HTML)
 │   ├── layout.py             # Shared HTML shell (head, nav, header, scripts)
@@ -76,9 +108,14 @@ kb-agent/
 ├── prompts.py                # Editable prompt registry + JSON override store (hot reload)
 ├── providers/
 │   ├── __init__.py           # Pluggable BoardProvider & AgentProvider ABCs + proxy token registry
+│   ├── common.py             # Shared secret-key sets + process/tool-label helpers
+│   ├── transcripts.py        # JSONL reading + tool-call formatting
+│   ├── streaming.py          # Spawn/stream harness shared by agent providers
+│   ├── pricing.py            # OpenRouter pricing + cost estimation
 │   ├── planka.py             # Planka v2 provider (WebSockets, X-Api-Key, webhooks)
 │   ├── agy.py                # Host `agy --sandbox` provider + read-only auditor
-│   └── claude.py             # Claude Code provider (Docker+auth-proxy or host mode) + auditor
+│   ├── claude.py             # Claude Code provider (Docker+auth-proxy or host mode) + auditor
+│   └── opencode.py           # OpenCode provider + read-only auditor
 ├── agent/
 │   └── Dockerfile            # Isolated container image for Claude Code (`kb-agent:latest`, optional `ca-bundle.pem`)
 ├── skills/

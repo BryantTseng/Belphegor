@@ -1,0 +1,263 @@
+"""Pure parsing/formatting helpers for agent output (extracted from bridge.py)."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+import ecc
+from providers import Comment
+
+
+STATUS_RE = re.compile(r"\n*\s*STATUS:\s*(NEEDS_INPUT|DONE)\s*$")
+ACCESS_REQUEST_RE = re.compile(r"^\s*ACCESS_REQUEST:\s*(.+?)\s*$", re.M)
+DONE_CMD_RE = re.compile(
+    r"^\s*(?:please\s+)?(?:mark\s+(?:this\s+)?(?:card\s+)?(?:as\s+)?)?(?:move\s+(?:this\s+)?(?:card\s+)?to\s+)?(done|close)\s*[.!]?\s*$",
+    re.I,
+)
+_CHECKLIST_HEAD_RE = re.compile(r"^\s*CHECKLIST:\s*(.+?)\s*$")
+_CHECKLIST_ITEM_RE = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.+?)\s*$")
+_ATTACH_LINE_RE = re.compile(r"^\s*ATTACH:\s*(.+?)\s*$")
+
+ATTACHMENTS_DIR_NAME = ".kanban-attachments"
+_FORBIDDEN_ATTACH_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".kdbx")
+_FORBIDDEN_ATTACH_NAMES = {".env", ".netrc", "credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
+
+PR_URL_RE = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+")
+
+SUBTASK_LIST_NAME = "Subagents & Tasks"
+
+
+def extract_attachments(text: str) -> tuple[str, list[tuple[str, str | None]]]:
+    """Extract `ATTACH: <path>` or `ATTACH: <path> | <name>` directives outside fenced code blocks."""
+    lines = text.splitlines()
+    kept: list[str] = []
+    out: list[tuple[str, str | None]] = []
+    in_fence = False
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            kept.append(line)
+            continue
+        if not in_fence:
+            m = _ATTACH_LINE_RE.match(line)
+            if m:
+                raw = m.group(1).strip()
+                if "|" in raw:
+                    path_part, name_part = raw.split("|", 1)
+                    disp = name_part.strip() or None
+                else:
+                    path_part, disp = raw, None
+                path_part = path_part.strip().strip("`'\"<>")
+                if path_part:
+                    out.append((path_part, disp))
+                    continue
+        kept.append(line)
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    return cleaned, out
+
+
+def resolve_attachable_path(
+    raw_path: str,
+    cwd: Path,
+    session_id: str | None = None,
+    agent_cwd: Path | None = None,
+    *,
+    max_bytes: int,
+) -> tuple[Path | None, str | None]:
+    """Validate an agent-requested `ATTACH:` path against workspace/session-brain boundaries.
+
+    When `agent_cwd` differs from host `cwd` (e.g. Docker container sees `/work`), paths inside
+    `agent_cwd` are mapped back onto host `cwd` before resolving and enforcing workspace boundaries.
+    """
+    p_str = raw_path.strip()
+    if p_str.startswith("file://"):
+        p_str = p_str[len("file://") :]
+    p = Path(p_str).expanduser()
+    if p.is_absolute() and agent_cwd is not None:
+        # Lexically normalize before checking container prefix so `/work/../etc/passwd` cannot escape.
+        norm_p = Path(os.path.normpath(str(p)))
+        norm_agent = Path(os.path.normpath(str(agent_cwd)))
+        if norm_agent != cwd.resolve():
+            try:
+                rel = norm_p.relative_to(norm_agent)
+                p = cwd / rel
+            except ValueError:
+                pass
+    if not p.is_absolute():
+        p = cwd / p
+    try:
+        resolved = p.resolve(strict=True)
+    except FileNotFoundError:
+        return None, f"`{raw_path}`: file not found"
+    except Exception as e:
+        return None, f"`{raw_path}`: invalid path ({e})"
+    if not resolved.is_file():
+        return None, f"`{raw_path}`: not a regular file"
+
+    allowed_roots = [cwd.resolve()]
+    if session_id and re.fullmatch(r"[A-Za-z0-9._-]+", session_id):
+        brain_root = (Path.home() / ".gemini" / "antigravity-cli" / "brain" / session_id).resolve()
+        if brain_root.exists():
+            allowed_roots.append(brain_root)
+
+    if not any(resolved == r or r in resolved.parents for r in allowed_roots):
+        return None, f"`{raw_path}`: outside allowed workspace"
+    if ".git" in resolved.parts:
+        return None, f"`{raw_path}`: files inside `.git` cannot be attached"
+
+    lower_name = resolved.name.lower()
+    if (
+        lower_name in _FORBIDDEN_ATTACH_NAMES
+        or lower_name.startswith(".env.")
+        or lower_name.endswith(_FORBIDDEN_ATTACH_SUFFIXES)
+    ):
+        return None, f"`{resolved.name}`: sensitive file type blocked"
+
+    size = resolved.stat().st_size
+    if size > max_bytes:
+        return None, f"`{resolved.name}`: exceeds {max_bytes // (1024 * 1024)} MB limit"
+    return resolved, None
+
+
+def format_inbound_attachments(
+    attachments: list,
+    host_cwd: Path | None = None,
+    agent_cwd: Path | None = None,
+    *,
+    intro: str,
+) -> str:
+    """Render a compact prompt block listing downloaded card attachments and links."""
+    if not attachments:
+        return ""
+    lines = []
+    host_root = host_cwd.resolve() if host_cwd is not None else None
+    for att in attachments:
+        if att.kind == "link":
+            lines.append(f"- [link] {att.name}: {att.url}")
+        elif att.local_path is not None:
+            display_path = att.local_path
+            if host_root is not None and agent_cwd is not None and agent_cwd != host_root:
+                try:
+                    display_path = agent_cwd / att.local_path.resolve().relative_to(host_root)
+                except ValueError:
+                    pass
+            kind_tag = "image" if att.is_image else (att.mime_type or "file")
+            size_kb = max(1, (att.size_bytes + 1023) // 1024) if att.size_bytes else 0
+            size_note = f", {size_kb} KB" if size_kb else ""
+            lines.append(f"- `{display_path}` ({att.name}; {kind_tag}{size_note})")
+        else:
+            lines.append(f"- {att.name} (could not be downloaded / exceeds size limit)")
+    return intro + "\n" + "\n".join(lines)
+
+
+def filter_ecc_skills_used(
+    skills: list[str], pack: ecc.HarnessPack | None
+) -> list[str]:
+    """Keep only skills provided by the resolved ECC pack, preserving order."""
+    if pack is None:
+        return []
+    available = {p.name for p in pack.skills}
+    kept: list[str] = []
+    seen: set[str] = set()
+    for skill in skills:
+        if skill in available and skill not in seen:
+            seen.add(skill)
+            kept.append(skill)
+    return kept
+
+
+def ecc_skills_footer(skills: list[str]) -> str:
+    """Report which ECC skills the agent loaded (report-only, never gates status)."""
+    if not skills:
+        return "\n\n*ECC skills used: none*"
+    return "\n\n*ECC skills used: " + ", ".join(skills) + "*"
+
+
+def split_status(text: str) -> tuple[str, str]:
+    """Strip the trailing status line; anything unclear counts as needing input."""
+    m = STATUS_RE.search(text)
+    if not m:
+        return text, "NEEDS_INPUT"
+    return text[: m.start()].rstrip(), m.group(1)
+
+
+def extract_checklists(text: str) -> tuple[str, list[tuple[str, list[tuple[str, bool]]]]]:
+    """Extract `CHECKLIST: <name>` blocks with `- [x]` / `- [ ]` items from an agent reply.
+
+    Returns `(cleaned_text, [(list_name, [(item_text, is_completed), ...]), ...])`.
+    """
+    lines = text.splitlines()
+    kept: list[str] = []
+    checklists: list[tuple[str, list[tuple[str, bool]]]] = []
+    i = 0
+    while i < len(lines):
+        hm = _CHECKLIST_HEAD_RE.match(lines[i])
+        if hm:
+            name = hm.group(1).strip()
+            items: list[tuple[str, bool]] = []
+            j = i + 1
+            while j < len(lines):
+                im = _CHECKLIST_ITEM_RE.match(lines[j])
+                if im:
+                    items.append((im.group(2).strip(), im.group(1).lower() == "x"))
+                    j += 1
+                elif not lines[j].strip() and j + 1 < len(lines) and _CHECKLIST_ITEM_RE.match(lines[j + 1]):
+                    j += 1
+                else:
+                    break
+            checklists.append((name, items))
+            i = j
+            continue
+        kept.append(lines[i])
+        i += 1
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    return cleaned, checklists
+
+
+def _is_reserved_checklist(name: str) -> bool:
+    """True for the live 'Subagents & Tasks' list, which must stay append-only."""
+    return name.strip().lower() == SUBTASK_LIST_NAME.lower()
+
+
+def first_paragraph(md_text: str) -> str:
+    text = re.sub(r"[`*_#>]", "", md_text).strip()
+    return text.split("\n\n")[0][:400]
+
+
+_PR_LINK_COMMENT_RE = re.compile(
+    r"\s*(?:🔗\s*)?pull request:\s*(?P<url>\S+)\s*",
+    re.I,
+)
+
+
+def _is_pr_link_comment(comment: Comment) -> bool:
+    """True only for the bridge's exact ``🔗 Pull request: <url>`` announcement.
+
+    Without ``PLANKA_BOT_API_KEY`` the Planka provider prefixes bot comments
+    with a ``**<marker>**`` line, so strip at most one such marker line before
+    matching the announcement itself.
+    """
+    body = getattr(comment, "body_raw", "") or getattr(comment, "body_text", "") or ""
+    body = re.sub(r"^\s*\*\*[^*\n]{1,80}\*\*\s*\n+", "", body, count=1)
+    m = _PR_LINK_COMMENT_RE.fullmatch(body)
+    return bool(m and PR_URL_RE.fullmatch(m.group("url")))
+
+
+def _report_still_open(comments: list[Comment], comment_id: str) -> bool:
+    """Return whether a report link still points at an unanswered report.
+
+    ``announce_pr_links()`` posts PR-link comments after the report, so a
+    report is still answerable when it is the newest comment or every newer
+    comment is just one of those announcements. Any other newer comment (a
+    newer report, the user's answer, an agent status) closes it.
+    """
+    if not comments:
+        return False
+    if not comment_id:
+        return True
+    idx = next((i for i, c in enumerate(comments) if c.id == comment_id), None)
+    if idx is None:
+        return False
+    return all(_is_pr_link_comment(c) for c in comments[idx + 1 :])

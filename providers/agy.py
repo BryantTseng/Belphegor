@@ -20,9 +20,7 @@ import logging
 import os
 import re
 import shutil
-import signal
 import subprocess
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -37,30 +35,15 @@ from providers import (
     UsageSummary,
     estimate_model_cost_usd,
     is_model_fallback_error,
-    describe_step,
     parse_model_list,
-    cwd_env,
     resolve_model_candidates,
 )
+from providers.common import AGY_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool
+from providers.streaming import stream_process
+from providers.transcripts import format_tool_call, iter_jsonl, parse_json_line
 
 log = logging.getLogger("bridge.agy")
 
-KB_SECRET_KEYS = {
-    "PLANKA_API_KEY",
-    "PLANKA_BOT_API_KEY",
-    "PLANKA_DB_PASSWORD",
-    "PLANKA_SECRET_KEY",
-    "PLANKA_ADMIN_PASSWORD",
-    "WEBHOOK_SECRET",
-    "BOT_TOKEN",
-    "BOT_PASSWORD",
-    "CLAUDE_OAUTH_TOKEN",
-    "TEAMS_WEBHOOK_URL",
-    "OPENROUTER_API_KEY",
-}
-
-PROGRESS_EVERY = 30
-SUBTASK_LIST = "Subagents & Tasks"
 BG_CMD_THRESHOLD_SEC = 2.0
 NONZERO_EXIT_RE = re.compile(r"exited with code\s+(?!0\b)\d+", re.IGNORECASE)
 
@@ -79,19 +62,7 @@ def _describe_tool(tool_name: str, params: dict | None) -> str:
         or inp.get("file_path")
         or ""
     )
-    return describe_step(tool_name or "?", str(detail))
-
-
-def _kill_proc_group(p: subprocess.Popen) -> None:
-    try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except Exception:
-        try:
-            p.kill()
-        except Exception:
-            pass
+    return describe_tool(tool_name or "?", str(detail))
 
 
 class AgyAgent(AgentProvider):
@@ -171,28 +142,8 @@ class AgyAgent(AgentProvider):
         if session_id and log_dir:
             open_log(session_id)
 
-        with tempfile.TemporaryFile("w+", encoding="utf-8") as err:
-            # Own session: Ctrl-C in the bridge terminal must not kill running jobs directly.
-            p = subprocess.Popen(
-                cmd,
-                cwd=cwd,
-                env=cwd_env(env, cwd),
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=err,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            procs.add(p)
-
-            timed_out = threading.Event()
-
-            def on_timeout():
-                timed_out.set()
-                _kill_proc_group(p)
-
-            timer = threading.Timer(timeout, on_timeout)
-            timer.start()
+        with stream_process(cmd, cwd=cwd, env=env, timeout=timeout, procs=procs) as sp:
+            p, err, timed_out = sp.proc, sp.stderr, sp.timed_out
 
             started = time.time()
             steps = 0
@@ -243,9 +194,8 @@ class AgyAgent(AgentProvider):
                     elif log_dir:
                         buffered_lines.append(line)
 
-                    try:
-                        ev = json.loads(line)
-                    except json.JSONDecodeError:
+                    ev = parse_json_line(line)
+                    if ev is None:
                         continue
 
                     ev_type = ev.get("event")
@@ -391,15 +341,11 @@ class AgyAgent(AgentProvider):
                                     log.exception("on_session_id callback failed")
                 p.wait()
             finally:
-                procs.discard(p)
                 stop_ticker.set()
-                timer.cancel()
                 with subtask_lock:
                     for t in cmd_timers.values():
                         t.cancel()
                     cmd_timers.clear()
-                if p.stdout:
-                    p.stdout.close()
                 if log_file:
                     log_file.close()
 
@@ -639,11 +585,7 @@ class AgyAgent(AgentProvider):
 
         calls: dict[tuple[str, int], tuple[str, str, bool]] = {}
         order: list[tuple[str, int]] = []
-        for line in log_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        for ev in iter_jsonl(log_file):
             if ev.get("event") != "step_update":
                 continue
             su = ev.get("step_update") or {}
@@ -668,10 +610,7 @@ class AgyAgent(AgentProvider):
 
         if not order:
             return ["(no tool calls recorded)"]
-        return [
-            f"- {calls[k][0]}{' [ERROR/DENIED]' if calls[k][2] else ''}: {calls[k][1]}"
-            for k in order
-        ]
+        return [format_tool_call(calls[k][0], calls[k][1], calls[k][2]) for k in order]
 
     @staticmethod
     def _skill_from_call(tool_name: str, params) -> str:

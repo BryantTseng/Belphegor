@@ -5,10 +5,10 @@ NAV = "tools"
 
 BODY = """  <div class="card">
     <h2>External Access Tools</h2>
-    <div class="hint" style="margin-bottom:10px;">
+    <div class="hint mb-10">
       Tools agents can request with <code>ACCESS_REQUEST:</code>. Limit them with <code>[tools] enabled</code> in config.toml; a tool is also unavailable here when its CLI or credentials are missing.
     </div>
-    <div style="overflow-x:auto;">
+    <div class="table-wrap">
       <table class="board-table">
         <thead>
           <tr><th>Tool</th><th>Status</th><th>Details</th></tr>
@@ -27,7 +27,7 @@ BODY = """  <div class="card">
         <li>If agents run in Docker, install the CLI in <code>agent/Dockerfile</code> too, then rebuild the image.</li>
         <li>Save the file. The bridge reloads itself, and the tool appears here and in the agent prompt.</li>
       </ol>
-      <pre style="margin-top:10px; overflow-x:auto;"><code>class KubectlTool(AccessTool):
+      <pre style="margin-top:10px;"><code>class KubectlTool(AccessTool):
     kind = "kubectl"
     description = "Kubernetes CLI for the staging cluster"
 

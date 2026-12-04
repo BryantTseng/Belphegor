@@ -23,7 +23,6 @@ import logging
 import os
 import secrets
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -42,33 +41,16 @@ from providers import (
     UsageSummary,
     estimate_model_cost_usd,
     is_model_fallback_error,
-    describe_step,
     parse_model_list,
-    cwd_env,
     register_proxy_token,
     resolve_model_candidates,
     unregister_proxy_token,
 )
+from providers.common import CLAUDE_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool
+from providers.streaming import stream_process
+from providers.transcripts import format_tool_call, iter_jsonl, parse_json_line
 
 log = logging.getLogger("bridge.claude")
-
-KB_SECRET_KEYS = {
-    "PLANKA_API_KEY",
-    "PLANKA_BOT_API_KEY",
-    "PLANKA_DB_PASSWORD",
-    "PLANKA_SECRET_KEY",
-    "PLANKA_ADMIN_PASSWORD",
-    "VIKUNJA_TOKEN",
-    "WEBHOOK_SECRET",
-    "BOT_TOKEN",
-    "BOT_PASSWORD",
-    "CLAUDE_OAUTH_TOKEN",
-    "TEAMS_WEBHOOK_URL",
-    "OPENROUTER_API_KEY",
-}
-
-PROGRESS_EVERY = 30
-SUBTASK_LIST = "Subagents & Tasks"
 
 
 def _describe_tool(item: dict) -> str:
@@ -81,21 +63,7 @@ def _describe_tool(item: dict) -> str:
         or inp.get("url")
         or ""
     )
-    return describe_step(str(item.get("name") or "?"), str(detail))
-
-
-def _kill_proc_group(p: subprocess.Popen, container: str | None = None) -> None:
-    if container:
-        subprocess.run(["docker", "kill", container], capture_output=True)
-    try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except Exception:
-        try:
-            p.kill()
-        except Exception:
-            pass
+    return describe_tool(str(item.get("name") or "?"), str(detail))
 
 
 def _resolve_parent_git(repo_dir: Path) -> Path | None:
@@ -319,31 +287,16 @@ class ClaudeAgent(AgentProvider):
                 except Exception:
                     log.warning("on_subtask callback failed", exc_info=True)
 
-        with tempfile.TemporaryFile("w+", encoding="utf-8") as err:
-            # Own session: Ctrl-C in the bridge terminal must not kill running jobs directly.
-            p = subprocess.Popen(
-                cmd,
-                cwd=cwd,
-                env=cwd_env(env, cwd),
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=err,
-                stdin=subprocess.PIPE if stdin_text else subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            procs.add(p)
-            if stdin_text and p.stdin:
-                p.stdin.write(stdin_text)
-                p.stdin.close()
-
-            timed_out = threading.Event()
-
-            def on_timeout():
-                timed_out.set()
-                _kill_proc_group(p, container=container)
-
-            timer = threading.Timer(timeout, on_timeout)
-            timer.start()
+        with stream_process(
+            cmd,
+            cwd=cwd,
+            env=env,
+            timeout=timeout,
+            procs=procs,
+            stdin_text=stdin_text,
+            container=container,
+        ) as sp:
+            p, err, timed_out = sp.proc, sp.stderr, sp.timed_out
 
             started = time.time()
             steps = 0
@@ -376,9 +329,8 @@ class ClaudeAgent(AgentProvider):
                     if log_file:
                         log_file.write(line)
                         log_file.flush()
-                    try:
-                        ev = json.loads(line)
-                    except json.JSONDecodeError:
+                    ev = parse_json_line(line)
+                    if ev is None:
                         continue
                     ev_type = ev.get("type")
                     if ev_type == "assistant":
@@ -414,11 +366,7 @@ class ClaudeAgent(AgentProvider):
                         result_ev = ev
                 p.wait()
             finally:
-                procs.discard(p)
                 stop_ticker.set()
-                timer.cancel()
-                if p.stdout:
-                    p.stdout.close()
                 if log_file:
                     log_file.close()
 
@@ -808,11 +756,7 @@ class ClaudeAgent(AgentProvider):
         calls: list[tuple[str, str, str]] = []
         errors: set[str] = set()
         for f in files:
-            for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+            for entry in iter_jsonl(f):
                 # Tool calls executed inside a child subagent belong under that subagent, not parent.
                 if entry.get("parent_tool_use_id"):
                     continue
@@ -840,10 +784,7 @@ class ClaudeAgent(AgentProvider):
 
         if not order:
             return ["(no tool calls recorded)"]
-        return [
-            f"- {unique[cid][0]}{' [ERROR/DENIED]' if cid in errors else ''}: {unique[cid][1]}"
-            for cid in order
-        ]
+        return [format_tool_call(unique[cid][0], unique[cid][1], cid in errors) for cid in order]
 
     def extract_skills_used(
         self, session_id: str, log_dir: Path, task_id: str | None = None

@@ -2,16 +2,13 @@
 
 /* Boards: board/workspace mapping + board creation. */
 async function loadBoards(force) {
-  try {
-    const bo = await Console.fetchJSON(force ? "/api/boards?force=1" : "/api/boards");
-    renderBoards(bo);
-  } catch (e) {
-    const body = document.getElementById("boards-body");
-    if (body) {
-      body.innerHTML =
-        `<tr><td colspan="5" class="col-warn">Failed to query boards: ${Console.escapeHtml(e.message)}</td></tr>`;
-    }
-  }
+  await Console.loadTable({
+    url: force ? "/api/boards?force=1" : "/api/boards",
+    tbody: "boards-body",
+    colspan: 5,
+    errorLabel: "Failed to query boards",
+    render: renderBoards,
+  });
 }
 
 function renderBoards(bo) {
@@ -78,10 +75,9 @@ async function createBoard() {
   statusEl.textContent = "Creating board...";
   statusEl.className = "hint";
   try {
-    const data = await Console.fetchJSON("/api/boards", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, git_url: urlEl.value.trim() }),
+    const data = await Console.postJSON("/api/boards", {
+      name,
+      git_url: urlEl.value.trim(),
     });
     statusEl.textContent = `Created board "${data.board.name}" at ${data.path}`;
     statusEl.className = "col-ok";

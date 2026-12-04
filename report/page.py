@@ -1,0 +1,345 @@
+"""Self-contained interactive HTML Task Report & Q&A page."""
+
+from __future__ import annotations
+
+import html
+import re
+from typing import Any
+
+from report.markdown import _render_inline, markdown_to_html
+
+
+def render_report_page(
+    report: dict[str, Any],
+    *,
+    card_url: str,
+    still_open: bool,
+    flash: str = "",
+) -> str:
+    """Render the interactive HTML Task Report & Q&A page."""
+    title = str(report.get("title") or f"Task #{report.get('task_id', '')}")
+    status = str(report.get("status") or "NEEDS_INPUT")
+    mode = str(report.get("mode") or "")
+    agent_name = str(report.get("agent_name") or "Agent")
+    model = str(report.get("model") or "")
+    git_footer = str(report.get("git_footer") or "")
+    raw_md = str(report.get("raw_markdown") or "")
+    questions = report.get("questions") or []
+
+    badge_cls = "badge-done" if status == "DONE" else "badge-input"
+    badge_txt = "Ready for Review" if status == "DONE" else "Needs Your Input"
+
+    meta_bits = [f'<span class="badge {badge_cls}">{html.escape(badge_txt)}</span>']
+    if mode:
+        meta_bits.append(f'<span class="pill">{html.escape(mode)}</span>')
+    if model:
+        meta_bits.append(f'<span class="pill">{html.escape(agent_name)} · {html.escape(model)}</span>')
+    if git_footer:
+        meta_bits.append(f'<span class="pill">{html.escape(git_footer)}</span>')
+
+    flash_html = f'<div class="flash">{html.escape(flash)} You can close this tab.</div>' if flash else ""
+    close_script = (
+        "<script>setTimeout(() => { try { window.close(); } catch (_) {} }, 1500);</script>"
+        if flash
+        else ""
+    )
+    body_html = markdown_to_html(raw_md)
+    attachments = report.get("attachments") or []
+    att_html = ""
+    if attachments:
+        cards = []
+        for att in attachments:
+            name = str(att.get("name") or "attachment")
+            aurl = str(att.get("url") or "")
+            is_img = bool(re.search(r"\.(?:png|jpe?g|gif|webp|svg)$", name, re.I))
+            if is_img and aurl:
+                cards.append(
+                    f'<figure class="att-card">'
+                    f'<a href="{html.escape(aurl, quote=True)}" target="_blank" rel="noopener">'
+                    f'<img src="{html.escape(aurl, quote=True)}" alt="{html.escape(name, quote=True)}" loading="lazy">'
+                    f"</a><figcaption>{html.escape(name)}</figcaption></figure>"
+                )
+            elif aurl:
+                cards.append(
+                    f'<a class="pill" href="{html.escape(aurl, quote=True)}" target="_blank" rel="noopener">📎 {html.escape(name)}</a>'
+                )
+        if cards:
+            att_html = f'<div class="att-section"><h3>Attachments &amp; Visuals</h3><div class="att-grid">{"".join(cards)}</div></div>'
+
+    # Interactive Q&A / Review panel
+    if not still_open:
+        panel_html = (
+            '<div class="panel muted-panel">'
+            "<h3>Action status</h3>"
+            "<p>This report has already been answered or superseded by a newer comment.</p>"
+            f'<p><a class="btn-link" href="{html.escape(card_url, quote=True)}">Back to card</a></p>'
+            "</div>"
+        )
+    elif questions:
+        q_cards: list[str] = []
+        for idx, q in enumerate(questions, 1):
+            qid = html.escape(q["id"])
+            qprompt = _render_inline(q["prompt"])
+            opts = q.get("options") or []
+            multi = bool(q.get("multi"))
+            inp_type = "checkbox" if multi else "radio"
+            has_rec = any(o.get("recommended") for o in opts)
+            opt_html: list[str] = []
+            for o_idx, opt in enumerate(opts):
+                checked = " checked" if (opt.get("recommended") or (not has_rec and o_idx == 0 and not multi)) else ""
+                rec_badge = ' <span class="rec-tag">Recommended</span>' if opt.get("recommended") else ""
+                val = html.escape(opt["label"], quote=True)
+                opt_html.append(
+                    f'<label class="opt">'
+                    f'<input type="{inp_type}" name="{qid}" value="{val}"{checked}>'
+                    f'<span>{_render_inline(opt["label"])}{rec_badge}</span>'
+                    f"</label>"
+                )
+            placeholder = "Your answer..." if not opts else "Optional note or override..."
+            opt_html.append(
+                f'<input class="note-input" type="text" name="{qid}_note" placeholder="{placeholder}">'
+            )
+            q_cards.append(
+                f'<div class="q-card">'
+                f'<div class="q-title"><span class="q-num">{idx}</span><div>{qprompt}</div></div>'
+                f'<div class="q-opts">{"".join(opt_html)}</div>'
+                f"</div>"
+            )
+        panel_html = (
+            '<form method="post" class="panel">'
+            "<h3>Your Decisions</h3>"
+            + "".join(q_cards)
+            + '<div class="actions">'
+            + '<button type="submit" name="action" value="submit" class="btn-primary">Submit Answers &amp; Resume</button>'
+            + '<button type="submit" name="action" value="proceed_defaults" class="btn-secondary">Proceed with Defaults</button>'
+            + "</div></form>"
+        )
+    elif status == "DONE":
+        panel_html = (
+            '<form method="post" class="panel">'
+            "<h3>Review Actions</h3>"
+            '<textarea name="free_reply_text" rows="3" placeholder="Optional feedback or follow-up instructions..."></textarea>'
+            '<div class="actions">'
+            '<button type="submit" name="action" value="free_reply" class="btn-primary">Post Follow-up</button>'
+            '<button type="submit" name="action" value="audit" class="btn-secondary">🔍 Send to Auditing</button>'
+            '<button type="submit" name="action" value="mark_done" class="btn-success">✅ Mark Done</button>'
+            "</div></form>"
+        )
+    else:
+        panel_html = (
+            '<form method="post" class="panel">'
+            "<h3>Reply &amp; Resume</h3>"
+            '<p class="panel-hint">No structured <code>QUESTIONS:</code> block was found in this report, '
+            "so there are no quick options. Reply below and the agent will resume.</p>"
+            '<textarea name="free_reply_text" rows="4" placeholder="Type your reply (or leave blank to proceed)..."></textarea>'
+            '<div class="actions">'
+            '<button type="submit" name="action" value="free_reply" class="btn-primary">Send Reply &amp; Resume</button>'
+            "</div></form>"
+        )
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(title)} — Report</title>
+<style>
+  :root {{
+    --bg: #151822; --surface: #1e2331; --card: #252b3b; --border: #333b50;
+    --text: #e8ecf4; --muted: #9aa4bd; --accent: #5b82ff; --green: #2ea043;
+    --amber: #d29922;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; font: 15px/1.6 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }}
+  .wrap {{ max-width: 1180px; margin: 0 auto; padding: 1.5rem; }}
+  header {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 1rem;
+            padding-bottom: 1rem; border-bottom: 1px solid var(--border); margin-bottom: 1.5rem; }}
+  h1 {{ margin: 0 0 .5rem; font-size: 1.35rem; }}
+  .meta {{ display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }}
+  .badge, .pill {{ font-size: .78rem; padding: .2rem .55rem; border-radius: 999px; font-weight: 600; }}
+  .badge-input {{ background: rgba(210,153,34,.18); color: #f2c96d; border: 1px solid rgba(210,153,34,.4); }}
+  .badge-done {{ background: rgba(46,160,67,.18); color: #6fe387; border: 1px solid rgba(46,160,67,.4); }}
+  .pill {{ background: var(--card); color: var(--muted); border: 1px solid var(--border); font-weight: 500; }}
+  .btn-link {{ color: #9cb6ff; text-decoration: none; font-weight: 600; white-space: nowrap; }}
+  .grid {{ display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(320px, 1fr); gap: 1.5rem; align-items: start; }}
+  @media (max-width: 900px) {{ .grid {{ grid-template-columns: 1fr; }} }}
+  .report-body {{ background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1.4rem 1.6rem; overflow-x: auto; }}
+  .report-body h1, .report-body h2 {{ font-size: 1.15rem; margin: 1.2rem 0 .5rem; border-bottom: 1px solid var(--border); padding-bottom: .25rem; }}
+  .report-body h3, .report-body h4 {{ font-size: 1rem; margin: 1rem 0 .4rem; color: #c7d5ff; }}
+  .report-body h1:first-child, .report-body h2:first-child {{ margin-top: 0; }}
+  .report-body p {{ margin: .55rem 0; }}
+  .report-body ul, .report-body ol {{ margin: .5rem 0; padding-left: 1.4rem; }}
+  .report-body li {{ margin: .25rem 0; }}
+  .report-body code {{ background: #10131c; padding: .12rem .35rem; border-radius: 4px; font-size: .88em; }}
+  .report-body pre {{ background: #10131c; padding: .85rem 1rem; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); }}
+  .report-body pre code {{ background: none; padding: 0; }}
+  .report-body blockquote {{ margin: .6rem 0; padding: .4rem .9rem; border-left: 3px solid var(--accent); background: rgba(91,130,255,.08); color: var(--muted); }}
+  .report-body hr {{ border: 0; border-top: 1px solid var(--border); margin: 1rem 0; }}
+  .table-wrap {{ overflow-x: auto; margin: .75rem 0; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: .9rem; }}
+  th, td {{ text-align: left; padding: .5rem .65rem; border: 1px solid var(--border); vertical-align: top; }}
+  th {{ background: var(--card); color: #d6e0ff; font-weight: 600; }}
+  .panel {{ position: sticky; top: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1.25rem; }}
+  .panel h3 {{ margin: 0 0 1rem; font-size: 1.05rem; }}
+  .panel-hint {{ color: var(--muted); font-size: .88rem; margin: -.35rem 0 .75rem; }}
+  .q-card {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: .85rem; margin-bottom: .85rem; }}
+  .q-title {{ display: flex; gap: .6rem; align-items: flex-start; font-weight: 600; margin-bottom: .55rem; }}
+  .q-num {{ flex: 0 0 auto; width: 1.5rem; height: 1.5rem; border-radius: 999px; background: var(--accent); color: #fff;
+            display: inline-grid; place-items: center; font-size: .8rem; }}
+  .q-opts {{ display: flex; flex-direction: column; gap: .4rem; }}
+  .opt {{ display: flex; gap: .5rem; align-items: flex-start; cursor: pointer; padding: .35rem .45rem; border-radius: 6px; }}
+  .opt:hover {{ background: rgba(255,255,255,.04); }}
+  .opt input {{ margin-top: .25rem; }}
+  .rec-tag {{ font-size: .72rem; background: rgba(46,160,67,.2); color: #7ee787; padding: .08rem .4rem; border-radius: 999px; margin-left: .35rem; }}
+  .note-input, textarea {{ width: 100%; margin-top: .35rem; padding: .55rem .65rem; border-radius: 8px;
+                           border: 1px solid var(--border); background: #10131c; color: var(--text); font: inherit; }}
+  .actions {{ display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }}
+  button {{ font: inherit; font-weight: 600; padding: .6rem 1rem; border: 0; border-radius: 8px; cursor: pointer; color: #fff; }}
+  .btn-primary {{ background: var(--accent); }}
+  .btn-secondary {{ background: #374057; }}
+  .btn-success {{ background: var(--green); }}
+  .flash {{ background: rgba(46,160,67,.18); border: 1px solid rgba(46,160,67,.45); color: #8af09e;
+            padding: .75rem 1rem; border-radius: 10px; margin-bottom: 1rem; }}
+  .mermaid-wrap {{ background: #10131c; border: 1px solid var(--border); border-radius: 10px; padding: .9rem; margin: .85rem 0; overflow-x: auto; }}
+  .mermaid-wrap pre.mermaid {{ background: none; border: 0; margin: 0; padding: 0; }}
+  .diagram-wrap {{ background: #10131c; border: 1px solid var(--border); border-radius: 10px; padding: .9rem; margin: .85rem 0; overflow-x: auto; }}
+  .diagram-wrap img {{ max-width: 100%; height: auto; display: block; }}
+  .att-section {{ margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }}
+  .att-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .85rem; margin-top: .6rem; }}
+  .att-card {{ margin: 0; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: .5rem; }}
+  .att-card img {{ width: 100%; height: auto; border-radius: 6px; display: block; }}
+  .att-card figcaption {{ font-size: .8rem; color: var(--muted); margin-top: .35rem; word-break: break-word; }}
+  /* Click-to-zoom lightbox for embedded diagrams / mermaid / attachment images. */
+  .diagram-img, .mermaid-wrap svg, .att-card img {{ cursor: zoom-in; }}
+  .diagram-img:hover, .mermaid-wrap svg:hover, .att-card img:hover {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+  #lightbox {{ position: fixed; inset: 0; z-index: 1000; display: none; overflow: hidden;
+               background: rgba(5, 7, 12, .9); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); touch-action: none; }}
+  #lightbox.open {{ display: block; }}
+  #lightbox-stage {{ position: absolute; inset: 0; display: grid; place-items: center; cursor: grab; }}
+  #lightbox-stage.dragging {{ cursor: grabbing; }}
+  #lightbox-stage img, #lightbox-stage svg {{ max-width: 92vw; max-height: 88vh; transform-origin: center center;
+               user-select: none; -webkit-user-drag: none; background: #fff; border-radius: 8px; }}
+  #lightbox-close {{ position: absolute; top: 1rem; right: 1.2rem; z-index: 2; font-size: 1.5rem; line-height: 1;
+               width: 2.6rem; height: 2.6rem; padding: 0; color: #fff; cursor: pointer; border-radius: 50%;
+               background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .28); }}
+  #lightbox-close:hover {{ background: rgba(255, 255, 255, .24); }}
+  #lightbox-hint {{ position: absolute; bottom: 1rem; left: 50%; transform: translateX(-50%); z-index: 2;
+               color: #cbd4ea; font-size: .82rem; padding: .35rem .8rem; border-radius: 999px;
+               background: rgba(0, 0, 0, .45); pointer-events: none; white-space: nowrap; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>{html.escape(title)}</h1>
+      <div class="meta">{"".join(meta_bits)}</div>
+    </div>
+    <a class="btn-link" href="{html.escape(card_url, quote=True)}">← Back to Planka card</a>
+  </header>
+  {flash_html}
+  <div class="grid">
+    <section class="report-body">{body_html}{att_html}</section>
+    <aside>{panel_html}</aside>
+  </div>
+</div>
+<script type="module">
+  if (document.querySelector('.mermaid')) {{
+    try {{
+      const {{ default: mermaid }} = await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs');
+      mermaid.initialize({{ startOnLoad: false, theme: 'dark' }});
+      await mermaid.run({{ querySelector: '.mermaid' }});
+    }} catch (_) {{ /* offline fallback: raw <pre class="mermaid"> stays visible */ }}
+  }}
+
+  // ---- click-to-zoom lightbox for diagrams & attachment images ----
+  (() => {{
+    const overlay = document.getElementById('lightbox');
+    const stage = document.getElementById('lightbox-stage');
+    if (!overlay || !stage) return;
+    const hitSelector = '.diagram-img, .mermaid-wrap svg, .att-card img';
+    let scale = 1, tx = 0, ty = 0, dragging = false, moved = false, startX = 0, startY = 0;
+
+    const apply = () => {{
+      stage.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
+    }};
+    const open = (node) => {{
+      stage.replaceChildren();
+      if (node.tagName && node.tagName.toLowerCase() === 'svg') {{
+        stage.appendChild(node.cloneNode(true));
+      }} else {{
+        const img = document.createElement('img');
+        img.src = node.currentSrc || node.src;   // read the clicked node's own src
+        img.alt = node.alt || 'diagram';
+        stage.appendChild(img);
+      }}
+      scale = 1; tx = 0; ty = 0; apply();
+      overlay.classList.add('open');
+    }};
+    const close = () => {{
+      overlay.classList.remove('open');
+      stage.replaceChildren();
+    }};
+
+    // Delegated on document: mermaid SVGs and re-rendered content need no rebinding.
+    document.addEventListener('click', (e) => {{
+      const hit = e.target.closest ? e.target.closest(hitSelector) : null;
+      if (hit && !overlay.contains(hit)) {{
+        e.preventDefault();   // don't follow the attachment <a> wrapper
+        e.stopPropagation();
+        open(hit);
+        return;
+      }}
+      if (overlay.classList.contains('open') && (e.target === overlay || e.target === stage)) {{
+        close();
+      }}
+    }}, true);
+
+    document.addEventListener('keydown', (e) => {{
+      if (e.key === 'Escape' && overlay.classList.contains('open')) close();
+    }});
+
+    overlay.addEventListener('click', (e) => {{
+      if (e.target.closest && e.target.closest('#lightbox-close')) close();
+    }});
+
+    overlay.addEventListener('wheel', (e) => {{
+      if (!overlay.classList.contains('open')) return;
+      e.preventDefault();
+      scale = Math.min(8, Math.max(.2, scale * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+      apply();
+    }}, {{ passive: false }});
+
+    stage.addEventListener('click', (e) => {{
+      if (!overlay.classList.contains('open')) return;
+      if (moved) {{ moved = false; return; }}   // a pan, not a tap
+      scale = scale > 1.05 ? 1 : 2;             // fit <-> ~2x
+      tx = 0; ty = 0; apply();
+    }});
+
+    stage.addEventListener('mousedown', (e) => {{
+      dragging = true; moved = false;
+      startX = e.clientX - tx; startY = e.clientY - ty;
+      stage.classList.add('dragging');
+      e.preventDefault();
+    }});
+    window.addEventListener('mousemove', (e) => {{
+      if (!dragging) return;
+      tx = e.clientX - startX; ty = e.clientY - startY;
+      if (Math.abs(tx) > 3 || Math.abs(ty) > 3) moved = true;
+      apply();
+    }});
+    window.addEventListener('mouseup', () => {{
+      dragging = false;
+      stage.classList.remove('dragging');
+    }});
+  }})();
+</script>
+<div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Diagram viewer">
+  <button id="lightbox-close" type="button" aria-label="Close">&times;</button>
+  <div id="lightbox-stage"></div>
+  <div id="lightbox-hint">Scroll to zoom · drag to pan · Esc to close</div>
+</div>
+{close_script}
+</body>
+</html>"""
