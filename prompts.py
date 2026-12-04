@@ -153,6 +153,8 @@ _UNITS: tuple[PromptUnit, ...] = (
             "- Act strictly as the **Orchestrator (Coordinator)**: break the task into clear scoped steps, "
             "delegate implementation, debugging, and verification to {{subagent_hint}}, and synthesize the final "
             "result.\n"
+            "- Forward the relevant ECC skill names into every subagent prompt; child sessions start with fresh "
+            "context and do not inherit the parent's ECC routing block.\n"
             "- Do **NOT** edit production code, run heavy builds, or make multi-file changes directly as the "
             "Orchestrator — dispatch implementation work to dev subagent(s) and have a separate reviewer "
             "subagent verify the diff and test results before concluding.\n"

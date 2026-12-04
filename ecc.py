@@ -649,7 +649,10 @@ def prompt_block(pack: HarnessPack, provider: str) -> str:
         if rows:
             routes.append("- " + "; ".join(rows))
 
-    skill_guidance = "Load the matching skill before starting"
+    skill_guidance = (
+        "Load the matching skill before starting, and when delegating to subagents, "
+        "name the matching skills in each child prompt (child sessions start with fresh context)"
+    )
     if "verification-loop" in available:
         skill_guidance += (
             "; run `verification-loop` before final verification of any code change"

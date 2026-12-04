@@ -673,21 +673,164 @@ class AgyAgent(AgentProvider):
             for k in order
         ]
 
+    @staticmethod
+    def _skill_from_call(tool_name: str, params) -> str:
+        """Map one tool call to a skill id using the shared skill/read heuristics."""
+        skill_tools = {"skill", "use_skill", "load_skill", "activate_skill"}
+        read_tools = {"read", "read_file", "view", "view_file"}
+        name = str(tool_name or "").strip().lower()
+        if isinstance(params, str):
+            params_text = params
+            try:
+                parsed = json.loads(params)
+            except json.JSONDecodeError:
+                parsed = None
+        else:
+            params_text = json.dumps(params or {}, ensure_ascii=False)
+            parsed = params if isinstance(params, dict) else None
+
+        if name in skill_tools and isinstance(parsed, dict):
+            skill = next(
+                (
+                    str(parsed[key]).strip()
+                    for key in ("skill", "name", "id")
+                    if parsed.get(key)
+                ),
+                "",
+            )
+            if skill:
+                return skill
+        if name in read_tools:
+            match = re.search(r"skills/([A-Za-z0-9._-]+)/SKILL\.md", params_text)
+            if match:
+                return match.group(1)
+        return ""
+
+    @classmethod
+    def _skills_from_transcript(cls, tpath: Path) -> list[str]:
+        """Collect skills from `PLANNER_RESPONSE.tool_calls` in an agy transcript."""
+        skills: list[str] = []
+        seen: set[str] = set()
+        try:
+            lines = tpath.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+        for line in lines:
+            try:
+                step = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(step, dict) or step.get("type") != "PLANNER_RESPONSE":
+                continue
+            calls = step.get("tool_calls")
+            if not isinstance(calls, list):
+                continue
+            for call in calls:
+                if not isinstance(call, dict):
+                    continue
+                status = str(call.get("status") or call.get("state") or "").upper()
+                if status in ("ERROR", "FAILED", "DENIED") or call.get("error"):
+                    continue
+                skill = cls._skill_from_call(call.get("name"), call.get("args"))
+                if skill and skill not in seen:
+                    seen.add(skill)
+                    skills.append(skill)
+        return skills
+
+    def _child_transcript_paths(self, session_id: str, log_dir: Path) -> list[Path]:
+        """Return spawned subagent transcripts (children only, never the parent)."""
+        paths: list[Path] = []
+        seen: set[Path] = set()
+
+        def add(candidate: Path | None) -> bool:
+            if candidate is None:
+                return False
+            try:
+                resolved = candidate.resolve()
+            except (OSError, RuntimeError):
+                resolved = candidate
+            if resolved in seen:
+                return False
+            seen.add(resolved)
+            paths.append(candidate)
+            return True
+
+        # The parent transcript is only a discovery seed; it is parsed separately.
+        parent_tpath = self._transcript_path(session_id)
+        if parent_tpath is not None:
+            try:
+                seen.add(parent_tpath.resolve())
+            except (OSError, RuntimeError):
+                seen.add(parent_tpath)
+
+        log_file = log_dir / f"{session_id}.jsonl"
+        if log_file.is_file():
+            try:
+                lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                lines = []
+            for line in lines:
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(ev, dict) or ev.get("event") != "step_update":
+                    continue
+                su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
+                stype = str(su.get("step_type") or "").lower()
+                if stype == "subagent":
+                    sinfo = su.get("subagent_info") if isinstance(su.get("subagent_info"), dict) else {}
+                    subs = sinfo.get("subagents") if isinstance(sinfo.get("subagents"), list) else []
+                    for sub in subs:
+                        if not isinstance(sub, dict):
+                            continue
+                        cand: Path | None = None
+                        log_uri = str(sub.get("log_uri") or "")
+                        if log_uri.startswith("file://"):
+                            candidate = Path(log_uri[len("file://") :])
+                            if candidate.is_file():
+                                cand = candidate
+                        if cand is None and sub.get("conversation_id"):
+                            cand = self._transcript_path(str(sub["conversation_id"]))
+                        add(cand)
+                elif str(su.get("tool_name") or "") == "swarm":
+                    tinfo = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                    out_text = str(tinfo.get("output") or "")
+                    for cid_m in re.finditer(
+                        r'"conversation_id"\s*:\s*"([A-Za-z0-9._-]+)"', out_text
+                    ):
+                        add(self._transcript_path(cid_m.group(1)))
+
+        # Recursively discover nested subagents/swarm workers referenced in transcripts.
+        queue: list[Path] = []
+        if parent_tpath is not None:
+            queue.append(parent_tpath)
+        queue.extend(paths)
+        while queue:
+            current = queue.pop(0)
+            for _, _, child in self._discover_child_agents_in_transcript(current):
+                if add(child):
+                    queue.append(child)
+        return paths
+
     def extract_skills_used(
         self, session_id: str, log_dir: Path, task_id: str | None = None
     ) -> list[str]:
         """Return skills explicitly loaded or read from `.agents/skills`.
 
         Best effort: agy may also auto-apply skills without a visible tool call.
+        Includes skills loaded by one level of spawned subagents.
         """
         log_file = log_dir / f"{session_id}.jsonl"
-        if not log_file.exists():
+        if not log_file.is_file():
             return []
         used: list[str] = []
         seen: set[str] = set()
-        skill_tools = {"skill", "use_skill", "load_skill", "activate_skill"}
-        read_tools = {"read", "read_file", "view", "view_file"}
-        for line in log_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return []
+        for line in lines:
             try:
                 ev = json.loads(line)
             except json.JSONDecodeError:
@@ -707,35 +850,16 @@ class AgyAgent(AgentProvider):
             params = tinfo.get("parameters")
             if params is None:
                 params = su.get("parameters")
-            if isinstance(params, str):
-                params_text = params
-                try:
-                    parsed = json.loads(params)
-                except json.JSONDecodeError:
-                    parsed = None
-            else:
-                params_text = json.dumps(params or {}, ensure_ascii=False)
-                parsed = params if isinstance(params, dict) else None
-
-            skill = ""
-            if tool_name in skill_tools and isinstance(parsed, dict):
-                skill = next(
-                    (
-                        str(parsed[key]).strip()
-                        for key in ("skill", "name", "id")
-                        if parsed.get(key)
-                    ),
-                    "",
-                )
-            if not skill:
-                if tool_name not in read_tools:
-                    continue
-                match = re.search(r"skills/([A-Za-z0-9._-]+)/SKILL\.md", params_text)
-                if match:
-                    skill = match.group(1)
+            skill = self._skill_from_call(tool_name, params)
             if skill and skill not in seen:
                 seen.add(skill)
                 used.append(skill)
+
+        for tpath in self._child_transcript_paths(session_id, log_dir):
+            for skill in self._skills_from_transcript(tpath):
+                if skill not in seen:
+                    seen.add(skill)
+                    used.append(skill)
         return used
 
     def extract_subagent_audits(

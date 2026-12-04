@@ -308,6 +308,7 @@ class TestEccConversions(unittest.TestCase):
         self.assertNotIn("curated", block)
         self.assertNotIn(str(self.pack.root), block)
         self.assertNotIn("verification-loop", block)
+        self.assertIn("name the matching skills in each child prompt", block)
 
         rich = ecc.HarnessPack(
             self.pack.version,
@@ -331,6 +332,8 @@ class TestEccConversions(unittest.TestCase):
         self.assertIn("`Agent` tool", claude_block)
         self.assertIn("Specialist subagents: planner, code-reviewer", claude_block)
         self.assertIn("verification-loop` before final verification", claude_block)
+        self.assertIn("name the matching skills in each child prompt", claude_block)
+        self.assertIn("child sessions start with fresh context", claude_block)
         # Skills absent from the pack must not be advertised in the routing map.
         self.assertNotIn("security-review", claude_block)
         self.assertNotIn("golang-patterns", claude_block)

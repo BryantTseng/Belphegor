@@ -84,6 +84,15 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("{{task_id}}", prompts.get_unit("system.identity").default)
         self.assertIn("kanban card #7 through", prompts.render("system.identity", {"task_id": "7"}, env=self.env))
 
+    def test_orchestrator_prompt_forwards_ecc_skills_to_subagents(self):
+        out = prompts.render(
+            "system.orchestrator",
+            {"subagent_hint": "a subagent"},
+            env=self.env,
+        )
+        self.assertIn("Forward the relevant ECC skill names into every subagent prompt", out)
+        self.assertIn("do not inherit the parent's ECC routing block", out)
+
 
 class PromptStoreTests(unittest.TestCase):
     def setUp(self):
