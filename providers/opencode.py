@@ -743,21 +743,25 @@ class OpenCodeAgent(AgentProvider):
         """Return subagent session ids referenced by a parent OpenCode JSONL log.
 
         Child sessions are not written to `log_dir`; their ids only appear inside
-        the parent event stream (tool metadata, output text and background jobs).
+        the parent event stream (tool metadata, background jobs and output text).
+        Reliable ids (structured metadata/jobs) are returned before ids harvested
+        from free-form tool output, so export budgets are not starved by prose.
         """
         path = log_dir / f"{session_id}.jsonl"
         if not path.is_file():
             return []
-        ids: list[str] = []
-        seen: set[str] = set()
+        reliable: list[str] = []
+        derived: list[str] = []
+        reliable_seen: set[str] = set()
+        derived_seen: set[str] = set()
 
-        def add(value) -> None:
+        def add(value, bucket: list[str], seen: set[str]) -> None:
             cid = str(value or "").strip()
             if not cid or cid == session_id or not cid.startswith("ses_"):
                 return
             if cid not in seen:
                 seen.add(cid)
-                ids.append(cid)
+                bucket.append(cid)
 
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -779,7 +783,7 @@ class OpenCodeAgent(AgentProvider):
                     kind = str(job.get("kind") or "").strip().lower()
                     if kind and kind != "subagent":
                         continue
-                    add(job.get("id"))
+                    add(job.get("id"), reliable, reliable_seen)
 
             if str(ev.get("type") or "").lower() != "tool_use":
                 continue
@@ -790,20 +794,27 @@ class OpenCodeAgent(AgentProvider):
             if isinstance(metadata, dict):
                 inner = metadata.get("metadata")
                 if isinstance(inner, dict):
-                    add(inner.get("sessionID"))
-                    add(inner.get("session_id"))
-                add(metadata.get("sessionID"))
-                add(metadata.get("session_id"))
+                    add(inner.get("sessionID"), reliable, reliable_seen)
+                    add(inner.get("session_id"), reliable, reliable_seen)
+                add(metadata.get("sessionID"), reliable, reliable_seen)
+                add(metadata.get("session_id"), reliable, reliable_seen)
 
             inp = state.get("input")
             if isinstance(inp, dict):
-                add(inp.get("sessionID"))
-                add(inp.get("session_id"))
+                add(inp.get("sessionID"), reliable, reliable_seen)
+                add(inp.get("session_id"), reliable, reliable_seen)
 
             output = state.get("output")
             if isinstance(output, str):
-                for match in re.finditer(r"ses_[A-Za-z0-9_-]+", output):
-                    add(match.group(0))
+                for match in re.finditer(r"ses_[A-Za-z0-9]{10,}", output):
+                    add(match.group(0), derived, derived_seen)
+
+        ids: list[str] = []
+        seen: set[str] = set()
+        for cid in reliable + derived:
+            if cid not in seen:
+                seen.add(cid)
+                ids.append(cid)
         return ids
 
     def _session_export(self, session_id: str) -> dict | list | None:
