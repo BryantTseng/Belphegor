@@ -4,3 +4,5 @@
 repos/
 agent/ca-bundle.pem
 planka/.env
+
+frontend/node_modules/
