@@ -2854,9 +2854,30 @@ class TestExtractSkillsUsed(unittest.TestCase):
                     "part": {
                         "tool": "subagent",
                         "state": {
+                            "output": (
+                                "prose ses_model ses_one ses_url "
+                                "child ses_derivedfirst1234567890 "
+                                "and ses_abcdefghijklmnopqrst also ses_parent"
+                            )
+                        },
+                    },
+                },
+                {
+                    "type": "background_wait",
+                    "jobs": [
+                        {"id": "ses_bgjob1234567890", "kind": "subagent"},
+                        {"id": "ses_bgempty1234567890"},
+                        {"id": "not-a-session", "kind": "other"},
+                    ],
+                },
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "subagent",
+                        "state": {
                             "metadata": {
-                                "metadata": {"sessionID": "ses_meta_nested"},
-                                "sessionID": "ses_meta",
+                                "metadata": {"sessionID": "ses_metanested1234567890"},
+                                "sessionID": "ses_metaouter1234567890",
                             }
                         },
                     },
@@ -2867,19 +2888,11 @@ class TestExtractSkillsUsed(unittest.TestCase):
                         "tool": "subagent",
                         "state": {
                             "input": {
-                                "sessionID": "ses_input",
-                                "session_id": "ses_input_snake",
-                            },
-                            "output": "child ses_output-with_sep also ses_meta_nested",
+                                "sessionID": "ses_inputid1234567890",
+                                "session_id": "ses_inputsnake1234567890",
+                            }
                         },
                     },
-                },
-                {
-                    "type": "background_wait",
-                    "jobs": [
-                        {"id": "ses_bg", "kind": "subagent"},
-                        {"id": "not-a-session", "kind": "other"},
-                    ],
                 },
             ]
             (log_dir / "ses_parent.jsonl").write_text(
@@ -2889,18 +2902,113 @@ class TestExtractSkillsUsed(unittest.TestCase):
                 encoding="utf-8",
             )
             agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+            ids = agent._child_session_ids("ses_parent", log_dir)
             self.assertEqual(
-                agent._child_session_ids("ses_parent", log_dir),
+                ids,
                 [
-                    "ses_meta_nested",
-                    "ses_meta",
-                    "ses_input",
-                    "ses_input_snake",
-                    "ses_output-with_sep",
-                    "ses_bg",
+                    "ses_bgjob1234567890",
+                    "ses_bgempty1234567890",
+                    "ses_metanested1234567890",
+                    "ses_metaouter1234567890",
+                    "ses_inputid1234567890",
+                    "ses_inputsnake1234567890",
+                    "ses_derivedfirst1234567890",
+                    "ses_abcdefghijklmnopqrst",
                 ],
             )
+            for short in ("ses_model", "ses_one", "ses_url", "ses_parent"):
+                self.assertNotIn(short, ids)
+            self.assertLess(
+                ids.index("ses_metanested1234567890"),
+                ids.index("ses_derivedfirst1234567890"),
+            )
             self.assertEqual(agent._child_session_ids("missing", log_dir), [])
+
+    def test_opencode_child_session_ids_reliable_before_derived(self):
+        from providers.opencode import OpenCodeAgent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            events = [
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "subagent",
+                        "state": {"output": "earlier ses_derived1234567890"},
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "subagent",
+                        "state": {"metadata": {"metadata": {"sessionID": "ses_meta1234567890"}}},
+                    },
+                },
+            ]
+            (log_dir / "ses_parent.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in events),
+                encoding="utf-8",
+            )
+            agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+            self.assertEqual(
+                agent._child_session_ids("ses_parent", log_dir),
+                ["ses_meta1234567890", "ses_derived1234567890"],
+            )
+
+    def test_opencode_child_session_ids_excludes_parent_with_long_id(self):
+        from providers.opencode import OpenCodeAgent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            parent = "ses_parentsession1234567890"
+            event = {
+                "type": "tool_use",
+                "part": {
+                    "tool": "subagent",
+                    "state": {
+                        "output": f"child of {parent}",
+                        "metadata": {"metadata": {"sessionID": parent}},
+                    },
+                },
+            }
+            (log_dir / f"{parent}.jsonl").write_text(
+                json.dumps(event), encoding="utf-8"
+            )
+            agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+            # Parent id is long enough for the output regex; the session-id guard
+            # must still exclude it from both tiers.
+            self.assertEqual(agent._child_session_ids(parent, log_dir), [])
+
+    def test_opencode_child_session_ids_cross_tier_dedupe(self):
+        from providers.opencode import OpenCodeAgent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp)
+            dupe = "ses_dupe1234567890"
+            events = [
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "subagent",
+                        "state": {"metadata": {"metadata": {"sessionID": dupe}}},
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "part": {
+                        "tool": "subagent",
+                        "state": {"output": f"again {dupe}"},
+                    },
+                },
+            ]
+            (log_dir / "ses_parent1234567890.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in events),
+                encoding="utf-8",
+            )
+            agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+            ids = agent._child_session_ids("ses_parent1234567890", log_dir)
+            self.assertEqual(ids, [dupe])
+            self.assertEqual(ids.count(dupe), 1)
 
     def test_opencode_skills_from_export_skips_malformed(self):
         from providers.opencode import OpenCodeAgent
@@ -3023,14 +3131,14 @@ class TestExtractSkillsUsed(unittest.TestCase):
                     "type": "tool_use",
                     "part": {
                         "tool": "subagent",
-                        "state": {"metadata": {"metadata": {"sessionID": "ses_child_log"}}},
+                        "state": {"metadata": {"metadata": {"sessionID": "ses_childlog1234567890"}}},
                     },
                 },
                 {
                     "type": "tool_use",
                     "part": {
                         "tool": "subagent",
-                        "state": {"metadata": {"sessionID": "ses_child_export"}},
+                        "state": {"metadata": {"sessionID": "ses_childexport1234567890"}},
                     },
                 },
             ]
@@ -3038,7 +3146,7 @@ class TestExtractSkillsUsed(unittest.TestCase):
                 "\n".join(["null"] + [json.dumps(e) for e in parent_events]),
                 encoding="utf-8",
             )
-            (log_dir / "ses_child_log.jsonl").write_text(
+            (log_dir / "ses_childlog1234567890.jsonl").write_text(
                 json.dumps(
                     {
                         "type": "tool_use",
@@ -3074,14 +3182,14 @@ class TestExtractSkillsUsed(unittest.TestCase):
 
             def fake_export(child_id: str):
                 calls.append(child_id)
-                return export if child_id == "ses_child_export" else None
+                return export if child_id == "ses_childexport1234567890" else None
 
             with mock.patch.object(agent, "_session_export", side_effect=fake_export):
                 used = agent.extract_skills_used("ses_parent", log_dir)
             self.assertEqual(
                 used, ["tdd-workflow", "verification-loop", "security-review"]
             )
-            self.assertEqual(calls, ["ses_child_export"])
+            self.assertEqual(calls, ["ses_childexport1234567890"])
 
     def test_claude_child_subagent_skills_under_state_root(self):
         from unittest import mock
