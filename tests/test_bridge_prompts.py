@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-from kb_agent import runtime, workspace
+from kb_agent import prompt_build, runtime, workspace
 import prompts  # noqa: E402
 from providers import Label, Task  # noqa: E402
 
@@ -31,7 +31,7 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
             bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}
         )
         self.env_patch.start()
-        self.no_tools = mock.patch.object(bridge, "load_access_tools", return_value={})
+        self.no_tools = mock.patch.object(prompt_build, "load_access_tools", return_value={})
         self.no_tools.start()
 
     def tearDown(self):
@@ -106,7 +106,7 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
             bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}
         )
         self.env_patch.start()
-        self.no_tools = mock.patch.object(bridge, "load_access_tools", return_value={})
+        self.no_tools = mock.patch.object(prompt_build, "load_access_tools", return_value={})
         self.no_tools.start()
 
     def tearDown(self):
@@ -246,7 +246,7 @@ class PreviewTests(unittest.TestCase):
             mock.patch.object(runtime, "TASKS_ROOT", self.root),
             mock.patch.object(workspace, "discover_workdirs", return_value={}),
             mock.patch.object(workspace, "discover_repos", return_value={}),
-            mock.patch.object(bridge, "load_access_tools", return_value={}),
+            mock.patch.object(prompt_build, "load_access_tools", return_value={}),
         ):
             result = bridge.preview_prompts("555")
 
@@ -273,7 +273,7 @@ class PreviewTests(unittest.TestCase):
             mock.patch.object(runtime, "TASKS_ROOT", self.root),
             mock.patch.object(workspace, "discover_workdirs", return_value={}),
             mock.patch.object(workspace, "discover_repos", return_value={}),
-            mock.patch.object(bridge, "load_access_tools", return_value={}),
+            mock.patch.object(prompt_build, "load_access_tools", return_value={}),
         ):
             result = bridge.preview_prompts()
 

@@ -12,6 +12,7 @@ from providers import Comment, Task
 log = logging.getLogger("bridge")
 
 SESSION_PREFIX = "session:"
+ACCESS_PREFIX = "access:"
 
 # Placeholder comments start with ⏳ so a restarted bridge can find interrupted ones.
 PH = "⏳"
@@ -184,3 +185,15 @@ def has_intake_comment(
         if is_from_bot(c) and intake_head in c.body_text:
             return c
     return None
+
+
+def granted_access(task: Task) -> list[str]:
+    return [t[len(ACCESS_PREFIX):] for t in task.label_titles if t.startswith(ACCESS_PREFIX)]
+
+
+def latest_access_request(comments: list[Comment], *, is_from_bot, marker: str) -> list[str]:
+    for c in reversed(comments):
+        if is_from_bot(c) and marker in c.body_text:
+            line = c.body_text.split(marker, 1)[1].splitlines()[0]
+            return [i.strip().strip("`") for i in line.split(",") if i.strip()]
+    return []

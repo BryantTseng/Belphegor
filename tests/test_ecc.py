@@ -393,7 +393,7 @@ class TestAgyAuditIsolation(unittest.TestCase):
 
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
-        from kb_agent import runtime
+        from kb_agent import notifications, runtime
 
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -436,7 +436,7 @@ class TestAgyAuditIsolation(unittest.TestCase):
             mock.patch.object(runtime, "RUN_SLOTS", SimpleNamespace(release=lambda: None)),
             mock.patch.object(runtime, "FORCE", SimpleNamespace(is_set=lambda: False)),
             mock.patch.object(bridge, "build_dossier", lambda *a, **k: "dossier"),
-            mock.patch.object(bridge, "notify", lambda *a, **k: None),
+            mock.patch.object(notifications, "notify", lambda *a, **k: None),
         ):
             bridge.audit_task(
                 Task(id="1", title="t"),

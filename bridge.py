@@ -54,7 +54,6 @@ from providers import (
     is_valid_proxy_token,
     load_agent_provider,
     load_board_provider,
-    parse_model_list,
 )
 from tools import describe_access_tools, load_access_tools
 from report_ui import (
@@ -70,7 +69,7 @@ from report_ui import (
 )
 import prompts
 import ecc
-from kb_agent import agent_output, task_model, workspace
+from kb_agent import agent_output, jobs, notifications, overview, prompt_build, task_model, workspace
 from kb_agent.agent_output import (
     ACCESS_REQUEST_RE,
     ATTACHMENTS_DIR_NAME,
@@ -108,7 +107,6 @@ from ui import (
     list_opencode_models,
     list_pricing_models,
     list_recent_logs,
-    list_task_dirs,
     model_catalog_info,
     read_editable_settings,
     read_log_tail,
@@ -193,6 +191,30 @@ _ensure_git_exclude = workspace._ensure_git_exclude
 _repo_lock = workspace._repo_lock
 _default_base_ref = workspace._default_base_ref
 _ensure_git_worktree = workspace._ensure_git_worktree
+
+# Prompt assembly lives in kb_agent.prompt_build; re-export so `bridge.<name>`
+# keeps resolving, and call `prompt_build.<name>` internally so tests patch the
+# canonical module.
+subagent_tool_hint = prompt_build.subagent_tool_hint
+build_task_prompt = prompt_build.build_task_prompt
+system_prompt = prompt_build.system_prompt
+preview_prompts = prompt_build.preview_prompts
+
+# Overview endpoints / board creation live in kb_agent.overview.
+STANDARD_COLUMNS = overview.STANDARD_COLUMNS
+BOARD_NAME_RE = overview.BOARD_NAME_RE
+boards_overview = overview.boards_overview
+tasks_overview = overview.tasks_overview
+create_board_workspace = overview.create_board_workspace
+
+# Desktop notifications live in kb_agent.notifications.
+NOTIFY_MODE = notifications.NOTIFY_MODE
+notifications_enabled = notifications.notifications_enabled
+notify = notifications.notify
+
+# Slot acquisition / job cleanup live in kb_agent.jobs.
+acquire_slot = jobs.acquire_slot
+finish_job = jobs.finish_job
 
 
 log = logging.getLogger("bridge")
@@ -288,231 +310,6 @@ def is_orchestrator(task: Task) -> bool:
     )
 
 
-def subagent_tool_hint(
-    agent_name: str | None, reviewer_model: str | None = None, ecc_enabled: bool = False
-) -> str:
-    name = (agent_name or "").strip().lower()
-    ecc_note = (
-        "; delegate review/planning/TDD work to the ECC specialist subagents"
-        if ecc_enabled
-        else ""
-    )
-    if name == "claude":
-        return f"the `Agent` tool (use the read-only `reviewer` subagent for review{ecc_note})"
-    if name == "agy":
-        hint = "`swarm` or `invoke_subagent`"
-        models = parse_model_list(reviewer_model)
-        if models:
-            hint += f" (for the reviewer subagent, pass `model: {models[0]}`)"
-        if ecc_enabled:
-            hint += "; ECC specialist subagents are available for review/planning/TDD"
-        return hint
-    if name == "opencode":
-        return (
-            "the `subagent` tool (use the read-only `reviewer` subagent for review; "
-            f"`general` / `explore` for implementation and research{ecc_note})"
-        )
-    return "your provider's subagent/task tool"
-
-
-def build_task_prompt(task: Task, pending: list[str], *, resume: bool = False) -> str:
-    header = prompts.render(
-        "task.header",
-        {"title": task.title, "description": task.description_text},
-        env=ENV,
-    ).strip()
-    comments = ""
-    if pending:
-        comments = prompts.render(
-            "task.comments", {"comments": "\n\n".join(pending)}, env=ENV
-        )
-    if resume:
-        return comments
-    return header + (f"\n\n{comments}" if comments else "")
-
-
-def system_prompt(
-    task: Task,
-    granted: list[str],
-    cwd: Path,
-    repo_ctx: dict | None = None,
-    plan_only: bool = False,
-    agent_cwd: Path | None = None,
-    orchestrator: bool = False,
-) -> str:
-    view_cwd = agent_cwd or cwd
-    tools = load_access_tools(ENV)
-    parts = [prompts.render("system.identity", {"task_id": task.id}, env=ENV)]
-
-    if repo_ctx:
-        if repo_ctx.get("multi_repo"):
-            sub_desc = ", ".join(
-                f"`{r['name']}` (branch `{r['branch']}`, base `{r['base_ref']}`)"
-                for r in repo_ctx.get("repos") or []
-            )
-            loc_line = (
-                f"You are working inside multi-repo workspace `{repo_ctx['name']}` at `{view_cwd}` "
-                f"containing `{repo_ctx['mode']}` repositories: {sub_desc}. "
-                "Make commits inside each modified repository subdirectory rather than the parent folder. "
-            )
-        elif repo_ctx.get("mode") == INPLACE_LABEL:
-            loc_line = (
-                f"You are working **in-place** inside repository `{repo_ctx['name']}` at `{view_cwd}` "
-                f"(current branch: `{repo_ctx['branch']}`). Do NOT discard unrelated uncommitted user "
-                "changes; create or switch to a feature branch before making commits. "
-            )
-        else:
-            loc_line = (
-                f"You are working inside an isolated `git worktree` of repository `{repo_ctx['name']}` "
-                f"at `{view_cwd}` on feature branch `{repo_ctx['branch']}` (branched from `{repo_ctx['base_ref']}`). "
-            )
-        repo_part = prompts.render("system.workspace", {"location": loc_line}, env=ENV)
-        hints = "".join(f"- {t.workflow_hint}\n" for t in tools.values() if t.workflow_hint).rstrip("\n")
-        if hints:
-            repo_part += "\n" + hints
-        if not plan_only:
-            repo_part += "\n" + prompts.get_text("system.repo_summary", env=ENV)
-        parts.append(repo_part)
-    else:
-        parts.append(prompts.render("system.standalone", {"view_cwd": str(view_cwd)}, env=ENV))
-
-    max_turns = getattr(runtime.AGENT, "max_turns", None)
-    turns_note = f" and at most {max_turns} agent turns" if max_turns else ""
-    parts.append(
-        prompts.render(
-            "system.limits",
-            {"timeout_minutes": max(1, RUN_TIMEOUT // 60), "turns_note": turns_note},
-            env=ENV,
-        )
-    )
-
-    if plan_only:
-        parts.append(prompts.get_text("system.plan_first", env=ENV))
-
-    agent = runtime.AGENT
-    agent_name = getattr(agent, "name", None) or AGENT_NAME
-    pack = ecc.resolve(ENV) if ecc.enabled(ENV) else None
-    if orchestrator:
-        parts.append(
-            prompts.render(
-                "system.orchestrator",
-                {
-                    "subagent_hint": subagent_tool_hint(
-                        agent_name, ENV.get("KB_REVIEWER_MODEL"), pack is not None
-                    )
-                },
-                env=ENV,
-            )
-        )
-
-    if pack is not None:
-        parts.append(ecc.prompt_block(pack, agent_name))
-
-    if tools:
-        access_text = prompts.render(
-            "system.access_request",
-            {"access_items": ", ".join(t.describe() for t in tools.values())},
-            env=ENV,
-        )
-    else:
-        access_text = prompts.get_text("system.access_none", env=ENV)
-    granted_text = prompts.render(
-        "system.access_granted", {"granted": ", ".join(granted) or "none"}, env=ENV
-    )
-    parts.append(granted_text + "\n" + access_text)
-
-    parts.append(prompts.get_text("system.checklist", env=ENV))
-
-    parts.append(
-        prompts.render(
-            "system.attachments",
-            {"attachments_dir": str(view_cwd / ATTACHMENTS_DIR_NAME)},
-            env=ENV,
-        )
-    )
-
-    parts.append(prompts.get_text("system.report", env=ENV))
-
-    extra = prompts.get_card_extra(task.id, env=ENV).strip()
-    if extra:
-        parts.append(prompts.render("system.card_extra", {"extra": extra}, env=ENV))
-
-    parts.append(prompts.get_text("system.status", env=ENV))
-    return "\n\n".join(parts)
-
-
-def preview_prompts(card_id: str | None = None) -> dict:
-    """Assemble the exact prompts a run would receive, without sending anything.
-
-    With a ``card_id`` the live card and its pending user comments are used; with
-    no card a synthetic example task is previewed (no board lookups). The result
-    models a **new-session** prompt only — resume runs receive just new comments,
-    and inbound attachments / container workdir mapping are not previewed. The
-    workspace is derived read-only via :func:`preview_workspace`.
-    """
-    notes: list[str] = []
-    if card_id:
-        task = runtime.BOARD.get_task(str(card_id))
-        comments = runtime.BOARD.get_comments(str(card_id))
-        # Match what a *new* session receives; resume runs get only new comments.
-        pending = pending_user_comments(comments)
-        task_prompt = build_task_prompt(task, pending)
-        plan_only = is_plan_first(task)
-        orchestrator = is_orchestrator(task)
-    else:
-        task = Task(id="123", title="Example task", description_text="Example description")
-        task_prompt = build_task_prompt(task, [])
-        # No card/board lookup: use synthetic defaults instead of current_bucket().
-        plan_only = False
-        orchestrator = True
-        notes.append(
-            "Synthetic example task: plan-first is off, orchestrator is on, and no "
-            "card/board lookups were made."
-        )
-
-    cwd, repo_ctx, ws_warning = workspace.preview_workspace(task)
-    if ws_warning:
-        notes.append(ws_warning)
-    notes.append(
-        "Preview shows a new-session prompt; resume runs receive only new pending "
-        "comments. Inbound attachments and container workdir mapping are not included."
-    )
-
-    system_prompt_text = system_prompt(
-        task,
-        granted_access(task),
-        cwd,
-        repo_ctx=repo_ctx,
-        plan_only=plan_only,
-        orchestrator=orchestrator,
-    )
-
-    if runtime.AGENT.name in ("opencode", "agy"):
-        wrapped = (
-            f"<bridge_instructions>\n{system_prompt_text}\n</bridge_instructions>\n\n{task_prompt}"
-        )
-    elif runtime.AGENT.name == "claude":
-        wrapped = (
-            "[claude --append-system-prompt]\n"
-            f"{system_prompt_text}\n\n"
-            "[claude -p prompt]\n"
-            f"{task_prompt}"
-        )
-    else:
-        wrapped = f"{system_prompt_text}\n\n{task_prompt}"
-
-    return {
-        "system_prompt": system_prompt_text,
-        "task_prompt": task_prompt,
-        "card_extra": prompts.get_card_extra(task.id, env=ENV),
-        "provider": runtime.AGENT.name,
-        "wrapped_prompt": wrapped,
-        "card_id": task.id,
-        "card_title": task.title,
-        "warning": " ".join(notes) if notes else None,
-    }
-
-
 def resolve_attachable_path(
     raw_path: str,
     cwd: Path,
@@ -571,15 +368,13 @@ def normalize_access_item(item: str) -> tuple[str | None, str | None]:
 
 
 def granted_access(task: Task) -> list[str]:
-    return [t[len(ACCESS_PREFIX):] for t in task.label_titles if t.startswith(ACCESS_PREFIX)]
+    return task_model.granted_access(task)
 
 
 def latest_access_request(comments: list[Comment]) -> list[str]:
-    for c in reversed(comments):
-        if runtime.BOARD.is_from_bot(c) and ACCESS_REQUEST_HEAD in c.body_text:
-            line = c.body_text.split(ACCESS_REQUEST_HEAD, 1)[1].splitlines()[0]
-            return [i.strip().strip("`") for i in line.split(",") if i.strip()]
-    return []
+    return task_model.latest_access_request(
+        comments, is_from_bot=runtime.BOARD.is_from_bot, marker=ACCESS_REQUEST_HEAD
+    )
 
 
 def apply_access_decisions(task: Task, comments: list[Comment], pending: list[str]) -> list[str]:
@@ -1089,32 +884,6 @@ def credentials_for(items: list[str], tmpdir: str) -> tuple[dict[str, str], list
     return env, errors
 
 
-# ---------- notifications ----------
-
-NOTIFY_MODE = ENV.get("KB_NOTIFY", "auto").strip().lower()
-
-
-def notifications_enabled() -> bool:
-    return NOTIFY_MODE not in ("off", "0", "false", "no")
-
-
-def notify(task: Task, headline: str, detail: str = "", actions=()) -> None:
-    if not notifications_enabled():
-        return
-    if sys.platform.startswith("linux") and shutil.which("notify-send"):
-        subprocess.Popen(
-            [
-                "notify-send",
-                "-a",
-                "Kanban",
-                f"Kanban: {headline[:120]}",
-                f"#{task.index or task.id} {task.title}\n{detail[:200]}",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-
 # ---------- auth proxy (for containerized providers like ClaudeAgent) ----------
 
 
@@ -1159,51 +928,6 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
-
-
-# ---------- slot acquisition ----------
-
-
-def acquire_slot(task_id: str, placeholder_text: str, kind: str) -> Comment:
-    placeholder: Comment | None = None
-    got = runtime.RUN_SLOTS.acquire(blocking=False)
-    if not got:
-        placeholder = runtime.BOARD.post_comment(task_id, PH_QUEUED)
-        log.info("task %s: queued for a slot", task_id)
-        while not got and not runtime.SHUTDOWN.is_set():
-            got = runtime.RUN_SLOTS.acquire(timeout=1)
-
-    if got and runtime.SHUTDOWN.is_set():
-        runtime.RUN_SLOTS.release()
-        got = False
-
-    if not got:
-        if placeholder:
-            runtime.BOARD.delete_comment(task_id, placeholder.id)
-        raise runtime.ShuttingDown
-
-    with runtime._active_lock:
-        runtime._active[task_id] = kind
-
-    try:
-        if placeholder is None:
-            placeholder = runtime.BOARD.post_comment(task_id, placeholder_text)
-        else:
-            try:
-                runtime.BOARD.edit_comment(task_id, placeholder.id, placeholder_text)
-            except urllib.error.HTTPError:
-                log.warning("task %s: couldn't update queued placeholder", task_id)
-    except Exception:
-        runtime.RUN_SLOTS.release()
-        with runtime._active_lock:
-            runtime._active.pop(task_id, None)
-        raise
-    return placeholder
-
-
-def finish_job(task_id: str) -> None:
-    with runtime._active_lock:
-        runtime._active.pop(task_id, None)
 
 
 # ---------- event handling ----------
@@ -1255,7 +979,7 @@ def handle(task_id: str) -> None:
                 if has_intake_comment(comments) is None:
                     runtime.BOARD.post_comment(task_id, intake_comment_text(task))
                     runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-                    notify(
+                    notifications.notify(
                         task,
                         "⚙️ Configure new card",
                         "Pick a target repo or scratch before starting.",
@@ -1279,10 +1003,10 @@ def handle(task_id: str) -> None:
         log.info("task %s: exited plan-first mode on user approval", task_id)
 
     if new_session:
-        prompt = build_task_prompt(task, pending)
+        prompt = prompt_build.build_task_prompt(task, pending)
         resume = False
     elif pending:
-        prompt, resume = build_task_prompt(task, pending, resume=True), True
+        prompt, resume = prompt_build.build_task_prompt(task, pending, resume=True), True
     elif wants_audit(task):
         maybe_audit(task, session_id)
         return
@@ -1291,7 +1015,7 @@ def handle(task_id: str) -> None:
 
     granted = granted_access(task)
     try:
-        placeholder = acquire_slot(task_id, PH_WORKING, "run")
+        placeholder = jobs.acquire_slot(task_id, PH_WORKING, "run")
     except runtime.ShuttingDown:
         log.info("task %s: not started, bridge is shutting down", task_id)
         return
@@ -1314,7 +1038,7 @@ def handle(task_id: str) -> None:
     try:
         run_task(task, task_id, session_id, new_session, prompt, resume, granted, placeholder, plan_only)
     finally:
-        finish_job(task_id)
+        jobs.finish_job(task_id)
 
 
 def run_task(
@@ -1408,7 +1132,7 @@ def run_task(
                         task=task,
                         session_id=session_id,
                         prompt=run_prompt,
-                        system_instructions=system_prompt(
+                        system_instructions=prompt_build.system_prompt(
                             task,
                             granted,
                             cwd,
@@ -1649,7 +1373,7 @@ def run_task(
                 f"{listing}\n\nFinish them (or check them off) and comment to resume.",
             )
             runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-            notify(
+            notifications.notify(
                 task,
                 f"⏸️ {runtime.AGENT.name} reported DONE with {len(open_items)} open checklist item(s)",
                 first_paragraph(reply),
@@ -1658,11 +1382,11 @@ def run_task(
             # Never auto-move to Done: park in Pending for user review/deployment/manual close.
             if not runtime.BOARD.move_to(task, BUCKET_PENDING):
                 runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-            notify(task, f"✅ {runtime.AGENT.name} ready in Pending", first_paragraph(reply))
+            notifications.notify(task, f"✅ {runtime.AGENT.name} ready in Pending", first_paragraph(reply))
     else:
         runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
         if requested:
-            notify(
+            notifications.notify(
                 task,
                 f"🔐 {runtime.AGENT.name} needs access: " + ", ".join(requested),
                 first_paragraph(reply),
@@ -1672,9 +1396,9 @@ def run_task(
                 ],
             )
         elif reply.startswith("⚠️"):
-            notify(task, f"⚠️ {runtime.AGENT.name} run failed", first_paragraph(reply))
+            notifications.notify(task, f"⚠️ {runtime.AGENT.name} run failed", first_paragraph(reply))
         else:
-            notify(task, f"❓ {runtime.AGENT.name} needs your input", first_paragraph(reply))
+            notifications.notify(task, f"❓ {runtime.AGENT.name} needs your input", first_paragraph(reply))
 
     log.info("task %s: finished, status %s (%s)", task_id, status, git_footer)
 
@@ -1821,14 +1545,14 @@ def maybe_audit(task: Task, session_id: str) -> None:
         return
     cwd, repo_ctx = workspace.ensure_task_workspace(task)
     try:
-        placeholder = acquire_slot(task.id, PH_AUDIT, "audit")
+        placeholder = jobs.acquire_slot(task.id, PH_AUDIT, "audit")
     except runtime.ShuttingDown:
         log.info("task %s: audit not started, bridge is shutting down", task.id)
         return
     try:
         audit_task(task, session_id, cwd, placeholder, repo_ctx=repo_ctx)
     finally:
-        finish_job(task.id)
+        jobs.finish_job(task.id)
 
 
 def audit_task(
@@ -1899,11 +1623,11 @@ def audit_task(
         # Clean audit returns to Pending — user decides when to move to Done.
         if not runtime.BOARD.move_to(task, BUCKET_PENDING):
             runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-        notify(task, "✅ Audit passed — ready in Pending", first_paragraph(body))
+        notifications.notify(task, "✅ Audit passed — ready in Pending", first_paragraph(body))
     else:
         if not runtime.BOARD.move_to(task, BUCKET_FLAGGED):
             runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-        notify(task, f"🚩 Audit flagged: {', '.join(flags) or 'see audit'}", first_paragraph(body))
+        notifications.notify(task, f"🚩 Audit flagged: {', '.join(flags) or 'see audit'}", first_paragraph(body))
     log.info("task %s: audit %s %s", task.id, verdict, flags)
 
 
@@ -2008,154 +1732,6 @@ def handle_report_click(method: str, query: str, post_body: bytes = b"") -> tupl
         still_open=False,
         flash="Reply posted to Planka — agent will resume shortly.",
     )
-
-
-STANDARD_COLUMNS = [
-    "Backlog",
-    "To-Do",
-    "Need Action",
-    "Doing",
-    "Pending",
-    "Auditing",
-    "Done",
-    "Flagged",
-]
-_BOARDS_CACHE_LOCK = threading.Lock()
-_BOARDS_CACHE: dict = {"ts": 0.0, "data": None}
-
-
-def boards_overview(force: bool = False) -> dict:
-    """Return board-to-repo/scratch mapping and column status for the dashboard."""
-    now = time.time()
-    with _BOARDS_CACHE_LOCK:
-        if not force and _BOARDS_CACHE["data"] is not None and (now - _BOARDS_CACHE["ts"]) < 15.0:
-            return _BOARDS_CACHE["data"]
-
-    workdirs = workspace.discover_workdirs()
-    board_rows: list[dict] = []
-    board_keys: set[str] = set()
-    error: str | None = None
-    try:
-        raw_boards = runtime.BOARD.list_boards()
-    except Exception as e:
-        raw_boards = []
-        error = str(e)
-
-    std_lower = [c.lower() for c in STANDARD_COLUMNS]
-    for b in raw_boards:
-        bname = str(b.get("name") or "")
-        bkey = bname.strip().lower()
-        if bkey:
-            board_keys.add(bkey)
-        subs = workdirs.get(bkey) or []
-        if len(subs) == 1:
-            target_path = str(subs[0][1])
-        elif len(subs) > 1:
-            target_path = str(subs[0][1].parent)
-        else:
-            target_path = str(runtime.TASKS_ROOT)
-        cols = [str(c) for c in (b.get("columns") or [])]
-        cols_lower = {c.lower() for c in cols}
-        missing = [c for c, cl in zip(STANDARD_COLUMNS, std_lower) if cl not in cols_lower]
-        board_rows.append(
-            {
-                "id": str(b.get("id") or ""),
-                "name": bname,
-                "url": str(b.get("url") or ""),
-                "mode": WORKTREE_LABEL if subs else SCRATCH_LABEL,
-                "repo_name": bkey if subs else None,
-                "repos": [n for n, _ in subs],
-                "target_path": target_path,
-                "columns": cols,
-                "missing_columns": missing,
-                "card_count": int(b.get("card_count") or 0),
-            }
-        )
-
-    unlinked = []
-    for wname, subs in sorted(workdirs.items()):
-        if wname not in board_keys:
-            wpath = str(subs[0][1]) if len(subs) == 1 else str(subs[0][1].parent)
-            unlinked.append({"name": wname, "path": wpath, "repos": [n for n, _ in subs]})
-    result = {
-        "boards": board_rows,
-        "unlinked_repos": unlinked,
-        "repos_root": str(runtime.REPOS_ROOT),
-        "tasks_root": str(runtime.TASKS_ROOT),
-        "standard_columns": STANDARD_COLUMNS,
-        "error": error,
-    }
-    if error is None:
-        with _BOARDS_CACHE_LOCK:
-            _BOARDS_CACHE["ts"] = now
-            _BOARDS_CACHE["data"] = result
-    return result
-
-
-_TASKS_CACHE_LOCK = threading.Lock()
-_TASKS_CACHE: dict = {"ts": 0.0, "data": None}
-
-
-def tasks_overview(force: bool = False) -> dict:
-    """Return tasks-root directory sizes for the dashboard (cached 15s)."""
-    now = time.time()
-    with _TASKS_CACHE_LOCK:
-        if not force and _TASKS_CACHE["data"] is not None and (now - _TASKS_CACHE["ts"]) < 15.0:
-            return _TASKS_CACHE["data"]
-
-    result = list_task_dirs(runtime.TASKS_ROOT)
-    with _TASKS_CACHE_LOCK:
-        _TASKS_CACHE["ts"] = now
-        _TASKS_CACHE["data"] = result
-    return result
-
-
-BOARD_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
-
-
-def create_board_workspace(name: str, git_url: str | None = None) -> dict:
-    """Create a git repo under REPOS_ROOT and a matching board with the standard columns."""
-    name = (name or "").strip().lower()
-    if not BOARD_NAME_RE.match(name):
-        raise ValueError("Board name must be lowercase letters, digits, '.', '_' or '-' (max 64 chars)")
-    git_url = (git_url or "").strip() or None
-
-    repo_dir = runtime.REPOS_ROOT / name
-    if repo_dir.exists():
-        raise ValueError(f"Directory already exists: {repo_dir}")
-    if any(str(b.get("name") or "").strip().lower() == name for b in runtime.BOARD.list_boards()):
-        raise ValueError(f"A board named {name!r} already exists")
-
-    runtime.REPOS_ROOT.mkdir(parents=True, exist_ok=True)
-    identity = ["-c", "user.name=kb-agent", "-c", "user.email=kb-agent@localhost"]
-    try:
-        if git_url:
-            subprocess.run(
-                ["git", "clone", git_url, str(repo_dir)],
-                check=True, capture_output=True, text=True, timeout=600,
-            )
-        else:
-            subprocess.run(
-                ["git", "init", "-b", "main", str(repo_dir)],
-                check=True, capture_output=True, text=True, timeout=60,
-            )
-            subprocess.run(
-                ["git", *identity, "-C", str(repo_dir), "commit", "--allow-empty", "-m", "Initial commit"],
-                check=True, capture_output=True, text=True, timeout=60,
-            )
-    except subprocess.CalledProcessError as e:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-        raise ValueError(f"git failed: {(e.stderr or e.stdout or str(e)).strip()}") from e
-
-    try:
-        board = runtime.BOARD.create_board(name, STANDARD_COLUMNS)
-    except Exception:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-        raise
-
-    with _BOARDS_CACHE_LOCK:
-        _BOARDS_CACHE["data"] = None
-    return {"board": board, "path": str(repo_dir)}
 
 
 HOP_BY_HOP_HEADERS = {
@@ -2402,11 +1978,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/boards":
             qs = urllib.parse.parse_qs(parsed.query)
             force_boards = (qs.get("force") or ["0"])[0] == "1"
-            return self._send_json(200, boards_overview(force=force_boards))
+            return self._send_json(200, overview.boards_overview(force=force_boards))
         if path == "/api/tasks":
             qs = urllib.parse.parse_qs(parsed.query)
             force_tasks = (qs.get("force") or ["0"])[0] == "1"
-            return self._send_json(200, tasks_overview(force=force_tasks))
+            return self._send_json(200, overview.tasks_overview(force=force_tasks))
         if path == "/api/tools":
             return self._send_json(200, describe_access_tools(ENV))
         if path == "/api/settings":
@@ -2442,7 +2018,7 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             card_id = (qs.get("card_id") or [""])[0].strip() or None
             try:
-                return self._send_json(200, preview_prompts(card_id))
+                return self._send_json(200, prompt_build.preview_prompts(card_id))
             except Exception as e:
                 log.exception("prompt preview failed")
                 return self._send_json(400, {"error": str(e)})
@@ -2568,7 +2144,7 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
             try:
                 data = json.loads(body.decode("utf-8") or "{}")
-                result = create_board_workspace(str(data.get("name") or ""), data.get("git_url"))
+                result = overview.create_board_workspace(str(data.get("name") or ""), data.get("git_url"))
                 return self._send_json(200, {"ok": True, **result})
             except ValueError as e:
                 return self._send_json(400, {"error": str(e)})
@@ -2610,10 +2186,9 @@ class Handler(BaseHTTPRequestHandler):
                             {"error": f"Refusing to delete {name!r}: this task directory is owned by an active run"},
                         )
                     result = delete_task_dir(runtime.TASKS_ROOT, name)
-                with _TASKS_CACHE_LOCK:
-                    _TASKS_CACHE["data"] = None
+                overview.invalidate_tasks_cache()
                 return self._send_json(
-                    200, {"ok": True, **result, "tasks_overview": tasks_overview(force=True)}
+                    200, {"ok": True, **result, "tasks_overview": overview.tasks_overview(force=True)}
                 )
             except FileNotFoundError as e:
                 return self._send_json(404, {"error": str(e)})
@@ -2681,7 +2256,7 @@ def recover_interrupted() -> None:
                 interrupted_run = True
         if interrupted_run and not t.done:
             runtime.BOARD.move_to(t, BUCKET_NEEDS_ACTION)
-            notify(
+            notifications.notify(
                 t,
                 f"⚠️ {runtime.AGENT.name} run was interrupted",
                 "The bridge restarted mid-run. Comment on the task to continue.",
