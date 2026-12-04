@@ -1,4 +1,4 @@
-import type { ActiveRun, ActivityNode } from "./types";
+import type { ActiveRun, ActivityNode, Card } from "./types";
 import type { CSSProperties } from "react";
 
 const ACTIVE_RE = /run|start|active|work|progress|queue|pending/i;
@@ -6,6 +6,39 @@ const DONE_RE = /done|complete|finish|success|fail|error|cancel|stop/i;
 
 export function isActiveHighLevel(active: ActiveRun): boolean {
   return active === "run" || active === "audit";
+}
+
+const NEEDS_ACTION_RE = /need[s]?\s*action|flagged|blocked/i;
+
+/** "Needs action" is a board convention: the column name is the source of truth. */
+export function isNeedsActionColumn(columnName: string | null | undefined): boolean {
+  return NEEDS_ACTION_RE.test(columnName ?? "");
+}
+
+function numericIndex(index: Card["index"]): number | null {
+  if (typeof index === "number") return Number.isFinite(index) ? index : null;
+  if (typeof index === "string" && index.trim()) {
+    const parsed = Number(index);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/** Compact card reference: API index when present, otherwise the id tail. */
+export function cardRef(card: Pick<Card, "id" | "index">): string {
+  if (typeof card.index === "string" && card.index.trim()) return card.index.trim();
+  const parsed = numericIndex(card.index);
+  if (parsed != null) return String(parsed);
+  return card.id.slice(-6);
+}
+
+/** Stable board/card ordering used by list view. */
+export function compareCardsByPosition(a: Card, b: Card): number {
+  const position = (a.position ?? 0) - (b.position ?? 0);
+  if (position !== 0) return position;
+  const index = (numericIndex(a.index) ?? 0) - (numericIndex(b.index) ?? 0);
+  if (index !== 0) return index;
+  return a.title.localeCompare(b.title);
 }
 
 export function isRunLive(status: string | null | undefined, endedAt?: string | null): boolean {

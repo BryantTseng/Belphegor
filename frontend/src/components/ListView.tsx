@@ -1,0 +1,108 @@
+import type { BoardColumn, Card } from "../types";
+import { cardRef, compareCardsByPosition, isActiveHighLevel } from "../utils";
+import { LabelChip, Spinner } from "./Shared";
+
+interface Props {
+  columns: BoardColumn[];
+  cards: Card[];
+  movePending: boolean;
+  onOpenCard: (cardId: string) => void;
+  onMove: (cardId: string, listId: string) => void;
+}
+
+export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Props) {
+  return (
+    <div className="kb-list">
+      {columns.map((column) => {
+        const columnCards = cards
+          .filter((card) => card.list_id === column.id)
+          .sort(compareCardsByPosition);
+        return (
+          <section key={column.id} className="kb-list-group" aria-label={`${column.name} cards`}>
+            <header className="kb-list-group-head">
+              <h2>{column.name}</h2>
+              <span className="kb-count">{columnCards.length}</span>
+            </header>
+
+            {columnCards.length === 0 ? (
+              <div className="kb-list-empty">No cards</div>
+            ) : (
+              columnCards.map((card) => {
+                const active = isActiveHighLevel(card.active ?? null);
+                const checklistTotal = card.checklist_total ?? card.checklist_count ?? null;
+                const checklistDone = card.checklist_done ?? null;
+                return (
+                  <div
+                    key={card.id}
+                    className={`kb-list-row${active ? " kb-list-row-active" : ""}`}
+                    onClick={(event) => {
+                      const target = event.target as HTMLElement;
+                      if (target.closest("button, select, a, input")) return;
+                      onOpenCard(card.id);
+                    }}
+                  >
+                    <span className="kb-list-id kb-mono" title={`Card ${cardRef(card)}`}>
+                      #{cardRef(card)}
+                    </span>
+
+                    <button
+                      type="button"
+                      className="kb-list-title"
+                      onClick={() => onOpenCard(card.id)}
+                      title={card.title}
+                    >
+                      {card.title}
+                    </button>
+
+                    <span className="kb-list-labels">
+                      {(card.labels ?? []).slice(0, 4).map((label) => (
+                        <LabelChip key={label.id} label={label} />
+                      ))}
+                    </span>
+
+                    <span className="kb-list-meta">
+                      {active ? (
+                        <span className="kb-card-flag" title={card.active === "audit" ? "Audit running" : "Run active"}>
+                          <Spinner label="Agent running" />
+                          {card.active}
+                        </span>
+                      ) : null}
+                      {card.branch ? (
+                        <span className="kb-list-branch kb-mono" title={card.branch}>
+                          {card.branch}
+                        </span>
+                      ) : null}
+                      {checklistTotal != null ? (
+                        <span className="kb-card-meta" title="Checklist items">
+                          ☑ {checklistDone != null ? `${checklistDone}/` : ""}
+                          {checklistTotal}
+                        </span>
+                      ) : null}
+                      {card.done ? <span className="kb-card-meta kb-ok">done</span> : null}
+                    </span>
+
+                    <div className="kb-list-move" onClick={(event) => event.stopPropagation()}>
+                      <select
+                        value={card.list_id}
+                        disabled={movePending}
+                        onChange={(event) => onMove(card.id, event.target.value)}
+                        aria-label={`Move ${card.title} to column`}
+                        title="Move to…"
+                      >
+                        {columns.map((option) => (
+                          <option key={option.id} value={option.id}>
+                            {option.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}

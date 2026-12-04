@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -10,33 +10,42 @@ import {
 } from "@dnd-kit/core";
 import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  addComment,
-  createCard,
-  getBoard,
-  getBoards,
-  moveCard,
-  queryKeys,
-} from "./api";
-import type { BoardData, Card } from "./types";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { addComment, createCard, getBoard, getBoards, moveCard, queryKeys } from "./api";
+import type { BoardData, BoardViewMode, Card, CardStatusFilter } from "./types";
 import { BoardColumn } from "./components/BoardColumn";
 import { CardTile } from "./components/CardTile";
+import { CommandPalette } from "./components/CommandPalette";
+import { ListView } from "./components/ListView";
 import { NewCardModal } from "./components/NewCardModal";
-import { EmptyState, ErrorNotice, Skeleton, Spinner } from "./components/Shared";
+import { Sidebar } from "./components/Sidebar";
+import { TopBar } from "./components/TopBar";
+import { EmptyState, ErrorNotice, Skeleton } from "./components/Shared";
 import { CardDrawer } from "./CardDrawer";
 import { useHashCardId } from "./hooks";
 import {
+  cardRef,
   isActiveHighLevel,
+  isNeedsActionColumn,
   readBoardPref,
   setCardHash,
   writeBoardPref,
 } from "./utils";
 
-type StatusFilter = "all" | "active" | "idle";
-
 function boardHasActive(board: BoardData | undefined): boolean {
   return !!board?.cards.some((card) => isActiveHighLevel(card.active ?? null));
+}
+
+function LoadingColumns({ count, lines }: { count: number; lines: number }) {
+  return (
+    <div className="kb-columns">
+      {Array.from({ length: count }, (_, index) => (
+        <div className="kb-column" key={index}>
+          <Skeleton lines={lines} />
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function BoardPage() {
@@ -44,8 +53,11 @@ export function BoardPage() {
   const hashCardId = useHashCardId();
   const [boardId, setBoardId] = useState<string | null>(() => readBoardPref());
   const [labelFilter, setLabelFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [statusFilter, setStatusFilter] = useState<CardStatusFilter>("all");
   const [search, setSearch] = useState("");
+  const [viewMode, setViewMode] = useState<BoardViewMode>("board");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [activeDragCard, setActiveDragCard] = useState<Card | null>(null);
   const [newCard, setNewCard] = useState<{ open: boolean; listId?: string }>({ open: false });
   const [newCardError, setNewCardError] = useState<unknown>(null);
@@ -71,11 +83,35 @@ export function BoardPage() {
     refetchInterval: (query) => (boardHasActive(query.state.data) ? 2_000 : 15_000),
   });
 
+  // Sidebar liveness: each non-active board gets a light poll so its live dot
+  // is honest. The current board is already covered by boardQuery (2s/15s).
+  const livenessQueries = useQueries({
+    queries: (boardsQuery.data?.boards ?? [])
+      .filter((summary) => summary.id !== effectiveBoardId)
+      .map((summary) => ({
+        queryKey: queryKeys.board(summary.id),
+        queryFn: ({ signal }: { signal: AbortSignal }) => getBoard(summary.id, signal),
+        staleTime: 30_000,
+        refetchInterval: 30_000,
+      })),
+  });
+
   const board = boardQuery.data;
+
+  const liveBoardIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (effectiveBoardId && boardHasActive(board)) ids.add(effectiveBoardId);
+    for (const query of livenessQueries) {
+      if (query.data && boardHasActive(query.data)) ids.add(query.data.id);
+    }
+    return ids;
+  }, [board, effectiveBoardId, livenessQueries]);
 
   const selectBoard = (id: string) => {
     setBoardId(id);
     writeBoardPref(id);
+    setSidebarOpen(false);
+    setPaletteOpen(false);
   };
 
   const moveMutation = useMutation({
@@ -152,6 +188,17 @@ export function BoardPage() {
     return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1]));
   }, [board]);
 
+  const counts = useMemo(() => {
+    let active = 0;
+    let needs = 0;
+    const cards = board?.cards ?? [];
+    for (const card of cards) {
+      if (isActiveHighLevel(card.active ?? null)) active += 1;
+      if (isNeedsActionColumn(card.list_name)) needs += 1;
+    }
+    return { active, needs, total: cards.length };
+  }, [board]);
+
   const filteredCards = useMemo(() => {
     const query = search.trim().toLowerCase();
     return (board?.cards ?? []).filter((card) => {
@@ -161,11 +208,14 @@ export function BoardPage() {
       const active = isActiveHighLevel(card.active ?? null);
       if (statusFilter === "active" && !active) return false;
       if (statusFilter === "idle" && active) return false;
+      if (statusFilter === "needs" && !isNeedsActionColumn(card.list_name)) return false;
       if (query) {
         const haystack = [
           card.title,
           card.description ?? "",
           card.list_name,
+          cardRef(card),
+          card.id,
           ...(card.labels ?? []).map((label) => label.title),
         ]
           .join(" ")
@@ -175,6 +225,50 @@ export function BoardPage() {
       return true;
     });
   }, [board, labelFilter, statusFilter, search]);
+
+  const columns = board?.columns ?? [];
+  const activeSummary = boardsQuery.data?.boards.find((summary) => summary.id === effectiveBoardId);
+  const boardName = board?.name ?? activeSummary?.name;
+  const cardCount = board?.cards.length ?? activeSummary?.card_count ?? 0;
+
+  const clearAllFilters = () => {
+    setSearch("");
+    setLabelFilter("all");
+    setStatusFilter("all");
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const mod = event.metaKey || event.ctrlKey;
+      if (mod && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        if (!paletteOpen) {
+          setNewCard({ open: false });
+          setNewCardError(null);
+          setSidebarOpen(false);
+        }
+        setPaletteOpen((open) => !open);
+        return;
+      }
+      if (event.defaultPrevented || paletteOpen || newCard.open || hashCardId || !effectiveBoardId) return;
+      if (event.key !== "n" && event.key !== "N") return;
+      if (mod || event.altKey || event.shiftKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setNewCard({ open: true, listId: columns[0]?.id });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [paletteOpen, newCard.open, hashCardId, effectiveBoardId, columns]);
 
   const onDragStart = (event: DragStartEvent) => {
     const card = cardMap.get(String(event.active.id));
@@ -194,132 +288,95 @@ export function BoardPage() {
     moveMutation.mutate({ cardId: card.id, listId: targetListId });
   };
 
-  const columns = board?.columns ?? [];
-  const activeCount = board?.cards.filter((card) => isActiveHighLevel(card.active ?? null)).length ?? 0;
-
   return (
-    <div className="kb-board">
-      <div className="kb-toolbar">
-        <div className="kb-toolbar-group">
-          <label className="kb-inline-field">
-            <span>Board</span>
-            <select
-              value={effectiveBoardId ?? ""}
-              onChange={(e) => selectBoard(e.target.value)}
-              disabled={!boardsQuery.data?.boards.length}
-              aria-label="Select board"
-            >
-              {(boardsQuery.data?.boards ?? []).map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name} ({b.card_count})
-                </option>
+    <div className="kb-board kb-shell">
+      <Sidebar
+        boards={boardsQuery.data?.boards ?? []}
+        activeBoardId={effectiveBoardId}
+        activeBoardCardCount={board ? counts.total : undefined}
+        liveBoardIds={liveBoardIds}
+        statusFilter={statusFilter}
+        totalCount={counts.total}
+        activeCount={counts.active}
+        needsCount={counts.needs}
+        loading={boardsQuery.isLoading}
+        open={sidebarOpen}
+        onSelectBoard={selectBoard}
+        onStatusFilterChange={setStatusFilter}
+        onClose={() => setSidebarOpen(false)}
+      />
+
+      <div className="kb-shell-main">
+        <TopBar
+          boardName={boardName}
+          cardCount={cardCount}
+          live={boardHasActive(board)}
+          viewMode={viewMode}
+          onViewModeChange={setViewMode}
+          search={search}
+          onSearchChange={setSearch}
+          labels={labels}
+          labelFilter={labelFilter}
+          onLabelFilterChange={setLabelFilter}
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          activeCount={counts.active}
+          needsCount={counts.needs}
+          canCreate={!!effectiveBoardId}
+          refreshing={boardsQuery.isFetching || boardQuery.isFetching}
+          onNewCard={() => setNewCard({ open: true, listId: columns[0]?.id })}
+          onRefresh={() => {
+            void boardsQuery.refetch();
+            if (effectiveBoardId) void boardQuery.refetch();
+          }}
+          onOpenSidebar={() => setSidebarOpen(true)}
+          onClearAll={clearAllFilters}
+        />
+
+        {boardsQuery.isError ? (
+          <ErrorNotice error={boardsQuery.error} onRetry={() => void boardsQuery.refetch()} />
+        ) : boardsQuery.isLoading ? (
+          <LoadingColumns count={4} lines={4} />
+        ) : !boardsQuery.data?.boards.length ? (
+          <EmptyState>No boards available. Create one from the Boards page.</EmptyState>
+        ) : boardQuery.isError ? (
+          <ErrorNotice error={boardQuery.error} onRetry={() => void boardQuery.refetch()} />
+        ) : boardQuery.isLoading || !board ? (
+          <LoadingColumns count={5} lines={5} />
+        ) : viewMode === "board" ? (
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCorners}
+            onDragStart={onDragStart}
+            onDragEnd={onDragEnd}
+            onDragCancel={() => setActiveDragCard(null)}
+          >
+            <div className="kb-columns">
+              {columns.map((column) => (
+                <BoardColumn
+                  key={column.id}
+                  column={column}
+                  cards={filteredCards.filter((card) => card.list_id === column.id)}
+                  activeCardId={activeDragCard?.id ?? null}
+                  onOpenCard={setCardHash}
+                  onAddCard={(listId) => setNewCard({ open: true, listId })}
+                />
               ))}
-            </select>
-          </label>
-          {boardHasActive(board) ? (
-            <span className="kb-live-pill">
-              <Spinner label="Run active" /> live
-            </span>
-          ) : null}
-        </div>
-
-        <div className="kb-toolbar-group kb-filters">
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter cards…"
-            aria-label="Filter cards"
+            </div>
+            <DragOverlay>
+              {activeDragCard ? <CardTile card={activeDragCard} onOpen={() => undefined} overlay /> : null}
+            </DragOverlay>
+          </DndContext>
+        ) : (
+          <ListView
+            columns={columns}
+            cards={filteredCards}
+            movePending={moveMutation.isPending}
+            onOpenCard={setCardHash}
+            onMove={(cardId, listId) => moveMutation.mutate({ cardId, listId })}
           />
-          <select
-            value={labelFilter}
-            onChange={(e) => setLabelFilter(e.target.value)}
-            aria-label="Filter by label"
-          >
-            <option value="all">All labels</option>
-            {labels.map(([id, title]) => (
-              <option key={id} value={id}>
-                {title}
-              </option>
-            ))}
-          </select>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-            aria-label="Filter by status"
-          >
-            <option value="all">All statuses</option>
-            <option value="active">Running ({activeCount})</option>
-            <option value="idle">Idle</option>
-          </select>
-          <button
-            type="button"
-            className="kb-btn"
-            onClick={() => {
-              void boardsQuery.refetch();
-              if (effectiveBoardId) void boardQuery.refetch();
-            }}
-          >
-            Refresh
-          </button>
-          <button
-            type="button"
-            className="kb-btn kb-btn-primary"
-            onClick={() => setNewCard({ open: true, listId: columns[0]?.id })}
-            disabled={!effectiveBoardId}
-          >
-            New card
-          </button>
-        </div>
+        )}
       </div>
-
-      {boardsQuery.isError ? (
-        <ErrorNotice error={boardsQuery.error} onRetry={() => void boardsQuery.refetch()} />
-      ) : boardsQuery.isLoading ? (
-        <div className="kb-columns">
-          {Array.from({ length: 4 }, (_, i) => (
-            <div className="kb-column" key={i}>
-              <Skeleton lines={4} />
-            </div>
-          ))}
-        </div>
-      ) : !boardsQuery.data?.boards.length ? (
-        <EmptyState>No boards available. Create one from the Boards page.</EmptyState>
-      ) : boardQuery.isError ? (
-        <ErrorNotice error={boardQuery.error} onRetry={() => void boardQuery.refetch()} />
-      ) : boardQuery.isLoading || !board ? (
-        <div className="kb-columns">
-          {Array.from({ length: 5 }, (_, i) => (
-            <div className="kb-column" key={i}>
-              <Skeleton lines={5} />
-            </div>
-          ))}
-        </div>
-      ) : (
-        <DndContext
-          sensors={sensors}
-          collisionDetection={closestCorners}
-          onDragStart={onDragStart}
-          onDragEnd={onDragEnd}
-          onDragCancel={() => setActiveDragCard(null)}
-        >
-          <div className="kb-columns">
-            {columns.map((column) => (
-              <BoardColumn
-                key={column.id}
-                column={column}
-                cards={filteredCards.filter((card) => card.list_id === column.id)}
-                activeCardId={activeDragCard?.id ?? null}
-                onOpenCard={setCardHash}
-                onAddCard={(listId) => setNewCard({ open: true, listId })}
-              />
-            ))}
-          </div>
-          <DragOverlay>
-            {activeDragCard ? <CardTile card={activeDragCard} onOpen={() => undefined} overlay /> : null}
-          </DragOverlay>
-        </DndContext>
-      )}
 
       <NewCardModal
         open={newCard.open}
@@ -355,6 +412,20 @@ export function BoardPage() {
           notify={notify}
         />
       ) : null}
+
+      <CommandPalette
+        open={paletteOpen}
+        boards={boardsQuery.data?.boards ?? []}
+        cards={board?.cards ?? []}
+        currentBoardName={board?.name}
+        activeBoardId={effectiveBoardId}
+        onClose={() => setPaletteOpen(false)}
+        onSelectBoard={selectBoard}
+        onSelectCard={(cardId) => {
+          setCardHash(cardId);
+          setPaletteOpen(false);
+        }}
+      />
 
       {toast ? (
         <div className={`kb-toast${toast.error ? " kb-toast-error" : ""}`} role="status">
