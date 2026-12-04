@@ -1549,14 +1549,14 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
                 calls.append(url)
                 return {"data": []}
 
-            with mock.patch("providers._pricing_mem_cache", None):
+            with mock.patch("providers.pricing._pricing_mem_cache", None):
                 _load_openrouter_pricing(
                     {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": ""}, fetcher=fetch
                 )
             self.assertEqual(calls, ["https://openrouter.ai/api/v1/models"])
 
             calls.clear()
-            with mock.patch("providers._pricing_mem_cache", None):
+            with mock.patch("providers.pricing._pricing_mem_cache", None):
                 _load_openrouter_pricing(
                     {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": "off"}, fetcher=fetch
                 )
@@ -1572,7 +1572,7 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
                 "KB_PRICING_URL": "off",
                 "KB_PRICING_CACHE_TTL": "not-a-number",
             }
-            with mock.patch("providers._pricing_mem_cache", None):
+            with mock.patch("providers.pricing._pricing_mem_cache", None):
                 self.assertEqual(_load_openrouter_pricing(env), {})
 
     def test_pricing_cache_ttl_fallbacks(self):

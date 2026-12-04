@@ -534,7 +534,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
     def test_pricing_overview_without_key_or_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": "off"}
-            with mock.patch("providers._pricing_mem_cache", None):
+            with mock.patch("providers.pricing._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
         self.assertNotIn("openrouter_key_configured", overview)
@@ -563,7 +563,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
             # Fresh file mtime: age must come from fetched_at, not the file timestamp.
             now = time.time()
             os.utime(cache_file, (now, now))
-            with mock.patch("providers._pricing_mem_cache", None):
+            with mock.patch("providers.pricing._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
         self.assertAlmostEqual(overview["cache_age_sec"], 100_000, delta=5)
@@ -584,7 +584,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
             now = time.time()
             os.utime(cache_file, (now, now))
             expected_fetched_at = int(cache_file.stat().st_mtime)
-            with mock.patch("providers._pricing_mem_cache", None):
+            with mock.patch("providers.pricing._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
         self.assertEqual(overview["cache_fetched_at"], expected_fetched_at)
@@ -610,7 +610,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
                 encoding="utf-8",
             )
             with mock.patch("ui.time.time", return_value=1000.0), \
-                    mock.patch("providers._pricing_mem_cache", None):
+                    mock.patch("providers.pricing._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
         self.assertEqual(overview["cache_age_sec"], 100)
@@ -634,7 +634,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            with mock.patch("providers._pricing_mem_cache", None):
+            with mock.patch("providers.pricing._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
         self.assertAlmostEqual(overview["cache_age_sec"], 30_000, delta=5)
