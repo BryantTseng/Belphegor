@@ -3,6 +3,12 @@
 
 export type ActiveRun = "run" | "audit" | null;
 
+/** Board vs. grouped list presentation in the /kanban shell. */
+export type BoardViewMode = "board" | "list";
+
+/** Toolbar/sidebar status facets. */
+export type CardStatusFilter = "all" | "active" | "idle" | "needs";
+
 export interface CardLabel {
   id: string;
   title: string;
@@ -16,6 +22,8 @@ export interface BoardSummary {
   /** Column names in display order. */
   columns: string[];
   card_count: number;
+  /** Optional live hint if a board provider adds it; otherwise the UI probes. */
+  active_count?: number | null;
 }
 
 export interface BoardColumn {
@@ -31,7 +39,8 @@ export interface Card {
   list_id: string;
   list_name: string;
   position?: number | null;
-  index?: number | null;
+  /** Planka returns a numeric string; other providers may return a number. */
+  index?: number | string | null;
   done?: boolean;
   has_session?: boolean;
   session_id?: string | null;

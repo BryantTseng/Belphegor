@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getActivity, getCard, queryKeys } from "./api";
-import type { ActivityNode, BoardColumn, CardComment } from "./types";
+import type { ActivityNode, BoardColumn, CardComment, CardDetail } from "./types";
 import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
 import { Transcript } from "./Transcript";
@@ -14,6 +14,7 @@ import {
   StatusDot,
 } from "./components/Shared";
 import {
+  cardRef,
   elapsedMs,
   fmtBytes,
   fmtElapsed,
@@ -120,11 +121,20 @@ export function CardDrawer({
         <header className="kb-drawer-head">
           <div className="kb-drawer-title">
             <div className="kb-drawer-meta">
-              <span className="kb-mono">#{cardId}</span>
+              <span className="kb-mono">#{card ? cardRef(card) : cardId}</span>
               {card ? <span>{card.list_name}</span> : null}
               {active ? <span className="kb-live-pill"><StatusDot tone="live" /> {card?.active}</span> : null}
             </div>
             <h2>{card?.title ?? "Loading card…"}</h2>
+            {card ? (
+              <CardProperties
+                card={card}
+                active={active}
+                columns={columns}
+                onMove={onMove}
+                movePending={movePending}
+              />
+            ) : null}
           </div>
           <button
             type="button"
@@ -206,6 +216,98 @@ export function CardDrawer({
   );
 }
 
+function CardProperties({
+  card,
+  active,
+  columns,
+  onMove,
+  movePending,
+}: {
+  card: CardDetail;
+  active: boolean;
+  columns: BoardColumn[];
+  onMove: (cardId: string, listId: string) => void;
+  movePending: boolean;
+}) {
+  const status = active ? (card.active === "audit" ? "Audit" : "Running") : card.done ? "Done" : "Idle";
+  const statusTone = active ? "live" : card.done ? "ok" : "idle";
+  const workspace = card.workspace;
+  const session = card.session_id ?? (card.has_session ? "attached" : null);
+
+  return (
+    <div className="kb-drawer-props" aria-label="Card properties">
+      <label className="kb-prop kb-prop-list">
+        <span className="kb-prop-label">List</span>
+        <select
+          className="kb-prop-select"
+          value={card.list_id}
+          disabled={movePending}
+          onChange={(event) => onMove(card.id, event.target.value)}
+          aria-label="Move card to column"
+        >
+          {columns.map((column) => (
+            <option key={column.id} value={column.id}>
+              {column.name}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <span className="kb-prop">
+        <span className="kb-prop-label">Status</span>
+        <span className={`kb-prop-status kb-prop-status-${statusTone}`}>
+          <StatusDot tone={statusTone} /> {status}
+        </span>
+      </span>
+
+      {(card.labels ?? []).slice(0, 4).map((label) => (
+        <LabelChip key={label.id} label={label} />
+      ))}
+      {(card.labels ?? []).length > 4 ? (
+        <span className="kb-prop kb-muted">+{(card.labels ?? []).length - 4} labels</span>
+      ) : null}
+
+      <span className="kb-prop">
+        <span className="kb-prop-label">Session</span>
+        <span className="kb-prop-mono kb-mono" title={session ?? "No session attached"}>
+          {session ?? "—"}
+        </span>
+      </span>
+
+      {workspace ? (
+        <>
+          <span className="kb-prop">
+            <span className="kb-prop-label">Mode</span>
+            <span>{workspace.mode ?? "—"}</span>
+          </span>
+          <span className="kb-prop">
+            <span className="kb-prop-label">Branch</span>
+            <span className="kb-prop-mono kb-mono" title={workspace.branch ?? undefined}>
+              {workspace.branch ?? "—"}
+            </span>
+          </span>
+          <span className="kb-prop">
+            <span className="kb-prop-label">Dirty</span>
+            <span
+              className={
+                workspace.dirty == null
+                  ? "kb-prop-status-idle"
+                  : workspace.dirty
+                    ? "kb-prop-status-warn"
+                    : "kb-prop-status-ok"
+              }
+            >
+              {workspace.dirty == null ? "—" : workspace.dirty ? "yes" : "no"}
+            </span>
+          </span>
+        </>
+      ) : (
+        <span className="kb-prop kb-muted">No workspace attached</span>
+      )}
+    </div>
+  );
+}
+
 function DetailsTab({
   card,
   active,
@@ -213,7 +315,7 @@ function DetailsTab({
   onMove,
   movePending,
 }: {
-  card: NonNullable<ReturnType<typeof useCardType>>;
+  card: CardDetail;
   active: boolean;
   columns: BoardColumn[];
   onMove: (cardId: string, listId: string) => void;
@@ -286,12 +388,6 @@ function DetailsTab({
       </section>
     </div>
   );
-}
-
-// Type helper so DetailsTab can reference the card detail shape without a
-// second import cycle.
-function useCardType() {
-  return null as unknown as import("./types").CardDetail;
 }
 
 function CommentsTab({

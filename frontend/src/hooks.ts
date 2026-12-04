@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { readCardHash } from "./utils";
 
 /** Deep link <-> drawer state. Listens to both pushState-ish changes and hashchange. */
@@ -27,17 +27,54 @@ export function useNow(enabled: boolean, intervalMs = 1000): number {
   return now;
 }
 
-/** Escape-to-close for drawers/modals. */
+type EscapeHandler = () => void;
+
+// Newest overlay gets Escape first (command palette over card drawer, etc.).
+const escapeHandlers: EscapeHandler[] = [];
+let escapeListenerAttached = false;
+
+function onGlobalEscape(event: KeyboardEvent): void {
+  if (event.key !== "Escape") return;
+  const handler = escapeHandlers[escapeHandlers.length - 1];
+  if (!handler) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  handler();
+}
+
+function attachEscapeListener(): void {
+  if (escapeListenerAttached) return;
+  window.addEventListener("keydown", onGlobalEscape, true);
+  escapeListenerAttached = true;
+}
+
+function detachEscapeListener(): void {
+  if (escapeHandlers.length > 0 || !escapeListenerAttached) return;
+  window.removeEventListener("keydown", onGlobalEscape, true);
+  escapeListenerAttached = false;
+}
+
+/**
+ * Escape-to-close with a small overlay stack. Only the most recently opened
+ * enabled overlay handles Escape; handler identity changes do not reorder the
+ * stack. The global capture listener unregisters when the stack is empty.
+ */
 export function useEscape(enabled: boolean, onEscape: () => void): void {
+  const handlerRef = useRef(onEscape);
+
+  useEffect(() => {
+    handlerRef.current = onEscape;
+  }, [onEscape]);
+
   useEffect(() => {
     if (!enabled) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onEscape();
-      }
+    const entry: EscapeHandler = () => handlerRef.current();
+    escapeHandlers.push(entry);
+    attachEscapeListener();
+    return () => {
+      const index = escapeHandlers.lastIndexOf(entry);
+      if (index >= 0) escapeHandlers.splice(index, 1);
+      detachEscapeListener();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [enabled, onEscape]);
+  }, [enabled]);
 }
