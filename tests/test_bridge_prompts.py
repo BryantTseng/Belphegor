@@ -127,26 +127,36 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
     def test_subagent_tool_hint_per_provider(self):
         self.assertEqual(
             bridge.subagent_tool_hint("claude"),
-            "the `Agent` tool (use the read-only `reviewer` subagent for review)",
+            "the `Agent` tool (issue independent `Agent` calls together to run children "
+            "in parallel; use the read-only `reviewer` subagent for review)",
         )
+        agy_hint = bridge.subagent_tool_hint("agy")
         self.assertEqual(
-            bridge.subagent_tool_hint("agy"), "`swarm` or `invoke_subagent`"
+            agy_hint,
+            "`swarm` or `invoke_subagent` (fan out with `swarm ... n` or an "
+            "`invoke_subagent` list to run children in parallel)",
         )
+        self.assertIn("`swarm ... n`", agy_hint)
         self.assertEqual(
             bridge.subagent_tool_hint("agy", "gemini-4-neon-high"),
-            "`swarm` or `invoke_subagent` "
-            "(for the reviewer subagent, pass `model: gemini-4-neon-high`)",
+            "`swarm` or `invoke_subagent` (fan out with `swarm ... n` or an "
+            "`invoke_subagent` list to run children in parallel; for the reviewer "
+            "subagent, pass `model: gemini-4-neon-high`)",
         )
         self.assertEqual(
             bridge.subagent_tool_hint("agy", "gemini-4-neon-high, claude-sonnet-5-5-high"),
-            "`swarm` or `invoke_subagent` "
-            "(for the reviewer subagent, pass `model: gemini-4-neon-high`)",
+            "`swarm` or `invoke_subagent` (fan out with `swarm ... n` or an "
+            "`invoke_subagent` list to run children in parallel; for the reviewer "
+            "subagent, pass `model: gemini-4-neon-high`)",
         )
+        opencode_hint = bridge.subagent_tool_hint("opencode")
         self.assertEqual(
-            bridge.subagent_tool_hint("opencode"),
-            "the `subagent` tool (use the read-only `reviewer` subagent for review; "
+            opencode_hint,
+            "the `subagent` tool (issue multiple `subagent` calls in one message to run "
+            "children in parallel; use the read-only `reviewer` subagent for review; "
             "`general` / `explore` for implementation and research)",
         )
+        self.assertIn("run children in parallel", opencode_hint)
         self.assertEqual(
             bridge.subagent_tool_hint("unknown"),
             "your provider's subagent/task tool",

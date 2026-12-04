@@ -93,6 +93,25 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("Forward the relevant ECC skill names into every subagent prompt", out)
         self.assertIn("do not inherit the parent's ECC routing block", out)
 
+    def test_orchestrator_prompt_defines_fanout_contract(self):
+        unit = prompts.get_unit("system.orchestrator")
+        text = unit.default
+        self.assertIn("at least two independent workstreams", text)
+        self.assertIn("3+ files or 2+ modules", text)
+        self.assertIn("single child for small", text)
+        self.assertIn("Exactly one writer per file", text)
+        self.assertIn("implementation children must not edit them", text)
+        self.assertIn("must not run `git commit`", text)
+        self.assertIn("Research/explore children stay read-only", text)
+        self.assertIn(
+            "integrator is the only child allowed to edit reserved files and commit", text
+        )
+        self.assertIn("Reviewer aggregation gate", text)
+        self.assertIn("one-line verdict per workstream", text)
+        self.assertIn("at most two fix rounds", text)
+        self.assertIn("you still do not edit code yourself", text)
+        self.assertEqual(unit.placeholders, ("subagent_hint",))
+
 
 class PromptStoreTests(unittest.TestCase):
     def setUp(self):
