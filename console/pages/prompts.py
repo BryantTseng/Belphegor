@@ -29,12 +29,12 @@ BODY = """  <div class="card">
 
   <div class="card">
     <h2>Preview Assembled Prompt</h2>
-    <div class="hint" style="margin-bottom:10px;">
+    <div class="hint mb-10">
       Read-only assembly of a <strong>new-session</strong> prompt (resume runs receive only new comments;
       inbound attachments and container workdir mapping are not included). Leave the card id empty for a
       synthetic example task. Previews never post, move, or create anything.
     </div>
-    <div class="row-actions" style="margin-bottom:10px;">
+    <div class="row-actions mb-10">
       <input id="preview-card-id" type="text" placeholder="Card id (optional)" style="max-width:240px;">
       <button type="button" onclick="previewPrompts()">Preview</button>
       <span class="hint" id="preview-status"></span>
@@ -56,11 +56,11 @@ BODY = """  <div class="card">
 
   <div class="card">
     <h2>Per-card Instructions</h2>
-    <div class="hint" style="margin-bottom:10px;">
+    <div class="hint mb-10">
       Extra instructions appended to a single card's system prompt, before the status line.
       Saving blank/whitespace text deletes the entry.
     </div>
-    <div class="row-actions" style="margin-bottom:10px;">
+    <div class="row-actions mb-10">
       <input id="card-extra-id" type="text" placeholder="Card id" style="max-width:240px;">
       <button type="button" onclick="loadCardExtra()">Load</button>
       <button type="button" class="primary" onclick="saveCardExtra()">Save</button>

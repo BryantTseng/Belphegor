@@ -1,7 +1,9 @@
 :root {
   --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3;
   --muted: #8b949e; --accent: #58a6ff; --green: #3fb950; --yellow: #d29922;
-  --red: #f85149; --input: #0b0f14;
+  --red: #f85149; --danger: #f87171; --input: #0b0f14;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --hover: #1f2937;
 }
 * { box-sizing: border-box; }
 body {
@@ -44,15 +46,19 @@ label { display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 
 input, select {
   width: 100%; background: var(--input); color: var(--text);
   border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
-  font-size: 0.9rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9rem; font-family: var(--mono);
 }
 input:focus, select:focus { outline: none; border-color: var(--accent); }
 .hint { font-size: 0.76rem; color: var(--muted); margin-top: 4px; }
+.hint.err { color: var(--danger); }
+.error { color: var(--danger); }
+.mb-10 { margin-bottom: 10px; }
+.table-wrap { overflow-x: auto; }
 .prices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .price-tag {
   font-size: 0.74rem; padding: 2px 8px; border-radius: 6px;
   background: var(--input); border: 1px solid var(--border); color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--mono);
 }
 .price-tag strong { color: var(--text); font-weight: 500; }
 .hidden { display: none !important; }
@@ -70,10 +76,10 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 .combo-list.hidden { display: none; }
 .combo-option {
   padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 0.82rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--mono);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.combo-option:hover, .combo-option.active { background: #1f2937; }
+.combo-option:hover, .combo-option.active { background: var(--hover); }
 .combo-price { color: var(--muted); font-size: 0.74rem; }
 .combo-empty { padding: 6px 8px; color: var(--muted); font-size: 0.8rem; }
 button.mini { padding: 5px 10px; font-size: 0.78rem; }
@@ -102,9 +108,9 @@ button.mini { padding: 5px 10px; font-size: 0.78rem; }
 }
 .log-item {
   padding: 8px 10px; border-bottom: 1px solid var(--border); cursor: pointer;
-  font-size: 0.82rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem; font-family: var(--mono);
 }
-.log-item:hover, .log-item.active { background: #1f2937; }
+.log-item:hover, .log-item.active { background: var(--hover); }
 .log-meta { font-size: 0.72rem; color: var(--muted); font-family: sans-serif; }
 pre {
   margin: 0; background: var(--input); border: 1px solid var(--border); border-radius: 8px;
@@ -147,12 +153,12 @@ pre {
   background: transparent; border: 1px solid transparent; border-radius: 8px;
   color: var(--text); cursor: pointer; font-size: 0.82rem;
 }
-.prompt-item:hover { background: #1f2937; }
-.prompt-item.active { background: #1f2937; border-color: var(--border); }
+.prompt-item:hover { background: var(--hover); }
+.prompt-item.active { background: var(--hover); border-color: var(--border); }
 .prompt-item-title { display: block; font-weight: 500; }
 .prompt-item-id {
   display: block; margin-top: 2px; font-size: 0.72rem; color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--mono);
 }
 .prompt-badge {
   display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
@@ -165,14 +171,14 @@ pre {
   width: 100%; min-height: 420px; margin-top: 10px; padding: 12px;
   background: var(--input); color: var(--text); border: 1px solid var(--border);
   border-radius: 8px; resize: vertical; font-size: 0.8rem; line-height: 1.45;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--mono);
 }
 .prompt-editor textarea:disabled { opacity: 0.6; }
 .prompt-extra {
   width: 100%; min-height: 140px; padding: 10px; background: var(--input);
   color: var(--text); border: 1px solid var(--border); border-radius: 8px;
   resize: vertical; font-size: 0.8rem; line-height: 1.45;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--mono);
 }
 .prompt-preview {
   white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto;
@@ -182,7 +188,7 @@ pre {
 .prompt-chip {
   display: inline-block; padding: 3px 9px; border-radius: 999px;
   border: 1px solid var(--border); background: var(--input); color: var(--muted);
-  font-size: 0.74rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.74rem; font-family: var(--mono);
 }
 button.prompt-chip { cursor: pointer; }
 button.prompt-chip:hover { color: var(--text); border-color: var(--accent); }
@@ -212,7 +218,7 @@ button.prompt-chip:hover { color: var(--text); border-color: var(--accent); }
   padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
   background: var(--input); font-size: 0.82rem;
 }
-.secret-key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.secret-key { font-family: var(--mono); }
 .secret-badge {
   display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.72rem;
   color: var(--muted); border: 1px solid var(--border); background: var(--card);
@@ -229,7 +235,7 @@ details.advanced[open] summary { color: var(--text); margin-bottom: 8px; }
 textarea {
   width: 100%; background: var(--input); color: var(--text);
   border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
-  font-size: 0.82rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem; font-family: var(--mono);
   resize: vertical;
 }
 textarea:focus { outline: none; border-color: var(--accent); }

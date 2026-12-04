@@ -130,6 +130,55 @@ class TestResolveStatic(unittest.TestCase):
         self.assertEqual(resolve_static("/static/")[0], 404)
 
 
+class TestConsoleSharedAssets(unittest.TestCase):
+    """Pages share the small helpers and CSS tokens defined in common assets."""
+
+    def test_common_js_exports_shared_helpers(self):
+        status, _content_type, js = resolve_static("/static/common.js")
+        self.assertEqual(status, 200)
+        for helper in ("fmtTime", "loadTable", "postJSON"):
+            with self.subTest(helper=helper):
+                self.assertIn(helper, js)
+        self.assertIn("window.Console", js)
+        self.assertIn("class=\"error\"", js)
+
+    def test_page_scripts_use_shared_helpers(self):
+        expectations = {
+            "boards": ("Console.loadTable", "Console.postJSON"),
+            "tools": ("Console.loadTable",),
+            "tasks": ("Console.loadTable", "Console.postJSON", "Console.fmtTime"),
+            "logs": ("Console.loadTable", "Console.fmtTime"),
+        }
+        for page, needles in expectations.items():
+            status, _content_type, js = resolve_static(f"/static/pages/{page}.js")
+            self.assertEqual(status, 200)
+            for needle in needles:
+                with self.subTest(page=page, needle=needle):
+                    self.assertIn(needle, js)
+
+    def test_console_css_exposes_shared_tokens_and_classes(self):
+        status, _content_type, css = resolve_static("/static/console.css")
+        self.assertEqual(status, 200)
+        for needle in (
+            "--mono:", "--hover:", ".table-wrap", ".error", ".hint.err", ".mb-10",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, css)
+        self.assertIn("font-family: var(--mono);", css)
+        self.assertIn("background: var(--hover);", css)
+        self.assertNotIn(
+            "font-family: ui-monospace, SFMono-Regular, Menlo, monospace;", css
+        )
+        self.assertNotIn("background: #1f2937;", css)
+
+    def test_table_pages_use_table_wrap(self):
+        for page in ("boards", "tools", "tasks"):
+            with self.subTest(page=page):
+                html = console.render(page)
+                self.assertIn('class="table-wrap"', html)
+                self.assertNotIn('style="overflow-x:auto;"', html)
+
+
 class TestSettingsCombobox(unittest.TestCase):
     """The Settings page model selectors are searchable comboboxes."""
 

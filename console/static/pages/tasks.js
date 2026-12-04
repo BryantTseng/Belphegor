@@ -4,15 +4,13 @@
 let currentTaskDirs = [];
 
 async function loadTasks(force) {
-  try {
-    const to = await Console.fetchJSON(force ? "/api/tasks?force=1" : "/api/tasks");
-    renderTasks(to);
-  } catch (e) {
-    const body = document.getElementById("tasks-body");
-    if (body) {
-      body.innerHTML = `<tr><td colspan="4" class="col-warn">Failed to load tasks: ${Console.escapeHtml(e.message)}</td></tr>`;
-    }
-  }
+  await Console.loadTable({
+    url: force ? "/api/tasks?force=1" : "/api/tasks",
+    tbody: "tasks-body",
+    colspan: 4,
+    errorLabel: "Failed to load tasks",
+    render: renderTasks,
+  });
 }
 
 function renderTasks(to) {
@@ -28,7 +26,7 @@ function renderTasks(to) {
     body.innerHTML = '<tr><td colspan="4" class="hint">No task directories</td></tr>';
   } else {
     body.innerHTML = taskDirs.map((d, idx) => {
-      const dt = d.mtime ? new Date(d.mtime * 1000).toLocaleString() : "-";
+      const dt = Console.fmtTime(d.mtime);
       return `<tr>
         <td><code>${Console.escapeHtml(d.name)}</code></td>
         <td>${Console.fmtBytes(d.size_bytes)}</td>
@@ -47,11 +45,7 @@ function deleteTaskByIndex(i) {
 async function deleteTask(name) {
   if (!confirm(`Delete task directory '${name}'? This cannot be undone.`)) return;
   try {
-    const data = await Console.fetchJSON("/api/tasks/delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
+    const data = await Console.postJSON("/api/tasks/delete", { name });
     Console.setToast(`Deleted ${name} (freed ${Console.fmtBytes(data.freed_bytes || 0)})`, false);
     await loadTasks(true);
   } catch (e) {
@@ -62,11 +56,7 @@ async function deleteTask(name) {
 async function deleteAllTasks() {
   if (!confirm("Delete ALL task directories under the tasks root? This cannot be undone.")) return;
   try {
-    const data = await Console.fetchJSON("/api/tasks/delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ all: true }),
-    });
+    const data = await Console.postJSON("/api/tasks/delete", { all: true });
     const n = (data.deleted || []).length;
     const nFailed = (data.failed || []).length;
     Console.setToast(

@@ -4,19 +4,18 @@
 let selectedSession = null;
 
 async function loadLogs() {
-  try {
-    const data = await Console.fetchJSON("/api/logs");
-    renderLogList(data.recent_logs || []);
-  } catch (e) {
-    const el = document.getElementById("log-list");
-    if (el) el.innerHTML = `<div class="log-item">Failed to load logs: ${Console.escapeHtml(e.message)}</div>`;
-  }
+  await Console.loadTable({
+    url: "/api/logs",
+    tbody: "log-list",
+    errorLabel: "Failed to load logs",
+    render: function (data) { renderLogList(data.recent_logs || []); },
+  });
 }
 
 function renderLogList(logs) {
   const listEl = document.getElementById("log-list");
   listEl.innerHTML = logs.map(l => {
-    const dt = new Date(l.mtime * 1000).toLocaleString();
+    const dt = Console.fmtTime(l.mtime);
     const kb = (l.size_bytes / 1024).toFixed(1);
     const cls = selectedSession === l.session_id ? "log-item active" : "log-item";
     return `<div class="${cls}" data-sid="${Console.escapeHtml(l.session_id)}">

@@ -2,15 +2,13 @@
 
 /* Tools: external access tool availability. */
 async function loadTools() {
-  try {
-    const toolsList = await Console.fetchJSON("/api/tools");
-    renderTools(toolsList);
-  } catch (e) {
-    const body = document.getElementById("tools-body");
-    if (body) {
-      body.innerHTML = `<tr><td colspan="3" class="col-warn">Failed to load tools: ${Console.escapeHtml(e.message)}</td></tr>`;
-    }
-  }
+  await Console.loadTable({
+    url: "/api/tools",
+    tbody: "tools-body",
+    colspan: 3,
+    errorLabel: "Failed to load tools",
+    render: renderTools,
+  });
 }
 
 function renderTools(toolsList) {
