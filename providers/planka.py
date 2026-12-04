@@ -708,6 +708,25 @@ class PlankaBoard(BoardProvider):
             updated += 1
         return updated
 
+    @property
+    def _internal_root(self) -> str:
+        """Planka's internal API origin, i.e. ``api_url`` without the trailing ``/api``."""
+        return self.api_url.removesuffix("/api")
+
+    def _internal_attachment_url(self, raw_url: str) -> str:
+        """Rewrite a Planka attachment path/URL onto the internal host (keep path & query).
+
+        Card attachment payloads may carry absolute URLs on a public hostname that does
+        not resolve from the bridge host; only the path/query matters for the download.
+        """
+        parsed = urllib.parse.urlparse(raw_url or "")
+        if not parsed.path:
+            return raw_url
+        url = f"{self._internal_root}{parsed.path}"
+        if parsed.query:
+            url += f"?{parsed.query}"
+        return url
+
     def _rewrite_local_url(self, raw_url: str) -> str:
         """Rewrite a Planka attachment URL onto self.base_url (preserving path & query)."""
         parsed = urllib.parse.urlparse(raw_url)
@@ -768,7 +787,7 @@ class PlankaBoard(BoardProvider):
             local_path = dest_dir / fname
 
             if not (local_path.exists() and local_path.stat().st_size > 0 and (not size_bytes or local_path.stat().st_size == size_bytes)):
-                dl_url = self._rewrite_local_url(url)
+                dl_url = self._internal_attachment_url(url)
                 req = urllib.request.Request(
                     dl_url,
                     headers={"X-Api-Key": self.api_key},
@@ -1090,15 +1109,16 @@ class PlankaBoard(BoardProvider):
     def attachment_bytes(
         self, attachment_id: str, max_bytes: int = MAX_ATTACHMENT_BYTES
     ) -> tuple[bytes, str, str] | None:
-        """Download an attachment from the configured Planka host (bounded, no redirects off-host)."""
+        """Download an attachment from the internal Planka host (bounded, no redirects off-host)."""
         aid = str(attachment_id or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", aid):
             raise ValueError("invalid attachment id")
-        base = urllib.parse.urlparse(self.base_url)
+        internal_root = self._internal_root
+        base = urllib.parse.urlparse(internal_root)
         if base.scheme not in ("http", "https") or not base.netloc:
-            raise ValueError("invalid Planka base URL")
+            raise ValueError("invalid Planka API URL")
 
-        url = f"{self.base_url}/attachments/{aid}/download/{aid}"
+        url = f"{internal_root}/attachments/{aid}/download/{aid}"
         parsed = urllib.parse.urlparse(url)
         if parsed.scheme not in ("http", "https"):
             raise ValueError("refusing non-http(s) attachment URL")
