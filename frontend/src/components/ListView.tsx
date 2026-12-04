@@ -1,5 +1,6 @@
 import type { BoardColumn, Card } from "../types";
 import { cardRef, compareCardsByPosition, isActiveHighLevel } from "../utils";
+import { visibleLabels } from "./CardTile";
 import { LabelChip, Spinner } from "./Shared";
 
 interface Props {
@@ -29,6 +30,7 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
             ) : (
               columnCards.map((card) => {
                 const active = isActiveHighLevel(card.active ?? null);
+                const labels = visibleLabels(card.labels);
                 const checklistTotal = card.checklist_total ?? card.checklist_count ?? null;
                 const checklistDone = card.checklist_done ?? null;
                 return (
@@ -55,9 +57,12 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                     </button>
 
                     <span className="kb-list-labels">
-                      {(card.labels ?? []).slice(0, 4).map((label) => (
+                      {labels.slice(0, 4).map((label) => (
                         <LabelChip key={label.id} label={label} />
                       ))}
+                      {labels.length > 4 ? (
+                        <span className="kb-card-more">+{labels.length - 4}</span>
+                      ) : null}
                     </span>
 
                     <span className="kb-list-meta">
