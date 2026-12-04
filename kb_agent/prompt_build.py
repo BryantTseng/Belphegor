@@ -28,18 +28,26 @@ def subagent_tool_hint(
         else ""
     )
     if name == "claude":
-        return f"the `Agent` tool (use the read-only `reviewer` subagent for review{ecc_note})"
+        return (
+            "the `Agent` tool (issue independent `Agent` calls together to run children "
+            f"in parallel; use the read-only `reviewer` subagent for review{ecc_note})"
+        )
     if name == "agy":
-        hint = "`swarm` or `invoke_subagent`"
+        hint = (
+            "`swarm` or `invoke_subagent` (fan out with `swarm ... n` or an "
+            "`invoke_subagent` list to run children in parallel"
+        )
         models = parse_model_list(reviewer_model)
         if models:
-            hint += f" (for the reviewer subagent, pass `model: {models[0]}`)"
+            hint += f"; for the reviewer subagent, pass `model: {models[0]}`"
+        hint += ")"
         if ecc_enabled:
             hint += "; ECC specialist subagents are available for review/planning/TDD"
         return hint
     if name == "opencode":
         return (
-            "the `subagent` tool (use the read-only `reviewer` subagent for review; "
+            "the `subagent` tool (issue multiple `subagent` calls in one message to run "
+            "children in parallel; use the read-only `reviewer` subagent for review; "
             f"`general` / `explore` for implementation and research{ecc_note})"
         )
     return "your provider's subagent/task tool"
