@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
+from kb_agent import runtime
 
 
 def comment(body):
@@ -52,7 +53,7 @@ class TestAnnouncePrLinks(unittest.TestCase):
             post_comment=mock.Mock(),
         )
         urls = ["https://github.com/o/r/pull/5", "https://github.com/o/r/pull/55"]
-        with mock.patch.object(bridge, "BOARD", board, create=True), mock.patch.object(
+        with mock.patch.object(runtime, "BOARD", board, create=True), mock.patch.object(
             bridge, "branch_pr_urls", return_value=urls
         ):
             bridge.announce_pr_links("t1", [(Path("/tmp"), "kanban/x")])
@@ -60,7 +61,7 @@ class TestAnnouncePrLinks(unittest.TestCase):
 
     def test_no_prs_posts_nothing(self):
         board = SimpleNamespace(get_comments=mock.Mock(return_value=[]), post_comment=mock.Mock())
-        with mock.patch.object(bridge, "BOARD", board, create=True), mock.patch.object(
+        with mock.patch.object(runtime, "BOARD", board, create=True), mock.patch.object(
             bridge, "branch_pr_urls", return_value=[]
         ):
             bridge.announce_pr_links("t1", [(Path("/tmp"), "kanban/x")])

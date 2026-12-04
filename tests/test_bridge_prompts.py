@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
+from kb_agent import runtime
 import prompts  # noqa: E402
 from providers import Label, Task  # noqa: E402
 
@@ -62,7 +63,7 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
         )
         task = Task(id="21", title="New", project_name="")
         with (
-            mock.patch.object(bridge, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
             mock.patch.object(bridge, "discover_repos", return_value={}),
         ):
             text = bridge.intake_comment_text(task)
@@ -80,7 +81,7 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
         task = Task(id="22", title="New", project_name="")
         repos = {"alpha": Path("/alpha"), "beta": Path("/beta")}
         with (
-            mock.patch.object(bridge, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
             mock.patch.object(bridge, "discover_repos", return_value=repos),
         ):
             text = bridge.intake_comment_text(task)
@@ -89,7 +90,7 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
     def test_intake_empty_repos_shows_placeholder(self):
         task = Task(id="23", title="New", project_name="")
         with (
-            mock.patch.object(bridge, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
             mock.patch.object(bridge, "discover_repos", return_value={}),
         ):
             text = bridge.intake_comment_text(task)
@@ -162,7 +163,7 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
         with (
             mock.patch.object(bridge.ecc, "enabled", return_value=True),
             mock.patch.object(bridge.ecc, "resolve", return_value=pack),
-            mock.patch.object(bridge, "AGENT", SimpleNamespace(name="opencode"), create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
         ):
             text = bridge.system_prompt(task, [], self.root, orchestrator=False)
         self.assertIn("## ECC harness pack 9.9.9", text)
@@ -240,9 +241,9 @@ class PreviewTests(unittest.TestCase):
         board.current_bucket.return_value = "doing"
         with (
             mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}),
-            mock.patch.object(bridge, "BOARD", board, create=True),
-            mock.patch.object(bridge, "AGENT", SimpleNamespace(name="opencode"), create=True),
-            mock.patch.object(bridge, "TASKS_ROOT", self.root),
+            mock.patch.object(runtime, "BOARD", board, create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
+            mock.patch.object(runtime, "TASKS_ROOT", self.root),
             mock.patch.object(bridge, "discover_workdirs", return_value={}),
             mock.patch.object(bridge, "discover_repos", return_value={}),
             mock.patch.object(bridge, "load_access_tools", return_value={}),
@@ -267,9 +268,9 @@ class PreviewTests(unittest.TestCase):
         board.current_bucket.side_effect = AssertionError("synthetic preview must not query the board")
         with (
             mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}),
-            mock.patch.object(bridge, "BOARD", board, create=True),
-            mock.patch.object(bridge, "AGENT", SimpleNamespace(name="opencode"), create=True),
-            mock.patch.object(bridge, "TASKS_ROOT", self.root),
+            mock.patch.object(runtime, "BOARD", board, create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
+            mock.patch.object(runtime, "TASKS_ROOT", self.root),
             mock.patch.object(bridge, "discover_workdirs", return_value={}),
             mock.patch.object(bridge, "discover_repos", return_value={}),
             mock.patch.object(bridge, "load_access_tools", return_value={}),

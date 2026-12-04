@@ -46,11 +46,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from providers import find_missing_executables
-from config import config_path, legacy_env_path, load_config_env
 from planka_stack import PLANKA_HOST, PLANKA_PORT, bring_up as bring_up_planka, is_planka_path, upstream_target
 from providers import (
-    AgentProvider,
-    BoardProvider,
     Comment,
     Task,
     format_usage_summary,
@@ -119,76 +116,64 @@ from ui import (
     update_config_file,
 )
 
-# TOML is authoritative; ambient env fills gaps; the legacy env file is a fallback.
-ENV = load_config_env()
-CONFIG_FILE_PATH = config_path(ENV)
-ENV_FILE_PATH = legacy_env_path(ENV)
-# Child processes keep today's systemd behaviour (secrets included).
-os.environ.update(ENV)
-START_TIME = time.time()
+# Config snapshot and read-only constants live in kb_agent.runtime; re-export the
+# immutable ones here so `bridge.<CONST>` keeps resolving. Mutable state must be
+# accessed as `runtime.<name>` so patches/mutations are shared.
+from kb_agent import runtime
+from kb_agent.runtime import (
+    ENV,
+    CONFIG_FILE_PATH,
+    ENV_FILE_PATH,
+    BOARD_NAME,
+    AGENT_NAME,
+    SECRET,
+    PORT,
+    BIND,
+    TASKS_ROOT,
+    STATE_ROOT,
+    LOGS_DIR,
+    REPORTS_DIR,
+    START_TIME,
+    RUN_TIMEOUT,
+    MAX_CONCURRENT,
+    TRIGGER_LABEL,
+    PLAN_FIRST_LABEL,
+    DIRECT_LABEL,
+    ORCHESTRATOR_LABEL,
+    JUST_DO_IT_LABEL,
+    DEFAULT_AGY_ORCHESTRATOR_MODEL,
+    _default_orchestrator_model,
+    ORCHESTRATOR_MODEL,
+    WORKTREE_LABEL,
+    INPLACE_LABEL,
+    SCRATCH_LABEL,
+    REPO_LABEL_PREFIX,
+    SESSION_COLOR,
+    MODEL_LABEL_PREFIX,
+    MODEL_LABEL_COLOR,
+    INTAKE_HEAD,
+    REQUIRE_INTAKE,
+    REPOS_ROOT,
+    _parse_repos,
+    EXPLICIT_REPOS,
+    SHARE_CARGO_TARGET,
+    BUCKET_BACKLOG,
+    BUCKET_PLANNING,
+    BUCKET_DOING,
+    BUCKET_NEEDS_ACTION,
+    BUCKET_PENDING,
+    BUCKET_AUDITING,
+    BUCKET_FLAGGED,
+    PROXY_PORT,
+    CLAUDE_OAUTH_TOKEN,
+    UPSTREAM,
+    EXIT_RELOAD,
+    MAX_ATTACHMENT_BYTES,
+    PH_QUEUED,
+    PH_WORKING,
+    PH_AUDIT,
+)
 
-BOARD_NAME = ENV.get("KB_BOARD_PROVIDER", "planka")
-AGENT_NAME = ENV.get("KB_AGENT_PROVIDER", "agy")
-SECRET = ENV["WEBHOOK_SECRET"]
-PORT = int(ENV.get("KB_PORT", "8787"))
-BIND = ENV.get("KB_BIND", "127.0.0.1")
-
-TASKS_ROOT = Path(ENV.get("KB_TASKS_ROOT", "~/workspace/kanban-tasks")).expanduser()
-STATE_ROOT = Path(ENV.get("KB_STATE_ROOT", "~/.local/share/kb-agent")).expanduser()
-LOGS_DIR = STATE_ROOT / "logs"
-REPORTS_DIR = STATE_ROOT / "reports"
-
-RUN_TIMEOUT = int(ENV.get("KB_RUN_TIMEOUT", "3600"))
-MAX_CONCURRENT = int(ENV.get("KB_MAX_CONCURRENT", "2"))
-
-TRIGGER_LABEL = ENV.get("KB_TRIGGER_LABEL", "agy")
-PLAN_FIRST_LABEL = ENV.get("KB_PLAN_FIRST_LABEL", "plan-first")
-DIRECT_LABEL = "direct"
-ORCHESTRATOR_LABEL = ENV.get("KB_ORCHESTRATOR_LABEL", "orchestrator")
-JUST_DO_IT_LABEL = ENV.get("KB_JUST_DO_IT_LABEL", "just-do-it")
-DEFAULT_AGY_ORCHESTRATOR_MODEL = "gemini-pro-orchestrator-neon"
-
-
-def _default_orchestrator_model(agent_name: str, env: dict[str, str]) -> str | None:
-    configured = (env.get("KB_ORCHESTRATOR_MODEL") or "").strip()
-    if configured:
-        return configured
-    if (agent_name or "").strip().lower() == "agy":
-        return DEFAULT_AGY_ORCHESTRATOR_MODEL
-    return None
-
-
-ORCHESTRATOR_MODEL = _default_orchestrator_model(AGENT_NAME, ENV)
-WORKTREE_LABEL = "worktree"
-INPLACE_LABEL = "in-place"
-SCRATCH_LABEL = "scratch"
-REPO_LABEL_PREFIX = "repo:"
-SESSION_COLOR = "9e9e9e"
-MODEL_LABEL_PREFIX = "model:"
-MODEL_LABEL_COLOR = "00acc1"
-INTAKE_HEAD = "⚙️ Configure this run"
-REQUIRE_INTAKE = ENV.get("KB_REQUIRE_INTAKE", "1") == "1"
-
-# Dynamic repo discovery: scans KB_REPOS_ROOT/*/.git (isolated from ~/workspace)
-# plus optional KB_REPOS overrides.
-REPOS_ROOT = Path(ENV.get("KB_REPOS_ROOT", "~/workspace/kb-agent/repos")).expanduser()
-
-
-def _parse_repos(raw: str) -> dict[str, Path]:
-    out: dict[str, Path] = {}
-    for entry in (raw or "").split(","):
-        entry = entry.strip()
-        if not entry or "=" not in entry:
-            continue
-        name, path_str = entry.split("=", 1)
-        name = name.strip().lower()
-        if name:
-            out[name] = Path(path_str.strip()).expanduser().resolve()
-    return out
-
-
-EXPLICIT_REPOS: dict[str, Path] = _parse_repos(ENV.get("KB_REPOS", ""))
-SHARE_CARGO_TARGET = ENV.get("KB_SHARE_CARGO_TARGET", "1") == "1"
 _repo_locks: dict[str, threading.Lock] = {}
 _repo_locks_guard = threading.Lock()
 
@@ -196,13 +181,13 @@ _repo_locks_guard = threading.Lock()
 def discover_repos() -> dict[str, Path]:
     """Return available single git repos under REPOS_ROOT plus any explicit KB_REPOS."""
     out: dict[str, Path] = {}
-    if REPOS_ROOT.is_dir():
-        for child in sorted(REPOS_ROOT.iterdir()):
+    if runtime.REPOS_ROOT.is_dir():
+        for child in sorted(runtime.REPOS_ROOT.iterdir()):
             if child.name.startswith("."):
                 continue
             if child.is_dir() and (child / ".git").exists():
                 out[child.name.lower()] = child.resolve()
-    out.update(EXPLICIT_REPOS)
+    out.update(runtime.EXPLICIT_REPOS)
     return out
 
 
@@ -214,8 +199,8 @@ def discover_workdirs() -> dict[str, list[tuple[str, Path]]]:
       - Multi-repo workspace directory: `REPOS_ROOT/<name>/<subrepo>/.git` -> `[(sub1, path1), ...]`
     """
     out: dict[str, list[tuple[str, Path]]] = {}
-    if REPOS_ROOT.is_dir():
-        for child in sorted(REPOS_ROOT.iterdir()):
+    if runtime.REPOS_ROOT.is_dir():
+        for child in sorted(runtime.REPOS_ROOT.iterdir()):
             if child.name.startswith(".") or not child.is_dir():
                 continue
             key = child.name.lower()
@@ -229,7 +214,7 @@ def discover_workdirs() -> dict[str, list[tuple[str, Path]]]:
                 ]
                 if subs:
                     out[key] = subs
-    for name, p in EXPLICIT_REPOS.items():
+    for name, p in runtime.EXPLICIT_REPOS.items():
         if (p / ".git").exists():
             out[name] = [(name, p)]
         elif p.is_dir():
@@ -250,65 +235,6 @@ def _repo_lock(repo_name: str) -> threading.Lock:
         return _repo_locks[repo_name]
 
 
-# Placeholder comments start with ⏳ so a restarted bridge can find interrupted ones.
-PH_QUEUED = f"{PH} _Queued: waiting for a free slot ({MAX_CONCURRENT} runs at a time)…_"
-PH_WORKING = f"{PH} _Working on it…_"
-PH_AUDIT = f"{PH} **🔍 Audit**: _reviewing…_"
-
-# Board column names (lower-cased)
-BUCKET_BACKLOG = ENV.get("KB_BACKLOG_BUCKET", "backlog").strip().lower()
-BUCKET_PLANNING = ENV.get("KB_PLANNING_BUCKET", "planning").strip().lower()
-BUCKET_DOING = "doing"
-BUCKET_NEEDS_ACTION = "need action"
-BUCKET_PENDING = ENV.get("KB_PENDING_BUCKET", "pending").strip().lower()
-BUCKET_AUDITING = ENV.get("KB_AUDIT_BUCKET", "auditing").strip().lower()
-BUCKET_FLAGGED = "flagged"
-
-# Optional auth proxy (used only by containerized providers that set needs_auth_proxy=True)
-PROXY_PORT = int(ENV.get("KB_PROXY_PORT", "8788"))
-CLAUDE_OAUTH_TOKEN = ENV.get("CLAUDE_OAUTH_TOKEN")
-UPSTREAM = "api.anthropic.com"
-
-# Global cap on simultaneous agent processes (task runs and audits).
-RUN_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT)
-
-# Shutdown: first Ctrl-C / SIGTERM / code change sets SHUTDOWN (finish running jobs, start
-# nothing new); second Ctrl-C sets FORCE (kill running jobs, mark interrupted, exit).
-SHUTDOWN = threading.Event()
-FORCE = threading.Event()
-EXIT_RELOAD = 3  # tells run.sh to restart the bridge (code changed)
-SHUTDOWN_STATE = {"reason": "stop", "last_signal": 0.0}
-
-
-def request_service_action(action: str) -> str:
-    """Trigger graceful drain + exit 3 (restart) or exit 0 (stop)."""
-    if action == "restart":
-        SHUTDOWN_STATE["reason"] = "reload"
-        SHUTDOWN.set()
-        return "Restarting kb-agent after active runs finish..."
-    if action == "stop":
-        SHUTDOWN_STATE["reason"] = "stop"
-        SHUTDOWN.set()
-        return "Stopping kb-agent after active runs finish..."
-    raise ValueError(f"Unsupported service action: {action!r}")
-
-_active: dict[str, str] = {}  # task id -> "run" / "audit"
-_active_lock = threading.Lock()
-_procs: set = set()
-
-BOARD: BoardProvider
-AGENT: AgentProvider
-
-
-class ShuttingDown(Exception):
-    pass
-
-
-def active_jobs() -> dict[str, str]:
-    with _active_lock:
-        return dict(_active)
-
-
 log = logging.getLogger("bridge")
 
 
@@ -316,19 +242,19 @@ log = logging.getLogger("bridge")
 
 
 def session_of(task: Task) -> str | None:
-    return task_model.session_of(task, agent_name=AGENT.name)
+    return task_model.session_of(task, agent_name=runtime.AGENT.name)
 
 
 def pending_user_comments(comments: list[Comment]) -> list[str]:
     """User comments posted after the bot's last comment: what still needs an answer."""
-    return task_model.pending_user_comments(comments, is_from_bot=BOARD.is_from_bot)
+    return task_model.pending_user_comments(comments, is_from_bot=runtime.BOARD.is_from_bot)
 
 
 def wants_audit(task: Task) -> bool:
     """Audit only when the task has been explicitly moved into the Auditing column."""
     return task_model.wants_audit(
         task,
-        current_bucket=lambda: BOARD.current_bucket(task),
+        current_bucket=lambda: runtime.BOARD.current_bucket(task),
         audited_label=AUDITED_LABEL,
         auditing_bucket=BUCKET_AUDITING,
     )
@@ -359,7 +285,7 @@ def resolve_repo(task: Task) -> tuple[str | None, Path | None]:
             if p.is_dir() and (p / ".git").exists():
                 return p.name.lower(), p
             raise RuntimeError(
-                f"Card requests `repo:{val}`, which was not found under {REPOS_ROOT} or KB_REPOS "
+                f"Card requests `repo:{val}`, which was not found under {runtime.REPOS_ROOT} or KB_REPOS "
                 f"(available: {', '.join(sorted(repos)) or 'none'})."
             )
     board_key = (task.project_name or "").strip().lower()
@@ -398,7 +324,7 @@ def resolve_workdir(task: Task) -> tuple[str | None, list[tuple[str, Path]]]:
             if p.is_dir() and (p / ".git").exists():
                 return p.name.lower(), [(p.name.lower(), p)]
             raise RuntimeError(
-                f"Card requests `repo:{val}`, which was not found under {REPOS_ROOT} or KB_REPOS "
+                f"Card requests `repo:{val}`, which was not found under {runtime.REPOS_ROOT} or KB_REPOS "
                 f"(available: {', '.join(sorted(workdirs)) or 'none'})."
             )
     return None, []
@@ -425,7 +351,7 @@ def execution_mode_of(task: Task) -> str:
     """Return 'plan-first' or 'direct'; plan-first is the default."""
     return task_model.execution_mode_of(
         task,
-        current_bucket=lambda: BOARD.current_bucket(task),
+        current_bucket=lambda: runtime.BOARD.current_bucket(task),
         plan_first_label=PLAN_FIRST_LABEL,
         direct_label=DIRECT_LABEL,
         just_do_it_label=JUST_DO_IT_LABEL,
@@ -453,7 +379,7 @@ def needs_intake(task: Task) -> bool:
 
 def has_intake_comment(comments: list[Comment]) -> Comment | None:
     return task_model.has_intake_comment(
-        comments, is_from_bot=BOARD.is_from_bot, intake_head=INTAKE_HEAD
+        comments, is_from_bot=runtime.BOARD.is_from_bot, intake_head=INTAKE_HEAD
     )
 
 
@@ -515,10 +441,10 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
                 "base_ref": base_ref,
                 "mode": INPLACE_LABEL,
             }
-        existing = sorted(TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
+        existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
         short_id = task.id[-6:] if len(task.id) > 6 else task.id
         default_branch = f"kanban/{short_id}-{slug}"
-        wt = existing[0] if existing and (existing[0] / ".git").exists() else TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+        wt = existing[0] if existing and (existing[0] / ".git").exists() else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
         branch, base_ref = _ensure_git_worktree(repo_path, wt, default_branch, repo_name)
         return wt, {
             "name": repo_name,
@@ -552,8 +478,8 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
                 "multi_repo": True,
                 "repos": sub_ctxs,
             }
-        existing = sorted(TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
-        umbrella = existing[0] if existing and existing[0].is_dir() else TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+        existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
+        umbrella = existing[0] if existing and existing[0].is_dir() else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
         umbrella.mkdir(parents=True, exist_ok=True)
         sub_ctxs = []
         for sname, spath in repo_list:
@@ -578,8 +504,8 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
             "repos": sub_ctxs,
         }
 
-    existing = sorted(TASKS_ROOT.glob(f"task-{task.id}-*"))
-    d = existing[0] if existing else TASKS_ROOT / f"task-{task.id}-{slug}"
+    existing = sorted(runtime.TASKS_ROOT.glob(f"task-{task.id}-*"))
+    d = existing[0] if existing else runtime.TASKS_ROOT / f"task-{task.id}-{slug}"
     d.mkdir(parents=True, exist_ok=True)
     ensure_repo(d)
     return d, None
@@ -616,11 +542,11 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
                     },
                     None,
                 )
-            existing = sorted(TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
+            existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
             wt = (
                 existing[0]
                 if existing and (existing[0] / ".git").exists()
-                else TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+                else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
             )
             branch = (
                 git(wt, "rev-parse", "--abbrev-ref", "HEAD")
@@ -640,11 +566,11 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
             )
 
         if workdir_name and len(repo_list) > 1:
-            existing = sorted(TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
+            existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
             umbrella = (
                 existing[0]
                 if existing and existing[0].is_dir()
-                else TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+                else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
             )
             if ws_mode == INPLACE_LABEL:
                 parent_dir = repo_list[0][1].parent
@@ -695,13 +621,13 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
                 None,
             )
 
-        existing = sorted(TASKS_ROOT.glob(f"task-{task.id}-*"))
-        d = existing[0] if existing else TASKS_ROOT / f"task-{task.id}-{slug}"
+        existing = sorted(runtime.TASKS_ROOT.glob(f"task-{task.id}-*"))
+        d = existing[0] if existing else runtime.TASKS_ROOT / f"task-{task.id}-{slug}"
         return d, None, None
     except Exception as e:
         log.info("prompt preview: falling back to synthetic workspace: %s", e)
         return (
-            TASKS_ROOT / "preview",
+            runtime.TASKS_ROOT / "preview",
             {
                 "name": "repo",
                 "branch": "kanban/preview",
@@ -717,9 +643,9 @@ def git(cwd: Path, *args: str) -> str:
         [
             "git",
             "-c",
-            f"user.name={AGENT.name}",
+            f"user.name={runtime.AGENT.name}",
             "-c",
-            f"user.email={AGENT.name}@kanban.local",
+            f"user.email={runtime.AGENT.name}@kanban.local",
             "-c",
             "commit.gpgsign=false",
             *args,
@@ -757,7 +683,7 @@ def announce_pr_links(task_id: str, targets: list[tuple[Path, str]]) -> None:
     if not urls:
         return
     try:
-        known = set(PR_URL_RE.findall("\n".join(c.body_raw or c.body_text for c in BOARD.get_comments(task_id))))
+        known = set(PR_URL_RE.findall("\n".join(c.body_raw or c.body_text for c in runtime.BOARD.get_comments(task_id))))
     except Exception:
         log.warning("task %s: reading comments for PR links failed", task_id, exc_info=True)
         return
@@ -765,7 +691,7 @@ def announce_pr_links(task_id: str, targets: list[tuple[Path, str]]) -> None:
         if url in known:
             continue
         try:
-            BOARD.post_comment(task_id, f"🔗 Pull request: {url}")
+            runtime.BOARD.post_comment(task_id, f"🔗 Pull request: {url}")
             log.info("task %s: announced PR %s", task_id, url)
         except Exception:
             log.warning("task %s: posting PR link failed", task_id, exc_info=True)
@@ -799,7 +725,7 @@ PLAN_APPROVE_RE = re.compile(
 def is_plan_first(task: Task) -> bool:
     return task_model.is_plan_first(
         task,
-        current_bucket=lambda: BOARD.current_bucket(task),
+        current_bucket=lambda: runtime.BOARD.current_bucket(task),
         plan_first_label=PLAN_FIRST_LABEL,
         direct_label=DIRECT_LABEL,
         just_do_it_label=JUST_DO_IT_LABEL,
@@ -901,7 +827,7 @@ def system_prompt(
     else:
         parts.append(prompts.render("system.standalone", {"view_cwd": str(view_cwd)}, env=ENV))
 
-    max_turns = getattr(globals().get("AGENT"), "max_turns", None)
+    max_turns = getattr(runtime.AGENT, "max_turns", None)
     turns_note = f" and at most {max_turns} agent turns" if max_turns else ""
     parts.append(
         prompts.render(
@@ -914,7 +840,7 @@ def system_prompt(
     if plan_only:
         parts.append(prompts.get_text("system.plan_first", env=ENV))
 
-    agent = globals().get("AGENT")
+    agent = runtime.AGENT
     agent_name = getattr(agent, "name", None) or AGENT_NAME
     pack = ecc.resolve(ENV) if ecc.enabled(ENV) else None
     if orchestrator:
@@ -977,8 +903,8 @@ def preview_prompts(card_id: str | None = None) -> dict:
     """
     notes: list[str] = []
     if card_id:
-        task = BOARD.get_task(str(card_id))
-        comments = BOARD.get_comments(str(card_id))
+        task = runtime.BOARD.get_task(str(card_id))
+        comments = runtime.BOARD.get_comments(str(card_id))
         # Match what a *new* session receives; resume runs get only new comments.
         pending = pending_user_comments(comments)
         task_prompt = build_task_prompt(task, pending)
@@ -1012,11 +938,11 @@ def preview_prompts(card_id: str | None = None) -> dict:
         orchestrator=orchestrator,
     )
 
-    if AGENT.name in ("opencode", "agy"):
+    if runtime.AGENT.name in ("opencode", "agy"):
         wrapped = (
             f"<bridge_instructions>\n{system_prompt_text}\n</bridge_instructions>\n\n{task_prompt}"
         )
-    elif AGENT.name == "claude":
+    elif runtime.AGENT.name == "claude":
         wrapped = (
             "[claude --append-system-prompt]\n"
             f"{system_prompt_text}\n\n"
@@ -1030,15 +956,12 @@ def preview_prompts(card_id: str | None = None) -> dict:
         "system_prompt": system_prompt_text,
         "task_prompt": task_prompt,
         "card_extra": prompts.get_card_extra(task.id, env=ENV),
-        "provider": AGENT.name,
+        "provider": runtime.AGENT.name,
         "wrapped_prompt": wrapped,
         "card_id": task.id,
         "card_title": task.title,
         "warning": " ".join(notes) if notes else None,
     }
-
-
-MAX_ATTACHMENT_BYTES = int(ENV.get("KB_MAX_ATTACHMENT_MB", "25")) * 1024 * 1024
 
 
 def _ensure_git_exclude(cwd: Path, pattern: str) -> None:
@@ -1078,7 +1001,7 @@ def resolve_attachable_path(
         cwd,
         session_id=session_id,
         agent_cwd=agent_cwd,
-        max_bytes=MAX_ATTACHMENT_BYTES,
+        max_bytes=runtime.MAX_ATTACHMENT_BYTES,
     )
 
 
@@ -1125,7 +1048,7 @@ def granted_access(task: Task) -> list[str]:
 
 def latest_access_request(comments: list[Comment]) -> list[str]:
     for c in reversed(comments):
-        if BOARD.is_from_bot(c) and ACCESS_REQUEST_HEAD in c.body_text:
+        if runtime.BOARD.is_from_bot(c) and ACCESS_REQUEST_HEAD in c.body_text:
             line = c.body_text.split(ACCESS_REQUEST_HEAD, 1)[1].splitlines()[0]
             return [i.strip().strip("`") for i in line.split(",") if i.strip()]
     return []
@@ -1151,7 +1074,7 @@ def apply_access_decisions(task: Task, comments: list[Comment], pending: list[st
             if err:
                 errors.append(err)
             else:
-                BOARD.add_label(task.id, ACCESS_PREFIX + item, ACCESS_COLOR)
+                runtime.BOARD.add_label(task.id, ACCESS_PREFIX + item, ACCESS_COLOR)
                 granted.append(item)
         if granted:
             notes.append(f"The user APPROVED access: {', '.join(granted)}. It is available in this run.")
@@ -1198,7 +1121,7 @@ def access_request_block(task_id: str, request_comment_id: str, items: list[str]
 
 
 def request_still_open(task_id: str, request_comment_id: str) -> bool:
-    comments = BOARD.get_comments(task_id)
+    comments = runtime.BOARD.get_comments(task_id)
     if not comments or comments[-1].id != request_comment_id:
         return False
     return ACCESS_REQUEST_HEAD in comments[-1].body_text
@@ -1244,7 +1167,7 @@ def handle_access_click(method: str, query: str) -> tuple[int, str]:
     if action not in ("approve", "deny") or not hmac.compare_digest(q.get("s", ""), expected):
         return 403, access_page("Invalid link", "<p>This link's signature doesn't match.</p>")
 
-    back = f'<p><a href="{BOARD.task_url(task_id)}">Back to the task</a></p>'
+    back = f'<p><a href="{runtime.BOARD.task_url(task_id)}">Back to the task</a></p>'
     if not request_still_open(task_id, comment_id):
         return 409, access_page(
             "Already answered",
@@ -1256,17 +1179,17 @@ def handle_access_click(method: str, query: str) -> tuple[int, str]:
         verb = "Grant" if action == "approve" else "Deny"
         return 200, access_page(
             f"{verb} access for task #{task_id}?",
-            f"<p>{verb} {what} to {html.escape(AGENT.name)} for this task.</p>",
+            f"<p>{verb} {what} to {html.escape(runtime.AGENT.name)} for this task.</p>",
             button=f"{verb} access",
         )
 
-    BOARD.post_user_comment(task_id, f"{action} {' '.join(items)}")
+    runtime.BOARD.post_user_comment(task_id, f"{action} {' '.join(items)}")
     enqueue(task_id)  # also kick immediately in case board is polling-only
     done = "Approved" if action == "approve" else "Denied"
     return 200, access_page(
         f"{done}: {', '.join(items)}",
         "<p>The agent will continue shortly. Returning to card…</p>" + back,
-        auto_close_url=BOARD.task_url(task_id),
+        auto_close_url=runtime.BOARD.task_url(task_id),
     )
 
 
@@ -1295,8 +1218,8 @@ def handle_proceed_click(method: str, query: str) -> tuple[int, str]:
     if not hmac.compare_digest(q.get("s", ""), sign_proceed(task_id, comment_id)):
         return 403, access_page("Invalid link", "<p>This link's signature doesn't match.</p>")
 
-    back = f'<p><a href="{BOARD.task_url(task_id)}">Back to the task</a></p>'
-    comments = BOARD.get_comments(task_id)
+    back = f'<p><a href="{runtime.BOARD.task_url(task_id)}">Back to the task</a></p>'
+    comments = runtime.BOARD.get_comments(task_id)
     if not comments or comments[-1].id != comment_id:
         return 409, access_page(
             "Already answered",
@@ -1306,16 +1229,16 @@ def handle_proceed_click(method: str, query: str) -> tuple[int, str]:
     if method == "GET":
         return 200, access_page(
             f"Implement task #{task_id}?",
-            f"<p>{html.escape(AGENT.name)} will exit plan-only mode and implement the spec.</p>",
+            f"<p>{html.escape(runtime.AGENT.name)} will exit plan-only mode and implement the spec.</p>",
             button="Do it",
         )
 
-    BOARD.post_user_comment(task_id, "do it")
+    runtime.BOARD.post_user_comment(task_id, "do it")
     enqueue(task_id)
     return 200, access_page(
         "Starting implementation",
         "<p>The agent will start implementing shortly. Returning to card…</p>" + back,
-        auto_close_url=BOARD.task_url(task_id),
+        auto_close_url=runtime.BOARD.task_url(task_id),
     )
 
 
@@ -1339,26 +1262,26 @@ def reconcile_default_labels(task: Task) -> Task:
     `orchestrator` on; `just-do-it` drops both and adds `direct` (+ `worktree`
     when a repo is resolvable).
     """
-    task = BOARD.get_task(task.id)
+    task = runtime.BOARD.get_task(task.id)
     low = {l.strip().lower() for l in task.label_titles}
     if is_orchestrator(task):
         if ORCHESTRATOR_LABEL.lower() not in low:
-            BOARD.add_label(task.id, ORCHESTRATOR_LABEL, LABEL_COLORS[ORCHESTRATOR_LABEL])
+            runtime.BOARD.add_label(task.id, ORCHESTRATOR_LABEL, LABEL_COLORS[ORCHESTRATOR_LABEL])
     else:
-        BOARD.remove_labels(task, lambda t: t.strip().lower() == ORCHESTRATOR_LABEL.lower())
+        runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() == ORCHESTRATOR_LABEL.lower())
     if execution_mode_of(task) == DIRECT_LABEL:
-        BOARD.remove_labels(task, lambda t: t.strip().lower() == PLAN_FIRST_LABEL.lower())
+        runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() == PLAN_FIRST_LABEL.lower())
         if DIRECT_LABEL not in low:
-            BOARD.add_label(task.id, DIRECT_LABEL, LABEL_COLORS[DIRECT_LABEL])
+            runtime.BOARD.add_label(task.id, DIRECT_LABEL, LABEL_COLORS[DIRECT_LABEL])
     elif PLAN_FIRST_LABEL.lower() not in low:
-        BOARD.add_label(task.id, PLAN_FIRST_LABEL, LABEL_COLORS[PLAN_FIRST_LABEL])
+        runtime.BOARD.add_label(task.id, PLAN_FIRST_LABEL, LABEL_COLORS[PLAN_FIRST_LABEL])
     if (
         JUST_DO_IT_LABEL.lower() in low
         and WORKTREE_LABEL not in low
         and workspace_mode_of(task) == WORKTREE_LABEL
     ):
-        BOARD.add_label(task.id, WORKTREE_LABEL, LABEL_COLORS[WORKTREE_LABEL])
-    return BOARD.get_task(task.id)
+        runtime.BOARD.add_label(task.id, WORKTREE_LABEL, LABEL_COLORS[WORKTREE_LABEL])
+    return runtime.BOARD.get_task(task.id)
 
 
 def sign_setup(task_id: str) -> str:
@@ -1392,7 +1315,7 @@ def intake_comment_text(task: Task) -> str:
     body = prompts.render(
         "intake.body",
         {
-            "agent": AGENT.name,
+            "agent": runtime.AGENT.name,
             "setup_link": setup_link(task.id),
             "target_hint": target_hint,
             "plan_label": PLAN_FIRST_LABEL,
@@ -1413,7 +1336,7 @@ def apply_intake_selection(
 ) -> str:
     """Apply the chosen target (repo worktree or scratch) plus default mode labels."""
     repos = discover_repos()
-    BOARD.remove_labels(
+    runtime.BOARD.remove_labels(
         task,
         lambda t: t.strip().lower()
         in (
@@ -1437,17 +1360,17 @@ def apply_intake_selection(
         # Use short name if it lives in discover_repos, else full path
         matched = next((k for k, v in repos.items() if v == p), None)
         label_val = matched if matched else str(p)
-        BOARD.add_label(task.id, f"{REPO_LABEL_PREFIX}{label_val}", "1e88e5")
-        BOARD.add_label(task.id, WORKTREE_LABEL, LABEL_COLORS[WORKTREE_LABEL])
+        runtime.BOARD.add_label(task.id, f"{REPO_LABEL_PREFIX}{label_val}", "1e88e5")
+        runtime.BOARD.add_label(task.id, WORKTREE_LABEL, LABEL_COLORS[WORKTREE_LABEL])
         ws_desc = f"{p.name} ({WORKTREE_LABEL})"
     elif not repo_choice or repo_choice == SCRATCH_LABEL:
-        BOARD.add_label(task.id, SCRATCH_LABEL, LABEL_COLORS[SCRATCH_LABEL])
+        runtime.BOARD.add_label(task.id, SCRATCH_LABEL, LABEL_COLORS[SCRATCH_LABEL])
         ws_desc = "scratch"
     else:
         if repo_choice not in repos:
             raise ValueError(f"Unknown repository: {repo_choice!r}")
-        BOARD.add_label(task.id, f"{REPO_LABEL_PREFIX}{repo_choice}", "1e88e5")
-        BOARD.add_label(task.id, WORKTREE_LABEL, LABEL_COLORS[WORKTREE_LABEL])
+        runtime.BOARD.add_label(task.id, f"{REPO_LABEL_PREFIX}{repo_choice}", "1e88e5")
+        runtime.BOARD.add_label(task.id, WORKTREE_LABEL, LABEL_COLORS[WORKTREE_LABEL])
         ws_desc = f"{repo_choice} ({WORKTREE_LABEL})"
 
     task = reconcile_default_labels(task)
@@ -1499,34 +1422,34 @@ def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
     if changed:
         if just_do_it:
             chosen_ws = WORKTREE_LABEL if chosen_repo else SCRATCH_LABEL
-            BOARD.add_label(task.id, JUST_DO_IT_LABEL, LABEL_COLORS[JUST_DO_IT_LABEL])
+            runtime.BOARD.add_label(task.id, JUST_DO_IT_LABEL, LABEL_COLORS[JUST_DO_IT_LABEL])
         if chosen_ws == SCRATCH_LABEL:
-            BOARD.remove_labels(
+            runtime.BOARD.remove_labels(
                 task,
                 lambda t: t.strip().lower() in (WORKTREE_LABEL, INPLACE_LABEL)
                 or t.strip().lower().startswith(REPO_LABEL_PREFIX),
             )
-            BOARD.add_label(task.id, SCRATCH_LABEL, LABEL_COLORS[SCRATCH_LABEL])
+            runtime.BOARD.add_label(task.id, SCRATCH_LABEL, LABEL_COLORS[SCRATCH_LABEL])
         else:
             if chosen_repo:
-                BOARD.remove_labels(
+                runtime.BOARD.remove_labels(
                     task,
                     lambda t: t.strip().lower() == SCRATCH_LABEL
                     or (t.strip().lower().startswith(REPO_LABEL_PREFIX) and t.strip().lower() != f"{REPO_LABEL_PREFIX}{chosen_repo}"),
                 )
-                BOARD.add_label(task.id, f"{REPO_LABEL_PREFIX}{chosen_repo}", "1e88e5")
+                runtime.BOARD.add_label(task.id, f"{REPO_LABEL_PREFIX}{chosen_repo}", "1e88e5")
             if chosen_ws in (WORKTREE_LABEL, INPLACE_LABEL):
                 other = INPLACE_LABEL if chosen_ws == WORKTREE_LABEL else WORKTREE_LABEL
-                BOARD.remove_labels(task, lambda t: t.strip().lower() in (other, SCRATCH_LABEL))
-                BOARD.add_label(task.id, chosen_ws, LABEL_COLORS[chosen_ws])
+                runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() in (other, SCRATCH_LABEL))
+                runtime.BOARD.add_label(task.id, chosen_ws, LABEL_COLORS[chosen_ws])
         if chosen_mode in (PLAN_FIRST_LABEL, DIRECT_LABEL):
             other_m = DIRECT_LABEL if chosen_mode == PLAN_FIRST_LABEL else PLAN_FIRST_LABEL
-            BOARD.remove_labels(task, lambda t: t.strip().lower() == other_m.lower())
-            BOARD.add_label(task.id, chosen_mode, LABEL_COLORS[chosen_mode])
+            runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() == other_m.lower())
+            runtime.BOARD.add_label(task.id, chosen_mode, LABEL_COLORS[chosen_mode])
         if chosen_orch:
-            BOARD.add_label(task.id, ORCHESTRATOR_LABEL, LABEL_COLORS[ORCHESTRATOR_LABEL])
+            runtime.BOARD.add_label(task.id, ORCHESTRATOR_LABEL, LABEL_COLORS[ORCHESTRATOR_LABEL])
         else:
-            BOARD.remove_labels(task, lambda t: t.strip().lower() == ORCHESTRATOR_LABEL.lower())
+            runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() == ORCHESTRATOR_LABEL.lower())
         log.info(
             "task %s: applied intake reply (repo=%s ws=%s mode=%s orchestrator=%s)",
             task.id,
@@ -1552,8 +1475,8 @@ def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple
     if not task_id or not hmac.compare_digest(q.get("s", ""), sign_setup(task_id)):
         return 403, access_page("Invalid link", "<p>This setup link's signature doesn't match.</p>")
 
-    back = f'<p><a href="{BOARD.task_url(task_id)}">Back to the card</a></p>'
-    task = BOARD.get_task(task_id)
+    back = f'<p><a href="{runtime.BOARD.task_url(task_id)}">Back to the card</a></p>'
+    task = runtime.BOARD.get_task(task_id)
     if session_of(task) is not None:
         return 409, access_page("Already started", "<p>This card already has an active session.</p>" + back)
 
@@ -1591,7 +1514,7 @@ def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple
             "</fieldset>"
             f'<p><small><code>{html.escape(PLAN_FIRST_LABEL)}</code> + <code>{html.escape(ORCHESTRATOR_LABEL)}</code> run by default. '
             f'Attach <code>{html.escape(JUST_DO_IT_LABEL)}</code> to the card for <code>{html.escape(DIRECT_LABEL)}</code> with no orchestrator.</small></p>'
-            + f'<button type="submit">Save &amp; Start {html.escape(AGENT.name.capitalize())}</button>'
+            + f'<button type="submit">Save &amp; Start {html.escape(runtime.AGENT.name.capitalize())}</button>'
             "</form>"
             + back
         )
@@ -1607,17 +1530,17 @@ def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple
     except ValueError as e:
         return 400, access_page("Invalid selection", f"<p>{html.escape(str(e))}</p>" + back)
 
-    intake_c = has_intake_comment(BOARD.get_comments(task_id))
+    intake_c = has_intake_comment(runtime.BOARD.get_comments(task_id))
     if intake_c:
         try:
-            BOARD.edit_comment(task_id, intake_c.id, f"⚙️ _Configured: `{summary}` — starting run…_")
+            runtime.BOARD.edit_comment(task_id, intake_c.id, f"⚙️ _Configured: `{summary}` — starting run…_")
         except Exception:
             pass
     enqueue(task_id)
     return 200, access_page(
         f"Configured: {summary}",
-        f"<p>{html.escape(AGENT.name.capitalize())} is starting now. Returning to card…</p>" + back,
-        auto_close_url=BOARD.task_url(task_id),
+        f"<p>{html.escape(runtime.AGENT.name.capitalize())} is starting now. Returning to card…</p>" + back,
+        auto_close_url=runtime.BOARD.task_url(task_id),
     )
 
 
@@ -1715,44 +1638,44 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
 def acquire_slot(task_id: str, placeholder_text: str, kind: str) -> Comment:
     placeholder: Comment | None = None
-    got = RUN_SLOTS.acquire(blocking=False)
+    got = runtime.RUN_SLOTS.acquire(blocking=False)
     if not got:
-        placeholder = BOARD.post_comment(task_id, PH_QUEUED)
+        placeholder = runtime.BOARD.post_comment(task_id, PH_QUEUED)
         log.info("task %s: queued for a slot", task_id)
-        while not got and not SHUTDOWN.is_set():
-            got = RUN_SLOTS.acquire(timeout=1)
+        while not got and not runtime.SHUTDOWN.is_set():
+            got = runtime.RUN_SLOTS.acquire(timeout=1)
 
-    if got and SHUTDOWN.is_set():
-        RUN_SLOTS.release()
+    if got and runtime.SHUTDOWN.is_set():
+        runtime.RUN_SLOTS.release()
         got = False
 
     if not got:
         if placeholder:
-            BOARD.delete_comment(task_id, placeholder.id)
-        raise ShuttingDown
+            runtime.BOARD.delete_comment(task_id, placeholder.id)
+        raise runtime.ShuttingDown
 
-    with _active_lock:
-        _active[task_id] = kind
+    with runtime._active_lock:
+        runtime._active[task_id] = kind
 
     try:
         if placeholder is None:
-            placeholder = BOARD.post_comment(task_id, placeholder_text)
+            placeholder = runtime.BOARD.post_comment(task_id, placeholder_text)
         else:
             try:
-                BOARD.edit_comment(task_id, placeholder.id, placeholder_text)
+                runtime.BOARD.edit_comment(task_id, placeholder.id, placeholder_text)
             except urllib.error.HTTPError:
                 log.warning("task %s: couldn't update queued placeholder", task_id)
     except Exception:
-        RUN_SLOTS.release()
-        with _active_lock:
-            _active.pop(task_id, None)
+        runtime.RUN_SLOTS.release()
+        with runtime._active_lock:
+            runtime._active.pop(task_id, None)
         raise
     return placeholder
 
 
 def finish_job(task_id: str) -> None:
-    with _active_lock:
-        _active.pop(task_id, None)
+    with runtime._active_lock:
+        runtime._active.pop(task_id, None)
 
 
 # ---------- event handling ----------
@@ -1760,12 +1683,12 @@ def finish_job(task_id: str) -> None:
 
 def is_parked_in_backlog(task: Task) -> bool:
     """Cards sitting in Backlog are parked/drafts and ignored until moved out."""
-    return bool(BUCKET_BACKLOG) and BOARD.current_bucket(task) == BUCKET_BACKLOG
+    return bool(BUCKET_BACKLOG) and runtime.BOARD.current_bucket(task) == BUCKET_BACKLOG
 
 
 def handle(task_id: str) -> None:
     """Derive from the board what `task_id` needs and do it. Safe to call repeatedly."""
-    task = BOARD.get_task(task_id)
+    task = runtime.BOARD.get_task(task_id)
     if TRIGGER_LABEL not in task.label_titles:
         return
     if is_parked_in_backlog(task):
@@ -1773,23 +1696,23 @@ def handle(task_id: str) -> None:
         return
 
     session_id = session_of(task)
-    comments = BOARD.get_comments(task_id)
+    comments = runtime.BOARD.get_comments(task_id)
     seen_comment_ids = {c.id for c in comments}
     pending = pending_user_comments(comments)
 
     # Explicit user comment command (`done`, `mark done`, `move to done`, `close`) -> move to Done
     # immediately with 0 agent tokens spent. Cards never auto-move to Done on their own.
     if pending and all(DONE_CMD_RE.match(p) for p in pending):
-        if BOARD.move_to(task, "done"):
-            BOARD.post_comment(task_id, "✅ _Moved to Done._")
+        if runtime.BOARD.move_to(task, "done"):
+            runtime.BOARD.post_comment(task_id, "✅ _Moved to Done._")
             log.info("task %s: moved to Done by user comment command", task_id)
         else:
-            BOARD.post_comment(task_id, "⚠️ _Could not find a `Done` list on this board._")
+            runtime.BOARD.post_comment(task_id, "⚠️ _Could not find a `Done` list on this board._")
         return
 
     access_notes = apply_access_decisions(task, comments, pending) if pending else []
     if access_notes:
-        task = BOARD.get_task(task_id)
+        task = runtime.BOARD.get_task(task_id)
         pending = pending + [f"[bridge] {n}" for n in access_notes]
 
     new_session = session_id is None
@@ -1799,11 +1722,11 @@ def handle(task_id: str) -> None:
         if needs_intake(task):
             if pending:
                 pending = apply_intake_reply(task, pending)
-                task = BOARD.get_task(task_id)
+                task = runtime.BOARD.get_task(task_id)
             if needs_intake(task):
                 if has_intake_comment(comments) is None:
-                    BOARD.post_comment(task_id, intake_comment_text(task))
-                    BOARD.move_to(task, BUCKET_NEEDS_ACTION)
+                    runtime.BOARD.post_comment(task_id, intake_comment_text(task))
+                    runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
                     notify(
                         task,
                         "⚙️ Configure new card",
@@ -1815,12 +1738,12 @@ def handle(task_id: str) -> None:
 
     plan_only = is_plan_first(task)
     if not new_session and plan_only and pending and any(PLAN_APPROVE_RE.match(p) for p in pending):
-        BOARD.remove_labels(task, lambda t: t.strip().lower() == PLAN_FIRST_LABEL.lower())
+        runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() == PLAN_FIRST_LABEL.lower())
         try:
-            BOARD.add_label(task.id, DIRECT_LABEL, LABEL_COLORS[DIRECT_LABEL])
+            runtime.BOARD.add_label(task.id, DIRECT_LABEL, LABEL_COLORS[DIRECT_LABEL])
         except Exception:
             log.warning("task %s: adding %s label on plan approval failed", task_id, DIRECT_LABEL, exc_info=True)
-        task = BOARD.get_task(task_id)
+        task = runtime.BOARD.get_task(task_id)
         plan_only = False
         pending = pending + [
             "[bridge] The user approved the plan/spec. Exit plan-only mode and proceed with full implementation."
@@ -1841,18 +1764,18 @@ def handle(task_id: str) -> None:
     granted = granted_access(task)
     try:
         placeholder = acquire_slot(task_id, PH_WORKING, "run")
-    except ShuttingDown:
+    except runtime.ShuttingDown:
         log.info("task %s: not started, bridge is shutting down", task_id)
         return
 
     # Catch any human comment posted between initial read and posting our placeholder (e.g. while queued).
     try:
-        fresh_comments = BOARD.get_comments(task_id)
+        fresh_comments = runtime.BOARD.get_comments(task_id)
         missed: list[str] = []
         for c in fresh_comments:
             if c.id == placeholder.id:
                 break
-            if c.id not in seen_comment_ids and not BOARD.is_from_bot(c) and c.body_text:
+            if c.id not in seen_comment_ids and not runtime.BOARD.is_from_bot(c) and c.body_text:
                 missed.append(c.body_text)
         if missed:
             prompt = prompt + "\n\n" + "\n\n".join(missed)
@@ -1886,7 +1809,7 @@ def run_task(
 
     try:
         def progress(elapsed: int, steps: int, last_step: str):
-            BOARD.edit_comment(
+            runtime.BOARD.edit_comment(
                 task_id,
                 placeholder.id,
                 f"{PH} _Working… {elapsed // 60}m{elapsed % 60:02d}s, {steps} steps._  \n"
@@ -1896,9 +1819,9 @@ def run_task(
         def on_session_id(cid: str):
             nonlocal attached_session_id
             if new_session and not attached_session_id:
-                BOARD.attach_session_label(task_id, cid, SESSION_PREFIX, SESSION_COLOR, provider=AGENT.name)
+                runtime.BOARD.attach_session_label(task_id, cid, SESSION_PREFIX, SESSION_COLOR, provider=runtime.AGENT.name)
                 attached_session_id = cid
-                log.info("task %s: attached session label %s (%s)", task_id, cid, AGENT.name)
+                log.info("task %s: attached session label %s (%s)", task_id, cid, runtime.AGENT.name)
 
         subtask_q: queue.Queue[tuple[str, str, bool] | None] = queue.Queue()
 
@@ -1909,7 +1832,7 @@ def run_task(
                     return
                 cl_name, cl_text, cl_done = item
                 try:
-                    BOARD.sync_checklist(task_id, cl_name, [(cl_text, cl_done)])
+                    runtime.BOARD.sync_checklist(task_id, cl_name, [(cl_text, cl_done)])
                 except Exception:
                     log.warning("task %s: live subtask checklist sync failed", task_id, exc_info=True)
 
@@ -1920,9 +1843,9 @@ def run_task(
 
         try:
             cwd, repo_ctx = ensure_task_workspace(task)
-            agent_cwd = AGENT.agent_workdir(cwd)
+            agent_cwd = runtime.AGENT.agent_workdir(cwd)
             _ensure_git_exclude(cwd, f"{ATTACHMENTS_DIR_NAME}/")
-            if AGENT.name == "agy" and ecc.enabled(ENV):
+            if runtime.AGENT.name == "agy" and ecc.enabled(ENV):
                 pack = ecc.resolve(ENV)
                 if pack is not None:
                     try:
@@ -1931,8 +1854,8 @@ def run_task(
                     except Exception:
                         log.warning("task %s: ECC materialisation failed", task_id, exc_info=True)
             try:
-                inbound_atts = BOARD.sync_attachments_in(
-                    task_id, cwd / ATTACHMENTS_DIR_NAME, max_bytes=MAX_ATTACHMENT_BYTES
+                inbound_atts = runtime.BOARD.sync_attachments_in(
+                    task_id, cwd / ATTACHMENTS_DIR_NAME, max_bytes=runtime.MAX_ATTACHMENT_BYTES
                 )
             except Exception:
                 log.warning("task %s: syncing inbound attachments failed", task_id, exc_info=True)
@@ -1942,8 +1865,8 @@ def run_task(
             if att_block:
                 run_prompt = f"{prompt}\n\n{att_block}"
 
-            BOARD.move_to(task, BUCKET_DOING)
-            BOARD.remove_labels(task, lambda t: t == AUDITED_LABEL)
+            runtime.BOARD.move_to(task, BUCKET_DOING)
+            runtime.BOARD.remove_labels(task, lambda t: t == AUDITED_LABEL)
 
             subtask_thread.start()
             try:
@@ -1953,7 +1876,7 @@ def run_task(
                     if repo_ctx and SHARE_CARGO_TARGET and (cwd / "Cargo.toml").exists():
                         extra_env.setdefault("CARGO_TARGET_DIR", str(repo_ctx["repo_path"] / "target"))
                     orch = is_orchestrator(task)
-                    result = AGENT.run_task(
+                    result = runtime.AGENT.run_task(
                         task=task,
                         session_id=session_id,
                         prompt=run_prompt,
@@ -1971,9 +1894,9 @@ def run_task(
                         env_extra=extra_env,
                         on_progress=progress,
                         on_session_id=on_session_id,
-                        log_dir=LOGS_DIR,
+                        log_dir=runtime.LOGS_DIR,
                         timeout=RUN_TIMEOUT,
-                        procs=_procs,
+                        procs=runtime._procs,
                         on_subtask=on_subtask,
                         model_override=ORCHESTRATOR_MODEL if orch else None,
                     )
@@ -1986,7 +1909,7 @@ def run_task(
                 model_lbl = f"{MODEL_LABEL_PREFIX}{result.model}"
                 if model_lbl not in task.label_titles:
                     try:
-                        BOARD.add_label(task_id, model_lbl, MODEL_LABEL_COLOR)
+                        runtime.BOARD.add_label(task_id, model_lbl, MODEL_LABEL_COLOR)
                         log.info("task %s: attached model label %s", task_id, model_lbl)
                     except Exception:
                         log.warning("task %s: attaching model label %s failed", task_id, model_lbl, exc_info=True)
@@ -1997,7 +1920,7 @@ def run_task(
                 sid = result.session_id or attached_session_id or session_id or ""
                 if sid:
                     try:
-                        used = AGENT.extract_skills_used(sid, LOGS_DIR, task_id=task.id)
+                        used = runtime.AGENT.extract_skills_used(sid, runtime.LOGS_DIR, task_id=task.id)
                     except Exception:
                         used = []
                 used = filter_ecc_skills_used(used, ecc.resolve(ENV))
@@ -2016,7 +1939,7 @@ def run_task(
             log.exception("task %s failed", task_id)
             reply = f"⚠️ Bridge error: `{e}`"
 
-        if FORCE.is_set():
+        if runtime.FORCE.is_set():
             status = "NEEDS_INPUT"
             reply = (
                 "⚠️ _Interrupted: the bridge was stopped during this run. Work in the workspace "
@@ -2054,17 +1977,17 @@ def run_task(
                 if commit:
                     git_footer = f"commit `{commit}`"
     finally:
-        RUN_SLOTS.release()
-        BOARD.remove_labels(
-            BOARD.get_task(task_id),
+        runtime.RUN_SLOTS.release()
+        runtime.BOARD.remove_labels(
+            runtime.BOARD.get_task(task_id),
             lambda t: t.startswith(ACCESS_PREFIX + "aws-elevated:"),
         )
 
-    if FORCE.is_set():
+    if runtime.FORCE.is_set():
         if git_footer:
             reply += f"\n\n*{git_footer}*"
-        BOARD.publish(task_id, placeholder.id, reply)
-        BOARD.move_to(task, BUCKET_NEEDS_ACTION)
+        runtime.BOARD.publish(task_id, placeholder.id, reply)
+        runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
         log.info("task %s: interrupted by forced stop (%s)", task_id, git_footer)
         return
 
@@ -2088,10 +2011,10 @@ def run_task(
     for cl_name, cl_items in checklists:
         try:
             if _is_reserved_checklist(cl_name):
-                BOARD.sync_checklist(task_id, cl_name, cl_items)
+                runtime.BOARD.sync_checklist(task_id, cl_name, cl_items)
                 log.info("task %s: appended to reserved checklist %r (%d items)", task_id, cl_name, len(cl_items))
             else:
-                BOARD.sync_checklist(task_id, cl_name, cl_items, replace=True)
+                runtime.BOARD.sync_checklist(task_id, cl_name, cl_items, replace=True)
                 log.info("task %s: synced checklist %r (%d items)", task_id, cl_name, len(cl_items))
         except Exception:
             log.exception("task %s: syncing checklist %r failed", task_id, cl_name)
@@ -2111,7 +2034,7 @@ def run_task(
                 attach_errors.append(err or f"`{raw_path}`: invalid")
                 continue
             try:
-                att = BOARD.upload_attachment(task_id, resolved, name=disp_name)
+                att = runtime.BOARD.upload_attachment(task_id, resolved, name=disp_name)
                 if att:
                     uploaded_names.append(att.name)
                     uploaded_atts.append(
@@ -2135,14 +2058,14 @@ def run_task(
     report_url = ""
     try:
         save_report(
-            REPORTS_DIR,
+            runtime.REPORTS_DIR,
             {
                 "task_id": task_id,
                 "comment_id": placeholder.id,
                 "title": task.title,
                 "status": status,
                 "mode": mode_label,
-                "agent_name": AGENT.name,
+                "agent_name": runtime.AGENT.name,
                 "model": getattr(result, "model", "") if "result" in locals() else "",
                 "git_footer": git_footer,
                 "raw_markdown": reply,
@@ -2169,7 +2092,7 @@ def run_task(
         planka_reply += f"\n\n*{git_footer}*"
     # Keep fences balanced so appended footers aren't swallowed into an open code block.
     planka_reply = ensure_balanced_fences(planka_reply)
-    BOARD.publish(task_id, placeholder.id, planka_reply)
+    runtime.BOARD.publish(task_id, placeholder.id, planka_reply)
     reply = planka_reply
 
     if repo_ctx and cwd is not None:
@@ -2181,39 +2104,39 @@ def run_task(
 
     if status == "DONE":
         try:
-            if not BOARD.open_checklist_items(task_id, exclude_lists={SUBTASK_LIST_NAME}):
-                BOARD.complete_checklists(task_id, {SUBTASK_LIST_NAME})
+            if not runtime.BOARD.open_checklist_items(task_id, exclude_lists={SUBTASK_LIST_NAME}):
+                runtime.BOARD.complete_checklists(task_id, {SUBTASK_LIST_NAME})
         except Exception:
             log.warning("task %s: completing Subagents & Tasks checklist failed", task_id, exc_info=True)
         try:
-            open_items = BOARD.open_checklist_items(task_id)
+            open_items = runtime.BOARD.open_checklist_items(task_id)
         except Exception:
             log.warning("task %s: reading checklist items failed", task_id, exc_info=True)
             open_items = []
         if open_items:
             listing = "\n".join(f"- [ ] {name}" for name in open_items)
-            BOARD.post_comment(
+            runtime.BOARD.post_comment(
                 task_id,
                 f"⏸️ Not moving to Pending: {len(open_items)} checklist item(s) still open:\n"
                 f"{listing}\n\nFinish them (or check them off) and comment to resume.",
             )
-            BOARD.move_to(task, BUCKET_NEEDS_ACTION)
+            runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
             notify(
                 task,
-                f"⏸️ {AGENT.name} reported DONE with {len(open_items)} open checklist item(s)",
+                f"⏸️ {runtime.AGENT.name} reported DONE with {len(open_items)} open checklist item(s)",
                 first_paragraph(reply),
             )
         else:
             # Never auto-move to Done: park in Pending for user review/deployment/manual close.
-            if not BOARD.move_to(task, BUCKET_PENDING):
-                BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-            notify(task, f"✅ {AGENT.name} ready in Pending", first_paragraph(reply))
+            if not runtime.BOARD.move_to(task, BUCKET_PENDING):
+                runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
+            notify(task, f"✅ {runtime.AGENT.name} ready in Pending", first_paragraph(reply))
     else:
-        BOARD.move_to(task, BUCKET_NEEDS_ACTION)
+        runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
         if requested:
             notify(
                 task,
-                f"🔐 {AGENT.name} needs access: " + ", ".join(requested),
+                f"🔐 {runtime.AGENT.name} needs access: " + ", ".join(requested),
                 first_paragraph(reply),
                 [
                     ("✅ Approve", access_link(task_id, placeholder.id, "approve", requested)),
@@ -2221,9 +2144,9 @@ def run_task(
                 ],
             )
         elif reply.startswith("⚠️"):
-            notify(task, f"⚠️ {AGENT.name} run failed", first_paragraph(reply))
+            notify(task, f"⚠️ {runtime.AGENT.name} run failed", first_paragraph(reply))
         else:
-            notify(task, f"❓ {AGENT.name} needs your input", first_paragraph(reply))
+            notify(task, f"❓ {runtime.AGENT.name} needs your input", first_paragraph(reply))
 
     log.info("task %s: finished, status %s (%s)", task_id, status, git_footer)
 
@@ -2259,7 +2182,7 @@ def build_dossier(
     repo_ctx: dict | None = None,
     usage_md: str = "",
 ) -> str:
-    comments = BOARD.get_comments(task.id)
+    comments = runtime.BOARD.get_comments(task.id)
     thread = [
         f"[{c.author_username or '?'}] {c.body_text[:2000]}"
         for c in comments
@@ -2267,8 +2190,8 @@ def build_dossier(
         and not c.body_text.startswith("🔍 Audit")
         and not c.body_text.startswith("⚙️")
     ]
-    calls = AGENT.extract_tool_calls(session_id, LOGS_DIR)
-    subagents = AGENT.extract_subagent_audits(session_id, LOGS_DIR, task_id=task.id)
+    calls = runtime.AGENT.extract_tool_calls(session_id, runtime.LOGS_DIR)
+    subagents = runtime.AGENT.extract_subagent_audits(session_id, runtime.LOGS_DIR, task_id=task.id)
     if repo_ctx and repo_ctx.get("multi_repo"):
         diff_chunks: list[str] = []
         commit_chunks: list[str] = []
@@ -2371,7 +2294,7 @@ def maybe_audit(task: Task, session_id: str) -> None:
     cwd, repo_ctx = ensure_task_workspace(task)
     try:
         placeholder = acquire_slot(task.id, PH_AUDIT, "audit")
-    except ShuttingDown:
+    except runtime.ShuttingDown:
         log.info("task %s: audit not started, bridge is shutting down", task.id)
         return
     try:
@@ -2389,20 +2312,20 @@ def audit_task(
 ) -> None:
     log.info("task %s: auditing", task.id)
     verdict, flags = "FLAGGED", []
-    usage_summary = AGENT.extract_usage_summary(session_id, LOGS_DIR, task_id=task.id)
+    usage_summary = runtime.AGENT.extract_usage_summary(session_id, runtime.LOGS_DIR, task_id=task.id)
     usage_md = format_usage_summary(usage_summary)
-    if getattr(AGENT, "name", None) == "agy":
+    if getattr(runtime.AGENT, "name", None) == "agy":
         # ECC materialises agents/skills into cwd/.agents for the task run; the
         # auditor must not see them (read-only isolation, no ECC prompt surface).
         shutil.rmtree(Path(cwd) / ".agents", ignore_errors=True)
     try:
-        body = AGENT.run_audit(
+        body = runtime.AGENT.run_audit(
             task=task,
             auditor_prompt=prompts.get_text("auditor.prompt", {"flags": ", ".join(FLAGS)}, env=ENV),
             dossier=build_dossier(task, session_id, cwd, repo_ctx=repo_ctx, usage_md=usage_md),
             cwd=cwd,
             timeout=RUN_TIMEOUT,
-            procs=_procs,
+            procs=runtime._procs,
         )
         m = VERDICT_RE.search(body)
         if m:
@@ -2414,10 +2337,10 @@ def audit_task(
         log.exception("task %s: audit failed", task.id)
         body = f"⚠️ Audit failed: `{e}`"
     finally:
-        RUN_SLOTS.release()
+        runtime.RUN_SLOTS.release()
 
-    if FORCE.is_set():
-        BOARD.publish(
+    if runtime.FORCE.is_set():
+        runtime.BOARD.publish(
             task.id,
             placeholder.id,
             "⚠️ _Audit interrupted (bridge stopped); it will run again when the bridge is back._",
@@ -2426,32 +2349,32 @@ def audit_task(
 
     head = "✅ OK" if verdict == "OK" else f"⚠️ Flagged ({', '.join(flags) or 'see below'})"
     cost_section = f"\n\n---\n{usage_md}" if usage_md else ""
-    BOARD.publish(task.id, placeholder.id, f"### 🔍 Audit: {head}\n\n{body}{cost_section}")
+    runtime.BOARD.publish(task.id, placeholder.id, f"### 🔍 Audit: {head}\n\n{body}{cost_section}")
     if not repo_ctx:
         git(cwd, "tag", "-f", "audited")
 
-    task = BOARD.get_task(task.id)
-    BOARD.remove_labels(task, lambda t: t.startswith(FLAG_PREFIX))
+    task = runtime.BOARD.get_task(task.id)
+    runtime.BOARD.remove_labels(task, lambda t: t.startswith(FLAG_PREFIX))
     for f in flags:
-        BOARD.add_label(task.id, FLAG_PREFIX + f, FLAG_COLOR)
+        runtime.BOARD.add_label(task.id, FLAG_PREFIX + f, FLAG_COLOR)
     for mu in usage_summary.models:
         if mu.model and mu.model not in ("agy", "claude", "opencode"):
             mlbl = f"{MODEL_LABEL_PREFIX}{mu.model}"
             if mlbl not in task.label_titles:
                 try:
-                    BOARD.add_label(task.id, mlbl, MODEL_LABEL_COLOR)
+                    runtime.BOARD.add_label(task.id, mlbl, MODEL_LABEL_COLOR)
                 except Exception:
                     log.warning("task %s: attaching model label %s failed", task.id, mlbl, exc_info=True)
-    BOARD.add_label(task.id, AUDITED_LABEL, AUDITED_COLOR)
+    runtime.BOARD.add_label(task.id, AUDITED_LABEL, AUDITED_COLOR)
 
     if verdict == "OK":
         # Clean audit returns to Pending — user decides when to move to Done.
-        if not BOARD.move_to(task, BUCKET_PENDING):
-            BOARD.move_to(task, BUCKET_NEEDS_ACTION)
+        if not runtime.BOARD.move_to(task, BUCKET_PENDING):
+            runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
         notify(task, "✅ Audit passed — ready in Pending", first_paragraph(body))
     else:
-        if not BOARD.move_to(task, BUCKET_FLAGGED):
-            BOARD.move_to(task, BUCKET_NEEDS_ACTION)
+        if not runtime.BOARD.move_to(task, BUCKET_FLAGGED):
+            runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
         notify(task, f"🚩 Audit flagged: {', '.join(flags) or 'see audit'}", first_paragraph(body))
     log.info("task %s: audit %s %s", task.id, verdict, flags)
 
@@ -2472,7 +2395,7 @@ def _worker(task_id: str, q: queue.Queue) -> None:
                     del _queues[task_id]
                     return
             continue
-        if SHUTDOWN.is_set():
+        if runtime.SHUTDOWN.is_set():
             continue
         try:
             handle(task_id)
@@ -2481,7 +2404,7 @@ def _worker(task_id: str, q: queue.Queue) -> None:
 
 
 def enqueue(task_id: str) -> None:
-    if SHUTDOWN.is_set():
+    if runtime.SHUTDOWN.is_set():
         return
     with _qlock:
         q = _queues.get(task_id)
@@ -2510,17 +2433,17 @@ def handle_report_click(method: str, query: str, post_body: bytes = b"") -> tupl
     if not verify_report_sig(SECRET, task_id, comment_id, sig):
         return 403, access_page("Invalid link", "<p>This report link's signature doesn't match.</p>")
 
-    report = load_report(REPORTS_DIR, task_id, comment_id)
+    report = load_report(runtime.REPORTS_DIR, task_id, comment_id)
     if not report:
         return 404, access_page(
             "Report not found",
             f'<p>No saved report found for task #{html.escape(task_id)}.</p>'
-            f'<p><a href="{BOARD.task_url(task_id)}">Back to the card</a></p>',
+            f'<p><a href="{runtime.BOARD.task_url(task_id)}">Back to the card</a></p>',
         )
 
-    comments = BOARD.get_comments(task_id)
+    comments = runtime.BOARD.get_comments(task_id)
     still_open = _report_still_open(comments, comment_id)
-    card_url = BOARD.task_url(task_id)
+    card_url = runtime.BOARD.task_url(task_id)
 
     if method == "GET":
         return 200, render_report_page(report, card_url=card_url, still_open=still_open)
@@ -2531,17 +2454,17 @@ def handle_report_click(method: str, query: str, post_body: bytes = b"") -> tupl
     form = urllib.parse.parse_qs(post_body.decode("utf-8", errors="replace"), keep_blank_values=True)
     action = (form.get("action") or ["submit"])[0]
     if action == "mark_done":
-        task = BOARD.get_task(task_id)
-        if BOARD.move_to(task, "done"):
-            BOARD.post_comment(task_id, "✅ _Moved to Done._")
+        task = runtime.BOARD.get_task(task_id)
+        if runtime.BOARD.move_to(task, "done"):
+            runtime.BOARD.post_comment(task_id, "✅ _Moved to Done._")
             flash = "Card moved to Done."
         else:
             flash = "Could not find a Done list on this board."
         return 200, render_report_page(report, card_url=card_url, still_open=False, flash=flash)
 
     if action == "audit":
-        task = BOARD.get_task(task_id)
-        if BOARD.move_to(task, BUCKET_AUDITING):
+        task = runtime.BOARD.get_task(task_id)
+        if runtime.BOARD.move_to(task, BUCKET_AUDITING):
             enqueue(task_id)
             flash = "Card moved to Auditing — audit started."
         else:
@@ -2549,7 +2472,7 @@ def handle_report_click(method: str, query: str, post_body: bytes = b"") -> tupl
         return 200, render_report_page(report, card_url=card_url, still_open=False, flash=flash)
 
     reply_text = format_qa_reply(report.get("questions") or [], form)
-    BOARD.post_user_comment(task_id, reply_text)
+    runtime.BOARD.post_user_comment(task_id, reply_text)
     enqueue(task_id)
     return 200, render_report_page(
         report,
@@ -2585,7 +2508,7 @@ def boards_overview(force: bool = False) -> dict:
     board_keys: set[str] = set()
     error: str | None = None
     try:
-        raw_boards = BOARD.list_boards()
+        raw_boards = runtime.BOARD.list_boards()
     except Exception as e:
         raw_boards = []
         error = str(e)
@@ -2602,7 +2525,7 @@ def boards_overview(force: bool = False) -> dict:
         elif len(subs) > 1:
             target_path = str(subs[0][1].parent)
         else:
-            target_path = str(TASKS_ROOT)
+            target_path = str(runtime.TASKS_ROOT)
         cols = [str(c) for c in (b.get("columns") or [])]
         cols_lower = {c.lower() for c in cols}
         missing = [c for c, cl in zip(STANDARD_COLUMNS, std_lower) if cl not in cols_lower]
@@ -2629,8 +2552,8 @@ def boards_overview(force: bool = False) -> dict:
     result = {
         "boards": board_rows,
         "unlinked_repos": unlinked,
-        "repos_root": str(REPOS_ROOT),
-        "tasks_root": str(TASKS_ROOT),
+        "repos_root": str(runtime.REPOS_ROOT),
+        "tasks_root": str(runtime.TASKS_ROOT),
         "standard_columns": STANDARD_COLUMNS,
         "error": error,
     }
@@ -2652,7 +2575,7 @@ def tasks_overview(force: bool = False) -> dict:
         if not force and _TASKS_CACHE["data"] is not None and (now - _TASKS_CACHE["ts"]) < 15.0:
             return _TASKS_CACHE["data"]
 
-    result = list_task_dirs(TASKS_ROOT)
+    result = list_task_dirs(runtime.TASKS_ROOT)
     with _TASKS_CACHE_LOCK:
         _TASKS_CACHE["ts"] = now
         _TASKS_CACHE["data"] = result
@@ -2669,13 +2592,13 @@ def create_board_workspace(name: str, git_url: str | None = None) -> dict:
         raise ValueError("Board name must be lowercase letters, digits, '.', '_' or '-' (max 64 chars)")
     git_url = (git_url or "").strip() or None
 
-    repo_dir = REPOS_ROOT / name
+    repo_dir = runtime.REPOS_ROOT / name
     if repo_dir.exists():
         raise ValueError(f"Directory already exists: {repo_dir}")
-    if any(str(b.get("name") or "").strip().lower() == name for b in BOARD.list_boards()):
+    if any(str(b.get("name") or "").strip().lower() == name for b in runtime.BOARD.list_boards()):
         raise ValueError(f"A board named {name!r} already exists")
 
-    REPOS_ROOT.mkdir(parents=True, exist_ok=True)
+    runtime.REPOS_ROOT.mkdir(parents=True, exist_ok=True)
     identity = ["-c", "user.name=kb-agent", "-c", "user.email=kb-agent@localhost"]
     try:
         if git_url:
@@ -2697,7 +2620,7 @@ def create_board_workspace(name: str, git_url: str | None = None) -> dict:
         raise ValueError(f"git failed: {(e.stderr or e.stdout or str(e)).strip()}") from e
 
     try:
-        board = BOARD.create_board(name, STANDARD_COLUMNS)
+        board = runtime.BOARD.create_board(name, STANDARD_COLUMNS)
     except Exception:
         shutil.rmtree(repo_dir, ignore_errors=True)
         raise
@@ -2922,7 +2845,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             return self._send_json(
                 200,
-                {"ok": True, "board": BOARD.name, "agent": AGENT.name, "version": VERSION},
+                {"ok": True, "board": runtime.BOARD.name, "agent": runtime.AGENT.name, "version": VERSION},
             )
         if path == "/api/ecc/status":
             return self._send_json(200, ecc.status(ENV))
@@ -2932,15 +2855,15 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "board": BOARD.name,
-                    "agent": AGENT.name,
+                    "board": runtime.BOARD.name,
+                    "agent": runtime.AGENT.name,
                     "version": VERSION,
                     "trigger_label": TRIGGER_LABEL,
                     "max_concurrent": MAX_CONCURRENT,
                     "run_timeout": RUN_TIMEOUT,
-                    "shutting_down": SHUTDOWN.is_set(),
-                    "uptime_sec": max(0, int(time.time() - START_TIME)),
-                    "active_jobs": active_jobs(),
+                    "shutting_down": runtime.SHUTDOWN.is_set(),
+                    "uptime_sec": max(0, int(time.time() - runtime.START_TIME)),
+                    "active_jobs": runtime.active_jobs(),
                     "repos": sorted(discover_repos()),
                     "planka_url": ENV.get("PLANKA_URL", "http://localhost:8787/board"),
                     "config_path": str(CONFIG_FILE_PATH),
@@ -2999,13 +2922,13 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             sid = (qs.get("id") or [""])[0]
             if not sid:
-                return self._send_json(200, {"recent_logs": list_recent_logs(LOGS_DIR)})
+                return self._send_json(200, {"recent_logs": list_recent_logs(runtime.LOGS_DIR)})
             try:
                 tail = int((qs.get("tail") or ["200"])[0])
             except ValueError:
                 tail = 200
             try:
-                return self._send_json(200, read_log_tail(LOGS_DIR, sid, tail=tail))
+                return self._send_json(200, read_log_tail(runtime.LOGS_DIR, sid, tail=tail))
             except FileNotFoundError as e:
                 return self._send_json(404, {"error": str(e)})
             except ValueError as e:
@@ -3044,7 +2967,7 @@ class Handler(BaseHTTPRequestHandler):
                 restart_keys = sorted(key for key in changed if key in restart_set)
                 restarted = False
                 if data.get("restart"):
-                    request_service_action("restart")
+                    runtime.request_service_action("restart")
                     restarted = True
                 return self._send_json(
                     200,
@@ -3129,7 +3052,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 data = json.loads(body.decode("utf-8"))
                 action = str((data or {}).get("action") or "").strip().lower()
-                msg = request_service_action(action)
+                msg = runtime.request_service_action(action)
                 return self._send_json(200, {"ok": True, "message": msg})
             except Exception as e:
                 return self._send_json(400, {"error": str(e)})
@@ -3141,7 +3064,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"error": "Invalid JSON body"})
             if not isinstance(data, dict):
                 return self._send_json(400, {"error": "Expected JSON object"})
-            active = active_jobs()
+            active = runtime.active_jobs()
             try:
                 if data.get("all") is True:
                     if active:
@@ -3150,7 +3073,7 @@ class Handler(BaseHTTPRequestHandler):
                             409,
                             {"error": f"Refusing to delete all task dirs while {len(active)} run(s) are active: {ids}"},
                         )
-                    result = delete_all_task_dirs(TASKS_ROOT)
+                    result = delete_all_task_dirs(runtime.TASKS_ROOT)
                 else:
                     name = str(data.get("name") or "").strip()
                     if task_dir_conflicts_active(name, active):
@@ -3158,7 +3081,7 @@ class Handler(BaseHTTPRequestHandler):
                             409,
                             {"error": f"Refusing to delete {name!r}: this task directory is owned by an active run"},
                         )
-                    result = delete_task_dir(TASKS_ROOT, name)
+                    result = delete_task_dir(runtime.TASKS_ROOT, name)
                 with _TASKS_CACHE_LOCK:
                     _TASKS_CACHE["data"] = None
                 return self._send_json(
@@ -3176,7 +3099,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
         headers_lower = {k.lower(): v for k, v in self.headers.items()}
         try:
-            event = BOARD.parse_webhook(headers_lower, body)
+            event = runtime.BOARD.parse_webhook(headers_lower, body)
         except PermissionError:
             self.send_response(401)
             self.end_headers()
@@ -3187,7 +3110,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
-        if SHUTDOWN.is_set():
+        if runtime.SHUTDOWN.is_set():
             self.send_response(503)
             self.end_headers()
             return
@@ -3199,7 +3122,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         log.info("event %s task %s", event.event_type, event.task_id)
         if event.event_type == "task.comment.created" and event.comment:
-            if BOARD.is_from_bot(event.comment, event.doer_username):
+            if runtime.BOARD.is_from_bot(event.comment, event.doer_username):
                 return
         enqueue(event.task_id)
 
@@ -3211,28 +3134,28 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def recover_interrupted() -> None:
-    AGENT.force_cleanup()
-    for t in BOARD.list_triggered_tasks(TRIGGER_LABEL):
+    runtime.AGENT.force_cleanup()
+    for t in runtime.BOARD.list_triggered_tasks(TRIGGER_LABEL):
         interrupted_run = False
-        for c in BOARD.get_comments(t.id):
-            if not (BOARD.is_from_bot(c) and is_placeholder(c)):
+        for c in runtime.BOARD.get_comments(t.id):
+            if not (runtime.BOARD.is_from_bot(c) and is_placeholder(c)):
                 continue
             if "Queued" in c.body_text:
-                BOARD.delete_comment(t.id, c.id)
+                runtime.BOARD.delete_comment(t.id, c.id)
             elif "Audit" in c.body_text:
-                BOARD.edit_comment(t.id, c.id, "⚠️ _Audit interrupted (bridge restarted)._")
+                runtime.BOARD.edit_comment(t.id, c.id, "⚠️ _Audit interrupted (bridge restarted)._")
             else:
-                BOARD.edit_comment(
+                runtime.BOARD.edit_comment(
                     t.id,
                     c.id,
                     "⚠️ _Interrupted: the bridge restarted during this run. Comment to continue._",
                 )
                 interrupted_run = True
         if interrupted_run and not t.done:
-            BOARD.move_to(t, BUCKET_NEEDS_ACTION)
+            runtime.BOARD.move_to(t, BUCKET_NEEDS_ACTION)
             notify(
                 t,
-                f"⚠️ {AGENT.name} run was interrupted",
+                f"⚠️ {runtime.AGENT.name} run was interrupted",
                 "The bridge restarted mid-run. Comment on the task to continue.",
             )
             log.info("task %s: marked interrupted run", t.id)
@@ -3246,12 +3169,12 @@ def needs_work(task: Task) -> bool:
         if task.done:
             return False
         if needs_intake(task):
-            comments = BOARD.get_comments(task.id)
+            comments = runtime.BOARD.get_comments(task.id)
             if has_intake_comment(comments) is None:
                 return True
             return bool(pending_user_comments(comments))
         return True
-    if pending_user_comments(BOARD.get_comments(task.id)):
+    if pending_user_comments(runtime.BOARD.get_comments(task.id)):
         return True
     return wants_audit(task)
 
@@ -3262,16 +3185,16 @@ def reconcile_loop() -> None:
     except Exception:
         log.exception("recovery failed")
 
-    while not SHUTDOWN.is_set():
+    while not runtime.SHUTDOWN.is_set():
         try:
-            BOARD.ensure_setup()
-            for t in BOARD.list_triggered_tasks(TRIGGER_LABEL):
+            runtime.BOARD.ensure_setup()
+            for t in runtime.BOARD.list_triggered_tasks(TRIGGER_LABEL):
                 if not is_busy(t.id) and needs_work(t):
                     log.info("task %s: picked up by reconcile", t.id)
                     enqueue(t.id)
         except Exception:
             log.exception("reconcile failed")
-        SHUTDOWN.wait(BOARD.reconcile_interval)
+        runtime.SHUTDOWN.wait(runtime.BOARD.reconcile_interval)
 
 
 def describe_jobs(jobs: dict[str, str]) -> str:
@@ -3279,9 +3202,9 @@ def describe_jobs(jobs: dict[str, str]) -> str:
 
 
 def force_stop() -> None:
-    jobs = active_jobs()
+    jobs = runtime.active_jobs()
     log.warning("stopping now: interrupting %s", describe_jobs(jobs))
-    for p in list(_procs):
+    for p in list(runtime._procs):
         try:
             os.killpg(p.pid, signal.SIGKILL)
         except Exception:
@@ -3289,9 +3212,9 @@ def force_stop() -> None:
                 p.kill()
             except Exception:
                 pass
-    AGENT.force_cleanup()
+    runtime.AGENT.force_cleanup()
     deadline = time.time() + 30
-    while active_jobs() and time.time() < deadline:
+    while runtime.active_jobs() and time.time() < deadline:
         time.sleep(0.5)
 
 
@@ -3311,6 +3234,9 @@ def watched_sources() -> list[Path]:
         pkg_dir = root / pkg
         if pkg_dir.is_dir():
             files.extend(sorted(pkg_dir.glob("*.py")))
+    kb_agent_dir = root / "kb_agent"
+    if kb_agent_dir.is_dir():
+        files.extend(sorted(kb_agent_dir.rglob("*.py")))
     console_dir = root / "console"
     if console_dir.is_dir():
         files.extend(sorted(console_dir.rglob("*.py")))
@@ -3328,7 +3254,6 @@ def snapshot_mtimes() -> dict[Path, float]:
 
 
 def main() -> None:
-    global BOARD, AGENT
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if not CONFIG_FILE_PATH.is_file() and ENV_FILE_PATH.is_file():
         log.warning(
@@ -3336,12 +3261,12 @@ def main() -> None:
             ENV_FILE_PATH,
             CONFIG_FILE_PATH,
         )
-    TASKS_ROOT.mkdir(parents=True, exist_ok=True)
-    REPOS_ROOT.mkdir(parents=True, exist_ok=True)
-    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    runtime.TASKS_ROOT.mkdir(parents=True, exist_ok=True)
+    runtime.REPOS_ROOT.mkdir(parents=True, exist_ok=True)
+    runtime.LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
-    AGENT = load_agent_provider(AGENT_NAME, ENV)
-    required = AGENT.executables()
+    runtime.AGENT = load_agent_provider(AGENT_NAME, ENV)
+    required = runtime.AGENT.executables()
     if BOARD_NAME == "planka":
         required.append(ENV.get("KB_CONTAINER_CLI") or "docker")
     for exe in find_missing_executables(required):
@@ -3357,10 +3282,10 @@ def main() -> None:
             log.exception("Planka setup failed")
             raise SystemExit(1)
 
-    BOARD = load_board_provider(BOARD_NAME, ENV)
+    runtime.BOARD = load_board_provider(BOARD_NAME, ENV)
 
     proxy = None
-    if AGENT.needs_auth_proxy:
+    if runtime.AGENT.needs_auth_proxy:
         if not CLAUDE_OAUTH_TOKEN:
             log.error("CLAUDE_OAUTH_TOKEN missing from config.toml; auth proxy will return 401")
         proxy = ThreadingHTTPServer(("0.0.0.0", PROXY_PORT), ProxyHandler)
@@ -3375,32 +3300,32 @@ def main() -> None:
         BIND,
         PORT,
         VERSION,
-        BOARD.name,
-        AGENT.name,
+        runtime.BOARD.name,
+        runtime.AGENT.name,
         TRIGGER_LABEL,
         MAX_CONCURRENT,
         RUN_TIMEOUT,
         ",".join(sorted(discover_repos())) or "none",
     )
 
-    SHUTDOWN_STATE["reason"] = "stop"
-    SHUTDOWN_STATE["last_signal"] = 0.0
+    runtime.SHUTDOWN_STATE["reason"] = "stop"
+    runtime.SHUTDOWN_STATE["last_signal"] = 0.0
 
     def on_signal(signum, frame):
         now = time.time()
-        if now - SHUTDOWN_STATE["last_signal"] < 1.5:
+        if now - runtime.SHUTDOWN_STATE["last_signal"] < 1.5:
             return  # one Ctrl-C can arrive twice (terminal + uv forwarding it)
-        SHUTDOWN_STATE["last_signal"] = now
-        if not SHUTDOWN.is_set():
-            SHUTDOWN.set()
-            jobs = active_jobs()
+        runtime.SHUTDOWN_STATE["last_signal"] = now
+        if not runtime.SHUTDOWN.is_set():
+            runtime.SHUTDOWN.set()
+            jobs = runtime.active_jobs()
             if jobs:
                 log.info(
                     "shutting down: letting %s finish. Press Ctrl-C again to stop them now.",
                     describe_jobs(jobs),
                 )
         else:
-            FORCE.set()
+            runtime.FORCE.set()
 
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
@@ -3408,11 +3333,11 @@ def main() -> None:
     mtimes = snapshot_mtimes()
     while True:
         time.sleep(1)
-        if FORCE.is_set():
+        if runtime.FORCE.is_set():
             force_stop()
             break
-        if SHUTDOWN.is_set():
-            if not active_jobs():
+        if runtime.SHUTDOWN.is_set():
+            if not runtime.active_jobs():
                 break
             continue
 
@@ -3432,9 +3357,9 @@ def main() -> None:
         if bad:
             continue
 
-        SHUTDOWN_STATE["reason"] = "reload"
-        SHUTDOWN.set()
-        jobs = active_jobs()
+        runtime.SHUTDOWN_STATE["reason"] = "reload"
+        runtime.SHUTDOWN.set()
+        jobs = runtime.active_jobs()
         log.info(
             "source changed (%s): reloading%s",
             ", ".join(p.name for p in changed),
@@ -3444,8 +3369,8 @@ def main() -> None:
     server.shutdown()
     if proxy:
         proxy.shutdown()
-    log.info("bridge stopped (%s)", SHUTDOWN_STATE["reason"])
-    sys.exit(EXIT_RELOAD if SHUTDOWN_STATE["reason"] == "reload" else 0)
+    log.info("bridge stopped (%s)", runtime.SHUTDOWN_STATE["reason"])
+    sys.exit(EXIT_RELOAD if runtime.SHUTDOWN_STATE["reason"] == "reload" else 0)
 
 
 if __name__ == "__main__":

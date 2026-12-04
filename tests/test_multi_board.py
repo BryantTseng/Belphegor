@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
+from kb_agent import runtime
 from providers import Label, Task  # noqa: E402
 from providers.claude import _worktree_git_mount  # noqa: E402
 from providers.planka import PlankaBoard  # noqa: E402
@@ -80,8 +81,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         with (
             mock.patch.object(bridge, "discover_repos", return_value=self.repos),
             mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
-            mock.patch.object(bridge, "BOARD", self.mock_board, create=True),
-            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+            mock.patch.object(runtime, "BOARD", self.mock_board, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
             self.assertEqual(bridge.workspace_mode_of(task), "worktree")
             rname, rpath = bridge.resolve_repo(task)
@@ -99,8 +100,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         with (
             mock.patch.object(bridge, "discover_repos", return_value=self.repos),
             mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
-            mock.patch.object(bridge, "BOARD", self.mock_board, create=True),
-            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+            mock.patch.object(runtime, "BOARD", self.mock_board, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
             self.assertEqual(bridge.workspace_mode_of(task), "scratch")
             self.assertEqual(bridge.resolve_workdir(task), (None, []))
@@ -122,7 +123,7 @@ class TestMultiBoardRouting(unittest.TestCase):
         with (
             mock.patch.object(bridge, "discover_repos", return_value=self.repos),
             mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
-            mock.patch.object(bridge, "BOARD", self.mock_board, create=True),
+            mock.patch.object(runtime, "BOARD", self.mock_board, create=True),
         ):
             self.assertEqual(bridge.workspace_mode_of(task_scratch_on_repo), "scratch")
             self.assertEqual(bridge.resolve_workdir(task_scratch_on_repo), (None, []))
@@ -135,8 +136,8 @@ class TestMultiBoardRouting(unittest.TestCase):
             tempfile.TemporaryDirectory() as prompt_dir,
             mock.patch.object(bridge, "discover_repos", return_value=self.repos),
             mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
-            mock.patch.object(bridge, "BOARD", self.mock_board, create=True),
-            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+            mock.patch.object(runtime, "BOARD", self.mock_board, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
             mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(Path(prompt_dir) / "prompts.json")}),
         ):
             # Execution mode now defaults to plan-first, so a repo board needs no intake.
@@ -153,8 +154,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         with (
             mock.patch.object(bridge, "discover_repos", return_value=self.repos),
             mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
-            mock.patch.object(bridge, "BOARD", self.mock_board, create=True),
-            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+            mock.patch.object(runtime, "BOARD", self.mock_board, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
             self.assertIsNone(bridge.workspace_mode_of(task))
             self.assertTrue(bridge.needs_intake(task))
@@ -165,8 +166,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         with (
             mock.patch.object(bridge, "discover_repos", return_value=self.repos),
             mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
-            mock.patch.object(bridge, "BOARD", fake, create=True),
-            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+            mock.patch.object(runtime, "BOARD", fake, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
             self.assertEqual(bridge.execution_mode_of(task), "plan-first")
             self.assertTrue(bridge.is_plan_first(task))
@@ -187,8 +188,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         with (
             mock.patch.object(bridge, "discover_repos", return_value=self.repos),
             mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
-            mock.patch.object(bridge, "BOARD", fake, create=True),
-            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+            mock.patch.object(runtime, "BOARD", fake, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
             self.assertEqual(bridge.workspace_mode_of(task), "worktree")
             self.assertEqual(bridge.execution_mode_of(task), "direct")
@@ -213,8 +214,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         with (
             mock.patch.object(bridge, "discover_repos", return_value=self.repos),
             mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
-            mock.patch.object(bridge, "BOARD", fake, create=True),
-            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+            mock.patch.object(runtime, "BOARD", fake, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
             self.assertEqual(bridge.workspace_mode_of(task), "scratch")
             self.assertEqual(bridge.execution_mode_of(task), "direct")
@@ -237,8 +238,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         with (
             mock.patch.object(bridge, "discover_repos", return_value=self.repos),
             mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
-            mock.patch.object(bridge, "BOARD", fake, create=True),
-            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+            mock.patch.object(runtime, "BOARD", fake, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
             self.assertEqual(bridge.execution_mode_of(task), "direct")
             self.assertFalse(bridge.is_plan_first(task))
@@ -255,8 +256,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         with (
             mock.patch.object(bridge, "discover_repos", return_value=self.repos),
             mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
-            mock.patch.object(bridge, "BOARD", fake, create=True),
-            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+            mock.patch.object(runtime, "BOARD", fake, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
             remaining = bridge.apply_intake_reply(task, ["just-do-it"])
             self.assertEqual(remaining, [])
@@ -288,8 +289,8 @@ class TestMultiBoardRouting(unittest.TestCase):
         with (
             mock.patch.object(bridge, "discover_repos", return_value=self.repos),
             mock.patch.object(bridge, "discover_workdirs", return_value=self.workdirs),
-            mock.patch.object(bridge, "BOARD", fake, create=True),
-            mock.patch.object(bridge, "AGENT", self.mock_agent, create=True),
+            mock.patch.object(runtime, "BOARD", fake, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
             self.assertTrue(bridge.is_plan_first(task))
             # Simulate plan approval: drop `plan-first`, attach `direct`.
@@ -325,7 +326,7 @@ class TestBoardsOverviewAndPlankaListBoards(unittest.TestCase):
         mock_board = SimpleNamespace(list_boards=lambda: fake_boards)
         with (
             mock.patch.object(bridge, "discover_workdirs", return_value=workdirs),
-            mock.patch.object(bridge, "BOARD", mock_board, create=True),
+            mock.patch.object(runtime, "BOARD", mock_board, create=True),
         ):
             ov = bridge.boards_overview(force=True)
         self.assertIsNone(ov["error"])
@@ -351,7 +352,7 @@ class TestBoardsOverviewAndPlankaListBoards(unittest.TestCase):
         mock_board = SimpleNamespace(list_boards=boom)
         with (
             mock.patch.object(bridge, "discover_repos", return_value={}),
-            mock.patch.object(bridge, "BOARD", mock_board, create=True),
+            mock.patch.object(runtime, "BOARD", mock_board, create=True),
         ):
             ov = bridge.boards_overview(force=True)
         self.assertEqual(ov["boards"], [])
@@ -411,10 +412,10 @@ class TestMultiRepoWorkdirWorktrees(unittest.TestCase):
             _init_git_repo(repos_root / "suite" / "web")
 
             with (
-                mock.patch.object(bridge, "REPOS_ROOT", repos_root),
-                mock.patch.object(bridge, "TASKS_ROOT", tasks_root),
-                mock.patch.object(bridge, "EXPLICIT_REPOS", {}),
-                mock.patch.object(bridge, "AGENT", SimpleNamespace(name="agy"), create=True),
+                mock.patch.object(runtime, "REPOS_ROOT", repos_root),
+                mock.patch.object(runtime, "TASKS_ROOT", tasks_root),
+                mock.patch.object(runtime, "EXPLICIT_REPOS", {}),
+                mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
             ):
                 wds = bridge.discover_workdirs()
                 self.assertEqual([n for n, _ in wds["clerk"]], ["clerk"])

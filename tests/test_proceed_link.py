@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
+from kb_agent import runtime
 
 
 def fake_board(comments, post=None):
@@ -44,7 +45,7 @@ class TestProceedLink(unittest.TestCase):
     def test_stale_spec_is_rejected(self):
         sig = bridge.sign_proceed("c1", "m9")
         newer = SimpleNamespace(id="m10")
-        with mock.patch.object(bridge, "BOARD", fake_board([newer]), create=True):
+        with mock.patch.object(runtime, "BOARD", fake_board([newer]), create=True):
             status, _ = bridge.handle_proceed_click("POST", f"t=c1&c=m9&s={sig}")
         self.assertEqual(status, 409)
 
@@ -52,8 +53,8 @@ class TestProceedLink(unittest.TestCase):
         sig = bridge.sign_proceed("c1", "m9")
         last = SimpleNamespace(id="m9")
         board = fake_board([last])
-        with mock.patch.object(bridge, "BOARD", board, create=True), \
-                mock.patch.object(bridge, "AGENT", SimpleNamespace(name="agy"), create=True), \
+        with mock.patch.object(runtime, "BOARD", board, create=True), \
+                mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True), \
                 mock.patch.object(bridge, "enqueue") as enq:
             status, page = bridge.handle_proceed_click("GET", f"t=c1&c=m9&s={sig}")
         self.assertEqual(status, 200)
@@ -65,7 +66,7 @@ class TestProceedLink(unittest.TestCase):
         sig = bridge.sign_proceed("c1", "m9")
         last = SimpleNamespace(id="m9")
         board = fake_board([last])
-        with mock.patch.object(bridge, "BOARD", board, create=True), \
+        with mock.patch.object(runtime, "BOARD", board, create=True), \
                 mock.patch.object(bridge, "enqueue") as enq:
             status, _ = bridge.handle_proceed_click("POST", f"t=c1&c=m9&s={sig}")
         self.assertEqual(status, 200)

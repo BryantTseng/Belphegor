@@ -651,6 +651,7 @@ class TestAgyFinalResponseAndBridgeParsers(unittest.TestCase):
         import os
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
+        from kb_agent import runtime
 
         raw = (
             "Summary of work.\n\n"
@@ -684,6 +685,7 @@ class TestAgyFinalResponseAndBridgeParsers(unittest.TestCase):
         import os
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
+        from kb_agent import runtime
 
         raw = (
             "Here is the chart and example:\n\n"
@@ -1081,6 +1083,7 @@ class TestPlankaChecklistReplace(unittest.TestCase):
         import os
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
+        from kb_agent import runtime
 
         self.assertTrue(bridge._is_reserved_checklist("Subagents & Tasks"))
         self.assertTrue(bridge._is_reserved_checklist("subagents & tasks"))
@@ -1091,6 +1094,7 @@ class TestPlankaChecklistReplace(unittest.TestCase):
         import os
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
+        from kb_agent import runtime
 
         raw = "Summary of work.\n\nCHECKLIST: Implementation\n\nAll ready for your review."
         cleaned, cls = bridge.extract_checklists(raw)
@@ -1133,6 +1137,7 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
 
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
+        from kb_agent import runtime
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -1170,14 +1175,15 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
 
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
+        from kb_agent import runtime
 
         t = Task(id="7", title="Draft", project_id="b1")
         fake_backlog = mock.Mock(current_bucket=mock.Mock(return_value="backlog"))
-        with mock.patch.object(bridge, "BOARD", fake_backlog, create=True):
+        with mock.patch.object(runtime, "BOARD", fake_backlog, create=True):
             self.assertTrue(bridge.is_parked_in_backlog(t))
             self.assertFalse(bridge.needs_work(t))
         fake_todo = mock.Mock(current_bucket=mock.Mock(return_value="to-do"))
-        with mock.patch.object(bridge, "BOARD", fake_todo, create=True):
+        with mock.patch.object(runtime, "BOARD", fake_todo, create=True):
             self.assertFalse(bridge.is_parked_in_backlog(t))
 
     def test_claude_subagent_audit_extraction_separates_parent_and_child(self):
@@ -1676,6 +1682,7 @@ class TestOrchestratorMode(unittest.TestCase):
 
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
+        from kb_agent import runtime
 
         plain = Task(id="1", title="Normal task", labels=[Label(id="l1", title="direct")])
         jdi = Task(id="3", title="Quick job", labels=[Label(id="l1", title="direct"), Label(id="l3", title="just-do-it")])
@@ -1712,11 +1719,11 @@ class TestOrchestratorMode(unittest.TestCase):
             ):
                 p_plain = bridge.system_prompt(plain, [], cwd, orchestrator=False)
                 with mock.patch.object(
-                    bridge, "AGENT", SimpleNamespace(name="claude"), create=True
+                    runtime, "AGENT", SimpleNamespace(name="claude"), create=True
                 ):
                     p_orch = bridge.system_prompt(orch, [], cwd, orchestrator=True)
                 with mock.patch.object(
-                    bridge, "AGENT", SimpleNamespace(name="agy"), create=True
+                    runtime, "AGENT", SimpleNamespace(name="agy"), create=True
                 ):
                     p_orch_agy = bridge.system_prompt(orch, [], cwd, orchestrator=True)
                 self.assertNotIn("ORCHESTRATOR / COORDINATOR MODE IS ACTIVE", p_plain)
