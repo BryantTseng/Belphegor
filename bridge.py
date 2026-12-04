@@ -26,14 +26,10 @@ import http.client
 import json
 import logging
 import os
-import queue
-import re
 import signal
 import socket
 import ssl
-import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
@@ -53,26 +49,16 @@ from providers import (
 )
 from tools import describe_access_tools
 from report_ui import (
-    ensure_balanced_fences,
-    extract_questions,
-    format_planka_summary,
     format_qa_reply,
     load_report,
     render_report_page,
-    report_link,
-    save_report,
     verify_report_sig,
 )
 import prompts
 import ecc
-from kb_agent import agent_output, approvals, audit, intake, jobs, notifications, overview, prompt_build, task_model, workspace
+from kb_agent import agent_output, approvals, audit, intake, jobs, notifications, overview, prompt_build, runner, task_model, workspace
 from kb_agent.agent_output import (
-    ACCESS_REQUEST_RE,
-    ATTACHMENTS_DIR_NAME,
     DONE_CMD_RE,
-    PR_URL_RE,
-    STATUS_RE,
-    SUBTASK_LIST_NAME,
     _is_pr_link_comment,
     _is_reserved_checklist,
     _report_still_open,
@@ -80,8 +66,6 @@ from kb_agent.agent_output import (
     extract_attachments,
     extract_checklists,
     filter_ecc_skills_used,
-    first_paragraph,
-    split_status,
 )
 from kb_agent.task_model import (
     LEGACY_PLACEHOLDERS,
@@ -305,20 +289,13 @@ def execution_mode_of(task: Task) -> str:
 
 def needs_intake(task: Task) -> bool:
     """Return True only when a new card's workspace cannot be inferred."""
-    if not REQUIRE_INTAKE or task.done or session_of(task) is not None:
-        return False
-    ws = workspace.workspace_mode_of(task)
-    if ws is None:
-        return True
-    # If worktree/in-place was picked, a repo or workdir must also be selected
-    if ws in (WORKTREE_LABEL, INPLACE_LABEL):
-        try:
-            wname, wrepos = workspace.resolve_workdir(task)
-        except RuntimeError:
-            return True
-        if not wname or not wrepos:
-            return True
-    return False
+    return task_model.needs_intake(
+        task,
+        require_intake=runtime.REQUIRE_INTAKE,
+        session_of=session_of,
+        workspace_mode_of=workspace_mode_of,
+        resolve_workdir=resolve_workdir,
+    )
 
 
 def has_intake_comment(comments: list[Comment]) -> Comment | None:
@@ -328,11 +305,6 @@ def has_intake_comment(comments: list[Comment]) -> Comment | None:
 
 
 # ---------- prompt & status ----------
-
-PLAN_APPROVE_RE = re.compile(
-    r"^\s*(do it|proceed|go ahead|implement|start implementing|approved? to implement|lgtm\b.*implement)\b",
-    re.I,
-)
 
 
 def is_plan_first(task: Task) -> bool:
@@ -436,480 +408,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
 # ---------- event handling ----------
 
+# Task dispatch (intake/done/audit decisions plus the run loop) lives in
+# kb_agent.runner; re-export so `bridge.<name>` keeps resolving and tests that
+# call bridge.handle/run_task still work.
+handle = runner.handle
+run_task = runner.run_task
+is_parked_in_backlog = runner.is_parked_in_backlog
 
-def is_parked_in_backlog(task: Task) -> bool:
-    """Cards sitting in Backlog are parked/drafts and ignored until moved out."""
-    return bool(BUCKET_BACKLOG) and runtime.BOARD.current_bucket(task) == BUCKET_BACKLOG
-
-
-def handle(task_id: str) -> None:
-    """Derive from the board what `task_id` needs and do it. Safe to call repeatedly."""
-    task = runtime.BOARD.get_task(task_id)
-    if TRIGGER_LABEL not in task.label_titles:
-        return
-    if is_parked_in_backlog(task):
-        log.debug("task %s: parked in %r, ignoring", task_id, BUCKET_BACKLOG)
-        return
-
-    session_id = session_of(task)
-    comments = runtime.BOARD.get_comments(task_id)
-    seen_comment_ids = {c.id for c in comments}
-    pending = pending_user_comments(comments)
-
-    # Explicit user comment command (`done`, `mark done`, `move to done`, `close`) -> move to Done
-    # immediately with 0 agent tokens spent. Cards never auto-move to Done on their own.
-    if pending and all(DONE_CMD_RE.match(p) for p in pending):
-        if runtime.BOARD.move_to(task, "done"):
-            runtime.BOARD.post_comment(task_id, "✅ _Moved to Done._")
-            log.info("task %s: moved to Done by user comment command", task_id)
-        else:
-            runtime.BOARD.post_comment(task_id, "⚠️ _Could not find a `Done` list on this board._")
-        return
-
-    access_notes = approvals.apply_access_decisions(task, comments, pending) if pending else []
-    if access_notes:
-        task = runtime.BOARD.get_task(task_id)
-        pending = pending + [f"[bridge] {n}" for n in access_notes]
-
-    new_session = session_id is None
-    if new_session:
-        if task.done:
-            return
-        if needs_intake(task):
-            if pending:
-                pending = intake.apply_intake_reply(task, pending)
-                task = runtime.BOARD.get_task(task_id)
-            if needs_intake(task):
-                if has_intake_comment(comments) is None:
-                    runtime.BOARD.post_comment(task_id, intake.intake_comment_text(task))
-                    runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-                    notifications.notify(
-                        task,
-                        "⚙️ Configure new card",
-                        "Pick a target repo or scratch before starting.",
-                    )
-                    log.info("task %s: posted intake prompt (0 tokens)", task_id)
-                return
-        task = intake.reconcile_default_labels(task)
-
-    plan_only = is_plan_first(task)
-    if not new_session and plan_only and pending and any(PLAN_APPROVE_RE.match(p) for p in pending):
-        runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() == PLAN_FIRST_LABEL.lower())
-        try:
-            runtime.BOARD.add_label(task.id, DIRECT_LABEL, intake.LABEL_COLORS[DIRECT_LABEL])
-        except Exception:
-            log.warning("task %s: adding %s label on plan approval failed", task_id, DIRECT_LABEL, exc_info=True)
-        task = runtime.BOARD.get_task(task_id)
-        plan_only = False
-        pending = pending + [
-            "[bridge] The user approved the plan/spec. Exit plan-only mode and proceed with full implementation."
-        ]
-        log.info("task %s: exited plan-first mode on user approval", task_id)
-
-    if new_session:
-        prompt = prompt_build.build_task_prompt(task, pending)
-        resume = False
-    elif pending:
-        prompt, resume = prompt_build.build_task_prompt(task, pending, resume=True), True
-    elif wants_audit(task):
-        audit.maybe_audit(task, session_id)
-        return
-    else:
-        return
-
-    granted = granted_access(task)
-    try:
-        placeholder = jobs.acquire_slot(task_id, PH_WORKING, "run")
-    except runtime.ShuttingDown:
-        log.info("task %s: not started, bridge is shutting down", task_id)
-        return
-
-    # Catch any human comment posted between initial read and posting our placeholder (e.g. while queued).
-    try:
-        fresh_comments = runtime.BOARD.get_comments(task_id)
-        missed: list[str] = []
-        for c in fresh_comments:
-            if c.id == placeholder.id:
-                break
-            if c.id not in seen_comment_ids and not runtime.BOARD.is_from_bot(c) and c.body_text:
-                missed.append(c.body_text)
-        if missed:
-            prompt = prompt + "\n\n" + "\n\n".join(missed)
-            log.info("task %s: absorbed %d comment(s) posted before placeholder", task_id, len(missed))
-    except Exception:
-        log.warning("task %s: checking for pre-placeholder comments failed", task_id, exc_info=True)
-
-    try:
-        run_task(task, task_id, session_id, new_session, prompt, resume, granted, placeholder, plan_only)
-    finally:
-        jobs.finish_job(task_id)
-
-
-# Queue workers dispatch through `handle`; bind it now that the function exists so
-# the reconcile loop and webhooks can enqueue before/after startup.
-jobs.configure(handle)
-
-
-def run_task(
-    task: Task,
-    task_id: str,
-    session_id: str | None,
-    new_session: bool,
-    prompt: str,
-    resume: bool,
-    granted: list[str],
-    placeholder: Comment,
-    plan_only: bool = False,
-) -> None:
-    status, commit, reply = "NEEDS_INPUT", None, "⚠️ Bridge error before the run started."
-    cwd: Path | None = None
-    agent_cwd: Path | None = None
-    repo_ctx: dict | None = None
-    git_footer: str | None = None
-    attached_session_id = session_id
-
-    try:
-        def progress(elapsed: int, steps: int, last_step: str):
-            runtime.BOARD.edit_comment(
-                task_id,
-                placeholder.id,
-                f"{PH} _Working… {elapsed // 60}m{elapsed % 60:02d}s, {steps} steps._  \n"
-                f"Last: `{last_step}`",
-            )
-
-        def on_session_id(cid: str):
-            nonlocal attached_session_id
-            if new_session and not attached_session_id:
-                runtime.BOARD.attach_session_label(task_id, cid, SESSION_PREFIX, SESSION_COLOR, provider=runtime.AGENT.name)
-                attached_session_id = cid
-                log.info("task %s: attached session label %s (%s)", task_id, cid, runtime.AGENT.name)
-
-        subtask_q: queue.Queue[tuple[str, str, bool] | None] = queue.Queue()
-
-        def _subtask_worker():
-            while True:
-                item = subtask_q.get()
-                if item is None:
-                    return
-                cl_name, cl_text, cl_done = item
-                try:
-                    runtime.BOARD.sync_checklist(task_id, cl_name, [(cl_text, cl_done)])
-                except Exception:
-                    log.warning("task %s: live subtask checklist sync failed", task_id, exc_info=True)
-
-        subtask_thread = threading.Thread(target=_subtask_worker, daemon=True)
-
-        def on_subtask(cl_name: str, cl_text: str, cl_done: bool):
-            subtask_q.put((cl_name, cl_text, cl_done))
-
-        try:
-            cwd, repo_ctx = workspace.ensure_task_workspace(task)
-            agent_cwd = runtime.AGENT.agent_workdir(cwd)
-            workspace._ensure_git_exclude(cwd, f"{ATTACHMENTS_DIR_NAME}/")
-            if runtime.AGENT.name == "agy" and ecc.enabled(ENV):
-                pack = ecc.resolve(ENV)
-                if pack is not None:
-                    try:
-                        ecc.materialize_agy(pack, cwd)
-                        workspace._ensure_git_exclude(cwd, ".agents/")
-                    except Exception:
-                        log.warning("task %s: ECC materialisation failed", task_id, exc_info=True)
-            try:
-                inbound_atts = runtime.BOARD.sync_attachments_in(
-                    task_id, cwd / ATTACHMENTS_DIR_NAME, max_bytes=runtime.MAX_ATTACHMENT_BYTES
-                )
-            except Exception:
-                log.warning("task %s: syncing inbound attachments failed", task_id, exc_info=True)
-                inbound_atts = []
-            run_prompt = prompt
-            att_block = format_inbound_attachments(inbound_atts, host_cwd=cwd, agent_cwd=agent_cwd)
-            if att_block:
-                run_prompt = f"{prompt}\n\n{att_block}"
-
-            runtime.BOARD.move_to(task, BUCKET_DOING)
-            runtime.BOARD.remove_labels(task, lambda t: t == audit.AUDITED_LABEL)
-
-            subtask_thread.start()
-            try:
-                with tempfile.TemporaryDirectory() as tmp:
-                    creds_env, cred_errors = approvals.credentials_for(granted, tmp)
-                    extra_env = dict(creds_env)
-                    if repo_ctx and SHARE_CARGO_TARGET and (cwd / "Cargo.toml").exists():
-                        extra_env.setdefault("CARGO_TARGET_DIR", str(repo_ctx["repo_path"] / "target"))
-                    orch = is_orchestrator(task)
-                    result = runtime.AGENT.run_task(
-                        task=task,
-                        session_id=session_id,
-                        prompt=run_prompt,
-                        system_instructions=prompt_build.system_prompt(
-                            task,
-                            granted,
-                            cwd,
-                            repo_ctx=repo_ctx,
-                            plan_only=plan_only,
-                            agent_cwd=agent_cwd,
-                            orchestrator=orch,
-                        ),
-                        resume=resume,
-                        cwd=cwd,
-                        env_extra=extra_env,
-                        on_progress=progress,
-                        on_session_id=on_session_id,
-                        log_dir=runtime.LOGS_DIR,
-                        timeout=RUN_TIMEOUT,
-                        procs=runtime._procs,
-                        on_subtask=on_subtask,
-                        model_override=ORCHESTRATOR_MODEL if orch else None,
-                    )
-            finally:
-                subtask_q.put(None)
-                subtask_thread.join(timeout=10)
-            if result.session_id and not attached_session_id and new_session:
-                on_session_id(result.session_id)
-            if result.model:
-                model_lbl = f"{MODEL_LABEL_PREFIX}{result.model}"
-                if model_lbl not in task.label_titles:
-                    try:
-                        runtime.BOARD.add_label(task_id, model_lbl, MODEL_LABEL_COLOR)
-                        log.info("task %s: attached model label %s", task_id, model_lbl)
-                    except Exception:
-                        log.warning("task %s: attaching model label %s failed", task_id, model_lbl, exc_info=True)
-
-            reply, status = split_status(result.text)
-            if ecc.enabled(ENV):
-                used: list[str] = []
-                sid = result.session_id or attached_session_id or session_id or ""
-                if sid:
-                    try:
-                        used = runtime.AGENT.extract_skills_used(sid, runtime.LOGS_DIR, task_id=task.id)
-                    except Exception:
-                        used = []
-                used = filter_ecc_skills_used(used, ecc.resolve(ENV))
-                reply += ecc_skills_footer(used)
-            if plan_only and status != "DONE":
-                status = "NEEDS_INPUT"
-            if result.is_error:
-                status = "NEEDS_INPUT"
-            if cred_errors:
-                reply += "\n\n⚠️ Some granted access could not be provided:\n" + "\n".join(
-                    f"- {e}" for e in cred_errors
-                )
-        except subprocess.TimeoutExpired:
-            reply = f"⚠️ Timed out after {RUN_TIMEOUT // 60} minutes. Comment again to continue."
-        except Exception as e:
-            log.exception("task %s failed", task_id)
-            reply = f"⚠️ Bridge error: `{e}`"
-
-        if runtime.FORCE.is_set():
-            status = "NEEDS_INPUT"
-            reply = (
-                "⚠️ _Interrupted: the bridge was stopped during this run. Work in the workspace "
-                "was preserved. Comment to continue._"
-            )
-
-        if cwd is not None:
-            if repo_ctx and repo_ctx.get("multi_repo"):
-                sub_parts: list[str] = []
-                for r in repo_ctx.get("repos") or []:
-                    wt = r["worktree"]
-                    br = workspace.git(wt, "rev-parse", "--abbrev-ref", "HEAD") or r["branch"]
-                    hd = workspace.git(wt, "rev-parse", "--short", "HEAD")
-                    dirty = bool(workspace.git(wt, "status", "--porcelain"))
-                    base_hd = workspace.git(wt, "rev-parse", "--short", r["base_ref"])
-                    if dirty or (hd and base_hd and hd != base_hd):
-                        tag = f"`{r['name']}` (`{br}`" + (f" · `{hd}`" if hd else "") + (", dirty" if dirty else "") + ")"
-                        sub_parts.append(tag)
-                if sub_parts:
-                    git_footer = f"workdir `{repo_ctx['name']}` · " + " · ".join(sub_parts)
-                else:
-                    git_footer = f"workdir `{repo_ctx['name']}` · branch `{repo_ctx['branch']}`"
-            elif repo_ctx:
-                branch = workspace.git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or repo_ctx["branch"]
-                head = workspace.git(cwd, "rev-parse", "--short", "HEAD")
-                dirty = bool(workspace.git(cwd, "status", "--porcelain"))
-                parts = [f"repo `{repo_ctx['name']}`", f"branch `{branch}`"]
-                if head:
-                    parts.append(f"HEAD `{head}`")
-                if dirty:
-                    parts.append("uncommitted changes present")
-                git_footer = " · ".join(parts)
-            else:
-                commit = workspace.commit_run(cwd, f"run: {prompt.splitlines()[0][:72]}")
-                if commit:
-                    git_footer = f"commit `{commit}`"
-    finally:
-        runtime.RUN_SLOTS.release()
-        runtime.BOARD.remove_labels(
-            runtime.BOARD.get_task(task_id),
-            lambda t: t.startswith(task_model.ACCESS_PREFIX + "aws-elevated:"),
-        )
-
-    if runtime.FORCE.is_set():
-        if git_footer:
-            reply += f"\n\n*{git_footer}*"
-        runtime.BOARD.publish(task_id, placeholder.id, reply)
-        runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-        log.info("task %s: interrupted by forced stop (%s)", task_id, git_footer)
-        return
-
-    requested: list[str] = []
-    access_footer = ""
-    m = ACCESS_REQUEST_RE.search(reply)
-    if m:
-        items, errors = [], []
-        for raw in m.group(1).split(","):
-            item, err = approvals.normalize_access_item(raw)
-            (errors.append(err) if err else items.append(item))
-        reply = ACCESS_REQUEST_RE.sub("", reply).rstrip()
-        if items:
-            status = "NEEDS_INPUT"
-            requested = items
-            access_footer += approvals.access_request_block(task_id, placeholder.id, items)
-        if errors:
-            access_footer += "\n\n_Requests the bridge can't grant: " + "; ".join(errors) + "_"
-
-    reply, checklists = extract_checklists(reply)
-    for cl_name, cl_items in checklists:
-        try:
-            if _is_reserved_checklist(cl_name):
-                runtime.BOARD.sync_checklist(task_id, cl_name, cl_items)
-                log.info("task %s: appended to reserved checklist %r (%d items)", task_id, cl_name, len(cl_items))
-            else:
-                runtime.BOARD.sync_checklist(task_id, cl_name, cl_items, replace=True)
-                log.info("task %s: synced checklist %r (%d items)", task_id, cl_name, len(cl_items))
-        except Exception:
-            log.exception("task %s: syncing checklist %r failed", task_id, cl_name)
-
-    reply, attach_specs = extract_attachments(reply)
-    uploaded_atts: list[dict[str, Any]] = []
-    attach_footer = ""
-    if attach_specs and cwd is not None:
-        uploaded_names: list[str] = []
-        attach_errors: list[str] = []
-        eff_sid = attached_session_id or session_id
-        for raw_path, disp_name in attach_specs:
-            resolved, err = resolve_attachable_path(
-                raw_path, cwd, session_id=eff_sid, agent_cwd=agent_cwd
-            )
-            if err or resolved is None:
-                attach_errors.append(err or f"`{raw_path}`: invalid")
-                continue
-            try:
-                att = runtime.BOARD.upload_attachment(task_id, resolved, name=disp_name)
-                if att:
-                    uploaded_names.append(att.name)
-                    uploaded_atts.append(
-                        {"name": att.name, "url": att.url, "is_image": att.is_image}
-                    )
-                    log.info("task %s: uploaded attachment %r (%s)", task_id, att.name, resolved)
-            except Exception as e:
-                log.exception("task %s: uploading attachment %s failed", task_id, resolved)
-                attach_errors.append(f"`{resolved.name}`: upload failed ({e})")
-        if uploaded_names:
-            attach_footer += "\n\n📎 Attached to card: " + ", ".join(f"`{n}`" for n in uploaded_names)
-        if attach_errors:
-            attach_footer += "\n\n⚠️ Could not attach: " + "; ".join(attach_errors)
-
-    reply, questions = extract_questions(reply)
-    if status == "NEEDS_INPUT" and not questions and not plan_only and not access_footer:
-        log.warning("task %s: NEEDS_INPUT report has no parsed QUESTIONS block", task_id)
-    mode_label = (
-        "plan-first" if plan_only else ("orchestrator" if is_orchestrator(task) else "direct")
-    )
-    report_url = ""
-    try:
-        save_report(
-            runtime.REPORTS_DIR,
-            {
-                "task_id": task_id,
-                "comment_id": placeholder.id,
-                "title": task.title,
-                "status": status,
-                "mode": mode_label,
-                "agent_name": runtime.AGENT.name,
-                "model": getattr(result, "model", "") if "result" in locals() else "",
-                "git_footer": git_footer,
-                "raw_markdown": reply,
-                "questions": questions,
-                "attachments": uploaded_atts,
-            },
-        )
-        report_url = report_link(APPROVAL_BASE, SECRET, task_id, placeholder.id)
-    except Exception:
-        log.exception("task %s: saving report failed", task_id)
-
-    planka_reply = (
-        format_planka_summary(reply, questions, report_url, status)
-        if report_url
-        else reply
-    )
-    if access_footer:
-        planka_reply += access_footer
-    if plan_only and status != "DONE" and not access_footer and not reply.startswith("⚠️"):
-        planka_reply += approvals.proceed_block(task_id, placeholder.id)
-    if attach_footer:
-        planka_reply += attach_footer
-    if git_footer:
-        planka_reply += f"\n\n*{git_footer}*"
-    # Keep fences balanced so appended footers aren't swallowed into an open code block.
-    planka_reply = ensure_balanced_fences(planka_reply)
-    runtime.BOARD.publish(task_id, placeholder.id, planka_reply)
-    reply = planka_reply
-
-    if repo_ctx and cwd is not None:
-        if repo_ctx.get("multi_repo"):
-            pr_targets = [(r["worktree"], r["branch"]) for r in repo_ctx.get("repos") or []]
-        else:
-            pr_targets = [(cwd, workspace.git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or repo_ctx["branch"])]
-        workspace.announce_pr_links(task_id, pr_targets)
-
-    if status == "DONE":
-        try:
-            if not runtime.BOARD.open_checklist_items(task_id, exclude_lists={SUBTASK_LIST_NAME}):
-                runtime.BOARD.complete_checklists(task_id, {SUBTASK_LIST_NAME})
-        except Exception:
-            log.warning("task %s: completing Subagents & Tasks checklist failed", task_id, exc_info=True)
-        try:
-            open_items = runtime.BOARD.open_checklist_items(task_id)
-        except Exception:
-            log.warning("task %s: reading checklist items failed", task_id, exc_info=True)
-            open_items = []
-        if open_items:
-            listing = "\n".join(f"- [ ] {name}" for name in open_items)
-            runtime.BOARD.post_comment(
-                task_id,
-                f"⏸️ Not moving to Pending: {len(open_items)} checklist item(s) still open:\n"
-                f"{listing}\n\nFinish them (or check them off) and comment to resume.",
-            )
-            runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-            notifications.notify(
-                task,
-                f"⏸️ {runtime.AGENT.name} reported DONE with {len(open_items)} open checklist item(s)",
-                first_paragraph(reply),
-            )
-        else:
-            # Never auto-move to Done: park in Pending for user review/deployment/manual close.
-            if not runtime.BOARD.move_to(task, BUCKET_PENDING):
-                runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-            notifications.notify(task, f"✅ {runtime.AGENT.name} ready in Pending", first_paragraph(reply))
-    else:
-        runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-        if requested:
-            notifications.notify(
-                task,
-                f"🔐 {runtime.AGENT.name} needs access: " + ", ".join(requested),
-                first_paragraph(reply),
-                [
-                    ("✅ Approve", approvals.access_link(task_id, placeholder.id, "approve", requested)),
-                    ("❌ Deny", approvals.access_link(task_id, placeholder.id, "deny", requested)),
-                ],
-            )
-        elif reply.startswith("⚠️"):
-            notifications.notify(task, f"⚠️ {runtime.AGENT.name} run failed", first_paragraph(reply))
-        else:
-            notifications.notify(task, f"❓ {runtime.AGENT.name} needs your input", first_paragraph(reply))
-
-    log.info("task %s: finished, status %s (%s)", task_id, status, git_footer)
+# Queue workers dispatch through `runner.handle`; bind it at import time so the
+# reconcile loop and webhooks can enqueue before/after startup.
+jobs.configure(runner.handle)
 
 
 # ---------- HTTP server (webhooks + access approval pages) ----------
@@ -1505,7 +1013,7 @@ def recover_interrupted() -> None:
 
 
 def needs_work(task: Task) -> bool:
-    if is_parked_in_backlog(task):
+    if runner.is_parked_in_backlog(task):
         return False
     session_id = session_of(task)
     if session_id is None:

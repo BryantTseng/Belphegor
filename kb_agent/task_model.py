@@ -175,6 +175,36 @@ def is_orchestrator(
     return just_do_it_label.lower() not in low
 
 
+# Workspace-mode labels that also require a repo/workdir selection.
+WORKTREE_LABEL = "worktree"
+INPLACE_LABEL = "in-place"
+
+
+def needs_intake(
+    task: Task,
+    *,
+    require_intake: bool,
+    session_of: Callable[[Task], str | None],
+    workspace_mode_of: Callable[[Task], str | None],
+    resolve_workdir: Callable[[Task], tuple[str | None, list]],
+) -> bool:
+    """Return True only when a new card's workspace cannot be inferred."""
+    if not require_intake or task.done or session_of(task) is not None:
+        return False
+    ws = workspace_mode_of(task)
+    if ws is None:
+        return True
+    # If worktree/in-place was picked, a repo or workdir must also be selected
+    if ws in (WORKTREE_LABEL, INPLACE_LABEL):
+        try:
+            wname, wrepos = resolve_workdir(task)
+        except RuntimeError:
+            return True
+        if not wname or not wrepos:
+            return True
+    return False
+
+
 def has_intake_comment(
     comments: list[Comment],
     *,
