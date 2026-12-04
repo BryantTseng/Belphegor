@@ -14,7 +14,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { addComment, createCard, getBoard, getBoards, moveCard, queryKeys } from "./api";
 import type { BoardData, BoardViewMode, Card, CardStatusFilter } from "./types";
 import { BoardColumn } from "./components/BoardColumn";
-import { CardTile } from "./components/CardTile";
+import { CardTileView } from "./components/CardTile";
 import { CommandPalette } from "./components/CommandPalette";
 import { ListView } from "./components/ListView";
 import { NewCardModal } from "./components/NewCardModal";
@@ -74,7 +74,22 @@ export function BoardPage() {
     staleTime: 30_000,
   });
 
-  const effectiveBoardId = boardId ?? boardsQuery.data?.boards[0]?.id ?? null;
+  const loadedBoards = boardsQuery.data?.boards;
+
+  // A persisted id can point at a board that was deleted/renamed. Never let it
+  // drive a board query (and a 404 error screen): fall back to the first board.
+  const effectiveBoardId = useMemo(() => {
+    const boards = loadedBoards ?? [];
+    if (boards.length === 0) return null;
+    if (boardId && boards.some((summary) => summary.id === boardId)) return boardId;
+    return boards[0].id;
+  }, [boardId, loadedBoards]);
+
+  useEffect(() => {
+    if (!effectiveBoardId || boardId === effectiveBoardId) return;
+    setBoardId(effectiveBoardId);
+    writeBoardPref(effectiveBoardId);
+  }, [effectiveBoardId, boardId]);
 
   const boardQuery = useQuery({
     queryKey: queryKeys.board(effectiveBoardId ?? ""),
@@ -86,7 +101,7 @@ export function BoardPage() {
   // Sidebar liveness: each non-active board gets a light poll so its live dot
   // is honest. The current board is already covered by boardQuery (2s/15s).
   const livenessQueries = useQueries({
-    queries: (boardsQuery.data?.boards ?? [])
+    queries: (loadedBoards ?? [])
       .filter((summary) => summary.id !== effectiveBoardId)
       .map((summary) => ({
         queryKey: queryKeys.board(summary.id),
@@ -108,6 +123,7 @@ export function BoardPage() {
   }, [board, effectiveBoardId, livenessQueries]);
 
   const selectBoard = (id: string) => {
+    if (id !== effectiveBoardId) setCardHash(null);
     setBoardId(id);
     writeBoardPref(id);
     setSidebarOpen(false);
@@ -364,7 +380,7 @@ export function BoardPage() {
               ))}
             </div>
             <DragOverlay>
-              {activeDragCard ? <CardTile card={activeDragCard} onOpen={() => undefined} overlay /> : null}
+              {activeDragCard ? <CardTileView card={activeDragCard} onOpen={() => undefined} overlay /> : null}
             </DragOverlay>
           </DndContext>
         ) : (

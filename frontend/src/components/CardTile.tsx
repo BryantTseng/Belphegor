@@ -1,14 +1,18 @@
+import type { CSSProperties, HTMLAttributes } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { Card } from "../types";
 import { cardRef, isActiveHighLevel } from "../utils";
 import { LabelChip, Spinner } from "./Shared";
 
-interface Props {
+interface CardTileViewProps {
   card: Card;
   onOpen: (cardId: string) => void;
-  dragging?: boolean;
   overlay?: boolean;
+  nodeRef?: (element: HTMLElement | null) => void;
+  dragHandleRef?: (element: HTMLButtonElement | null) => void;
+  dragHandleProps?: HTMLAttributes<HTMLButtonElement>;
+  style?: CSSProperties;
 }
 
 function GripIcon() {
@@ -24,15 +28,19 @@ function GripIcon() {
   );
 }
 
-export function CardTile({ card, onOpen, dragging, overlay }: Props) {
-  const sortable = useSortable({ id: card.id, data: { type: "card", listId: card.list_id } });
-  const style = overlay
-    ? undefined
-    : {
-        transform: CSS.Transform.toString(sortable.transform),
-        transition: sortable.transition,
-        opacity: dragging ? 0.35 : 1,
-      };
+/**
+ * Presentational card. Never calls dnd-kit hooks, so it is safe inside
+ * DragOverlay (which must not register a second sortable with the same id).
+ */
+export function CardTileView({
+  card,
+  onOpen,
+  overlay,
+  nodeRef,
+  dragHandleRef,
+  dragHandleProps,
+  style,
+}: CardTileViewProps) {
   const labels = card.labels ?? [];
   const checklistTotal = card.checklist_total ?? card.checklist_count ?? null;
   const checklistDone = card.checklist_done ?? null;
@@ -42,7 +50,7 @@ export function CardTile({ card, onOpen, dragging, overlay }: Props) {
 
   return (
     <article
-      ref={overlay ? undefined : sortable.setNodeRef}
+      ref={nodeRef}
       style={style}
       className={`kb-card${active ? " kb-card-active" : ""}${overlay ? " kb-card-overlay" : ""}`}
       aria-label={`Card #${ref}: ${card.title}`}
@@ -92,9 +100,8 @@ export function CardTile({ card, onOpen, dragging, overlay }: Props) {
         <button
           type="button"
           className="kb-drag-handle"
-          ref={sortable.setActivatorNodeRef}
-          {...sortable.attributes}
-          {...sortable.listeners}
+          ref={dragHandleRef}
+          {...dragHandleProps}
           aria-label={`Drag card ${card.title}`}
           title="Drag card"
         >
@@ -102,5 +109,40 @@ export function CardTile({ card, onOpen, dragging, overlay }: Props) {
         </button>
       </div>
     </article>
+  );
+}
+
+interface Props {
+  card: Card;
+  onOpen: (cardId: string) => void;
+  dragging?: boolean;
+  overlay?: boolean;
+}
+
+/** Sortable wrapper used inside board columns. */
+export function CardTile({ card, onOpen, dragging, overlay }: Props) {
+  const sortable = useSortable({ id: card.id, data: { type: "card", listId: card.list_id } });
+  const style = overlay
+    ? undefined
+    : {
+        transform: CSS.Transform.toString(sortable.transform),
+        transition: sortable.transition,
+        opacity: dragging ? 0.35 : 1,
+      };
+  const dragHandleProps: HTMLAttributes<HTMLButtonElement> = {
+    ...sortable.attributes,
+    ...sortable.listeners,
+  };
+
+  return (
+    <CardTileView
+      card={card}
+      onOpen={onOpen}
+      nodeRef={overlay ? undefined : sortable.setNodeRef}
+      dragHandleRef={overlay ? undefined : sortable.setActivatorNodeRef}
+      dragHandleProps={overlay ? undefined : dragHandleProps}
+      style={style}
+      overlay={overlay}
+    />
   );
 }
