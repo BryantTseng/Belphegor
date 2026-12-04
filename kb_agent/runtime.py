@@ -141,9 +141,9 @@ _active: dict[str, str] = {}  # task id -> "run" / "audit"
 _active_lock = threading.Lock()
 _procs: set = set()
 
-# Bound at startup by bridge.main(); kept as None so helper code that inspects
-# the provider (e.g. system_prompt before a run) behaves like the old unbound
-# module globals did.
+# Bound at startup by kb_agent.main.main(); kept as None so helper code that
+# inspects the provider (e.g. system_prompt before a run) behaves like the old
+# unbound module globals did.
 BOARD: BoardProvider | None = None
 AGENT: AgentProvider | None = None
 

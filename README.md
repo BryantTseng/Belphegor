@@ -54,7 +54,7 @@ Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT
 - **Long Runs & Skills:** Default `KB_RUN_TIMEOUT=3600` (60 min) with slash-commands/skills enabled by default so heavy Rust builds, ephemeral Docker Postgres integration tests, and multi-agent swarm reviews finish cleanly.
 - **Explicit Access Grants:** The agent never gets `gh`, AWS, or Azure credentials by default. It requests them with `ACCESS_REQUEST: <items>`, and the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served on `http://localhost:8787/access?...`. Approving attaches `access:<item>` and injects credentials for the run (`aws-elevated:*` is removed after one run).
 - **Board as Source of Truth:** On startup and every 60 seconds, the bridge reconciles all `agy`-labelled cards, recovers interrupted placeholders, and catches any comments posted while offline.
-- **Auto-Reload & Graceful Stop:** Editing `bridge.py`, `ui.py`, `settings_schema.py`, `providers/*.py`, `tools/*.py`, or `console/**/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
+- **Auto-Reload & Graceful Stop:** Editing `bridge.py`, `ui.py`, `settings_schema.py`, `version.py`, `kb_agent/**/*.py`, `providers/*.py`, `tools/*.py`, or `console/**/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
 
 ---
 
@@ -64,7 +64,26 @@ Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT
 kb-agent/
 ├── README.md                 # This setup plan & runbook
 ├── AGENTS.md                 # Operational guardrails (symlinked as CLAUDE.md & GEMINI.md)
-├── bridge.py                 # Core orchestrator (uv PEP 723 script)
+├── bridge.py                 # Thin uv PEP 723 entrypoint + compat re-exports
+├── kb_agent/                 # Extracted implementation package
+│   ├── runtime.py            # Config snapshot + mutable process state
+│   ├── task_model.py         # Task/session classification helpers
+│   ├── workspace.py          # Repo discovery, git, task workspaces/worktrees
+│   ├── agent_output.py       # Agent reply/checklist/attachment parsing
+│   ├── prompt_build.py       # Task/system prompt assembly
+│   ├── overview.py           # Board/task overview endpoints + board creation
+│   ├── notifications.py      # Desktop notifications
+│   ├── jobs.py               # Run slots, per-task queueing, job cleanup
+│   ├── audit.py              # Read-only auditor (dossier + verification run)
+│   ├── approvals.py          # Signed access/proceed approval links
+│   ├── intake.py             # Pre-run setup form + default labels
+│   ├── runner.py             # Task dispatch + agent run loop
+│   ├── reports.py            # Saved report page + Q&A handling
+│   ├── lifecycle.py          # Recovery, reconcile loop, force stop
+│   ├── main.py               # uv entrypoint: providers, servers, signals, reload
+│   └── web/                  # HTTP layer
+│       ├── server.py         # Console/webhooks/approval routes + Planka proxy
+│       └── proxy.py          # Auth proxy for containerized providers
 ├── ui.py                     # Web UI backend helpers (settings, pricing, logs, tasks) + console back-compat
 ├── report_ui.py              # Report rendering + Q&A helpers
 ├── console/                  # Multi-page web console (stdlib static handler, no build step)
