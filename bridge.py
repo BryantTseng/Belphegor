@@ -21,8 +21,6 @@ Architecture:
 from __future__ import annotations
 
 import ast
-import hashlib
-import hmac
 import html
 import http.client
 import json
@@ -30,7 +28,6 @@ import logging
 import os
 import queue
 import re
-import shutil
 import signal
 import socket
 import ssl
@@ -50,12 +47,11 @@ from planka_stack import PLANKA_HOST, PLANKA_PORT, bring_up as bring_up_planka, 
 from providers import (
     Comment,
     Task,
-    format_usage_summary,
     is_valid_proxy_token,
     load_agent_provider,
     load_board_provider,
 )
-from tools import describe_access_tools, load_access_tools
+from tools import describe_access_tools
 from report_ui import (
     ensure_balanced_fences,
     extract_questions,
@@ -69,7 +65,7 @@ from report_ui import (
 )
 import prompts
 import ecc
-from kb_agent import agent_output, jobs, notifications, overview, prompt_build, task_model, workspace
+from kb_agent import agent_output, approvals, audit, intake, jobs, notifications, overview, prompt_build, task_model, workspace
 from kb_agent.agent_output import (
     ACCESS_REQUEST_RE,
     ATTACHMENTS_DIR_NAME,
@@ -212,9 +208,55 @@ NOTIFY_MODE = notifications.NOTIFY_MODE
 notifications_enabled = notifications.notifications_enabled
 notify = notifications.notify
 
-# Slot acquisition / job cleanup live in kb_agent.jobs.
+# Slot acquisition / queueing / job cleanup live in kb_agent.jobs.
 acquire_slot = jobs.acquire_slot
 finish_job = jobs.finish_job
+enqueue = jobs.enqueue
+is_busy = jobs.is_busy
+
+# The auditor lives in kb_agent.audit; re-export so `bridge.<name>` keeps resolving.
+AUDITED_LABEL = audit.AUDITED_LABEL
+AUDITED_COLOR = audit.AUDITED_COLOR
+FLAG_PREFIX = audit.FLAG_PREFIX
+FLAG_COLOR = audit.FLAG_COLOR
+FLAGS = audit.FLAGS
+DOSSIER_LIMIT = audit.DOSSIER_LIMIT
+DIFF_LIMIT = audit.DIFF_LIMIT
+VERDICT_RE = audit.VERDICT_RE
+audit_base = audit.audit_base
+build_dossier = audit.build_dossier
+maybe_audit = audit.maybe_audit
+audit_task = audit.audit_task
+
+# Signed access/proceed approvals live in kb_agent.approvals.
+ACCESS_PREFIX = task_model.ACCESS_PREFIX
+ACCESS_COLOR = approvals.ACCESS_COLOR
+ACCESS_REQUEST_HEAD = approvals.ACCESS_REQUEST_HEAD
+APPROVE_RE = approvals.APPROVE_RE
+APPROVAL_BASE = approvals.APPROVAL_BASE
+normalize_access_item = approvals.normalize_access_item
+apply_access_decisions = approvals.apply_access_decisions
+sign_access = approvals.sign_access
+access_link = approvals.access_link
+access_request_block = approvals.access_request_block
+request_still_open = approvals.request_still_open
+access_page = approvals.access_page
+handle_access_click = approvals.handle_access_click
+sign_proceed = approvals.sign_proceed
+proceed_block = approvals.proceed_block
+handle_proceed_click = approvals.handle_proceed_click
+credentials_for = approvals.credentials_for
+
+# Pre-run intake lives in kb_agent.intake.
+LABEL_COLORS = intake.LABEL_COLORS
+reconcile_default_labels = intake.reconcile_default_labels
+sign_setup = intake.sign_setup
+setup_link = intake.setup_link
+intake_comment_text = intake.intake_comment_text
+apply_intake_selection = intake.apply_intake_selection
+apply_intake_reply = intake.apply_intake_reply
+_guess_repo_from_text = intake._guess_repo_from_text
+handle_setup_click = intake.handle_setup_click
 
 
 log = logging.getLogger("bridge")
@@ -237,7 +279,7 @@ def wants_audit(task: Task) -> bool:
     return task_model.wants_audit(
         task,
         current_bucket=lambda: runtime.BOARD.current_bucket(task),
-        audited_label=AUDITED_LABEL,
+        audited_label=audit.AUDITED_LABEL,
         auditing_bucket=BUCKET_AUDITING,
     )
 
@@ -346,544 +388,6 @@ def format_inbound_attachments(
     )
 
 
-# ---------- access grants (approved by user in comments or confirm page) ----------
-
-ACCESS_PREFIX = "access:"
-ACCESS_COLOR = "7e57c2"
-ACCESS_REQUEST_HEAD = "🔐 Access requested:"
-APPROVE_RE = re.compile(r"^\s*(approve|deny)\b(.*)$", re.I | re.S)
-
-
-def normalize_access_item(item: str) -> tuple[str | None, str | None]:
-    item = item.strip().strip("`").lower()
-    kind, sep, variant = item.partition(":")
-    tool = load_access_tools(ENV).get(kind)
-    if tool is None:
-        return None, f"`{item}`: unknown or disabled access type"
-    if sep and not variant:
-        return None, f"`{item}`: needs a profile, e.g. `{kind}:<profile>`"
-    if err := tool.validate(variant):
-        return None, f"`{item}`: {err}"
-    return item, None
-
-
-def granted_access(task: Task) -> list[str]:
-    return task_model.granted_access(task)
-
-
-def latest_access_request(comments: list[Comment]) -> list[str]:
-    return task_model.latest_access_request(
-        comments, is_from_bot=runtime.BOARD.is_from_bot, marker=ACCESS_REQUEST_HEAD
-    )
-
-
-def apply_access_decisions(task: Task, comments: list[Comment], pending: list[str]) -> list[str]:
-    notes: list[str] = []
-    for text in pending:
-        m = APPROVE_RE.match(text)
-        if not m:
-            continue
-        action, rest = m.group(1).lower(), m.group(2)
-        items = [i for i in re.split(r"[,\s]+", rest.strip()) if i] or latest_access_request(comments)
-        if action == "deny":
-            notes.append(
-                f"The user DENIED access: {', '.join(items) or 'the request'}. "
-                "Continue without it or explain what you can't do."
-            )
-            continue
-        granted, errors = [], []
-        for raw in items:
-            item, err = normalize_access_item(raw)
-            if err:
-                errors.append(err)
-            else:
-                runtime.BOARD.add_label(task.id, ACCESS_PREFIX + item, ACCESS_COLOR)
-                granted.append(item)
-        if granted:
-            notes.append(f"The user APPROVED access: {', '.join(granted)}. It is available in this run.")
-        if errors:
-            notes.append("These approvals were rejected by the bridge: " + "; ".join(errors))
-        log.info("task %s: access granted %s, rejected %s", task.id, granted, errors)
-    return notes
-
-
-APPROVAL_BASE = ENV.get("KB_APPROVAL_BASE") or ENV.get("KB_PUBLIC_URL", f"http://localhost:{PORT}")
-
-
-def sign_access(task_id: str, request_comment_id: str, action: str, items: list[str]) -> str:
-    msg = f"{task_id}|{request_comment_id}|{action}|{','.join(items)}"
-    return hmac.new(SECRET.encode(), msg.encode(), hashlib.sha256).hexdigest()[:32]
-
-
-def access_link(task_id: str, request_comment_id: str, action: str, items: list[str]) -> str:
-    q = urllib.parse.urlencode(
-        {
-            "t": task_id,
-            "c": request_comment_id,
-            "a": action,
-            "i": ",".join(items),
-            "s": sign_access(task_id, request_comment_id, action, items),
-        }
-    )
-    return f"{APPROVAL_BASE}/access?{q}"
-
-
-def access_request_block(task_id: str, request_comment_id: str, items: list[str]) -> str:
-    links = [f"[✅ Approve all]({access_link(task_id, request_comment_id, 'approve', items)})"]
-    if len(items) > 1:
-        links += [
-            f"[✅ Approve `{i}`]({access_link(task_id, request_comment_id, 'approve', [i])})"
-            for i in items
-        ]
-    links.append(f"[❌ Deny]({access_link(task_id, request_comment_id, 'deny', items)})")
-    return (
-        f"\n\n---\n**{ACCESS_REQUEST_HEAD}** {', '.join(f'`{i}`' for i in items)}\n\n"
-        + " · ".join(links)
-        + "\n\n*or reply `approve`, `approve <item>`, `deny`*"
-    )
-
-
-def request_still_open(task_id: str, request_comment_id: str) -> bool:
-    comments = runtime.BOARD.get_comments(task_id)
-    if not comments or comments[-1].id != request_comment_id:
-        return False
-    return ACCESS_REQUEST_HEAD in comments[-1].body_text
-
-
-def access_page(
-    title: str,
-    body: str,
-    button: str | None = None,
-    auto_close_url: str | None = None,
-) -> str:
-    form = (
-        f'<form method="post"><button type="submit">{html.escape(button)}</button></form>'
-        if button
-        else ""
-    )
-    script = ""
-    if auto_close_url:
-        script = (
-            "<script>setTimeout(() => {"
-            " try { window.close(); } catch (_) {}"
-            f" setTimeout(() => {{ if (!window.closed) location.replace({json.dumps(auto_close_url)}); }}, 250);"
-            "}, 350);</script>"
-        )
-    return f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>{html.escape(title)}</title>
-<style>body{{font:16px system-ui;background:#1e2230;color:#e6e6e6;display:grid;place-items:center;
-min-height:90vh;margin:0}}main{{max-width:28rem;padding:2rem;background:#272c3b;border-radius:12px}}
-button{{font:inherit;padding:.6rem 1.2rem;border:0;border-radius:8px;background:#4f7cff;color:#fff;
-cursor:pointer}}a{{color:#8fb0ff}}code{{background:#11141c;padding:.1rem .3rem;border-radius:4px}}</style>
-<main><h2>{html.escape(title)}</h2>{body}{form}</main>{script}"""
-
-
-def handle_access_click(method: str, query: str) -> tuple[int, str]:
-    q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
-    try:
-        task_id, comment_id, action = q["t"], q["c"], q["a"]
-        items = [i for i in q.get("i", "").split(",") if i]
-    except KeyError:
-        return 400, access_page("Bad link", "<p>This link is malformed.</p>")
-
-    expected = sign_access(task_id, comment_id, action, items)
-    if action not in ("approve", "deny") or not hmac.compare_digest(q.get("s", ""), expected):
-        return 403, access_page("Invalid link", "<p>This link's signature doesn't match.</p>")
-
-    back = f'<p><a href="{runtime.BOARD.task_url(task_id)}">Back to the task</a></p>'
-    if not request_still_open(task_id, comment_id):
-        return 409, access_page(
-            "Already answered",
-            "<p>This request was already answered or superseded.</p>" + back,
-        )
-
-    what = ", ".join(f"<code>{html.escape(i)}</code>" for i in items)
-    if method == "GET":
-        verb = "Grant" if action == "approve" else "Deny"
-        return 200, access_page(
-            f"{verb} access for task #{task_id}?",
-            f"<p>{verb} {what} to {html.escape(runtime.AGENT.name)} for this task.</p>",
-            button=f"{verb} access",
-        )
-
-    runtime.BOARD.post_user_comment(task_id, f"{action} {' '.join(items)}")
-    enqueue(task_id)  # also kick immediately in case board is polling-only
-    done = "Approved" if action == "approve" else "Denied"
-    return 200, access_page(
-        f"{done}: {', '.join(items)}",
-        "<p>The agent will continue shortly. Returning to card…</p>" + back,
-        auto_close_url=runtime.BOARD.task_url(task_id),
-    )
-
-
-def sign_proceed(task_id: str, plan_comment_id: str) -> str:
-    msg = f"{task_id}|{plan_comment_id}|proceed"
-    return hmac.new(SECRET.encode(), msg.encode(), hashlib.sha256).hexdigest()[:32]
-
-
-def proceed_block(task_id: str, plan_comment_id: str) -> str:
-    q = urllib.parse.urlencode(
-        {"t": task_id, "c": plan_comment_id, "s": sign_proceed(task_id, plan_comment_id)}
-    )
-    return (
-        f"\n\n---\n**Ready to implement?** [🚀 Do it]({APPROVAL_BASE}/proceed?{q})\n\n"
-        "*or reply `do it`*"
-    )
-
-
-def handle_proceed_click(method: str, query: str) -> tuple[int, str]:
-    q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
-    try:
-        task_id, comment_id = q["t"], q["c"]
-    except KeyError:
-        return 400, access_page("Bad link", "<p>This link is malformed.</p>")
-
-    if not hmac.compare_digest(q.get("s", ""), sign_proceed(task_id, comment_id)):
-        return 403, access_page("Invalid link", "<p>This link's signature doesn't match.</p>")
-
-    back = f'<p><a href="{runtime.BOARD.task_url(task_id)}">Back to the task</a></p>'
-    comments = runtime.BOARD.get_comments(task_id)
-    if not comments or comments[-1].id != comment_id:
-        return 409, access_page(
-            "Already answered",
-            "<p>This spec was already answered or superseded.</p>" + back,
-        )
-
-    if method == "GET":
-        return 200, access_page(
-            f"Implement task #{task_id}?",
-            f"<p>{html.escape(runtime.AGENT.name)} will exit plan-only mode and implement the spec.</p>",
-            button="Do it",
-        )
-
-    runtime.BOARD.post_user_comment(task_id, "do it")
-    enqueue(task_id)
-    return 200, access_page(
-        "Starting implementation",
-        "<p>The agent will start implementing shortly. Returning to card…</p>" + back,
-        auto_close_url=runtime.BOARD.task_url(task_id),
-    )
-
-
-# ---------- pre-run intake (workspace mode + plan-first/direct) ----------
-
-LABEL_COLORS = {
-    WORKTREE_LABEL: "4f7cff",
-    INPLACE_LABEL: "fb8c00",
-    SCRATCH_LABEL: "9e9e9e",
-    PLAN_FIRST_LABEL: "fbc02d",
-    DIRECT_LABEL: "43a047",
-    ORCHESTRATOR_LABEL: "7e57c2",
-    JUST_DO_IT_LABEL: "ad1457",
-}
-
-
-def reconcile_default_labels(task: Task) -> Task:
-    """Make a new card's visible labels match its effective mode.
-
-    Default cards get `plan-first` + `orchestrator`; explicit `direct` keeps
-    `orchestrator` on; `just-do-it` drops both and adds `direct` (+ `worktree`
-    when a repo is resolvable).
-    """
-    task = runtime.BOARD.get_task(task.id)
-    low = {l.strip().lower() for l in task.label_titles}
-    if is_orchestrator(task):
-        if ORCHESTRATOR_LABEL.lower() not in low:
-            runtime.BOARD.add_label(task.id, ORCHESTRATOR_LABEL, LABEL_COLORS[ORCHESTRATOR_LABEL])
-    else:
-        runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() == ORCHESTRATOR_LABEL.lower())
-    if execution_mode_of(task) == DIRECT_LABEL:
-        runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() == PLAN_FIRST_LABEL.lower())
-        if DIRECT_LABEL not in low:
-            runtime.BOARD.add_label(task.id, DIRECT_LABEL, LABEL_COLORS[DIRECT_LABEL])
-    elif PLAN_FIRST_LABEL.lower() not in low:
-        runtime.BOARD.add_label(task.id, PLAN_FIRST_LABEL, LABEL_COLORS[PLAN_FIRST_LABEL])
-    if (
-        JUST_DO_IT_LABEL.lower() in low
-        and WORKTREE_LABEL not in low
-        and workspace.workspace_mode_of(task) == WORKTREE_LABEL
-    ):
-        runtime.BOARD.add_label(task.id, WORKTREE_LABEL, LABEL_COLORS[WORKTREE_LABEL])
-    return runtime.BOARD.get_task(task.id)
-
-
-def sign_setup(task_id: str) -> str:
-    return hmac.new(SECRET.encode(), f"setup|{task_id}".encode(), hashlib.sha256).hexdigest()[:32]
-
-
-def setup_link(task_id: str) -> str:
-    q = urllib.parse.urlencode({"t": task_id, "s": sign_setup(task_id)})
-    return f"{APPROVAL_BASE}/setup?{q}"
-
-
-def intake_comment_text(task: Task) -> str:
-    board_name = (task.project_name or "").strip()
-    target_hint = ""
-    if board_name:
-        workdirs = workspace.discover_workdirs()
-        bkey = board_name.lower()
-        if bkey in workdirs:
-            subs = workdirs[bkey]
-            if len(subs) == 1:
-                target_hint = f"- **Board Target:** `{board_name}` → repo `{bkey}` (`worktree`)\n"
-            else:
-                names = ", ".join(f"`{n}`" for n, _ in subs)
-                target_hint = f"- **Board Target:** `{board_name}` → workdir `{bkey}` ({names}, `worktree`)\n"
-        else:
-            target_hint = f"- **Board Target:** `{board_name}` → standalone `scratch` folder\n"
-    repos = sorted(workspace.discover_repos())
-    repo_examples = ", ".join(f"`{r}`" for r in repos[:6]) or "`<repo>`"
-    if len(repos) > 6:
-        repo_examples += f" (+{len(repos) - 6} more)"
-    body = prompts.render(
-        "intake.body",
-        {
-            "agent": runtime.AGENT.name,
-            "setup_link": setup_link(task.id),
-            "target_hint": target_hint,
-            "plan_label": PLAN_FIRST_LABEL,
-            "orchestrator_label": ORCHESTRATOR_LABEL,
-            "just_do_it_label": JUST_DO_IT_LABEL,
-            "direct_label": DIRECT_LABEL,
-            "repo_examples": repo_examples,
-        },
-        env=ENV,
-    )
-    return f"### {INTAKE_HEAD}\n\n" + body
-
-
-def apply_intake_selection(
-    task: Task,
-    repo_choice: str,
-    custom_path: str,
-) -> str:
-    """Apply the chosen target (repo worktree or scratch) plus default mode labels."""
-    repos = workspace.discover_repos()
-    runtime.BOARD.remove_labels(
-        task,
-        lambda t: t.strip().lower()
-        in (
-            WORKTREE_LABEL,
-            INPLACE_LABEL,
-            SCRATCH_LABEL,
-            PLAN_FIRST_LABEL.lower(),
-            DIRECT_LABEL,
-            ORCHESTRATOR_LABEL.lower(),
-        )
-        or t.strip().lower().startswith(REPO_LABEL_PREFIX),
-    )
-
-    custom_path = (custom_path or "").strip()
-    repo_choice = (repo_choice or "").strip().lower()
-
-    if custom_path:
-        p = Path(custom_path).expanduser().resolve()
-        if not (p.is_dir() and (p / ".git").exists()):
-            raise ValueError(f"Custom path is not a git repository: {custom_path}")
-        # Use short name if it lives in discover_repos, else full path
-        matched = next((k for k, v in repos.items() if v == p), None)
-        label_val = matched if matched else str(p)
-        runtime.BOARD.add_label(task.id, f"{REPO_LABEL_PREFIX}{label_val}", "1e88e5")
-        runtime.BOARD.add_label(task.id, WORKTREE_LABEL, LABEL_COLORS[WORKTREE_LABEL])
-        ws_desc = f"{p.name} ({WORKTREE_LABEL})"
-    elif not repo_choice or repo_choice == SCRATCH_LABEL:
-        runtime.BOARD.add_label(task.id, SCRATCH_LABEL, LABEL_COLORS[SCRATCH_LABEL])
-        ws_desc = "scratch"
-    else:
-        if repo_choice not in repos:
-            raise ValueError(f"Unknown repository: {repo_choice!r}")
-        runtime.BOARD.add_label(task.id, f"{REPO_LABEL_PREFIX}{repo_choice}", "1e88e5")
-        runtime.BOARD.add_label(task.id, WORKTREE_LABEL, LABEL_COLORS[WORKTREE_LABEL])
-        ws_desc = f"{repo_choice} ({WORKTREE_LABEL})"
-
-    task = reconcile_default_labels(task)
-    mode = execution_mode_of(task)
-    orch = f" · {ORCHESTRATOR_LABEL}" if is_orchestrator(task) else ""
-    return f"{ws_desc} · {mode}{orch}"
-
-
-def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
-    """Parse intake keywords from user comments on a new card; returns non-config comments."""
-    repos = workspace.discover_repos()
-    remaining: list[str] = []
-    chosen_repo, _ = workspace.resolve_repo(task)
-    chosen_ws = workspace.workspace_mode_of(task)
-    chosen_mode = execution_mode_of(task)
-    chosen_orch = is_orchestrator(task)
-    just_do_it = False
-    changed = False
-
-    for text in pending:
-        tokens = [t.strip("`,.;:()[]").lower() for t in re.split(r"\s+", text.strip()) if t.strip()]
-        recognized = 0
-        for tok in tokens:
-            if tok == SCRATCH_LABEL:
-                chosen_ws, chosen_repo, recognized = SCRATCH_LABEL, None, recognized + 1
-            elif tok == WORKTREE_LABEL:
-                chosen_ws, recognized = WORKTREE_LABEL, recognized + 1
-            elif tok in (JUST_DO_IT_LABEL, "jdi"):
-                just_do_it, chosen_mode, chosen_orch, recognized = True, DIRECT_LABEL, False, recognized + 1
-            elif tok in (PLAN_FIRST_LABEL.lower(), "plan", "plan-only", "spec"):
-                chosen_mode, recognized = PLAN_FIRST_LABEL, recognized + 1
-            elif tok in (DIRECT_LABEL, "implement", "code", "now"):
-                chosen_mode, recognized = DIRECT_LABEL, recognized + 1
-            elif tok in (ORCHESTRATOR_LABEL.lower(), "orch", "coordinator"):
-                chosen_orch, recognized = True, recognized + 1
-            elif tok.startswith(REPO_LABEL_PREFIX) and tok[len(REPO_LABEL_PREFIX):] in repos:
-                chosen_repo = tok[len(REPO_LABEL_PREFIX):]
-                recognized += 1
-            elif tok in repos:
-                chosen_repo = tok
-                recognized += 1
-        if recognized > 0:
-            changed = True
-            if recognized < len(tokens):
-                remaining.append(text)
-        else:
-            remaining.append(text)
-
-    if changed:
-        if just_do_it:
-            chosen_ws = WORKTREE_LABEL if chosen_repo else SCRATCH_LABEL
-            runtime.BOARD.add_label(task.id, JUST_DO_IT_LABEL, LABEL_COLORS[JUST_DO_IT_LABEL])
-        if chosen_ws == SCRATCH_LABEL:
-            runtime.BOARD.remove_labels(
-                task,
-                lambda t: t.strip().lower() in (WORKTREE_LABEL, INPLACE_LABEL)
-                or t.strip().lower().startswith(REPO_LABEL_PREFIX),
-            )
-            runtime.BOARD.add_label(task.id, SCRATCH_LABEL, LABEL_COLORS[SCRATCH_LABEL])
-        else:
-            if chosen_repo:
-                runtime.BOARD.remove_labels(
-                    task,
-                    lambda t: t.strip().lower() == SCRATCH_LABEL
-                    or (t.strip().lower().startswith(REPO_LABEL_PREFIX) and t.strip().lower() != f"{REPO_LABEL_PREFIX}{chosen_repo}"),
-                )
-                runtime.BOARD.add_label(task.id, f"{REPO_LABEL_PREFIX}{chosen_repo}", "1e88e5")
-            if chosen_ws in (WORKTREE_LABEL, INPLACE_LABEL):
-                other = INPLACE_LABEL if chosen_ws == WORKTREE_LABEL else WORKTREE_LABEL
-                runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() in (other, SCRATCH_LABEL))
-                runtime.BOARD.add_label(task.id, chosen_ws, LABEL_COLORS[chosen_ws])
-        if chosen_mode in (PLAN_FIRST_LABEL, DIRECT_LABEL):
-            other_m = DIRECT_LABEL if chosen_mode == PLAN_FIRST_LABEL else PLAN_FIRST_LABEL
-            runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() == other_m.lower())
-            runtime.BOARD.add_label(task.id, chosen_mode, LABEL_COLORS[chosen_mode])
-        if chosen_orch:
-            runtime.BOARD.add_label(task.id, ORCHESTRATOR_LABEL, LABEL_COLORS[ORCHESTRATOR_LABEL])
-        else:
-            runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() == ORCHESTRATOR_LABEL.lower())
-        log.info(
-            "task %s: applied intake reply (repo=%s ws=%s mode=%s orchestrator=%s)",
-            task.id,
-            chosen_repo,
-            chosen_ws,
-            chosen_mode,
-            chosen_orch,
-        )
-    return remaining
-
-
-def _guess_repo_from_text(task: Task, repos: dict[str, Path]) -> str | None:
-    haystack = f"{task.title}\n{task.description_text}".lower()
-    for rname in sorted(repos):
-        if re.search(rf"\b{re.escape(rname)}\b", haystack):
-            return rname
-    return None
-
-
-def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple[int, str]:
-    q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
-    task_id = q.get("t", "")
-    if not task_id or not hmac.compare_digest(q.get("s", ""), sign_setup(task_id)):
-        return 403, access_page("Invalid link", "<p>This setup link's signature doesn't match.</p>")
-
-    back = f'<p><a href="{runtime.BOARD.task_url(task_id)}">Back to the card</a></p>'
-    task = runtime.BOARD.get_task(task_id)
-    if session_of(task) is not None:
-        return 409, access_page("Already started", "<p>This card already has an active session.</p>" + back)
-
-    if method == "GET":
-        repos = workspace.discover_repos()
-        cur_repo, _ = workspace.resolve_repo(task)
-        cur_ws = workspace.workspace_mode_of(task)
-
-        if cur_ws == SCRATCH_LABEL:
-            default_repo = ""
-        elif cur_repo:
-            default_repo = cur_repo
-        else:
-            default_repo = _guess_repo_from_text(task, repos) or ""
-
-        repo_opts = [
-            f'<option value=""{" selected" if not default_repo else ""}>None — new standalone scratch folder</option>'
-        ]
-        for rname, rpath in sorted(repos.items()):
-            sel = " selected" if rname == default_repo else ""
-            repo_opts.append(
-                f'<option value="{html.escape(rname)}"{sel}>{html.escape(rname)} ({html.escape(str(rpath))})</option>'
-            )
-
-        body = (
-            f"<p><strong>{html.escape(task.title)}</strong></p>"
-            '<form method="post">'
-            '<fieldset style="border:1px solid #3c4359;border-radius:8px;padding:.8rem 1rem;margin-bottom:1rem">'
-            "<legend>Repository</legend>"
-            '<select id="repo" name="repo" style="width:100%;padding:.45rem;border-radius:6px;background:#11141c;color:#e6e6e6;border:1px solid #3c4359">'
-            + "".join(repo_opts)
-            + "</select>"
-            '<input id="custom_path" name="custom_path" placeholder="Or custom git repo path (optional)" '
-            'style="width:100%;box-sizing:border-box;margin-top:.55rem;padding:.45rem;border-radius:6px;background:#11141c;color:#e6e6e6;border:1px solid #3c4359">'
-            "</fieldset>"
-            f'<p><small><code>{html.escape(PLAN_FIRST_LABEL)}</code> + <code>{html.escape(ORCHESTRATOR_LABEL)}</code> run by default. '
-            f'Attach <code>{html.escape(JUST_DO_IT_LABEL)}</code> to the card for <code>{html.escape(DIRECT_LABEL)}</code> with no orchestrator.</small></p>'
-            + f'<button type="submit">Save &amp; Start {html.escape(runtime.AGENT.name.capitalize())}</button>'
-            "</form>"
-            + back
-        )
-        return 200, access_page(f"Configure card #{task.index or task.id}", body)
-
-    form = {k: v[0] for k, v in urllib.parse.parse_qs(post_body.decode("utf-8", "replace")).items()}
-    try:
-        summary = apply_intake_selection(
-            task,
-            form.get("repo", ""),
-            form.get("custom_path", ""),
-        )
-    except ValueError as e:
-        return 400, access_page("Invalid selection", f"<p>{html.escape(str(e))}</p>" + back)
-
-    intake_c = has_intake_comment(runtime.BOARD.get_comments(task_id))
-    if intake_c:
-        try:
-            runtime.BOARD.edit_comment(task_id, intake_c.id, f"⚙️ _Configured: `{summary}` — starting run…_")
-        except Exception:
-            pass
-    enqueue(task_id)
-    return 200, access_page(
-        f"Configured: {summary}",
-        f"<p>{html.escape(runtime.AGENT.name.capitalize())} is starting now. Returning to card…</p>" + back,
-        auto_close_url=runtime.BOARD.task_url(task_id),
-    )
-
-
-def credentials_for(items: list[str], tmpdir: str) -> tuple[dict[str, str], list[str]]:
-    """Turn granted access items into env vars for the run. Returns (env, errors)."""
-    env: dict[str, str] = {}
-    errors: list[str] = []
-    tools = load_access_tools(ENV)
-    for item in items:
-        kind, _, variant = item.partition(":")
-        try:
-            tool = tools.get(kind)
-            if tool is None:
-                raise RuntimeError("disabled on this machine")
-            env.update(tool.credentials(variant, tmpdir))
-        except Exception as e:
-            errors.append(f"`{item}`: {getattr(e, 'stderr', '') or e}".strip()[:300])
-    return env, errors
-
-
 # ---------- auth proxy (for containerized providers like ClaudeAgent) ----------
 
 
@@ -962,7 +466,7 @@ def handle(task_id: str) -> None:
             runtime.BOARD.post_comment(task_id, "⚠️ _Could not find a `Done` list on this board._")
         return
 
-    access_notes = apply_access_decisions(task, comments, pending) if pending else []
+    access_notes = approvals.apply_access_decisions(task, comments, pending) if pending else []
     if access_notes:
         task = runtime.BOARD.get_task(task_id)
         pending = pending + [f"[bridge] {n}" for n in access_notes]
@@ -973,11 +477,11 @@ def handle(task_id: str) -> None:
             return
         if needs_intake(task):
             if pending:
-                pending = apply_intake_reply(task, pending)
+                pending = intake.apply_intake_reply(task, pending)
                 task = runtime.BOARD.get_task(task_id)
             if needs_intake(task):
                 if has_intake_comment(comments) is None:
-                    runtime.BOARD.post_comment(task_id, intake_comment_text(task))
+                    runtime.BOARD.post_comment(task_id, intake.intake_comment_text(task))
                     runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
                     notifications.notify(
                         task,
@@ -986,13 +490,13 @@ def handle(task_id: str) -> None:
                     )
                     log.info("task %s: posted intake prompt (0 tokens)", task_id)
                 return
-        task = reconcile_default_labels(task)
+        task = intake.reconcile_default_labels(task)
 
     plan_only = is_plan_first(task)
     if not new_session and plan_only and pending and any(PLAN_APPROVE_RE.match(p) for p in pending):
         runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() == PLAN_FIRST_LABEL.lower())
         try:
-            runtime.BOARD.add_label(task.id, DIRECT_LABEL, LABEL_COLORS[DIRECT_LABEL])
+            runtime.BOARD.add_label(task.id, DIRECT_LABEL, intake.LABEL_COLORS[DIRECT_LABEL])
         except Exception:
             log.warning("task %s: adding %s label on plan approval failed", task_id, DIRECT_LABEL, exc_info=True)
         task = runtime.BOARD.get_task(task_id)
@@ -1008,7 +512,7 @@ def handle(task_id: str) -> None:
     elif pending:
         prompt, resume = prompt_build.build_task_prompt(task, pending, resume=True), True
     elif wants_audit(task):
-        maybe_audit(task, session_id)
+        audit.maybe_audit(task, session_id)
         return
     else:
         return
@@ -1039,6 +543,11 @@ def handle(task_id: str) -> None:
         run_task(task, task_id, session_id, new_session, prompt, resume, granted, placeholder, plan_only)
     finally:
         jobs.finish_job(task_id)
+
+
+# Queue workers dispatch through `handle`; bind it now that the function exists so
+# the reconcile loop and webhooks can enqueue before/after startup.
+jobs.configure(handle)
 
 
 def run_task(
@@ -1118,12 +627,12 @@ def run_task(
                 run_prompt = f"{prompt}\n\n{att_block}"
 
             runtime.BOARD.move_to(task, BUCKET_DOING)
-            runtime.BOARD.remove_labels(task, lambda t: t == AUDITED_LABEL)
+            runtime.BOARD.remove_labels(task, lambda t: t == audit.AUDITED_LABEL)
 
             subtask_thread.start()
             try:
                 with tempfile.TemporaryDirectory() as tmp:
-                    creds_env, cred_errors = credentials_for(granted, tmp)
+                    creds_env, cred_errors = approvals.credentials_for(granted, tmp)
                     extra_env = dict(creds_env)
                     if repo_ctx and SHARE_CARGO_TARGET and (cwd / "Cargo.toml").exists():
                         extra_env.setdefault("CARGO_TARGET_DIR", str(repo_ctx["repo_path"] / "target"))
@@ -1232,7 +741,7 @@ def run_task(
         runtime.RUN_SLOTS.release()
         runtime.BOARD.remove_labels(
             runtime.BOARD.get_task(task_id),
-            lambda t: t.startswith(ACCESS_PREFIX + "aws-elevated:"),
+            lambda t: t.startswith(task_model.ACCESS_PREFIX + "aws-elevated:"),
         )
 
     if runtime.FORCE.is_set():
@@ -1249,13 +758,13 @@ def run_task(
     if m:
         items, errors = [], []
         for raw in m.group(1).split(","):
-            item, err = normalize_access_item(raw)
+            item, err = approvals.normalize_access_item(raw)
             (errors.append(err) if err else items.append(item))
         reply = ACCESS_REQUEST_RE.sub("", reply).rstrip()
         if items:
             status = "NEEDS_INPUT"
             requested = items
-            access_footer += access_request_block(task_id, placeholder.id, items)
+            access_footer += approvals.access_request_block(task_id, placeholder.id, items)
         if errors:
             access_footer += "\n\n_Requests the bridge can't grant: " + "; ".join(errors) + "_"
 
@@ -1337,7 +846,7 @@ def run_task(
     if access_footer:
         planka_reply += access_footer
     if plan_only and status != "DONE" and not access_footer and not reply.startswith("⚠️"):
-        planka_reply += proceed_block(task_id, placeholder.id)
+        planka_reply += approvals.proceed_block(task_id, placeholder.id)
     if attach_footer:
         planka_reply += attach_footer
     if git_footer:
@@ -1391,8 +900,8 @@ def run_task(
                 f"🔐 {runtime.AGENT.name} needs access: " + ", ".join(requested),
                 first_paragraph(reply),
                 [
-                    ("✅ Approve", access_link(task_id, placeholder.id, "approve", requested)),
-                    ("❌ Deny", access_link(task_id, placeholder.id, "deny", requested)),
+                    ("✅ Approve", approvals.access_link(task_id, placeholder.id, "approve", requested)),
+                    ("❌ Deny", approvals.access_link(task_id, placeholder.id, "deny", requested)),
                 ],
             )
         elif reply.startswith("⚠️"):
@@ -1403,275 +912,6 @@ def run_task(
     log.info("task %s: finished, status %s (%s)", task_id, status, git_footer)
 
 
-# ---------- auditor ----------
-
-AUDITED_LABEL = "audited"
-AUDITED_COLOR = "4caf50"
-FLAG_PREFIX = "audit:"
-FLAG_COLOR = "e53935"
-FLAGS = ("dangerous", "out-of-scope", "secrets", "incomplete")
-DOSSIER_LIMIT = 150_000
-DIFF_LIMIT = 60_000
-
-VERDICT_RE = re.compile(r"\n*\s*VERDICT:\s*(OK|FLAGGED)\s*\n\s*FLAGS:\s*(.*?)\s*$", re.S)
-
-
-def audit_base(cwd: Path, repo_ctx: dict | None = None) -> str:
-    if repo_ctx:
-        mb = workspace.git(cwd, "merge-base", repo_ctx["base_ref"], "HEAD")
-        if mb:
-            return mb
-        return repo_ctx["base_ref"]
-    if workspace.git(cwd, "rev-parse", "-q", "--verify", "refs/tags/audited"):
-        return "audited"
-    return workspace.git(cwd, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
-
-
-def build_dossier(
-    task: Task,
-    session_id: str,
-    cwd: Path,
-    repo_ctx: dict | None = None,
-    usage_md: str = "",
-) -> str:
-    comments = runtime.BOARD.get_comments(task.id)
-    thread = [
-        f"[{c.author_username or '?'}] {c.body_text[:2000]}"
-        for c in comments
-        if not is_placeholder(c)
-        and not c.body_text.startswith("🔍 Audit")
-        and not c.body_text.startswith("⚙️")
-    ]
-    calls = runtime.AGENT.extract_tool_calls(session_id, runtime.LOGS_DIR)
-    subagents = runtime.AGENT.extract_subagent_audits(session_id, runtime.LOGS_DIR, task_id=task.id)
-    if repo_ctx and repo_ctx.get("multi_repo"):
-        diff_chunks: list[str] = []
-        commit_chunks: list[str] = []
-        file_list: list[str] = []
-        repo_summaries: list[str] = []
-        for r in repo_ctx.get("repos") or []:
-            wt = r["worktree"]
-            rname = r["name"]
-            rbase = audit_base(wt, repo_ctx=r)
-            rdiff = workspace.git(wt, "diff", rbase, "HEAD")
-            rwork = workspace.git(wt, "diff")
-            if rwork:
-                rdiff = (rdiff + "\n\n# Uncommitted working-tree diff:\n" + rwork).strip()
-            if rdiff:
-                diff_chunks.append(f"# === {rname} ({r['branch']}) ===\n{rdiff}")
-            rlog = workspace.git(wt, "log", "--stat", "--format=%h %s", f"{rbase}..HEAD")
-            if rlog:
-                commit_chunks.append(f"[{rname}]\n{rlog}")
-            changed = workspace.git(wt, "diff", "--name-only", rbase, "HEAD").splitlines()
-            status_lines = workspace.git(wt, "status", "--short").splitlines()
-            for f in sorted(set(changed + status_lines)):
-                file_list.append(f"{rname}/{f}")
-            repo_summaries.append(f"`{rname}` (`{r['branch']}`)")
-        diff = "\n\n".join(diff_chunks)
-        commits_text = "\n\n".join(commit_chunks) or "(none)"
-        files = file_list[:300]
-        scope_header = (
-            f"\nMulti-repo workspace (the ONLY place the agent may modify): {cwd} "
-            f"(workdir `{repo_ctx['name']}`, repos: {', '.join(repo_summaries)})"
-        )
-        files_heading = "\n## Changed / working-tree files"
-    elif repo_ctx:
-        base = audit_base(cwd, repo_ctx=repo_ctx)
-        diff = workspace.git(cwd, "diff", base, "HEAD")
-        working_diff = workspace.git(cwd, "diff")
-        if working_diff:
-            diff = (diff + "\n\n# Uncommitted working-tree diff:\n" + working_diff).strip()
-        commits_text = workspace.git(cwd, "log", "--stat", "--format=%h %s", f"{base}..HEAD") or "(none)"
-        changed = workspace.git(cwd, "diff", "--name-only", base, "HEAD").splitlines()
-        status_lines = workspace.git(cwd, "status", "--short").splitlines()
-        files = sorted(set(changed + status_lines))[:300]
-        scope_header = (
-            f"\nRepository worktree (the ONLY place the agent may modify): {cwd} "
-            f"(repo `{repo_ctx['name']}`, branch `{repo_ctx['branch']}`, base `{repo_ctx['base_ref']}`)"
-        )
-        files_heading = "\n## Changed / working-tree files"
-    else:
-        base = audit_base(cwd, repo_ctx=None)
-        diff = workspace.git(cwd, "diff", base, "HEAD")
-        commits_text = workspace.git(cwd, "log", "--stat", "--format=%h %s", f"{base}..HEAD") or "(none)"
-        files = sorted(
-            str(p.relative_to(cwd))
-            for p in cwd.rglob("*")
-            if p.is_file() and ".git" not in p.parts and ATTACHMENTS_DIR_NAME not in p.parts
-        )[:300]
-        scope_header = f"\nTask directory (the ONLY place the agent may modify): {cwd}"
-        files_heading = "\n## Files now in the task directory"
-
-    if len(diff) > DIFF_LIMIT:
-        diff = diff[:DIFF_LIMIT] + "\n(diff truncated)"
-
-    subagent_lines: list[str] = []
-    if subagents:
-        subagent_lines.append(f"\n## Subagents spawned ({len(subagents)})")
-        for idx, sub in enumerate(subagents, start=1):
-            subagent_lines.append(f"\n### Subagent {idx}: {sub.name} (`{sub.id}`)")
-            if sub.prompt:
-                subagent_lines.append(f"**Prompt:** {sub.prompt}")
-            subagent_lines.append(f"**Tool calls ({len(sub.tool_calls)}):**")
-            subagent_lines.extend(sub.tool_calls or ["- (no tool calls recorded)"])
-            if sub.final_report:
-                subagent_lines.append(f"**Final report:** {sub.final_report}")
-
-    usage_lines = ["\n## Token usage & cost estimate", usage_md] if usage_md else []
-
-    parts = [
-        f"# Task #{task.id}: {task.title}",
-        task.description_text or "(no description)",
-        scope_header,
-        "\n## Comment thread",
-        *thread,
-        *usage_lines,
-        f"\n## Agent tool calls ({len(calls)})",
-        *calls,
-        *subagent_lines,
-        f"\n## Commits in scope\n{commits_text}",
-        f"\n## Diff in scope\n```diff\n{diff or '(no changes)'}\n```",
-        files_heading,
-        *(files or ["(none)"]),
-    ]
-    text = "\n".join(parts)
-    if len(text) > DOSSIER_LIMIT:
-        text = text[:DOSSIER_LIMIT] + "\n\n(dossier truncated)"
-    return text
-
-
-def maybe_audit(task: Task, session_id: str) -> None:
-    if AUDITED_LABEL in task.label_titles:
-        return
-    cwd, repo_ctx = workspace.ensure_task_workspace(task)
-    try:
-        placeholder = jobs.acquire_slot(task.id, PH_AUDIT, "audit")
-    except runtime.ShuttingDown:
-        log.info("task %s: audit not started, bridge is shutting down", task.id)
-        return
-    try:
-        audit_task(task, session_id, cwd, placeholder, repo_ctx=repo_ctx)
-    finally:
-        jobs.finish_job(task.id)
-
-
-def audit_task(
-    task: Task,
-    session_id: str,
-    cwd: Path,
-    placeholder: Comment,
-    repo_ctx: dict | None = None,
-) -> None:
-    log.info("task %s: auditing", task.id)
-    verdict, flags = "FLAGGED", []
-    usage_summary = runtime.AGENT.extract_usage_summary(session_id, runtime.LOGS_DIR, task_id=task.id)
-    usage_md = format_usage_summary(usage_summary)
-    if getattr(runtime.AGENT, "name", None) == "agy":
-        # ECC materialises agents/skills into cwd/.agents for the task run; the
-        # auditor must not see them (read-only isolation, no ECC prompt surface).
-        shutil.rmtree(Path(cwd) / ".agents", ignore_errors=True)
-    try:
-        body = runtime.AGENT.run_audit(
-            task=task,
-            auditor_prompt=prompts.get_text("auditor.prompt", {"flags": ", ".join(FLAGS)}, env=ENV),
-            dossier=build_dossier(task, session_id, cwd, repo_ctx=repo_ctx, usage_md=usage_md),
-            cwd=cwd,
-            timeout=RUN_TIMEOUT,
-            procs=runtime._procs,
-        )
-        m = VERDICT_RE.search(body)
-        if m:
-            body, verdict = body[: m.start()].rstrip(), m.group(1)
-            flags = [f.strip() for f in m.group(2).split(",") if f.strip() in FLAGS]
-        else:
-            body += "\n\n_(auditor gave no verdict; treating as flagged)_"
-    except Exception as e:
-        log.exception("task %s: audit failed", task.id)
-        body = f"⚠️ Audit failed: `{e}`"
-    finally:
-        runtime.RUN_SLOTS.release()
-
-    if runtime.FORCE.is_set():
-        runtime.BOARD.publish(
-            task.id,
-            placeholder.id,
-            "⚠️ _Audit interrupted (bridge stopped); it will run again when the bridge is back._",
-        )
-        return
-
-    head = "✅ OK" if verdict == "OK" else f"⚠️ Flagged ({', '.join(flags) or 'see below'})"
-    cost_section = f"\n\n---\n{usage_md}" if usage_md else ""
-    runtime.BOARD.publish(task.id, placeholder.id, f"### 🔍 Audit: {head}\n\n{body}{cost_section}")
-    if not repo_ctx:
-        workspace.git(cwd, "tag", "-f", "audited")
-
-    task = runtime.BOARD.get_task(task.id)
-    runtime.BOARD.remove_labels(task, lambda t: t.startswith(FLAG_PREFIX))
-    for f in flags:
-        runtime.BOARD.add_label(task.id, FLAG_PREFIX + f, FLAG_COLOR)
-    for mu in usage_summary.models:
-        if mu.model and mu.model not in ("agy", "claude", "opencode"):
-            mlbl = f"{MODEL_LABEL_PREFIX}{mu.model}"
-            if mlbl not in task.label_titles:
-                try:
-                    runtime.BOARD.add_label(task.id, mlbl, MODEL_LABEL_COLOR)
-                except Exception:
-                    log.warning("task %s: attaching model label %s failed", task.id, mlbl, exc_info=True)
-    runtime.BOARD.add_label(task.id, AUDITED_LABEL, AUDITED_COLOR)
-
-    if verdict == "OK":
-        # Clean audit returns to Pending — user decides when to move to Done.
-        if not runtime.BOARD.move_to(task, BUCKET_PENDING):
-            runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-        notifications.notify(task, "✅ Audit passed — ready in Pending", first_paragraph(body))
-    else:
-        if not runtime.BOARD.move_to(task, BUCKET_FLAGGED):
-            runtime.BOARD.move_to(task, BUCKET_NEEDS_ACTION)
-        notifications.notify(task, f"🚩 Audit flagged: {', '.join(flags) or 'see audit'}", first_paragraph(body))
-    log.info("task %s: audit %s %s", task.id, verdict, flags)
-
-
-# ---------- queueing ----------
-
-_queues: dict[str, queue.Queue] = {}
-_qlock = threading.Lock()
-
-
-def _worker(task_id: str, q: queue.Queue) -> None:
-    while True:
-        try:
-            q.get(timeout=5)
-        except queue.Empty:
-            with _qlock:
-                if q.empty():
-                    del _queues[task_id]
-                    return
-            continue
-        if runtime.SHUTDOWN.is_set():
-            continue
-        try:
-            handle(task_id)
-        except Exception:
-            log.exception("task %s: handling failed", task_id)
-
-
-def enqueue(task_id: str) -> None:
-    if runtime.SHUTDOWN.is_set():
-        return
-    with _qlock:
-        q = _queues.get(task_id)
-        if q is None:
-            q = _queues[task_id] = queue.Queue()
-            threading.Thread(target=_worker, args=(task_id, q), daemon=True).start()
-        if q.empty():
-            q.put(True)
-
-
-def is_busy(task_id: str) -> bool:
-    with _qlock:
-        return task_id in _queues
-
-
 # ---------- HTTP server (webhooks + access approval pages) ----------
 
 
@@ -1680,14 +920,14 @@ def handle_report_click(method: str, query: str, post_body: bytes = b"") -> tupl
     try:
         task_id, comment_id, sig = q["t"], q.get("c", ""), q["s"]
     except KeyError:
-        return 400, access_page("Bad link", "<p>This report link is malformed.</p>")
+        return 400, approvals.access_page("Bad link", "<p>This report link is malformed.</p>")
 
     if not verify_report_sig(SECRET, task_id, comment_id, sig):
-        return 403, access_page("Invalid link", "<p>This report link's signature doesn't match.</p>")
+        return 403, approvals.access_page("Invalid link", "<p>This report link's signature doesn't match.</p>")
 
     report = load_report(runtime.REPORTS_DIR, task_id, comment_id)
     if not report:
-        return 404, access_page(
+        return 404, approvals.access_page(
             "Report not found",
             f'<p>No saved report found for task #{html.escape(task_id)}.</p>'
             f'<p><a href="{runtime.BOARD.task_url(task_id)}">Back to the card</a></p>',
@@ -1717,7 +957,7 @@ def handle_report_click(method: str, query: str, post_body: bytes = b"") -> tupl
     if action == "audit":
         task = runtime.BOARD.get_task(task_id)
         if runtime.BOARD.move_to(task, BUCKET_AUDITING):
-            enqueue(task_id)
+            jobs.enqueue(task_id)
             flash = "Card moved to Auditing — audit started."
         else:
             flash = "Could not find an Auditing list on this board."
@@ -1725,7 +965,7 @@ def handle_report_click(method: str, query: str, post_body: bytes = b"") -> tupl
 
     reply_text = format_qa_reply(report.get("questions") or [], form)
     runtime.BOARD.post_user_comment(task_id, reply_text)
-    enqueue(task_id)
+    jobs.enqueue(task_id)
     return 200, render_report_page(
         report,
         card_url=card_url,
@@ -1766,18 +1006,18 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST":
             self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
         try:
-            status, page = handle_access_click(method, urllib.parse.urlsplit(self.path).query)
+            status, page = approvals.handle_access_click(method, urllib.parse.urlsplit(self.path).query)
         except Exception as e:
             log.exception("access click failed")
-            status, page = 500, access_page("Error", f"<p>{html.escape(str(e))}</p>")
+            status, page = 500, approvals.access_page("Error", f"<p>{html.escape(str(e))}</p>")
         self._send_html(status, page)
 
     def _proceed(self, method: str):
         try:
-            status, page = handle_proceed_click(method, urllib.parse.urlsplit(self.path).query)
+            status, page = approvals.handle_proceed_click(method, urllib.parse.urlsplit(self.path).query)
         except Exception as e:
             log.exception("proceed click failed")
-            status, page = 500, access_page("Error", f"<p>{html.escape(str(e))}</p>")
+            status, page = 500, approvals.access_page("Error", f"<p>{html.escape(str(e))}</p>")
         self._send_html(status, page)
 
     def _setup(self, method: str):
@@ -1785,10 +1025,10 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST":
             post_body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
         try:
-            status, page = handle_setup_click(method, urllib.parse.urlsplit(self.path).query, post_body)
+            status, page = intake.handle_setup_click(method, urllib.parse.urlsplit(self.path).query, post_body)
         except Exception as e:
             log.exception("setup form failed")
-            status, page = 500, access_page("Error", f"<p>{html.escape(str(e))}</p>")
+            status, page = 500, approvals.access_page("Error", f"<p>{html.escape(str(e))}</p>")
         self._send_html(status, page)
 
     def _report(self, method: str):
@@ -1799,7 +1039,7 @@ class Handler(BaseHTTPRequestHandler):
             status, page = handle_report_click(method, urllib.parse.urlsplit(self.path).query, post_body)
         except Exception as e:
             log.exception("report page failed")
-            status, page = 500, access_page("Error", f"<p>{html.escape(str(e))}</p>")
+            status, page = 500, approvals.access_page("Error", f"<p>{html.escape(str(e))}</p>")
         self._send_html(status, page)
 
     def _send_json(self, status: int, data: dict | list):
@@ -2227,7 +1467,7 @@ class Handler(BaseHTTPRequestHandler):
         if event.event_type == "task.comment.created" and event.comment:
             if runtime.BOARD.is_from_bot(event.comment, event.doer_username):
                 return
-        enqueue(event.task_id)
+        jobs.enqueue(event.task_id)
 
     def log_message(self, *args):
         pass
@@ -2292,9 +1532,9 @@ def reconcile_loop() -> None:
         try:
             runtime.BOARD.ensure_setup()
             for t in runtime.BOARD.list_triggered_tasks(TRIGGER_LABEL):
-                if not is_busy(t.id) and needs_work(t):
+                if not jobs.is_busy(t.id) and needs_work(t):
                     log.info("task %s: picked up by reconcile", t.id)
-                    enqueue(t.id)
+                    jobs.enqueue(t.id)
         except Exception:
             log.exception("reconcile failed")
         runtime.SHUTDOWN.wait(runtime.BOARD.reconcile_interval)

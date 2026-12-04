@@ -1,0 +1,245 @@
+"""Signed access/proceed approval links and their confirm pages (extracted from bridge.py)."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import html
+import json
+import logging
+import re
+import urllib.parse
+
+from providers import Comment, Task
+from tools import load_access_tools
+
+from kb_agent import jobs, runtime
+from kb_agent.task_model import ACCESS_PREFIX, latest_access_request
+
+log = logging.getLogger("bridge")
+
+ACCESS_COLOR = "7e57c2"
+ACCESS_REQUEST_HEAD = "🔐 Access requested:"
+APPROVE_RE = re.compile(r"^\s*(approve|deny)\b(.*)$", re.I | re.S)
+
+
+def normalize_access_item(item: str) -> tuple[str | None, str | None]:
+    item = item.strip().strip("`").lower()
+    kind, sep, variant = item.partition(":")
+    tool = load_access_tools(runtime.ENV).get(kind)
+    if tool is None:
+        return None, f"`{item}`: unknown or disabled access type"
+    if sep and not variant:
+        return None, f"`{item}`: needs a profile, e.g. `{kind}:<profile>`"
+    if err := tool.validate(variant):
+        return None, f"`{item}`: {err}"
+    return item, None
+
+
+def apply_access_decisions(task: Task, comments: list[Comment], pending: list[str]) -> list[str]:
+    notes: list[str] = []
+    for text in pending:
+        m = APPROVE_RE.match(text)
+        if not m:
+            continue
+        action, rest = m.group(1).lower(), m.group(2)
+        items = [i for i in re.split(r"[,\s]+", rest.strip()) if i] or latest_access_request(
+            comments, is_from_bot=runtime.BOARD.is_from_bot, marker=ACCESS_REQUEST_HEAD
+        )
+        if action == "deny":
+            notes.append(
+                f"The user DENIED access: {', '.join(items) or 'the request'}. "
+                "Continue without it or explain what you can't do."
+            )
+            continue
+        granted, errors = [], []
+        for raw in items:
+            item, err = normalize_access_item(raw)
+            if err:
+                errors.append(err)
+            else:
+                runtime.BOARD.add_label(task.id, ACCESS_PREFIX + item, ACCESS_COLOR)
+                granted.append(item)
+        if granted:
+            notes.append(f"The user APPROVED access: {', '.join(granted)}. It is available in this run.")
+        if errors:
+            notes.append("These approvals were rejected by the bridge: " + "; ".join(errors))
+        log.info("task %s: access granted %s, rejected %s", task.id, granted, errors)
+    return notes
+
+
+APPROVAL_BASE = runtime.ENV.get("KB_APPROVAL_BASE") or runtime.ENV.get(
+    "KB_PUBLIC_URL", f"http://localhost:{runtime.PORT}"
+)
+
+
+def sign_access(task_id: str, request_comment_id: str, action: str, items: list[str]) -> str:
+    msg = f"{task_id}|{request_comment_id}|{action}|{','.join(items)}"
+    return hmac.new(runtime.SECRET.encode(), msg.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def access_link(task_id: str, request_comment_id: str, action: str, items: list[str]) -> str:
+    q = urllib.parse.urlencode(
+        {
+            "t": task_id,
+            "c": request_comment_id,
+            "a": action,
+            "i": ",".join(items),
+            "s": sign_access(task_id, request_comment_id, action, items),
+        }
+    )
+    return f"{APPROVAL_BASE}/access?{q}"
+
+
+def access_request_block(task_id: str, request_comment_id: str, items: list[str]) -> str:
+    links = [f"[✅ Approve all]({access_link(task_id, request_comment_id, 'approve', items)})"]
+    if len(items) > 1:
+        links += [
+            f"[✅ Approve `{i}`]({access_link(task_id, request_comment_id, 'approve', [i])})"
+            for i in items
+        ]
+    links.append(f"[❌ Deny]({access_link(task_id, request_comment_id, 'deny', items)})")
+    return (
+        f"\n\n---\n**{ACCESS_REQUEST_HEAD}** {', '.join(f'`{i}`' for i in items)}\n\n"
+        + " · ".join(links)
+        + "\n\n*or reply `approve`, `approve <item>`, `deny`*"
+    )
+
+
+def request_still_open(task_id: str, request_comment_id: str) -> bool:
+    comments = runtime.BOARD.get_comments(task_id)
+    if not comments or comments[-1].id != request_comment_id:
+        return False
+    return ACCESS_REQUEST_HEAD in comments[-1].body_text
+
+
+def access_page(
+    title: str,
+    body: str,
+    button: str | None = None,
+    auto_close_url: str | None = None,
+) -> str:
+    form = (
+        f'<form method="post"><button type="submit">{html.escape(button)}</button></form>'
+        if button
+        else ""
+    )
+    script = ""
+    if auto_close_url:
+        script = (
+            "<script>setTimeout(() => {"
+            " try { window.close(); } catch (_) {}"
+            f" setTimeout(() => {{ if (!window.closed) location.replace({json.dumps(auto_close_url)}); }}, 250);"
+            "}, 350);</script>"
+        )
+    return f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>{html.escape(title)}</title>
+<style>body{{font:16px system-ui;background:#1e2230;color:#e6e6e6;display:grid;place-items:center;
+min-height:90vh;margin:0}}main{{max-width:28rem;padding:2rem;background:#272c3b;border-radius:12px}}
+button{{font:inherit;padding:.6rem 1.2rem;border:0;border-radius:8px;background:#4f7cff;color:#fff;
+cursor:pointer}}a{{color:#8fb0ff}}code{{background:#11141c;padding:.1rem .3rem;border-radius:4px}}</style>
+<main><h2>{html.escape(title)}</h2>{body}{form}</main>{script}"""
+
+
+def handle_access_click(method: str, query: str) -> tuple[int, str]:
+    q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
+    try:
+        task_id, comment_id, action = q["t"], q["c"], q["a"]
+        items = [i for i in q.get("i", "").split(",") if i]
+    except KeyError:
+        return 400, access_page("Bad link", "<p>This link is malformed.</p>")
+
+    expected = sign_access(task_id, comment_id, action, items)
+    if action not in ("approve", "deny") or not hmac.compare_digest(q.get("s", ""), expected):
+        return 403, access_page("Invalid link", "<p>This link's signature doesn't match.</p>")
+
+    back = f'<p><a href="{runtime.BOARD.task_url(task_id)}">Back to the task</a></p>'
+    if not request_still_open(task_id, comment_id):
+        return 409, access_page(
+            "Already answered",
+            "<p>This request was already answered or superseded.</p>" + back,
+        )
+
+    what = ", ".join(f"<code>{html.escape(i)}</code>" for i in items)
+    if method == "GET":
+        verb = "Grant" if action == "approve" else "Deny"
+        return 200, access_page(
+            f"{verb} access for task #{task_id}?",
+            f"<p>{verb} {what} to {html.escape(runtime.AGENT.name)} for this task.</p>",
+            button=f"{verb} access",
+        )
+
+    runtime.BOARD.post_user_comment(task_id, f"{action} {' '.join(items)}")
+    jobs.enqueue(task_id)  # also kick immediately in case board is polling-only
+    done = "Approved" if action == "approve" else "Denied"
+    return 200, access_page(
+        f"{done}: {', '.join(items)}",
+        "<p>The agent will continue shortly. Returning to card…</p>" + back,
+        auto_close_url=runtime.BOARD.task_url(task_id),
+    )
+
+
+def sign_proceed(task_id: str, plan_comment_id: str) -> str:
+    msg = f"{task_id}|{plan_comment_id}|proceed"
+    return hmac.new(runtime.SECRET.encode(), msg.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def proceed_block(task_id: str, plan_comment_id: str) -> str:
+    q = urllib.parse.urlencode(
+        {"t": task_id, "c": plan_comment_id, "s": sign_proceed(task_id, plan_comment_id)}
+    )
+    return (
+        f"\n\n---\n**Ready to implement?** [🚀 Do it]({APPROVAL_BASE}/proceed?{q})\n\n"
+        "*or reply `do it`*"
+    )
+
+
+def handle_proceed_click(method: str, query: str) -> tuple[int, str]:
+    q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
+    try:
+        task_id, comment_id = q["t"], q["c"]
+    except KeyError:
+        return 400, access_page("Bad link", "<p>This link is malformed.</p>")
+
+    if not hmac.compare_digest(q.get("s", ""), sign_proceed(task_id, comment_id)):
+        return 403, access_page("Invalid link", "<p>This link's signature doesn't match.</p>")
+
+    back = f'<p><a href="{runtime.BOARD.task_url(task_id)}">Back to the task</a></p>'
+    comments = runtime.BOARD.get_comments(task_id)
+    if not comments or comments[-1].id != comment_id:
+        return 409, access_page(
+            "Already answered",
+            "<p>This spec was already answered or superseded.</p>" + back,
+        )
+
+    if method == "GET":
+        return 200, access_page(
+            f"Implement task #{task_id}?",
+            f"<p>{html.escape(runtime.AGENT.name)} will exit plan-only mode and implement the spec.</p>",
+            button="Do it",
+        )
+
+    runtime.BOARD.post_user_comment(task_id, "do it")
+    jobs.enqueue(task_id)
+    return 200, access_page(
+        "Starting implementation",
+        "<p>The agent will start implementing shortly. Returning to card…</p>" + back,
+        auto_close_url=runtime.BOARD.task_url(task_id),
+    )
+
+
+def credentials_for(items: list[str], tmpdir: str) -> tuple[dict[str, str], list[str]]:
+    """Turn granted access items into env vars for the run. Returns (env, errors)."""
+    env: dict[str, str] = {}
+    errors: list[str] = []
+    tools = load_access_tools(runtime.ENV)
+    for item in items:
+        kind, _, variant = item.partition(":")
+        try:
+            tool = tools.get(kind)
+            if tool is None:
+                raise RuntimeError("disabled on this machine")
+            env.update(tool.credentials(variant, tmpdir))
+        except Exception as e:
+            errors.append(f"`{item}`: {getattr(e, 'stderr', '') or e}".strip()[:300])
+    return env, errors

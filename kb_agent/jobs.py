@@ -1,12 +1,10 @@
-"""Run-slot acquisition and job cleanup (extracted from bridge.py).
-
-Queueing itself (``_queues``/``_worker``/``enqueue``/``is_busy``) stays in
-``bridge`` for now.
-"""
+"""Run-slot acquisition, per-task queueing, and job cleanup (extracted from bridge.py)."""
 
 from __future__ import annotations
 
 import logging
+import queue
+import threading
 import urllib.error
 
 from providers import Comment
@@ -56,3 +54,56 @@ def acquire_slot(task_id: str, placeholder_text: str, kind: str) -> Comment:
 def finish_job(task_id: str) -> None:
     with runtime._active_lock:
         runtime._active.pop(task_id, None)
+
+
+# ---------- queueing ----------
+
+_queues: dict[str, queue.Queue] = {}
+_qlock = threading.Lock()
+
+# Bound by bridge after `handle()` is defined; the worker dispatches through it.
+_handler = None
+
+
+def configure(handler) -> None:
+    global _handler
+    _handler = handler
+
+
+def _worker(task_id: str, q: queue.Queue) -> None:
+    while True:
+        try:
+            q.get(timeout=5)
+        except queue.Empty:
+            with _qlock:
+                if q.empty():
+                    del _queues[task_id]
+                    return
+            continue
+        if runtime.SHUTDOWN.is_set():
+            continue
+        handler = _handler
+        if handler is None:
+            log.warning("task %s: no job handler configured; skipping", task_id)
+            continue
+        try:
+            handler(task_id)
+        except Exception:
+            log.exception("task %s: handling failed", task_id)
+
+
+def enqueue(task_id: str) -> None:
+    if runtime.SHUTDOWN.is_set():
+        return
+    with _qlock:
+        q = _queues.get(task_id)
+        if q is None:
+            q = _queues[task_id] = queue.Queue()
+            threading.Thread(target=_worker, args=(task_id, q), daemon=True).start()
+        if q.empty():
+            q.put(True)
+
+
+def is_busy(task_id: str) -> bool:
+    with _qlock:
+        return task_id in _queues

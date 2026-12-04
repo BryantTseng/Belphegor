@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-from kb_agent import runtime
+from kb_agent import jobs, runtime
 
 
 def fake_board(comments, post=None):
@@ -55,7 +55,7 @@ class TestProceedLink(unittest.TestCase):
         board = fake_board([last])
         with mock.patch.object(runtime, "BOARD", board, create=True), \
                 mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True), \
-                mock.patch.object(bridge, "enqueue") as enq:
+                mock.patch.object(jobs, "enqueue") as enq:
             status, page = bridge.handle_proceed_click("GET", f"t=c1&c=m9&s={sig}")
         self.assertEqual(status, 200)
         self.assertIn("Do it", page)
@@ -67,7 +67,7 @@ class TestProceedLink(unittest.TestCase):
         last = SimpleNamespace(id="m9")
         board = fake_board([last])
         with mock.patch.object(runtime, "BOARD", board, create=True), \
-                mock.patch.object(bridge, "enqueue") as enq:
+                mock.patch.object(jobs, "enqueue") as enq:
             status, _ = bridge.handle_proceed_click("POST", f"t=c1&c=m9&s={sig}")
         self.assertEqual(status, 200)
         board.post_user_comment.assert_called_once_with("c1", "do it")
