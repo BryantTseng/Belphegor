@@ -867,7 +867,7 @@ def _claude_transcript(node_id: str, session_id: str | None, task_id: str | None
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             for line_no, raw in enumerate(fh, 1):
-                if line_no <= start_line:
+                if line_no < start_line:
                     continue
                 try:
                     obj = json.loads(raw)
@@ -930,7 +930,7 @@ def _agy_transcript_entries(node_id: str, after: int, limit: int) -> dict:
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             for line_no, raw in enumerate(fh, 1):
-                if line_no <= start_line:
+                if line_no < start_line:
                     continue
                 try:
                     obj = json.loads(raw)
@@ -977,6 +977,21 @@ def _agy_transcript_entries(node_id: str, after: int, limit: int) -> dict:
     }
 
 
+def _latest_run_session(task_id: str | None, card_id: str) -> str | None:
+    """Resolve the card's parent session id from its run journal (best effort)."""
+    try:
+        runs = run_events.list_runs(str(task_id or card_id))
+    except Exception:  # noqa: BLE001 - journal is optional
+        return None
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        session_id = str(run.get("session_id") or "").strip()
+        if session_id:
+            return session_id
+    return None
+
+
 def read_transcript(
     card_id: str,
     node_id: str,
@@ -984,6 +999,7 @@ def read_transcript(
     after: int = 0,
     limit: int = DEFAULT_LIMIT,
     task_id: str | None = None,
+    session_id: str | None = None,
 ) -> dict:
     """Return a page of transcript entries for one activity node."""
     try:
@@ -1001,7 +1017,8 @@ def read_transcript(
         if agent == "opencode":
             return _oc_transcript(node, after, page)
         if agent == "claude":
-            return _claude_transcript(node, None, task_id, after, page)
+            parent_session = session_id or _latest_run_session(task_id, card_id)
+            return _claude_transcript(node, parent_session, task_id, after, page)
         if agent == "agy":
             return _agy_transcript_entries(node, after, page)
     except Exception:  # noqa: BLE001 - never 500 a live poll

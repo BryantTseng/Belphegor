@@ -140,6 +140,7 @@ class TestPlankaCardDetail(unittest.TestCase):
         self.assertEqual(card["list_name"], "To-Do")
         self.assertEqual(card["labels"][0]["title"], "agy")
         self.assertEqual(detail["session_id"], "sess-1")
+        self.assertEqual(card["body_html"], "<p>Body</p>")
 
         self.assertEqual(len(card["comments"]), 2)
         self.assertTrue(card["comments"][0]["is_bot"])
@@ -227,7 +228,12 @@ class _FakeBoard:
 
     def board_snapshot(self, board_id):
         self.snapshot_count += 1
-        return {"id": board_id, "name": "KB", "columns": [], "cards": []}
+        return {
+            "id": board_id,
+            "name": "KB",
+            "columns": [],
+            "cards": [{"id": "c1", "title": "Card"}],
+        }
 
     def create_card(self, board_id, list_id, title, description=""):
         self.created.append((board_id, list_id, title, description))
@@ -306,6 +312,17 @@ class TestKanbanService(unittest.TestCase):
         self.assertEqual(out["card"]["id"], "c1")
         self.assertEqual([r["session_id"] for r in out["runs"] if r["kind"] == "session"], ["s1"])
         self.assertIn("workspace", out)
+
+    def test_board_and_card_stamp_live_active_state(self):
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "audit"}):
+            kanban.invalidate()
+            self.assertEqual(kanban.board("b1")["cards"][0]["active"], "audit")
+            self.assertEqual(kanban.card("c1")["card"]["active"], "audit")
+
+        with mock.patch.object(runtime, "active_jobs", return_value={}):
+            kanban.invalidate()
+            self.assertIsNone(kanban.board("b1")["cards"][0]["active"])
+            self.assertIsNone(kanban.card("c1")["card"]["active"])
 
 
 class _FakeResp(io.BytesIO):

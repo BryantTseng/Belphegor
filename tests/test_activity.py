@@ -300,6 +300,98 @@ class TestFallbackTranscripts(unittest.TestCase):
             self.assertEqual([e["kind"] for e in page["entries"]], ["text", "text", "tool"])
             self.assertEqual(page["entries"][2]["tool"], "Read")
 
+    def test_claude_cursor_keeps_remaining_blocks_on_the_same_line(self):
+        main = self.tmp / "ses_cursor.jsonl"
+        main.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "user",
+                            "timestamp": "2026-01-01T00:00:00Z",
+                            "message": {"role": "user", "content": [{"type": "text", "text": "Go"}]},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "assistant",
+                            "timestamp": "2026-01-01T00:00:01Z",
+                            "message": {
+                                "role": "assistant",
+                                "content": [
+                                    {"type": "text", "text": "first"},
+                                    {"type": "text", "text": "second"},
+                                ],
+                            },
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(activity, "_claude_main_files", return_value=[main]), mock.patch.object(
+            activity, "_active_jobs", return_value={}
+        ):
+            page = activity.read_transcript(
+                "card-c", "ses_cursor", "claude", after=2000, session_id="ses_cursor"
+            )
+        self.assertTrue(page["available"])
+        self.assertEqual([e["text"] for e in page["entries"]], ["second"])
+
+    def test_agy_cursor_keeps_tool_calls_on_the_same_line(self):
+        transcript = self.tmp / "transcript_cursor.jsonl"
+        transcript.write_text(
+            "\n".join(
+                [
+                    json.dumps({"type": "USER_REQUEST", "content": "go"}),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "content": "working",
+                            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(activity, "_agy_transcript", return_value=transcript):
+            page = activity.read_transcript("card-a", "conv", "agy", after=2000)
+        self.assertTrue(page["available"])
+        self.assertEqual([(e["kind"], e["tool"]) for e in page["entries"]], [("tool", "run_command")])
+
+    def test_claude_subagent_transcript_uses_card_session(self):
+        sub = self.tmp / "agent-x.jsonl"
+        sub.write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "message": {"role": "user", "content": [{"type": "text", "text": "Explore"}]},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        calls = []
+
+        def fake_subs(session_id, task_id=None):
+            calls.append((session_id, task_id))
+            return [sub]
+
+        with mock.patch.object(activity, "_claude_main_files", return_value=[]), mock.patch.object(
+            activity, "_claude_subagent_files", side_effect=fake_subs
+        ), mock.patch.object(
+            activity.run_events, "list_runs", return_value=[{"session_id": "ses_parent"}]
+        ), mock.patch.object(
+            activity, "_active_jobs", return_value={}
+        ):
+            page = activity.read_transcript("card-c", "agent-x", "claude", task_id="card-c")
+
+        self.assertTrue(page["available"])
+        self.assertIn(("ses_parent", "card-c"), calls)
+
     def test_agy_root_and_child_nodes(self):
         transcript = self.tmp / "transcript.jsonl"
         transcript.write_text(

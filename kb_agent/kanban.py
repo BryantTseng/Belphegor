@@ -78,6 +78,20 @@ def boards() -> dict[str, Any]:
     return copy.deepcopy(result)
 
 
+def _apply_active(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Stamp live run state (``"run"``/``"audit"``) on each card.
+
+    Applied after cache reads so a cached snapshot never carries a stale flag.
+    """
+    cards = snapshot.get("cards") if isinstance(snapshot, dict) else None
+    if isinstance(cards, list):
+        active = runtime.active_jobs()
+        for card in cards:
+            if isinstance(card, dict):
+                card["active"] = active.get(str(card.get("id") or "")) or None
+    return snapshot
+
+
 def board(board_id: str) -> dict[str, Any]:
     """Return a board snapshot (columns + cards), cached for a few seconds."""
     bid = str(board_id or "").strip()
@@ -87,12 +101,12 @@ def board(board_id: str) -> dict[str, Any]:
     with _cache_lock:
         cached = _cache_get(_board_cache.get(bid))
     if cached is not None:
-        return cached
+        return _apply_active(cached)
 
     snapshot = _require("board_snapshot")(bid)
     with _cache_lock:
         _board_cache[bid] = (time.monotonic(), snapshot)
-    return copy.deepcopy(snapshot)
+    return _apply_active(copy.deepcopy(snapshot))
 
 
 def _task_from_card(card: dict[str, Any], card_id: str) -> Task:
@@ -191,6 +205,7 @@ def card(card_id: str) -> dict[str, Any]:
         raise ValueError("board provider returned an invalid card detail")
     card_out = copy.deepcopy(detail["card"])
     session_id = detail.get("session_id") or card_out.get("session_id")
+    card_out["active"] = runtime.active_jobs().get(cid) or None
     return {
         "card": card_out,
         "runs": _runs_for(cid, session_id),

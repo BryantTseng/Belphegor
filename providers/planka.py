@@ -978,12 +978,18 @@ class PlankaBoard(BoardProvider):
                 if str(cl.get("cardId")) == tid
             ]
 
+        try:
+            from report.markdown import markdown_to_html
+        except Exception:  # noqa: BLE001 - description falls back to plain text
+            markdown_to_html = None  # type: ignore[assignment]
+
         card = self._build_card_dict(raw, labels_by_id, card_label_ids, lists_by_id)
+        card["body_html"] = (
+            markdown_to_html(card.get("description") or "") if markdown_to_html else ""
+        )
 
         comments: list[dict[str, Any]] = []
         try:
-            from report.markdown import markdown_to_html
-
             for c in self.get_comments(tid):
                 comments.append(
                     {
@@ -991,7 +997,7 @@ class PlankaBoard(BoardProvider):
                         "author": c.author_username,
                         "is_bot": bool(self.is_from_bot(c)),
                         "body_text": c.body_text,
-                        "body_html": markdown_to_html(c.body_text),
+                        "body_html": markdown_to_html(c.body_text) if markdown_to_html else "",
                     }
                 )
         except Exception:
