@@ -1,4 +1,11 @@
-import type { CSSProperties, HTMLAttributes } from "react";
+import type {
+  CSSProperties,
+  HTMLAttributes,
+  KeyboardEvent as ReactKeyboardEvent,
+  KeyboardEventHandler,
+  MouseEvent as ReactMouseEvent,
+  PointerEventHandler,
+} from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { Card } from "../types";
@@ -12,6 +19,7 @@ interface CardTileViewProps {
   nodeRef?: (element: HTMLElement | null) => void;
   dragHandleRef?: (element: HTMLButtonElement | null) => void;
   dragHandleProps?: HTMLAttributes<HTMLButtonElement>;
+  onPointerDown?: PointerEventHandler<HTMLElement>;
   style?: CSSProperties;
 }
 
@@ -39,6 +47,7 @@ export function CardTileView({
   nodeRef,
   dragHandleRef,
   dragHandleProps,
+  onPointerDown,
   style,
 }: CardTileViewProps) {
   const labels = card.labels ?? [];
@@ -48,12 +57,36 @@ export function CardTileView({
   const ref = cardRef(card);
   const sessionTail = card.session_id ? card.session_id.slice(-8) : null;
 
+  const openCard = () => onOpen(card.id);
+
+  const handleClick = (event: ReactMouseEvent<HTMLElement>) => {
+    if (overlay) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("button, a, select, input, textarea")) return;
+    openCard();
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (overlay) return;
+    if (event.target !== event.currentTarget) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openCard();
+    }
+  };
+
   return (
     <article
       ref={nodeRef}
       style={style}
       className={`kb-card${active ? " kb-card-active" : ""}${overlay ? " kb-card-overlay" : ""}`}
+      role={overlay ? undefined : "button"}
+      tabIndex={overlay ? undefined : 0}
+      aria-roledescription={overlay ? undefined : "draggable card"}
       aria-label={`Card #${ref}: ${card.title}`}
+      onClick={overlay ? undefined : handleClick}
+      onKeyDown={overlay ? undefined : handleKeyDown}
+      onPointerDown={overlay ? undefined : onPointerDown}
     >
       <div className="kb-card-top">
         <div className="kb-card-labels">
@@ -75,9 +108,9 @@ export function CardTileView({
         </div>
       </div>
 
-      <button type="button" className="kb-card-title" onClick={() => onOpen(card.id)} title={card.title}>
+      <span className="kb-card-title" title={card.title}>
         {card.title}
-      </button>
+      </span>
 
       <div className="kb-card-foot">
         {checklistTotal != null ? (
@@ -102,6 +135,7 @@ export function CardTileView({
           className="kb-drag-handle"
           ref={dragHandleRef}
           {...dragHandleProps}
+          onClick={(event) => event.stopPropagation()}
           aria-label={`Drag card ${card.title}`}
           title="Drag card"
         >
@@ -129,10 +163,16 @@ export function CardTile({ card, onOpen, dragging, overlay }: Props) {
         transition: sortable.transition,
         opacity: dragging ? 0.35 : 1,
       };
+
+  const { onKeyDown: dragKeyDown, onPointerDown: dragPointerDown } = sortable.listeners ?? {};
   const dragHandleProps: HTMLAttributes<HTMLButtonElement> = {
     ...sortable.attributes,
-    ...sortable.listeners,
+    onKeyDown: dragKeyDown as KeyboardEventHandler<HTMLButtonElement> | undefined,
   };
+  const pointerDown =
+    typeof dragPointerDown === "function"
+      ? (dragPointerDown as PointerEventHandler<HTMLElement>)
+      : undefined;
 
   return (
     <CardTileView
@@ -141,6 +181,7 @@ export function CardTile({ card, onOpen, dragging, overlay }: Props) {
       nodeRef={overlay ? undefined : sortable.setNodeRef}
       dragHandleRef={overlay ? undefined : sortable.setActivatorNodeRef}
       dragHandleProps={overlay ? undefined : dragHandleProps}
+      onPointerDown={overlay ? undefined : pointerDown}
       style={style}
       overlay={overlay}
     />
