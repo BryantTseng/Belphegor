@@ -73,6 +73,31 @@ from report_ui import (
 )
 import prompts
 import ecc
+from kb_agent import agent_output, task_model
+from kb_agent.agent_output import (
+    ACCESS_REQUEST_RE,
+    ATTACHMENTS_DIR_NAME,
+    DONE_CMD_RE,
+    PR_URL_RE,
+    STATUS_RE,
+    SUBTASK_LIST_NAME,
+    _is_pr_link_comment,
+    _is_reserved_checklist,
+    _report_still_open,
+    ecc_skills_footer,
+    extract_attachments,
+    extract_checklists,
+    filter_ecc_skills_used,
+    first_paragraph,
+    split_status,
+)
+from kb_agent.task_model import (
+    LEGACY_PLACEHOLDERS,
+    PH,
+    SESSION_PREFIX,
+    is_placeholder,
+    session_id_is_compatible,
+)
 from console import render as render_console
 from console.assets import resolve_static
 from settings_schema import RESTART_REQUIRED_KEYS
@@ -137,9 +162,7 @@ ORCHESTRATOR_MODEL = _default_orchestrator_model(AGENT_NAME, ENV)
 WORKTREE_LABEL = "worktree"
 INPLACE_LABEL = "in-place"
 SCRATCH_LABEL = "scratch"
-SUBTASK_LIST_NAME = "Subagents & Tasks"
 REPO_LABEL_PREFIX = "repo:"
-SESSION_PREFIX = "session:"
 SESSION_COLOR = "9e9e9e"
 MODEL_LABEL_PREFIX = "model:"
 MODEL_LABEL_COLOR = "00acc1"
@@ -228,11 +251,9 @@ def _repo_lock(repo_name: str) -> threading.Lock:
 
 
 # Placeholder comments start with ⏳ so a restarted bridge can find interrupted ones.
-PH = "⏳"
 PH_QUEUED = f"{PH} _Queued: waiting for a free slot ({MAX_CONCURRENT} runs at a time)…_"
 PH_WORKING = f"{PH} _Working on it…_"
 PH_AUDIT = f"{PH} **🔍 Audit**: _reviewing…_"
-LEGACY_PLACEHOLDERS = ("Working on it…", "🔍 Audit: reviewing…")
 
 # Board column names (lower-cased)
 BUCKET_BACKLOG = ENV.get("KB_BACKLOG_BUCKET", "backlog").strip().lower()
@@ -294,71 +315,30 @@ log = logging.getLogger("bridge")
 # ---------- board helpers ----------
 
 
-def session_id_is_compatible(provider: str, session_id: str) -> bool:
-    """Session IDs belong to the provider that created them.
-
-    OpenCode only accepts IDs starting with ``ses`` (e.g. ``ses_abc123``),
-    while Agy and Claude use UUIDs. After switching ``KB_AGENT_PROVIDER``,
-    a marker written by the old provider must be treated as *no session* so
-    the new provider starts a fresh one and replaces the marker.
-    """
-    name = (provider or "").strip().lower()
-    if name == "opencode":
-        return session_id.startswith("ses")
-    if name in ("agy", "claude"):
-        return not session_id.startswith("ses")
-    return True
-
-
 def session_of(task: Task) -> str | None:
-    for t in task.label_titles:
-        if not t.startswith(SESSION_PREFIX):
-            continue
-        sid = t[len(SESSION_PREFIX):]
-        if not session_id_is_compatible(AGENT.name, sid):
-            log.info(
-                "task %s: ignoring session %s (belongs to a different provider than %s)",
-                task.id,
-                sid[:12],
-                AGENT.name,
-            )
-            continue
-        return sid
-    return None
-
-
-def is_placeholder(comment: Comment) -> bool:
-    text = comment.body_text
-    for marker in ("🤖 Agy", "🤖 Claude", "🤖 Agent"):
-        text = text.replace(marker, "")
-    text = text.strip()
-    return text.startswith(PH) or text in LEGACY_PLACEHOLDERS
+    return task_model.session_of(task, agent_name=AGENT.name)
 
 
 def pending_user_comments(comments: list[Comment]) -> list[str]:
     """User comments posted after the bot's last comment: what still needs an answer."""
-    pending: list[str] = []
-    for c in reversed(comments):
-        if BOARD.is_from_bot(c):
-            break
-        text = c.body_text.strip()
-        if text:
-            pending.append(text)
-    return list(reversed(pending))
+    return task_model.pending_user_comments(comments, is_from_bot=BOARD.is_from_bot)
 
 
 def wants_audit(task: Task) -> bool:
     """Audit only when the task has been explicitly moved into the Auditing column."""
-    if AUDITED_LABEL in task.label_titles:
-        return False
-    return BOARD.current_bucket(task) == BUCKET_AUDITING
+    return task_model.wants_audit(
+        task,
+        current_bucket=lambda: BOARD.current_bucket(task),
+        audited_label=AUDITED_LABEL,
+        auditing_bucket=BUCKET_AUDITING,
+    )
 
 
 # ---------- task directory / repo worktree (git) ----------
 
 
 def _slug(title: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "task"
+    return task_model._slug(title)
 
 
 def resolve_repo(task: Task) -> tuple[str | None, Path | None]:
@@ -430,33 +410,27 @@ def workspace_mode_of(task: Task) -> str | None:
     Cards on a non-workdir (general) board always use 'scratch'. On workdir
     boards, explicit labels take precedence and default to 'worktree'.
     """
-    low = {l.strip().lower() for l in task.label_titles}
-    board_key = (task.project_name or "").strip().lower()
-    if board_key and board_key not in discover_workdirs():
-        return SCRATCH_LABEL
-    if SCRATCH_LABEL in low:
-        return SCRATCH_LABEL
-    if JUST_DO_IT_LABEL.lower() in low:
-        return WORKTREE_LABEL
-    if INPLACE_LABEL in low:
-        return INPLACE_LABEL
-    if WORKTREE_LABEL in low:
-        return WORKTREE_LABEL
-    if any(l.startswith(REPO_LABEL_PREFIX) for l in low):
-        return WORKTREE_LABEL
-    if board_key:
-        return WORKTREE_LABEL
-    return None
+    return task_model.workspace_mode_of(
+        task,
+        workdirs=discover_workdirs,
+        scratch_label=SCRATCH_LABEL,
+        worktree_label=WORKTREE_LABEL,
+        inplace_label=INPLACE_LABEL,
+        just_do_it_label=JUST_DO_IT_LABEL,
+        repo_label_prefix=REPO_LABEL_PREFIX,
+    )
 
 
 def execution_mode_of(task: Task) -> str:
     """Return 'plan-first' or 'direct'; plan-first is the default."""
-    low = {l.strip().lower() for l in task.label_titles}
-    if PLAN_FIRST_LABEL.lower() in low or BOARD.current_bucket(task) == BUCKET_PLANNING:
-        return PLAN_FIRST_LABEL
-    if DIRECT_LABEL in low or JUST_DO_IT_LABEL.lower() in low:
-        return DIRECT_LABEL
-    return PLAN_FIRST_LABEL
+    return task_model.execution_mode_of(
+        task,
+        current_bucket=lambda: BOARD.current_bucket(task),
+        plan_first_label=PLAN_FIRST_LABEL,
+        direct_label=DIRECT_LABEL,
+        just_do_it_label=JUST_DO_IT_LABEL,
+        planning_bucket=BUCKET_PLANNING,
+    )
 
 
 def needs_intake(task: Task) -> bool:
@@ -478,10 +452,9 @@ def needs_intake(task: Task) -> bool:
 
 
 def has_intake_comment(comments: list[Comment]) -> Comment | None:
-    for c in reversed(comments):
-        if BOARD.is_from_bot(c) and INTAKE_HEAD in c.body_text:
-            return c
-    return None
+    return task_model.has_intake_comment(
+        comments, is_from_bot=BOARD.is_from_bot, intake_head=INTAKE_HEAD
+    )
 
 
 def _default_base_ref(repo_path: Path) -> str:
@@ -757,9 +730,6 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-PR_URL_RE = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+")
-
-
 def branch_pr_urls(cwd: Path, branch: str) -> list[str]:
     """PR URLs for `branch` (any state), as seen by the host's `gh` CLI."""
     if not branch:
@@ -827,14 +797,20 @@ PLAN_APPROVE_RE = re.compile(
 
 
 def is_plan_first(task: Task) -> bool:
-    return execution_mode_of(task) == PLAN_FIRST_LABEL
+    return task_model.is_plan_first(
+        task,
+        current_bucket=lambda: BOARD.current_bucket(task),
+        plan_first_label=PLAN_FIRST_LABEL,
+        direct_label=DIRECT_LABEL,
+        just_do_it_label=JUST_DO_IT_LABEL,
+        planning_bucket=BUCKET_PLANNING,
+    )
 
 
 def is_orchestrator(task: Task) -> bool:
-    low = {l.strip().lower() for l in task.label_titles}
-    if ORCHESTRATOR_LABEL.lower() in low:
-        return True
-    return JUST_DO_IT_LABEL.lower() not in low
+    return task_model.is_orchestrator(
+        task, orchestrator_label=ORCHESTRATOR_LABEL, just_do_it_label=JUST_DO_IT_LABEL
+    )
 
 
 def subagent_tool_hint(
@@ -1062,20 +1038,7 @@ def preview_prompts(card_id: str | None = None) -> dict:
     }
 
 
-STATUS_RE = re.compile(r"\n*\s*STATUS:\s*(NEEDS_INPUT|DONE)\s*$")
-ACCESS_REQUEST_RE = re.compile(r"^\s*ACCESS_REQUEST:\s*(.+?)\s*$", re.M)
-DONE_CMD_RE = re.compile(
-    r"^\s*(?:please\s+)?(?:mark\s+(?:this\s+)?(?:card\s+)?(?:as\s+)?)?(?:move\s+(?:this\s+)?(?:card\s+)?to\s+)?(done|close)\s*[.!]?\s*$",
-    re.I,
-)
-_CHECKLIST_HEAD_RE = re.compile(r"^\s*CHECKLIST:\s*(.+?)\s*$")
-_CHECKLIST_ITEM_RE = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.+?)\s*$")
-_ATTACH_LINE_RE = re.compile(r"^\s*ATTACH:\s*(.+?)\s*$")
-
-ATTACHMENTS_DIR_NAME = ".kanban-attachments"
 MAX_ATTACHMENT_BYTES = int(ENV.get("KB_MAX_ATTACHMENT_MB", "25")) * 1024 * 1024
-_FORBIDDEN_ATTACH_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".kdbx")
-_FORBIDDEN_ATTACH_NAMES = {".env", ".netrc", "credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
 
 
 def _ensure_git_exclude(cwd: Path, pattern: str) -> None:
@@ -1099,35 +1062,6 @@ def _ensure_git_exclude(cwd: Path, pattern: str) -> None:
         log.warning("could not update git exclude at %s", exclude, exc_info=True)
 
 
-def extract_attachments(text: str) -> tuple[str, list[tuple[str, str | None]]]:
-    """Extract `ATTACH: <path>` or `ATTACH: <path> | <name>` directives outside fenced code blocks."""
-    lines = text.splitlines()
-    kept: list[str] = []
-    out: list[tuple[str, str | None]] = []
-    in_fence = False
-    for line in lines:
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
-            kept.append(line)
-            continue
-        if not in_fence:
-            m = _ATTACH_LINE_RE.match(line)
-            if m:
-                raw = m.group(1).strip()
-                if "|" in raw:
-                    path_part, name_part = raw.split("|", 1)
-                    disp = name_part.strip() or None
-                else:
-                    path_part, disp = raw, None
-                path_part = path_part.strip().strip("`'\"<>")
-                if path_part:
-                    out.append((path_part, disp))
-                    continue
-        kept.append(line)
-    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
-    return cleaned, out
-
-
 def resolve_attachable_path(
     raw_path: str,
     cwd: Path,
@@ -1139,54 +1073,13 @@ def resolve_attachable_path(
     When `agent_cwd` differs from host `cwd` (e.g. Docker container sees `/work`), paths inside
     `agent_cwd` are mapped back onto host `cwd` before resolving and enforcing workspace boundaries.
     """
-    p_str = raw_path.strip()
-    if p_str.startswith("file://"):
-        p_str = p_str[len("file://") :]
-    p = Path(p_str).expanduser()
-    if p.is_absolute() and agent_cwd is not None:
-        # Lexically normalize before checking container prefix so `/work/../etc/passwd` cannot escape.
-        norm_p = Path(os.path.normpath(str(p)))
-        norm_agent = Path(os.path.normpath(str(agent_cwd)))
-        if norm_agent != cwd.resolve():
-            try:
-                rel = norm_p.relative_to(norm_agent)
-                p = cwd / rel
-            except ValueError:
-                pass
-    if not p.is_absolute():
-        p = cwd / p
-    try:
-        resolved = p.resolve(strict=True)
-    except FileNotFoundError:
-        return None, f"`{raw_path}`: file not found"
-    except Exception as e:
-        return None, f"`{raw_path}`: invalid path ({e})"
-    if not resolved.is_file():
-        return None, f"`{raw_path}`: not a regular file"
-
-    allowed_roots = [cwd.resolve()]
-    if session_id and re.fullmatch(r"[A-Za-z0-9._-]+", session_id):
-        brain_root = (Path.home() / ".gemini" / "antigravity-cli" / "brain" / session_id).resolve()
-        if brain_root.exists():
-            allowed_roots.append(brain_root)
-
-    if not any(resolved == r or r in resolved.parents for r in allowed_roots):
-        return None, f"`{raw_path}`: outside allowed workspace"
-    if ".git" in resolved.parts:
-        return None, f"`{raw_path}`: files inside `.git` cannot be attached"
-
-    lower_name = resolved.name.lower()
-    if (
-        lower_name in _FORBIDDEN_ATTACH_NAMES
-        or lower_name.startswith(".env.")
-        or lower_name.endswith(_FORBIDDEN_ATTACH_SUFFIXES)
-    ):
-        return None, f"`{resolved.name}`: sensitive file type blocked"
-
-    size = resolved.stat().st_size
-    if size > MAX_ATTACHMENT_BYTES:
-        return None, f"`{resolved.name}`: exceeds {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB limit"
-    return resolved, None
+    return agent_output.resolve_attachable_path(
+        raw_path,
+        cwd,
+        session_id=session_id,
+        agent_cwd=agent_cwd,
+        max_bytes=MAX_ATTACHMENT_BYTES,
+    )
 
 
 def format_inbound_attachments(
@@ -1197,95 +1090,12 @@ def format_inbound_attachments(
     """Render a compact prompt block listing downloaded card attachments and links."""
     if not attachments:
         return ""
-    lines = []
-    host_root = host_cwd.resolve() if host_cwd is not None else None
-    for att in attachments:
-        if att.kind == "link":
-            lines.append(f"- [link] {att.name}: {att.url}")
-        elif att.local_path is not None:
-            display_path = att.local_path
-            if host_root is not None and agent_cwd is not None and agent_cwd != host_root:
-                try:
-                    display_path = agent_cwd / att.local_path.resolve().relative_to(host_root)
-                except ValueError:
-                    pass
-            kind_tag = "image" if att.is_image else (att.mime_type or "file")
-            size_kb = max(1, (att.size_bytes + 1023) // 1024) if att.size_bytes else 0
-            size_note = f", {size_kb} KB" if size_kb else ""
-            lines.append(f"- `{display_path}` ({att.name}; {kind_tag}{size_note})")
-        else:
-            lines.append(f"- {att.name} (could not be downloaded / exceeds size limit)")
-    intro = prompts.get_text("task.attachments_intro", env=ENV)
-    return intro + "\n" + "\n".join(lines)
-
-
-def filter_ecc_skills_used(
-    skills: list[str], pack: ecc.HarnessPack | None
-) -> list[str]:
-    """Keep only skills provided by the resolved ECC pack, preserving order."""
-    if pack is None:
-        return []
-    available = {p.name for p in pack.skills}
-    kept: list[str] = []
-    seen: set[str] = set()
-    for skill in skills:
-        if skill in available and skill not in seen:
-            seen.add(skill)
-            kept.append(skill)
-    return kept
-
-
-def ecc_skills_footer(skills: list[str]) -> str:
-    """Report which ECC skills the agent loaded (report-only, never gates status)."""
-    if not skills:
-        return "\n\n*ECC skills used: none*"
-    return "\n\n*ECC skills used: " + ", ".join(skills) + "*"
-
-
-def split_status(text: str) -> tuple[str, str]:
-    """Strip the trailing status line; anything unclear counts as needing input."""
-    m = STATUS_RE.search(text)
-    if not m:
-        return text, "NEEDS_INPUT"
-    return text[: m.start()].rstrip(), m.group(1)
-
-
-def extract_checklists(text: str) -> tuple[str, list[tuple[str, list[tuple[str, bool]]]]]:
-    """Extract `CHECKLIST: <name>` blocks with `- [x]` / `- [ ]` items from an agent reply.
-
-    Returns `(cleaned_text, [(list_name, [(item_text, is_completed), ...]), ...])`.
-    """
-    lines = text.splitlines()
-    kept: list[str] = []
-    checklists: list[tuple[str, list[tuple[str, bool]]]] = []
-    i = 0
-    while i < len(lines):
-        hm = _CHECKLIST_HEAD_RE.match(lines[i])
-        if hm:
-            name = hm.group(1).strip()
-            items: list[tuple[str, bool]] = []
-            j = i + 1
-            while j < len(lines):
-                im = _CHECKLIST_ITEM_RE.match(lines[j])
-                if im:
-                    items.append((im.group(2).strip(), im.group(1).lower() == "x"))
-                    j += 1
-                elif not lines[j].strip() and j + 1 < len(lines) and _CHECKLIST_ITEM_RE.match(lines[j + 1]):
-                    j += 1
-                else:
-                    break
-            checklists.append((name, items))
-            i = j
-            continue
-        kept.append(lines[i])
-        i += 1
-    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
-    return cleaned, checklists
-
-
-def _is_reserved_checklist(name: str) -> bool:
-    """True for the live 'Subagents & Tasks' list, which must stay append-only."""
-    return name.strip().lower() == SUBTASK_LIST_NAME.lower()
+    return agent_output.format_inbound_attachments(
+        attachments,
+        host_cwd=host_cwd,
+        agent_cwd=agent_cwd,
+        intro=prompts.get_text("task.attachments_intro", env=ENV),
+    )
 
 
 # ---------- access grants (approved by user in comments or confirm page) ----------
@@ -1852,11 +1662,6 @@ def notify(task: Task, headline: str, detail: str = "", actions=()) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-
-
-def first_paragraph(md_text: str) -> str:
-    text = re.sub(r"[`*_#>]", "", md_text).strip()
-    return text.split("\n\n")[0][:400]
 
 
 # ---------- auth proxy (for containerized providers like ClaudeAgent) ----------
@@ -2693,43 +2498,6 @@ def is_busy(task_id: str) -> bool:
 
 
 # ---------- HTTP server (webhooks + access approval pages) ----------
-
-
-_PR_LINK_COMMENT_RE = re.compile(
-    r"\s*(?:🔗\s*)?pull request:\s*(?P<url>\S+)\s*",
-    re.I,
-)
-
-
-def _is_pr_link_comment(comment: Comment) -> bool:
-    """True only for the bridge's exact ``🔗 Pull request: <url>`` announcement.
-
-    Without ``PLANKA_BOT_API_KEY`` the Planka provider prefixes bot comments
-    with a ``**<marker>**`` line, so strip at most one such marker line before
-    matching the announcement itself.
-    """
-    body = getattr(comment, "body_raw", "") or getattr(comment, "body_text", "") or ""
-    body = re.sub(r"^\s*\*\*[^*\n]{1,80}\*\*\s*\n+", "", body, count=1)
-    m = _PR_LINK_COMMENT_RE.fullmatch(body)
-    return bool(m and PR_URL_RE.fullmatch(m.group("url")))
-
-
-def _report_still_open(comments: list[Comment], comment_id: str) -> bool:
-    """Return whether a report link still points at an unanswered report.
-
-    ``announce_pr_links()`` posts PR-link comments after the report, so a
-    report is still answerable when it is the newest comment or every newer
-    comment is just one of those announcements. Any other newer comment (a
-    newer report, the user's answer, an agent status) closes it.
-    """
-    if not comments:
-        return False
-    if not comment_id:
-        return True
-    idx = next((i for i, c in enumerate(comments) if c.id == comment_id), None)
-    if idx is None:
-        return False
-    return all(_is_pr_link_comment(c) for c in comments[idx + 1 :])
 
 
 def handle_report_click(method: str, query: str, post_body: bytes = b"") -> tuple[int, str]:
