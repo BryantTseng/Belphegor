@@ -715,9 +715,9 @@ body[data-page="kanban"] main {
 }
 .kb-card .kb-label,
 .kb-list .kb-label {
-  font-size: 0.6rem;
+  font-size: 0.75rem;
   line-height: 1.5;
-  padding: 0 5px;
+  padding: 1px 7px;
 }
 .kb-card-flag {
   display: inline-flex;
@@ -1756,7 +1756,10 @@ body[data-page="kanban"] main {
   font-size: 0.7rem;
 }
 .kb-sidebar-title {
-  font-size: 0.7rem;
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  color: #9aa6b2;
+  margin: 4px 4px 2px;
 }
 .kb-sidebar-title-count {
   font-size: 0.76rem;
@@ -1811,7 +1814,7 @@ body[data-page="kanban"] main {
   font-size: 0.84rem;
 }
 .kb-filter-label {
-  font-size: 0.7rem;
+  font-size: 0.75rem;
 }
 .kb-chip {
   font-size: 0.84rem;
@@ -1850,10 +1853,24 @@ body[data-page="kanban"] main {
 .kb-card-more {
   font-size: 0.76rem;
 }
+.kb-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .kb-card .kb-label,
 .kb-list .kb-label {
-  font-size: 0.72rem;
-  padding: 1px 6px;
+  font-size: 0.75rem;
+  padding: 1px 7px;
 }
 .kb-card-flag {
   font-size: 0.76rem;
@@ -1893,7 +1910,7 @@ body[data-page="kanban"] main {
   font-size: 0.72rem;
 }
 .kb-palette-section {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
 }
 .kb-palette-item-main {
   font-size: 0.9rem;
@@ -1924,13 +1941,13 @@ body[data-page="kanban"] main {
   font-size: 0.78rem;
 }
 .kb-prop-label {
-  font-size: 0.7rem;
+  font-size: 0.75rem;
 }
 .kb-board .kb-prop-select {
   font-size: 0.78rem !important;
 }
 .kb-drawer-props .kb-label {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
 }
 .kb-tab {
   font-size: 0.86rem;
@@ -1940,7 +1957,7 @@ body[data-page="kanban"] main {
   line-height: 1.45;
 }
 .kb-fact-label {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
 }
 .kb-fact-value {
   font-size: 0.88rem;
@@ -2011,6 +2028,8 @@ body[data-page="kanban"] main {
 
 /* Interaction motion (open animations only; close still unmounts instantly). */
 .kb-card {
+  background: #12171d;
+  border-color: #2a313a;
   transition:
     border-color 120ms ease,
     background-color 120ms ease,
