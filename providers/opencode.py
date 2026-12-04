@@ -27,7 +27,6 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
 import uuid
@@ -44,17 +43,11 @@ from providers import (
     estimate_model_cost_usd,
     is_model_fallback_error,
     parse_model_list,
-    cwd_env,
     resolve_model_candidates,
 )
-from providers.common import (
-    OPENCODE_SECRET_KEYS as KB_SECRET_KEYS,
-    PROGRESS_EVERY,
-    SUBTASK_LIST,
-    describe_tool,
-    kill_proc_group as _kill_proc_group,
-)
-from providers.transcripts import iter_jsonl
+from providers.common import OPENCODE_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool
+from providers.streaming import stream_process
+from providers.transcripts import iter_jsonl, parse_json_line
 
 log = logging.getLogger("bridge.opencode")
 
@@ -299,27 +292,8 @@ class OpenCodeAgent(AgentProvider):
         if session_id and log_dir:
             open_log(session_id)
 
-        with tempfile.TemporaryFile("w+", encoding="utf-8") as err:
-            p = subprocess.Popen(
-                cmd,
-                cwd=cwd,
-                env=cwd_env(env, cwd),
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=err,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            procs.add(p)
-
-            timed_out = threading.Event()
-
-            def on_timeout():
-                timed_out.set()
-                _kill_proc_group(p)
-
-            timer = threading.Timer(timeout, on_timeout)
-            timer.start()
+        with stream_process(cmd, cwd=cwd, env=env, timeout=timeout, procs=procs) as sp:
+            p, err, timed_out = sp.proc, sp.stderr, sp.timed_out
 
             started = time.time()
             steps = 0
@@ -349,11 +323,8 @@ class OpenCodeAgent(AgentProvider):
                     line = raw.strip()
                     if not line:
                         continue
-                    try:
-                        ev = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(ev, dict):
+                    ev = parse_json_line(line)
+                    if ev is None:
                         continue
                     saw_event = True
 
@@ -427,11 +398,7 @@ class OpenCodeAgent(AgentProvider):
                         errors.append(_extract_error_text(ev))
                 p.wait()
             finally:
-                procs.discard(p)
                 stop_ticker.set()
-                timer.cancel()
-                if p.stdout:
-                    p.stdout.close()
                 if log_file:
                     log_file.close()
 

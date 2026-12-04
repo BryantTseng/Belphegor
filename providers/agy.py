@@ -21,7 +21,6 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -37,17 +36,11 @@ from providers import (
     estimate_model_cost_usd,
     is_model_fallback_error,
     parse_model_list,
-    cwd_env,
     resolve_model_candidates,
 )
-from providers.common import (
-    AGY_SECRET_KEYS as KB_SECRET_KEYS,
-    PROGRESS_EVERY,
-    SUBTASK_LIST,
-    describe_tool,
-    kill_proc_group as _kill_proc_group,
-)
-from providers.transcripts import format_tool_call, iter_jsonl
+from providers.common import AGY_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool
+from providers.streaming import stream_process
+from providers.transcripts import format_tool_call, iter_jsonl, parse_json_line
 
 log = logging.getLogger("bridge.agy")
 
@@ -149,28 +142,8 @@ class AgyAgent(AgentProvider):
         if session_id and log_dir:
             open_log(session_id)
 
-        with tempfile.TemporaryFile("w+", encoding="utf-8") as err:
-            # Own session: Ctrl-C in the bridge terminal must not kill running jobs directly.
-            p = subprocess.Popen(
-                cmd,
-                cwd=cwd,
-                env=cwd_env(env, cwd),
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=err,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            procs.add(p)
-
-            timed_out = threading.Event()
-
-            def on_timeout():
-                timed_out.set()
-                _kill_proc_group(p)
-
-            timer = threading.Timer(timeout, on_timeout)
-            timer.start()
+        with stream_process(cmd, cwd=cwd, env=env, timeout=timeout, procs=procs) as sp:
+            p, err, timed_out = sp.proc, sp.stderr, sp.timed_out
 
             started = time.time()
             steps = 0
@@ -221,9 +194,8 @@ class AgyAgent(AgentProvider):
                     elif log_dir:
                         buffered_lines.append(line)
 
-                    try:
-                        ev = json.loads(line)
-                    except json.JSONDecodeError:
+                    ev = parse_json_line(line)
+                    if ev is None:
                         continue
 
                     ev_type = ev.get("event")
@@ -369,15 +341,11 @@ class AgyAgent(AgentProvider):
                                     log.exception("on_session_id callback failed")
                 p.wait()
             finally:
-                procs.discard(p)
                 stop_ticker.set()
-                timer.cancel()
                 with subtask_lock:
                     for t in cmd_timers.values():
                         t.cancel()
                     cmd_timers.clear()
-                if p.stdout:
-                    p.stdout.close()
                 if log_file:
                     log_file.close()
 
