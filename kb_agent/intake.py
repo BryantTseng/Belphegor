@@ -153,9 +153,6 @@ def apply_intake_selection(
             runtime.WORKTREE_LABEL,
             runtime.INPLACE_LABEL,
             runtime.SCRATCH_LABEL,
-            runtime.PLAN_FIRST_LABEL.lower(),
-            runtime.DIRECT_LABEL,
-            runtime.ORCHESTRATOR_LABEL.lower(),
         )
         or t.strip().lower().startswith(runtime.REPO_LABEL_PREFIX),
     )
@@ -203,21 +200,24 @@ def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
     for text in pending:
         tokens = [t.strip("`,.;:()[]").lower() for t in re.split(r"\s+", text.strip()) if t.strip()]
         recognized = 0
-        for tok in tokens:
+        for idx, tok in enumerate(tokens):
+            # Execution-mode keywords are only honored as the first token, so
+            # prose ("plan it, then implement …") can't flip the chosen mode.
+            is_first = idx == 0
             if tok == runtime.SCRATCH_LABEL:
                 chosen_ws, chosen_repo, recognized = runtime.SCRATCH_LABEL, None, recognized + 1
             elif tok == runtime.WORKTREE_LABEL:
                 chosen_ws, recognized = runtime.WORKTREE_LABEL, recognized + 1
-            elif tok in (runtime.JUST_DO_IT_LABEL, "jdi"):
+            elif is_first and tok in (runtime.JUST_DO_IT_LABEL.lower(), "jdi"):
                 just_do_it, chosen_mode, chosen_orch, recognized = (
                     True,
                     runtime.DIRECT_LABEL,
                     False,
                     recognized + 1,
                 )
-            elif tok in (runtime.PLAN_FIRST_LABEL.lower(), "plan", "plan-only", "spec"):
+            elif is_first and tok in (runtime.PLAN_FIRST_LABEL.lower(), "plan", "plan-only", "spec"):
                 chosen_mode, recognized = runtime.PLAN_FIRST_LABEL, recognized + 1
-            elif tok in (runtime.DIRECT_LABEL, "implement", "code", "now"):
+            elif is_first and tok in (runtime.DIRECT_LABEL.lower(), "implement", "code", "now"):
                 chosen_mode, recognized = runtime.DIRECT_LABEL, recognized + 1
             elif tok in (runtime.ORCHESTRATOR_LABEL.lower(), "orch", "coordinator"):
                 chosen_orch, recognized = True, recognized + 1
@@ -271,14 +271,29 @@ def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
                     task, lambda t: t.strip().lower() in (other, runtime.SCRATCH_LABEL)
                 )
                 runtime.BOARD.add_label(task.id, chosen_ws, LABEL_COLORS[chosen_ws])
-        if chosen_mode in (runtime.PLAN_FIRST_LABEL, runtime.DIRECT_LABEL):
+        mode_low = chosen_mode.lower() if isinstance(chosen_mode, str) else chosen_mode
+        if mode_low in (runtime.PLAN_FIRST_LABEL.lower(), runtime.DIRECT_LABEL.lower()):
             other_m = (
                 runtime.DIRECT_LABEL
-                if chosen_mode == runtime.PLAN_FIRST_LABEL
+                if mode_low == runtime.PLAN_FIRST_LABEL.lower()
                 else runtime.PLAN_FIRST_LABEL
             )
-            runtime.BOARD.remove_labels(task, lambda t: t.strip().lower() == other_m.lower())
-            runtime.BOARD.add_label(task.id, chosen_mode, LABEL_COLORS[chosen_mode])
+            # Add the chosen mode first so a failed add leaves the previous mode
+            # intact; only swap away the old label once the new one is attached.
+            try:
+                runtime.BOARD.add_label(task.id, chosen_mode, LABEL_COLORS[chosen_mode])
+            except Exception:
+                log.warning(
+                    "task %s: adding %s label on intake reply failed; keeping %s",
+                    task.id,
+                    chosen_mode,
+                    other_m,
+                    exc_info=True,
+                )
+            else:
+                runtime.BOARD.remove_labels(
+                    task, lambda t: t.strip().lower() == other_m.lower()
+                )
         if chosen_orch:
             runtime.BOARD.add_label(
                 task.id, runtime.ORCHESTRATOR_LABEL, LABEL_COLORS[runtime.ORCHESTRATOR_LABEL]

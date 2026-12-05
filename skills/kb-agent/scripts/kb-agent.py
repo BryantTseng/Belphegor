@@ -556,7 +556,7 @@ def main() -> None:
     )
     p_create.add_argument("--plan-first", action="store_true", help="Attach plan-first label (default: spec/Q&A before coding)")
     p_create.add_argument("--direct", action="store_true", help="Attach direct label (start coding immediately)")
-    p_create.add_argument("--just-do-it", action="store_true", help="Direct + worktree + orchestrator off (only escape hatch from the defaults)")
+    p_create.add_argument("--just-do-it", action="store_true", help="Direct + worktree when a repo is resolvable (otherwise scratch) + orchestrator off (the only way to disable the orchestrator)")
     p_create.add_argument("--orchestrator", action="store_true", help="Redundant: orchestrator is on by default (ignored with --just-do-it)")
     p_create.add_argument("--trigger", action="store_true", help="Attach the configured trigger label to start a run")
 
