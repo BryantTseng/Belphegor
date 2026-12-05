@@ -10,6 +10,7 @@ import logging
 import re
 import urllib.parse
 
+from page_theme import BODY_FONT, PRIMARY_BG, PRIMARY_BORDER, theme_css
 from providers import Comment, Task
 from tools import load_access_tools
 
@@ -121,6 +122,47 @@ def request_still_open(task_id: str, request_comment_id: str) -> bool:
     return bool(target and ACCESS_REQUEST_HEAD in target.body_text)
 
 
+def _access_page_css() -> str:
+    """Inline stylesheet for the standalone signed-link pages.
+
+    Mirrors the console palette/typography/controls via ``page_theme`` so the
+    access, proceed, and setup pages match the rest of the UI without linking
+    ``console.css`` (its global element selectors would collide here).
+    """
+
+    primary_button = (
+        "font:inherit;font-size:.88rem;font-weight:500;padding:8px 14px;"
+        f"border:1px solid {PRIMARY_BORDER};border-radius:8px;background:{PRIMARY_BG};"
+        "color:#fff;cursor:pointer"
+    )
+    return (
+        ":root{" + theme_css(separator=" ") + "}"
+        f"body{{font:16px/1.5 {BODY_FONT};background:var(--bg);color:var(--text);"
+        "display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;"
+        "box-sizing:border-box}"
+        "main{width:min(28rem,100%);padding:24px;background:var(--card);"
+        "border:1px solid var(--border);border-radius:12px}"
+        "h2{margin:0 0 12px;font-size:1.1rem}"
+        "p{margin:.5rem 0}"
+        "button{" + primary_button + "}"
+        "button:hover{border-color:var(--accent)}"
+        "button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}"
+        "a{color:var(--accent)}"
+        "code{background:var(--input);padding:.1rem .3rem;border-radius:4px;"
+        "font-family:var(--mono)}"
+        "fieldset{border:1px solid var(--border);border-radius:8px;padding:.8rem 1rem;"
+        "margin:0 0 1rem}"
+        "legend{color:var(--muted)}"
+        ".access-select,.access-input{width:100%;box-sizing:border-box;padding:7px 9px;"
+        "border:1px solid var(--border);border-radius:8px;background:var(--input);"
+        "color:var(--text);font:inherit;font-size:.88rem}"
+        ".access-select{font-family:var(--mono)}"
+        ".access-input{margin-top:.55rem}"
+        ".access-select:focus,.access-input:focus{outline:none;border-color:var(--accent)}"
+        ".access-note{color:var(--muted);font-size:.82rem}"
+    )
+
+
 def access_page(
     title: str,
     body: str,
@@ -142,10 +184,7 @@ def access_page(
         )
     return f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>{html.escape(title)}</title>
-<style>body{{font:16px system-ui;background:#1e2230;color:#e6e6e6;display:grid;place-items:center;
-min-height:90vh;margin:0}}main{{max-width:28rem;padding:2rem;background:#272c3b;border-radius:12px}}
-button{{font:inherit;padding:.6rem 1.2rem;border:0;border-radius:8px;background:#4f7cff;color:#fff;
-cursor:pointer}}a{{color:#8fb0ff}}code{{background:#11141c;padding:.1rem .3rem;border-radius:4px}}</style>
+<style>{_access_page_css()}</style>
 <main><h2>{html.escape(title)}</h2>{body}{form}</main>{script}"""
 
 
