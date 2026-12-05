@@ -30,7 +30,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { EmptyState, ErrorNotice, Skeleton } from "./components/Shared";
 import { CardDrawer } from "./CardDrawer";
-import { useHashCardId } from "./hooks";
+import { useBoardPan, useHashCardId } from "./hooks";
 import {
   cardRef,
   isActiveHighLevel,
@@ -59,6 +59,7 @@ function LoadingColumns({ count, lines }: { count: number; lines: number }) {
 export function BoardPage() {
   const queryClient = useQueryClient();
   const hashCardId = useHashCardId();
+  const { onPointerDown: onBoardPointerDown, panning } = useBoardPan();
   const [boardId, setBoardId] = useState<string | null>(() => readBoardPref());
   const [labelFilter, setLabelFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState<CardStatusFilter>("all");
@@ -387,7 +388,10 @@ export function BoardPage() {
             onDragEnd={onDragEnd}
             onDragCancel={() => setActiveDragCard(null)}
           >
-            <div className="kb-columns">
+            <div
+              className={`kb-columns${panning ? " kb-panning" : ""}`}
+              onPointerDown={onBoardPointerDown}
+            >
               {columns.map((column) => (
                 <BoardColumn
                   key={column.id}
