@@ -7,6 +7,7 @@ import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
 import { AgentGraph } from "./AgentGraph";
 import { Transcript } from "./Transcript";
+import { TranscriptPopover } from "./TranscriptPopover";
 import {
   EmptyState,
   ErrorNotice,
@@ -84,17 +85,38 @@ export function CardDrawer({
   const [tab, setTab] = useState<Tab>("details");
   const [agentView, setAgentView] = useState<AgentView>(readAgentView);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [hovered, setHovered] = useState<{ nodeId: string; anchor: DOMRect } | null>(null);
   const [commentText, setCommentText] = useState("");
   const closeRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const selectAgentView = (view: AgentView) => {
     setAgentView(view);
+    setHovered(null);
     try {
       window.localStorage.setItem(AGENT_VIEW_KEY, view);
     } catch {
       /* storage can be unavailable (private mode); the in-memory choice still works */
     }
+  };
+
+  const selectTab = (next: Tab) => {
+    setTab(next);
+    setHovered(null);
+  };
+
+  const selectNode = (nodeId: string) => {
+    setSelectedNodeId(nodeId);
+    setHovered(null);
+  };
+
+  // Hover previews are mouse-only and never appear for the pinned node.
+  const handleHover = (nodeId: string | null, anchor?: DOMRect | null) => {
+    if (!nodeId || !anchor || nodeId === selectedNodeId) {
+      setHovered(null);
+      return;
+    }
+    setHovered({ nodeId, anchor });
   };
 
   useEscape(true, onClose);
@@ -142,12 +164,28 @@ export function CardDrawer({
     }
   }, [nodes, selectedNodeId]);
 
+  // Hover previews are scoped to this card, tab, and agent view.
+  useEffect(() => {
+    setHovered(null);
+  }, [cardId, tab, agentView]);
+
+  // The pinned node must never show a preview, even after auto-selection.
+  useEffect(() => {
+    if (hovered && hovered.nodeId === selectedNodeId) setHovered(null);
+  }, [hovered, selectedNodeId]);
+
+  // Drop the preview as soon as its node disappears from the activity payload.
+  useEffect(() => {
+    if (hovered && !nodes.some((node) => node.id === hovered.nodeId)) setHovered(null);
+  }, [hovered, nodes]);
+
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: 0 });
   }, [tab, cardId]);
 
   const card = cardQuery.data?.card;
   const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? null;
+  const previewNode = nodes.find((node) => node.id === hovered?.nodeId) ?? null;
   const wide = tab === "agents" && agentView === "graph";
 
   return (
@@ -196,7 +234,7 @@ export function CardDrawer({
               role="tab"
               aria-selected={tab === item.id}
               className={`kb-tab${tab === item.id ? " kb-tab-active" : ""}`}
-              onClick={() => setTab(item.id)}
+              onClick={() => selectTab(item.id)}
             >
               {item.label}
             </button>
@@ -244,7 +282,7 @@ export function CardDrawer({
                   runs={activityQuery.data?.runs ?? []}
                   nodes={nodes}
                   selectedNodeId={selectedNodeId}
-                  onSelect={setSelectedNodeId}
+                  onSelect={selectNode}
                   selectedNode={selectedNode}
                   loading={activityQuery.isLoading}
                   error={activityQuery.error}
@@ -252,12 +290,22 @@ export function CardDrawer({
                   boardId={boardId}
                   view={agentView}
                   onViewChange={selectAgentView}
+                  previewId={hovered?.nodeId ?? null}
+                  onHover={handleHover}
                 />
               ) : null}
             </>
           )}
         </div>
       </aside>
+      {previewNode && hovered ? (
+        <TranscriptPopover
+          cardId={cardId}
+          boardId={boardId}
+          node={previewNode}
+          anchor={hovered.anchor}
+        />
+      ) : null}
     </div>
   );
 }
@@ -739,6 +787,8 @@ function AgentsTab({
   boardId,
   view,
   onViewChange,
+  previewId,
+  onHover,
 }: {
   cardId: string;
   runs: import("./types").Run[];
@@ -752,6 +802,8 @@ function AgentsTab({
   boardId: string | null;
   view: AgentView;
   onViewChange: (view: AgentView) => void;
+  previewId: string | null;
+  onHover: (nodeId: string | null, anchor?: DOMRect | null) => void;
 }) {
   const now = useNow(nodes.some((node) => isNodeLive(node)) || runs.some((run) => isRunLive(run.status, run.ended_at)));
 
@@ -809,9 +861,23 @@ function AgentsTab({
         ) : (
           <div className="kb-activity-split">
             {view === "graph" ? (
-              <AgentGraph nodes={nodes} selectedId={selectedNodeId} onSelect={onSelect} now={now} />
+              <AgentGraph
+                nodes={nodes}
+                selectedId={selectedNodeId}
+                onSelect={onSelect}
+                now={now}
+                previewId={previewId}
+                onHover={onHover}
+              />
             ) : (
-              <ActivityTree nodes={nodes} selectedId={selectedNodeId} onSelect={onSelect} now={now} />
+              <ActivityTree
+                nodes={nodes}
+                selectedId={selectedNodeId}
+                onSelect={onSelect}
+                now={now}
+                previewId={previewId}
+                onHover={onHover}
+              />
             )}
             <Transcript cardId={cardId} node={selectedNode} boardId={boardId} />
           </div>

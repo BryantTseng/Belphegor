@@ -49,11 +49,15 @@ export function ActivityTree({
   selectedId,
   onSelect,
   now,
+  previewId = null,
+  onHover,
 }: {
   nodes: ActivityNode[];
   selectedId: string | null;
   onSelect: (nodeId: string) => void;
   now: number;
+  previewId?: string | null;
+  onHover?: (nodeId: string | null, anchor?: DOMRect | null) => void;
 }) {
   const items = useMemo(() => buildTree(nodes), [nodes]);
 
@@ -71,8 +75,12 @@ export function ActivityTree({
           <li key={node.id}>
             <button
               type="button"
-              className={`kb-tree-node${selectedId === node.id ? " kb-tree-node-active" : ""}`}
+              className={`kb-tree-node${selectedId === node.id ? " kb-tree-node-active" : ""}${
+                previewId === node.id ? " kb-tree-node-preview" : ""
+              }`}
               style={{ paddingLeft: `${8 + depth * 16}px` }}
+              onMouseEnter={(event) => onHover?.(node.id, event.currentTarget.getBoundingClientRect())}
+              onMouseLeave={() => onHover?.(null)}
               onClick={() => onSelect(node.id)}
               aria-pressed={selectedId === node.id}
               title={node.name}

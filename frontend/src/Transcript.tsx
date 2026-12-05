@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { getTranscript, queryKeys } from "./api";
 import type { ActivityNode, TranscriptEntry } from "./types";
 import { useNow } from "./hooks";
 import { EmptyState, Skeleton } from "./components/Shared";
-import { fmtTime, isNodeLive } from "./utils";
+import { fmtTime, isAtScrollBottom, isNodeLive } from "./utils";
 
 interface Session {
   key: string;
@@ -13,14 +13,18 @@ interface Session {
   lastSeq: number;
 }
 
+export type TranscriptVariant = "panel" | "preview";
+
 export function Transcript({
   cardId,
   node,
   boardId: _boardId,
+  variant = "panel",
 }: {
   cardId: string;
   node: ActivityNode | null;
   boardId?: string | null;
+  variant?: TranscriptVariant;
 }) {
   void _boardId;
   if (!node) {
@@ -30,12 +34,30 @@ export function Transcript({
       </div>
     );
   }
-  return <TranscriptView key={`${cardId}:${node.id}`} cardId={cardId} node={node} />;
+  return (
+    <TranscriptView
+      key={`${cardId}:${node.id}`}
+      cardId={cardId}
+      node={node}
+      variant={variant}
+    />
+  );
 }
 
-function TranscriptView({ cardId, node }: { cardId: string; node: ActivityNode }) {
+function TranscriptView({
+  cardId,
+  node,
+  variant,
+}: {
+  cardId: string;
+  node: ActivityNode;
+  variant: TranscriptVariant;
+}) {
+  const preview = variant === "preview";
   const scrollRef = useRef<HTMLDivElement>(null);
-  const atBottomRef = useRef(true);
+  // Set while an auto-scroll is in flight so its scroll events don't pause follow.
+  const programmaticScrollRef = useRef(false);
+  const [following, setFollowing] = useState(true);
   const [entries, setEntries] = useState<TranscriptEntry[]>([]);
   const [done, setDone] = useState(false);
   const [available, setAvailable] = useState<boolean | null>(null);
@@ -49,9 +71,9 @@ function TranscriptView({ cardId, node }: { cardId: string; node: ActivityNode }
   );
 
   const transcriptQuery = useQuery({
-    queryKey: queryKeys.transcript(cardId, node.id),
+    queryKey: [...queryKeys.transcript(cardId, node.id), variant],
     queryFn: ({ signal }) =>
-      getTranscript(cardId, node.id, session.cursor, 200, signal),
+      getTranscript(cardId, node.id, session.cursor, preview ? 500 : 200, signal),
     enabled: node.has_transcript !== false,
     refetchInterval: (query) => {
       const data = query.state.data;
@@ -87,35 +109,85 @@ function TranscriptView({ cardId, node }: { cardId: string; node: ActivityNode }
     getItemKey: (index) => entries[index]?.seq ?? index,
   });
 
-  // Auto-scroll while live, but respect a user who scrolled up.
-  useEffect(() => {
-    if (!live || entries.length === 0 || !atBottomRef.current) return;
+  const scrollToLatest = useCallback(() => {
+    if (entries.length === 0) return;
+    programmaticScrollRef.current = true;
     virtualizer.scrollToIndex(entries.length - 1, { align: "end" });
-  }, [entries.length, live, virtualizer]);
+  }, [entries.length, virtualizer]);
+
+  // Auto-scroll to the newest row while following. The preview always follows
+  // (it has no toggle); the panel follows until the user scrolls up.
+  const shouldFollow = preview || following;
+  useEffect(() => {
+    if (!shouldFollow || entries.length === 0) return;
+    scrollToLatest();
+    // Ignore the scroll events this programmatic move emits (two frames is
+    // enough for the browser to dispatch them), so follow state isn't flipped.
+    let secondFrame = 0;
+    const firstFrame = requestAnimationFrame(() => {
+      secondFrame = requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
+    });
+    return () => {
+      cancelAnimationFrame(firstFrame);
+      cancelAnimationFrame(secondFrame);
+      // Ensure pausing mid-flight (or unmount) never leaves the guard stuck on.
+      programmaticScrollRef.current = false;
+    };
+  }, [entries.length, shouldFollow, scrollToLatest]);
 
   const onScroll = () => {
+    if (preview || programmaticScrollRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
-    atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+    const atBottom = isAtScrollBottom(el);
+    setFollowing((previous) => (previous === atBottom ? previous : atBottom));
+  };
+
+  const toggleFollow = () => {
+    if (following) {
+      setFollowing(false);
+      return;
+    }
+    setFollowing(true);
+    scrollToLatest();
   };
 
   const unavailable = node.has_transcript === false || available === false;
 
   return (
-    <div className="kb-transcript">
+    <div className={preview ? "kb-transcript kb-transcript-preview" : "kb-transcript"}>
       <header className="kb-transcript-head">
         <div>
           <strong title={node.name}>{node.name}</strong>
           <span className="kb-muted kb-small"> · {node.id}</span>
         </div>
         <div className="kb-transcript-status">
+          {preview ? <span className="kb-preview-chip">Preview</span> : null}
           {live ? (
             <span className="kb-live-pill">
               <span className="kb-dot kb-dot-live" aria-hidden="true" /> live · {fmtTime(new Date(now).toISOString())}
             </span>
-          ) : (
+          ) : preview ? null : (
             <span className="kb-muted kb-small">{entries.length} entries</span>
           )}
+          {!preview && live && entries.length > 0 ? (
+            <button
+              type="button"
+              className="kb-btn kb-btn-sm kb-follow-btn"
+              aria-pressed={following}
+              aria-label={
+                following
+                  ? "Following new transcript entries — click to pause"
+                  : "Follow new transcript entries — click to jump to newest"
+              }
+              title={following ? "Pause auto-scroll" : "Jump to newest and resume following"}
+              onClick={toggleFollow}
+            >
+              {following ? "Following" : "Follow"}
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -153,7 +225,7 @@ function TranscriptView({ cardId, node }: { cardId: string; node: ActivityNode }
           </div>
         )}
       </div>
-      {live && !done && !unavailable ? (
+      {preview ? null : live && !done && !unavailable ? (
         <div className="kb-transcript-foot">Streaming…</div>
       ) : !live && !done && !unavailable && entries.length > 0 ? (
         <div className="kb-transcript-foot">

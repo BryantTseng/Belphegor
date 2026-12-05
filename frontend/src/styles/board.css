@@ -1822,6 +1822,11 @@ body[data-page="kanban"] main {
 }
 .kb-transcript-status {
   flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .kb-transcript-scroll {
   flex: 1;
@@ -1887,6 +1892,84 @@ body[data-page="kanban"] main {
   white-space: nowrap;
   min-width: 0;
   flex: 1;
+}
+
+/* Follow toggle + hover preview (structural rules only; sizing overrides live above). */
+.kb-follow-btn[aria-pressed="true"] {
+  color: #fff;
+  background: rgba(56, 139, 253, 0.18);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.kb-preview-chip {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid rgba(56, 139, 253, 0.45);
+  background: rgba(56, 139, 253, 0.12);
+  border-radius: 999px;
+  padding: 1px 8px;
+  line-height: 1.5;
+}
+.kb-transcript-popover {
+  position: fixed;
+  z-index: 1200;
+  width: min(420px, calc(100vw - 16px));
+  pointer-events: none;
+}
+.kb-transcript-preview {
+  min-height: 0;
+  height: 300px;
+  max-height: 320px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.kb-transcript-preview .kb-transcript-head {
+  padding: 6px 8px;
+  font-size: 0.72rem;
+  gap: 6px;
+}
+.kb-transcript-preview .kb-transcript-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 6px;
+}
+.kb-transcript-preview .kb-entry {
+  padding: 3px 2px;
+  font-size: 0.74rem;
+}
+.kb-transcript-preview .kb-entry-meta {
+  gap: 4px;
+  margin-bottom: 2px;
+}
+.kb-transcript-preview .kb-entry-text {
+  font-size: 0.72rem;
+}
+.kb-transcript-preview .kb-entry pre {
+  font-size: 0.7rem;
+  max-height: 140px;
+}
+.kb-transcript-preview .kb-entry-tool summary,
+.kb-transcript-preview .kb-entry-reasoning summary {
+  font-size: 0.7rem;
+}
+.kb-graph-node-preview .kb-graph-node-rect {
+  fill: var(--input);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+  opacity: 0.85;
+}
+.kb-graph-node-preview .kb-graph-node-title {
+  fill: var(--accent);
+}
+.kb-tree-node-preview {
+  background: rgba(56, 139, 253, 0.08);
+  border-color: rgba(56, 139, 253, 0.35);
 }
 
 /* Modal */
