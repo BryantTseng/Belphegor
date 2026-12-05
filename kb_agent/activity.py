@@ -285,16 +285,7 @@ def _oc_model_label(raw: Any) -> str | None:
     return text or None
 
 
-def _oc_state(row: sqlite3.Row, *, root: bool, active: bool) -> str:
-    if root and active:
-        return "running"
-    timed_out = row["time_idle"] is None
-    busy = row["time_busy"]
-    idle = row["time_idle"]
-    if timed_out:
-        return "running"
-    if busy and idle and _int(busy) > _int(idle):
-        return "running"
+def _oc_terminal_state(row: sqlite3.Row) -> str:
     outcome = str(row["idle_outcome"] or "").strip().lower()
     if outcome in ("succeeded", "success", "completed", "done", "ok"):
         return "completed"
@@ -305,17 +296,31 @@ def _oc_state(row: sqlite3.Row, *, root: bool, active: bool) -> str:
     return "idle"
 
 
+def _oc_state(row: sqlite3.Row, *, root: bool, active: bool) -> str:
+    # The card's active job is the authoritative liveness signal: without it
+    # stale time_busy/time_idle values (resumed sessions, force-stopped
+    # children) must never be reported as "running".
+    if not active:
+        return _oc_terminal_state(row)
+    if root:
+        return "running"
+    if row["time_idle"] is None or _int(row["time_busy"]) > _int(row["time_idle"]):
+        return "running"
+    return _oc_terminal_state(row)
+
+
 def _oc_node(row: sqlite3.Row, root_id: str, active: bool) -> dict:
     is_root = str(row["id"]) == root_id
+    state = _oc_state(row, root=is_root, active=active)
     return {
         "id": str(row["id"]),
         "parent_id": None if is_root else (str(row["parent_id"]) if row["parent_id"] else None),
         "name": str(row["title"] or row["agent"] or f"session {str(row['id'])[:8]}"),
         "kind": "main" if is_root else "subagent",
-        "state": _oc_state(row, root=is_root, active=active),
+        "state": state,
         "model": _oc_model_label(row["model"]),
         "started_at": _iso(row["time_created"]),
-        "ended_at": _iso(row["time_idle"]),
+        "ended_at": None if state == "running" else _iso(row["time_idle"]),
         "tokens": {
             "input": _int(row["tokens_input"]),
             "output": _int(row["tokens_output"]),
@@ -328,12 +333,17 @@ def _oc_node(row: sqlite3.Row, root_id: str, active: bool) -> dict:
     }
 
 
-def _oc_session_running(conn: sqlite3.Connection, session_id: str) -> bool:
+def _oc_session_live(conn: sqlite3.Connection, session_id: str) -> bool:
+    """Whether one OpenCode session is still generating output.
+
+    Purely node-level: no card/job gate, so a finished child stays finished
+    even while its parent run is active.
+    """
     rows = _oc_rows(conn, [session_id])
     row = rows.get(session_id)
     if row is None:
         return False
-    return _oc_state(row, root=False, active=False) == "running"
+    return row["time_idle"] is None or _int(row["time_busy"]) > _int(row["time_idle"])
 
 
 def _oc_build(card_id: str, session_id: str | None, agent_name: str, task_id: str | None) -> tuple[list[dict], bool]:
@@ -723,7 +733,14 @@ def _empty_transcript(node_id: str, after: int) -> dict:
     }
 
 
-def _oc_transcript(node_id: str, after: int, limit: int) -> dict:
+def _oc_transcript(
+    node_id: str,
+    after: int,
+    limit: int,
+    *,
+    active: bool = False,
+    root_session: str | None = None,
+) -> dict:
     conn = _connect_ro(_opencode_db_path())
     if conn is None:
         return _empty_transcript(node_id, after)
@@ -769,7 +786,11 @@ def _oc_transcript(node_id: str, after: int, limit: int) -> dict:
                 role = "assistant"
                 entries.append(_entry(rid, ts, role, ptype, text))
         next_cursor = _int(rows[min(limit, len(rows)) - 1]["rid"]) if rows else cursor
-        running = _oc_session_running(conn, node_id)
+        # A live card job keeps the root running, but each child keeps its own
+        # liveness so an already-finished subagent can still report done=True.
+        running = bool(active) and (
+            node_id == root_session or _oc_session_live(conn, node_id)
+        )
         return {
             "node_id": node_id,
             "entries": entries,
@@ -1013,9 +1034,13 @@ def read_transcript(
     except Exception:  # noqa: BLE001
         page = DEFAULT_LIMIT
     agent = _normalize_agent(agent_name)
+    active = bool(task_id and _active_jobs().get(task_id))
     try:
         if agent == "opencode":
-            return _oc_transcript(node, after, page)
+            root_session = session_id or _latest_run_session(task_id, card_id)
+            return _oc_transcript(
+                node, after, page, active=active, root_session=root_session
+            )
         if agent == "claude":
             parent_session = session_id or _latest_run_session(task_id, card_id)
             return _claude_transcript(node, parent_session, task_id, after, page)

@@ -432,10 +432,8 @@ class Handler(BaseHTTPRequestHandler):
                 card_data = kanban.card(card_id) or {}
                 session_id = (card_data.get("session_id")
                               or (card_data.get("card") or {}).get("session_id"))
-                if not session_id:
-                    return self._send_json(
-                        200, {"card_id": card_id, "runs": [], "nodes": []}
-                    )
+                # Even without a session tag, build_activity still returns the
+                # card's run journal (session_id may be None), so keep the call.
                 return self._send_json(
                     200,
                     activity.build_activity(
@@ -459,8 +457,11 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self._send_json(400, {"error": "limit must be an integer"})
             try:
-                from kb_agent import activity
+                from kb_agent import activity, kanban
 
+                card_data = kanban.card(card_id) or {}
+                session_id = (card_data.get("session_id")
+                              or (card_data.get("card") or {}).get("session_id"))
                 return self._send_json(
                     200,
                     activity.read_transcript(
@@ -470,6 +471,7 @@ class Handler(BaseHTTPRequestHandler):
                         after=after,
                         limit=limit,
                         task_id=card_id,
+                        session_id=session_id,
                     ),
                 )
             except Exception as e:
