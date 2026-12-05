@@ -194,9 +194,45 @@ class TestOpenCodeActivity(unittest.TestCase):
         self.assertEqual(child["id"], "ses_child")
         self.assertEqual(child["parent_id"], "ses_root")
         self.assertEqual(child["kind"], "subagent")
-        self.assertEqual(child["state"], "running")
+        # No active job and no idle_outcome -> inactive child is "idle", not "running".
+        self.assertEqual(child["state"], "idle")
         self.assertTrue(child["started_at"].endswith("Z"))
         self.assertNotIn("SEKRET_TOKEN", json.dumps(result))
+
+    def test_build_activity_resumed_session_marks_running(self):
+        with mock.patch.object(activity, "_active_jobs", return_value={"card-1": "run-now"}):
+            result = activity.build_activity("card-1", "ses_root", "opencode", task_id="card-1")
+        self.assertTrue(result["available"])
+        root, child = result["nodes"]
+        self.assertEqual(root["state"], "running")
+        self.assertIsNone(root["ended_at"])
+        # Child has time_idle=NULL; an active run means it is still live.
+        self.assertEqual(child["state"], "running")
+        self.assertIsNone(child["ended_at"])
+
+    def test_build_activity_inactive_zombie_child_is_idle(self):
+        # Child has time_idle=NULL and no idle_outcome, and the card has no
+        # active job: the stale busy timestamp must not report "running".
+        with mock.patch.object(activity, "_active_jobs", return_value={}):
+            result = activity.build_activity("card-1", "ses_root", "opencode")
+        child = result["nodes"][1]
+        self.assertEqual(child["id"], "ses_child")
+        self.assertEqual(child["state"], "idle")
+        self.assertIsNone(child["ended_at"])
+
+    def test_no_session_preserves_run_journal(self):
+        runs = [{"run_id": "r1", "status": "succeeded", "session_id": None}]
+        with mock.patch.object(activity.run_events, "list_runs", return_value=runs), mock.patch.object(
+            activity, "_active_jobs", return_value={}
+        ):
+            result = activity.build_activity("card-x", None, "opencode", task_id="card-x")
+        self.assertEqual(result["runs"], runs)
+        self.assertFalse(result["available"])
+        self.assertEqual(len(result["nodes"]), 1)
+        root = result["nodes"][0]
+        self.assertEqual(root["id"], "main")
+        self.assertFalse(root["available"])
+        self.assertEqual(root["state"], "unknown")
 
     def test_build_activity_provider_failure_degrades(self):
         with mock.patch.object(activity, "_opencode_db_path", return_value=self.tmp / "missing.db"):
@@ -235,6 +271,74 @@ class TestOpenCodeActivity(unittest.TestCase):
         missing = activity.read_transcript("card-1", "ses_missing", "opencode")
         self.assertFalse(missing["available"])
         self.assertEqual(missing["entries"], [])
+
+    def _set_session_times(self, session_id, *, time_busy, time_idle):
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute(
+                "UPDATE session_v2 SET time_busy = ?, time_idle = ? WHERE id = ?",
+                (time_busy, time_idle, session_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_transcript_done_for_ended_child_during_active_run(self):
+        now = 1_700_000_000_000
+        # The child has already finished; the parent card job is still active.
+        self._set_session_times("ses_child", time_busy=now + 200, time_idle=now + 800)
+        with mock.patch.object(activity, "_active_jobs", return_value={"card-1": "run-now"}):
+            page = activity.read_transcript(
+                "card-1", "ses_child", "opencode", after=0, limit=200,
+                task_id="card-1", session_id="ses_root",
+            )
+        self.assertTrue(page["available"])
+        self.assertTrue(page["done"])
+        self.assertFalse(page["entries"])
+
+    def test_transcript_not_done_for_live_child_during_active_run(self):
+        # Fixture child has time_idle=NULL, so it is still live.
+        with mock.patch.object(activity, "_active_jobs", return_value={"card-1": "run-now"}):
+            page = activity.read_transcript(
+                "card-1", "ses_child", "opencode", after=0, limit=200,
+                task_id="card-1", session_id="ses_root",
+            )
+        self.assertTrue(page["available"])
+        self.assertFalse(page["done"])
+
+    def test_transcript_not_done_for_root_with_stale_idle_during_active_run(self):
+        # Root has stale time_busy/time_idle; while the job is active the root
+        # is treated as live even after the final page.
+        with mock.patch.object(activity, "_active_jobs", return_value={"card-1": "run-now"}):
+            page = activity.read_transcript(
+                "card-1", "ses_root", "opencode", after=10**9, limit=200,
+                task_id="card-1", session_id="ses_root",
+            )
+        self.assertTrue(page["available"])
+        self.assertEqual(page["entries"], [])
+        self.assertFalse(page["done"])
+
+    def test_read_transcript_completion_for_ended_session(self):
+        # Ended session (no active job): paged reads must eventually settle on
+        # done=True instead of re-deriving "running" from stale busy/idle times.
+        cursor = 0
+        pages = 0
+        first = None
+        last = None
+        while pages < 20:
+            page = activity.read_transcript("card-1", "ses_root", "opencode", after=cursor, limit=1)
+            self.assertTrue(page["available"])
+            if first is None:
+                first = page
+            last = page
+            pages += 1
+            if page["done"]:
+                break
+            self.assertGreater(page["next_cursor"], cursor)
+            cursor = page["next_cursor"]
+        self.assertFalse(first["done"])
+        self.assertGreater(first["next_cursor"], 0)
+        self.assertTrue(last["done"])
 
 
 class TestFallbackTranscripts(unittest.TestCase):

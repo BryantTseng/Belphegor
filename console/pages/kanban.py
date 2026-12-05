@@ -1,7 +1,7 @@
 """Board page: native React kanban board (built from ``frontend/``).
 
 The page body is a mount point only; the prebuilt React bundle in
-``console/static/kanban`` renders the board, drawer, activity tree and
+``console/static/kanban`` renders the board, drawer, agent graph and
 transcript against the ``/api/kanban/*`` endpoints. Existing console pages stay
 vanilla; this is the only React page.
 
