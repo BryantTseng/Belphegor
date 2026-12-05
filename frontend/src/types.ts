@@ -198,6 +198,8 @@ export interface TranscriptResponse {
   node_id: string;
   entries: TranscriptEntry[];
   next_cursor?: number | null;
+  /** Millisecond watermark of the newest entry update, for incremental polls. */
+  next_updated_at?: number | null;
   done?: boolean;
   available?: boolean;
 }

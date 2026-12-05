@@ -56,19 +56,42 @@ export function formatDuration(ms: number | null): string {
   return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
 }
 
-/** `HH:MM–HH:MM`, `HH:MM` when the run has not ended, or "" without a start. */
-function formatRunRange(run: Run): string {
+/**
+ * Live elapsed duration: `45s`, `4m 32s`, `1h 5m`, `1h`. Negatives clamp to
+ * `0s`; null/non-finite inputs render "".
+ */
+export function formatLiveDuration(ms: number | null): string {
+  if (ms == null || !Number.isFinite(ms)) return "";
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (totalMinutes < 60) return `${totalMinutes}m ${seconds}s`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
+}
+
+/**
+ * `HH:MM–HH:MM`, `HH:MM–now` for a live run when `now` is supplied, `HH:MM`
+ * when the run has not ended and no clock is given, or "" without a start.
+ */
+function formatRunRange(run: Run, now?: number | null): string {
   const start = parseTs(run.started_at);
   if (start == null) return "";
   const end = parseTs(run.ended_at);
-  return end == null ? clockFromMs(start) : `${clockFromMs(start)}–${clockFromMs(end)}`;
+  if (end != null) return `${clockFromMs(start)}–${clockFromMs(end)}`;
+  return now == null ? clockFromMs(start) : `${clockFromMs(start)}–now`;
 }
 
-function runDuration(run: Run): string {
+function runDuration(run: Run, now?: number | null): string {
   const start = parseTs(run.started_at);
   const end = parseTs(run.ended_at);
-  if (start == null || end == null) return "";
-  return formatDuration(end - start);
+  if (start != null && end != null) return formatDuration(end - start);
+  if (start != null && end == null && now != null && Number.isFinite(now)) {
+    return formatLiveDuration(Math.max(0, now - start));
+  }
+  return "";
 }
 
 function normalizeKind(kind: string | null | undefined): string {
@@ -172,10 +195,10 @@ export function shortCommit(footer: string | null | undefined): string {
  * Second-line detail: `10:11–10:23 (12m) · model · 3 subagents · HEAD abc1234`.
  * Missing time/model/commit parts are omitted cleanly.
  */
-export function runMetaLabel(run: Run, count: number): string {
+export function runMetaLabel(run: Run, count: number, now?: number | null): string {
   const parts: string[] = [];
-  const range = formatRunRange(run);
-  const duration = runDuration(run);
+  const range = formatRunRange(run, now);
+  const duration = runDuration(run, now);
   if (range) parts.push(duration ? `${range} (${duration})` : range);
   const model = clean(run.model);
   if (model) parts.push(model);
@@ -186,7 +209,7 @@ export function runMetaLabel(run: Run, count: number): string {
 }
 
 /** Full tooltip for a run row/option, including the opaque session id. */
-export function runTitle(run: Run, count: number): string {
+export function runTitle(run: Run, count: number, now?: number | null): string {
   const parts: string[] = [];
   const index = runIndexLabel(run);
   if (index) parts.push(index);
@@ -199,8 +222,8 @@ export function runTitle(run: Run, count: number): string {
   parts.push(title);
   if (trigger && trigger !== title) parts.push(`trigger: ${trigger}`);
 
-  const range = formatRunRange(run);
-  const duration = runDuration(run);
+  const range = formatRunRange(run, now);
+  const duration = runDuration(run, now);
   if (range) parts.push(duration ? `${range} (${duration})` : range);
   const model = clean(run.model);
   if (model) parts.push(model);

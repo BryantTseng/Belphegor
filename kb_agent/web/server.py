@@ -475,6 +475,20 @@ class Handler(BaseHTTPRequestHandler):
                 "yes",
                 "on",
             )
+            raw_updated_after = (qs.get("updated_after") or [None])[0]
+            if raw_updated_after is None:
+                updated_after = None
+            else:
+                try:
+                    updated_after = int(raw_updated_after)
+                except (TypeError, ValueError):
+                    return self._send_json(
+                        400, {"error": "updated_after must be a non-negative integer"}
+                    )
+                if updated_after < 0:
+                    return self._send_json(
+                        400, {"error": "updated_after must be a non-negative integer"}
+                    )
             try:
                 from kb_agent import activity, kanban
 
@@ -492,6 +506,7 @@ class Handler(BaseHTTPRequestHandler):
                         task_id=card_id,
                         session_id=session_id,
                         tail=tail,
+                        updated_after=updated_after,
                     ),
                 )
             except Exception as e:
