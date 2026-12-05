@@ -523,7 +523,10 @@ class TestEccOpenCodeProvider(unittest.TestCase):
 
         agent.config_env = {"KB_ECC": "curated", "KB_ECC_ROOT": str(self.pack_root)}
         cfg = json.loads(agent._config_content(TASK_PERMISSION_CONFIG))
-        self.assertEqual(cfg["permission"], "allow")
+        self.assertEqual(
+            cfg["permission"],
+            {"*": "allow", "webfetch": "allow", "websearch": "allow"},
+        )
         self.assertTrue(any(p.endswith("/tdd-workflow") for p in cfg["skills"]))
         self.assertIn("code-reviewer", cfg["agents"])
         self.assertEqual(cfg["agents"]["reviewer"]["model"], "openrouter/x/reviewer")

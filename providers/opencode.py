@@ -58,10 +58,18 @@ MAX_CHILD_EXPORTS = 12
 # from the agent config, not from `opencode run --model`.
 WORKER_AGENTS = ("general", "explore")
 
+# Baseline task permissions: allow every tool, and name the web tools
+# explicitly because headless runs cannot answer their interactive prompts.
+DEFAULT_TASK_PERMISSION = {
+    "*": "allow",
+    "webfetch": "allow",
+    "websearch": "allow",
+}
+
 TASK_PERMISSION_CONFIG = json.dumps(
     {
         "$schema": "https://opencode.ai/config.json",
-        "permission": "allow",
+        "permission": dict(DEFAULT_TASK_PERMISSION),
         "providers": {
             "openrouter": {
                 "models": {
@@ -86,6 +94,31 @@ AUDIT_PERMISSION_CONFIG = json.dumps(
         },
     }
 )
+
+
+_PERMISSION_PROMPT_RE = re.compile(
+    r"Cancelled a request for input this run cannot answer:\s*(.+)",
+    re.IGNORECASE,
+)
+
+
+def _format_error_message(detail: str) -> str:
+    """Turn an OpenCode error detail into a user-facing message.
+
+    Headless runs cannot answer interactive permission prompts, so OpenCode
+    aborts with a "Cancelled a request for input" error.  Call that out with a
+    concrete fix instead of dumping the raw error.
+    """
+    match = _PERMISSION_PROMPT_RE.search(detail or "")
+    if match:
+        tool = match.group(1).strip()
+        return (
+            f"⚠️ Blocked: the agent asked for interactive permission for `{tool}`. "
+            "Headless runs cannot answer permission prompts. Allow it in the OpenCode "
+            "config (for example `permission.webfetch`/`permission.websearch` = allow) "
+            "or continue without that tool."
+        )
+    return f"⚠️ OpenCode ended with error:\n\n{detail}"
 
 
 def _normalize_model_label(model: str | None) -> str | None:
@@ -489,7 +522,7 @@ class OpenCodeAgent(AgentProvider):
             if errors:
                 detail = "\n".join(errors)
                 return AgentResult(
-                    text=f"⚠️ OpenCode ended with error:\n\n{detail}",
+                    text=_format_error_message(detail),
                     session_id=session_id,
                     is_error=True,
                     model=model_label,
@@ -524,6 +557,18 @@ class OpenCodeAgent(AgentProvider):
                 )
             else:
                 if isinstance(cfg, dict):
+                    # Keep the task-permission baseline even when the user config
+                    # omits or only partially sets it: headless runs cannot answer
+                    # interactive permission prompts.
+                    permission = cfg.get("permission")
+                    if permission is None:
+                        cfg["permission"] = dict(DEFAULT_TASK_PERMISSION)
+                    elif isinstance(permission, dict):
+                        # Respect an explicit deny-all baseline: never
+                        # re-enable web tools the user meant to block.
+                        if permission.get("*") != "deny":
+                            for tool in DEFAULT_TASK_PERMISSION:
+                                permission.setdefault(tool, "allow")
                     return self._config_content(cfg)
                 log.warning(
                     "ignoring non-object OPENCODE_CONFIG_CONTENT; using default task config"
