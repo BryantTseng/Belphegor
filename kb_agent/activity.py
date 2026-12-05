@@ -185,6 +185,7 @@ def _empty_root(
         "cost_usd": None,
         "has_transcript": False,
         "available": available,
+        "run_id": None,
     }
 
 
@@ -662,6 +663,125 @@ def _agy_build(card_id: str, session_id: str | None, agent_name: str, task_id: s
 
 
 # ---------------------------------------------------------------------------
+# Run attribution
+# ---------------------------------------------------------------------------
+
+# Journal writes land just after a session is created, so a subagent can
+# legitimately start a few seconds before the recorded run window opens.
+_RUN_START_SLACK = 5.0
+_EPOCH_MS_THRESHOLD = 10_000_000_000
+
+
+def _epoch(value: Any) -> float | None:
+    """Parse an ISO-8601 string or numeric epoch into epoch seconds (UTC).
+
+    Accepts ``...Z`` and numeric offsets, treats naive ISO as UTC, and reads
+    bare numbers as seconds (or milliseconds when the value is large).
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return _epoch_number(float(value))
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        return _epoch_number(float(text))
+    except ValueError:
+        pass
+    iso = text[:-1] + "+00:00" if text[-1:] in ("Z", "z") else text
+    try:
+        parsed = datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    try:
+        return parsed.timestamp()
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def _epoch_number(value: float) -> float | None:
+    if value != value or value in (float("inf"), float("-inf")):  # NaN/inf
+        return None
+    if abs(value) > _EPOCH_MS_THRESHOLD:
+        value /= 1000.0
+    return value
+
+
+def _run_windows(runs: list[dict] | None) -> list[dict]:
+    """Build ascending start/end windows from run-journal summaries."""
+    windows: list[dict] = []
+    for run in runs or []:
+        if not isinstance(run, dict):
+            continue
+        started = _epoch(run.get("started_ts"))
+        if started is None:
+            started = _epoch(run.get("started_at"))
+        if started is None:
+            continue
+        ended = _epoch(run.get("ended_ts"))
+        if ended is None:
+            ended = _epoch(run.get("ended_at"))
+        windows.append({"run_id": run.get("run_id"), "started": started, "ended": ended})
+    windows.sort(key=lambda window: window["started"])
+    return windows
+
+
+def _node_timestamp(node: dict) -> float | None:
+    ts = _epoch(node.get("started_at"))
+    if ts is None:
+        ts = _epoch(node.get("ended_at"))
+    return ts
+
+
+def _in_run_window(ts: float, window: dict, windows: list[dict], index: int) -> bool:
+    if ts < window["started"] - _RUN_START_SLACK:
+        return False
+    if window["ended"] is not None:
+        return ts <= window["ended"]
+    # An unfinished run is clamped to the next run's start so it cannot swallow
+    # children that belong to a later run. Only the newest run stays open-ended.
+    if index + 1 < len(windows):
+        return ts < windows[index + 1]["started"]
+    return True
+
+
+def _attribute_runs(nodes: list[dict], runs: list[dict] | None) -> list[dict]:
+    """Attach the originating ``run_id`` to every activity node.
+
+    Root nodes (``kind == "main"`` or no parent) always stay ``None`` because
+    they represent the card's shared, resumed session. Subagent nodes are
+    matched by start (falling back to end) time against the journal's ascending
+    run windows; when windows overlap the latest matching one wins.
+    """
+    for node in nodes:
+        if isinstance(node, dict):
+            node["run_id"] = None
+    windows = _run_windows(runs)
+    if not windows:
+        return nodes
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        if node.get("kind") == "main" or node.get("parent_id") is None:
+            continue
+        ts = _node_timestamp(node)
+        if ts is None:
+            continue
+        matched = None
+        for index, window in enumerate(windows):
+            if _in_run_window(ts, window, windows, index):
+                matched = window
+        if matched is not None:
+            node["run_id"] = matched["run_id"]
+    return nodes
+
+
+# ---------------------------------------------------------------------------
 # Public activity API
 # ---------------------------------------------------------------------------
 
@@ -697,6 +817,8 @@ def build_activity(
     except Exception:  # noqa: BLE001 - activity must never 500
         log.warning("activity: %s provider failed for card %s", agent or "unknown", card_id, exc_info=True)
         nodes, available = [], False
+
+    _attribute_runs(nodes, runs)
 
     if not nodes:
         root = _empty_root(card_id, session_id, agent_name, available=False)
