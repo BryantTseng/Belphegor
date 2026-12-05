@@ -357,8 +357,6 @@ export function BoardPage() {
           onLabelFilterChange={setLabelFilter}
           statusFilter={statusFilter}
           onStatusFilterChange={setStatusFilter}
-          activeCount={counts.active}
-          needsCount={counts.needs}
           canCreate={!!effectiveBoardId}
           refreshing={boardsQuery.isFetching || boardQuery.isFetching}
           onNewCard={() => setNewCard({ open: true, listId: columns[0]?.id })}
