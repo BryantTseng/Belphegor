@@ -10,19 +10,29 @@ interface Props {
   activeCardId: string | null;
   onOpenCard: (cardId: string) => void;
   onAddCard: (listId: string) => void;
+  /** Live drop-target flag from the drag loop; falls back to dnd-kit's isOver. */
+  isDropTarget?: boolean;
 }
 
-export function BoardColumn({ column, cards, activeCardId, onOpenCard, onAddCard }: Props) {
+export function BoardColumn({
+  column,
+  cards,
+  activeCardId,
+  onOpenCard,
+  onAddCard,
+  isDropTarget,
+}: Props) {
   const drop = useDroppable({
     id: `col:${column.id}`,
     data: { type: "column", listId: column.id },
   });
   const isDone = column.type === "closed" || column.name.trim().toLowerCase() === "done";
+  const isOver = isDropTarget ?? drop.isOver;
 
   return (
     <section
       ref={drop.setNodeRef}
-      className={`kb-column${isDone ? " kb-column-done" : ""}${drop.isOver ? " kb-column-over" : ""}`}
+      className={`kb-column${isDone ? " kb-column-done" : ""}${isOver ? " kb-column-over" : ""}`}
       aria-label={`${column.name} column`}
     >
       <header className="kb-column-head">

@@ -689,7 +689,6 @@ body[data-page="kanban"] main {
   padding: 10px 11px;
   display: grid;
   gap: 6px;
-  touch-action: none;
   min-width: 0;
   cursor: default;
   line-height: 1.4;
@@ -704,10 +703,15 @@ body[data-page="kanban"] main {
 .kb-card-active {
   border-color: rgba(63, 185, 80, 0.55);
 }
+.kb-card-dragging {
+  opacity: 0.35;
+  cursor: default;
+}
 .kb-card-overlay {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
   cursor: grabbing;
-  width: 264px;
+  width: 100%;
+  will-change: transform;
 }
 .kb-card-top {
   display: flex;
@@ -812,6 +816,7 @@ body[data-page="kanban"] main {
 }
 .kb-drag-handle {
   cursor: grab;
+  touch-action: none;
   margin-left: auto;
   display: inline-flex;
   align-items: center;
@@ -2660,7 +2665,6 @@ body[data-page="kanban"] main {
   border-color: rgba(63, 185, 80, 0.7);
 }
 .kb-card-overlay {
-  width: 280px;
   background: var(--card);
   box-shadow: 0 20px 56px rgba(0, 0, 0, 0.55);
   transform: scale(1.02);
@@ -2680,6 +2684,18 @@ body[data-page="kanban"] main {
   border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-card,
+  .kb-card-title,
+  .kb-column {
+    transition: none;
+  }
+  .kb-card-overlay {
+    transform: none;
+  }
+}
+
 .kb-list-row {
   transition: background-color 120ms ease;
 }
