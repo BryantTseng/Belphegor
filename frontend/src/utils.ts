@@ -1,4 +1,4 @@
-import type { ActiveRun, ActivityNode, Card } from "./types";
+import type { ActiveRun, ActivityNode, Card, TranscriptEntry } from "./types";
 import type { CSSProperties } from "react";
 
 const ACTIVE_RE = /run|start|active|work|progress|queue|pending/i;
@@ -167,6 +167,46 @@ export interface ScrollMetrics {
  */
 export function isAtScrollBottom(el: ScrollMetrics, threshold = 64): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
+}
+
+/**
+ * Merge incremental transcript entries by `seq`, overwriting existing rows
+ * (OpenCode streams parts in place). Returns the SAME array reference when
+ * nothing changed, and an ascending-by-seq array otherwise.
+ */
+export function mergeTranscriptEntries(
+  previous: TranscriptEntry[],
+  incoming: TranscriptEntry[],
+): TranscriptEntry[] {
+  if (incoming.length === 0) return previous;
+  const bySeq = new Map<number, TranscriptEntry>();
+  for (const entry of previous) bySeq.set(entry.seq, entry);
+  let changed = false;
+  for (const entry of incoming) {
+    const existing = bySeq.get(entry.seq);
+    if (!existing) {
+      bySeq.set(entry.seq, entry);
+      changed = true;
+      continue;
+    }
+    // A streamed part is only worth replacing when one of its rendered fields
+    // actually changed; otherwise keep the previous object (and array) intact.
+    if (
+      existing.text === entry.text &&
+      existing.summary === entry.summary &&
+      existing.status === entry.status &&
+      existing.tool === entry.tool &&
+      existing.role === entry.role &&
+      existing.kind === entry.kind &&
+      existing.ts === entry.ts
+    ) {
+      continue;
+    }
+    bySeq.set(entry.seq, entry);
+    changed = true;
+  }
+  if (!changed) return previous;
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
 }
 
 export function fmtTime(ts: string | null | undefined): string {

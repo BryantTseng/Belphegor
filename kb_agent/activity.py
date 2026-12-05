@@ -31,6 +31,10 @@ MAX_ENTRY_TEXT = 8000
 MAX_ENTRY_SUMMARY = 240
 DEFAULT_LIMIT = 200
 MAX_LIMIT = 500
+# OpenCode rewrites session_part rows in place (same rowid, later
+# time_updated). Re-scan a small time window so same-millisecond writes are
+# not missed; the client upserts by seq, so overlap is harmless.
+UPDATE_OVERLAP_MS = 5000
 _SAFE_NODE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 # Only session_* columns are ever selected from OpenCode's store. Account,
@@ -851,6 +855,7 @@ def _empty_transcript(node_id: str, after: int) -> dict:
         "node_id": node_id,
         "entries": [],
         "next_cursor": max(0, _int(after)),
+        "next_updated_at": None,
         "done": True,
         "available": False,
     }
@@ -864,6 +869,7 @@ def _oc_transcript(
     active: bool = False,
     root_session: str | None = None,
     tail: bool = False,
+    updated_after: int | None = None,
 ) -> dict:
     conn = _connect_ro(_opencode_db_path())
     if conn is None:
@@ -877,6 +883,9 @@ def _oc_transcript(
             return _empty_transcript(node_id, after)
         cursor = max(0, _int(after))
         has_more = False
+        update_rows: list[sqlite3.Row] = []
+        update_has_more = False
+        next_updated_at: int | None = None
         if tail:
             # Open the newest page so a pinned/ended panel lands on the latest
             # output, then reverse to the ascending order the UI renders.
@@ -884,6 +893,7 @@ def _oc_transcript(
                 """
                 SELECT sp.rowid AS rid, sp.ordinal, sp.type AS ptype, sp.call_id,
                        sp.data AS pdata, sp.time_created AS ptime,
+                       sp.time_updated AS pupdated,
                        sm.type AS mtype, sm.seq AS mseq
                   FROM session_part sp
                   JOIN session_message sm ON sm.id = sp.message_id
@@ -894,11 +904,13 @@ def _oc_transcript(
                 (node_id, limit),
             ).fetchall()
             rows.reverse()
+            next_updated_at = max((_int(row["pupdated"]) for row in rows), default=None)
         else:
             rows = conn.execute(
                 """
                 SELECT sp.rowid AS rid, sp.ordinal, sp.type AS ptype, sp.call_id,
                        sp.data AS pdata, sp.time_created AS ptime,
+                       sp.time_updated AS pupdated,
                        sm.type AS mtype, sm.seq AS mseq
                   FROM session_part sp
                   JOIN session_message sm ON sm.id = sp.message_id
@@ -910,14 +922,51 @@ def _oc_transcript(
             ).fetchall()
             has_more = len(rows) > limit
             rows = rows[:limit]
-        entries: list[dict] = []
+            if updated_after is not None:
+                # Second bounded pass for rows rewritten in place. Restricting
+                # rowid <= cursor keeps updates from advancing the forward
+                # cursor or skipping unread history.
+                update_rows = conn.execute(
+                    """
+                    SELECT sp.rowid AS rid, sp.ordinal, sp.type AS ptype, sp.call_id,
+                           sp.data AS pdata, sp.time_created AS ptime,
+                           sp.time_updated AS pupdated,
+                           sm.type AS mtype, sm.seq AS mseq
+                      FROM session_part sp
+                      JOIN session_message sm ON sm.id = sp.message_id
+                     WHERE sp.session_id = ? AND sp.rowid <= ? AND sp.time_updated >= ?
+                     ORDER BY sp.time_updated, sp.rowid
+                     LIMIT ?
+                    """,
+                    (node_id, cursor, max(0, updated_after - UPDATE_OVERLAP_MS), limit + 1),
+                ).fetchall()
+                update_has_more = len(update_rows) > limit
+                update_rows = update_rows[:limit]
+            scanned = list(rows) + list(update_rows)
+            if scanned:
+                next_updated_at = max(_int(row["pupdated"]) for row in scanned)
+            else:
+                next_updated_at = updated_after if updated_after is not None else None
+        # Merge by rowid, forward rows winning on (theoretically impossible)
+        # collision, then emit in ascending rowid order.
+        merged: dict[int, sqlite3.Row] = {}
+        for row in update_rows:
+            merged[_int(row["rid"])] = row
         for row in rows:
+            merged[_int(row["rid"])] = row
+        ordered = [merged[rid] for rid in sorted(merged)]
+        entries: list[dict] = []
+        seen: set[int] = set()
+        for row in ordered:
+            rid = _int(row["rid"])
+            if rid in seen:
+                continue
+            seen.add(rid)
             data = _parse_part(row["pdata"])
             ptype = str(row["ptype"] or data.get("type") or "").strip().lower()
             if ptype not in ("text", "reasoning", "tool"):
                 continue
             ts = _iso(row["ptime"])
-            rid = _int(row["rid"])
             if ptype == "tool":
                 state = data.get("state") if isinstance(data.get("state"), dict) else {}
                 tool = str(data.get("name") or data.get("tool") or "tool")
@@ -941,6 +990,7 @@ def _oc_transcript(
                 "node_id": node_id,
                 "entries": entries,
                 "next_cursor": next_cursor,
+                "next_updated_at": next_updated_at,
                 "done": not running,
                 "available": True,
             }
@@ -949,7 +999,8 @@ def _oc_transcript(
             "node_id": node_id,
             "entries": entries,
             "next_cursor": next_cursor,
-            "done": (not has_more) and not running,
+            "next_updated_at": next_updated_at,
+            "done": (not has_more) and (not update_has_more) and not running,
             "available": True,
         }
     except sqlite3.Error:
@@ -1091,6 +1142,7 @@ def _claude_transcript(
                 "node_id": node_id,
                 "entries": visible,
                 "next_cursor": visible[-1]["seq"] if visible else cursor,
+                "next_updated_at": None,
                 "done": not running,
                 "available": True,
             }
@@ -1108,6 +1160,7 @@ def _claude_transcript(
         "node_id": node_id,
         "entries": entries,
         "next_cursor": next_cursor,
+        "next_updated_at": None,
         "done": (not has_more) and not running,
         "available": True,
     }
@@ -1163,6 +1216,7 @@ def _agy_transcript_entries(node_id: str, after: int, limit: int, *, tail: bool 
                 "node_id": node_id,
                 "entries": visible,
                 "next_cursor": visible[-1]["seq"] if visible else cursor,
+                "next_updated_at": None,
                 "done": True,
                 "available": True,
             }
@@ -1180,6 +1234,7 @@ def _agy_transcript_entries(node_id: str, after: int, limit: int, *, tail: bool 
         "node_id": node_id,
         "entries": entries,
         "next_cursor": next_cursor,
+        "next_updated_at": None,
         "done": not has_more,
         "available": True,
     }
@@ -1209,11 +1264,13 @@ def read_transcript(
     task_id: str | None = None,
     session_id: str | None = None,
     tail: bool = False,
+    updated_after: int | None = None,
 ) -> dict:
     """Return a page of transcript entries for one activity node.
 
     With ``tail=True`` the page holds the newest ``limit`` entries (ascending)
-    and ``next_cursor`` resumes forward polling after them.
+    and ``next_cursor`` resumes forward polling after them. ``updated_after``
+    (OpenCode only) enables a second pass for parts rewritten in place.
     """
     try:
         node = _safe_node_id(node_id)
@@ -1231,7 +1288,13 @@ def read_transcript(
         if agent == "opencode":
             root_session = session_id or _latest_run_session(task_id, card_id)
             return _oc_transcript(
-                node, after, page, active=active, root_session=root_session, tail=tail
+                node,
+                after,
+                page,
+                active=active,
+                root_session=root_session,
+                tail=tail,
+                updated_after=updated_after,
             )
         if agent == "claude":
             parent_session = session_id or _latest_run_session(task_id, card_id)
