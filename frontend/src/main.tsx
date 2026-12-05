@@ -8,7 +8,9 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: 1,
-      refetchOnWindowFocus: false,
+      // Focus refetch is intentionally left at the TanStack default (true): the
+      // board only polls, so this catches up immediately when a backgrounded tab
+      // becomes visible again.
       staleTime: 2_000,
     },
     mutations: { retry: 0 },
