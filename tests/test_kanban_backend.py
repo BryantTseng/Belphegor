@@ -83,6 +83,7 @@ class TestPlankaBoardSnapshot(unittest.TestCase):
         self.assertTrue(card["has_session"])
         self.assertEqual(card["session_id"], "sess-1")
         self.assertEqual(card["labels"], [{"id": "lb1", "title": "agy", "color": "lagoon-blue"}])
+        self.assertEqual(snap["labels"], [{"id": "lb1", "title": "agy", "color": "lagoon-blue"}])
 
 
 class TestPlankaCardDetail(unittest.TestCase):
@@ -373,11 +374,13 @@ class _FakeBoard:
             "name": "KB",
             "columns": [],
             "cards": [{"id": "c1", "title": "Card"}],
+            "labels": [{"id": "lb1", "title": runtime.TRIGGER_LABEL, "color": "lagoon-blue"}],
         }
 
     def create_card(self, board_id, list_id, title, description=""):
         self.created.append((board_id, list_id, title, description))
-        return {"id": "c9", "title": title, "labels": [{"id": "lb1", "title": runtime.TRIGGER_LABEL}]}
+        # Real Planka create responses always report an empty label list.
+        return {"id": "c9", "title": title, "labels": []}
 
     def add_label(self, task_id, title, color):
         self.added_labels.append((task_id, title, color))
@@ -441,15 +444,35 @@ class TestKanbanService(unittest.TestCase):
         kanban.board("b1")
         self.assertEqual(self.fake.snapshot_count, 1)
 
-        created = kanban.create_card("b1", "l1", "New", "desc", labels=[{"title": "agy", "color": "4f7cff"}])
+        created = kanban.create_card(
+            "b1", "l1", "New", "desc", labels=[{"title": runtime.TRIGGER_LABEL, "color": "4f7cff"}]
+        )
 
         self.assertEqual(created["id"], "c9")
         self.assertEqual(self.fake.created, [("b1", "l1", "New", "desc")])
-        self.assertEqual(self.fake.added_labels, [("c9", "agy", "4f7cff")])
+        self.assertEqual(self.fake.added_labels, [("c9", runtime.TRIGGER_LABEL, "4f7cff")])
         self.enqueue.assert_called_once_with("c9")
 
         kanban.board("b1")
         self.assertEqual(self.fake.snapshot_count, 2)
+
+    def test_create_card_with_non_trigger_label_does_not_enqueue(self):
+        created = kanban.create_card(
+            "b1", "l1", "New", labels=[{"title": "bug", "color": "red"}]
+        )
+
+        self.assertEqual(created["id"], "c9")
+        self.assertEqual(self.fake.added_labels, [("c9", "bug", "red")])
+        self.enqueue.assert_not_called()
+
+    def test_board_includes_labels_and_trigger_label(self):
+        snap = kanban.board("b1")
+
+        self.assertEqual(
+            snap["labels"],
+            [{"id": "lb1", "title": runtime.TRIGGER_LABEL, "color": "lagoon-blue"}],
+        )
+        self.assertEqual(snap["trigger_label"], runtime.TRIGGER_LABEL)
 
     def test_move_to_action_list_enqueues_and_comment_enqueues(self):
         self.assertTrue(kanban.move_card("c1", "l2"))
