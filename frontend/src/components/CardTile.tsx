@@ -9,7 +9,7 @@ import type {
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { Card, CardLabel } from "../types";
-import { cardRef, isActiveHighLevel } from "../utils";
+import { cardDescriptionText, cardRef, isActiveHighLevel } from "../utils";
 import { LabelChip, Spinner } from "./Shared";
 
 const SYNTHETIC_LABEL_RE = /^(model|session|access):/i;
@@ -62,6 +62,7 @@ export function CardTileView({
   const checklistDone = card.checklist_done ?? null;
   const active = isActiveHighLevel(card.active ?? null);
   const ref = cardRef(card);
+  const description = cardDescriptionText(card.description);
   const sessionTail = card.session_id ? card.session_id.slice(-8) : null;
 
   const openCard = () => onOpen(card.id);
@@ -148,6 +149,12 @@ export function CardTileView({
           <GripIcon />
         </button>
       </div>
+
+      {description ? (
+        <p className="kb-card-description" title={description}>
+          {description}
+        </p>
+      ) : null}
     </article>
   );
 }

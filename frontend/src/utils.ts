@@ -219,6 +219,44 @@ export function fmtTime(ts: string | null | undefined): string {
   });
 }
 
+const SESSION_TAG_RE = /<!--\s*(?:agy|claude|opencode|kanban)-session:[\s\S]*?-->/gi;
+
+/**
+ * Flatten a card's Markdown description into the plain text shown on a tile.
+ * Strips hidden session tags and light Markdown syntax so the card face reads
+ * naturally; returns "" for missing/blank descriptions.
+ */
+export function cardDescriptionText(raw: string | null | undefined): string {
+  if (!raw) return "";
+  let text = raw.replace(/\r\n?/g, "\n").trim();
+  if (!text) return "";
+  // Hidden provider session metadata usually arrives stripped by the API, but
+  // never leak it onto the card face when it slips through.
+  text = text.replace(SESSION_TAG_RE, "");
+  // Fenced code: keep the body, drop the fence lines.
+  text = text.replace(/^```[^\n]*\n?([\s\S]*?)^```[ \t]*$/gm, "$1");
+  text = text.replace(/^```.*$/gm, "");
+  // Inline code: keep the text, drop the backticks.
+  text = text.replace(/`+([^`\n]*)`+/g, "$1");
+  // Images resolve to their alt text (or disappear when there is none).
+  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+  // Links resolve to their label.
+  text = text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  // Heading markers at the start of a line.
+  text = text.replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "");
+  // Blockquote markers.
+  text = text.replace(/^[ \t]{0,3}>[ \t]?/gm, "");
+  // Unordered and ordered list markers.
+  text = text.replace(/^[ \t]*[-*+][ \t]+/gm, "");
+  text = text.replace(/^[ \t]*\d+[.)][ \t]+/gm, "");
+  // Bold/italic emphasis markers.
+  text = text.replace(/(\*\*|__)(.*?)\1/g, "$2");
+  text = text.replace(/(\*|_)(.*?)\1/g, "$2");
+  // Collapse runs of blank lines and trim the edges.
+  text = text.replace(/\n{3,}/g, "\n\n");
+  return text.trim();
+}
+
 /** Allow only http(s) and same-origin absolute paths; everything else is dropped. */
 export function safeUrl(raw: string | null | undefined): string | null {
   if (!raw) return null;

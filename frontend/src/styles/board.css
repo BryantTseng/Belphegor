@@ -802,6 +802,14 @@ body[data-page="kanban"] main {
   flex: 1;
   min-width: 0;
 }
+.kb-card-description {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--muted);
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .kb-drag-handle {
   cursor: grab;
   margin-left: auto;

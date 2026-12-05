@@ -628,11 +628,6 @@ function CardProperties({
 function DetailsTab({ card, active }: { card: CardDetail; active: boolean }) {
   return (
     <div className="kb-details">
-      <section>
-        <h3>Description</h3>
-        <SafeHtml html={card.body_html} text={card.description} />
-      </section>
-
       {(card.labels ?? []).length > 0 ? (
         <section>
           <h3>Labels</h3>
