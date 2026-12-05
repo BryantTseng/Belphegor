@@ -664,7 +664,7 @@ body[data-page="kanban"] main {
   gap: 6px;
   touch-action: none;
   min-width: 0;
-  cursor: pointer;
+  cursor: default;
   line-height: 1.4;
 }
 .kb-card:hover {
@@ -748,11 +748,10 @@ body[data-page="kanban"] main {
   font-weight: 500;
   line-height: 1.3;
   text-align: left;
-  cursor: pointer;
   word-break: break-word;
 }
 .kb-card-title:hover {
-  color: var(--accent);
+  color: inherit;
 }
 .kb-card-foot {
   display: flex;
@@ -846,7 +845,7 @@ body[data-page="kanban"] main {
   padding: 9px 12px;
   border-bottom: 1px solid rgba(48, 54, 61, 0.6);
   min-width: 0;
-  cursor: pointer;
+  cursor: default;
 }
 .kb-list-row:last-child {
   border-bottom: 0;
@@ -872,13 +871,13 @@ body[data-page="kanban"] main {
   font: inherit;
   font-size: 0.81rem;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .kb-list-title:hover {
-  color: var(--accent);
+  color: inherit;
 }
 .kb-list-labels {
   display: flex;
