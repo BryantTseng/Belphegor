@@ -51,6 +51,14 @@ test("a point inside the popover is near the preview", () => {
   );
 });
 
+test("a point far from the anchor but inside the popover grace margin is near", () => {
+  const anchor = rect(100); // right edge at 200
+  const popover = rect(500); // left edge at 500, far from the anchor
+  // 480 is 280px from the anchor's right edge but only 20px from the popover.
+  assert.equal(distanceToRect(anchor, 480, 125) > PREVIEW_GRACE_PX, true);
+  assert.equal(isPointerNearPreview(anchor, popover, { x: 480, y: 125 }), true);
+});
+
 test("the 10px seam between the node and popover keeps the preview open", () => {
   const anchor = rect(100); // right edge at 200
   const popover = rect(210); // left edge at 210, a 10px gap

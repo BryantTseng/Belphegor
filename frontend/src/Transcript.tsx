@@ -13,6 +13,9 @@ interface Session {
   lastSeq: number;
 }
 
+/** A transcript page plus the one-shot per-mount baseline marker. */
+type TranscriptPage = TranscriptResponse & { baseline?: boolean };
+
 export type TranscriptVariant = "panel" | "preview";
 
 export function Transcript({
@@ -63,6 +66,10 @@ function TranscriptView({
   const [available, setAvailable] = useState<boolean | null>(null);
   const live = isNodeLive(node);
   const now = useNow(live);
+  // Every mount issues one baseline request that rebuilds local state from
+  // scratch, so a cached incremental response cannot hide older history.
+  const baselinePendingRef = useRef(true);
+  const baselineAppliedRef = useRef(false);
 
   // Cursor/seq state is scoped to this node (the parent keys the component).
   const session = useMemo<Session>(
@@ -72,34 +79,55 @@ function TranscriptView({
 
   const transcriptQuery = useQuery({
     queryKey: [...queryKeys.transcript(cardId, node.id), variant],
-    queryFn: async ({ signal }) => {
-      // The first request has no cursor yet. The preview opens on the newest
-      // page; the panel walks forward across every page so it has full history
-      // and can still scroll to the newest entry.
-      const firstLoad = session.cursor === 0;
-      if (preview) {
-        return getTranscript(cardId, node.id, session.cursor, 500, signal, firstLoad);
+    queryFn: async ({ signal }): Promise<TranscriptPage> => {
+      // The first request of this mount establishes a baseline. The preview
+      // opens on the newest page; the panel walks forward across every page so
+      // it has full history and can still scroll to the newest entry.
+      const baseline = baselinePendingRef.current;
+      baselinePendingRef.current = false;
+      try {
+        if (preview) {
+          const response = await getTranscript(
+            cardId,
+            node.id,
+            baseline ? 0 : session.cursor,
+            500,
+            signal,
+            baseline,
+          );
+          return { ...response, baseline };
+        }
+        if (!baseline) {
+          const response = await getTranscript(cardId, node.id, session.cursor, 200, signal);
+          return { ...response, baseline };
+        }
+        let after = 0;
+        let result: TranscriptResponse | null = null;
+        const combined: TranscriptEntry[] = [];
+        for (let page = 0; page < 20; page += 1) {
+          result = await getTranscript(cardId, node.id, after, 500, signal);
+          combined.push(...(result.entries ?? []));
+          const next = result.next_cursor;
+          if (result.done || typeof next !== "number" || next <= after) break;
+          after = next;
+        }
+        if (!result) throw new Error("Transcript unavailable");
+        return { ...result, entries: combined, baseline };
+      } catch (error) {
+        // A failed baseline must stay a baseline so React Query's retry walks
+        // the full history (panel) / re-opens on the newest tail (preview).
+        if (baseline) baselinePendingRef.current = true;
+        throw error;
       }
-      if (!firstLoad) {
-        return getTranscript(cardId, node.id, session.cursor, 200, signal);
-      }
-      let after = 0;
-      let result: TranscriptResponse | null = null;
-      const combined: TranscriptEntry[] = [];
-      for (let page = 0; page < 20; page += 1) {
-        result = await getTranscript(cardId, node.id, after, 500, signal);
-        combined.push(...(result.entries ?? []));
-        const next = result.next_cursor;
-        if (result.done || typeof next !== "number" || next <= after) break;
-        after = next;
-      }
-      if (!result) throw new Error("Transcript unavailable");
-      return { ...result, entries: combined };
     },
     enabled: node.has_transcript !== false,
+    // A remount must not be served from a cached incremental page.
+    refetchOnMount: "always",
     refetchInterval: (query) => {
       const data = query.state.data;
-      if (data?.done) return false;
+      // Tail responses (e.g. agy) are marked done even while the node is live,
+      // so only stop polling once the node is finished AND the transcript is.
+      if (!live && data?.done) return false;
       // A just-finished node still gets a final poll for its trailing entries.
       return live ? 2_000 : 5_000;
     },
@@ -111,6 +139,28 @@ function TranscriptView({
     if (!data) return;
     setAvailable(data.available ?? true);
     setDone(!!data.done);
+
+    if (data.baseline && !baselineAppliedRef.current) {
+      // Replace (rather than merge) local history with the baseline page so
+      // stale session state from a previous mount can never filter it out.
+      baselineAppliedRef.current = true;
+      const seen = new Set<number>();
+      const baselineEntries = [...(data.entries ?? [])]
+        .sort((a, b) => a.seq - b.seq)
+        .filter((entry) => {
+          if (seen.has(entry.seq)) return false;
+          seen.add(entry.seq);
+          return true;
+        });
+      session.lastSeq =
+        baselineEntries.length > 0 ? baselineEntries[baselineEntries.length - 1].seq : -1;
+      setEntries(baselineEntries);
+      const next = data.next_cursor;
+      if (typeof next === "number") session.cursor = next;
+      else session.cursor = session.lastSeq + 1;
+      return;
+    }
+
     const fresh = (data.entries ?? []).filter((entry) => entry.seq > session.lastSeq);
     if (fresh.length > 0) {
       session.lastSeq = fresh.reduce((max, entry) => Math.max(max, entry.seq), session.lastSeq);
