@@ -249,7 +249,14 @@ class RunTaskConsistencyTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _run(self, reply: str, *, plan_only: bool = False, access_items=None):
+    def _run(
+        self,
+        reply: str,
+        *,
+        plan_only: bool = False,
+        access_items=None,
+        order: list[str] | None = None,
+    ):
         task = Task(id="c1", title="Card")
         board = mock.Mock()
         board.sync_attachments_in.return_value = []
@@ -273,13 +280,26 @@ class RunTaskConsistencyTests(unittest.TestCase):
         proceed_block = mock.Mock(return_value="\n\nPROCEED_BLOCK")
         normalize = mock.Mock(return_value=(access_items[0], None)) if access_items else mock.Mock()
 
+        if order is None:
+            ensure_workspace = mock.patch.object(
+                runner.workspace, "ensure_task_workspace", return_value=(self.cwd, None)
+            )
+        else:
+            def _ensure_workspace(*_a, **_k):
+                order.append("ensure_task_workspace")
+                return self.cwd, None
+
+            ensure_workspace = mock.patch.object(
+                runner.workspace, "ensure_task_workspace", side_effect=_ensure_workspace
+            )
+
         patches = [
             mock.patch.object(runtime, "BOARD", board, create=True),
             mock.patch.object(runtime, "AGENT", agent, create=True),
             mock.patch.object(runtime, "FORCE", mock.Mock(is_set=lambda: False), create=True),
             mock.patch.object(runtime, "RUN_SLOTS", SimpleNamespace(release=mock.Mock()), create=True),
             mock.patch.object(runner.ecc, "enabled", return_value=False),
-            mock.patch.object(runner.workspace, "ensure_task_workspace", return_value=(self.cwd, None)),
+            ensure_workspace,
             mock.patch.object(runner.workspace, "_ensure_git_exclude"),
             mock.patch.object(runner.workspace, "commit_run", return_value=None),
             mock.patch.object(runner.workspace, "announce_pr_links"),
@@ -296,6 +316,12 @@ class RunTaskConsistencyTests(unittest.TestCase):
         ]
         if access_items:
             patches.append(mock.patch.object(runner.approvals, "normalize_access_item", normalize))
+        if order is not None:
+            def _move_to(_task, bucket):
+                order.append(f"move_to:{bucket}")
+                return True
+
+            patches.append(mock.patch.object(runner.kanban, "move_to", side_effect=_move_to))
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -355,6 +381,18 @@ class RunTaskConsistencyTests(unittest.TestCase):
         self.assertTrue(
             any("no parsed QUESTIONS block" in line for line in logs.output),
             logs.output,
+        )
+
+    def test_doing_move_happens_before_workspace_setup(self):
+        order: list[str] = []
+        self._run("Done.\n\nSTATUS: NEEDS_INPUT", order=order)
+        doing = f"move_to:{runtime.BUCKET_DOING}"
+        self.assertIn(doing, order)
+        self.assertIn("ensure_task_workspace", order)
+        self.assertLess(
+            order.index(doing),
+            order.index("ensure_task_workspace"),
+            order,
         )
 
 

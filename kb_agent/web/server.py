@@ -871,6 +871,9 @@ class Handler(BaseHTTPRequestHandler):
         if event.event_type == "task.comment.created" and event.comment:
             if runtime.BOARD.is_from_bot(event.comment, event.doer_username):
                 return
+        from kb_agent import kanban
+
+        kanban.invalidate()
         jobs.enqueue(event.task_id)
 
     def log_message(self, *args):

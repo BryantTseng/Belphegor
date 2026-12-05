@@ -33,6 +33,7 @@ from kb_agent import (
     audit,
     intake,
     jobs,
+    kanban,
     notifications,
     prompt_build,
     run_events,
@@ -163,7 +164,7 @@ def handle(task_id: str) -> None:
     # Explicit user comment command (`done`, `mark done`, `move to done`, `close`) -> move to Done
     # immediately with 0 agent tokens spent. Cards never auto-move to Done on their own.
     if pending and all(DONE_CMD_RE.match(p) for p in pending):
-        if runtime.BOARD.move_to(task, "done"):
+        if kanban.move_to(task, "done"):
             runtime.BOARD.post_comment(task_id, "✅ _Moved to Done._")
             log.info("task %s: moved to Done by user comment command", task_id)
         else:
@@ -191,7 +192,7 @@ def handle(task_id: str) -> None:
                     is None
                 ):
                     runtime.BOARD.post_comment(task_id, intake.intake_comment_text(task))
-                    runtime.BOARD.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+                    kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
                     notifications.notify(
                         task,
                         "⚙️ Configure new card",
@@ -331,6 +332,15 @@ def run_task(
             log.warning("task %s: starting run journal failed", task_id, exc_info=True)
 
     try:
+        # Show the card as Doing immediately once the run slot is held: the
+        # workspace/ECC/attachment setup below can be slow, and a card that
+        # sits in To-Do while it is actually running looks parked. This is a
+        # visibility nicety only — a board/network error must not abort the run.
+        try:
+            kanban.move_to(task, runtime.BUCKET_DOING)
+        except Exception:  # noqa: BLE001 - board hiccups must never break a run
+            log.warning("task %s: early Doing move failed", task_id, exc_info=True)
+
         def progress(elapsed: int, steps: int, last_step: str):
             runtime.BOARD.edit_comment(
                 task_id,
@@ -404,7 +414,6 @@ def run_task(
             if att_block:
                 run_prompt = f"{prompt}\n\n{att_block}"
 
-            runtime.BOARD.move_to(task, runtime.BUCKET_DOING)
             runtime.BOARD.remove_labels(task, lambda t: t == audit.AUDITED_LABEL)
 
             subtask_thread.start()
@@ -551,7 +560,7 @@ def run_task(
         if git_footer:
             reply += f"\n\n*{git_footer}*"
         runtime.BOARD.publish(task_id, placeholder.id, reply)
-        runtime.BOARD.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+        kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
         log.info("task %s: interrupted by forced stop (%s)", task_id, git_footer)
         return
 
@@ -693,7 +702,7 @@ def run_task(
                 f"⏸️ Not moving to Pending: {len(open_items)} checklist item(s) still open:\n"
                 f"{listing}\n\nFinish them (or check them off) and comment to resume.",
             )
-            runtime.BOARD.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+            kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
             notifications.notify(
                 task,
                 f"⏸️ {runtime.AGENT.name} reported DONE with {len(open_items)} open checklist item(s)",
@@ -701,11 +710,11 @@ def run_task(
             )
         else:
             # Never auto-move to Done: park in Pending for user review/deployment/manual close.
-            if not runtime.BOARD.move_to(task, runtime.BUCKET_PENDING):
-                runtime.BOARD.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+            if not kanban.move_to(task, runtime.BUCKET_PENDING):
+                kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
             notifications.notify(task, f"✅ {runtime.AGENT.name} ready in Pending", notification_summary)
     else:
-        runtime.BOARD.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+        kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
         if requested:
             notifications.notify(
                 task,

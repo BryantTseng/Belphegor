@@ -10,7 +10,7 @@ from pathlib import Path
 import prompts
 from providers import Comment, Task, format_usage_summary
 
-from kb_agent import jobs, notifications, runtime, workspace
+from kb_agent import jobs, kanban, notifications, runtime, workspace
 from kb_agent.agent_output import ATTACHMENTS_DIR_NAME, first_paragraph
 from kb_agent.task_model import is_placeholder
 
@@ -232,11 +232,11 @@ def audit_task(
 
     if verdict == "OK":
         # Clean audit returns to Pending — user decides when to move to Done.
-        if not runtime.BOARD.move_to(task, runtime.BUCKET_PENDING):
-            runtime.BOARD.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+        if not kanban.move_to(task, runtime.BUCKET_PENDING):
+            kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
         notifications.notify(task, "✅ Audit passed — ready in Pending", first_paragraph(body))
     else:
-        if not runtime.BOARD.move_to(task, runtime.BUCKET_FLAGGED):
-            runtime.BOARD.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+        if not kanban.move_to(task, runtime.BUCKET_FLAGGED):
+            kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
         notifications.notify(task, f"🚩 Audit flagged: {', '.join(flags) or 'see audit'}", first_paragraph(body))
     log.info("task %s: audit %s %s", task.id, verdict, flags)

@@ -19,9 +19,9 @@ for p in (str(ROOT), str(ROOT / "tests")):
 
 os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
-from kb_agent import kanban, runtime  # noqa: E402
+from kb_agent import jobs, kanban, runtime  # noqa: E402
 from kb_agent.web.server import Handler  # noqa: E402
-from providers import BoardProvider  # noqa: E402
+from providers import BoardProvider, WebhookEvent  # noqa: E402
 
 
 class _Harness(Handler):
@@ -97,6 +97,60 @@ class _BaseAttachmentBoard:
     """Board that only inherits the interface's non-abstract stub."""
 
     attachment_bytes = BoardProvider.attachment_bytes
+
+
+class _WebhookBoard:
+    """Minimal board provider stub for webhook + snapshot-cache tests."""
+
+    def __init__(self, event):
+        self.event = event
+        self.snapshot_calls: list[str] = []
+
+    def parse_webhook(self, headers, body):
+        return self.event
+
+    def is_from_bot(self, comment, doer_username=None):
+        return False
+
+    def board_snapshot(self, board_id):
+        self.snapshot_calls.append(str(board_id))
+        return {"id": str(board_id), "cards": []}
+
+
+class TestWebhookInvalidatesKanbanCache(unittest.TestCase):
+    def setUp(self):
+        kanban.invalidate()
+
+    def tearDown(self):
+        kanban.invalidate()
+
+    def test_human_card_update_webhook_refreshes_board_cache(self):
+        board = _WebhookBoard(
+            WebhookEvent(
+                event_type="task.updated", task_id="c1", doer_username="bryant"
+            )
+        )
+        handler = _Harness(
+            "/planka",
+            body=b"{}",
+            headers={"Host": "127.0.0.1:8787", "Content-Length": "2"},
+        )
+        with (
+            mock.patch.object(runtime, "BOARD", board),
+            mock.patch.object(jobs, "enqueue") as enqueue,
+        ):
+            # Prime the native-board cache for one board.
+            kanban.board("b1")
+            self.assertEqual(board.snapshot_calls, ["b1"])
+
+            handler.do_POST()
+
+            self.assertEqual(handler.status, 200)
+            # A second read must bypass the cache and re-fetch the snapshot.
+            kanban.board("b1")
+
+        self.assertEqual(board.snapshot_calls, ["b1", "b1"])
+        enqueue.assert_called_once_with("c1")
 
 
 class TestKanbanUploadRoute(unittest.TestCase):

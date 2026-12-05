@@ -17,6 +17,7 @@ for p in (str(ROOT), str(ROOT / "tests")):
 
 os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
+from providers import Task  # noqa: E402
 from providers.planka import PlankaBoard  # noqa: E402
 from kb_agent import jobs, kanban, runtime  # noqa: E402
 
@@ -290,6 +291,7 @@ class _FakeBoard:
         self.snapshot_count = 0
         self.created = []
         self.moved = []
+        self.bucket_moves = []
         self.comments = []
         self.added_labels = []
         self.uploads = []
@@ -319,6 +321,10 @@ class _FakeBoard:
 
     def move_card(self, task_id, list_id, position=None):
         self.moved.append((task_id, list_id, position))
+        return True
+
+    def move_to(self, task, bucket):
+        self.bucket_moves.append((task, bucket))
         return True
 
     def post_user_comment(self, task_id, text):
@@ -388,6 +394,42 @@ class TestKanbanService(unittest.TestCase):
         kanban.comment("c1", "please continue")
         self.assertEqual(self.fake.comments, [("c1", "please continue")])
         self.enqueue.assert_called_once_with("c1")
+
+    def test_move_to_invokes_provider_and_invalidates_task_board_cache(self):
+        task = Task(id="c1", title="Card", project_id="b1")
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 1)
+
+        self.assertTrue(kanban.move_to(task, "doing"))
+
+        self.assertEqual(self.fake.bucket_moves, [(task, "doing")])
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 2)
+
+    def test_move_to_invalidates_cache_when_provider_returns_false(self):
+        task = Task(id="c1", title="Card", project_id="b1")
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 1)
+
+        with mock.patch.object(self.fake, "move_to", return_value=False):
+            self.assertFalse(kanban.move_to(task, "doing"))
+
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 2)
+
+    def test_move_to_invalidates_cache_when_provider_raises(self):
+        task = Task(id="c1", title="Card", project_id="b1")
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 1)
+
+        with mock.patch.object(
+            self.fake, "move_to", side_effect=RuntimeError("network down")
+        ):
+            with self.assertRaises(RuntimeError):
+                kanban.move_to(task, "doing")
+
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 2)
 
     def test_upload_attachment_writes_temp_calls_provider_and_invalidates(self):
         kanban.board("b1")
@@ -477,6 +519,75 @@ class TestKanbanService(unittest.TestCase):
             kanban.invalidate()
             self.assertIsNone(kanban.board("b1")["cards"][0]["active"])
             self.assertIsNone(kanban.card("c1")["card"]["active"])
+
+    @staticmethod
+    def _overlay_snapshot(list_name, list_id="l1"):
+        return {
+            "columns": [
+                {"id": "l1", "name": "To-Do"},
+                {"id": "l2", "name": "Doing"},
+                {"id": "l3", "name": "Auditing"},
+                {"id": "l4", "name": "Pending"},
+                {"id": "l5", "name": "Done"},
+            ],
+            "cards": [{"id": "c1", "list_id": list_id, "list_name": list_name}],
+        }
+
+    def test_apply_active_run_card_cached_in_todo_renders_in_doing(self):
+        snapshot = self._overlay_snapshot("To-Do")
+
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "run"}):
+            card = kanban._apply_active(snapshot)["cards"][0]
+
+        self.assertEqual(card["active"], "run")
+        self.assertEqual(card["list_id"], "l2")
+        self.assertEqual(card["list_name"], "Doing")
+
+    def test_apply_active_audit_card_renders_in_auditing(self):
+        for cached, list_id in (("To-Do", "l1"), ("Auditing", "l3")):
+            with self.subTest(cached=cached):
+                snapshot = self._overlay_snapshot(cached, list_id)
+
+                with mock.patch.object(runtime, "active_jobs", return_value={"c1": "audit"}):
+                    card = kanban._apply_active(snapshot)["cards"][0]
+
+                self.assertEqual(card["active"], "audit")
+                self.assertEqual(card["list_id"], "l3")
+                self.assertEqual(card["list_name"], "Auditing")
+
+    def test_apply_active_keeps_queued_card_in_todo(self):
+        snapshot = self._overlay_snapshot("To-Do")
+
+        with mock.patch.object(runtime, "active_jobs", return_value={}):
+            card = kanban._apply_active(snapshot)["cards"][0]
+
+        self.assertIsNone(card["active"])
+        self.assertEqual(card["list_id"], "l1")
+        self.assertEqual(card["list_name"], "To-Do")
+
+    def test_apply_active_never_pulls_cards_out_of_pending_or_done(self):
+        for cached, list_id in (("Pending", "l4"), ("Done", "l5")):
+            with self.subTest(cached=cached):
+                snapshot = self._overlay_snapshot(cached, list_id)
+
+                with mock.patch.object(runtime, "active_jobs", return_value={"c1": "run"}):
+                    card = kanban._apply_active(snapshot)["cards"][0]
+
+                self.assertEqual(card["active"], "run")
+                self.assertEqual(card["list_id"], list_id)
+                self.assertEqual(card["list_name"], cached)
+
+    def test_apply_active_leaves_column_when_target_is_missing(self):
+        snapshot = {
+            "columns": [{"id": "l1", "name": "To-Do"}],
+            "cards": [{"id": "c1", "list_id": "l1", "list_name": "To-Do"}],
+        }
+
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "run"}):
+            card = kanban._apply_active(snapshot)["cards"][0]
+
+        self.assertEqual(card["list_id"], "l1")
+        self.assertEqual(card["list_name"], "To-Do")
 
 
 class _FakeResp(io.BytesIO):
