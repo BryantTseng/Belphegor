@@ -90,8 +90,7 @@ function TranscriptView({
         result = await getTranscript(cardId, node.id, after, 500, signal);
         combined.push(...(result.entries ?? []));
         const next = result.next_cursor;
-        if (result.done || (result.entries?.length ?? 0) < 500) break;
-        if (typeof next !== "number" || next <= after) break;
+        if (result.done || typeof next !== "number" || next <= after) break;
         after = next;
       }
       if (!result) throw new Error("Transcript unavailable");
