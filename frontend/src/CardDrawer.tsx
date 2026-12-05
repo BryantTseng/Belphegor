@@ -37,11 +37,13 @@ import {
   StatusDot,
 } from "./components/Shared";
 import {
+  attachmentThumbUrl,
   cardRef,
   commentRole,
   fmtBytes,
   fmtRelative,
   isActiveHighLevel,
+  isImageAttachment,
   isNodeLive,
   isRunLive,
   parseTs,
@@ -628,11 +630,6 @@ function CardProperties({
 function DetailsTab({ card, active }: { card: CardDetail; active: boolean }) {
   return (
     <div className="kb-details">
-      <section>
-        <h3>Description</h3>
-        <SafeHtml html={card.body_html} text={card.description} />
-      </section>
-
       {(card.labels ?? []).length > 0 ? (
         <section>
           <h3>Labels</h3>
@@ -988,14 +985,32 @@ function ChecksTab({ checklists }: { checklists: import("./types").Checklist[] }
   );
 }
 
+function AttachmentThumb({ name, src }: { name: string; src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return (
+    <a
+      className="kb-file-thumb"
+      href={src}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`Open ${name}`}
+    >
+      <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
+    </a>
+  );
+}
+
 function FilesTab({ attachments }: { attachments: import("./types").Attachment[] }) {
   if (attachments.length === 0) return <EmptyState>No attachments.</EmptyState>;
   return (
     <ul className="kb-files">
       {attachments.map((file) => {
         const href = safeUrl(file.url);
+        const thumbUrl = isImageAttachment(file) ? attachmentThumbUrl(file.url) : null;
         return (
           <li key={file.id}>
+            {thumbUrl ? <AttachmentThumb name={file.name} src={thumbUrl} /> : null}
             <span className="kb-file-name">
               {href ? (
                 <a href={href} target="_blank" rel="noopener noreferrer">

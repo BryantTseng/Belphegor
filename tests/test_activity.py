@@ -972,10 +972,10 @@ class TestOpenCodeSubagentToolNormalization(unittest.TestCase):
                 log_dir=tmp_path,
             )
             self.assertFalse(res.is_error)
-            self.assertIn(("Subagents & Tasks", "[subagent] Explore repo", False), seen)
-            self.assertIn(("Subagents & Tasks", "[subagent] Explore repo", True), seen)
-            self.assertIn(("Subagents & Tasks", "[subagent] Review diff (reviewer)", False), seen)
-            self.assertNotIn(("Subagents & Tasks", "[subagent] Review diff (reviewer)", True), seen)
+            self.assertIn(("Subagents & Tasks", "[subagent] explore · Explore repo", False), seen)
+            self.assertIn(("Subagents & Tasks", "[subagent] explore · Explore repo", True), seen)
+            self.assertIn(("Subagents & Tasks", "[subagent] reviewer · Review diff", False), seen)
+            self.assertNotIn(("Subagents & Tasks", "[subagent] reviewer · Review diff", True), seen)
 
             audits = agent.extract_subagent_audits("ses_norm", tmp_path)
             self.assertEqual([a.name for a in audits], ["Explore repo", "Review diff (reviewer)"])
