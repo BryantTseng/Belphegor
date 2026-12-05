@@ -1201,10 +1201,13 @@ class PlankaBoard(BoardProvider):
         ]
         max_pos = max((c.get("position") or 0 for c in existing), default=0)
         position = (max_pos + 1) if existing else 65536
+        payload: dict[str, Any] = {"type": "project", "name": name, "position": position}
+        if description:
+            payload["description"] = description
         created = self._api(
             "POST",
             f"/lists/{lid}/cards",
-            {"name": name, "description": description or "", "position": position},
+            payload,
             api_key=self.bot_api_key,
         ) or {}
         raw = created.get("item") or {}

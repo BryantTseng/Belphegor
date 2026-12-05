@@ -836,7 +836,9 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("stop_run is not supported by this board")
                     result = stop_run(card_id)
                 payload = {"ok": True}
-                if isinstance(result, dict):
+                if path == "/api/kanban/cards" and isinstance(result, dict):
+                    payload["card"] = result
+                elif isinstance(result, dict):
                     payload.update(result)
                 elif result is not None:
                     payload["result"] = result
