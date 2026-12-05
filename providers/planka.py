@@ -64,6 +64,25 @@ def _safe_filename(name: str, fallback: str = "file") -> str:
     return cleaned[:100] or fallback
 
 
+def _attachment_size(data: dict) -> int:
+    """Return an attachment's byte size from Planka v2 ``data``.
+
+    Planka v2 exposes the size as ``data.size``; older payloads used
+    ``data.sizeInBytes``. Malformed/missing values resolve to ``0``.
+    """
+    if not isinstance(data, dict):
+        return 0
+    for key in ("size", "sizeInBytes"):
+        value = data.get(key)
+        if value is None:
+            continue
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            continue
+    return 0
+
+
 def _encode_multipart(
     fields: list[tuple[str, str]],
     file_field: str,
@@ -802,7 +821,7 @@ class PlankaBoard(BoardProvider):
             if kind != "file" or not url:
                 continue
 
-            size_bytes = int(adata.get("sizeInBytes") or 0)
+            size_bytes = _attachment_size(adata)
             mime_type = str(adata.get("mimeType") or "")
             is_image = _is_inline_image(mime_type, adata.get("image"))
             if size_bytes > max_bytes:
@@ -932,7 +951,7 @@ class PlankaBoard(BoardProvider):
             kind="file",
             url=str(adata.get("url") or ""),
             mime_type=str(adata.get("mimeType") or mime_type),
-            size_bytes=int(adata.get("sizeInBytes") or len(raw)),
+            size_bytes=_attachment_size(adata) or len(raw),
             is_image=_is_inline_image(mime_type, adata.get("image")),
             local_path=file_path,
         )
@@ -1122,7 +1141,7 @@ class PlankaBoard(BoardProvider):
                     "id": aid,
                     "name": att.get("name") or "",
                     "is_image": _is_inline_image(mime, adata.get("image")),
-                    "size_bytes": int(adata.get("sizeInBytes") or 0),
+                    "size_bytes": _attachment_size(adata),
                     "url": f"/api/kanban/attachment?id={urllib.parse.quote(aid, safe='')}",
                 }
             )

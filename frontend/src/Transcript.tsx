@@ -153,7 +153,20 @@ function TranscriptView({ cardId, node }: { cardId: string; node: ActivityNode }
           </div>
         )}
       </div>
-      {!done && !unavailable ? <div className="kb-transcript-foot">Streaming…</div> : null}
+      {live && !done && !unavailable ? (
+        <div className="kb-transcript-foot">Streaming…</div>
+      ) : !live && !done && !unavailable && entries.length > 0 ? (
+        <div className="kb-transcript-foot">
+          <button
+            type="button"
+            className="kb-btn kb-btn-sm"
+            onClick={() => void transcriptQuery.refetch()}
+            disabled={transcriptQuery.isFetching}
+          >
+            {transcriptQuery.isFetching ? "Loading…" : "Load more"}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
