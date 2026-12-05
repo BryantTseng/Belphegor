@@ -300,6 +300,138 @@ class TestMultiBoardRouting(unittest.TestCase):
             self.assertFalse(bridge.is_plan_first(swapped))
             self.assertEqual(bridge.execution_mode_of(swapped), "direct")
 
+    def test_explicit_direct_beats_attached_plan_first(self):
+        task = Task(
+            id="c13",
+            title="Direct opt-out",
+            project_name="clerk",
+            labels=[
+                Label(id="1", title="agy"),
+                Label(id="2", title="plan-first"),
+                Label(id="3", title="direct"),
+            ],
+        )
+        fake = _FakeBoard(task)
+        with (
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(runtime, "BOARD", fake, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
+        ):
+            self.assertEqual(bridge.execution_mode_of(task), "direct")
+            reconciled = bridge.reconcile_default_labels(task)
+        titles = {t.lower() for t in reconciled.label_titles}
+        self.assertIn("direct", titles)
+        self.assertNotIn("plan-first", titles)
+
+    def test_intake_selection_preserves_explicit_direct(self):
+        task = Task(
+            id="c14",
+            title="Direct setup",
+            project_name="clerk",
+            labels=[Label(id="1", title="agy"), Label(id="2", title="direct")],
+        )
+        fake = _FakeBoard(task)
+        with (
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(runtime, "BOARD", fake, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
+        ):
+            bridge.apply_intake_selection(task, "clerk", "")
+        titles = {t.lower() for t in fake.get_task(task.id).label_titles}
+        self.assertIn("direct", titles)
+        self.assertNotIn("plan-first", titles)
+
+    def test_intake_reply_mode_word_not_first_stays_plan_first(self):
+        task = Task(
+            id="c15",
+            title="Plan then implement",
+            project_name="clerk",
+            labels=[Label(id="1", title="agy"), Label(id="2", title="plan-first")],
+        )
+        fake = _FakeBoard(task)
+        with (
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(runtime, "BOARD", fake, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
+        ):
+            remaining = bridge.apply_intake_reply(task, ["plan it, then implement in clerk now"])
+            self.assertIn("plan it, then implement in clerk now", remaining)
+            after = fake.get_task(task.id)
+            self.assertNotEqual(bridge.execution_mode_of(after), "direct")
+
+    def test_intake_reply_prose_does_not_flip_to_direct(self):
+        task = Task(
+            id="c16",
+            title="Please implement",
+            project_name="clerk",
+            labels=[Label(id="1", title="agy"), Label(id="2", title="plan-first")],
+        )
+        fake = _FakeBoard(task)
+        with (
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(runtime, "BOARD", fake, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
+        ):
+            remaining = bridge.apply_intake_reply(task, ["please implement"])
+            self.assertEqual(remaining, ["please implement"])
+            after = fake.get_task(task.id)
+            self.assertNotEqual(bridge.execution_mode_of(after), "direct")
+
+    def test_intake_reply_leading_direct_token_wins(self):
+        task = Task(
+            id="c17",
+            title="Direct now",
+            project_name="clerk",
+            labels=[Label(id="1", title="agy"), Label(id="2", title="plan-first")],
+        )
+        fake = _FakeBoard(task)
+        with (
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(runtime, "BOARD", fake, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
+        ):
+            remaining = bridge.apply_intake_reply(task, ["direct clerk worktree"])
+            self.assertEqual(remaining, [])
+            after = fake.get_task(task.id)
+            self.assertEqual(bridge.execution_mode_of(after), "direct")
+            titles = {t.lower() for t in after.label_titles}
+            self.assertIn("direct", titles)
+            self.assertNotIn("plan-first", titles)
+
+    def test_intake_reply_add_failure_keeps_previous_mode(self):
+        task = Task(
+            id="c18",
+            title="Direct swap",
+            project_name="clerk",
+            labels=[Label(id="1", title="agy"), Label(id="2", title="plan-first")],
+        )
+        fake = _FakeBoard(task)
+        real_add = fake.add_label
+
+        def add_label(task_id, title, color):
+            if title.strip().lower() == runtime.DIRECT_LABEL.lower():
+                raise RuntimeError("boom")
+            real_add(task_id, title, color)
+
+        fake.add_label = add_label
+        with (
+            mock.patch.object(workspace, "discover_repos", return_value=self.repos),
+            mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
+            mock.patch.object(runtime, "BOARD", fake, create=True),
+            mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
+            self.assertLogs("bridge", level="WARNING"),
+        ):
+            remaining = bridge.apply_intake_reply(task, ["direct"])
+        self.assertEqual(remaining, [])
+        titles = {t.lower() for t in fake.get_task(task.id).label_titles}
+        self.assertIn("plan-first", titles)
+        self.assertNotIn("direct", titles)
+
 
 class TestBoardsOverviewAndPlankaListBoards(unittest.TestCase):
     def test_boards_overview_maps_worktree_scratch_missing_cols_and_unlinked(self):

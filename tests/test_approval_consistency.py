@@ -19,7 +19,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 from kb_agent import agent_output, approvals, runtime  # noqa: E402
 from kb_agent import runner  # noqa: E402
 from kb_agent.runner import PLAN_APPROVE_RE  # noqa: E402
-from providers import Comment, Task  # noqa: E402
+from providers import Comment, Label, Task  # noqa: E402
 from report import format_qa_reply  # noqa: E402
 
 
@@ -52,7 +52,9 @@ class PlanApproveRegexTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIsNotNone(PLAN_APPROVE_RE.match(phrase))
 
-    def test_standalone_approvals_match(self):
+    def test_ambiguous_standalone_approvals_do_not_match(self):
+        # Explicit implementation commands only: a bare acknowledgement must not
+        # silently flip a plan-first card to direct mode.
         for phrase in (
             "yes",
             "Yes.",
@@ -65,7 +67,16 @@ class PlanApproveRegexTests(unittest.TestCase):
             "lgtm",
         ):
             with self.subTest(phrase=phrase):
-                self.assertIsNotNone(PLAN_APPROVE_RE.match(phrase))
+                self.assertIsNone(PLAN_APPROVE_RE.match(phrase))
+
+    def test_qa_proceed_reply_still_matches(self):
+        reply = format_qa_reply(
+            [{"id": "q1", "prompt": "Pick", "options": [], "multi": False}],
+            {"action": ["proceed"], "q1": ["Beta"]},
+        )
+        self.assertEqual(reply.splitlines()[0], "do it")
+        self.assertIsNotNone(PLAN_APPROVE_RE.match(reply))
+        self.assertIsNotNone(PLAN_APPROVE_RE.match("do it"))
 
     def test_numbered_and_bridge_lines_do_not_match(self):
         for phrase in (
@@ -86,10 +97,9 @@ class PlanApproveRegexTests(unittest.TestCase):
         # Bare `approve` is an access-decision command. Matching it here would
         # also flip a plan-first card to direct mode while the access request
         # stays pending.
-        for phrase in ("approve", "Approve", "approve gh"):
+        for phrase in ("approve", "Approve", "approve gh", "approved"):
             with self.subTest(phrase=phrase):
                 self.assertIsNone(PLAN_APPROVE_RE.match(phrase))
-        self.assertIsNotNone(PLAN_APPROVE_RE.match("approved"))
 
     def test_blank_free_reply_resume_is_not_an_approval(self):
         # A blank free-reply resumes the plan-first flow with "continue"; it is
@@ -97,6 +107,127 @@ class PlanApproveRegexTests(unittest.TestCase):
         reply = format_qa_reply([], {"action": ["free_reply"], "free_reply_text": ["  "]})
         self.assertEqual(reply, "continue")
         self.assertIsNone(PLAN_APPROVE_RE.match(reply))
+
+
+class PlanApprovalGateTests(unittest.TestCase):
+    def test_latest_genuine_note_decides(self):
+        self.assertFalse(
+            runner._plan_approval_pending(["do it", "wait, one more question"])
+        )
+        self.assertTrue(runner._plan_approval_pending(["wait", "do it"]))
+        self.assertTrue(runner._plan_approval_pending(["do it"]))
+        self.assertFalse(runner._plan_approval_pending([]))
+        self.assertFalse(runner._plan_approval_pending(["ok"]))
+        self.assertFalse(runner._plan_approval_pending(["yes"]))
+
+    def test_bridge_notes_are_ignored_when_finding_latest_note(self):
+        self.assertTrue(
+            runner._plan_approval_pending(["do it", "[bridge] started run"])
+        )
+        self.assertFalse(
+            runner._plan_approval_pending(["wait", "[bridge] started run"])
+        )
+        self.assertFalse(
+            runner._plan_approval_pending(["[bridge] only bridge notes"])
+        )
+
+    def test_add_label_failure_keeps_plan_first_and_does_not_approve(self):
+        task = SimpleNamespace(id="c1")
+        board = SimpleNamespace(
+            add_label=mock.Mock(side_effect=RuntimeError("boom")),
+            remove_labels=mock.Mock(),
+        )
+        with mock.patch.object(runtime, "BOARD", board, create=True), self.assertLogs(
+            "bridge", level="WARNING"
+        ):
+            self.assertFalse(runner._apply_plan_approval(task))
+        board.add_label.assert_called_once()
+        board.remove_labels.assert_not_called()
+
+    def test_successful_approval_adds_direct_before_removing_plan_first(self):
+        task = SimpleNamespace(id="c1")
+        calls = []
+        board = SimpleNamespace(
+            add_label=mock.Mock(side_effect=lambda *a: calls.append("add")),
+            remove_labels=mock.Mock(side_effect=lambda *a: calls.append("remove")),
+        )
+        with mock.patch.object(runtime, "BOARD", board, create=True):
+            self.assertTrue(runner._apply_plan_approval(task))
+        self.assertEqual(calls, ["add", "remove"])
+
+
+class LegacyModeReconcileTests(unittest.TestCase):
+    def test_mode_less_legacy_task_is_reconciled(self):
+        task = SimpleNamespace(id="c1", label_titles=["agy", "worktree"])
+        reconciled = SimpleNamespace(
+            id="c1", label_titles=["agy", "worktree", "plan-first", "orchestrator"]
+        )
+        with mock.patch.object(
+            runner.intake, "reconcile_default_labels", return_value=reconciled
+        ) as rec:
+            self.assertIs(runner._reconcile_legacy_mode(task), reconciled)
+        rec.assert_called_once_with(task)
+
+    def test_direct_legacy_task_is_not_reconciled(self):
+        task = SimpleNamespace(id="c1", label_titles=["agy", "direct"])
+        with mock.patch.object(runner.intake, "reconcile_default_labels") as rec:
+            self.assertIs(runner._reconcile_legacy_mode(task), task)
+        rec.assert_not_called()
+
+    def test_just_do_it_legacy_task_is_not_reconciled(self):
+        task = SimpleNamespace(id="c1", label_titles=["just-do-it"])
+        with mock.patch.object(runner.intake, "reconcile_default_labels") as rec:
+            self.assertIs(runner._reconcile_legacy_mode(task), task)
+        rec.assert_not_called()
+
+    def test_mode_label_match_is_case_insensitive(self):
+        for title in ("Plan-First", "DIRECT", "Just-Do-It"):
+            with self.subTest(title=title):
+                task = SimpleNamespace(id="c1", label_titles=[title])
+                with mock.patch.object(runner.intake, "reconcile_default_labels") as rec:
+                    self.assertIs(runner._reconcile_legacy_mode(task), task)
+                rec.assert_not_called()
+
+
+class LegacyModeHandleWiringTests(unittest.TestCase):
+    def test_handle_reconciles_mode_less_session_card_without_dispatching(self):
+        task = Task(
+            id="c1",
+            title="Legacy card",
+            labels=[
+                Label(id="1", title=runtime.TRIGGER_LABEL),
+                Label(id="2", title="session:abc-123"),
+            ],
+        )
+        reconciled = Task(
+            id="c1",
+            title="Legacy card",
+            labels=[
+                Label(id="1", title=runtime.TRIGGER_LABEL),
+                Label(id="2", title="session:abc-123"),
+                Label(id="3", title=runtime.PLAN_FIRST_LABEL),
+                Label(id="4", title=runtime.ORCHESTRATOR_LABEL),
+            ],
+        )
+        board = SimpleNamespace(
+            get_task=mock.Mock(return_value=task),
+            get_comments=mock.Mock(return_value=[]),
+            current_bucket=lambda t: "to-do",
+            is_from_bot=lambda c: False,
+        )
+        with (
+            mock.patch.object(runtime, "BOARD", board, create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(
+                runner.intake, "reconcile_default_labels", return_value=reconciled
+            ) as rec,
+            mock.patch.object(runner.jobs, "acquire_slot") as acquire,
+            mock.patch.object(runner, "run_task") as run_task,
+        ):
+            runner.handle("c1")
+        rec.assert_called_once_with(task)
+        acquire.assert_not_called()
+        run_task.assert_not_called()
 
 
 class LinkStillOpenTests(unittest.TestCase):

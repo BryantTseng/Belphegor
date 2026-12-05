@@ -185,9 +185,12 @@ def execution_mode_of(
 ) -> str:
     """Return 'plan-first' or 'direct'; plan-first is the default."""
     low = {l.strip().lower() for l in task.label_titles}
-    if plan_first_label.lower() in low or current_bucket() == planning_bucket:
+    # The planning bucket always forces plan-first, overriding any opt-out.
+    if current_bucket() == planning_bucket:
         return plan_first_label
-    if direct_label in low or just_do_it_label.lower() in low:
+    # An explicit direct/just-do-it opt-out beats the auto-attached plan-first
+    # label (every new card carries plan-first), so check direct first.
+    if direct_label.lower() in low or just_do_it_label.lower() in low:
         return direct_label
     return plan_first_label
 

@@ -60,10 +60,9 @@ log = logging.getLogger("bridge")
 
 PLAN_APPROVE_RE = re.compile(
     r"^\s*(?:"
-    r"(?:do it|do all|do everything|proceed|go ahead|implement|start implementing|"
-    r"approved? to implement|lgtm\b.*implement)\b"
-    r"|(?:yes|ok|okay|sounds good|ship it|approved|lgtm)\s*[.!]?\s*$"
-    r")",
+    r"do it|do all|do everything|proceed|go ahead|implement|start implementing|"
+    r"approved? to implement|lgtm\b.*implement"
+    r")\b",
     re.I,
 )
 BRIDGE_NOTE_PREFIX = "[bridge]"
@@ -92,6 +91,59 @@ def _latest_trigger(pending: list[str]) -> str | None:
     if not notes:
         return None
     return run_events.clean_run_label(notes[-1], RUN_TRIGGER_MAX) or None
+
+
+def _plan_approval_pending(pending: list[str]) -> bool:
+    """True only when the latest genuine user note explicitly approves implementing.
+
+    Ambiguous acknowledgements ("ok", "yes", "lgtm") and older approvals later
+    walked back ("do it" followed by "wait") must not flip plan-first cards.
+    """
+    notes = _pending_without_bridge(pending)
+    if not notes:
+        return False
+    return bool(PLAN_APPROVE_RE.match(notes[-1]))
+
+
+def _apply_plan_approval(task: Task) -> bool:
+    """Atomically flip a card plan-first -> direct; keep plan-first on failure."""
+    try:
+        runtime.BOARD.add_label(
+            task.id, runtime.DIRECT_LABEL, intake.LABEL_COLORS[runtime.DIRECT_LABEL]
+        )
+    except Exception:
+        log.warning(
+            "task %s: adding %s label on plan approval failed; keeping %s",
+            task.id,
+            runtime.DIRECT_LABEL,
+            runtime.PLAN_FIRST_LABEL,
+            exc_info=True,
+        )
+        return False
+    runtime.BOARD.remove_labels(
+        task, lambda t: t.strip().lower() == runtime.PLAN_FIRST_LABEL.lower()
+    )
+    return True
+
+
+def _has_mode_label(task: Task) -> bool:
+    """True when the card already carries an explicit execution-mode label."""
+    low = {l.strip().lower() for l in task.label_titles}
+    return any(
+        label.lower() in low
+        for label in (
+            runtime.PLAN_FIRST_LABEL,
+            runtime.DIRECT_LABEL,
+            runtime.JUST_DO_IT_LABEL,
+        )
+    )
+
+
+def _reconcile_legacy_mode(task: Task) -> Task:
+    """Give a legacy card (existing session, no mode label) a visible mode label."""
+    if _has_mode_label(task):
+        return task
+    return intake.reconcile_default_labels(task)
 
 
 def _session_of(task: Task) -> str | None:
@@ -201,31 +253,22 @@ def handle(task_id: str) -> None:
                     log.info("task %s: posted intake prompt (0 tokens)", task_id)
                 return
         task = intake.reconcile_default_labels(task)
+    elif not _has_mode_label(task):
+        # Legacy cards (existing session, no mode label) run plan-first invisibly.
+        # Surface the enforced mode once so the user can see/change it.
+        task = _reconcile_legacy_mode(task)
 
     plan_only = is_plan_first(task)
     plan_approved = False
-    if not new_session and plan_only and pending and any(PLAN_APPROVE_RE.match(p) for p in pending):
-        runtime.BOARD.remove_labels(
-            task, lambda t: t.strip().lower() == runtime.PLAN_FIRST_LABEL.lower()
-        )
-        try:
-            runtime.BOARD.add_label(
-                task.id, runtime.DIRECT_LABEL, intake.LABEL_COLORS[runtime.DIRECT_LABEL]
-            )
-        except Exception:
-            log.warning(
-                "task %s: adding %s label on plan approval failed",
-                task_id,
-                runtime.DIRECT_LABEL,
-                exc_info=True,
-            )
-        task = runtime.BOARD.get_task(task_id)
-        plan_only = False
-        plan_approved = True
-        pending = pending + [
-            "[bridge] The user approved the plan/spec. Exit plan-only mode and proceed with full implementation."
-        ]
-        log.info("task %s: exited plan-first mode on user approval", task_id)
+    if not new_session and plan_only and _plan_approval_pending(pending):
+        if _apply_plan_approval(task):
+            task = runtime.BOARD.get_task(task_id)
+            plan_only = False
+            plan_approved = True
+            pending = pending + [
+                "[bridge] The user approved the plan/spec. Exit plan-only mode and proceed with full implementation."
+            ]
+            log.info("task %s: exited plan-first mode on user approval", task_id)
 
     if new_session:
         prompt = prompt_build.build_task_prompt(task, pending)
