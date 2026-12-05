@@ -1,8 +1,9 @@
 """Provider-agnostic board service for the React ``/kanban`` frontend.
 
 The HTTP layer should only call this module (never provider internals). All
-reads are cached briefly so a board poll does not hammer the board API, and all
-user mutations invalidate the cache and optionally enqueue a run.
+reads are cached for a short window (``CACHE_TTL_SECONDS``, currently 3s) so a
+board poll does not hammer the board API, and all user mutations invalidate the
+cache and optionally enqueue a run.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from kb_agent import jobs, runtime, workspace
 
 log = logging.getLogger("bridge.kanban")
 
-CACHE_TTL_SECONDS = 15.0
+CACHE_TTL_SECONDS = 3.0
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 _boards_cache: tuple[float, dict[str, Any]] | None = None
@@ -152,7 +153,7 @@ def _apply_active(snapshot: dict[str, Any]) -> dict[str, Any]:
 
 
 def board(board_id: str) -> dict[str, Any]:
-    """Return a board snapshot (columns + cards), cached for a few seconds."""
+    """Return a board snapshot (columns + cards), cached for ``CACHE_TTL_SECONDS``."""
     bid = str(board_id or "").strip()
     if not bid:
         raise ValueError("board_id is required")
@@ -358,7 +359,7 @@ def move_to(task, bucket: str) -> bool:
     """Move a task to a named bucket and drop that board's cached snapshot.
 
     Runner-side moves happen after slow setup, so invalidating here keeps the
-    native board from serving a stale column until the 15s cache expires.
+    native board from serving a stale column until the cache TTL expires.
     """
     try:
         return bool(_require("move_to")(task, bucket))

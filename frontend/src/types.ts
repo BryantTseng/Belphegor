@@ -124,6 +124,8 @@ export interface BoardsResponse {
 
 export interface CardResponse {
   card: CardDetail;
+  runs?: Run[];
+  workspace?: Workspace | null;
 }
 
 export interface Run {
