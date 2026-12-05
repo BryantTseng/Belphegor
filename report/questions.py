@@ -86,16 +86,90 @@ def _add_option(parsed: list[dict[str, Any]], text: str) -> None:
     parsed[-1]["options"].append({"label": label, "recommended": rec})
 
 
+_PROSE_QUESTION_LIMIT = 500
+
+
+def _prose_question(
+    lines: list[str], start: int
+) -> tuple[dict[str, Any] | None, int]:
+    """Return a single free-text question when a header is followed by prose.
+
+    ``QUESTIONS:`` is occasionally followed by a plain paragraph instead of a
+    bullet/numbered list (a free-text ask). In that case the paragraph becomes
+    one question with no options. Leading blank lines are skipped and the
+    paragraph ends at a blank line, heading, another ``QUESTIONS`` header, or a
+    ``STATUS:`` line. If a list marker appears, return ``(None, start)`` so the
+    normal numbered/bulleted parser keeps handling the block unchanged.
+    """
+    j = start
+    while j < len(lines) and not lines[j].strip():
+        j += 1
+    if j >= len(lines):
+        return None, j
+
+    para: list[str] = []
+    while j < len(lines):
+        raw = lines[j]
+        stripped = raw.strip()
+        if not stripped:
+            break
+        if _is_questions_header(raw) or re.match(r"^#{1,6}\s", stripped):
+            break
+        if stripped.upper().startswith("STATUS:"):
+            break
+        if _Q_LABEL_RE.match(raw) or _marker_info(raw):
+            # Markers mean this block is a normal list, not loose prose.
+            return None, start
+        para.append(stripped)
+        j += 1
+
+    text = re.sub(r"\s+", " ", " ".join(para)).strip()
+    if not text:
+        return None, j
+    if "?" not in text:
+        # An intro paragraph with no question (e.g. "Here is some context.")
+        # followed by a blank line and a real marker list is not a free-text
+        # question; let the normal parser handle the list instead.
+        k = j
+        while k < len(lines) and not lines[k].strip():
+            k += 1
+        if k < len(lines) and (_Q_LABEL_RE.match(lines[k]) or _marker_info(lines[k])):
+            return None, start
+    if len(text) > _PROSE_QUESTION_LIMIT:
+        text = text[: _PROSE_QUESTION_LIMIT - 1].rstrip() + "…"
+    return {"id": "q1", "prompt": text, "options": [], "multi": False}, j
+
+
 def _parse_questions_block(
     lines: list[str], start: int
 ) -> tuple[list[dict[str, Any]], int]:
     """Parse the body after a ``QUESTIONS`` header; return ``(questions, end)``."""
+    prose_question, prose_end = _prose_question(lines, start)
+    if prose_question is not None:
+        return [prose_question], prose_end
+
     parsed: list[dict[str, Any]] = []
     q_indent = 0
     bullet_questions = False
     last_was_blank = True
     last_kind = ""
     j = start
+    # A header may be followed by an intro paragraph before the actual marker
+    # list (the prose path declines those blocks). Skip that leading prose so
+    # the list is still parsed instead of silently dropped.
+    while j < len(lines):
+        line = lines[j]
+        if not line.strip():
+            j += 1
+            continue
+        stripped = line.strip()
+        if _is_questions_header(line) or re.match(r"^#{1,6}\s", stripped):
+            return [], j
+        if stripped.upper().startswith("STATUS:"):
+            return [], j
+        if _Q_LABEL_RE.match(line) or _marker_info(line):
+            break
+        j += 1
     while j < len(lines):
         line = lines[j]
         if not line.strip():

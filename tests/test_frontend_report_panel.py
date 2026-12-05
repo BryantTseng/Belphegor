@@ -60,6 +60,7 @@ class TestReportPanelSource(unittest.TestCase):
         source = REPORT_PANEL.read_text(encoding="utf-8")
         for action in (
             "submit",
+            "proceed",
             "proceed_defaults",
             "free_reply",
             "audit",

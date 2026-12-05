@@ -842,6 +842,31 @@ class TestRunAttribution(unittest.TestCase):
         self.assertIsNone(result["nodes"][0]["run_id"])
         self.assertFalse(result["nodes"][0]["available"])
 
+    def test_run_summary_fields_pass_through_untouched(self):
+        # ``activity.build_activity`` is a passthrough for the run journal: the
+        # new labelling fields must survive unchanged for the frontend.
+        runs = [
+            {
+                "run_id": "run-1",
+                "status": "DONE",
+                "started_ts": self.BASE,
+                "ended_ts": self.BASE + 60,
+                "label": "Implement approved plan",
+                "kind": "implement",
+                "index": 2,
+                "total": 5,
+                "summary": "Shipped the change.",
+            }
+        ]
+        by_id_result = self._build([self._root(self._iso(self.BASE))], runs)
+        self.assertEqual(by_id_result["runs"], runs)
+        run = by_id_result["runs"][0]
+        self.assertEqual(run["label"], "Implement approved plan")
+        self.assertEqual(run["kind"], "implement")
+        self.assertEqual(run["index"], 2)
+        self.assertEqual(run["total"], 5)
+        self.assertEqual(run["summary"], "Shipped the change.")
+
 
 class TestOpenCodeSubagentToolNormalization(unittest.TestCase):
     def test_subagent_and_task_tools_emit_running_then_done(self):

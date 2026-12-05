@@ -183,12 +183,16 @@ class ReportUiTests(unittest.TestCase):
 
         qs = [{"id": "q1", "prompt": "Proceed with A?", "options": [], "multi": False}]
         with_q = report_ui.format_planka_summary("## TL;DR\nPlan.", qs, "http://r/2", "NEEDS_INPUT")
-        self.assertIn("Open Report & Answer Questions (1)", with_q)
-        self.assertNotIn("Proceed with A?", with_q)
+        self.assertIn("**Needs your input — 1 question**", with_q)
+        self.assertIn("Plan.", with_q)
+        self.assertIn("Proceed with A?", with_q)
+        self.assertIn("👉 **[📝 Answer 1 question](http://r/2)**", with_q)
         self.assertNotIn("TL;DR", with_q)
+        self.assertNotEqual(with_q.strip(), "👉 **[📝 Answer 1 question](http://r/2)**")
 
-        long_md = "\n".join(f"Line {i}" for i in range(40))
+        long_md = "Summary line.\n\n" + "\n".join(f"Line {i}" for i in range(40))
         long_sum = report_ui.format_planka_summary(long_md, [], "http://r/3", "DONE")
+        self.assertIn("Summary line.", long_sum)
         self.assertIn("Open Full Report & Review Actions", long_sum)
         self.assertNotIn("Line 0", long_sum)
         self.assertLess(len(long_sum), len(long_md))
@@ -427,9 +431,11 @@ class ReportUiTests(unittest.TestCase):
             {"id": "q2", "prompt": "Notes?", "options": [], "multi": False},
         ]
         reply = report_ui.format_qa_reply(qs, {"action": ["submit"], "q1": ["Beta"], "q2_note": ["Ship it"]})
-        self.assertEqual(reply, "1. Beta\n2. Ship it")
+        self.assertEqual(reply, "[bridge:answers]\n1. Beta\n2. Ship it")
 
         defaults = report_ui.format_qa_reply(qs, {"action": ["proceed_defaults"]})
+        self.assertEqual(defaults.splitlines()[0], "do it")
+        self.assertIn("Use defaults:", defaults)
         self.assertIn("1. Alpha", defaults)
 
         html_page = report_ui.render_report_page(
@@ -444,7 +450,10 @@ class ReportUiTests(unittest.TestCase):
             card_url="http://localhost:3000/cards/t1",
             still_open=True,
         )
-        self.assertIn("Submit Answers", html_page)
+        self.assertIn("Approve &amp; Implement", html_page)
+        self.assertIn("Submit Answers Only", html_page)
+        self.assertIn("Use Defaults &amp; Implement", html_page)
+        self.assertIn("Submitting answers does not approve implementation.", html_page)
         self.assertIn("arch.png", html_page)
         self.assertIn("Recommended", html_page)
 

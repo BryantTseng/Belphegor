@@ -1,0 +1,362 @@
+"""Consistency tests for plan approval, signed links, access context and notifications."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
+
+from kb_agent import agent_output, approvals, runtime  # noqa: E402
+from kb_agent import runner  # noqa: E402
+from kb_agent.runner import PLAN_APPROVE_RE  # noqa: E402
+from providers import Comment, Task  # noqa: E402
+from report import format_qa_reply  # noqa: E402
+
+
+def comment(cid: str, body: str = "") -> Comment:
+    return Comment(id=cid, body_text=body, body_raw=body)
+
+
+def pr_link(cid: str, number: int = 1) -> Comment:
+    return comment(cid, f"🔗 Pull request: https://github.com/acme/repo/pull/{number}")
+
+
+class PlanApproveRegexTests(unittest.TestCase):
+    def test_existing_phrases_still_match(self):
+        for phrase in (
+            "do it",
+            "Do it now",
+            "proceed",
+            "go ahead",
+            "implement this",
+            "start implementing",
+            "approved to implement",
+            "approve to implement",
+            "LGTM — implement it",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIsNotNone(PLAN_APPROVE_RE.match(phrase))
+
+    def test_do_all_variants_match(self):
+        for phrase in ("do all", "Do everything", "do all of it"):
+            with self.subTest(phrase=phrase):
+                self.assertIsNotNone(PLAN_APPROVE_RE.match(phrase))
+
+    def test_standalone_approvals_match(self):
+        for phrase in (
+            "yes",
+            "Yes.",
+            "ok",
+            "OK!",
+            "okay",
+            "sounds good",
+            "ship it",
+            "approved",
+            "lgtm",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIsNotNone(PLAN_APPROVE_RE.match(phrase))
+
+    def test_numbered_and_bridge_lines_do_not_match(self):
+        for phrase in (
+            "1. Yes, please",
+            "1. yes",
+            "  2. ok",
+            "[bridge:answers]\nyes",
+            "yes please",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIsNone(PLAN_APPROVE_RE.match(phrase))
+
+    def test_plan_approve_re_is_anchored(self):
+        self.assertIsNone(PLAN_APPROVE_RE.match("please do it"))
+        self.assertIsNone(PLAN_APPROVE_RE.match("some prose\nyes"))
+
+    def test_bare_approve_is_not_a_plan_approval(self):
+        # Bare `approve` is an access-decision command. Matching it here would
+        # also flip a plan-first card to direct mode while the access request
+        # stays pending.
+        for phrase in ("approve", "Approve", "approve gh"):
+            with self.subTest(phrase=phrase):
+                self.assertIsNone(PLAN_APPROVE_RE.match(phrase))
+        self.assertIsNotNone(PLAN_APPROVE_RE.match("approved"))
+
+    def test_blank_free_reply_resume_is_not_an_approval(self):
+        # A blank free-reply resumes the plan-first flow with "continue"; it is
+        # not a plan approval, so it must never flip the card to direct mode.
+        reply = format_qa_reply([], {"action": ["free_reply"], "free_reply_text": ["  "]})
+        self.assertEqual(reply, "continue")
+        self.assertIsNone(PLAN_APPROVE_RE.match(reply))
+
+
+class LinkStillOpenTests(unittest.TestCase):
+    def test_empty_comments_closed(self):
+        self.assertFalse(agent_output.link_still_open([], "c1"))
+
+    def test_empty_comment_id_preserves_open(self):
+        self.assertTrue(agent_output.link_still_open([comment("c1")], ""))
+
+    def test_missing_target_closed(self):
+        self.assertFalse(agent_output.link_still_open([comment("c1")], "missing"))
+
+    def test_newest_target_open(self):
+        self.assertTrue(agent_output.link_still_open([comment("c1")], "c1"))
+
+    def test_trailing_pr_links_keep_link_open(self):
+        comments = [comment("report"), pr_link("pr1", 1), pr_link("pr2", 2)]
+        self.assertTrue(agent_output.link_still_open(comments, "report"))
+
+    def test_non_pr_trailing_comment_closes_link(self):
+        comments = [comment("report"), comment("answer", "1. yes")]
+        self.assertFalse(agent_output.link_still_open(comments, "report"))
+
+    def test_allow_pr_links_false_requires_newest(self):
+        comments = [comment("report"), pr_link("pr1")]
+        self.assertFalse(
+            agent_output.link_still_open(comments, "report", allow_pr_links=False)
+        )
+        self.assertTrue(
+            agent_output.link_still_open([pr_link("pr1")], "pr1", allow_pr_links=False)
+        )
+
+    def test_report_still_open_delegates(self):
+        comments = [comment("report"), pr_link("pr1")]
+        self.assertEqual(
+            agent_output._report_still_open(comments, "report"),
+            agent_output.link_still_open(comments, "report"),
+        )
+        self.assertTrue(agent_output._report_still_open(comments, "report"))
+
+
+class SplitStatusTests(unittest.TestCase):
+    def test_trailing_blank_lines(self):
+        body, status = agent_output.split_status("Body\n\nSTATUS: DONE\n\n")
+        self.assertEqual((body, status), ("Body", "DONE"))
+
+    def test_optional_trailing_period(self):
+        body, status = agent_output.split_status("Body\n\nSTATUS: DONE.\n")
+        self.assertEqual((body, status), ("Body", "DONE"))
+
+    def test_blocked_maps_to_needs_input(self):
+        body, status = agent_output.split_status("Body\nSTATUS: BLOCKED")
+        self.assertEqual((body, status), ("Body", "NEEDS_INPUT"))
+
+    def test_missing_status_needs_input(self):
+        body, status = agent_output.split_status("Body only")
+        self.assertEqual((body, status), ("Body only", "NEEDS_INPUT"))
+
+    def test_status_line_is_stripped_from_body(self):
+        body, status = agent_output.split_status("Line one\n\nLine two\n\nSTATUS: NEEDS_INPUT")
+        self.assertEqual(status, "NEEDS_INPUT")
+        self.assertEqual(body, "Line one\n\nLine two")
+
+
+class AccessRequestBlockTests(unittest.TestCase):
+    def test_no_reason_adds_no_why_line(self):
+        block = approvals.access_request_block("t1", "c1", ["aws:prod"])
+        self.assertIn(approvals.ACCESS_REQUEST_HEAD, block)
+        self.assertNotIn("_Why:_", block)
+
+    def test_reason_rendered_after_header(self):
+        block = approvals.access_request_block(
+            "t1", "c1", ["aws:prod"], reason="Need to deploy the stack."
+        )
+        self.assertIn("_Why:_ Need to deploy the stack.", block)
+        self.assertLess(
+            block.index(approvals.ACCESS_REQUEST_HEAD), block.index("_Why:_")
+        )
+
+    def test_reason_is_truncated(self):
+        long_reason = "x" * 400
+        block = approvals.access_request_block("t1", "c1", ["aws:prod"], reason=long_reason)
+        self.assertIn("x" * 300, block)
+        self.assertNotIn("x" * 301, block)
+
+
+def fake_board(comments):
+    return SimpleNamespace(
+        get_comments=mock.Mock(return_value=comments),
+        post_user_comment=mock.Mock(),
+        task_url=lambda task_id: f"http://board/{task_id}",
+    )
+
+
+class ProceedClickTests(unittest.TestCase):
+    def test_trailing_pr_link_does_not_invalidate_do_it_link(self):
+        comments = [comment("m9"), pr_link("pr1")]
+        board = fake_board(comments)
+        sig = approvals.sign_proceed("c1", "m9")
+        with mock.patch.object(runtime, "BOARD", board, create=True), mock.patch.object(
+            runner.jobs, "enqueue"
+        ) as enq:
+            status, _ = approvals.handle_proceed_click("POST", f"t=c1&c=m9&s={sig}")
+        self.assertEqual(status, 200)
+        board.post_user_comment.assert_called_once_with("c1", "do it")
+        enq.assert_called_once_with("c1")
+
+    def test_user_answer_still_closes_do_it_link(self):
+        comments = [comment("m9"), comment("m10", "1. yes")]
+        board = fake_board(comments)
+        sig = approvals.sign_proceed("c1", "m9")
+        with mock.patch.object(runtime, "BOARD", board, create=True):
+            status, _ = approvals.handle_proceed_click("POST", f"t=c1&c=m9&s={sig}")
+        self.assertEqual(status, 409)
+
+
+class RequestStillOpenTests(unittest.TestCase):
+    def test_trailing_pr_link_keeps_request_open_and_targets_by_id(self):
+        comments = [
+            comment("request", f"{approvals.ACCESS_REQUEST_HEAD} `aws:prod`"),
+            pr_link("pr1"),
+        ]
+        board = fake_board(comments)
+        with mock.patch.object(runtime, "BOARD", board, create=True):
+            self.assertTrue(approvals.request_still_open("c1", "request"))
+
+    def test_target_without_access_header_closed(self):
+        comments = [comment("request", "just a report"), pr_link("pr1")]
+        board = fake_board(comments)
+        with mock.patch.object(runtime, "BOARD", board, create=True):
+            self.assertFalse(approvals.request_still_open("c1", "request"))
+
+    def test_newer_user_comment_closes_request(self):
+        comments = [
+            comment("request", f"{approvals.ACCESS_REQUEST_HEAD} `aws:prod`"),
+            comment("answer", "1. yes"),
+        ]
+        board = fake_board(comments)
+        with mock.patch.object(runtime, "BOARD", board, create=True):
+            self.assertFalse(approvals.request_still_open("c1", "request"))
+
+
+class RunTaskConsistencyTests(unittest.TestCase):
+    """Integration-style tests around run_task publication and notifications."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cwd = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, reply: str, *, plan_only: bool = False, access_items=None):
+        task = Task(id="c1", title="Card")
+        board = mock.Mock()
+        board.sync_attachments_in.return_value = []
+        board.move_to.return_value = True
+        board.get_task.return_value = task
+        board.open_checklist_items.return_value = []
+        board.publish = mock.Mock()
+        agent = SimpleNamespace(
+            name="agy",
+            agent_workdir=lambda c: c,
+            run_task=mock.Mock(
+                return_value=SimpleNamespace(
+                    text=reply, session_id=None, is_error=False, model=""
+                )
+            ),
+            extract_skills_used=lambda *a, **k: [],
+        )
+        placeholder = SimpleNamespace(id="ph1")
+        notify = mock.Mock()
+        access_block = mock.Mock(return_value="\n\nACCESS_BLOCK")
+        proceed_block = mock.Mock(return_value="\n\nPROCEED_BLOCK")
+        normalize = mock.Mock(return_value=(access_items[0], None)) if access_items else mock.Mock()
+
+        patches = [
+            mock.patch.object(runtime, "BOARD", board, create=True),
+            mock.patch.object(runtime, "AGENT", agent, create=True),
+            mock.patch.object(runtime, "FORCE", mock.Mock(is_set=lambda: False), create=True),
+            mock.patch.object(runtime, "RUN_SLOTS", SimpleNamespace(release=mock.Mock()), create=True),
+            mock.patch.object(runner.ecc, "enabled", return_value=False),
+            mock.patch.object(runner.workspace, "ensure_task_workspace", return_value=(self.cwd, None)),
+            mock.patch.object(runner.workspace, "_ensure_git_exclude"),
+            mock.patch.object(runner.workspace, "commit_run", return_value=None),
+            mock.patch.object(runner.workspace, "announce_pr_links"),
+            mock.patch.object(runner.prompt_build, "system_prompt", return_value=""),
+            mock.patch.object(runner, "is_orchestrator", return_value=False),
+            mock.patch.object(runner.approvals, "credentials_for", return_value=({}, [])),
+            mock.patch.object(runner.approvals, "access_request_block", access_block),
+            mock.patch.object(runner.approvals, "proceed_block", proceed_block),
+            mock.patch.object(runner.notifications, "notify", notify),
+            mock.patch.object(runner, "save_report"),
+            mock.patch.object(runner, "report_link", return_value="http://report/1"),
+            mock.patch.object(runner.run_events, "start_run", return_value="run1"),
+            mock.patch.object(runner.run_events, "finish_run"),
+        ]
+        if access_items:
+            patches.append(mock.patch.object(runner.approvals, "normalize_access_item", normalize))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+        runner.run_task(
+            task,
+            "c1",
+            None,
+            True,
+            "prompt",
+            False,
+            [],
+            placeholder,
+            plan_only=plan_only,
+        )
+        return SimpleNamespace(
+            board=board, notify=notify, access_block=access_block, proceed_block=proceed_block
+        )
+
+    def test_notification_uses_reply_summary_not_report_link(self):
+        ctx = self._run(
+            "Short summary text.\n\nMore detail here.\n\nSTATUS: NEEDS_INPUT"
+        )
+        ctx.notify.assert_called()
+        detail = ctx.notify.call_args.args[2]
+        self.assertEqual(detail, "Short summary text.")
+        self.assertNotIn("http://report/1", detail)
+
+    def test_notification_strips_leading_tldr_label(self):
+        ctx = self._run("TL;DR: Ship the fix.\n\nMore detail.\n\nSTATUS: NEEDS_INPUT")
+        detail = ctx.notify.call_args.args[2]
+        self.assertEqual(detail, "Ship the fix.")
+        self.assertNotIn("TL;DR", detail)
+
+    def test_access_request_block_receives_reply_reason(self):
+        ctx = self._run(
+            "Need AWS to deploy.\n\nACCESS_REQUEST: aws:prod\n\nSTATUS: NEEDS_INPUT",
+            access_items=["aws:prod"],
+        )
+        ctx.access_block.assert_called_once()
+        self.assertEqual(ctx.access_block.call_args.kwargs.get("reason"), "Need AWS to deploy.")
+
+    def test_proceed_block_is_not_suppressed_by_access_footer(self):
+        ctx = self._run(
+            "Need AWS to deploy.\n\nACCESS_REQUEST: aws:prod\n\nSTATUS: NEEDS_INPUT",
+            plan_only=True,
+            access_items=["aws:prod"],
+        )
+        published = ctx.board.publish.call_args.args[2]
+        self.assertIn("ACCESS_BLOCK", published)
+        self.assertIn("PROCEED_BLOCK", published)
+        ctx.proceed_block.assert_called_once_with("c1", "ph1")
+
+    def test_plan_only_missing_questions_warns(self):
+        with self.assertLogs("bridge", level="WARNING") as logs:
+            self._run("Just a plan.\n\nSTATUS: NEEDS_INPUT", plan_only=True)
+        self.assertTrue(
+            any("no parsed QUESTIONS block" in line for line in logs.output),
+            logs.output,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

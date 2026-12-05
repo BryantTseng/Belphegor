@@ -19,6 +19,15 @@ import {
 } from "./runScope";
 import type { RunScope } from "./runScope";
 import {
+  kindLabel,
+  runHeadline,
+  runIndexLabel,
+  runMetaLabel,
+  runOptionLabel,
+  runTitle,
+  subagentCountLabel,
+} from "./runLabel";
+import {
   EmptyState,
   ErrorNotice,
   LabelChip,
@@ -29,9 +38,7 @@ import {
 import {
   cardRef,
   commentRole,
-  elapsedMs,
   fmtBytes,
-  fmtElapsed,
   fmtRelative,
   isActiveHighLevel,
   isNodeLive,
@@ -67,17 +74,6 @@ function readAgentView(): AgentView {
   } catch {
     return "graph";
   }
-}
-
-/** Compact run label for the scope selector: status · HH:MM · child count. */
-function runOptionLabel(run: Run, count: number): string {
-  const started = run.started_at ? Date.parse(run.started_at) : Number.NaN;
-  let clock = "—";
-  if (Number.isFinite(started)) {
-    const date = new Date(started);
-    clock = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-  }
-  return `${run.status ?? "unknown"} · ${clock} · ${count} subagent(s)`;
 }
 
 interface Props {
@@ -953,30 +949,49 @@ function AgentsTab({
     nodes.some((node) => isNodeLive(node)) || runs.some((run) => isRunLive(run.status, run.ended_at)),
   );
   const selectedCount = runCounts[scope] ?? 0;
+  const runRows = useMemo(
+    () =>
+      runs.map((run) => {
+        const count = runCounts[run.run_id] ?? 0;
+        return {
+          run,
+          count,
+          option: runOptionLabel(run),
+          title: runTitle(run, count),
+          label: runHeadline(run),
+          kind: kindLabel(run.kind),
+          index: runIndexLabel(run),
+          meta: runMetaLabel(run, count),
+        };
+      }),
+    [runs, runCounts],
+  );
 
   return (
     <div className="kb-activity">
       <section>
         <h3>Runs</h3>
-        {runs.length === 0 ? (
+        {runRows.length === 0 ? (
           <EmptyState>No runs recorded for this card.</EmptyState>
         ) : (
           <ul className="kb-run-list">
-            {runs.map((run) => {
+            {runRows.map(({ run, label, kind, index, meta, title }) => {
               const live = isRunLive(run.status, run.ended_at);
+              const opaqueId = run.session_id ?? run.run_id;
               return (
-                <li key={run.run_id} className="kb-run">
+                <li key={run.run_id} className="kb-run" title={title}>
                   <StatusDot tone={live ? "live" : run.ended_at ? "ok" : "idle"} />
                   <div className="kb-run-main">
-                    <div>
-                      <strong>{run.status ?? "unknown"}</strong>
-                      <span className="kb-muted"> · {run.agent ?? "agent"}</span>
-                      {run.model ? <span className="kb-mono kb-muted"> · {run.model}</span> : null}
+                    <div className="kb-run-head">
+                      <span className="kb-run-kind">{kind}</span>
+                      {index ? <span className="kb-run-index kb-mono">{index}</span> : null}
+                      <strong className="kb-run-status">{run.status ?? "unknown"}</strong>
+                      <span className="kb-muted">· {run.agent ?? "agent"}</span>
                     </div>
-                    <div className="kb-muted kb-small">
-                      {run.session_id ?? run.run_id} · {fmtElapsed(elapsedMs(run.started_at, run.ended_at, now))}
-                      <span> · {runCounts[run.run_id] ?? 0} subagent(s)</span>
+                    <div className="kb-run-label" title={opaqueId}>
+                      {label}
                     </div>
+                    <div className="kb-run-meta kb-muted kb-small">{meta}</div>
                   </div>
                 </li>
               );
@@ -998,10 +1013,12 @@ function AgentsTab({
                   value={scope}
                   onChange={(event) => onScopeChange(event.target.value)}
                 >
-                  <option value={ALL_RUNS}>All runs ({subagentTotal})</option>
-                  {runs.map((run) => (
-                    <option key={run.run_id} value={run.run_id}>
-                      {runOptionLabel(run, runCounts[run.run_id] ?? 0)}
+                  <option value={ALL_RUNS}>
+                    All runs · {subagentCountLabel(subagentTotal)}
+                  </option>
+                  {runRows.map(({ run, option, title }) => (
+                    <option key={run.run_id} value={run.run_id} title={title}>
+                      {option}
                     </option>
                   ))}
                 </select>

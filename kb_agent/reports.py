@@ -25,7 +25,7 @@ _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _ATTACHMENT_ID_RE = re.compile(r"/attachments/([^/]+)(?:/|$)")
 _IMAGE_NAME_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|svg)$", re.I)
 _REPORT_ACTIONS = frozenset(
-    {"submit", "proceed_defaults", "free_reply", "mark_done", "audit"}
+    {"submit", "proceed", "proceed_defaults", "free_reply", "mark_done", "audit"}
 )
 _CLOSED_MESSAGE = "This report has already been answered or superseded."
 

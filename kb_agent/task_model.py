@@ -8,11 +8,16 @@ from typing import Callable
 
 from providers import Comment, Task
 
+from kb_agent.run_events import clean_run_label
+
 
 log = logging.getLogger("bridge")
 
 SESSION_PREFIX = "session:"
 ACCESS_PREFIX = "access:"
+
+BRIDGE_NOTE_PREFIX = "[bridge]"
+ACCESS_CMD_RE = re.compile(r"^(approve|deny)\b", re.I)
 
 # Placeholder comments start with ⏳ so a restarted bridge can find interrupted ones.
 PH = "⏳"
@@ -70,6 +75,52 @@ def pending_user_comments(comments: list[Comment], *, is_from_bot) -> list[str]:
         if text:
             pending.append(text)
     return list(reversed(pending))
+
+
+def _latest_actionable_pending(pending: list[str]) -> str:
+    """Latest user note that is neither a bridge note nor a bare access command."""
+    for raw in reversed(list(pending or [])):
+        text = str(raw or "").strip()
+        if not text or text.startswith(BRIDGE_NOTE_PREFIX):
+            continue
+        if ACCESS_CMD_RE.match(text):
+            continue
+        return text
+    return ""
+
+
+def describe_run_intent(
+    *,
+    card_title: str,
+    pending: list[str],
+    new_session: bool,
+    plan_only: bool,
+    plan_approved: bool,
+    resume: bool,
+    access_only: bool = False,
+    max_len: int = 64,
+) -> tuple[str, str]:
+    """Return ``(kind, label)`` describing why this run is starting.
+
+    ``kind`` is one of ``implement``, ``plan``, ``new``, ``follow-up`` or
+    ``resume``.  Labels are single-line, secret-safe, and clipped to ``max_len``.
+    """
+    title = clean_run_label(card_title or "", max_len)
+    if plan_approved:
+        return "implement", "Implement approved plan"
+    if new_session and plan_only:
+        label = clean_run_label(f"Plan — {title}", max_len)
+        return "plan", label or "Plan"
+    if new_session:
+        return "new", title or "New session"
+    if access_only:
+        text = ""
+    else:
+        text = _latest_actionable_pending(pending)
+    if not text:
+        label = clean_run_label(f"Continue — {title}", max_len)
+        return "resume", label or "Continue"
+    return "follow-up", clean_run_label(text, max_len)
 
 
 def wants_audit(

@@ -130,6 +130,24 @@ export interface Run {
   model?: string | null;
   started_at?: string | null;
   ended_at?: string | null;
+  /** 1-based position within the card's run history (oldest = 1). */
+  index?: number | null;
+  /** Total number of runs known for the card, when the backend can count them. */
+  total?: number | null;
+  /** Why the run started: plan, implementation, follow-up, resume, or a new session. */
+  kind?: string | null;
+  /** Human-readable title for the run (usually derived from the triggering comment). */
+  label?: string | null;
+  /** Raw trigger description, used when no label is available. */
+  trigger?: string | null;
+  /** Short summary of the run's outcome or work. */
+  summary?: string | null;
+  /** Comment that triggered the run, when available. */
+  comment_id?: string | null;
+  /** Git footer recorded at run completion (workdir/branch/commit). */
+  git_footer?: string | null;
+  /** Number of journaled events for the run. */
+  event_count?: number | null;
 }
 
 export interface TokenCounts {
@@ -250,6 +268,7 @@ export interface ReportAnswer {
 
 export type ReportAction =
   | "submit"
+  | "proceed"
   | "proceed_defaults"
   | "free_reply"
   | "audit"

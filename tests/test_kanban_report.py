@@ -247,7 +247,9 @@ class TestReportApi(unittest.TestCase):
 
         self.assertEqual(status, 200)
         self.assertEqual(flash, "Reply posted to Planka — agent will resume shortly.")
-        self.assertEqual(self.board.user_comments, [("t1", "1. Beta — custom")])
+        self.assertEqual(
+            self.board.user_comments, [("t1", "[bridge:answers]\n1. Beta — custom")]
+        )
         self.enqueue.assert_called_once_with("t1")
         self.assertEqual(self.board.moved, [])
 
@@ -260,7 +262,34 @@ class TestReportApi(unittest.TestCase):
         status, _flash = reports.apply_report_action(raw, "submit", form)
 
         self.assertEqual(status, 200)
-        self.assertEqual(self.board.user_comments, [("t1", "1. Beta — custom")])
+        self.assertEqual(
+            self.board.user_comments, [("t1", "[bridge:answers]\n1. Beta — custom")]
+        )
+        self.enqueue.assert_called_once_with("t1")
+
+    def test_proceed_posts_do_it_and_answers(self):
+        raw = self._save()
+        form = reports.build_qa_form("proceed", {"q1": {"selected": ["Beta"]}})
+
+        status, _flash = reports.apply_report_action(raw, "proceed", form)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            self.board.user_comments, [("t1", "do it\n\n1. Beta")]
+        )
+        self.enqueue.assert_called_once_with("t1")
+
+    def test_proceed_defaults_uses_recommended_and_flips_plan_first(self):
+        raw = self._save()
+        form = reports.build_qa_form("proceed_defaults")
+
+        status, _flash = reports.apply_report_action(raw, "proceed_defaults", form)
+
+        self.assertEqual(status, 200)
+        posted = self.board.user_comments[0][1]
+        self.assertTrue(posted.startswith("do it\n\n"))
+        self.assertIn("Use defaults:", posted)
+        self.assertIn("1. Alpha", posted)
         self.enqueue.assert_called_once_with("t1")
 
     def test_mark_done_moves_card_and_comments(self):
@@ -314,7 +343,7 @@ class TestReportApi(unittest.TestCase):
 
         self.assertEqual(status, 200)
         self.assertIn("Reply posted to Planka", page)
-        self.assertEqual(self.board.user_comments, [("t1", "1. Beta")])
+        self.assertEqual(self.board.user_comments, [("t1", "[bridge:answers]\n1. Beta")])
         self.enqueue.assert_called_once_with("t1")
 
 

@@ -271,6 +271,9 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
               ) : questions.length > 0 ? (
                 <div className="kb-report-action-card">
                   <h3>Your Decisions</h3>
+                  <p className="kb-muted">
+                    Submitting answers does not approve implementation.
+                  </p>
                   {questions.map((question, index) => {
                     const chosen = selections[question.id] ?? [];
                     const inputType = question.multi ? "checkbox" : "radio";
@@ -321,9 +324,17 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                       type="button"
                       className="kb-btn kb-btn-primary"
                       disabled={mutation.isPending}
+                      onClick={() => runAction("proceed", { answers: buildAnswers() })}
+                    >
+                      {mutation.isPending ? "Working…" : "Approve & Implement"}
+                    </button>
+                    <button
+                      type="button"
+                      className="kb-btn"
+                      disabled={mutation.isPending}
                       onClick={() => runAction("submit", { answers: buildAnswers() })}
                     >
-                      {mutation.isPending ? "Submitting…" : "Submit Answers & Resume"}
+                      Submit Answers Only
                     </button>
                     <button
                       type="button"
@@ -331,7 +342,7 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                       disabled={mutation.isPending}
                       onClick={() => runAction("proceed_defaults")}
                     >
-                      Proceed with Defaults
+                      Use Defaults &amp; Implement
                     </button>
                   </div>
                 </div>
