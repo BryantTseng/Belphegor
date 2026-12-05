@@ -188,6 +188,42 @@ class PlanApprovalNoLabelMutationTests(unittest.TestCase):
         self.assertEqual(kwargs.get("run_kind"), "implement")
         self.assertEqual(kwargs.get("run_label"), "Implement approved plan")
 
+    def test_already_approved_card_runs_non_plan_without_touching_labels(self):
+        # A card whose journal already shows an approved plan must not re-enter
+        # the plan phase, and the decision must not rewrite any labels.
+        task = self._approved_task()
+        comments = [comment("m1", "continue")]
+        board = SimpleNamespace(
+            get_task=mock.Mock(return_value=task),
+            get_comments=mock.Mock(return_value=comments),
+            current_bucket=lambda t: "to-do",
+            is_from_bot=lambda c: False,
+            add_label=mock.Mock(),
+            remove_labels=mock.Mock(),
+        )
+        placeholder = SimpleNamespace(id="ph1")
+        with (
+            mock.patch.object(runtime, "BOARD", board, create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(runner.run_events, "has_approved_plan", return_value=True),
+            mock.patch.object(runner.jobs, "acquire_slot", return_value=placeholder),
+            mock.patch.object(runner, "run_task") as run_task,
+        ):
+            runner.handle("c1")
+
+        board.add_label.assert_not_called()
+        board.remove_labels.assert_not_called()
+        self.assertIn(runtime.PLAN_FIRST_LABEL, task.label_titles)
+        self.assertNotIn(runtime.DIRECT_LABEL, task.label_titles)
+
+        run_task.assert_called_once()
+        args = run_task.call_args.args
+        kwargs = run_task.call_args.kwargs
+        plan_only = kwargs.get("plan_only", args[8] if len(args) > 8 else None)
+        self.assertFalse(plan_only)
+        self.assertFalse(kwargs.get("plan_approved"))
+        self.assertNotEqual(kwargs.get("run_kind"), "plan")
+
 
 class LegacyModeReconcileTests(unittest.TestCase):
     def test_mode_less_legacy_task_is_reconciled(self):

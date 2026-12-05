@@ -255,6 +255,9 @@ class TestMultiBoardRouting(unittest.TestCase):
         titles = {t.lower() for t in reconciled.label_titles}
         self.assertIn("plan-first", titles)
         self.assertIn("orchestrator", titles)
+        # Historical mode labels are retained verbatim: reconciliation only adds.
+        self.assertIn("direct", titles)
+        self.assertIn("agy", titles)
 
     def test_comment_reply_just_do_it_does_not_override_mode(self):
         task = Task(id="c10", title="Quick fix", project_name="clerk", labels=[Label(id="1", title="agy")])

@@ -324,10 +324,10 @@ def run_task(
     granted: list[str],
     placeholder: Comment,
     plan_only: bool = False,
-    plan_approved: bool = False,
     run_kind: str | None = None,
     run_label: str | None = None,
     run_trigger: str | None = None,
+    plan_approved: bool = False,
 ) -> None:
     status, commit, reply = "NEEDS_INPUT", None, "⚠️ Bridge error before the run started."
     cwd: Path | None = None

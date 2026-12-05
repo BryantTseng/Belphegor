@@ -247,7 +247,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting(
         "KB_JUST_DO_IT_LABEL", "Just-Do-It Label", "board", "text",
         default="just-do-it", read_only=True,
-        help="Escape-hatch label; edit config.toml and restart.",
+        help="Retired label, ignored for mode/orchestration (all cards are "
+        "plan-first + orchestrated); edit config.toml and restart.",
     ),
     Setting(
         "PLANKA_BOARD_NAME", "Planka Board Name", "board", "text",
