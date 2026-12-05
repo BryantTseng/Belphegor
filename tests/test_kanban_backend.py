@@ -107,7 +107,7 @@ class TestPlankaCardDetail(unittest.TestCase):
                             "id": "a1",
                             "name": "pic.png",
                             "type": "file",
-                            "data": {"mimeType": "image/png", "sizeInBytes": 5, "image": {"width": 1}},
+                            "data": {"mimeType": "image/png", "size": 5, "image": {"width": 1}},
                         }
                     ],
                 },
@@ -174,6 +174,48 @@ class TestPlankaCardDetail(unittest.TestCase):
                 }
             ],
         )
+
+    def _fake_api_with_attachment(self, att_data):
+        def fake_api(method, path, payload=None, *, api_key=None):
+            if path == "/cards/c1":
+                return {
+                    "item": {"id": "c1", "boardId": "", "listId": "l1", "name": "Card"},
+                    "included": {
+                        "attachments": [
+                            {
+                                "id": "a1",
+                                "name": "pic.png",
+                                "type": "file",
+                                "data": att_data,
+                            }
+                        ]
+                    },
+                }
+            if path == "/cards/c1/comments":
+                return {"items": [], "included": {}}
+            return {}
+
+        return fake_api
+
+    def test_card_detail_uses_v2_size_field(self):
+        board = _board()
+        board._api = self._fake_api_with_attachment(  # type: ignore[method-assign]
+            {"size": 15352, "mimeType": "image/png"}
+        )
+
+        detail = board.card_detail("c1")
+
+        self.assertEqual(detail["card"]["attachments"][0]["size_bytes"], 15352)
+
+    def test_card_detail_falls_back_to_legacy_size_in_bytes(self):
+        board = _board()
+        board._api = self._fake_api_with_attachment(  # type: ignore[method-assign]
+            {"sizeInBytes": 4096, "mimeType": "image/png"}
+        )
+
+        detail = board.card_detail("c1")
+
+        self.assertEqual(detail["card"]["attachments"][0]["size_bytes"], 4096)
 
 
 class TestPlankaMutations(unittest.TestCase):
