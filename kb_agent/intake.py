@@ -343,16 +343,16 @@ def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple
         body = (
             f"<p><strong>{html.escape(task.title)}</strong></p>"
             '<form method="post">'
-            '<fieldset style="border:1px solid #3c4359;border-radius:8px;padding:.8rem 1rem;margin-bottom:1rem">'
+            '<fieldset>'
             "<legend>Repository</legend>"
-            '<select id="repo" name="repo" style="width:100%;padding:.45rem;border-radius:6px;background:#11141c;color:#e6e6e6;border:1px solid #3c4359">'
+            '<select id="repo" name="repo" class="access-select">'
             + "".join(repo_opts)
             + "</select>"
-            '<input id="custom_path" name="custom_path" placeholder="Or custom git repo path (optional)" '
-            'style="width:100%;box-sizing:border-box;margin-top:.55rem;padding:.45rem;border-radius:6px;background:#11141c;color:#e6e6e6;border:1px solid #3c4359">'
+            '<input id="custom_path" name="custom_path" class="access-input" '
+            'placeholder="Or custom git repo path (optional)">'
             "</fieldset>"
-            f'<p><small><code>{html.escape(runtime.PLAN_FIRST_LABEL)}</code> + <code>{html.escape(runtime.ORCHESTRATOR_LABEL)}</code> run by default. '
-            f'Attach <code>{html.escape(runtime.JUST_DO_IT_LABEL)}</code> to the card for <code>{html.escape(runtime.DIRECT_LABEL)}</code> with no orchestrator.</small></p>'
+            f'<p class="access-note"><code>{html.escape(runtime.PLAN_FIRST_LABEL)}</code> + <code>{html.escape(runtime.ORCHESTRATOR_LABEL)}</code> run by default. '
+            f'Attach <code>{html.escape(runtime.JUST_DO_IT_LABEL)}</code> to the card for <code>{html.escape(runtime.DIRECT_LABEL)}</code> with no orchestrator.</p>'
             + f'<button type="submit">Save &amp; Start {html.escape(runtime.AGENT.name.capitalize())}</button>'
             "</form>"
             + back

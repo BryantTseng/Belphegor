@@ -6,6 +6,7 @@ import html
 import re
 from typing import Any
 
+from page_theme import BODY_FONT, CONTROL_BG, PRIMARY_BG, PRIMARY_BORDER, theme_css
 from report.markdown import _render_inline, markdown_to_html
 
 
@@ -149,70 +150,80 @@ def render_report_page(
 <title>{html.escape(title)} — Report</title>
 <style>
   :root {{
-    --bg: #151822; --surface: #1e2331; --card: #252b3b; --border: #333b50;
-    --text: #e8ecf4; --muted: #9aa4bd; --accent: #5b82ff; --green: #2ea043;
-    --amber: #d29922;
+{theme_css(indent='    ')}
   }}
   * {{ box-sizing: border-box; }}
-  body {{ margin: 0; font: 15px/1.6 system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }}
-  .wrap {{ max-width: 1180px; margin: 0 auto; padding: 1.5rem; }}
+  body {{ margin: 0; font: 16px/1.5 {BODY_FONT}; background: var(--bg); color: var(--text); }}
+  .wrap {{ max-width: 1120px; margin: 0 auto; padding: 24px; }}
   header {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 1rem;
-            padding-bottom: 1rem; border-bottom: 1px solid var(--border); margin-bottom: 1.5rem; }}
-  h1 {{ margin: 0 0 .5rem; font-size: 1.35rem; }}
+            background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 20px; margin-bottom: 20px; }}
+  h1 {{ margin: 0 0 .5rem; font-size: 1.25rem; }}
   .meta {{ display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }}
-  .badge, .pill {{ font-size: .78rem; padding: .2rem .55rem; border-radius: 999px; font-weight: 600; }}
+  .badge, .pill {{ font-size: .72rem; padding: 2px 9px; border-radius: 999px; font-weight: 600; }}
   .badge-input {{ background: rgba(210,153,34,.18); color: #f2c96d; border: 1px solid rgba(210,153,34,.4); }}
   .badge-done {{ background: rgba(46,160,67,.18); color: #6fe387; border: 1px solid rgba(46,160,67,.4); }}
-  .pill {{ background: var(--card); color: var(--muted); border: 1px solid var(--border); font-weight: 500; }}
-  .btn-link {{ color: #9cb6ff; text-decoration: none; font-weight: 600; white-space: nowrap; }}
-  .grid {{ display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(320px, 1fr); gap: 1.5rem; align-items: start; }}
+  .pill {{ background: var(--input); color: var(--muted); border: 1px solid var(--border); font-weight: 500; }}
+  .btn-link {{ color: var(--accent); text-decoration: none; font-weight: 600; white-space: nowrap; }}
+  .grid {{ display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(280px, 1fr); gap: 20px; align-items: start; }}
   @media (max-width: 900px) {{ .grid {{ grid-template-columns: 1fr; }} }}
-  .report-body {{ background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1.4rem 1.6rem; overflow-x: auto; }}
-  .report-body h1, .report-body h2 {{ font-size: 1.15rem; margin: 1.2rem 0 .5rem; border-bottom: 1px solid var(--border); padding-bottom: .25rem; }}
-  .report-body h3, .report-body h4 {{ font-size: 1rem; margin: 1rem 0 .4rem; color: #c7d5ff; }}
+  .report-body {{ background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px;
+                  overflow-x: auto; font-size: .86rem; line-height: 1.55; }}
+  .report-body h1, .report-body h2 {{ font-size: 1.1rem; margin: 1rem 0 .45rem; border-bottom: 1px solid var(--border); padding-bottom: .2rem; }}
+  .report-body h3, .report-body h4 {{ font-size: .98rem; margin: .9rem 0 .35rem; }}
   .report-body h1:first-child, .report-body h2:first-child {{ margin-top: 0; }}
-  .report-body p {{ margin: .55rem 0; }}
+  .report-body p {{ margin: 0 0 .5rem; }}
   .report-body ul, .report-body ol {{ margin: .5rem 0; padding-left: 1.4rem; }}
   .report-body li {{ margin: .25rem 0; }}
-  .report-body code {{ background: #10131c; padding: .12rem .35rem; border-radius: 4px; font-size: .88em; }}
-  .report-body pre {{ background: #10131c; padding: .85rem 1rem; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); }}
+  .report-body a {{ color: var(--accent); }}
+  .report-body img {{ max-width: 100%; height: auto; border-radius: 6px; }}
+  .report-body code {{ font-family: var(--mono); background: var(--input); padding: 1px 4px; border-radius: 4px; font-size: .8em; }}
+  .report-body pre {{ background: var(--input); border: 1px solid var(--border); padding: 10px 12px; border-radius: 8px;
+                      max-height: 420px; overflow: auto; }}
   .report-body pre code {{ background: none; padding: 0; }}
-  .report-body blockquote {{ margin: .6rem 0; padding: .4rem .9rem; border-left: 3px solid var(--accent); background: rgba(91,130,255,.08); color: var(--muted); }}
+  .report-body blockquote {{ margin: .6rem 0; padding: .4rem .9rem; border-left: 3px solid var(--accent);
+                             background: rgba(88,166,255,.08); color: var(--muted); }}
   .report-body hr {{ border: 0; border-top: 1px solid var(--border); margin: 1rem 0; }}
   .table-wrap {{ overflow-x: auto; margin: .75rem 0; }}
-  table {{ width: 100%; border-collapse: collapse; font-size: .9rem; }}
-  th, td {{ text-align: left; padding: .5rem .65rem; border: 1px solid var(--border); vertical-align: top; }}
-  th {{ background: var(--card); color: #d6e0ff; font-weight: 600; }}
-  .panel {{ position: sticky; top: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1.25rem; }}
-  .panel h3 {{ margin: 0 0 1rem; font-size: 1.05rem; }}
-  .panel-hint {{ color: var(--muted); font-size: .88rem; margin: -.35rem 0 .75rem; }}
-  .q-card {{ background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: .85rem; margin-bottom: .85rem; }}
-  .q-title {{ display: flex; gap: .6rem; align-items: flex-start; font-weight: 600; margin-bottom: .55rem; }}
-  .q-num {{ flex: 0 0 auto; width: 1.5rem; height: 1.5rem; border-radius: 999px; background: var(--accent); color: #fff;
-            display: inline-grid; place-items: center; font-size: .8rem; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: .82rem; }}
+  th, td {{ text-align: left; padding: 6px 8px; border: 1px solid var(--border); vertical-align: top; }}
+  th {{ background: var(--input); font-weight: 600; }}
+  .panel {{ position: sticky; top: 1rem; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }}
+  .panel h3 {{ margin: 0 0 .8rem; font-size: 1rem; }}
+  .panel-hint {{ color: var(--muted); font-size: .82rem; margin: -.25rem 0 .7rem; }}
+  .q-card {{ background: var(--input); border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 10px; }}
+  .q-title {{ display: flex; gap: .6rem; align-items: flex-start; font-weight: 600; margin-bottom: .5rem; }}
+  .q-num {{ flex: 0 0 auto; width: 1.4rem; height: 1.4rem; border-radius: 999px; background: var(--accent); color: #fff;
+            display: inline-grid; place-items: center; font-size: .76rem; }}
   .q-opts {{ display: flex; flex-direction: column; gap: .4rem; }}
   .opt {{ display: flex; gap: .5rem; align-items: flex-start; cursor: pointer; padding: .35rem .45rem; border-radius: 6px; }}
   .opt:hover {{ background: rgba(255,255,255,.04); }}
-  .opt input {{ margin-top: .25rem; }}
-  .rec-tag {{ font-size: .72rem; background: rgba(46,160,67,.2); color: #7ee787; padding: .08rem .4rem; border-radius: 999px; margin-left: .35rem; }}
-  .note-input, textarea {{ width: 100%; margin-top: .35rem; padding: .55rem .65rem; border-radius: 8px;
-                           border: 1px solid var(--border); background: #10131c; color: var(--text); font: inherit; }}
+  .opt input {{ margin-top: 3px; }}
+  .opt input[type="radio"], .opt input[type="checkbox"] {{ width: auto; padding: 0; accent-color: var(--accent); }}
+  .rec-tag {{ font-size: .66rem; background: rgba(46,160,67,.2); color: #7ee787; padding: 1px 6px;
+              border-radius: 999px; margin-left: .35rem; font-weight: 600; }}
+  .note-input, textarea {{ width: 100%; margin-top: .3rem; background: var(--input); color: var(--text);
+                           border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px;
+                           font: inherit; font-size: .82rem; }}
+  .note-input:focus, textarea:focus {{ outline: none; border-color: var(--accent); }}
   .actions {{ display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }}
-  button {{ font: inherit; font-weight: 600; padding: .6rem 1rem; border: 0; border-radius: 8px; cursor: pointer; color: #fff; }}
-  .btn-primary {{ background: var(--accent); }}
-  .btn-secondary {{ background: #374057; }}
-  .btn-success {{ background: var(--green); }}
-  .flash {{ background: rgba(46,160,67,.18); border: 1px solid rgba(46,160,67,.45); color: #8af09e;
-            padding: .75rem 1rem; border-radius: 10px; margin-bottom: 1rem; }}
-  .mermaid-wrap {{ background: #10131c; border: 1px solid var(--border); border-radius: 10px; padding: .9rem; margin: .85rem 0; overflow-x: auto; }}
+  button {{ font: inherit; font-size: .88rem; font-weight: 500; padding: 8px 14px; border: 1px solid var(--border);
+            border-radius: 8px; background: {CONTROL_BG}; color: var(--text); cursor: pointer; }}
+  button:hover {{ border-color: var(--accent); }}
+  button:focus-visible, a:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 1px; }}
+  .btn-primary {{ background: {PRIMARY_BG}; border-color: {PRIMARY_BORDER}; color: #fff; }}
+  .btn-secondary {{ background: {CONTROL_BG}; }}
+  .btn-success {{ background: var(--green); border-color: var(--green); color: #fff; }}
+  .flash {{ margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(46,160,67,.45);
+            background: rgba(46,160,67,.18); color: #8af09e; font-size: .84rem; }}
+  .mermaid-wrap {{ background: var(--input); border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin: .85rem 0; overflow-x: auto; }}
   .mermaid-wrap pre.mermaid {{ background: none; border: 0; margin: 0; padding: 0; }}
-  .diagram-wrap {{ background: #10131c; border: 1px solid var(--border); border-radius: 10px; padding: .9rem; margin: .85rem 0; overflow-x: auto; }}
+  .diagram-wrap {{ background: var(--input); border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin: .85rem 0; overflow-x: auto; }}
   .diagram-wrap img {{ max-width: 100%; height: auto; display: block; }}
   .att-section {{ margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }}
-  .att-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .85rem; margin-top: .6rem; }}
-  .att-card {{ margin: 0; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: .5rem; }}
+  .att-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin-top: .6rem; }}
+  .att-card {{ margin: 0; background: var(--input); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }}
   .att-card img {{ width: 100%; height: auto; border-radius: 6px; display: block; }}
-  .att-card figcaption {{ font-size: .8rem; color: var(--muted); margin-top: .35rem; word-break: break-word; }}
+  .att-card figcaption {{ font-size: .74rem; color: var(--muted); margin-top: 5px; word-break: break-word; }}
   /* Click-to-zoom lightbox for embedded diagrams / mermaid / attachment images. */
   .diagram-img, .mermaid-wrap svg, .att-card img {{ cursor: zoom-in; }}
   .diagram-img:hover, .mermaid-wrap svg:hover, .att-card img:hover {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
