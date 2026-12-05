@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { MutableRefObject } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -8,7 +9,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
+import type { DragEndEvent, DragOverEvent, DragStartEvent } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -30,6 +31,14 @@ import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { EmptyState, ErrorNotice, Skeleton } from "./components/Shared";
 import { CardDrawer } from "./CardDrawer";
+import {
+  cardsInList,
+  currentInsertionIndex,
+  liveInsertionIndex,
+  moveCardInList,
+  positionBetween,
+  resolveDropTarget,
+} from "./dragMove";
 import { isSyntheticLabel, selectableLabels } from "./labels";
 import { useBoardPan, useHashCardId } from "./hooks";
 import {
@@ -43,6 +52,15 @@ import {
 
 function boardHasActive(board: BoardData | undefined): boolean {
   return !!board?.cards.some((card) => isActiveHighLevel(card.active ?? null));
+}
+
+interface MoveCardVars {
+  cardId: string;
+  listId: string;
+  /** Final sort key computed by the drag layer; omitted by ListView/CardDrawer. */
+  position?: number;
+  /** Pre-drag cache snapshot; present only for drag-and-drop moves. */
+  snapshot?: BoardData | null;
 }
 
 function LoadingColumns({ count, lines }: { count: number; lines: number }) {
@@ -69,6 +87,10 @@ export function BoardPage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activeDragCard, setActiveDragCard] = useState<Card | null>(null);
+  const [overListId, setOverListId] = useState<string | null>(null);
+  const [dragBusy, setDragBusy] = useState(false);
+  const dragSnapshotRef: MutableRefObject<BoardData | null> = useRef<BoardData | null>(null);
+  const lastOverTargetRef = useRef<string | null>(null);
   const [newCard, setNewCard] = useState<{ open: boolean; listId?: string }>({ open: false });
   const [newCardError, setNewCardError] = useState<unknown>(null);
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
@@ -105,7 +127,12 @@ export function BoardPage() {
     queryKey: queryKeys.board(effectiveBoardId ?? ""),
     queryFn: ({ signal }) => getBoard(effectiveBoardId ?? "", signal),
     enabled: !!effectiveBoardId,
-    refetchInterval: (query) => (boardHasActive(query.state.data) ? 2_000 : 15_000),
+    refetchInterval: (query) => {
+      // A drag (or its drop settling) owns the cache: polling now would race
+      // the optimistic placement and make the card visibly jump.
+      if (dragBusy) return false;
+      return boardHasActive(query.state.data) ? 2_000 : 15_000;
+    },
   });
 
   // Sidebar liveness: each non-active board gets a light poll so its live dot
@@ -141,34 +168,63 @@ export function BoardPage() {
   };
 
   const moveMutation = useMutation({
-    mutationFn: ({ cardId, listId }: { cardId: string; listId: string }) => moveCard(cardId, listId),
-    onMutate: async ({ cardId, listId }) => {
+    mutationFn: ({ cardId, listId, position }: MoveCardVars) => moveCard(cardId, listId, position),
+    onMutate: async (vars) => {
       if (!effectiveBoardId) return { previous: undefined };
       const key = queryKeys.board(effectiveBoardId);
-      await queryClient.cancelQueries({ queryKey: key });
-      const previous = queryClient.getQueryData<BoardData>(key);
-      const targetName = previous?.columns.find((column) => column.id === listId)?.name;
-      if (previous) {
+      // Never revert: the drag layer already placed the preview, and reverting
+      // here would snap it back before the mutation finishes.
+      await queryClient.cancelQueries({ queryKey: key }, { revert: false });
+      // Drag moves already placed the card in its final slot synchronously (so
+      // the overlay animation has a target); treat the drag-start snapshot as
+      // `previous` and leave the cache alone. Legacy callers still get the
+      // optimistic list_id/list_name mapping here.
+      const previous = vars.snapshot ?? queryClient.getQueryData<BoardData>(key);
+      if (!vars.snapshot && previous) {
+        const targetName = previous.columns.find((column) => column.id === vars.listId)?.name;
         queryClient.setQueryData<BoardData>(key, {
           ...previous,
           cards: previous.cards.map((card) =>
-            card.id === cardId
-              ? { ...card, list_id: listId, list_name: targetName ?? card.list_name }
+            card.id === vars.cardId
+              ? {
+                  ...card,
+                  list_id: vars.listId,
+                  list_name: targetName ?? card.list_name,
+                  ...(vars.position !== undefined ? { position: vars.position } : {}),
+                }
               : card,
           ),
         });
       }
       return { previous };
     },
-    onError: (error, _vars, context) => {
-      if (effectiveBoardId && context?.previous) {
+    onError: (error, vars, context) => {
+      // A newer drag owns the cache now; restoring an older snapshot here would
+      // wipe its live preview.
+      const newerDragActive =
+        dragSnapshotRef.current !== null &&
+        dragSnapshotRef.current !== (vars.snapshot ?? null);
+      if (effectiveBoardId && context?.previous && !newerDragActive) {
         queryClient.setQueryData(queryKeys.board(effectiveBoardId), context.previous);
       }
       notify(error instanceof Error ? error.message : "Move failed", true);
     },
     onSettled: (_data, _error, vars) => {
-      if (effectiveBoardId) void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+      // Skip the board refetch while a newer drag is in flight so a previous
+      // mutation settling cannot overwrite the live preview.
+      const newerDragActive =
+        dragSnapshotRef.current !== null &&
+        dragSnapshotRef.current !== (vars.snapshot ?? null);
+      if (effectiveBoardId && !newerDragActive) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.card(vars.cardId) });
+      // Only release the drag state this mutation owned; a newer drag may have
+      // replaced the snapshot while this one was in flight.
+      if (dragSnapshotRef.current === (vars.snapshot ?? null)) {
+        dragSnapshotRef.current = null;
+        setDragBusy(false);
+      }
     },
   });
 
@@ -316,20 +372,224 @@ export function BoardPage() {
 
   const onDragStart = (event: DragStartEvent) => {
     const card = cardMap.get(String(event.active.id));
-    setActiveDragCard(card ?? null);
+    if (!card) return;
+    if (effectiveBoardId) {
+      const key = queryKeys.board(effectiveBoardId);
+      // Abort any in-flight poll without reverting the cache; a revert here
+      // would undo a just-placed preview from a previous drop.
+      void queryClient.cancelQueries({ queryKey: key }, { revert: false });
+      dragSnapshotRef.current = queryClient.getQueryData<BoardData>(key) ?? null;
+    }
+    lastOverTargetRef.current = null;
+    setActiveDragCard(card);
+    setOverListId(card.list_id);
+    setDragBusy(true);
+  };
+
+  const onDragOver = (event: DragOverEvent) => {
+    if (!effectiveBoardId) return;
+    const key = queryKeys.board(effectiveBoardId);
+    const cache = queryClient.getQueryData<BoardData>(key);
+    const activeId = String(event.active.id);
+    const overId = event.over ? String(event.over.id) : null;
+
+    if (!cache) {
+      setOverListId(null);
+      lastOverTargetRef.current = null;
+      return;
+    }
+
+    // over === active is dnd-kit's zero-displacement anchor (keyboard start, or
+    // a drag that barely crossed activation). Keep the live position untouched.
+    if (overId === activeId) {
+      const live = cache.cards.find((card) => card.id === activeId);
+      setOverListId(live?.list_id ?? null);
+      lastOverTargetRef.current = null;
+      return;
+    }
+
+    const target = overId ? resolveDropTarget(overId, cache.cards, activeId) : null;
+    if (!target) {
+      setOverListId(null);
+      lastOverTargetRef.current = null;
+      return;
+    }
+
+    setOverListId((current) => (current === target.listId ? current : target.listId));
+
+    const currentCard = cache.cards.find((card) => card.id === activeId);
+    if (!currentCard || currentCard.list_id === target.listId) {
+      // Same-column hover: dnd-kit's sortable transforms own the preview, so
+      // mutating the cache here would fight the animation.
+      lastOverTargetRef.current = null;
+      return;
+    }
+
+    const targetKey = `${target.listId}:${target.index}`;
+    if (lastOverTargetRef.current === targetKey) return;
+    lastOverTargetRef.current = targetKey;
+
+    const targetCards = cardsInList(cache.cards, target.listId).filter(
+      (card) => card.id !== activeId,
+    );
+    const position = positionBetween(
+      targetCards[target.index - 1]?.position ?? null,
+      targetCards[target.index]?.position ?? null,
+    );
+    const targetName = cache.columns.find((column) => column.id === target.listId)?.name;
+    queryClient.setQueryData<BoardData>(key, {
+      ...cache,
+      cards: moveCardInList(cache.cards, activeId, target.listId, target.index, position, targetName),
+    });
+  };
+
+  const clearDragState = () => {
+    dragSnapshotRef.current = null;
+    lastOverTargetRef.current = null;
+    setActiveDragCard(null);
+    setOverListId(null);
+    setDragBusy(false);
   };
 
   const onDragEnd = (event: DragEndEvent) => {
-    setActiveDragCard(null);
+    const key = effectiveBoardId ? queryKeys.board(effectiveBoardId) : null;
+    const cache = key ? queryClient.getQueryData<BoardData>(key) : undefined;
+    const snapshot = dragSnapshotRef.current;
+    const activeId = String(event.active.id);
     const overId = event.over ? String(event.over.id) : null;
-    if (!overId) return;
-    const card = cardMap.get(String(event.active.id));
-    if (!card) return;
-    const targetListId = overId.startsWith("col:")
-      ? overId.slice("col:".length)
-      : cardMap.get(overId)?.list_id;
-    if (!targetListId || targetListId === card.list_id) return;
-    moveMutation.mutate({ cardId: card.id, listId: targetListId });
+
+    if (!key || !cache || !overId) {
+      if (key && snapshot) queryClient.setQueryData(key, snapshot);
+      clearDragState();
+      return;
+    }
+
+    // The pointer ended on the card's own placeholder (keyboard start, a
+    // near-no-op pointer drag, or a cross-column preview left it under the
+    // cursor). Keep the live position instead of rolling back or shifting it.
+    if (overId === activeId) {
+      const current = currentInsertionIndex(cache.cards, activeId);
+      if (!current) {
+        clearDragState();
+        return;
+      }
+      const snapshotCard = snapshot?.cards.find((card) => card.id === activeId);
+      const snapshotIndex =
+        snapshot && snapshotCard
+          ? cardsInList(snapshot.cards, snapshotCard.list_id).findIndex(
+              (card) => card.id === activeId,
+            )
+          : -1;
+      // `current.index` counts the cards before the active card, i.e. the
+      // slot it already occupies among the list with the active card removed.
+      const unchanged =
+        !!snapshotCard &&
+        snapshotCard.list_id === current.listId &&
+        snapshotIndex === current.index;
+
+      if (unchanged || !snapshot) {
+        clearDragState();
+        return;
+      }
+
+      const liveCards = cardsInList(cache.cards, current.listId).filter(
+        (card) => card.id !== activeId,
+      );
+      const position = positionBetween(
+        liveCards[current.index - 1]?.position ?? null,
+        liveCards[current.index]?.position ?? null,
+      );
+      const listName = cache.columns.find((column) => column.id === current.listId)?.name;
+
+      // Commit whatever the live preview already shows (e.g. it moved the card
+      // into another list) so a self-over does not undo a valid move.
+      queryClient.setQueryData<BoardData>(key, {
+        ...cache,
+        cards: moveCardInList(
+          cache.cards,
+          activeId,
+          current.listId,
+          current.index,
+          position,
+          listName,
+        ),
+      });
+      setActiveDragCard(null);
+      setOverListId(null);
+      lastOverTargetRef.current = null;
+
+      moveMutation.mutate({
+        cardId: activeId,
+        listId: current.listId,
+        position,
+        snapshot,
+      });
+      return;
+    }
+
+    const target = resolveDropTarget(overId, cache.cards, activeId);
+    if (!target) {
+      if (snapshot) queryClient.setQueryData(key, snapshot);
+      clearDragState();
+      return;
+    }
+
+    const originalCard = snapshot?.cards.find((card) => card.id === activeId);
+    const originalIndex =
+      snapshot && originalCard
+        ? cardsInList(snapshot.cards, originalCard.list_id).findIndex(
+            (card) => card.id === activeId,
+          )
+        : -1;
+
+    const targetCards = cardsInList(cache.cards, target.listId).filter(
+      (card) => card.id !== activeId,
+    );
+    // Derive the slot from the live cache: a cross-column preview has already
+    // moved the card into the target list, so using the snapshot here would
+    // drop it one slot above dnd-kit's preview.
+    const dropIndex = liveInsertionIndex(target, cache.cards, activeId, targetCards.length);
+    // The snapshot still decides whether anything changed; its index includes
+    // the active card, matching the drop index's arrayMove semantics.
+    const unchanged =
+      !!originalCard && originalCard.list_id === target.listId && originalIndex === dropIndex;
+
+    if (unchanged || !snapshot) {
+      clearDragState();
+      return;
+    }
+
+    const position = positionBetween(
+      targetCards[dropIndex - 1]?.position ?? null,
+      targetCards[dropIndex]?.position ?? null,
+    );
+    const targetName = cache.columns.find((column) => column.id === target.listId)?.name;
+
+    // Place the card in its final slot BEFORE clearing the overlay. dnd-kit's
+    // AnimationManager measures the last overlay node in a layout effect after
+    // the React commit, so the drop animation must already have a destination.
+    queryClient.setQueryData<BoardData>(key, {
+      ...cache,
+      cards: moveCardInList(cache.cards, activeId, target.listId, dropIndex, position, targetName),
+    });
+    setActiveDragCard(null);
+    setOverListId(null);
+    lastOverTargetRef.current = null;
+
+    // dragBusy stays true until the mutation settles (polling stays paused).
+    moveMutation.mutate({
+      cardId: activeId,
+      listId: target.listId,
+      position,
+      snapshot,
+    });
+  };
+
+  const onDragCancel = () => {
+    if (effectiveBoardId && dragSnapshotRef.current) {
+      queryClient.setQueryData(queryKeys.board(effectiveBoardId), dragSnapshotRef.current);
+    }
+    clearDragState();
   };
 
   return (
@@ -390,8 +650,9 @@ export function BoardPage() {
             sensors={sensors}
             collisionDetection={closestCorners}
             onDragStart={onDragStart}
+            onDragOver={onDragOver}
             onDragEnd={onDragEnd}
-            onDragCancel={() => setActiveDragCard(null)}
+            onDragCancel={onDragCancel}
           >
             <div
               className={`kb-columns${panning ? " kb-panning" : ""}`}
@@ -403,12 +664,15 @@ export function BoardPage() {
                   column={column}
                   cards={filteredCards.filter((card) => card.list_id === column.id)}
                   activeCardId={activeDragCard?.id ?? null}
+                  isDropTarget={overListId === column.id}
                   onOpenCard={setCardHash}
                   onAddCard={(listId) => setNewCard({ open: true, listId })}
                 />
               ))}
             </div>
-            <DragOverlay>
+            <DragOverlay
+              dropAnimation={{ duration: 190, easing: "cubic-bezier(0.2, 0, 0, 1)" }}
+            >
               {activeDragCard ? <CardTileView card={activeDragCard} onOpen={() => undefined} overlay /> : null}
             </DragOverlay>
           </DndContext>

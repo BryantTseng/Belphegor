@@ -8,6 +8,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import math
 import socket
 import threading
 import time
@@ -839,7 +840,27 @@ class Handler(BaseHTTPRequestHandler):
                     list_id = str(data.get("list_id") or "").strip()
                     if not card_id or not list_id:
                         raise ValueError("card_id and list_id are required")
-                    result = kanban.move_card(card_id, list_id)
+                    position = data.get("position")
+                    if position is None:
+                        result = kanban.move_card(card_id, list_id)
+                    else:
+                        if isinstance(position, bool) or not isinstance(
+                            position, (int, float)
+                        ):
+                            raise ValueError(
+                                "position must be a finite non-negative number"
+                            )
+                        try:
+                            position = float(position)
+                        except (OverflowError, ValueError):
+                            raise ValueError(
+                                "position must be a finite non-negative number"
+                            )
+                        if not math.isfinite(position) or position < 0:
+                            raise ValueError(
+                                "position must be a finite non-negative number"
+                            )
+                        result = kanban.move_card(card_id, list_id, position)
                 elif path == "/api/kanban/comments":
                     card_id = str(data.get("card_id") or "").strip()
                     text = str(data.get("text") or "").strip()

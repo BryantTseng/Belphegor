@@ -86,10 +86,18 @@ export function createCard(input: NewCardInput): Promise<CardResponse> {
   });
 }
 
-export function moveCard(cardId: string, listId: string): Promise<{ ok: boolean }> {
+export function moveCard(
+  cardId: string,
+  listId: string,
+  position?: number,
+): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>("/api/kanban/move", {
     method: "POST",
-    body: JSON.stringify({ card_id: cardId, list_id: listId }),
+    body: JSON.stringify({
+      card_id: cardId,
+      list_id: listId,
+      ...(position !== undefined ? { position } : {}),
+    }),
   });
 }
 
