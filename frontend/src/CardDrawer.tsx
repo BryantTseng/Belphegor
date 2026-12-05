@@ -407,7 +407,7 @@ export function CardDrawer({
           ) : (
             <>
               {tab === "details" ? (
-                <DetailsTab card={card} active={active} columns={columns} onMove={onMove} movePending={movePending} />
+                <DetailsTab card={card} active={active} />
               ) : null}
               {tab === "comments" ? (
                 <CommentsTab
@@ -580,19 +580,7 @@ function CardProperties({
   );
 }
 
-function DetailsTab({
-  card,
-  active,
-  columns,
-  onMove,
-  movePending,
-}: {
-  card: CardDetail;
-  active: boolean;
-  columns: BoardColumn[];
-  onMove: (cardId: string, listId: string) => void;
-  movePending: boolean;
-}) {
+function DetailsTab({ card, active }: { card: CardDetail; active: boolean }) {
   return (
     <div className="kb-details">
       <section>
@@ -612,23 +600,6 @@ function DetailsTab({
       ) : null}
 
       <section className="kb-facts">
-        <div>
-          <span className="kb-fact-label">Column</span>
-          <div className="kb-fact-value">
-            <select
-              value={card.list_id}
-              disabled={movePending}
-              onChange={(e) => onMove(card.id, e.target.value)}
-              aria-label="Move card to column"
-            >
-              {columns.map((column) => (
-                <option key={column.id} value={column.id}>
-                  {column.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
         <div>
           <span className="kb-fact-label">Session</span>
           <div className="kb-fact-value kb-mono">{card.session_id ?? (card.has_session ? "attached" : "—")}</div>
