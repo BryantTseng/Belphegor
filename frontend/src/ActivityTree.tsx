@@ -57,7 +57,11 @@ export function ActivityTree({
   onSelect: (nodeId: string) => void;
   now: number;
   previewId?: string | null;
-  onHover?: (nodeId: string | null, anchor?: DOMRect | null) => void;
+  onHover?: (
+    nodeId: string | null,
+    anchor?: DOMRect | null,
+    point?: { x: number; y: number } | null,
+  ) => void;
 }) {
   const items = useMemo(() => buildTree(nodes), [nodes]);
 
@@ -80,10 +84,11 @@ export function ActivityTree({
               }`}
               style={{ paddingLeft: `${8 + depth * 16}px` }}
               onMouseEnter={(event) => onHover?.(node.id, event.currentTarget.getBoundingClientRect())}
-              onMouseLeave={() => onHover?.(null)}
+              onMouseLeave={(event) =>
+                onHover?.(null, undefined, { x: event.clientX, y: event.clientY })
+              }
               onClick={() => onSelect(node.id)}
               aria-pressed={selectedId === node.id}
-              title={node.name}
             >
               <span className={`kb-dot kb-dot-${tone}`} aria-hidden="true" />
               <span className="kb-tree-main">
@@ -92,8 +97,8 @@ export function ActivityTree({
                   {node.kind ? <span className="kb-tree-kind">{node.kind}</span> : null}
                   {node.model ? <span className="kb-mono">{node.model}</span> : null}
                   <span>{fmtElapsed(elapsedMs(node.started_at, node.ended_at, now))}</span>
-                  <span title="tokens">{fmtTokens(tokens)} tok</span>
-                  <span title="estimated cost">{fmtCost(node.cost_usd)}</span>
+                  <span>{fmtTokens(tokens)} tok</span>
+                  <span>{fmtCost(node.cost_usd)}</span>
                 </span>
               </span>
             </button>
