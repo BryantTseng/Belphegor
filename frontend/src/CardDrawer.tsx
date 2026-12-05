@@ -1067,18 +1067,20 @@ function AgentsTab({
     () =>
       runs.map((run) => {
         const count = runCounts[run.run_id] ?? 0;
+        const live = isRunLive(run.status, run.ended_at);
+        const clock = live ? now : undefined;
         return {
           run,
           count,
           option: runOptionLabel(run),
-          title: runTitle(run, count),
+          title: runTitle(run, count, clock),
           label: runHeadline(run),
           kind: kindLabel(run.kind),
           index: runIndexLabel(run),
-          meta: runMetaLabel(run, count),
+          meta: runMetaLabel(run, count, clock),
         };
       }),
-    [runs, runCounts],
+    [runs, runCounts, now],
   );
 
   return (
