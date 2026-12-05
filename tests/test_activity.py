@@ -334,6 +334,57 @@ class TestOpenCodeActivity(unittest.TestCase):
         self.assertEqual(page["entries"], [])
         self.assertFalse(page["done"])
 
+    def test_in_place_part_update_is_returned_without_advancing_cursor(self):
+        now = 1_700_000_000_000
+        baseline = activity.read_transcript("card-1", "ses_root", "opencode")
+        reasoning = next(e for e in baseline["entries"] if e["kind"] == "reasoning")
+        self.assertEqual(reasoning["text"], "thinking")
+        self.assertIsInstance(baseline["next_updated_at"], int)
+        baseline_cursor = baseline["next_cursor"]
+
+        new_updated = now + 220 + 1000
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute(
+                "UPDATE session_part SET data = ?, time_updated = ? "
+                "WHERE message_id = ? AND ordinal = ?",
+                (
+                    json.dumps({"type": "reasoning", "text": "thinking much more"}),
+                    new_updated,
+                    "msg_1",
+                    1,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        updated = activity.read_transcript(
+            "card-1",
+            "ses_root",
+            "opencode",
+            after=baseline_cursor,
+            updated_after=baseline["next_updated_at"],
+        )
+        self.assertTrue(updated["available"])
+        by_seq = {e["seq"]: e for e in updated["entries"]}
+        self.assertIn(reasoning["seq"], by_seq)
+        self.assertEqual(by_seq[reasoning["seq"]]["text"], "thinking much more")
+        self.assertEqual(updated["next_cursor"], baseline_cursor)
+        self.assertGreaterEqual(updated["next_updated_at"], new_updated)
+        seqs = [e["seq"] for e in updated["entries"]]
+        self.assertEqual(len(seqs), len(set(seqs)))
+
+        # Without updated_after, the old forward-only behavior still holds.
+        legacy = activity.read_transcript(
+            "card-1", "ses_root", "opencode", after=baseline_cursor
+        )
+        self.assertEqual(legacy["entries"], [])
+        self.assertEqual(legacy["next_cursor"], baseline_cursor)
+
+        tail = activity.read_transcript("card-1", "ses_root", "opencode", tail=True)
+        self.assertIsInstance(tail["next_updated_at"], int)
+
     def test_read_transcript_completion_for_ended_session(self):
         # Ended session (no active job): paged reads must eventually settle on
         # done=True instead of re-deriving "running" from stale busy/idle times.

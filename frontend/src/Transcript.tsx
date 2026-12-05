@@ -5,12 +5,19 @@ import { getTranscript, queryKeys } from "./api";
 import type { ActivityNode, TranscriptEntry, TranscriptResponse } from "./types";
 import { useNow } from "./hooks";
 import { EmptyState, Skeleton } from "./components/Shared";
-import { fmtTime, isAtScrollBottom, isNodeLive } from "./utils";
+import {
+  fmtTime,
+  isAtScrollBottom,
+  isNodeLive,
+  mergeTranscriptEntries,
+} from "./utils";
 
 interface Session {
   key: string;
   cursor: number;
   lastSeq: number;
+  /** Millisecond update watermark for incremental polls (0 = unset). */
+  updated: number;
 }
 
 /** A transcript page plus the one-shot per-mount baseline marker. */
@@ -73,7 +80,7 @@ function TranscriptView({
 
   // Cursor/seq state is scoped to this node (the parent keys the component).
   const session = useMemo<Session>(
-    () => ({ key: `${cardId}:${node.id}`, cursor: 0, lastSeq: -1 }),
+    () => ({ key: `${cardId}:${node.id}`, cursor: 0, lastSeq: -1, updated: 0 }),
     [cardId, node.id],
   );
 
@@ -85,6 +92,10 @@ function TranscriptView({
       // it has full history and can still scroll to the newest entry.
       const baseline = baselinePendingRef.current;
       baselinePendingRef.current = false;
+      // Baselines always start from scratch; only incremental polls carry the
+      // update watermark so the backend can re-deliver in-place streamed parts.
+      const updatedAfter =
+        baseline || session.updated <= 0 ? undefined : session.updated;
       try {
         if (preview) {
           const response = await getTranscript(
@@ -94,25 +105,41 @@ function TranscriptView({
             500,
             signal,
             baseline,
+            updatedAfter,
           );
           return { ...response, baseline };
         }
         if (!baseline) {
-          const response = await getTranscript(cardId, node.id, session.cursor, 200, signal);
+          const response = await getTranscript(
+            cardId,
+            node.id,
+            session.cursor,
+            200,
+            signal,
+            false,
+            updatedAfter,
+          );
           return { ...response, baseline };
         }
         let after = 0;
+        let watermark = 0;
         let result: TranscriptResponse | null = null;
         const combined: TranscriptEntry[] = [];
         for (let page = 0; page < 20; page += 1) {
           result = await getTranscript(cardId, node.id, after, 500, signal);
           combined.push(...(result.entries ?? []));
+          watermark = Math.max(watermark, result.next_updated_at ?? 0);
           const next = result.next_cursor;
           if (result.done || typeof next !== "number" || next <= after) break;
           after = next;
         }
         if (!result) throw new Error("Transcript unavailable");
-        return { ...result, entries: combined, baseline };
+        return {
+          ...result,
+          entries: combined,
+          baseline,
+          next_updated_at: watermark || null,
+        };
       } catch (error) {
         // A failed baseline must stay a baseline so React Query's retry walks
         // the full history (panel) / re-opens on the newest tail (preview).
@@ -155,23 +182,26 @@ function TranscriptView({
       session.lastSeq =
         baselineEntries.length > 0 ? baselineEntries[baselineEntries.length - 1].seq : -1;
       setEntries(baselineEntries);
+      session.updated = data.next_updated_at ?? 0;
       const next = data.next_cursor;
       if (typeof next === "number") session.cursor = next;
       else session.cursor = session.lastSeq + 1;
       return;
     }
 
-    const fresh = (data.entries ?? []).filter((entry) => entry.seq > session.lastSeq);
-    if (fresh.length > 0) {
-      session.lastSeq = fresh.reduce((max, entry) => Math.max(max, entry.seq), session.lastSeq);
-      setEntries((previous) => {
-        const seen = new Set(previous.map((entry) => entry.seq));
-        return [...previous, ...fresh.filter((entry) => !seen.has(entry.seq))];
-      });
+    // OpenCode streams parts in place, so re-delivered rows must UPSERT by seq
+    // rather than being filtered out as already-seen.
+    const incoming = data.entries ?? [];
+    setEntries((previous) => mergeTranscriptEntries(previous, incoming));
+    if (incoming.length > 0) {
+      session.lastSeq = incoming.reduce(
+        (max, entry) => Math.max(max, entry.seq),
+        session.lastSeq,
+      );
     }
     const next = data.next_cursor;
     if (typeof next === "number" && next > session.cursor) session.cursor = next;
-    else if (typeof next !== "number" && session.lastSeq >= 0) session.cursor = session.lastSeq + 1;
+    session.updated = Math.max(session.updated, data.next_updated_at ?? 0);
   }, [data, session]);
 
   const virtualizer = useVirtualizer({
@@ -345,7 +375,10 @@ function TranscriptRow({ entry }: { entry: TranscriptEntry }) {
         </details>
       ) : reasoning ? (
         <details className="kb-entry-reasoning">
-          <summary>Reasoning</summary>
+          <summary>
+            <span>Reasoning</span>
+            {summary ? <span className="kb-entry-summary">{summary}</span> : null}
+          </summary>
           <pre>{text || summary}</pre>
         </details>
       ) : (
