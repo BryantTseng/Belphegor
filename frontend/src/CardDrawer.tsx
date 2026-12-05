@@ -407,7 +407,8 @@ interface PendingUpload {
 
 /** Markdown that links a freshly uploaded attachment, inserting images inline. */
 function uploadMarkdown(attachment: UploadResponse["attachment"]): string {
-  const name = attachment.name.replace(/]/g, "\\]");
+  // Markdown labels can't escape brackets reliably; flatten them instead.
+  const name = attachment.name.replace(/[[\]]/g, "_").trim() || "attachment";
   const id = encodeURIComponent(attachment.id);
   return attachment.is_image
     ? `![${name}](/api/kanban/attachment?id=${id}&inline=1)`
@@ -519,6 +520,9 @@ function CommentsTab({
     }
     if (files.length === 0) return;
     event.preventDefault();
+    // A mixed clipboard (e.g. a copied caption plus a screenshot) still has text.
+    const pastedText = clipboard.getData("text/plain");
+    if (pastedText) insertMarkdown(pastedText);
     void handleFiles(files);
   };
 

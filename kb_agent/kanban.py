@@ -351,6 +351,15 @@ def upload_attachment(
         mimetypes.guess_type(name)[0] or "application/octet-stream"
     )
     ext = os.path.splitext(name)[1]
+    if not ext:
+        base_type = content_type.lower().split(";")[0].strip()
+        # Extensionless pastes (clipboard images) still need a suffix so the
+        # provider can infer the MIME type; keep the original name otherwise.
+        if base_type and base_type != "application/octet-stream":
+            guessed = mimetypes.guess_extension(base_type)
+            if guessed:
+                ext = guessed
+                name = f"{name}{guessed}"
     tmp_path: str | None = None
     try:
         with tempfile.NamedTemporaryFile(

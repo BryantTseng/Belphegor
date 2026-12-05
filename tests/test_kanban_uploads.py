@@ -21,6 +21,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from kb_agent import kanban, runtime  # noqa: E402
 from kb_agent.web.server import Handler  # noqa: E402
+from providers import BoardProvider  # noqa: E402
 
 
 class _Harness(Handler):
@@ -90,6 +91,12 @@ class _PositionalAttachmentBoard:
     def attachment_bytes(self, attachment_id, *args):
         self.args = (attachment_id, *args)
         return b"PNGDATA", "image/png", "pic.png"
+
+
+class _BaseAttachmentBoard:
+    """Board that only inherits the interface's non-abstract stub."""
+
+    attachment_bytes = BoardProvider.attachment_bytes
 
 
 class TestKanbanUploadRoute(unittest.TestCase):
@@ -232,6 +239,14 @@ class TestAttachmentGetRoute(unittest.TestCase):
 
         self.assertEqual(handler.status, 200)
         self.assertEqual(board.args, ("att1", runtime.MAX_ATTACHMENT_BYTES))
+
+    def test_base_provider_stub_reports_unsupported(self):
+        handler = _Harness("/api/kanban/attachment?id=att1", method="GET")
+        with mock.patch.object(runtime, "BOARD", _BaseAttachmentBoard()):
+            handler.do_GET()
+
+        self.assertEqual(handler.status, 501)
+        self.assertIn("not supported", handler.json_body()["error"])
 
 
 if __name__ == "__main__":

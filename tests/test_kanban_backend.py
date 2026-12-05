@@ -349,6 +349,20 @@ class TestKanbanService(unittest.TestCase):
         kanban.board("b1")
         self.assertEqual(self.fake.snapshot_count, 2)
 
+    def test_upload_attachment_extensionless_image_gets_a_suffix(self):
+        shape = kanban.upload_attachment(
+            "c1", "clipboard", b"\x89PNGDATA", "image/png"
+        )
+
+        self.assertTrue(shape["is_image"])
+        self.assertEqual(shape["name"], "clipboard.png")
+        card_id, tmp_path, name, as_user, raw = self.fake.uploads[0]
+        self.assertEqual(card_id, "c1")
+        self.assertEqual(name, "clipboard.png")
+        self.assertTrue(as_user)
+        self.assertEqual(tmp_path.suffix, ".png")
+        self.assertEqual(raw, b"\x89PNGDATA")
+
     def test_upload_attachment_svg_content_type_is_not_an_inline_image(self):
         class _NoHintBoard:
             def upload_attachment(self, task_id, file_path, name=None, *, as_user=False):

@@ -19,6 +19,7 @@ import prompts
 from console import render as render_console
 from console.assets import resolve_static
 from planka_stack import PLANKA_HOST, PLANKA_PORT, is_planka_path, upstream_target
+from providers import BoardProvider
 from settings_schema import RESTART_REQUIRED_KEYS
 from tools import describe_access_tools
 from ui import (
@@ -498,26 +499,23 @@ class Handler(BaseHTTPRequestHandler):
             if not attachment_id:
                 return self._send_json(400, {"error": "id is required"})
             try:
-                from kb_agent import kanban
-
-                loader = getattr(kanban, "attachment", None)
-                if callable(loader):
-                    result = loader(attachment_id)
-                else:
-                    board = getattr(runtime, "BOARD", None)
-                    provider_loader = getattr(board, "attachment_bytes", None)
-                    if not callable(provider_loader):
-                        return self._send_json(
-                            501, {"error": "attachments are not supported by this board"}
-                        )
-                    try:
-                        result = provider_loader(
-                            attachment_id, max_bytes=runtime.MAX_ATTACHMENT_BYTES
-                        )
-                    except TypeError:
-                        result = provider_loader(
-                            attachment_id, runtime.MAX_ATTACHMENT_BYTES
-                        )
+                board = getattr(runtime, "BOARD", None)
+                provider_loader = getattr(board, "attachment_bytes", None)
+                if not callable(provider_loader) or (
+                    getattr(type(board), "attachment_bytes", None)
+                    is BoardProvider.attachment_bytes
+                ):
+                    return self._send_json(
+                        501, {"error": "attachments are not supported by this board"}
+                    )
+                try:
+                    result = provider_loader(
+                        attachment_id, max_bytes=runtime.MAX_ATTACHMENT_BYTES
+                    )
+                except TypeError:
+                    result = provider_loader(
+                        attachment_id, runtime.MAX_ATTACHMENT_BYTES
+                    )
                 if not result:
                     return self._send_json(404, {"error": "attachment not found"})
                 data, content_type, filename = result
