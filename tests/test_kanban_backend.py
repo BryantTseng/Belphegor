@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -221,6 +222,7 @@ class _FakeBoard:
         self.moved = []
         self.comments = []
         self.added_labels = []
+        self.uploads = []
 
     def list_boards(self):
         self.list_count += 1
@@ -251,6 +253,16 @@ class _FakeBoard:
 
     def post_user_comment(self, task_id, text):
         self.comments.append((task_id, text))
+
+    def upload_attachment(self, task_id, file_path, name=None, *, as_user=False):
+        raw = file_path.read_bytes()
+        self.uploads.append((task_id, file_path, name, as_user, raw))
+        return types.SimpleNamespace(
+            id="att1",
+            name=name or file_path.name,
+            is_image=True,
+            size_bytes=len(raw),
+        )
 
 
 class TestKanbanService(unittest.TestCase):
@@ -306,6 +318,64 @@ class TestKanbanService(unittest.TestCase):
         kanban.comment("c1", "please continue")
         self.assertEqual(self.fake.comments, [("c1", "please continue")])
         self.enqueue.assert_called_once_with("c1")
+
+    def test_upload_attachment_writes_temp_calls_provider_and_invalidates(self):
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 1)
+
+        shape = kanban.upload_attachment(
+            "c1", "../../Badge.PNG", b"\x89PNGDATA", "image/png"
+        )
+
+        self.assertEqual(
+            shape,
+            {
+                "id": "att1",
+                "name": "Badge.PNG",
+                "is_image": True,
+                "size_bytes": 8,
+                "url": "/api/kanban/attachment?id=att1",
+            },
+        )
+        self.assertEqual(len(self.fake.uploads), 1)
+        card_id, tmp_path, name, as_user, raw = self.fake.uploads[0]
+        self.assertEqual(card_id, "c1")
+        self.assertEqual(name, "Badge.PNG")
+        self.assertTrue(as_user)
+        self.assertEqual(raw, b"\x89PNGDATA")
+        self.assertEqual(tmp_path.suffix, ".PNG")
+        self.assertFalse(tmp_path.exists())
+
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 2)
+
+    def test_upload_attachment_svg_content_type_is_not_an_inline_image(self):
+        class _NoHintBoard:
+            def upload_attachment(self, task_id, file_path, name=None, *, as_user=False):
+                return types.SimpleNamespace(
+                    id="att2", name=name or file_path.name, size_bytes=file_path.stat().st_size
+                )
+
+        with mock.patch.object(runtime, "BOARD", _NoHintBoard()):
+            svg = kanban.upload_attachment("c1", "diagram.svg", b"<svg/>", "image/svg+xml")
+            png = kanban.upload_attachment("c1", "pic.png", b"\x89PNG", "image/png")
+            html = kanban.upload_attachment("c1", "page.html", b"<h1/>", "text/html")
+
+        self.assertFalse(svg["is_image"])
+        self.assertTrue(png["is_image"])
+        self.assertFalse(html["is_image"])
+
+    def test_upload_attachment_rejects_empty_over_cap_and_bad_id(self):
+        with self.assertRaises(ValueError):
+            kanban.upload_attachment("c1", "empty.txt", b"")
+        with mock.patch.object(runtime, "MAX_ATTACHMENT_BYTES", 4):
+            with self.assertRaises(ValueError):
+                kanban.upload_attachment("c1", "big.txt", b"12345")
+        for bad in ("", "../x", "a/b", "x" * 129):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    kanban.upload_attachment(bad, "ok.txt", b"ok")
+        self.assertEqual(self.fake.uploads, [])
 
     def test_card_returns_runs_and_workspace_shape(self):
         out = kanban.card("c1")

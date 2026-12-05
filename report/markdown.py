@@ -80,6 +80,7 @@ def format_planka_summary(
 
 _SAFE_LINK_RE = re.compile(r"^(?:https?://|file://|/|#)", re.I)
 _INLINE_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+_INLINE_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
@@ -174,8 +175,35 @@ def _diagram_img_src(text: str) -> str | None:
     return "data:image/svg+xml;base64," + base64.b64encode(svg_bytes).decode("ascii")
 
 
+_SAFE_IMAGE_HTTP_RE = re.compile(r"^https?://", re.I)
+
+
+def _safe_image_src(src: str) -> str | None:
+    """Return an allowlisted image URL, or ``None`` when it must be dropped.
+
+    Inline images are only rendered for ``http(s)://`` URLs and same-origin
+    absolute paths (``/…``). Everything else — ``data:``, ``javascript:``,
+    ``file:``, any other scheme, and protocol-relative ``//host`` references —
+    is rejected so an image cannot become an XSS/exfiltration vector.
+
+    Browsers fold ``\\`` into ``/`` before parsing http(s) URLs, so a path such
+    as ``/\\evil.example/x.png`` would resolve to ``//evil.example/x.png``; it
+    is rejected alongside ``//``. Control whitespace is rejected too because
+    the URL parser strips it (``\\n//host`` would otherwise become
+    protocol-relative).
+    """
+    candidate = src.strip()
+    if not candidate or any(ch in candidate for ch in "\x00\t\r\n"):
+        return None
+    if _SAFE_IMAGE_HTTP_RE.match(candidate):
+        return candidate
+    if candidate.startswith("/") and not candidate.startswith(("//", "/\\")):
+        return candidate
+    return None
+
+
 def _render_inline(text: str) -> str:
-    """Escape HTML and render inline code, links, bold, and italic safely."""
+    """Escape HTML and render inline code, images, links, bold, and italic safely."""
     tokens: list[str] = []
 
     def _stash(html_snippet: str) -> str:
@@ -193,7 +221,22 @@ def _render_inline(text: str) -> str:
             return label
         return _stash(f'<a href="{html.escape(href, quote=True)}" target="_blank" rel="noopener">{label}</a>')
 
+    def _image_sub(m: re.Match) -> str:
+        alt = m.group(1)
+        src = _safe_image_src(m.group(2))
+        if src is None:
+            # Rejected source: keep only the (escaped) alt text, like bad links.
+            return _stash(html.escape(alt, quote=True))
+        return _stash(
+            f'<img src="{html.escape(src, quote=True)}" alt="{html.escape(alt, quote=True)}" '
+            'loading="lazy" decoding="async" referrerpolicy="no-referrer">'
+        )
+
+    # Code spans first (so markdown syntax inside backticks stays literal),
+    # then images, then links (an image's ``[alt](src)`` would otherwise be
+    # consumed as a link).
     work = _INLINE_CODE_RE.sub(_code_sub, text)
+    work = _INLINE_IMAGE_RE.sub(_image_sub, work)
     work = _INLINE_LINK_RE.sub(_link_sub, work)
     work = html.escape(work)
     work = _BOLD_RE.sub(r"<strong>\1</strong>", work)

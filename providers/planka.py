@@ -97,7 +97,21 @@ def _encode_multipart(
 
 # Lists of this name are created (or repaired) as `closed`, so cards in them count as completed.
 DONE_LIST_NAMES = {"done"}
-MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
+
+# Raster image types the native board may render inline; SVG/HTML stay downloads.
+INLINE_IMAGE_TYPES = frozenset(
+    {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"}
+)
+
+
+def _is_inline_image(mime: str, image_data: Any = None) -> bool:
+    """True only for raster images the board serves inline (never SVG/HTML)."""
+    base = str(mime or "").lower().split(";")[0].strip()
+    if base:
+        return base in INLINE_IMAGE_TYPES
+    return bool(image_data)
+
 
 # Captured once so an injected transport (tests/embedders patching
 # ``urllib.request.urlopen``) is honoured; production uses the no-redirect opener.
@@ -767,7 +781,7 @@ class PlankaBoard(BoardProvider):
         )
 
     def sync_attachments_in(
-        self, task_id: str, dest_dir: Path, max_bytes: int = 25 * 1024 * 1024
+        self, task_id: str, dest_dir: Path, max_bytes: int = MAX_ATTACHMENT_BYTES
     ) -> list[Attachment]:
         """Download Planka card file attachments into `dest_dir` and return attachment metadata."""
         data = self._api("GET", f"/cards/{task_id}") or {}
@@ -790,7 +804,7 @@ class PlankaBoard(BoardProvider):
 
             size_bytes = int(adata.get("sizeInBytes") or 0)
             mime_type = str(adata.get("mimeType") or "")
-            is_image = bool(adata.get("image")) or mime_type.startswith("image/")
+            is_image = _is_inline_image(mime_type, adata.get("image"))
             if size_bytes > max_bytes:
                 log.warning("card %s: skipping attachment %s (%s, %d bytes > limit)", task_id, aid, name, size_bytes)
                 results.append(
@@ -873,9 +887,18 @@ class PlankaBoard(BoardProvider):
         return results
 
     def upload_attachment(
-        self, task_id: str, file_path: Path, name: str | None = None
+        self,
+        task_id: str,
+        file_path: Path,
+        name: str | None = None,
+        *,
+        as_user: bool = False,
     ) -> Attachment | None:
-        """Upload `file_path` onto a Planka card as the bot user (`editor` role)."""
+        """Upload `file_path` onto a Planka card.
+
+        By default the bot user (`editor` role) owns the upload; ``as_user=True``
+        uses the human user's API key so the attachment is attributed to them.
+        """
         if not file_path.is_file():
             return None
         raw = file_path.read_bytes()
@@ -888,8 +911,9 @@ class PlankaBoard(BoardProvider):
             content_type=mime_type,
             data=raw,
         )
+        api_key = self.api_key if as_user else (self.bot_api_key or self.api_key)
         headers = {
-            "X-Api-Key": self.bot_api_key or self.api_key,
+            "X-Api-Key": api_key,
             "Content-Type": content_type,
         }
         req = urllib.request.Request(
@@ -909,7 +933,7 @@ class PlankaBoard(BoardProvider):
             url=str(adata.get("url") or ""),
             mime_type=str(adata.get("mimeType") or mime_type),
             size_bytes=int(adata.get("sizeInBytes") or len(raw)),
-            is_image=bool(adata.get("image")) or mime_type.startswith("image/"),
+            is_image=_is_inline_image(mime_type, adata.get("image")),
             local_path=file_path,
         )
 
@@ -1097,7 +1121,7 @@ class PlankaBoard(BoardProvider):
                 {
                     "id": aid,
                     "name": att.get("name") or "",
-                    "is_image": bool(adata.get("image")) or mime.startswith("image/"),
+                    "is_image": _is_inline_image(mime, adata.get("image")),
                     "size_bytes": int(adata.get("sizeInBytes") or 0),
                     "url": f"/api/kanban/attachment?id={urllib.parse.quote(aid, safe='')}",
                 }

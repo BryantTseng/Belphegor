@@ -88,6 +88,12 @@ export interface Attachment {
   url?: string | null;
 }
 
+/** Response from POST /api/kanban/attachments (raw binary upload). */
+export interface UploadResponse {
+  ok: boolean;
+  attachment: Attachment;
+}
+
 export interface CardDetail extends Card {
   body_html?: string | null;
   comments?: CardComment[];

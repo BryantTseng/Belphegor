@@ -6,6 +6,7 @@ import type {
   CardResponse,
   NewCardInput,
   TranscriptResponse,
+  UploadResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -93,6 +94,52 @@ export function addComment(cardId: string, text: string): Promise<{ comment: Car
     method: "POST",
     body: JSON.stringify({ card_id: cardId, text }),
   });
+}
+
+/**
+ * Upload a single attachment as raw bytes. Deliberately bypasses `request()`,
+ * which forces `Content-Type: application/json`; the endpoint expects the
+ * File body and its own MIME type.
+ */
+export async function uploadAttachment(cardId: string, file: File): Promise<UploadResponse> {
+  const qs = new URLSearchParams({ card_id: cardId, name: file.name });
+  const path = `/api/kanban/attachments?${qs.toString()}`;
+  assertApiPath(path);
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": file.type || "application/octet-stream",
+      },
+      body: file,
+      credentials: "same-origin",
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new ApiError("Network error uploading attachment", 0);
+  }
+  const raw = await res.text();
+  let data: unknown = null;
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    const detail =
+      data && typeof data === "object" && "error" in data
+        ? String((data as { error: unknown }).error)
+        : raw.slice(0, 200) || res.statusText;
+    throw new ApiError(detail || `Upload failed (${res.status})`, res.status);
+  }
+  if (!data || typeof data !== "object" || !("attachment" in data)) {
+    throw new ApiError("Invalid upload response", res.status);
+  }
+  return data as UploadResponse;
 }
 
 export function getActivity(cardId: string, signal?: AbortSignal): Promise<ActivityResponse> {

@@ -1364,6 +1364,11 @@ body[data-page="kanban"] main {
 .kb-markdown a {
   color: var(--accent);
 }
+.kb-markdown img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
 
 /* Comments */
 .kb-comments {
@@ -1383,7 +1388,57 @@ body[data-page="kanban"] main {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-size: 0.74rem;
+}
+.kb-composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.kb-composer-dragging {
+  border-color: var(--accent);
+  background: rgba(56, 139, 253, 0.08);
+}
+.kb-upload-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.kb-upload-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 0.76rem;
+}
+.kb-upload-thumb {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  object-fit: cover;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+}
+.kb-upload-icon {
+  flex: 0 0 auto;
+}
+.kb-upload-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-upload-status {
+  color: var(--muted);
 }
 .kb-comment-list {
   list-style: none;
