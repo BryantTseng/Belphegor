@@ -55,9 +55,11 @@ type AgentView = "graph" | "tree";
 
 const AGENT_VIEW_KEY = "kb.kanban.agentView";
 
+const DEFAULT_TAB: Tab = "comments";
+
 const TABS: ReadonlyArray<{ id: Tab; label: string }> = [
-  { id: "details", label: "Details" },
   { id: "comments", label: "Comments" },
+  { id: "details", label: "Details" },
   { id: "checks", label: "Checks" },
   { id: "files", label: "Files" },
   { id: "agents", label: "Agents" },
@@ -104,7 +106,7 @@ export function CardDrawer({
   uploadPending,
   notify,
 }: Props) {
-  const [tab, setTab] = useState<Tab>("details");
+  const [tab, setTab] = useState<Tab>(DEFAULT_TAB);
   const [agentView, setAgentView] = useState<AgentView>(readAgentView);
   // null follows the computed default; an explicit id (or ALL_RUNS) is sticky.
   const [runScopeChoice, setRunScopeChoice] = useState<RunScope | null>(null);
@@ -192,6 +194,7 @@ export function CardDrawer({
   useEffect(() => {
     closeRef.current?.focus();
     setReportCommentId(null);
+    setTab(DEFAULT_TAB);
   }, [cardId]);
 
   const cardQuery = useQuery({
