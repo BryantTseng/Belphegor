@@ -17,11 +17,12 @@ export function BoardColumn({ column, cards, activeCardId, onOpenCard, onAddCard
     id: `col:${column.id}`,
     data: { type: "column", listId: column.id },
   });
+  const isDone = column.type === "closed" || column.name.trim().toLowerCase() === "done";
 
   return (
     <section
       ref={drop.setNodeRef}
-      className={`kb-column${drop.isOver ? " kb-column-over" : ""}`}
+      className={`kb-column${isDone ? " kb-column-done" : ""}${drop.isOver ? " kb-column-over" : ""}`}
       aria-label={`${column.name} column`}
     >
       <header className="kb-column-head">

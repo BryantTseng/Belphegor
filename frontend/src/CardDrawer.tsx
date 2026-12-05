@@ -566,10 +566,10 @@ function CardProperties({
             <span
               className={
                 workspace.dirty == null
-                  ? "kb-prop-status-idle"
+                  ? "kb-prop-status-muted"
                   : workspace.dirty
                     ? "kb-prop-status-warn"
-                    : "kb-prop-status-ok"
+                    : "kb-prop-status-good"
               }
             >
               {workspace.dirty == null ? "—" : workspace.dirty ? "yes" : "no"}
