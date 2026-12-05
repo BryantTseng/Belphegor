@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-from kb_agent import prompt_build, runtime, workspace
+from kb_agent import prompt_build, run_events, runtime, workspace
 import prompts  # noqa: E402
 from providers import Label, Task  # noqa: E402
 
@@ -257,6 +257,7 @@ class PreviewTests(unittest.TestCase):
             mock.patch.object(workspace, "discover_workdirs", return_value={}),
             mock.patch.object(workspace, "discover_repos", return_value={}),
             mock.patch.object(prompt_build, "load_access_tools", return_value={}),
+            mock.patch.object(run_events, "has_approved_plan", return_value=False),
         ):
             result = bridge.preview_prompts("555")
 
@@ -264,6 +265,10 @@ class PreviewTests(unittest.TestCase):
         self.assertIn("new comment", result["task_prompt"])
         self.assertNotIn("old comment", result["task_prompt"])
         self.assertIn("kanban card #555", result["system_prompt"])
+        # A historical `direct` label no longer opts the preview out of
+        # mandatory plan-first/orchestrator mode.
+        self.assertIn("PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE", result["system_prompt"])
+        self.assertIn("ORCHESTRATOR / COORDINATOR MODE IS ACTIVE", result["system_prompt"])
         self.assertTrue(result["system_prompt"])
         self.assertEqual(result["provider"], "opencode")
         self.assertIn("<bridge_instructions>", result["wrapped_prompt"])
@@ -272,6 +277,37 @@ class PreviewTests(unittest.TestCase):
         # The read-only preview must not create the task directory.
         self.assertFalse((self.root / "task-555-preview-card").exists())
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_preview_approved_card_skips_plan_mode(self):
+        task = Task(
+            id="556",
+            title="Approved card",
+            description_text="Implement it",
+            labels=[
+                Label(id="l1", title="plan-first"),
+                Label(id="l2", title="orchestrator"),
+            ],
+        )
+        board = mock.Mock()
+        board.get_task.return_value = task
+        board.get_comments.return_value = []
+        board.current_bucket.return_value = "doing"
+        with (
+            mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}),
+            mock.patch.object(runtime, "BOARD", board, create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
+            mock.patch.object(runtime, "TASKS_ROOT", self.root),
+            mock.patch.object(workspace, "discover_workdirs", return_value={}),
+            mock.patch.object(workspace, "discover_repos", return_value={}),
+            mock.patch.object(prompt_build, "load_access_tools", return_value={}),
+            mock.patch.object(run_events, "has_approved_plan", return_value=True),
+        ):
+            result = bridge.preview_prompts("556")
+
+        # An approved card (journal-derived) is no longer plan-only, but the
+        # orchestrator contract stays active.
+        self.assertNotIn("PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE", result["system_prompt"])
+        self.assertIn("ORCHESTRATOR / COORDINATOR MODE IS ACTIVE", result["system_prompt"])
 
     def test_preview_without_card_never_queries_the_board(self):
         board = mock.Mock()

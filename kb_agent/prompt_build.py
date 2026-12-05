@@ -14,7 +14,7 @@ import prompts
 from providers import Task, parse_model_list
 from tools import load_access_tools
 
-from kb_agent import runtime, task_model, workspace
+from kb_agent import run_events, runtime, task_model, workspace
 from kb_agent.agent_output import ATTACHMENTS_DIR_NAME
 
 
@@ -202,6 +202,7 @@ def preview_prompts(card_id: str | None = None) -> dict:
             direct_label=runtime.DIRECT_LABEL,
             just_do_it_label=runtime.JUST_DO_IT_LABEL,
             planning_bucket=runtime.BUCKET_PLANNING,
+            approved=run_events.has_approved_plan(task.id),
         )
         orchestrator = task_model.is_orchestrator(
             task,

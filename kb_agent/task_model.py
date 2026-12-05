@@ -183,15 +183,13 @@ def execution_mode_of(
     just_do_it_label: str,
     planning_bucket: str,
 ) -> str:
-    """Return 'plan-first' or 'direct'; plan-first is the default."""
-    low = {l.strip().lower() for l in task.label_titles}
-    # The planning bucket always forces plan-first, overriding any opt-out.
-    if current_bucket() == planning_bucket:
-        return plan_first_label
-    # An explicit direct/just-do-it opt-out beats the auto-attached plan-first
-    # label (every new card carries plan-first), so check direct first.
-    if direct_label.lower() in low or just_do_it_label.lower() in low:
-        return direct_label
+    """Return the mandatory execution mode, which is always ``plan-first``.
+
+    The ``current_bucket``/``direct_label``/``just_do_it_label``/``planning_bucket``
+    parameters are kept for call-site compatibility. The historical ``direct``
+    and ``just-do-it`` labels are retired and ignored: they no longer change the
+    execution mode (they are intentionally not removed from cards).
+    """
     return plan_first_label
 
 
@@ -203,18 +201,15 @@ def is_plan_first(
     direct_label: str,
     just_do_it_label: str,
     planning_bucket: str,
+    approved: bool = False,
 ) -> bool:
-    return (
-        execution_mode_of(
-            task,
-            current_bucket=current_bucket,
-            plan_first_label=plan_first_label,
-            direct_label=direct_label,
-            just_do_it_label=just_do_it_label,
-            planning_bucket=planning_bucket,
-        )
-        == plan_first_label
-    )
+    """Return True when this run must stay plan-only.
+
+    Every card is plan-first, so a run is plan-only until the run journal shows
+    an ``implement`` run. ``approved`` carries that journal-derived signal; all
+    other parameters are kept for call-site compatibility.
+    """
+    return not approved
 
 
 def is_orchestrator(
@@ -223,10 +218,12 @@ def is_orchestrator(
     orchestrator_label: str,
     just_do_it_label: str,
 ) -> bool:
-    low = {l.strip().lower() for l in task.label_titles}
-    if orchestrator_label.lower() in low:
-        return True
-    return just_do_it_label.lower() not in low
+    """Orchestration is mandatory for every card, so always return True.
+
+    Parameters are kept for call-site compatibility; ``orchestrator_label`` and
+    the retired ``just-do-it`` label no longer influence the result.
+    """
+    return True
 
 
 # Workspace-mode labels that also require a repo/workdir selection.

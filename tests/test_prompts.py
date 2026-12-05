@@ -112,6 +112,17 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("you still do not edit code yourself", text)
         self.assertEqual(unit.placeholders, ("subagent_hint",))
 
+    def test_orchestrator_prompt_always_plans_and_blocks_instead_of_editing(self):
+        text = prompts.get_unit("system.orchestrator").default
+        low = text.lower()
+        # Planning comes first in every orchestrated run.
+        self.assertRegex(low, r"always plan.*first")
+        self.assertIn("never edit", low)
+        self.assertIn("blocked", low)
+        self.assertIn("needs_input", low)
+        # The old "last resort, edit it yourself" escape hatch is gone.
+        self.assertNotIn("last resort", low)
+
 
 class PromptStoreTests(unittest.TestCase):
     def setUp(self):

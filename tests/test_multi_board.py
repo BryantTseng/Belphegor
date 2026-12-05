@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-from kb_agent import runtime, workspace
+from kb_agent import run_events, runtime, task_model, workspace
 from providers import Label, Task  # noqa: E402
 from providers.claude import _worktree_git_mount  # noqa: E402
 from providers.planka import PlankaBoard  # noqa: E402
@@ -70,6 +70,13 @@ class TestMultiBoardRouting(unittest.TestCase):
             list_boards=lambda: [],
         )
         self.mock_agent = SimpleNamespace(name="agy")
+        # Approval is journal-derived; keep these routing tests independent of
+        # any real run journal on disk.
+        self._approval = mock.patch.object(
+            run_events, "has_approved_plan", return_value=False
+        )
+        self._approval.start()
+        self.addCleanup(self._approval.stop)
 
     def test_repo_board_infers_worktree_and_skips_workspace_intake(self):
         task = Task(
@@ -147,7 +154,6 @@ class TestMultiBoardRouting(unittest.TestCase):
             self.assertIn("Board Target:", txt)
             self.assertIn("clerk", txt)
             self.assertIn("worktree", txt)
-            self.assertIn("just-do-it", txt)
 
     def test_unknown_workspace_still_triggers_intake(self):
         task = Task(id="c5b", title="New feature", project_name="", labels=[Label(id="1", title="agy")])
@@ -177,7 +183,7 @@ class TestMultiBoardRouting(unittest.TestCase):
         self.assertIn("plan-first", titles)
         self.assertIn("orchestrator", titles)
 
-    def test_just_do_it_repo_board_is_worktree_direct_without_orchestrator(self):
+    def test_just_do_it_repo_board_is_worktree_but_stays_plan_first_orchestrator(self):
         task = Task(
             id="c7",
             title="Quick fix",
@@ -192,18 +198,18 @@ class TestMultiBoardRouting(unittest.TestCase):
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
             self.assertEqual(bridge.workspace_mode_of(task), "worktree")
-            self.assertEqual(bridge.execution_mode_of(task), "direct")
-            self.assertFalse(bridge.is_plan_first(task))
-            self.assertFalse(bridge.is_orchestrator(task))
+            # `just-do-it` is retired: it no longer opts out of plan-first/orchestrator.
+            self.assertEqual(bridge.execution_mode_of(task), "plan-first")
+            self.assertTrue(bridge.is_plan_first(task))
+            self.assertTrue(bridge.is_orchestrator(task))
             reconciled = bridge.reconcile_default_labels(task)
         titles = {t.lower() for t in reconciled.label_titles}
-        self.assertIn("just-do-it", titles)
-        self.assertIn("direct", titles)
+        self.assertIn("plan-first", titles)
+        self.assertIn("orchestrator", titles)
         self.assertIn("worktree", titles)
-        self.assertNotIn("plan-first", titles)
-        self.assertNotIn("orchestrator", titles)
+        self.assertNotIn("direct", titles)
 
-    def test_just_do_it_general_board_is_scratch(self):
+    def test_just_do_it_general_board_is_scratch_but_stays_plan_first(self):
         task = Task(
             id="c8",
             title="Quick note",
@@ -218,16 +224,17 @@ class TestMultiBoardRouting(unittest.TestCase):
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
             self.assertEqual(bridge.workspace_mode_of(task), "scratch")
-            self.assertEqual(bridge.execution_mode_of(task), "direct")
-            self.assertFalse(bridge.is_orchestrator(task))
+            self.assertEqual(bridge.execution_mode_of(task), "plan-first")
+            self.assertTrue(bridge.is_plan_first(task))
+            self.assertTrue(bridge.is_orchestrator(task))
             reconciled = bridge.reconcile_default_labels(task)
         titles = {t.lower() for t in reconciled.label_titles}
-        self.assertIn("direct", titles)
+        self.assertIn("plan-first", titles)
+        self.assertIn("orchestrator", titles)
         self.assertNotIn("worktree", titles)
-        self.assertNotIn("plan-first", titles)
-        self.assertNotIn("orchestrator", titles)
+        self.assertNotIn("direct", titles)
 
-    def test_explicit_direct_keeps_orchestrator_on(self):
+    def test_explicit_direct_is_ignored_and_keeps_orchestrator_on(self):
         task = Task(
             id="c9",
             title="Just code it",
@@ -241,16 +248,15 @@ class TestMultiBoardRouting(unittest.TestCase):
             mock.patch.object(runtime, "BOARD", fake, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
-            self.assertEqual(bridge.execution_mode_of(task), "direct")
-            self.assertFalse(bridge.is_plan_first(task))
+            self.assertEqual(bridge.execution_mode_of(task), "plan-first")
+            self.assertTrue(bridge.is_plan_first(task))
             self.assertTrue(bridge.is_orchestrator(task))
             reconciled = bridge.reconcile_default_labels(task)
         titles = {t.lower() for t in reconciled.label_titles}
-        self.assertIn("direct", titles)
+        self.assertIn("plan-first", titles)
         self.assertIn("orchestrator", titles)
-        self.assertNotIn("plan-first", titles)
 
-    def test_comment_reply_just_do_it_persists_label_and_drops_orchestrator(self):
+    def test_comment_reply_just_do_it_does_not_override_mode(self):
         task = Task(id="c10", title="Quick fix", project_name="clerk", labels=[Label(id="1", title="agy")])
         fake = _FakeBoard(task)
         with (
@@ -259,16 +265,15 @@ class TestMultiBoardRouting(unittest.TestCase):
             mock.patch.object(runtime, "BOARD", fake, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
-            remaining = bridge.apply_intake_reply(task, ["just-do-it"])
-            self.assertEqual(remaining, [])
+            bridge.apply_intake_reply(task, ["just-do-it"])
             reconciled = bridge.reconcile_default_labels(task)
-            self.assertFalse(bridge.is_orchestrator(reconciled))
-            self.assertEqual(bridge.execution_mode_of(reconciled), "direct")
+            self.assertTrue(bridge.is_orchestrator(reconciled))
+            self.assertEqual(bridge.execution_mode_of(reconciled), "plan-first")
+            self.assertTrue(bridge.is_plan_first(reconciled))
         titles = {t.lower() for t in reconciled.label_titles}
-        self.assertIn("just-do-it", titles)
-        self.assertIn("direct", titles)
-        self.assertNotIn("orchestrator", titles)
-        self.assertNotIn("plan-first", titles)
+        self.assertIn("plan-first", titles)
+        self.assertIn("orchestrator", titles)
+        self.assertNotIn("direct", titles)
 
     def test_explicit_orchestrator_wins_over_just_do_it(self):
         task = Task(
@@ -278,7 +283,15 @@ class TestMultiBoardRouting(unittest.TestCase):
         )
         self.assertTrue(bridge.is_orchestrator(task))
 
-    def test_plan_approval_swap_to_direct(self):
+    def test_just_do_it_never_disables_orchestrator(self):
+        task = Task(
+            id="c11b",
+            title="Retired opt-out",
+            labels=[Label(id="1", title="just-do-it")],
+        )
+        self.assertTrue(bridge.is_orchestrator(task))
+
+    def test_plan_approval_keeps_labels_untouched(self):
         task = Task(
             id="c12",
             title="Approved plan",
@@ -293,14 +306,50 @@ class TestMultiBoardRouting(unittest.TestCase):
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
             self.assertTrue(bridge.is_plan_first(task))
-            # Simulate plan approval: drop `plan-first`, attach `direct`.
-            fake.remove_labels(task, lambda t: t.strip().lower() == "plan-first")
-            fake.add_label(task.id, "direct", bridge.LABEL_COLORS["direct"])
-            swapped = fake.get_task(task.id)
-            self.assertFalse(bridge.is_plan_first(swapped))
-            self.assertEqual(bridge.execution_mode_of(swapped), "direct")
+            before = dict(fake.labels)
+            # Approval is recorded in the run journal, not by swapping labels:
+            # `plan-first` stays and `direct` is never attached.
+            self.assertFalse(
+                task_model.is_plan_first(
+                    task,
+                    current_bucket=lambda: "to-do",
+                    plan_first_label=runtime.PLAN_FIRST_LABEL,
+                    direct_label=runtime.DIRECT_LABEL,
+                    just_do_it_label=runtime.JUST_DO_IT_LABEL,
+                    planning_bucket=runtime.BUCKET_PLANNING,
+                    approved=True,
+                )
+            )
+            self.assertEqual(fake.labels, before)
+        titles = {t.lower() for t in fake.get_task(task.id).label_titles}
+        self.assertIn("plan-first", titles)
+        self.assertNotIn("direct", titles)
 
-    def test_explicit_direct_beats_attached_plan_first(self):
+    def test_is_plan_first_approved_flag_controls_mode(self):
+        task = Task(
+            id="c12b",
+            title="Approved plan",
+            project_name="clerk",
+            labels=[Label(id="1", title="plan-first")],
+        )
+
+        def plan_first(approved: bool) -> bool:
+            return task_model.is_plan_first(
+                task,
+                current_bucket=lambda: "to-do",
+                plan_first_label=runtime.PLAN_FIRST_LABEL,
+                direct_label=runtime.DIRECT_LABEL,
+                just_do_it_label=runtime.JUST_DO_IT_LABEL,
+                planning_bucket=runtime.BUCKET_PLANNING,
+                approved=approved,
+            )
+
+        self.assertTrue(plan_first(False))
+        self.assertFalse(plan_first(True))
+        # Evaluating approval must not rewrite the card's labels.
+        self.assertEqual({t.lower() for t in task.label_titles}, {"plan-first"})
+
+    def test_attached_plan_first_wins_over_direct(self):
         task = Task(
             id="c13",
             title="Direct opt-out",
@@ -318,13 +367,14 @@ class TestMultiBoardRouting(unittest.TestCase):
             mock.patch.object(runtime, "BOARD", fake, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
-            self.assertEqual(bridge.execution_mode_of(task), "direct")
+            self.assertEqual(bridge.execution_mode_of(task), "plan-first")
+            self.assertTrue(bridge.is_plan_first(task))
             reconciled = bridge.reconcile_default_labels(task)
         titles = {t.lower() for t in reconciled.label_titles}
-        self.assertIn("direct", titles)
-        self.assertNotIn("plan-first", titles)
+        self.assertIn("plan-first", titles)
+        self.assertIn("orchestrator", titles)
 
-    def test_intake_selection_preserves_explicit_direct(self):
+    def test_intake_selection_attaches_plan_first_and_orchestrator(self):
         task = Task(
             id="c14",
             title="Direct setup",
@@ -338,10 +388,12 @@ class TestMultiBoardRouting(unittest.TestCase):
             mock.patch.object(runtime, "BOARD", fake, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
+            # A historical `direct` label must not opt the card out of the
+            # mandatory plan-first/orchestrator defaults.
             bridge.apply_intake_selection(task, "clerk", "")
         titles = {t.lower() for t in fake.get_task(task.id).label_titles}
-        self.assertIn("direct", titles)
-        self.assertNotIn("plan-first", titles)
+        self.assertIn("plan-first", titles)
+        self.assertIn("orchestrator", titles)
 
     def test_intake_reply_mode_word_not_first_stays_plan_first(self):
         task = Task(
@@ -360,9 +412,9 @@ class TestMultiBoardRouting(unittest.TestCase):
             remaining = bridge.apply_intake_reply(task, ["plan it, then implement in clerk now"])
             self.assertIn("plan it, then implement in clerk now", remaining)
             after = fake.get_task(task.id)
-            self.assertNotEqual(bridge.execution_mode_of(after), "direct")
+            self.assertEqual(bridge.execution_mode_of(after), "plan-first")
 
-    def test_intake_reply_prose_does_not_flip_to_direct(self):
+    def test_intake_reply_prose_stays_plan_first(self):
         task = Task(
             id="c16",
             title="Please implement",
@@ -379,9 +431,9 @@ class TestMultiBoardRouting(unittest.TestCase):
             remaining = bridge.apply_intake_reply(task, ["please implement"])
             self.assertEqual(remaining, ["please implement"])
             after = fake.get_task(task.id)
-            self.assertNotEqual(bridge.execution_mode_of(after), "direct")
+            self.assertEqual(bridge.execution_mode_of(after), "plan-first")
 
-    def test_intake_reply_leading_direct_token_wins(self):
+    def test_intake_reply_leading_direct_token_is_ignored(self):
         task = Task(
             id="c17",
             title="Direct now",
@@ -395,15 +447,19 @@ class TestMultiBoardRouting(unittest.TestCase):
             mock.patch.object(runtime, "BOARD", fake, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
         ):
-            remaining = bridge.apply_intake_reply(task, ["direct clerk worktree"])
-            self.assertEqual(remaining, [])
-            after = fake.get_task(task.id)
-            self.assertEqual(bridge.execution_mode_of(after), "direct")
-            titles = {t.lower() for t in after.label_titles}
-            self.assertIn("direct", titles)
-            self.assertNotIn("plan-first", titles)
+            # `direct` is retired: it may be treated as prose, but it must never
+            # swap the card out of plan-first or attach the `direct` label.
+            bridge.apply_intake_reply(task, ["direct clerk worktree"])
+            self.assertNotIn("direct", {k.lower() for k in fake.labels})
+            reconciled = bridge.reconcile_default_labels(task)
+            self.assertEqual(bridge.execution_mode_of(reconciled), "plan-first")
+            self.assertTrue(bridge.is_orchestrator(reconciled))
+            titles = {t.lower() for t in reconciled.label_titles}
+            self.assertIn("plan-first", titles)
+            self.assertIn("orchestrator", titles)
+            self.assertNotIn("direct", titles)
 
-    def test_intake_reply_add_failure_keeps_previous_mode(self):
+    def test_intake_reply_never_attaches_direct_label(self):
         task = Task(
             id="c18",
             title="Direct swap",
@@ -411,23 +467,13 @@ class TestMultiBoardRouting(unittest.TestCase):
             labels=[Label(id="1", title="agy"), Label(id="2", title="plan-first")],
         )
         fake = _FakeBoard(task)
-        real_add = fake.add_label
-
-        def add_label(task_id, title, color):
-            if title.strip().lower() == runtime.DIRECT_LABEL.lower():
-                raise RuntimeError("boom")
-            real_add(task_id, title, color)
-
-        fake.add_label = add_label
         with (
             mock.patch.object(workspace, "discover_repos", return_value=self.repos),
             mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", fake, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
-            self.assertLogs("bridge", level="WARNING"),
         ):
-            remaining = bridge.apply_intake_reply(task, ["direct"])
-        self.assertEqual(remaining, [])
+            bridge.apply_intake_reply(task, ["direct"])
         titles = {t.lower() for t in fake.get_task(task.id).label_titles}
         self.assertIn("plan-first", titles)
         self.assertNotIn("direct", titles)

@@ -609,9 +609,10 @@ class TestOrchestratorMode(unittest.TestCase):
             title="Big refactor",
             labels=[Label(id="l1", title="direct"), Label(id="l2", title="orchestrator")],
         )
-        # Orchestrator is ON by default; only `just-do-it` turns it off.
+        # Orchestrator is mandatory on every card; `just-do-it` no longer
+        # disables it (the label is retired and ignored).
         self.assertTrue(bridge.is_orchestrator(plain))
-        self.assertFalse(bridge.is_orchestrator(jdi))
+        self.assertTrue(bridge.is_orchestrator(jdi))
         self.assertTrue(bridge.is_orchestrator(orch))
         self.assertEqual(bridge._default_orchestrator_model("agy", {}), "gemini-pro-orchestrator-neon")
         self.assertIsNone(bridge._default_orchestrator_model("claude", {}))

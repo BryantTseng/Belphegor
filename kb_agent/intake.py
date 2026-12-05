@@ -58,32 +58,22 @@ def _is_orchestrator(task: Task) -> bool:
 
 
 def reconcile_default_labels(task: Task) -> Task:
-    """Make a new card's visible labels match its effective mode.
+    """Ensure every card carries the mandatory ``plan-first`` + ``orchestrator`` labels.
 
-    Default cards get `plan-first` + `orchestrator`; explicit `direct` keeps
-    `orchestrator` on; `just-do-it` drops both and adds `direct` (+ `worktree`
-    when a repo is resolvable).
+    Execution mode and orchestration are no longer optional: every card runs
+    plan-first and orchestrated. Historical ``direct``/``just-do-it`` labels are
+    left in place (never removed here) but no longer change behavior. A
+    ``just-do-it`` card still gets the ``worktree`` hint when a repo resolves.
     """
     task = runtime.BOARD.get_task(task.id)
     low = {l.strip().lower() for l in task.label_titles}
-    if _is_orchestrator(task):
-        if runtime.ORCHESTRATOR_LABEL.lower() not in low:
-            runtime.BOARD.add_label(
-                task.id, runtime.ORCHESTRATOR_LABEL, LABEL_COLORS[runtime.ORCHESTRATOR_LABEL]
-            )
-    else:
-        runtime.BOARD.remove_labels(
-            task, lambda t: t.strip().lower() == runtime.ORCHESTRATOR_LABEL.lower()
-        )
-    if _execution_mode_of(task) == runtime.DIRECT_LABEL:
-        runtime.BOARD.remove_labels(
-            task, lambda t: t.strip().lower() == runtime.PLAN_FIRST_LABEL.lower()
-        )
-        if runtime.DIRECT_LABEL not in low:
-            runtime.BOARD.add_label(task.id, runtime.DIRECT_LABEL, LABEL_COLORS[runtime.DIRECT_LABEL])
-    elif runtime.PLAN_FIRST_LABEL.lower() not in low:
+    if runtime.PLAN_FIRST_LABEL.lower() not in low:
         runtime.BOARD.add_label(
             task.id, runtime.PLAN_FIRST_LABEL, LABEL_COLORS[runtime.PLAN_FIRST_LABEL]
+        )
+    if runtime.ORCHESTRATOR_LABEL.lower() not in low:
+        runtime.BOARD.add_label(
+            task.id, runtime.ORCHESTRATOR_LABEL, LABEL_COLORS[runtime.ORCHESTRATOR_LABEL]
         )
     if (
         runtime.JUST_DO_IT_LABEL.lower() in low
@@ -187,40 +177,26 @@ def apply_intake_selection(
 
 
 def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
-    """Parse intake keywords from user comments on a new card; returns non-config comments."""
+    """Parse repo/workspace intake keywords; returns non-config comments.
+
+    Execution mode and orchestration are not configurable: every card always runs
+    plan-first + orchestrated. Mode/orchestrator tokens are therefore ignored
+    (never applied as labels); only the target repo/workspace is parsed here.
+    """
     repos = workspace.discover_repos()
     remaining: list[str] = []
     chosen_repo, _ = workspace.resolve_repo(task)
     chosen_ws = workspace.workspace_mode_of(task)
-    chosen_mode = _execution_mode_of(task)
-    chosen_orch = _is_orchestrator(task)
-    just_do_it = False
     changed = False
 
     for text in pending:
         tokens = [t.strip("`,.;:()[]").lower() for t in re.split(r"\s+", text.strip()) if t.strip()]
         recognized = 0
-        for idx, tok in enumerate(tokens):
-            # Execution-mode keywords are only honored as the first token, so
-            # prose ("plan it, then implement …") can't flip the chosen mode.
-            is_first = idx == 0
+        for tok in tokens:
             if tok == runtime.SCRATCH_LABEL:
                 chosen_ws, chosen_repo, recognized = runtime.SCRATCH_LABEL, None, recognized + 1
             elif tok == runtime.WORKTREE_LABEL:
                 chosen_ws, recognized = runtime.WORKTREE_LABEL, recognized + 1
-            elif is_first and tok in (runtime.JUST_DO_IT_LABEL.lower(), "jdi"):
-                just_do_it, chosen_mode, chosen_orch, recognized = (
-                    True,
-                    runtime.DIRECT_LABEL,
-                    False,
-                    recognized + 1,
-                )
-            elif is_first and tok in (runtime.PLAN_FIRST_LABEL.lower(), "plan", "plan-only", "spec"):
-                chosen_mode, recognized = runtime.PLAN_FIRST_LABEL, recognized + 1
-            elif is_first and tok in (runtime.DIRECT_LABEL.lower(), "implement", "code", "now"):
-                chosen_mode, recognized = runtime.DIRECT_LABEL, recognized + 1
-            elif tok in (runtime.ORCHESTRATOR_LABEL.lower(), "orch", "coordinator"):
-                chosen_orch, recognized = True, recognized + 1
             elif (
                 tok.startswith(runtime.REPO_LABEL_PREFIX)
                 and tok[len(runtime.REPO_LABEL_PREFIX):] in repos
@@ -238,11 +214,6 @@ def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
             remaining.append(text)
 
     if changed:
-        if just_do_it:
-            chosen_ws = runtime.WORKTREE_LABEL if chosen_repo else runtime.SCRATCH_LABEL
-            runtime.BOARD.add_label(
-                task.id, runtime.JUST_DO_IT_LABEL, LABEL_COLORS[runtime.JUST_DO_IT_LABEL]
-            )
         if chosen_ws == runtime.SCRATCH_LABEL:
             runtime.BOARD.remove_labels(
                 task,
@@ -271,44 +242,11 @@ def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
                     task, lambda t: t.strip().lower() in (other, runtime.SCRATCH_LABEL)
                 )
                 runtime.BOARD.add_label(task.id, chosen_ws, LABEL_COLORS[chosen_ws])
-        mode_low = chosen_mode.lower() if isinstance(chosen_mode, str) else chosen_mode
-        if mode_low in (runtime.PLAN_FIRST_LABEL.lower(), runtime.DIRECT_LABEL.lower()):
-            other_m = (
-                runtime.DIRECT_LABEL
-                if mode_low == runtime.PLAN_FIRST_LABEL.lower()
-                else runtime.PLAN_FIRST_LABEL
-            )
-            # Add the chosen mode first so a failed add leaves the previous mode
-            # intact; only swap away the old label once the new one is attached.
-            try:
-                runtime.BOARD.add_label(task.id, chosen_mode, LABEL_COLORS[chosen_mode])
-            except Exception:
-                log.warning(
-                    "task %s: adding %s label on intake reply failed; keeping %s",
-                    task.id,
-                    chosen_mode,
-                    other_m,
-                    exc_info=True,
-                )
-            else:
-                runtime.BOARD.remove_labels(
-                    task, lambda t: t.strip().lower() == other_m.lower()
-                )
-        if chosen_orch:
-            runtime.BOARD.add_label(
-                task.id, runtime.ORCHESTRATOR_LABEL, LABEL_COLORS[runtime.ORCHESTRATOR_LABEL]
-            )
-        else:
-            runtime.BOARD.remove_labels(
-                task, lambda t: t.strip().lower() == runtime.ORCHESTRATOR_LABEL.lower()
-            )
         log.info(
-            "task %s: applied intake reply (repo=%s ws=%s mode=%s orchestrator=%s)",
+            "task %s: applied intake reply (repo=%s ws=%s)",
             task.id,
             chosen_repo,
             chosen_ws,
-            chosen_mode,
-            chosen_orch,
         )
     return remaining
 
@@ -366,8 +304,8 @@ def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple
             '<input id="custom_path" name="custom_path" class="access-input" '
             'placeholder="Or custom git repo path (optional)">'
             "</fieldset>"
-            f'<p class="access-note"><code>{html.escape(runtime.PLAN_FIRST_LABEL)}</code> + <code>{html.escape(runtime.ORCHESTRATOR_LABEL)}</code> run by default. '
-            f'Attach <code>{html.escape(runtime.JUST_DO_IT_LABEL)}</code> to the card for <code>{html.escape(runtime.DIRECT_LABEL)}</code> with no orchestrator.</p>'
+            f'<p class="access-note">Every card always runs <code>{html.escape(runtime.PLAN_FIRST_LABEL)}</code> + <code>{html.escape(runtime.ORCHESTRATOR_LABEL)}</code>. '
+            "There is no direct/just-do-it opt-out; comment to approve the plan and unlock implementation.</p>"
             + f'<button type="submit">Save &amp; Start {html.escape(runtime.AGENT.name.capitalize())}</button>'
             "</form>"
             + back

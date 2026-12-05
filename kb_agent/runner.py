@@ -105,27 +105,6 @@ def _plan_approval_pending(pending: list[str]) -> bool:
     return bool(PLAN_APPROVE_RE.match(notes[-1]))
 
 
-def _apply_plan_approval(task: Task) -> bool:
-    """Atomically flip a card plan-first -> direct; keep plan-first on failure."""
-    try:
-        runtime.BOARD.add_label(
-            task.id, runtime.DIRECT_LABEL, intake.LABEL_COLORS[runtime.DIRECT_LABEL]
-        )
-    except Exception:
-        log.warning(
-            "task %s: adding %s label on plan approval failed; keeping %s",
-            task.id,
-            runtime.DIRECT_LABEL,
-            runtime.PLAN_FIRST_LABEL,
-            exc_info=True,
-        )
-        return False
-    runtime.BOARD.remove_labels(
-        task, lambda t: t.strip().lower() == runtime.PLAN_FIRST_LABEL.lower()
-    )
-    return True
-
-
 def _has_mode_label(task: Task) -> bool:
     """True when the card already carries an explicit execution-mode label."""
     low = {l.strip().lower() for l in task.label_titles}
@@ -173,6 +152,7 @@ def is_plan_first(task: Task) -> bool:
         direct_label=runtime.DIRECT_LABEL,
         just_do_it_label=runtime.JUST_DO_IT_LABEL,
         planning_bucket=runtime.BUCKET_PLANNING,
+        approved=run_events.has_approved_plan(task.id),
     )
 
 
@@ -261,14 +241,14 @@ def handle(task_id: str) -> None:
     plan_only = is_plan_first(task)
     plan_approved = False
     if not new_session and plan_only and _plan_approval_pending(pending):
-        if _apply_plan_approval(task):
-            task = runtime.BOARD.get_task(task_id)
-            plan_only = False
-            plan_approved = True
-            pending = pending + [
-                "[bridge] The user approved the plan/spec. Exit plan-only mode and proceed with full implementation."
-            ]
-            log.info("task %s: exited plan-first mode on user approval", task_id)
+        # Approval unlocks implementation for this run only; it is journaled as
+        # an ``implement`` run, so the mode stays plan-first and no labels change.
+        plan_only = False
+        plan_approved = True
+        pending = pending + [
+            "[bridge] The user approved the plan/spec. Exit plan-only mode and proceed with full implementation."
+        ]
+        log.info("task %s: run unlocked by plan approval (labels unchanged)", task_id)
 
     if new_session:
         prompt = prompt_build.build_task_prompt(task, pending)
@@ -325,6 +305,7 @@ def handle(task_id: str) -> None:
             granted,
             placeholder,
             plan_only,
+            plan_approved=plan_approved,
             run_kind=run_kind,
             run_label=run_label,
             run_trigger=run_trigger,
@@ -343,6 +324,7 @@ def run_task(
     granted: list[str],
     placeholder: Comment,
     plan_only: bool = False,
+    plan_approved: bool = False,
     run_kind: str | None = None,
     run_label: str | None = None,
     run_trigger: str | None = None,
@@ -677,9 +659,10 @@ def run_task(
     )
     if status == "NEEDS_INPUT" and not questions and not access_footer:
         log.warning("task %s: NEEDS_INPUT report has no parsed QUESTIONS block", task_id)
-    mode_label = (
-        "plan-first" if plan_only else ("orchestrator" if is_orchestrator(task) else "direct")
-    )
+    # Execution mode is mandatory and never changes; the phase describes which
+    # stage this particular run represented.
+    mode_label = runtime.PLAN_FIRST_LABEL
+    phase = "plan" if plan_only else ("implement" if plan_approved else "follow-up")
     report_url = ""
     try:
         save_report(
@@ -690,6 +673,7 @@ def run_task(
                 "title": task.title,
                 "status": status,
                 "mode": mode_label,
+                "phase": phase,
                 "agent_name": runtime.AGENT.name,
                 "model": getattr(result, "model", "") if "result" in locals() else "",
                 "git_footer": git_footer,
