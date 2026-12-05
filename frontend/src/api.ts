@@ -153,6 +153,7 @@ export function getTranscript(
   after: number,
   limit = 200,
   signal?: AbortSignal,
+  tail = false,
 ): Promise<TranscriptResponse> {
   const qs = new URLSearchParams({
     card_id: cardId,
@@ -160,6 +161,7 @@ export function getTranscript(
     after: String(after),
     limit: String(limit),
   });
+  if (tail) qs.set("tail", "1");
   return request<TranscriptResponse>(`/api/kanban/transcript?${qs.toString()}`, { signal });
 }
 

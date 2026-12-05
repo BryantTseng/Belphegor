@@ -81,8 +81,10 @@ export function AgentGraph(props: {
   onSelect: (nodeId: string) => void;
   now: number;
   className?: string;
+  previewId?: string | null;
+  onHover?: (nodeId: string | null, anchor?: DOMRect | null) => void;
 }) {
-  const { nodes, selectedId, onSelect, now, className } = props;
+  const { nodes, selectedId, onSelect, now, className, previewId = null, onHover } = props;
 
   const signature = graphTopologySignature(nodes);
   // Layout depends only on topology; label-only polling rerenders below.
@@ -184,6 +186,7 @@ export function AgentGraph(props: {
             {layout.nodes.map((positioned) => {
               const activity = latest.get(positioned.node.id) ?? positioned.node;
               const selected = selectedId === positioned.node.id;
+              const previewed = previewId === positioned.node.id;
               const tone = toneOf(activity);
               const name = activity.name?.trim() || activity.id;
               const kind = activity.kind?.trim() || "agent";
@@ -194,6 +197,7 @@ export function AgentGraph(props: {
                 "kb-graph-node",
                 tone === "live" ? "kb-graph-node-live" : "",
                 selected ? "kb-graph-node-active" : "",
+                previewed ? "kb-graph-node-preview" : "",
               ]
                 .filter(Boolean)
                 .join(" ");
@@ -207,6 +211,10 @@ export function AgentGraph(props: {
                   tabIndex={0}
                   aria-pressed={selected}
                   aria-label={`${name}, ${kind}, ${state}`}
+                  onMouseEnter={(event) =>
+                    onHover?.(positioned.node.id, event.currentTarget.getBoundingClientRect())
+                  }
+                  onMouseLeave={() => onHover?.(null)}
                   onClick={() => onSelect(positioned.node.id)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {

@@ -154,6 +154,21 @@ export function fmtBytes(bytes: number | null | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Scroll metrics accepted by `isAtScrollBottom` (element or a plain object). */
+export interface ScrollMetrics {
+  scrollHeight: number;
+  scrollTop: number;
+  clientHeight: number;
+}
+
+/**
+ * True when the scroll container is within `threshold` px of its bottom.
+ * Overscroll (scrollTop past the maximum) counts as at-bottom too.
+ */
+export function isAtScrollBottom(el: ScrollMetrics, threshold = 64): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
+}
+
 export function fmtTime(ts: string | null | undefined): string {
   const ms = parseTs(ts);
   if (ms == null) return "";

@@ -469,6 +469,12 @@ class Handler(BaseHTTPRequestHandler):
                 limit = max(1, min(500, int((qs.get("limit") or ["2000"])[0])))
             except ValueError:
                 return self._send_json(400, {"error": "limit must be an integer"})
+            tail = (qs.get("tail") or ["0"])[0].strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            )
             try:
                 from kb_agent import activity, kanban
 
@@ -485,6 +491,7 @@ class Handler(BaseHTTPRequestHandler):
                         limit=limit,
                         task_id=card_id,
                         session_id=session_id,
+                        tail=tail,
                     ),
                 )
             except Exception as e:
