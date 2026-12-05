@@ -19,7 +19,7 @@ existing install in place.
 
 ### Native Board (`/kanban`)
 
-The **Board** page (`/kanban`) is a **React + Vite** app under `frontend/` that drives the bridge's own `/api/kanban/*` endpoints (boards, cards, moves, comments, attachments, run activity, and subagent transcripts) instead of Planka. The card drawer's **Agents** tab shows the spawn graph with a **Graph / Tree** toggle; click a node to open its live transcript, or browse a finished node's history with **Load more**. Built assets are committed under `console/static/kanban/`, so the bridge serves them straight from the static handler — **no Node.js at runtime**. `/board` still proxies the Planka v2 UI. Rebuild the board after changing the frontend:
+The **Board** page (`/kanban`) is a **React + Vite** app under `frontend/` that drives the bridge's own `/api/kanban/*` endpoints (boards, cards, moves, comments, attachments, run activity, and subagent transcripts) instead of Planka. The card drawer's **Agents** tab shows the spawn graph with a **Graph / Tree** toggle; click a node to open its live transcript, or browse a finished node's history with **Load more**. A **Run** selector (All runs or one run) scopes the tab to the subagents that run spawned and shows per-run subagent counts. Built assets are committed under `console/static/kanban/`, so the bridge serves them straight from the static handler — **no Node.js at runtime**. `/board` still proxies the Planka v2 UI. Rebuild the board after changing the frontend:
 
 ```bash
 cd frontend && npm ci && npm run build

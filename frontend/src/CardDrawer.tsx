@@ -2,12 +2,21 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getActivity, getCard, queryKeys } from "./api";
-import type { ActivityNode, BoardColumn, CardComment, CardDetail, UploadResponse } from "./types";
+import type { ActivityNode, BoardColumn, CardComment, CardDetail, Run, UploadResponse } from "./types";
 import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
 import { AgentGraph } from "./AgentGraph";
 import { Transcript } from "./Transcript";
 import { TranscriptPopover } from "./TranscriptPopover";
+import {
+  ALL_RUNS,
+  countByRun,
+  filterNodesForRun,
+  isRootNode,
+  pickVisibleSelection,
+  resolveRunScope,
+} from "./runScope";
+import type { RunScope } from "./runScope";
 import {
   EmptyState,
   ErrorNotice,
@@ -55,6 +64,17 @@ function readAgentView(): AgentView {
   }
 }
 
+/** Compact run label for the scope selector: status · HH:MM · child count. */
+function runOptionLabel(run: Run, count: number): string {
+  const started = run.started_at ? Date.parse(run.started_at) : Number.NaN;
+  let clock = "—";
+  if (Number.isFinite(started)) {
+    const date = new Date(started);
+    clock = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  }
+  return `${run.status ?? "unknown"} · ${clock} · ${count} subagent(s)`;
+}
+
 interface Props {
   cardId: string;
   boardId: string | null;
@@ -84,6 +104,8 @@ export function CardDrawer({
 }: Props) {
   const [tab, setTab] = useState<Tab>("details");
   const [agentView, setAgentView] = useState<AgentView>(readAgentView);
+  // null follows the computed default; an explicit id (or ALL_RUNS) is sticky.
+  const [runScopeChoice, setRunScopeChoice] = useState<RunScope | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hovered, setHovered] = useState<{ nodeId: string; anchor: DOMRect } | null>(null);
   const [commentText, setCommentText] = useState("");
@@ -148,21 +170,25 @@ export function CardDrawer({
   });
 
   const nodes = useMemo(() => activityQuery.data?.nodes ?? [], [activityQuery.data]);
+  const runs = useMemo(() => activityQuery.data?.runs ?? [], [activityQuery.data]);
+  const runCounts = useMemo(() => countByRun(nodes), [nodes]);
+  const subagentTotal = useMemo(
+    () => nodes.reduce((total, node) => total + (isRootNode(node) ? 0 : 1), 0),
+    [nodes],
+  );
+  const runScope = useMemo<RunScope>(
+    () => resolveRunScope(runScopeChoice, runs, nodes),
+    [runScopeChoice, runs, nodes],
+  );
 
-  // Auto-select the most useful node when the agents tab first loads.
-  useEffect(() => {
-    if (tab !== "agents" || selectedNodeId || nodes.length === 0) return;
-    const preferred =
-      [...nodes].reverse().find((node) => isNodeLive(node)) ?? nodes[nodes.length - 1];
-    setSelectedNodeId(preferred?.id ?? null);
-  }, [tab, selectedNodeId, nodes]);
+  const visibleNodes = useMemo(() => filterNodesForRun(nodes, runScope), [nodes, runScope]);
 
-  // Keep the selected node valid across polls.
+  // Keep the selected node valid across polls and scope changes.
   useEffect(() => {
-    if (selectedNodeId && nodes.length > 0 && !nodes.some((node) => node.id === selectedNodeId)) {
-      setSelectedNodeId(nodes[nodes.length - 1]?.id ?? null);
-    }
-  }, [nodes, selectedNodeId]);
+    if (tab !== "agents" || visibleNodes.length === 0) return;
+    const next = pickVisibleSelection(visibleNodes, selectedNodeId);
+    if (next !== selectedNodeId) setSelectedNodeId(next);
+  }, [tab, selectedNodeId, visibleNodes]);
 
   // Hover previews are scoped to this card, tab, and agent view.
   useEffect(() => {
@@ -184,8 +210,8 @@ export function CardDrawer({
   }, [tab, cardId]);
 
   const card = cardQuery.data?.card;
-  const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? null;
-  const previewNode = nodes.find((node) => node.id === hovered?.nodeId) ?? null;
+  const selectedNode = visibleNodes.find((node) => node.id === selectedNodeId) ?? null;
+  const previewNode = visibleNodes.find((node) => node.id === hovered?.nodeId) ?? null;
   const wide = tab === "agents" && agentView === "graph";
 
   return (
@@ -279,8 +305,12 @@ export function CardDrawer({
               {tab === "agents" ? (
                 <AgentsTab
                   cardId={cardId}
-                  runs={activityQuery.data?.runs ?? []}
-                  nodes={nodes}
+                  runs={runs}
+                  nodes={visibleNodes}
+                  runCounts={runCounts}
+                  subagentTotal={subagentTotal}
+                  scope={runScope}
+                  onScopeChange={setRunScopeChoice}
                   selectedNodeId={selectedNodeId}
                   onSelect={selectNode}
                   selectedNode={selectedNode}
@@ -778,6 +808,10 @@ function AgentsTab({
   cardId,
   runs,
   nodes,
+  runCounts,
+  subagentTotal,
+  scope,
+  onScopeChange,
   selectedNodeId,
   selectedNode,
   onSelect,
@@ -791,8 +825,12 @@ function AgentsTab({
   onHover,
 }: {
   cardId: string;
-  runs: import("./types").Run[];
+  runs: Run[];
   nodes: ActivityNode[];
+  runCounts: Record<string, number>;
+  subagentTotal: number;
+  scope: RunScope;
+  onScopeChange: (scope: RunScope) => void;
   selectedNodeId: string | null;
   selectedNode: ActivityNode | null;
   onSelect: (nodeId: string) => void;
@@ -805,7 +843,10 @@ function AgentsTab({
   previewId: string | null;
   onHover: (nodeId: string | null, anchor?: DOMRect | null) => void;
 }) {
-  const now = useNow(nodes.some((node) => isNodeLive(node)) || runs.some((run) => isRunLive(run.status, run.ended_at)));
+  const now = useNow(
+    nodes.some((node) => isNodeLive(node)) || runs.some((run) => isRunLive(run.status, run.ended_at)),
+  );
+  const selectedCount = runCounts[scope] ?? 0;
 
   return (
     <div className="kb-activity">
@@ -828,6 +869,7 @@ function AgentsTab({
                     </div>
                     <div className="kb-muted kb-small">
                       {run.session_id ?? run.run_id} · {fmtElapsed(elapsedMs(run.started_at, run.ended_at, now))}
+                      <span> · {runCounts[run.run_id] ?? 0} subagent(s)</span>
                     </div>
                   </div>
                 </li>
@@ -840,18 +882,38 @@ function AgentsTab({
       <section className="kb-activity-body">
         <div className="kb-agents-head">
           <h3>Agents</h3>
-          <div className="kb-view-toggle" role="group" aria-label="Agent view">
-            {AGENT_VIEWS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`kb-view-toggle-btn${view === item.id ? " kb-view-toggle-btn-active" : ""}`}
-                aria-pressed={view === item.id}
-                onClick={() => onViewChange(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
+          <div className="kb-agents-controls">
+            {runs.length > 0 ? (
+              <label className="kb-run-scope">
+                <span className="kb-run-scope-label">Run</span>
+                <select
+                  className="kb-run-scope-select"
+                  aria-label="Run"
+                  value={scope}
+                  onChange={(event) => onScopeChange(event.target.value)}
+                >
+                  <option value={ALL_RUNS}>All runs ({subagentTotal})</option>
+                  {runs.map((run) => (
+                    <option key={run.run_id} value={run.run_id}>
+                      {runOptionLabel(run, runCounts[run.run_id] ?? 0)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            <div className="kb-view-toggle" role="group" aria-label="Agent view">
+              {AGENT_VIEWS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`kb-view-toggle-btn${view === item.id ? " kb-view-toggle-btn-active" : ""}`}
+                  aria-pressed={view === item.id}
+                  onClick={() => onViewChange(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
         {error ? (
@@ -859,28 +921,36 @@ function AgentsTab({
         ) : loading ? (
           <Skeleton lines={6} />
         ) : (
-          <div className="kb-activity-split">
-            {view === "graph" ? (
-              <AgentGraph
-                nodes={nodes}
-                selectedId={selectedNodeId}
-                onSelect={onSelect}
-                now={now}
-                previewId={previewId}
-                onHover={onHover}
-              />
-            ) : (
-              <ActivityTree
-                nodes={nodes}
-                selectedId={selectedNodeId}
-                onSelect={onSelect}
-                now={now}
-                previewId={previewId}
-                onHover={onHover}
-              />
-            )}
-            <Transcript cardId={cardId} node={selectedNode} boardId={boardId} />
-          </div>
+          <>
+            {scope !== ALL_RUNS && selectedCount === 0 ? (
+              <div className="kb-run-scope-empty" role="status">
+                No subagents in this run yet — switch to All runs.
+              </div>
+            ) : null}
+            <div className="kb-activity-split">
+              {view === "graph" ? (
+                <AgentGraph
+                  nodes={nodes}
+                  selectedId={selectedNodeId}
+                  onSelect={onSelect}
+                  now={now}
+                  previewId={previewId}
+                  onHover={onHover}
+                />
+              ) : (
+                <ActivityTree
+                  nodes={nodes}
+                  selectedId={selectedNodeId}
+                  onSelect={onSelect}
+                  now={now}
+                  previewId={previewId}
+                  onHover={onHover}
+                />
+              )}
+              <Transcript cardId={cardId} node={selectedNode} boardId={boardId} />
+            </div>
+          </>
+
         )}
       </section>
     </div>
