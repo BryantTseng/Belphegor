@@ -76,7 +76,12 @@ export function getBoard(boardId: string, signal?: AbortSignal): Promise<BoardDa
 
 export function getCard(cardId: string, signal?: AbortSignal): Promise<CardResponse> {
   const qs = new URLSearchParams({ card_id: cardId });
-  return request<CardResponse>(`/api/kanban/card?${qs.toString()}`, { signal });
+  return request<CardResponse>(`/api/kanban/card?${qs.toString()}`, { signal }).then((res) => ({
+    ...res,
+    // The backend returns `workspace` as a sibling of `card`; fold it into the
+    // card so the drawer can keep reading `card.workspace`.
+    card: { ...res.card, workspace: res.card.workspace ?? res.workspace ?? null },
+  }));
 }
 
 export function createCard(input: NewCardInput): Promise<CardResponse> {
