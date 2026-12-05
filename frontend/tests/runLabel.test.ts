@@ -5,6 +5,7 @@ import {
   MAX_OPTION_LENGTH,
   formatClock,
   formatDuration,
+  formatLiveDuration,
   kindLabel,
   runHeadline,
   runIndexLabel,
@@ -132,6 +133,41 @@ test("runMetaLabel omits missing parts and pluralizes subagents", () => {
     runMetaLabel(makeRun({ started_at: null, git_footer: "branch `feature/x`" }), 4),
     "4 subagents",
   );
+});
+
+test("formatLiveDuration renders seconds, minutes, and hours compactly", () => {
+  assert.equal(formatLiveDuration(45_000), "45s");
+  assert.equal(formatLiveDuration(4 * 60_000 + 32_000), "4m 32s");
+  assert.equal(formatLiveDuration(65 * 60_000), "1h 5m");
+  assert.equal(formatLiveDuration(60 * 60_000), "1h");
+  assert.equal(formatLiveDuration(-5_000), "0s");
+  assert.equal(formatLiveDuration(null), "");
+});
+
+test("runMetaLabel ticks a live run against the supplied clock", () => {
+  const run = makeRun({ status: "running", started_at: localIso(10, 11), ended_at: null });
+  const now = Date.parse(localIso(10, 23)) + 32_000;
+  assert.equal(runMetaLabel(run, 0, now), "10:11–now (12m 32s) · 0 subagents");
+});
+
+test("runMetaLabel clamps a clock before the start to 0s", () => {
+  const run = makeRun({ status: "running", started_at: localIso(10, 11), ended_at: null });
+  const now = Date.parse(localIso(10, 5));
+  assert.equal(runMetaLabel(run, 2, now), "10:11–now (0s) · 2 subagents");
+});
+
+test("runMetaLabel keeps the fixed range for an ended run even with a clock", () => {
+  const run = makeRun({ started_at: localIso(10, 11), ended_at: localIso(10, 23) });
+  const now = Date.parse(localIso(11, 0));
+  assert.equal(runMetaLabel(run, 3, now), "10:11–10:23 (12m) · 3 subagents");
+});
+
+test("runTitle includes the live range and duration", () => {
+  const run = makeRun({ status: "running", started_at: localIso(10, 11), ended_at: null });
+  const now = Date.parse(localIso(10, 23)) + 32_000;
+  const title = runTitle(run, 0, now);
+  assert.equal(title.includes("10:11–now"), true, title);
+  assert.equal(title.includes("(12m 32s)"), true, title);
 });
 
 test("clock, duration, commit, and plural helpers stay compact", () => {
