@@ -4,6 +4,7 @@ import { getActivity, getCard, queryKeys } from "./api";
 import type { ActivityNode, BoardColumn, CardComment, CardDetail } from "./types";
 import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
+import { AgentGraph } from "./AgentGraph";
 import { Transcript } from "./Transcript";
 import {
   EmptyState,
@@ -24,15 +25,33 @@ import {
   safeUrl,
 } from "./utils";
 
-type Tab = "details" | "comments" | "checks" | "files" | "activity";
+type Tab = "details" | "comments" | "checks" | "files" | "agents";
+
+type AgentView = "graph" | "tree";
+
+const AGENT_VIEW_KEY = "kb.kanban.agentView";
 
 const TABS: ReadonlyArray<{ id: Tab; label: string }> = [
   { id: "details", label: "Details" },
   { id: "comments", label: "Comments" },
   { id: "checks", label: "Checks" },
   { id: "files", label: "Files" },
-  { id: "activity", label: "Activity" },
+  { id: "agents", label: "Agents" },
 ];
+
+const AGENT_VIEWS: ReadonlyArray<{ id: AgentView; label: string }> = [
+  { id: "graph", label: "Graph" },
+  { id: "tree", label: "Tree" },
+];
+
+/** Stored preference, defaulting to the graph when storage is unavailable. */
+function readAgentView(): AgentView {
+  try {
+    return window.localStorage.getItem(AGENT_VIEW_KEY) === "tree" ? "tree" : "graph";
+  } catch {
+    return "graph";
+  }
+}
 
 interface Props {
   cardId: string;
@@ -58,10 +77,20 @@ export function CardDrawer({
   notify,
 }: Props) {
   const [tab, setTab] = useState<Tab>("details");
+  const [agentView, setAgentView] = useState<AgentView>(readAgentView);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [commentText, setCommentText] = useState("");
   const closeRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+
+  const selectAgentView = (view: AgentView) => {
+    setAgentView(view);
+    try {
+      window.localStorage.setItem(AGENT_VIEW_KEY, view);
+    } catch {
+      /* storage can be unavailable (private mode); the in-memory choice still works */
+    }
+  };
 
   useEscape(true, onClose);
 
@@ -80,7 +109,7 @@ export function CardDrawer({
   const activityQuery = useQuery({
     queryKey: queryKeys.activity(cardId),
     queryFn: ({ signal }) => getActivity(cardId, signal),
-    enabled: tab === "activity",
+    enabled: tab === "agents",
     refetchInterval: (query) => {
       const data = query.state.data;
       const live =
@@ -93,9 +122,9 @@ export function CardDrawer({
 
   const nodes = useMemo(() => activityQuery.data?.nodes ?? [], [activityQuery.data]);
 
-  // Auto-select the most useful node when the activity tab first loads.
+  // Auto-select the most useful node when the agents tab first loads.
   useEffect(() => {
-    if (tab !== "activity" || selectedNodeId || nodes.length === 0) return;
+    if (tab !== "agents" || selectedNodeId || nodes.length === 0) return;
     const preferred =
       [...nodes].reverse().find((node) => isNodeLive(node)) ?? nodes[nodes.length - 1];
     setSelectedNodeId(preferred?.id ?? null);
@@ -114,10 +143,16 @@ export function CardDrawer({
 
   const card = cardQuery.data?.card;
   const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? null;
+  const wide = tab === "agents" && agentView === "graph";
 
   return (
     <div className="kb-drawer-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className="kb-drawer" role="dialog" aria-modal="true" aria-label={card?.title ?? "Card"}>
+      <aside
+        className={`kb-drawer${wide ? " kb-drawer-wide" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={card?.title ?? "Card"}
+      >
         <header className="kb-drawer-head">
           <div className="kb-drawer-title">
             <div className="kb-drawer-meta">
@@ -194,8 +229,8 @@ export function CardDrawer({
               ) : null}
               {tab === "checks" ? <ChecksTab checklists={card.checklists ?? []} /> : null}
               {tab === "files" ? <FilesTab attachments={card.attachments ?? []} /> : null}
-              {tab === "activity" ? (
-                <ActivityTab
+              {tab === "agents" ? (
+                <AgentsTab
                   cardId={cardId}
                   runs={activityQuery.data?.runs ?? []}
                   nodes={nodes}
@@ -206,6 +241,8 @@ export function CardDrawer({
                   error={activityQuery.error}
                   onRetry={() => void activityQuery.refetch()}
                   boardId={boardId}
+                  view={agentView}
+                  onViewChange={selectAgentView}
                 />
               ) : null}
             </>
@@ -500,7 +537,7 @@ function FilesTab({ attachments }: { attachments: import("./types").Attachment[]
   );
 }
 
-function ActivityTab({
+function AgentsTab({
   cardId,
   runs,
   nodes,
@@ -511,6 +548,8 @@ function ActivityTab({
   error,
   onRetry,
   boardId,
+  view,
+  onViewChange,
 }: {
   cardId: string;
   runs: import("./types").Run[];
@@ -522,6 +561,8 @@ function ActivityTab({
   error: unknown;
   onRetry: () => void;
   boardId: string | null;
+  view: AgentView;
+  onViewChange: (view: AgentView) => void;
 }) {
   const now = useNow(nodes.some((node) => isNodeLive(node)) || runs.some((run) => isRunLive(run.status, run.ended_at)));
 
@@ -556,14 +597,33 @@ function ActivityTab({
       </section>
 
       <section className="kb-activity-body">
-        <h3>Subagents</h3>
+        <div className="kb-agents-head">
+          <h3>Agents</h3>
+          <div className="kb-view-toggle" role="group" aria-label="Agent view">
+            {AGENT_VIEWS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`kb-view-toggle-btn${view === item.id ? " kb-view-toggle-btn-active" : ""}`}
+                aria-pressed={view === item.id}
+                onClick={() => onViewChange(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
         {error ? (
           <ErrorNotice error={error} onRetry={onRetry} />
         ) : loading ? (
           <Skeleton lines={6} />
         ) : (
           <div className="kb-activity-split">
-            <ActivityTree nodes={nodes} selectedId={selectedNodeId} onSelect={onSelect} now={now} />
+            {view === "graph" ? (
+              <AgentGraph nodes={nodes} selectedId={selectedNodeId} onSelect={onSelect} now={now} />
+            ) : (
+              <ActivityTree nodes={nodes} selectedId={selectedNodeId} onSelect={onSelect} now={now} />
+            )}
             <Transcript cardId={cardId} node={selectedNode} boardId={boardId} />
           </div>
         )}

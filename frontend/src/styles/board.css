@@ -1577,6 +1577,163 @@ body[data-page="kanban"] main {
   margin-top: 5px;
 }
 
+/* Agents graph */
+.kb-drawer-wide {
+  width: min(760px, 100vw);
+}
+.kb-agents-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.kb-agents-head h3 {
+  margin: 0;
+  font-size: 0.86rem;
+}
+.kb-view-toggle {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--input);
+}
+.kb-view-toggle-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+  padding: 3px 10px;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.kb-view-toggle-btn:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.kb-view-toggle-btn-active {
+  color: var(--text);
+  background: var(--card);
+  border-color: var(--accent);
+}
+.kb-graph {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.kb-graph-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.kb-graph-zoom {
+  min-width: 42px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.kb-graph-scroll {
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--input);
+  padding: 8px;
+  max-height: 420px;
+  scrollbar-width: thin;
+}
+.kb-graph-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.kb-graph-scroll::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 8px;
+}
+.kb-graph-svg {
+  display: block;
+}
+.kb-graph-edge {
+  stroke: var(--border);
+  stroke-width: 1.5;
+}
+.kb-graph-edge-active {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.kb-graph-node {
+  cursor: pointer;
+}
+.kb-graph-node-rect {
+  fill: var(--card);
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.kb-graph-node:hover .kb-graph-node-rect {
+  stroke: var(--accent);
+}
+.kb-graph-node-live .kb-graph-node-rect {
+  stroke: var(--yellow);
+  fill: rgba(210, 153, 34, 0.12);
+}
+.kb-graph-node-active .kb-graph-node-rect {
+  fill: var(--hover);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.kb-graph-node-title {
+  fill: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.kb-graph-node-meta {
+  fill: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+.kb-graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+.kb-graph-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.kb-graph-empty {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--input);
+  padding: 24px 16px;
+}
+/* SVG groups cannot paint an outline in every browser; restyle the rect. */
+.kb-graph-node:focus-visible {
+  outline: none;
+}
+.kb-graph-node:focus-visible .kb-graph-node-rect {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.kb-drawer .kb-activity-split > .kb-graph {
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .kb-drawer-wide {
+    width: 100vw;
+  }
+  .kb-graph-scroll {
+    max-height: 320px;
+  }
+}
+
 /* Transcript */
 .kb-transcript {
   display: flex;
