@@ -2590,6 +2590,344 @@ body[data-page="kanban"] main {
   }
 }
 
+/* Report slide-over (native report/Q&A panel) --------------------------- */
+.kb-report-panel {
+  position: fixed;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: min(920px, 100vw);
+  z-index: 75;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-right: 1px solid var(--border);
+  box-shadow: 18px 0 50px rgba(0, 0, 0, 0.55);
+  animation: kb-report-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  will-change: transform, opacity;
+}
+@keyframes kb-report-in {
+  from {
+    opacity: 0;
+    transform: translateX(-32px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.kb-report-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.kb-report-head-main {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+.kb-report-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.kb-report-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.kb-report-title {
+  font-size: 1.02rem;
+  line-height: 1.3;
+  margin: 2px 0 0;
+  word-break: break-word;
+}
+.kb-report-badge,
+.kb-report-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.kb-report-pill {
+  background: var(--card);
+  color: var(--muted);
+  font-weight: 500;
+}
+.kb-report-pill-mono {
+  font-family: var(--mono);
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-report-badge-input {
+  background: rgba(210, 153, 34, 0.18);
+  border-color: rgba(210, 153, 34, 0.4);
+  color: #f2c96d;
+}
+.kb-report-badge-done {
+  background: rgba(46, 160, 67, 0.18);
+  border-color: rgba(46, 160, 67, 0.4);
+  color: #6fe387;
+}
+.kb-report-standalone {
+  color: var(--accent);
+  font-size: 0.76rem;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.kb-report-standalone:hover {
+  text-decoration: underline;
+}
+.kb-report-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 20px 40px;
+  min-height: 0;
+}
+.kb-report-flash {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(46, 160, 67, 0.45);
+  background: rgba(46, 160, 67, 0.18);
+  color: #8af09e;
+  font-size: 0.84rem;
+}
+.kb-report-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(280px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.kb-report-main {
+  min-width: 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px 18px;
+  overflow-x: auto;
+}
+.kb-report-main .kb-markdown {
+  font-size: 0.86rem;
+}
+.kb-report-main .kb-markdown h1,
+.kb-report-main .kb-markdown h2 {
+  font-size: 1.1rem;
+  margin: 1rem 0 0.45rem;
+  padding-bottom: 0.2rem;
+  border-bottom: 1px solid var(--border);
+}
+.kb-report-main .kb-markdown h3,
+.kb-report-main .kb-markdown h4 {
+  font-size: 0.98rem;
+  margin: 0.9rem 0 0.35rem;
+}
+.kb-report-main .kb-markdown pre {
+  max-height: 420px;
+  overflow: auto;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.kb-report-main .kb-markdown table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.82rem;
+}
+.kb-report-main .kb-markdown th,
+.kb-report-main .kb-markdown td {
+  border: 1px solid var(--border);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.kb-report-main .kb-markdown th {
+  background: var(--input);
+}
+.kb-report-main .mermaid-wrap {
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  margin: 0.85rem 0;
+  overflow-x: auto;
+}
+.kb-report-main .mermaid-wrap pre.mermaid {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.kb-report-attachments {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.kb-report-attachments h3 {
+  font-size: 0.9rem;
+  margin: 0 0 8px;
+}
+.kb-report-attachment-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+}
+.kb-report-attachment {
+  margin: 0;
+  padding: 8px;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.8rem;
+  word-break: break-word;
+}
+.kb-report-attachment img {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 6px;
+}
+.kb-report-attachment figcaption {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+.kb-report-attachment-file {
+  color: var(--accent);
+  text-decoration: none;
+}
+.kb-report-attachment-file:hover {
+  text-decoration: underline;
+}
+.kb-report-actions {
+  position: sticky;
+  top: 0;
+  min-width: 0;
+}
+.kb-report-action-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+  font-size: 0.84rem;
+}
+.kb-report-action-card h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.kb-report-question {
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+.kb-report-question-title {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-weight: 600;
+}
+.kb-report-question-num {
+  flex: 0 0 auto;
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  display: inline-grid;
+  place-items: center;
+  font-size: 0.76rem;
+}
+.kb-report-options {
+  display: grid;
+  gap: 4px;
+}
+.kb-report-option {
+  display: flex;
+  gap: 7px;
+  align-items: flex-start;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.kb-report-option:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.kb-report-option input {
+  margin-top: 3px;
+}
+.kb-report-option input[type="radio"],
+.kb-report-option input[type="checkbox"] {
+  width: auto;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.kb-report-rec {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(46, 160, 67, 0.2);
+  color: #7ee787;
+  font-size: 0.66rem;
+  font-weight: 600;
+}
+.kb-report-note,
+.kb-report-textarea {
+  width: 100%;
+  background: var(--input);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 0.82rem;
+}
+.kb-report-textarea {
+  resize: vertical;
+}
+.kb-report-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+@media (max-width: 1000px) {
+  .kb-report-panel {
+    width: 100vw;
+  }
+  .kb-report-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kb-report-actions {
+    position: static;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-report-panel {
+    animation: none;
+  }
+}
+
 /* Responsive ------------------------------------------------------------ */
 @media (max-width: 999px) {
   .kb-shell {

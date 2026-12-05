@@ -40,6 +40,9 @@ The console's **Board** page (`/kanban`) is a React + Vite app under `frontend/`
 the bridge's own `/api/kanban/*` endpoints. Build output is committed to
 `console/static/kanban/`, so the bridge serves it with no Node.js at runtime. `/board` still
 proxies the Planka v2 UI. Rebuild with `cd frontend && npm ci && npm run build`.
+The card drawer opens saved agent reports in a native left slide-over panel backed by
+`/api/kanban/report`, and report links inside comments open that panel instead of navigating
+away.
 
 ## Running & Checking
 - **Linux (`systemd`):** `~/.config/systemd/user/kb-agent.service` (`systemctl --user status kb-agent`, `journalctl --user -u kb-agent -f`).

@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ClipboardEvent, DragEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { getActivity, getCard, queryKeys } from "./api";
+import type { ClipboardEvent, DragEvent, MouseEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getActivity, getCard, getReportSummary, queryKeys } from "./api";
 import type { ActivityNode, BoardColumn, CardComment, CardDetail, Run, UploadResponse } from "./types";
 import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
 import { AgentGraph } from "./AgentGraph";
+import { ReportPanel } from "./components/ReportPanel";
 import { Transcript } from "./Transcript";
 import { TranscriptPopover } from "./TranscriptPopover";
 import {
@@ -36,6 +37,7 @@ import {
   isNodeLive,
   isRunLive,
   parseTs,
+  reportLinkTarget,
   safeUrl,
 } from "./utils";
 
@@ -112,8 +114,10 @@ export function CardDrawer({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hovered, setHovered] = useState<{ nodeId: string; anchor: DOMRect } | null>(null);
   const [commentText, setCommentText] = useState("");
+  const [reportCommentId, setReportCommentId] = useState<string | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const queryClient = useQueryClient();
 
   const selectAgentView = (view: AgentView) => {
     setAgentView(view);
@@ -148,6 +152,7 @@ export function CardDrawer({
 
   useEffect(() => {
     closeRef.current?.focus();
+    setReportCommentId(null);
   }, [cardId]);
 
   const cardQuery = useQuery({
@@ -157,6 +162,32 @@ export function CardDrawer({
   });
 
   const active = isActiveHighLevel(cardQuery.data?.card.active ?? null);
+
+  // Report availability drives the drawer's "📊 Report" action and comment links.
+  const reportSummaryQuery = useQuery({
+    queryKey: queryKeys.reportSummary(cardId),
+    queryFn: ({ signal }) => getReportSummary(cardId, signal),
+    retry: false,
+  });
+  const reportSummary = reportSummaryQuery.data?.report ?? null;
+
+  const openReport = (commentId: string | null) => {
+    const id = commentId ?? reportSummary?.comment_id ?? null;
+    if (!id) {
+      notify("No report available", true);
+      return;
+    }
+    setReportCommentId(id);
+  };
+
+  const handleReportChanged = () => {
+    if (reportCommentId) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.report(cardId, reportCommentId) });
+    }
+    void queryClient.invalidateQueries({ queryKey: queryKeys.reportSummary(cardId) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.card(cardId) });
+    void queryClient.invalidateQueries({ queryKey: ["kanban", "board"] });
+  };
 
   const activityQuery = useQuery({
     queryKey: queryKeys.activity(cardId),
@@ -218,13 +249,14 @@ export function CardDrawer({
   const wide = tab === "agents" && agentView === "graph";
 
   return (
-    <div className="kb-drawer-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside
-        className={`kb-drawer${wide ? " kb-drawer-wide" : ""}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={card?.title ?? "Card"}
-      >
+    <>
+      <div className="kb-drawer-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+        <aside
+          className={`kb-drawer${wide ? " kb-drawer-wide" : ""}`}
+          role="dialog"
+          aria-modal="true"
+          aria-label={card?.title ?? "Card"}
+        >
         <header className="kb-drawer-head">
           <div className="kb-drawer-title">
             <div className="kb-drawer-meta">
@@ -243,6 +275,16 @@ export function CardDrawer({
               />
             ) : null}
           </div>
+          {reportSummary ? (
+            <button
+              type="button"
+              className="kb-btn kb-btn-ghost kb-btn-sm"
+              onClick={() => openReport(reportSummary.comment_id)}
+              title="Open the card's saved report"
+            >
+              📊 Report
+            </button>
+          ) : null}
           <button
             type="button"
             ref={closeRef}
@@ -290,6 +332,8 @@ export function CardDrawer({
                   onUpload={onUpload}
                   uploadPending={uploadPending}
                   notify={notify}
+                  summaryCommentId={reportSummary?.comment_id ?? null}
+                  onOpenReport={openReport}
                   onSubmit={async () => {
                     const text = commentText.trim();
                     if (!text || commentPending) return;
@@ -339,7 +383,18 @@ export function CardDrawer({
           anchor={hovered.anchor}
         />
       ) : null}
-    </div>
+      </div>
+      {reportCommentId ? (
+        <ReportPanel
+          key={reportCommentId}
+          cardId={cardId}
+          commentId={reportCommentId}
+          onClose={() => setReportCommentId(null)}
+          onChanged={handleReportChanged}
+          notify={notify}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -549,6 +604,8 @@ function CommentsTab({
   onUpload,
   uploadPending,
   notify,
+  summaryCommentId,
+  onOpenReport,
 }: {
   cardId: string;
   comments: CardComment[];
@@ -559,6 +616,8 @@ function CommentsTab({
   onUpload: (cardId: string, file: File) => Promise<UploadResponse>;
   uploadPending: boolean;
   notify: (text: string, error?: boolean) => void;
+  summaryCommentId: string | null;
+  onOpenReport: (commentId: string | null) => void;
 }) {
   // Backend keeps comments oldest → newest; the drawer reads newest first.
   const ordered = useMemo(() => [...comments].reverse(), [comments]);
@@ -652,6 +711,23 @@ function CommentsTab({
 
   const isFileDrag = (event: DragEvent<HTMLFormElement>) =>
     Array.from(event.dataTransfer?.types ?? []).includes("Files");
+
+  // Report links inside comments open the native panel instead of a new page.
+  const handleBodyClick = (event: MouseEvent<HTMLDivElement>) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const anchor = target.closest("a");
+    if (!anchor) return;
+    const link = reportLinkTarget(anchor.getAttribute("href"));
+    if (!link) return;
+    event.preventDefault();
+    const commentId = link.commentId ?? summaryCommentId;
+    if (!commentId) {
+      notify("No report available", true);
+      return;
+    }
+    onOpenReport(commentId);
+  };
 
   return (
     <div className="kb-comments">
@@ -766,7 +842,7 @@ function CommentsTab({
                       </time>
                     ) : null}
                   </div>
-                  <div className="kb-comment-body">
+                  <div className="kb-comment-body" onClick={handleBodyClick}>
                     <SafeHtml html={comment.body_html} text={comment.body_text} />
                   </div>
                 </div>

@@ -531,6 +531,30 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._kanban_error(e)
             return self._send_attachment(data, content_type, filename, inline=inline)
+        if path == "/api/kanban/report":
+            qs = urllib.parse.parse_qs(parsed.query)
+            card_id = (qs.get("card_id") or [""])[0].strip()
+            comment_id = (qs.get("comment_id") or [""])[0].strip()
+            try:
+                if comment_id:
+                    report = reports.report_detail(card_id, comment_id)
+                    return self._send_json(
+                        200,
+                        {
+                            "report": report,
+                            "url": reports.report_url(card_id, comment_id),
+                        },
+                    )
+                return self._send_json(
+                    200, {"report": reports.report_summary(card_id)}
+                )
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                log.exception("kanban report failed")
+                return self._send_json(500, {"error": str(e)})
         self.send_response(404)
         self.end_headers()
 
@@ -692,6 +716,36 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"error": str(e)})
             except Exception as e:
                 log.exception("delete task dir failed")
+                return self._send_json(500, {"error": str(e)})
+        if path == "/api/kanban/report":
+            if self._cross_origin_write():
+                return self._send_json(403, {"error": "cross-origin writes are not allowed"})
+            try:
+                data = self._read_json_body()
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            if not isinstance(data, dict):
+                return self._send_json(400, {"error": "Expected JSON object"})
+            try:
+                card_id = str(data.get("card_id") or "").strip()
+                comment_id = str(data.get("comment_id") or "").strip()
+                action = str(data.get("action") or "").strip()
+                report = reports.report_detail(card_id, comment_id)
+                form = reports.build_qa_form(
+                    action, data.get("answers"), data.get("reply_text")
+                )
+                status, message = reports.apply_report_action(
+                    report, action, form, still_open=report["still_open"]
+                )
+                if status == 409:
+                    return self._send_json(409, {"error": message})
+                return self._send_json(200, {"ok": True, "flash": message})
+            except LookupError as e:
+                return self._send_json(404, {"error": str(e)})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                log.exception("kanban report action failed")
                 return self._send_json(500, {"error": str(e)})
         if path == "/api/kanban/attachments":
             if self._cross_origin_write():

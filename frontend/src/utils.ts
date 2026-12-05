@@ -189,6 +189,34 @@ export function safeUrl(raw: string | null | undefined): string | null {
 }
 
 /**
+ * Recognize a standalone `/report?...` link and return its comment id.
+ *
+ * Report links in comments may be relative (`/report?t=…&c=…&s=…`) or
+ * absolute against the configured public host. Anything else (other paths,
+ * other schemes, non-http hosts) is rejected so the drawer never intercepts
+ * ordinary links.
+ */
+export function reportLinkTarget(
+  rawHref: string | null | undefined,
+): { commentId: string | null } | null {
+  if (!rawHref) return null;
+  const base =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "http://localhost";
+  let url: URL;
+  try {
+    url = new URL(rawHref, base);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.pathname !== "/report") return null;
+  const commentId = url.searchParams.get("c");
+  return { commentId: commentId && commentId.trim() ? commentId : null };
+}
+
+/**
  * Canonical Planka v2 label palette (all 42 server-defined colors).
  * Keys are matched case-insensitively; values are lowercase `#rrggbb`.
  * `silver-glint` and `pirate-gold` are solid stand-ins for Planka's gradients.

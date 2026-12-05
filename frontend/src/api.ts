@@ -5,6 +5,10 @@ import type {
   CardComment,
   CardResponse,
   NewCardInput,
+  ReportActionInput,
+  ReportActionResponse,
+  ReportResponse,
+  ReportSummaryResponse,
   TranscriptResponse,
   UploadResponse,
 } from "./types";
@@ -147,6 +151,32 @@ export function getActivity(cardId: string, signal?: AbortSignal): Promise<Activ
   return request<ActivityResponse>(`/api/kanban/activity?${qs.toString()}`, { signal });
 }
 
+/** Latest report pointer for a card (or `report: null` when it has none). */
+export function getReportSummary(
+  cardId: string,
+  signal?: AbortSignal,
+): Promise<ReportSummaryResponse> {
+  const qs = new URLSearchParams({ card_id: cardId });
+  return request<ReportSummaryResponse>(`/api/kanban/report?${qs.toString()}`, { signal });
+}
+
+export function getReport(
+  cardId: string,
+  commentId: string,
+  signal?: AbortSignal,
+): Promise<ReportResponse> {
+  const qs = new URLSearchParams({ card_id: cardId, comment_id: commentId });
+  return request<ReportResponse>(`/api/kanban/report?${qs.toString()}`, { signal });
+}
+
+/** Submit a report review action (answers, defaults, reply, audit or done). */
+export function submitReport(input: ReportActionInput): Promise<ReportActionResponse> {
+  return request<ReportActionResponse>("/api/kanban/report", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
 export function getTranscript(
   cardId: string,
   nodeId: string,
@@ -172,4 +202,7 @@ export const queryKeys = {
   activity: (cardId: string) => ["kanban", "activity", cardId] as const,
   transcript: (cardId: string, nodeId: string) =>
     ["kanban", "transcript", cardId, nodeId] as const,
+  reportSummary: (cardId: string) => ["kanban", "report", "summary", cardId] as const,
+  report: (cardId: string, commentId: string) =>
+    ["kanban", "report", cardId, commentId] as const,
 };
