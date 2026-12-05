@@ -251,6 +251,97 @@ class ReportUiTests(unittest.TestCase):
         self.assertNotIn("<img", out)
         self.assertIn("![x](/a.png)", out)
 
+    def test_markdown_to_html_autolinks_bare_pr_announcement(self):
+        url = "https://github.com/BryantTseng/kanban-agent/pull/39"
+        out = report_ui.markdown_to_html(f"🔗 Pull request: {url}")
+        self.assertIn(
+            f'<a href="{url}" target="_blank" rel="noopener">{url}</a>',
+            out,
+        )
+
+    def test_markdown_to_html_autolink_escapes_query_string(self):
+        out = report_ui.markdown_to_html("https://x.example/p?b=1&c=2")
+        self.assertIn('href="https://x.example/p?b=1&amp;c=2"', out)
+        self.assertIn(">https://x.example/p?b=1&amp;c=2</a>", out)
+
+    def test_markdown_to_html_autolink_skips_code_links_and_images(self):
+        code = report_ui.markdown_to_html("`https://x.example`")
+        self.assertNotIn("<a ", code)
+        self.assertIn("https://x.example", code)
+
+        link = report_ui.markdown_to_html("[label](https://x.example)")
+        self.assertEqual(link.count("<a "), 1)
+        self.assertIn(">label</a>", link)
+        self.assertNotIn(">https://x.example</a>", link)
+
+        image = report_ui.markdown_to_html("![alt](https://cdn.example/x.png)")
+        self.assertIn("<img", image)
+        self.assertNotIn("<a ", image)
+
+    def test_markdown_to_html_autolink_keeps_emphasis_wrappers(self):
+        bold = report_ui.markdown_to_html("**https://x.example**")
+        self.assertIn("<strong><a ", bold)
+        self.assertIn("</a></strong>", bold)
+
+        italic = report_ui.markdown_to_html("*https://x.example*")
+        self.assertIn("<em><a ", italic)
+        self.assertIn("</a></em>", italic)
+
+    def test_markdown_to_html_autolink_trims_trailing_punctuation(self):
+        out = report_ui.markdown_to_html("https://x.example/a).")
+        self.assertIn(
+            '<a href="https://x.example/a" target="_blank" rel="noopener">'
+            "https://x.example/a</a>).",
+            out,
+        )
+
+        out = report_ui.markdown_to_html(
+            "https://x.example/a, https://x.example/b; https://x.example/c."
+        )
+        self.assertIn(">https://x.example/a</a>, ", out)
+        self.assertIn(">https://x.example/b</a>; ", out)
+        self.assertIn(">https://x.example/c</a>.</p>", out)
+
+    def test_markdown_to_html_autolink_preserves_balanced_parens(self):
+        out = report_ui.markdown_to_html("https://en.wikipedia.org/wiki/Foo_(bar).")
+        self.assertIn(
+            'href="https://en.wikipedia.org/wiki/Foo_(bar)"',
+            out,
+        )
+        self.assertIn(">https://en.wikipedia.org/wiki/Foo_(bar)</a>.", out)
+
+    def test_markdown_to_html_autolink_rejects_unsafe_or_hostless_urls(self):
+        for raw in (
+            "javascript:alert(1)",
+            "data:text/html,<b>x</b>",
+            "file:///etc/passwd",
+            "//evil.example/x",
+            "https://",
+            "https:///nohost",
+        ):
+            with self.subTest(raw=raw):
+                out = report_ui.markdown_to_html(raw)
+                self.assertNotIn("<a ", out)
+
+    def test_markdown_to_html_autolink_escapes_script_and_attributes(self):
+        out = report_ui.markdown_to_html(
+            "https://x.example/<script>alert(1)</script>"
+        )
+        self.assertNotIn("<script>", out)
+        self.assertIn("&lt;script&gt;", out)
+        self.assertEqual(out.count("<a "), 1)
+
+        injected = report_ui.markdown_to_html(
+            'https://x.example/foo" onmouseover="alert(1)'
+        )
+        self.assertEqual(injected.count("<a "), 1)
+        self.assertIn(
+            '<a href="https://x.example/foo" target="_blank" rel="noopener">'
+            "https://x.example/foo</a>",
+            injected,
+        )
+        self.assertNotIn(' onmouseover="alert', injected)
+
     @staticmethod
     def _diagram_src(out: str) -> str | None:
         m = re.search(r'src="(data:image/svg\+xml;base64,[^"]+)"', out)

@@ -173,6 +173,38 @@ _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
 
+# Bare http(s) URLs are autolinked only after code spans, images, and explicit
+# ``[label](url)`` links have been stashed as tokens, so none of those render
+# twice. The character class deliberately excludes quotes, angle brackets, and
+# Markdown emphasis/bracket characters; escaping only happens on the trimmed
+# URL, before it is stashed, preserving the escape-first XSS model.
+_AUTOLINK_RE = re.compile(r"https?://[^\s<>\"'`*|\[\]]+", re.I)
+_AUTOLINK_HOST_RE = re.compile(r"^https?://[^/\s?#]+", re.I)
+_AUTOLINK_TRAILING_PUNCT = ".,;:!?"
+_AUTOLINK_BRACKET_PAIRS = {")": "(", "]": "[", "}": "{"}
+
+
+def _trim_autolink(url: str) -> tuple[str, str]:
+    """Split sentence punctuation and unmatched closing brackets off a URL.
+
+    Balanced closers stay inside the URL so ``…/Foo_(bar)`` renders intact,
+    while ``…/foo).`` leaves ``).`` outside the generated anchor. Returns the
+    trimmed URL plus the trailing text to re-emit verbatim.
+    """
+    trimmed = url
+    suffix = ""
+    while trimmed:
+        ch = trimmed[-1]
+        if ch in _AUTOLINK_TRAILING_PUNCT:
+            trimmed, suffix = trimmed[:-1], ch + suffix
+            continue
+        opener = _AUTOLINK_BRACKET_PAIRS.get(ch)
+        if opener is not None and trimmed.count(ch) > trimmed.count(opener):
+            trimmed, suffix = trimmed[:-1], ch + suffix
+            continue
+        break
+    return trimmed, suffix
+
 # Fenced ```svg / ```diagram-design blocks are rasterized into
 # ``data:image/svg+xml;base64,…`` URIs and rendered via ``<img>``. An SVG loaded
 # through ``<img>`` runs in secure static mode (no scripts, no external fetches)
@@ -320,12 +352,23 @@ def _render_inline(text: str) -> str:
             'loading="lazy" decoding="async" referrerpolicy="no-referrer">'
         )
 
+    def _autolink_sub(m: re.Match) -> str:
+        url, suffix = _trim_autolink(m.group(0))
+        if not _AUTOLINK_HOST_RE.match(url):
+            return m.group(0)
+        escaped = html.escape(url, quote=True)
+        return _stash(
+            f'<a href="{escaped}" target="_blank" rel="noopener">{escaped}</a>'
+        ) + suffix
+
     # Code spans first (so markdown syntax inside backticks stays literal),
     # then images, then links (an image's ``[alt](src)`` would otherwise be
-    # consumed as a link).
+    # consumed as a link), then bare URLs. Stashing each construct before the
+    # next pass means an autolink never wraps already-rendered markup.
     work = _INLINE_CODE_RE.sub(_code_sub, text)
     work = _INLINE_IMAGE_RE.sub(_image_sub, work)
     work = _INLINE_LINK_RE.sub(_link_sub, work)
+    work = _AUTOLINK_RE.sub(_autolink_sub, work)
     work = html.escape(work)
     work = _BOLD_RE.sub(r"<strong>\1</strong>", work)
     work = _ITALIC_RE.sub(r"<em>\1</em>", work)
