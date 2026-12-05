@@ -137,6 +137,7 @@ function GraphSvg(props: {
           return (
             <g
               key={positioned.node.id}
+              data-node-id={positioned.node.id}
               className={classes}
               transform={`translate(${positioned.x} ${positioned.y})`}
               role="button"
@@ -232,7 +233,7 @@ export function AgentGraph(props: {
   const expandButtonRef = useRef<HTMLButtonElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const wasExpandedRef = useRef(false);
-  const skipFocusRestoreRef = useRef(false);
+  const pendingFocusNodeRef = useRef<string | null>(null);
 
   const fitToWidth = useCallback(() => {
     const element = scrollRef.current;
@@ -299,14 +300,29 @@ export function AgentGraph(props: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [expanded]);
 
-  // Focus the close button on open, then hand focus back to Expand on close.
-  // Selecting a node is an explicit choice of focus target, so it skips restore.
+  // Focus the close button on open, then hand focus back on close. Selecting a
+  // node moves focus to its inline counterpart; other dismissals use Expand.
   useEffect(() => {
     if (expanded) {
       closeButtonRef.current?.focus();
     } else if (wasExpandedRef.current) {
-      if (skipFocusRestoreRef.current) {
-        skipFocusRestoreRef.current = false;
+      const pendingId = pendingFocusNodeRef.current;
+      pendingFocusNodeRef.current = null;
+      let target: SVGGElement | null = null;
+      if (pendingId !== null) {
+        const container = scrollRef.current;
+        const nodes = container?.querySelectorAll<SVGGElement>("[data-node-id]");
+        if (nodes) {
+          for (const node of nodes) {
+            if (node.getAttribute("data-node-id") === pendingId) {
+              target = node;
+              break;
+            }
+          }
+        }
+      }
+      if (target) {
+        target.focus();
       } else {
         expandButtonRef.current?.focus();
       }
@@ -342,8 +358,8 @@ export function AgentGraph(props: {
   }
 
   const selectExpanded = (nodeId: string) => {
+    pendingFocusNodeRef.current = nodeId;
     onSelect(nodeId);
-    skipFocusRestoreRef.current = true;
     setExpanded(false);
   };
 
