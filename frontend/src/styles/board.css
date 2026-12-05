@@ -2041,16 +2041,20 @@ body[data-page="kanban"] main {
   max-height: none;
   overflow: auto;
 }
+.kb-graph-overlay-foot {
+  padding: 10px 20px;
+  border-top: 1px solid var(--border);
+}
 
 @media (max-width: 720px) {
   .kb-drawer-wide {
     width: 100vw;
   }
-  .kb-graph-scroll {
+  /* The expanded scroll keeps max-height: none from its base rule above. */
+  .kb-graph-scroll:not(.kb-graph-scroll-expanded) {
     max-height: 320px;
   }
   .kb-graph-scroll-expanded {
-    max-height: none;
     padding: 6px;
   }
   .kb-graph-overlay-backdrop {
@@ -2064,6 +2068,9 @@ body[data-page="kanban"] main {
   }
   .kb-graph-overlay-body {
     padding: 0 8px 8px;
+  }
+  .kb-graph-overlay-foot {
+    padding: 8px 12px;
   }
 }
 

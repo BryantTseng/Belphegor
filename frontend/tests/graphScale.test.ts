@@ -149,4 +149,29 @@ test("results are always finite numbers, never NaN or Infinity", () => {
     assert.equal(Number.isFinite(value), true);
     assert.equal(Number.isNaN(value), false);
   }
+
+  const degenerate = [
+    fitScale({ availableWidth: Number.NaN, contentWidth: 400 }),
+    fitScale({ availableWidth: 400, contentWidth: Number.NaN }),
+    fitScale({ availableWidth: Number.POSITIVE_INFINITY, contentWidth: 400 }),
+    fitScale({ availableWidth: 400, contentWidth: Number.POSITIVE_INFINITY }),
+    fitScale({ availableWidth: Number.NEGATIVE_INFINITY, contentWidth: 400 }),
+    fitScale({ availableWidth: 400, contentWidth: Number.NEGATIVE_INFINITY }),
+    fitScale({
+      availableWidth: 800,
+      contentWidth: 400,
+      availableHeight: Number.NaN,
+      contentHeight: 400,
+    }),
+    fitScale({
+      availableWidth: 800,
+      contentWidth: 400,
+      availableHeight: Number.POSITIVE_INFINITY,
+      contentHeight: 400,
+    }),
+  ];
+
+  for (const value of degenerate) {
+    assert.equal(value, 1);
+  }
 });

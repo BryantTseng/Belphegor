@@ -186,6 +186,29 @@ function GraphSvg(props: {
   );
 }
 
+function GraphLegend() {
+  return (
+    <div className="kb-graph-legend" aria-label="Graph legend">
+      <span className="kb-graph-legend-item">
+        <span className="kb-dot kb-dot-live" aria-hidden="true" />
+        Live
+      </span>
+      <span className="kb-graph-legend-item">
+        <span className="kb-dot kb-dot-ok" aria-hidden="true" />
+        Done
+      </span>
+      <span className="kb-graph-legend-item">
+        <span className="kb-dot kb-dot-error" aria-hidden="true" />
+        Failed
+      </span>
+      <span className="kb-graph-legend-item">
+        <span className="kb-dot kb-dot-idle" aria-hidden="true" />
+        Idle
+      </span>
+    </div>
+  );
+}
+
 export function AgentGraph(props: {
   nodes: ActivityNode[];
   selectedId: string | null;
@@ -209,6 +232,7 @@ export function AgentGraph(props: {
   const expandButtonRef = useRef<HTMLButtonElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const wasExpandedRef = useRef(false);
+  const skipFocusRestoreRef = useRef(false);
 
   const fitToWidth = useCallback(() => {
     const element = scrollRef.current;
@@ -261,12 +285,31 @@ export function AgentGraph(props: {
 
   useEscape(expanded, () => setExpanded(false));
 
+  // Cmd/Ctrl+K opens BoardPage's command palette; dismiss the overlay so it is
+  // not opened invisibly beneath it. BoardPage must still receive the key.
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const mod = event.metaKey || event.ctrlKey;
+      if (mod && !event.altKey && event.key.toLowerCase() === "k") {
+        setExpanded(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [expanded]);
+
   // Focus the close button on open, then hand focus back to Expand on close.
+  // Selecting a node is an explicit choice of focus target, so it skips restore.
   useEffect(() => {
     if (expanded) {
       closeButtonRef.current?.focus();
     } else if (wasExpandedRef.current) {
-      expandButtonRef.current?.focus();
+      if (skipFocusRestoreRef.current) {
+        skipFocusRestoreRef.current = false;
+      } else {
+        expandButtonRef.current?.focus();
+      }
     }
     wasExpandedRef.current = expanded;
   }, [expanded]);
@@ -300,6 +343,7 @@ export function AgentGraph(props: {
 
   const selectExpanded = (nodeId: string) => {
     onSelect(nodeId);
+    skipFocusRestoreRef.current = true;
     setExpanded(false);
   };
 
@@ -351,6 +395,9 @@ export function AgentGraph(props: {
                 />
               </div>
             </div>
+            <div className="kb-graph-overlay-foot">
+              <GraphLegend />
+            </div>
           </div>
         </div>,
         document.body,
@@ -364,13 +411,16 @@ export function AgentGraph(props: {
           ref={expandButtonRef}
           type="button"
           className="kb-btn kb-btn-sm"
-          onClick={() => setExpanded(true)}
+          onClick={() => {
+            onHover?.(null);
+            setExpanded(true);
+          }}
         >
           ⤢ Expand
         </button>
       </div>
 
-      <div className="kb-graph-scroll" ref={scrollRef} style={{ overflow: "auto" }}>
+      <div className="kb-graph-scroll" ref={scrollRef}>
         <GraphSvg
           layout={layout}
           latest={latest}
@@ -383,24 +433,7 @@ export function AgentGraph(props: {
         />
       </div>
 
-      <div className="kb-graph-legend" aria-label="Graph legend">
-        <span className="kb-graph-legend-item">
-          <span className="kb-dot kb-dot-live" aria-hidden="true" />
-          Live
-        </span>
-        <span className="kb-graph-legend-item">
-          <span className="kb-dot kb-dot-ok" aria-hidden="true" />
-          Done
-        </span>
-        <span className="kb-graph-legend-item">
-          <span className="kb-dot kb-dot-error" aria-hidden="true" />
-          Failed
-        </span>
-        <span className="kb-graph-legend-item">
-          <span className="kb-dot kb-dot-idle" aria-hidden="true" />
-          Idle
-        </span>
-      </div>
+      <GraphLegend />
 
       {overlay}
     </div>
