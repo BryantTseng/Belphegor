@@ -67,6 +67,10 @@ export interface CardComment {
   is_bot?: boolean;
   body_text?: string | null;
   body_html?: string | null;
+  /** Planka ISO creation timestamp; absent on older backend responses. */
+  created_at?: string | null;
+  /** True for the configured board user; null when the backend cannot resolve it. */
+  is_self?: boolean | null;
 }
 
 export interface ChecklistItem {

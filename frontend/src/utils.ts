@@ -68,6 +68,28 @@ export function parseTs(ts: string | null | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+/** Compact relative timestamp for comment headers ("just now", "5m ago", …). */
+export function fmtRelative(ts: string | null | undefined, now: number = Date.now()): string {
+  const ms = parseTs(ts);
+  if (ms == null) return "";
+  const seconds = Math.floor(Math.max(0, now - ms) / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  const date = new Date(ms);
+  const sameYear = date.getFullYear() === new Date(now).getFullYear();
+  return date.toLocaleDateString(
+    [],
+    sameYear
+      ? { month: "short", day: "numeric" }
+      : { year: "numeric", month: "short", day: "numeric" },
+  );
+}
+
 export function elapsedMs(
   start: string | null | undefined,
   end: string | null | undefined,

@@ -86,6 +86,8 @@ class TestPlankaBoardSnapshot(unittest.TestCase):
 
 class TestPlankaCardDetail(unittest.TestCase):
     def _fake_api(self, method, path, payload=None, *, api_key=None):
+        if path == "/users/me":
+            return {"item": {"username": "bryant"}}
         if path == "/cards/c1":
             return {
                 "item": {
@@ -144,8 +146,15 @@ class TestPlankaCardDetail(unittest.TestCase):
         self.assertEqual(card["body_html"], "<p>Body</p>")
 
         self.assertEqual(len(card["comments"]), 2)
-        self.assertTrue(card["comments"][0]["is_bot"])
-        self.assertFalse(card["comments"][1]["is_bot"])
+        bridge, bryant = card["comments"]
+        self.assertTrue(bridge["is_bot"])
+        self.assertFalse(bridge["is_self"])
+        self.assertEqual(bridge["author"], "bridge")
+        self.assertEqual(bridge["created_at"], "2026-01-01")
+        self.assertFalse(bryant["is_bot"])
+        self.assertTrue(bryant["is_self"])
+        self.assertEqual(bryant["author"], "bryant")
+        self.assertEqual(bryant["created_at"], "2026-01-02")
         html = card["comments"][0]["body_html"]
         self.assertIn("<strong>hi</strong>", html)
         self.assertNotIn("<script>", html)
@@ -175,6 +184,25 @@ class TestPlankaCardDetail(unittest.TestCase):
                 }
             ],
         )
+
+    def test_card_detail_tolerates_users_me_failure_and_nulls_is_self(self):
+        board = _board()
+
+        def failing_api(method, path, payload=None, *, api_key=None):
+            if path == "/users/me":
+                raise RuntimeError("users/me unavailable")
+            return self._fake_api(method, path, payload, api_key=api_key)
+
+        board._api = failing_api  # type: ignore[method-assign]
+
+        detail = board.card_detail("c1")
+
+        comments = detail["card"]["comments"]
+        self.assertEqual(len(comments), 2)
+        self.assertEqual([c["is_self"] for c in comments], [None, None])
+        # is_bot still resolves independently of the viewer-username lookup.
+        self.assertTrue(comments[0]["is_bot"])
+        self.assertFalse(comments[1]["is_bot"])
 
     def _fake_api_with_attachment(self, att_data):
         def fake_api(method, path, payload=None, *, api_key=None):

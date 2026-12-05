@@ -92,6 +92,7 @@ class Comment:
     body_text: str
     body_raw: str = ""
     author_username: str = ""
+    created_at: str = ""
 
 
 @dataclass

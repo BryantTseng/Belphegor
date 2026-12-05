@@ -1383,6 +1383,10 @@ body[data-page="kanban"] main {
   display: grid;
   gap: 14px;
   max-width: 100%;
+  /* Scoped agent accent so the chat bubbles need no global token changes. */
+  --kb-comment-agent: #a78bfa;
+  --kb-comment-agent-bg: rgba(167, 139, 250, 0.1);
+  --kb-comment-agent-border: rgba(167, 139, 250, 0.38);
 }
 .kb-composer {
   display: grid;
@@ -1456,20 +1460,108 @@ body[data-page="kanban"] main {
   gap: 10px;
 }
 .kb-comment {
-  background: var(--card);
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.kb-comment--self {
+  flex-direction: row-reverse;
+  justify-content: flex-end;
+}
+.kb-comment--agent,
+.kb-comment--other {
+  justify-content: flex-start;
+}
+.kb-comment-avatar {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
+  background: var(--input);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
+.kb-comment--agent .kb-comment-avatar {
+  border-color: var(--kb-comment-agent-border);
+  background: var(--kb-comment-agent-bg);
+  color: var(--kb-comment-agent);
+}
+.kb-comment-bubble {
+  max-width: min(86%, 680px);
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+  background: var(--card);
+}
+.kb-comment--self .kb-comment-bubble {
+  border-bottom-right-radius: 4px;
+}
+.kb-comment--agent .kb-comment-bubble,
+.kb-comment--other .kb-comment-bubble {
+  border-bottom-left-radius: 4px;
+}
+.kb-comment--agent .kb-comment-bubble {
+  background: var(--kb-comment-agent-bg);
+  border-color: var(--kb-comment-agent-border);
 }
 .kb-comment-head {
   display: flex;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 6px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
 }
 .kb-comment-author {
-  font-size: 0.8rem;
+  font-size: 0.86rem;
   font-weight: 600;
+  color: var(--text);
+}
+.kb-comment--agent .kb-comment-author {
+  color: var(--kb-comment-agent);
+}
+.kb-comment-role {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--input);
+  color: var(--muted);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+.kb-comment--agent .kb-comment-role {
+  border-color: var(--kb-comment-agent-border);
+  background: var(--kb-comment-agent-bg);
+  color: var(--kb-comment-agent);
+}
+.kb-comment-time {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+.kb-comment-body {
+  min-width: 0;
+}
+.kb-comment-body .kb-markdown pre {
+  max-width: 100%;
+  overflow: auto;
+}
+@media (max-width: 640px) {
+  .kb-comment-bubble {
+    max-width: 92%;
+  }
 }
 
 /* Checks / files */
@@ -2198,9 +2290,6 @@ body[data-page="kanban"] main {
 }
 .kb-composer-actions {
   font-size: 0.8rem;
-}
-.kb-comment-author {
-  font-size: 0.86rem;
 }
 .kb-checklist li,
 .kb-files li {

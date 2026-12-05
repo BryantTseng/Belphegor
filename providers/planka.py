@@ -187,6 +187,8 @@ class PlankaBoard(BoardProvider):
         self.bot_marker = bot_marker
         self.reconcile_interval = reconcile_interval
         self._bot_user_id: str | None = None
+        self._self_username: str | None = None
+        self._self_username_resolved = False
 
     @classmethod
     def from_env(cls, env: dict[str, str]) -> "PlankaBoard":
@@ -246,6 +248,24 @@ class PlankaBoard(BoardProvider):
             log.warning("could not resolve Planka bot user ID", exc_info=True)
         return self._bot_user_id
 
+    def _resolve_self_username(self) -> str | None:
+        """Return the human/admin username for the default API key, cached.
+
+        Returns None when the lookup is unavailable (e.g. a minimal Planka token),
+        warning once so card details still load and the UI can fall back to `!is_bot`.
+        """
+        if self._self_username_resolved:
+            return self._self_username
+        self._self_username_resolved = True
+        try:
+            data = self._api("GET", "/users/me") or {}
+            username = (data.get("item") or {}).get("username")
+            if username:
+                self._self_username = str(username)
+        except Exception:
+            log.warning("could not resolve Planka viewer username", exc_info=True)
+        return self._self_username
+
     def _get_board_bundle(self, board_id: str) -> dict:
         return self._api("GET", f"/boards/{board_id}") or {}
 
@@ -300,6 +320,7 @@ class PlankaBoard(BoardProvider):
             body_text=text,
             body_raw=text,
             author_username=username,
+            created_at=str(raw.get("createdAt") or ""),
         )
 
     # ---------- BoardProvider methods ----------
@@ -507,6 +528,7 @@ class PlankaBoard(BoardProvider):
             body_text=(raw.get("text") or "").strip(),
             body_raw=(raw.get("text") or "").strip(),
             author_username=self.bot_username if self.bot_api_key else "",
+            created_at=str(raw.get("createdAt") or ""),
         )
 
     def edit_comment(self, task_id: str, comment_id: str, md_text: str) -> None:
@@ -1101,15 +1123,23 @@ class PlankaBoard(BoardProvider):
         )
 
         comments: list[dict[str, Any]] = []
+        self_username = self._resolve_self_username()
         try:
             for c in self.get_comments(tid):
+                is_bot = bool(self.is_from_bot(c))
                 comments.append(
                     {
                         "id": c.id,
                         "author": c.author_username,
-                        "is_bot": bool(self.is_from_bot(c)),
+                        "is_bot": is_bot,
+                        "is_self": (
+                            c.author_username == self_username
+                            if self_username and c.author_username
+                            else None
+                        ),
                         "body_text": c.body_text,
                         "body_html": markdown_to_html(c.body_text) if markdown_to_html else "",
+                        "created_at": c.created_at,
                     }
                 )
         except Exception:

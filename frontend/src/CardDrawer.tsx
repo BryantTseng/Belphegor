@@ -20,9 +20,11 @@ import {
   elapsedMs,
   fmtBytes,
   fmtElapsed,
+  fmtRelative,
   isActiveHighLevel,
   isNodeLive,
   isRunLive,
+  parseTs,
   safeUrl,
 } from "./utils";
 
@@ -452,6 +454,19 @@ function uploadMarkdown(attachment: UploadResponse["attachment"]): string {
     : `[${name}](/api/kanban/attachment?id=${id})`;
 }
 
+/** Author initial shown in a comment avatar, or "?" when the name is missing. */
+function commentInitial(author: string | null | undefined): string {
+  const name = (author ?? "").trim();
+  return name ? name.charAt(0).toUpperCase() : "?";
+}
+
+/** Who wrote a comment: `is_self` wins, otherwise fall back to the legacy `is_bot` flag. */
+function commentRole(comment: CardComment): { isSelf: boolean; isAgent: boolean; label: string } {
+  const isSelf = comment.is_self ?? !comment.is_bot;
+  const isAgent = Boolean(comment.is_bot) && !isSelf;
+  return { isSelf, isAgent, label: isAgent ? "Agent" : isSelf ? "You" : "Human" };
+}
+
 function CommentsTab({
   cardId,
   comments,
@@ -656,15 +671,36 @@ function CommentsTab({
         <EmptyState>No comments yet.</EmptyState>
       ) : (
         <ul className="kb-comment-list">
-          {ordered.map((comment) => (
-            <li key={comment.id} className="kb-comment">
-              <div className="kb-comment-head">
-                <span className="kb-comment-author">{comment.author ?? "Unknown"}</span>
-                {comment.is_bot ? <span className="kb-badge">bot</span> : null}
-              </div>
-              <SafeHtml html={comment.body_html} text={comment.body_text} />
-            </li>
-          ))}
+          {ordered.map((comment) => {
+            const { isSelf, isAgent, label } = commentRole(comment);
+            const variant = isAgent ? "agent" : isSelf ? "self" : "other";
+            const createdMs = parseTs(comment.created_at);
+            return (
+              <li key={comment.id} className={`kb-comment kb-comment--${variant}`}>
+                <span className="kb-comment-avatar" aria-hidden="true">
+                  {isAgent ? "🤖" : commentInitial(comment.author)}
+                </span>
+                <div className="kb-comment-bubble">
+                  <div className="kb-comment-head">
+                    <span className="kb-comment-author">{comment.author ?? "Unknown"}</span>
+                    <span className="kb-comment-role">{label}</span>
+                    {createdMs != null ? (
+                      <time
+                        className="kb-comment-time"
+                        dateTime={comment.created_at ?? undefined}
+                        title={new Date(createdMs).toLocaleString()}
+                      >
+                        {fmtRelative(comment.created_at)}
+                      </time>
+                    ) : null}
+                  </div>
+                  <div className="kb-comment-body">
+                    <SafeHtml html={comment.body_html} text={comment.body_text} />
+                  </div>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
