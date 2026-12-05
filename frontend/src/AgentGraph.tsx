@@ -82,7 +82,11 @@ export function AgentGraph(props: {
   now: number;
   className?: string;
   previewId?: string | null;
-  onHover?: (nodeId: string | null, anchor?: DOMRect | null) => void;
+  onHover?: (
+    nodeId: string | null,
+    anchor?: DOMRect | null,
+    point?: { x: number; y: number } | null,
+  ) => void;
 }) {
   const { nodes, selectedId, onSelect, now, className, previewId = null, onHover } = props;
 
@@ -191,6 +195,7 @@ export function AgentGraph(props: {
               const name = activity.name?.trim() || activity.id;
               const kind = activity.kind?.trim() || "agent";
               const state = activity.state?.trim() || "unknown";
+              const model = activity.model?.trim();
               const title = truncate(name, 18);
               const meta = truncate(nodeMeta(activity, now), 24);
               const classes = [
@@ -210,11 +215,13 @@ export function AgentGraph(props: {
                   role="button"
                   tabIndex={0}
                   aria-pressed={selected}
-                  aria-label={`${name}, ${kind}, ${state}`}
+                  aria-label={`${name}, ${kind}, ${state}${model ? `, ${model}` : ""}`}
                   onMouseEnter={(event) =>
                     onHover?.(positioned.node.id, event.currentTarget.getBoundingClientRect())
                   }
-                  onMouseLeave={() => onHover?.(null)}
+                  onMouseLeave={(event) =>
+                    onHover?.(null, undefined, { x: event.clientX, y: event.clientY })
+                  }
                   onClick={() => onSelect(positioned.node.id)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
@@ -223,7 +230,6 @@ export function AgentGraph(props: {
                     }
                   }}
                 >
-                  <title>{`${name} — ${nodeMeta(activity, now)}`}</title>
                   <rect
                     className="kb-graph-node-rect"
                     width={positioned.width}

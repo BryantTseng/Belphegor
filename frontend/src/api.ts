@@ -184,6 +184,7 @@ export function getTranscript(
   limit = 200,
   signal?: AbortSignal,
   tail = false,
+  updatedAfter?: number | null,
 ): Promise<TranscriptResponse> {
   const qs = new URLSearchParams({
     card_id: cardId,
@@ -192,6 +193,11 @@ export function getTranscript(
     limit: String(limit),
   });
   if (tail) qs.set("tail", "1");
+  // Incremental polls pass the last known update watermark so the backend can
+  // re-deliver entries that were streamed in place. Baselines leave it unset.
+  if (typeof updatedAfter === "number" && updatedAfter > 0) {
+    qs.set("updated_after", String(updatedAfter));
+  }
   return request<TranscriptResponse>(`/api/kanban/transcript?${qs.toString()}`, { signal });
 }
 

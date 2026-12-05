@@ -111,13 +111,19 @@ export function CardDrawer({
   // null follows the computed default; an explicit id (or ALL_RUNS) is sticky.
   const [runScopeChoice, setRunScopeChoice] = useState<RunScope | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [hovered, setHovered] = useState<{ nodeId: string; anchor: DOMRect } | null>(null);
+  const [hovered, setHovered] = useState<{
+    nodeId: string;
+    anchor: DOMRect;
+    bounds: DOMRect | null;
+  } | null>(null);
   const [commentText, setCommentText] = useState("");
   const [reportCommentId, setReportCommentId] = useState<string | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const closeTimerRef = useRef<number | null>(null);
   const popoverRectRef = useRef<DOMRect | null>(null);
+  const insidePopoverRef = useRef(false);
   const queryClient = useQueryClient();
 
   // Centralized preview lifetime: a short grace period lets the pointer cross
@@ -132,10 +138,15 @@ export function CardDrawer({
   const closePreview = useCallback(() => {
     cancelPreviewClose();
     popoverRectRef.current = null;
+    insidePopoverRef.current = false;
     setHovered(null);
   }, [cancelPreviewClose]);
 
   const schedulePreviewClose = useCallback(() => {
+    // The pointer is over the preview right now; its own leave handler owns the
+    // close. Guarding here closes the ordering race between a node's leave and
+    // the popover's enter.
+    if (insidePopoverRef.current) return;
     // Idempotent: a far-away pointermove must not keep pushing the deadline
     // out. Only cancelPreviewClose may disarm a pending close.
     if (closeTimerRef.current != null) return;
@@ -145,6 +156,16 @@ export function CardDrawer({
       setHovered(null);
     }, PREVIEW_CLOSE_DELAY_MS);
   }, []);
+
+  const handlePopoverEnter = useCallback(() => {
+    insidePopoverRef.current = true;
+    cancelPreviewClose();
+  }, [cancelPreviewClose]);
+
+  const handlePopoverLeave = useCallback(() => {
+    insidePopoverRef.current = false;
+    schedulePreviewClose();
+  }, [schedulePreviewClose]);
 
   const handlePopoverRect = useCallback((rect: DOMRect | null) => {
     popoverRectRef.current = rect;
@@ -173,10 +194,24 @@ export function CardDrawer({
   // Hover previews are mouse-only and never appear for the pinned node. Leaving
   // a node schedules the close instead of tearing the preview down immediately,
   // so the pointer can travel onto it.
-  const handleHover = (nodeId: string | null, anchor?: DOMRect | null) => {
+  const handleHover = (
+    nodeId: string | null,
+    anchor?: DOMRect | null,
+    point?: { x: number; y: number } | null,
+  ) => {
     if (!nodeId) {
-      // Leaving a node only schedules the close: the pointer may be crossing
-      // the gap onto the preview.
+      // Leaving a node only closes the preview once the pointer is genuinely
+      // away from the node and the preview. Coordinates are missing on some
+      // synthetic events, so fall back to the 200ms grace in that case.
+      if (
+        point &&
+        hovered &&
+        isPointerNearPreview(hovered.anchor, popoverRectRef.current, point)
+      ) {
+        // Still on/near the node or preview — keep any pending close disarmed.
+        cancelPreviewClose();
+        return;
+      }
       schedulePreviewClose();
       return;
     }
@@ -186,7 +221,7 @@ export function CardDrawer({
     }
     cancelPreviewClose();
     if (hovered?.nodeId !== nodeId) popoverRectRef.current = null;
-    setHovered({ nodeId, anchor });
+    setHovered({ nodeId, anchor, bounds: drawerRef.current?.getBoundingClientRect() ?? null });
   };
 
   useEscape(true, onClose);
@@ -258,6 +293,7 @@ export function CardDrawer({
   );
 
   const visibleNodes = useMemo(() => filterNodesForRun(nodes, runScope), [nodes, runScope]);
+  const previewNode = visibleNodes.find((node) => node.id === hovered?.nodeId) ?? null;
 
   // Keep the selected node valid across polls and scope changes.
   useEffect(() => {
@@ -281,6 +317,13 @@ export function CardDrawer({
     if (hovered && !nodes.some((node) => node.id === hovered.nodeId)) closePreview();
   }, [hovered, nodes, closePreview]);
 
+  // Close when the hovered node is filtered out of the visible set (e.g. a poll
+  // or run-scope change). Otherwise the popover unmounts without a pointerleave,
+  // leaving insidePopoverRef stuck true and blocking every future close.
+  useEffect(() => {
+    if (hovered && !previewNode) closePreview();
+  }, [hovered, previewNode, closePreview]);
+
   // While a preview is open, keep it alive whenever the pointer is near the
   // node or the popover itself. Scroll/resize invalidate the anchor, so the
   // preview closes right away — except for scrolling inside the preview.
@@ -295,7 +338,6 @@ export function CardDrawer({
         schedulePreviewClose();
       }
     };
-    const onPointerLeave = () => schedulePreviewClose();
     const onBlur = () => closePreview();
     const onScroll = (event: Event) => {
       const target = event.target;
@@ -304,13 +346,11 @@ export function CardDrawer({
     };
     const onResize = () => closePreview();
     window.addEventListener("pointermove", onPointerMove, { passive: true });
-    window.addEventListener("pointerleave", onPointerLeave);
     window.addEventListener("blur", onBlur);
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerleave", onPointerLeave);
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onResize);
@@ -325,6 +365,7 @@ export function CardDrawer({
         closeTimerRef.current = null;
       }
       popoverRectRef.current = null;
+      insidePopoverRef.current = false;
     },
     [],
   );
@@ -335,13 +376,13 @@ export function CardDrawer({
 
   const card = cardQuery.data?.card;
   const selectedNode = visibleNodes.find((node) => node.id === selectedNodeId) ?? null;
-  const previewNode = visibleNodes.find((node) => node.id === hovered?.nodeId) ?? null;
   const wide = tab === "agents" && agentView === "graph";
 
   return (
     <>
       <div className="kb-drawer-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
         <aside
+          ref={drawerRef}
           className={`kb-drawer${wide ? " kb-drawer-wide" : ""}`}
           role="dialog"
           aria-modal="true"
@@ -471,8 +512,9 @@ export function CardDrawer({
           boardId={boardId}
           node={previewNode}
           anchor={hovered.anchor}
-          onPointerEnter={cancelPreviewClose}
-          onPointerLeave={schedulePreviewClose}
+          bounds={hovered.bounds}
+          onPointerEnter={handlePopoverEnter}
+          onPointerLeave={handlePopoverLeave}
           onRectChange={handlePopoverRect}
         />
       ) : null}
@@ -1011,7 +1053,11 @@ function AgentsTab({
   view: AgentView;
   onViewChange: (view: AgentView) => void;
   previewId: string | null;
-  onHover: (nodeId: string | null, anchor?: DOMRect | null) => void;
+  onHover: (
+    nodeId: string | null,
+    anchor?: DOMRect | null,
+    point?: { x: number; y: number } | null,
+  ) => void;
 }) {
   const now = useNow(
     nodes.some((node) => isNodeLive(node)) || runs.some((run) => isRunLive(run.status, run.ended_at)),
@@ -1021,18 +1067,20 @@ function AgentsTab({
     () =>
       runs.map((run) => {
         const count = runCounts[run.run_id] ?? 0;
+        const live = isRunLive(run.status, run.ended_at);
+        const clock = live ? now : undefined;
         return {
           run,
           count,
           option: runOptionLabel(run),
-          title: runTitle(run, count),
+          title: runTitle(run, count, clock),
           label: runHeadline(run),
           kind: kindLabel(run.kind),
           index: runIndexLabel(run),
-          meta: runMetaLabel(run, count),
+          meta: runMetaLabel(run, count, clock),
         };
       }),
-    [runs, runCounts],
+    [runs, runCounts, now],
   );
 
   return (
