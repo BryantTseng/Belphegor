@@ -3,7 +3,7 @@
 The public surface is intentionally small:
 
 - ``build_activity(card_id, session_id, agent_name, task_id=None)``
-- ``read_transcript(card_id, node_id, agent_name, after=0, limit=200, task_id=None)``
+- ``read_transcript(card_id, node_id, agent_name, after=0, limit=200, task_id=None, tail=False)``
 
 OpenCode is the live runtime: sessions and parts come from its persistent
 SQLite store, opened strictly read-only. Claude and agy use their JSONL
@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import sqlite3
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -740,6 +741,7 @@ def _oc_transcript(
     *,
     active: bool = False,
     root_session: str | None = None,
+    tail: bool = False,
 ) -> dict:
     conn = _connect_ro(_opencode_db_path())
     if conn is None:
@@ -752,22 +754,42 @@ def _oc_transcript(
         if exists is None:
             return _empty_transcript(node_id, after)
         cursor = max(0, _int(after))
-        rows = conn.execute(
-            """
-            SELECT sp.rowid AS rid, sp.ordinal, sp.type AS ptype, sp.call_id,
-                   sp.data AS pdata, sp.time_created AS ptime,
-                   sm.type AS mtype, sm.seq AS mseq
-              FROM session_part sp
-              JOIN session_message sm ON sm.id = sp.message_id
-             WHERE sp.session_id = ? AND sp.rowid > ?
-             ORDER BY sp.rowid
-             LIMIT ?
-            """,
-            (node_id, cursor, limit + 1),
-        ).fetchall()
-        has_more = len(rows) > limit
+        has_more = False
+        if tail:
+            # Open the newest page so a pinned/ended panel lands on the latest
+            # output, then reverse to the ascending order the UI renders.
+            rows = conn.execute(
+                """
+                SELECT sp.rowid AS rid, sp.ordinal, sp.type AS ptype, sp.call_id,
+                       sp.data AS pdata, sp.time_created AS ptime,
+                       sm.type AS mtype, sm.seq AS mseq
+                  FROM session_part sp
+                  JOIN session_message sm ON sm.id = sp.message_id
+                 WHERE sp.session_id = ?
+                 ORDER BY sp.rowid DESC
+                 LIMIT ?
+                """,
+                (node_id, limit),
+            ).fetchall()
+            rows.reverse()
+        else:
+            rows = conn.execute(
+                """
+                SELECT sp.rowid AS rid, sp.ordinal, sp.type AS ptype, sp.call_id,
+                       sp.data AS pdata, sp.time_created AS ptime,
+                       sm.type AS mtype, sm.seq AS mseq
+                  FROM session_part sp
+                  JOIN session_message sm ON sm.id = sp.message_id
+                 WHERE sp.session_id = ? AND sp.rowid > ?
+                 ORDER BY sp.rowid
+                 LIMIT ?
+                """,
+                (node_id, cursor, limit + 1),
+            ).fetchall()
+            has_more = len(rows) > limit
+            rows = rows[:limit]
         entries: list[dict] = []
-        for row in rows[:limit]:
+        for row in rows:
             data = _parse_part(row["pdata"])
             ptype = str(row["ptype"] or data.get("type") or "").strip().lower()
             if ptype not in ("text", "reasoning", "tool"):
@@ -785,12 +807,22 @@ def _oc_transcript(
                 text = data.get("text") or data.get("content") or ""
                 role = "assistant"
                 entries.append(_entry(rid, ts, role, ptype, text))
-        next_cursor = _int(rows[min(limit, len(rows)) - 1]["rid"]) if rows else cursor
         # A live card job keeps the root running, but each child keeps its own
         # liveness so an already-finished subagent can still report done=True.
         running = bool(active) and (
             node_id == root_session or _oc_session_live(conn, node_id)
         )
+        if tail:
+            # Resume forward polling after the newest visible entry.
+            next_cursor = entries[-1]["seq"] if entries else cursor
+            return {
+                "node_id": node_id,
+                "entries": entries,
+                "next_cursor": next_cursor,
+                "done": not running,
+                "available": True,
+            }
+        next_cursor = _int(rows[min(limit, len(rows)) - 1]["rid"]) if rows else cursor
         return {
             "node_id": node_id,
             "entries": entries,
@@ -876,122 +908,155 @@ def _claude_transcript_file(node_id: str, session_id: str | None, task_id: str |
     return candidate if candidate.is_file() else None
 
 
-def _claude_transcript(node_id: str, session_id: str | None, task_id: str | None, after: int, limit: int) -> dict:
+def _claude_entries(path: Path, cursor: int):
+    """Yield transcript entries from *path* with ``seq > cursor`` in file order."""
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line_no, raw in enumerate(fh, 1):
+            try:
+                obj = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if not isinstance(obj, dict):
+                continue
+            message = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+            role = str(message.get("role") or obj.get("type") or "assistant")
+            content = message.get("content")
+            blocks = content if isinstance(content, list) else ([{"type": "text", "text": content}] if content else [])
+            ts = obj.get("timestamp")
+            for idx, block in enumerate(blocks):
+                if not isinstance(block, dict):
+                    continue
+                seq = line_no * 1000 + idx
+                if seq <= cursor:
+                    continue
+                kind = str(block.get("type") or "").lower()
+                if kind == "text" and block.get("text"):
+                    yield _entry(seq, ts, role, "text", block["text"])
+                elif kind == "tool_use":
+                    tool = str(block.get("name") or "tool")
+                    summary = f"{tool}: {_tool_input_hint(block.get('input'))}"
+                    yield _entry(
+                        seq, ts, "assistant", "tool", block.get("input"), tool=tool, status="running", summary=summary
+                    )
+                elif kind == "tool_result":
+                    text = block.get("content")
+                    status = "error" if block.get("is_error") else "completed"
+                    yield _entry(seq, ts, "tool", "tool", text, status=status, summary="tool result")
+
+
+def _claude_transcript(
+    node_id: str,
+    session_id: str | None,
+    task_id: str | None,
+    after: int,
+    limit: int,
+    *,
+    tail: bool = False,
+) -> dict:
     path = _claude_transcript_file(node_id, session_id, task_id)
     if path is None:
         return _empty_transcript(node_id, after)
     cursor = max(0, _int(after))
-    start_line = cursor // 1000
-    entries: list[dict] = []
-    has_more = False
-    last_line = start_line
+    running = bool(task_id and _active_jobs().get(task_id))
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            for line_no, raw in enumerate(fh, 1):
-                if line_no < start_line:
-                    continue
-                try:
-                    obj = json.loads(raw)
-                except (json.JSONDecodeError, TypeError):
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                message = obj.get("message") if isinstance(obj.get("message"), dict) else {}
-                role = str(message.get("role") or obj.get("type") or "assistant")
-                content = message.get("content")
-                blocks = content if isinstance(content, list) else ([{"type": "text", "text": content}] if content else [])
-                ts = obj.get("timestamp")
-                for idx, block in enumerate(blocks):
-                    if not isinstance(block, dict):
-                        continue
-                    seq = line_no * 1000 + idx
-                    if seq <= cursor:
-                        continue
-                    kind = str(block.get("type") or "").lower()
-                    if kind == "text" and block.get("text"):
-                        entries.append(_entry(seq, ts, role, "text", block["text"]))
-                    elif kind == "tool_use":
-                        tool = str(block.get("name") or "tool")
-                        summary = f"{tool}: {_tool_input_hint(block.get('input'))}"
-                        entries.append(
-                            _entry(seq, ts, "assistant", "tool", block.get("input"), tool=tool, status="running", summary=summary)
-                        )
-                    elif kind == "tool_result":
-                        text = block.get("content")
-                        status = "error" if block.get("is_error") else "completed"
-                        entries.append(_entry(seq, ts, "tool", "tool", text, status=status, summary="tool result"))
-                    if len(entries) > limit:
-                        has_more = True
-                        break
-                last_line = line_no
-                if has_more:
-                    break
+        if tail:
+            # Keep only the newest entries; the deque caps memory on big files.
+            recent: deque[dict] = deque(maxlen=limit)
+            for entry in _claude_entries(path, cursor):
+                recent.append(entry)
+            visible = list(recent)
+            return {
+                "node_id": node_id,
+                "entries": visible,
+                "next_cursor": visible[-1]["seq"] if visible else cursor,
+                "done": not running,
+                "available": True,
+            }
+        entries: list[dict] = []
+        has_more = False
+        for entry in _claude_entries(path, cursor):
+            if len(entries) >= limit:
+                has_more = True
+                break
+            entries.append(entry)
     except OSError:
         return _empty_transcript(node_id, after)
-    visible = entries[:limit]
-    next_cursor = visible[-1]["seq"] if visible else cursor
-    running = bool(task_id and _active_jobs().get(task_id))
+    next_cursor = entries[-1]["seq"] if entries else cursor
     return {
         "node_id": node_id,
-        "entries": visible,
+        "entries": entries,
         "next_cursor": next_cursor,
         "done": (not has_more) and not running,
         "available": True,
     }
 
 
-def _agy_transcript_entries(node_id: str, after: int, limit: int) -> dict:
+def _agy_entries(path: Path, cursor: int):
+    """Yield agy transcript entries older cursors skip, in file order."""
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line_no, raw in enumerate(fh, 1):
+            try:
+                obj = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if not isinstance(obj, dict):
+                continue
+            kind = str(obj.get("type") or "")
+            ts = obj.get("timestamp") or obj.get("time_created")
+            if kind == "PLANNER_RESPONSE":
+                text = obj.get("content")
+                if text:
+                    seq = line_no * 1000
+                    if seq > cursor:
+                        yield _entry(seq, ts, "assistant", "text", text)
+                for idx, call in enumerate(obj.get("tool_calls") or []):
+                    if not isinstance(call, dict):
+                        continue
+                    seq = line_no * 1000 + idx + 1
+                    if seq <= cursor:
+                        continue
+                    tool = str(call.get("name") or "tool")
+                    args = call.get("args") if isinstance(call.get("args"), dict) else {}
+                    yield _entry(
+                        seq, ts, "tool", "tool", args, tool=tool, status="completed", summary=f"{tool}: {_tool_input_hint(args)}"
+                    )
+            elif kind in ("USER_REQUEST", "USER_MESSAGE") and obj.get("content"):
+                seq = line_no * 1000
+                if seq > cursor:
+                    yield _entry(seq, ts, "user", "text", obj["content"])
+
+
+def _agy_transcript_entries(node_id: str, after: int, limit: int, *, tail: bool = False) -> dict:
     path = _agy_transcript(node_id)
     if path is None:
         return _empty_transcript(node_id, after)
     cursor = max(0, _int(after))
-    start_line = cursor // 1000
-    entries: list[dict] = []
-    has_more = False
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            for line_no, raw in enumerate(fh, 1):
-                if line_no < start_line:
-                    continue
-                try:
-                    obj = json.loads(raw)
-                except (json.JSONDecodeError, TypeError):
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                kind = str(obj.get("type") or "")
-                ts = obj.get("timestamp") or obj.get("time_created")
-                if kind == "PLANNER_RESPONSE":
-                    text = obj.get("content")
-                    if text:
-                        seq = line_no * 1000
-                        if seq > cursor:
-                            entries.append(_entry(seq, ts, "assistant", "text", text))
-                    for idx, call in enumerate(obj.get("tool_calls") or []):
-                        if not isinstance(call, dict):
-                            continue
-                        seq = line_no * 1000 + idx + 1
-                        if seq <= cursor:
-                            continue
-                        tool = str(call.get("name") or "tool")
-                        args = call.get("args") if isinstance(call.get("args"), dict) else {}
-                        entries.append(
-                            _entry(seq, ts, "tool", "tool", args, tool=tool, status="completed", summary=f"{tool}: {_tool_input_hint(args)}")
-                        )
-                elif kind in ("USER_REQUEST", "USER_MESSAGE") and obj.get("content"):
-                    seq = line_no * 1000
-                    if seq > cursor:
-                        entries.append(_entry(seq, ts, "user", "text", obj["content"]))
-                if len(entries) > limit:
-                    has_more = True
-                    break
+        if tail:
+            recent: deque[dict] = deque(maxlen=limit)
+            for entry in _agy_entries(path, cursor):
+                recent.append(entry)
+            visible = list(recent)
+            return {
+                "node_id": node_id,
+                "entries": visible,
+                "next_cursor": visible[-1]["seq"] if visible else cursor,
+                "done": True,
+                "available": True,
+            }
+        entries: list[dict] = []
+        has_more = False
+        for entry in _agy_entries(path, cursor):
+            if len(entries) >= limit:
+                has_more = True
+                break
+            entries.append(entry)
     except OSError:
         return _empty_transcript(node_id, after)
-    visible = entries[:limit]
-    next_cursor = visible[-1]["seq"] if visible else cursor
+    next_cursor = entries[-1]["seq"] if entries else cursor
     return {
         "node_id": node_id,
-        "entries": visible,
+        "entries": entries,
         "next_cursor": next_cursor,
         "done": not has_more,
         "available": True,
@@ -1021,8 +1086,13 @@ def read_transcript(
     limit: int = DEFAULT_LIMIT,
     task_id: str | None = None,
     session_id: str | None = None,
+    tail: bool = False,
 ) -> dict:
-    """Return a page of transcript entries for one activity node."""
+    """Return a page of transcript entries for one activity node.
+
+    With ``tail=True`` the page holds the newest ``limit`` entries (ascending)
+    and ``next_cursor`` resumes forward polling after them.
+    """
     try:
         node = _safe_node_id(node_id)
     except Exception:  # noqa: BLE001
@@ -1039,13 +1109,13 @@ def read_transcript(
         if agent == "opencode":
             root_session = session_id or _latest_run_session(task_id, card_id)
             return _oc_transcript(
-                node, after, page, active=active, root_session=root_session
+                node, after, page, active=active, root_session=root_session, tail=tail
             )
         if agent == "claude":
             parent_session = session_id or _latest_run_session(task_id, card_id)
-            return _claude_transcript(node, parent_session, task_id, after, page)
+            return _claude_transcript(node, parent_session, task_id, after, page, tail=tail)
         if agent == "agy":
-            return _agy_transcript_entries(node, after, page)
+            return _agy_transcript_entries(node, after, page, tail=tail)
     except Exception:  # noqa: BLE001 - never 500 a live poll
         log.warning("activity: transcript read failed for %s/%s", agent, node, exc_info=True)
     return _empty_transcript(node, after)

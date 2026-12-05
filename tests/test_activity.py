@@ -265,6 +265,22 @@ class TestOpenCodeActivity(unittest.TestCase):
         self.assertEqual(len(one["entries"]), 1)
         self.assertFalse(one["done"])
 
+    def test_read_transcript_tail_returns_newest_entries_ascending(self):
+        page = activity.read_transcript("card-1", "ses_root", "opencode", after=0, limit=2, tail=True)
+        self.assertTrue(page["available"])
+        self.assertEqual([e["seq"] for e in page["entries"]], [3, 4])
+        self.assertEqual(page["next_cursor"], 4)
+        self.assertTrue(page["done"])
+
+    def test_read_transcript_tail_done_reflects_live_root(self):
+        with mock.patch.object(activity, "_active_jobs", return_value={"card-1": "run-now"}):
+            page = activity.read_transcript(
+                "card-1", "ses_root", "opencode", limit=2, tail=True,
+                task_id="card-1", session_id="ses_root",
+            )
+        self.assertEqual([e["seq"] for e in page["entries"]], [3, 4])
+        self.assertFalse(page["done"])
+
     def test_read_transcript_rejects_bad_node_and_unknown_session(self):
         bad = activity.read_transcript("card-1", "../etc/passwd", "opencode")
         self.assertFalse(bad["available"])
@@ -495,6 +511,99 @@ class TestFallbackTranscripts(unittest.TestCase):
 
         self.assertTrue(page["available"])
         self.assertIn(("ses_parent", "card-c"), calls)
+
+    def test_claude_tail_returns_newest_entries(self):
+        main = self.tmp / "ses_tail.jsonl"
+        main.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "user",
+                            "timestamp": "2026-01-01T00:00:00Z",
+                            "message": {"role": "user", "content": [{"type": "text", "text": "Go"}]},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "assistant",
+                            "timestamp": "2026-01-01T00:00:01Z",
+                            "message": {
+                                "role": "assistant",
+                                "content": [
+                                    {"type": "text", "text": "first"},
+                                    {"type": "text", "text": "second"},
+                                    {"type": "tool_use", "name": "Read", "input": {"file_path": "a.py"}},
+                                ],
+                            },
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(activity, "_claude_main_files", return_value=[main]), mock.patch.object(
+            activity, "_active_jobs", return_value={}
+        ):
+            page = activity.read_transcript(
+                "card-c", "ses_tail", "claude", after=0, limit=2, tail=True, session_id="ses_tail"
+            )
+        self.assertTrue(page["available"])
+        self.assertEqual([e["seq"] for e in page["entries"]], [2001, 2002])
+        self.assertEqual(page["next_cursor"], 2002)
+        self.assertTrue(page["done"])
+
+    def test_claude_tail_not_done_while_job_active(self):
+        main = self.tmp / "ses_tail_active.jsonl"
+        main.write_text(
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-01-01T00:00:01Z",
+                    "message": {"role": "assistant", "content": [{"type": "text", "text": "working"}]},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(activity, "_claude_main_files", return_value=[main]), mock.patch.object(
+            activity, "_active_jobs", return_value={"card-c": "run-now"}
+        ):
+            page = activity.read_transcript(
+                "card-c", "ses_tail_active", "claude", limit=2, tail=True,
+                task_id="card-c", session_id="ses_tail_active",
+            )
+        self.assertEqual([e["text"] for e in page["entries"]], ["working"])
+        self.assertFalse(page["done"])
+
+    def test_agy_tail_returns_newest_entries(self):
+        transcript = self.tmp / "transcript_tail.jsonl"
+        transcript.write_text(
+            "\n".join(
+                [
+                    json.dumps({"type": "USER_REQUEST", "content": "go"}),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "content": "working",
+                            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(activity, "_agy_transcript", return_value=transcript):
+            page = activity.read_transcript("card-a", "conv", "agy", after=0, limit=2, tail=True)
+        self.assertTrue(page["available"])
+        self.assertEqual([(e["seq"], e["kind"], e["tool"]) for e in page["entries"]], [
+            (2000, "text", None),
+            (2001, "tool", "run_command"),
+        ])
+        self.assertEqual(page["next_cursor"], 2001)
+        self.assertTrue(page["done"])
 
     def test_agy_root_and_child_nodes(self):
         transcript = self.tmp / "transcript.jsonl"
