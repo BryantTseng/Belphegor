@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, MouseEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getActivity, getCard, getReportSummary, queryKeys } from "./api";
@@ -9,6 +9,7 @@ import { AgentGraph } from "./AgentGraph";
 import { ReportPanel } from "./components/ReportPanel";
 import { Transcript } from "./Transcript";
 import { TranscriptPopover } from "./TranscriptPopover";
+import { PREVIEW_CLOSE_DELAY_MS, isPointerNearPreview } from "./hoverIntent";
 import {
   ALL_RUNS,
   countByRun,
@@ -113,11 +114,43 @@ export function CardDrawer({
   const [reportCommentId, setReportCommentId] = useState<string | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const popoverRectRef = useRef<DOMRect | null>(null);
   const queryClient = useQueryClient();
+
+  // Centralized preview lifetime: a short grace period lets the pointer cross
+  // the gap from a node onto the floating transcript without it vanishing.
+  const cancelPreviewClose = useCallback(() => {
+    if (closeTimerRef.current != null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const closePreview = useCallback(() => {
+    cancelPreviewClose();
+    popoverRectRef.current = null;
+    setHovered(null);
+  }, [cancelPreviewClose]);
+
+  const schedulePreviewClose = useCallback(() => {
+    // Idempotent: a far-away pointermove must not keep pushing the deadline
+    // out. Only cancelPreviewClose may disarm a pending close.
+    if (closeTimerRef.current != null) return;
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      popoverRectRef.current = null;
+      setHovered(null);
+    }, PREVIEW_CLOSE_DELAY_MS);
+  }, []);
+
+  const handlePopoverRect = useCallback((rect: DOMRect | null) => {
+    popoverRectRef.current = rect;
+  }, []);
 
   const selectAgentView = (view: AgentView) => {
     setAgentView(view);
-    setHovered(null);
+    closePreview();
     try {
       window.localStorage.setItem(AGENT_VIEW_KEY, view);
     } catch {
@@ -127,20 +160,30 @@ export function CardDrawer({
 
   const selectTab = (next: Tab) => {
     setTab(next);
-    setHovered(null);
+    closePreview();
   };
 
   const selectNode = (nodeId: string) => {
     setSelectedNodeId(nodeId);
-    setHovered(null);
+    closePreview();
   };
 
-  // Hover previews are mouse-only and never appear for the pinned node.
+  // Hover previews are mouse-only and never appear for the pinned node. Leaving
+  // a node schedules the close instead of tearing the preview down immediately,
+  // so the pointer can travel onto it.
   const handleHover = (nodeId: string | null, anchor?: DOMRect | null) => {
-    if (!nodeId || !anchor || nodeId === selectedNodeId) {
-      setHovered(null);
+    if (!nodeId) {
+      // Leaving a node only schedules the close: the pointer may be crossing
+      // the gap onto the preview.
+      schedulePreviewClose();
       return;
     }
+    if (!anchor || nodeId === selectedNodeId) {
+      closePreview();
+      return;
+    }
+    cancelPreviewClose();
+    if (hovered?.nodeId !== nodeId) popoverRectRef.current = null;
     setHovered({ nodeId, anchor });
   };
 
@@ -222,18 +265,66 @@ export function CardDrawer({
 
   // Hover previews are scoped to this card, tab, and agent view.
   useEffect(() => {
-    setHovered(null);
-  }, [cardId, tab, agentView]);
+    closePreview();
+  }, [cardId, tab, agentView, closePreview]);
 
   // The pinned node must never show a preview, even after auto-selection.
   useEffect(() => {
-    if (hovered && hovered.nodeId === selectedNodeId) setHovered(null);
-  }, [hovered, selectedNodeId]);
+    if (hovered && hovered.nodeId === selectedNodeId) closePreview();
+  }, [hovered, selectedNodeId, closePreview]);
 
   // Drop the preview as soon as its node disappears from the activity payload.
   useEffect(() => {
-    if (hovered && !nodes.some((node) => node.id === hovered.nodeId)) setHovered(null);
-  }, [hovered, nodes]);
+    if (hovered && !nodes.some((node) => node.id === hovered.nodeId)) closePreview();
+  }, [hovered, nodes, closePreview]);
+
+  // While a preview is open, keep it alive whenever the pointer is near the
+  // node or the popover itself. Scroll/resize invalidate the anchor, so the
+  // preview closes right away — except for scrolling inside the preview.
+  useEffect(() => {
+    if (!hovered) return;
+    const anchor = hovered.anchor;
+    const onPointerMove = (event: PointerEvent) => {
+      const point = { x: event.clientX, y: event.clientY };
+      if (isPointerNearPreview(anchor, popoverRectRef.current, point)) {
+        cancelPreviewClose();
+      } else {
+        schedulePreviewClose();
+      }
+    };
+    const onPointerLeave = () => schedulePreviewClose();
+    const onBlur = () => closePreview();
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest(".kb-transcript-popover")) return;
+      closePreview();
+    };
+    const onResize = () => closePreview();
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("pointerleave", onPointerLeave);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerleave", onPointerLeave);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [hovered, cancelPreviewClose, schedulePreviewClose, closePreview]);
+
+  // Never leave a timer behind when the drawer closes.
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current != null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      popoverRectRef.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: 0 });
@@ -377,6 +468,9 @@ export function CardDrawer({
           boardId={boardId}
           node={previewNode}
           anchor={hovered.anchor}
+          onPointerEnter={cancelPreviewClose}
+          onPointerLeave={schedulePreviewClose}
+          onRectChange={handlePopoverRect}
         />
       ) : null}
       </div>

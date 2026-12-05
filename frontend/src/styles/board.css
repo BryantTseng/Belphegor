@@ -2104,13 +2104,20 @@ body[data-page="kanban"] main {
   position: fixed;
   z-index: 1200;
   width: min(420px, calc(100vw - 16px));
-  pointer-events: none;
+  /* Interactive: the pointer must be able to cross the gap and scroll/select. */
+  pointer-events: auto;
 }
 .kb-transcript-preview {
   min-height: 0;
   height: 300px;
   max-height: 320px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.kb-transcript-popover:hover .kb-transcript-preview {
+  border-color: rgba(56, 139, 253, 0.55);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(56, 139, 253, 0.25);
 }
 .kb-transcript-preview .kb-transcript-head {
   padding: 6px 8px;
