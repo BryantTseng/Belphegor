@@ -404,7 +404,7 @@ class TestOpenCodeAgent(unittest.TestCase):
             self.assertEqual(seen_sids, ["ses_or_123"])
             self.assertEqual(res.model, "anthropic/claude-sonnet-4.6")
             self.assertEqual(res.text, "Implemented OpenCode provider.\nSTATUS: DONE")
-            self.assertIn(("Subagents & Tasks", "[subagent] Audit dependencies (research)", True), seen_subtasks)
+            self.assertIn(("Subagents & Tasks", "[subagent] research · Audit dependencies", True), seen_subtasks)
             self.assertIn(("Subagents & Tasks", "Patch provider", True), seen_subtasks)
             self.assertIn(("Subagents & Tasks", "Write tests", False), seen_subtasks)
 
@@ -461,6 +461,20 @@ class TestOpenCodeAgent(unittest.TestCase):
             m = SESSION_TAG_RE.search("Card body\n\n<!-- opencode-session:ses_or_123 -->")
             self.assertIsNotNone(m)
             self.assertEqual(m.group(1), "ses_or_123")
+
+    def test_subagent_label_has_role_and_is_stable(self):
+        from providers.opencode import _subagent_label
+
+        self.assertEqual(
+            _subagent_label({"description": "Explore repo", "agent": "explore"}),
+            "[subagent] explore · Explore repo",
+        )
+        self.assertEqual(
+            _subagent_label({"description": "Review diff", "subagent_type": "reviewer"}),
+            "[subagent] reviewer · Review diff",
+        )
+        inp = {"description": "Explore repo", "agent": "explore"}
+        self.assertEqual(_subagent_label(inp), _subagent_label(inp))
 
 
 class TestExtractSkillsUsed(unittest.TestCase):

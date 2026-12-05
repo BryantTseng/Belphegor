@@ -56,3 +56,18 @@ def kill_proc_group(p: subprocess.Popen, container: str | None = None) -> None:
 def describe_tool(tool: str, detail: str | None = None) -> str:
     """Render a tool call as a short `Verb: detail` label shared by all agents."""
     return describe_step(tool, detail)
+
+
+def subagent_label(role: str, description: str = "") -> str:
+    """Render a subagent checklist label as `[subagent] <role> · <description>`.
+
+    The `[subagent] ` prefix is load-bearing (the TUI strips it and agy's
+    kill_all checks it), so it is always kept literally. The role comes first
+    and stays intact; only the description tail is capped at 160 characters.
+    """
+    role = str(role or "").strip() or "subagent"
+    desc = str(description or "").strip()
+    label = f"[subagent] {role}"
+    if desc and desc.lower() != role.lower():
+        label += f" · {desc}"
+    return label[:160]
