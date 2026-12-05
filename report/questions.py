@@ -126,6 +126,15 @@ def _prose_question(
     text = re.sub(r"\s+", " ", " ".join(para)).strip()
     if not text:
         return None, j
+    if "?" not in text:
+        # An intro paragraph with no question (e.g. "Here is some context.")
+        # followed by a blank line and a real marker list is not a free-text
+        # question; let the normal parser handle the list instead.
+        k = j
+        while k < len(lines) and not lines[k].strip():
+            k += 1
+        if k < len(lines) and (_Q_LABEL_RE.match(lines[k]) or _marker_info(lines[k])):
+            return None, start
     if len(text) > _PROSE_QUESTION_LIMIT:
         text = text[: _PROSE_QUESTION_LIMIT - 1].rstrip() + "…"
     return {"id": "q1", "prompt": text, "options": [], "multi": False}, j
@@ -145,6 +154,22 @@ def _parse_questions_block(
     last_was_blank = True
     last_kind = ""
     j = start
+    # A header may be followed by an intro paragraph before the actual marker
+    # list (the prose path declines those blocks). Skip that leading prose so
+    # the list is still parsed instead of silently dropped.
+    while j < len(lines):
+        line = lines[j]
+        if not line.strip():
+            j += 1
+            continue
+        stripped = line.strip()
+        if _is_questions_header(line) or re.match(r"^#{1,6}\s", stripped):
+            return [], j
+        if stripped.upper().startswith("STATUS:"):
+            return [], j
+        if _Q_LABEL_RE.match(line) or _marker_info(line):
+            break
+        j += 1
     while j < len(lines):
         line = lines[j]
         if not line.strip():

@@ -111,9 +111,11 @@ def render_report_page(
             '<p class="panel-hint">Submitting answers does not approve implementation.</p>'
             + "".join(q_cards)
             + '<div class="actions">'
-            + '<button type="submit" name="action" value="proceed" class="btn-primary">Approve &amp; Implement</button>'
-            + '<button type="submit" name="action" value="submit" class="btn-secondary">Submit Answers Only</button>'
-            + '<button type="submit" name="action" value="proceed_defaults" class="btn-secondary">Use Defaults &amp; Implement</button>'
+            # DOM order puts plain submit first so Enter in a note field does
+            # not approve; flex `order` still shows Approve & Implement first.
+            + '<button type="submit" name="action" value="submit" class="btn-secondary" style="order:2">Submit Answers Only</button>'
+            + '<button type="submit" name="action" value="proceed" class="btn-primary" style="order:1">Approve &amp; Implement</button>'
+            + '<button type="submit" name="action" value="proceed_defaults" class="btn-secondary" style="order:3">Use Defaults &amp; Implement</button>'
             + "</div></form>"
         )
     elif status == "DONE":

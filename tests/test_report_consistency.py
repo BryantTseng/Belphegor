@@ -2,25 +2,18 @@
 
 from __future__ import annotations
 
-import re
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from kb_agent.runner import PLAN_APPROVE_RE
 from report import (
     extract_questions,
     format_planka_summary,
     format_qa_reply,
     render_report_page,
-)
-
-# Mirrors kb_agent.runner.PLAN_APPROVE_RE; answers submitted via ``action=submit``
-# must never contain a line that would flip a plan-first card into implementation.
-APPROVE_RE = re.compile(
-    r"^\s*(do it|proceed|go ahead|implement|start implementing|approved? to implement|lgtm\b.*implement)\b",
-    re.I,
 )
 
 
@@ -157,13 +150,13 @@ class QaReplyTests(unittest.TestCase):
         self.assertIn("1. Beta", out)
         self.assertIn("2. Ship it", out)
         for line in out.splitlines():
-            self.assertIsNone(APPROVE_RE.match(line), line)
+            self.assertIsNone(PLAN_APPROVE_RE.match(line), line)
 
     def test_submit_with_no_answers_says_no_changes(self):
         out = format_qa_reply(self.qs, {"action": ["submit"]})
         self.assertEqual(out, "[bridge:answers]\nNo changes.")
         for line in out.splitlines():
-            self.assertIsNone(APPROVE_RE.match(line), line)
+            self.assertIsNone(PLAN_APPROVE_RE.match(line), line)
 
     def test_submit_with_proceed_like_option_is_still_not_approval(self):
         qs = [
@@ -176,7 +169,7 @@ class QaReplyTests(unittest.TestCase):
         ]
         out = format_qa_reply(qs, {"action": ["submit"], "q1": ["Proceed"]})
         for line in out.splitlines():
-            self.assertIsNone(APPROVE_RE.match(line), line)
+            self.assertIsNone(PLAN_APPROVE_RE.match(line), line)
 
     def test_free_reply_blank_returns_continue(self):
         self.assertEqual(
@@ -218,6 +211,15 @@ class ReportPageTests(unittest.TestCase):
         self.assertIn("Submitting answers does not approve implementation.", page)
         # The old ambiguous label is gone.
         self.assertNotIn("Submit Answers &amp; Resume", page)
+
+    def test_submit_button_precedes_proceed_in_dom_for_enter_key_safety(self):
+        page = self._render("NEEDS_INPUT", _questions(1))
+        # The first submit button in the DOM is the non-approving action, so
+        # pressing Enter in a note field cannot approve implementation.
+        self.assertLess(page.index('value="submit"'), page.index('value="proceed"'))
+        self.assertIn('style="order:1">Approve &amp; Implement', page)
+        self.assertIn('style="order:2">Submit Answers Only', page)
+        self.assertIn('style="order:3">Use Defaults &amp; Implement', page)
 
     def test_no_questions_free_reply_panel_still_works(self):
         page = self._render("NEEDS_INPUT", [])
@@ -266,6 +268,24 @@ class ProseQuestionsTests(unittest.TestCase):
         self.assertEqual(len(qs), 1)
         self.assertLessEqual(len(qs[0]["prompt"]), 500)
         self.assertTrue(qs[0]["prompt"].endswith("…"))
+
+    def test_intro_paragraph_before_marker_list_is_not_prose(self):
+        src = (
+            "QUESTIONS:\n"
+            "Here is some context without a question mark.\n"
+            "\n"
+            "1. Which database?\n"
+            "   - Postgres\n"
+            "   - SQLite\n"
+            "\n"
+            "STATUS: NEEDS_INPUT\n"
+        )
+        cleaned, qs = extract_questions(src)
+        self.assertEqual(len(qs), 1)
+        self.assertEqual(qs[0]["prompt"], "Which database?")
+        self.assertEqual([o["label"] for o in qs[0]["options"]], ["Postgres", "SQLite"])
+        self.assertNotIn("Here is some context", cleaned)
+        self.assertIn("STATUS: NEEDS_INPUT", cleaned)
 
     def test_prose_stops_at_heading(self):
         src = "QUESTIONS:\nWhich mode?\n## Notes\nSome notes here.\n"

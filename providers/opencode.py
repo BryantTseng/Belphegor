@@ -564,8 +564,11 @@ class OpenCodeAgent(AgentProvider):
                     if permission is None:
                         cfg["permission"] = dict(DEFAULT_TASK_PERMISSION)
                     elif isinstance(permission, dict):
-                        for tool in DEFAULT_TASK_PERMISSION:
-                            permission.setdefault(tool, "allow")
+                        # Respect an explicit deny-all baseline: never
+                        # re-enable web tools the user meant to block.
+                        if permission.get("*") != "deny":
+                            for tool in DEFAULT_TASK_PERMISSION:
+                                permission.setdefault(tool, "allow")
                     return self._config_content(cfg)
                 log.warning(
                     "ignoring non-object OPENCODE_CONFIG_CONTENT; using default task config"

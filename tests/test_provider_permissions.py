@@ -72,6 +72,14 @@ class TestTaskConfigContentMerge(unittest.TestCase):
             },
         )
 
+    def test_deny_all_permission_is_not_backfilled(self):
+        cfg = self._content(
+            json.dumps({"permission": {"*": "deny", "bash": "deny"}})
+        )
+        self.assertEqual(cfg["permission"], {"*": "deny", "bash": "deny"})
+        self.assertNotIn("webfetch", cfg["permission"])
+        self.assertNotIn("websearch", cfg["permission"])
+
     def test_string_permission_left_as_is(self):
         for value in ("allow", "deny"):
             with self.subTest(value=value):

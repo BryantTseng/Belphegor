@@ -61,7 +61,7 @@ PLAN_APPROVE_RE = re.compile(
     r"^\s*(?:"
     r"(?:do it|do all|do everything|proceed|go ahead|implement|start implementing|"
     r"approved? to implement|lgtm\b.*implement)\b"
-    r"|(?:yes|ok|okay|sounds good|ship it|approved?|approve|lgtm)\s*[.!]?\s*$"
+    r"|(?:yes|ok|okay|sounds good|ship it|approved|lgtm)\s*[.!]?\s*$"
     r")",
     re.I,
 )
@@ -549,7 +549,9 @@ def run_task(
             attach_footer += "\n\n⚠️ Could not attach: " + "; ".join(attach_errors)
 
     reply, questions = extract_questions(reply)
-    notification_summary = first_paragraph(reply)
+    notification_summary = re.sub(
+        r"^\s*TL;DR\s*:?\s*", "", first_paragraph(reply), flags=re.I
+    )
     if status == "NEEDS_INPUT" and not questions and not access_footer:
         log.warning("task %s: NEEDS_INPUT report has no parsed QUESTIONS block", task_id)
     mode_label = (

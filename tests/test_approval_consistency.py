@@ -62,7 +62,6 @@ class PlanApproveRegexTests(unittest.TestCase):
             "sounds good",
             "ship it",
             "approved",
-            "approve",
             "lgtm",
         ):
             with self.subTest(phrase=phrase):
@@ -82,6 +81,15 @@ class PlanApproveRegexTests(unittest.TestCase):
     def test_plan_approve_re_is_anchored(self):
         self.assertIsNone(PLAN_APPROVE_RE.match("please do it"))
         self.assertIsNone(PLAN_APPROVE_RE.match("some prose\nyes"))
+
+    def test_bare_approve_is_not_a_plan_approval(self):
+        # Bare `approve` is an access-decision command. Matching it here would
+        # also flip a plan-first card to direct mode while the access request
+        # stays pending.
+        for phrase in ("approve", "Approve", "approve gh"):
+            with self.subTest(phrase=phrase):
+                self.assertIsNone(PLAN_APPROVE_RE.match(phrase))
+        self.assertIsNotNone(PLAN_APPROVE_RE.match("approved"))
 
     def test_blank_free_reply_resume_is_not_an_approval(self):
         # A blank free-reply resumes the plan-first flow with "continue"; it is
@@ -315,6 +323,12 @@ class RunTaskConsistencyTests(unittest.TestCase):
         detail = ctx.notify.call_args.args[2]
         self.assertEqual(detail, "Short summary text.")
         self.assertNotIn("http://report/1", detail)
+
+    def test_notification_strips_leading_tldr_label(self):
+        ctx = self._run("TL;DR: Ship the fix.\n\nMore detail.\n\nSTATUS: NEEDS_INPUT")
+        detail = ctx.notify.call_args.args[2]
+        self.assertEqual(detail, "Ship the fix.")
+        self.assertNotIn("TL;DR", detail)
 
     def test_access_request_block_receives_reply_reason(self):
         ctx = self._run(
