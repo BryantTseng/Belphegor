@@ -8,6 +8,7 @@ bundle), so it passes before the integrator regenerates
 
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -44,6 +45,16 @@ class TestTileDescription(unittest.TestCase):
     def test_board_css_styles_the_tile_description(self) -> None:
         css = BOARD_CSS.read_text(encoding="utf-8")
         self.assertIn(".kb-card-description", css)
+
+    def test_board_css_does_not_clamp_the_tile_description(self) -> None:
+        css = BOARD_CSS.read_text(encoding="utf-8")
+        match = re.search(r"\.kb-card-description\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(match, ".kb-card-description rule must exist")
+        assert match is not None  # narrow the type for mypy/readers
+        body = match.group(1).lower()
+        self.assertNotIn("-webkit-line-clamp", body)
+        self.assertNotIn("max-height", body)
+        self.assertNotRegex(body, r"overflow\s*:\s*hidden")
 
 
 if __name__ == "__main__":

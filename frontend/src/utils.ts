@@ -219,12 +219,51 @@ export function fmtTime(ts: string | null | undefined): string {
   });
 }
 
-const SESSION_TAG_RE = /<!--\s*(?:agy|claude|opencode|kanban)-session:[\s\S]*?-->/gi;
+// Mirrors providers/planka.py's SESSION_TAG_RE: a provider session footer is
+// only metadata when it sits at the very end of the description.
+const SESSION_TAG_RE =
+  /\n*<!--\s*(?:agy|claude|opencode|kanban)-session:[A-Za-z0-9._-]+\s*-->\s*$/;
+
+const FENCED_CODE_RE = /^```[^\n]*\n?([\s\S]*?)^```[ \t]*$/gm;
+const INLINE_CODE_RE = /`+([^`\n]*)`+/g;
+// Emphasis only at word boundaries: the delimiters may not touch a word
+// character, another `*`, or a slash (so `src/**/*.ts` survives intact). The
+// inner text must be non-empty, must not start or end with whitespace, and must
+// not contain another `*`.
+const BOLD_RE = /(?<![\w*/])\*\*(?![\s*])([^\s*](?:[^*]*[^\s*])?)\*\*(?![\w*/])/g;
+const ITALIC_RE = /(?<![\w*/])\*(?![\s*])([^\s*](?:[^*]*[^\s*])?)\*(?![\w*/])/g;
+
+/**
+ * Temporarily swap every code region for an opaque token so the Markdown
+ * flattening below can never touch identifiers or emphasis characters inside
+ * code. The fence lines and backticks are dropped; the body is kept verbatim.
+ */
+function protectCode(text: string): { text: string; restore: (value: string) => string } {
+  const stored: string[] = [];
+  const stash = (body: string): string => {
+    const token = `\u0000kbcode${stored.length}\u0000`;
+    stored.push(body);
+    return token;
+  };
+  let protectedText = text.replace(FENCED_CODE_RE, (_match, body: string) => stash(body));
+  // Unclosed fences still lose their marker line; the body stays inline.
+  protectedText = protectedText.replace(/^```.*$/gm, "");
+  protectedText = protectedText.replace(INLINE_CODE_RE, (_match, body: string) => stash(body));
+  const restore = (value: string): string => {
+    let restored = value;
+    for (let index = 0; index < stored.length; index += 1) {
+      restored = restored.replace(`\u0000kbcode${index}\u0000`, () => stored[index]);
+    }
+    return restored;
+  };
+  return { text: protectedText, restore };
+}
 
 /**
  * Flatten a card's Markdown description into the plain text shown on a tile.
  * Strips hidden session tags and light Markdown syntax so the card face reads
- * naturally; returns "" for missing/blank descriptions.
+ * naturally, while leaving code, identifiers, paths, URLs and globs verbatim.
+ * Returns "" for missing/blank descriptions.
  */
 export function cardDescriptionText(raw: string | null | undefined): string {
   if (!raw) return "";
@@ -233,11 +272,8 @@ export function cardDescriptionText(raw: string | null | undefined): string {
   // Hidden provider session metadata usually arrives stripped by the API, but
   // never leak it onto the card face when it slips through.
   text = text.replace(SESSION_TAG_RE, "");
-  // Fenced code: keep the body, drop the fence lines.
-  text = text.replace(/^```[^\n]*\n?([\s\S]*?)^```[ \t]*$/gm, "$1");
-  text = text.replace(/^```.*$/gm, "");
-  // Inline code: keep the text, drop the backticks.
-  text = text.replace(/`+([^`\n]*)`+/g, "$1");
+  const code = protectCode(text);
+  text = code.text;
   // Images resolve to their alt text (or disappear when there is none).
   text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
   // Links resolve to their label.
@@ -249,11 +285,13 @@ export function cardDescriptionText(raw: string | null | undefined): string {
   // Unordered and ordered list markers.
   text = text.replace(/^[ \t]*[-*+][ \t]+/gm, "");
   text = text.replace(/^[ \t]*\d+[.)][ \t]+/gm, "");
-  // Bold/italic emphasis markers.
-  text = text.replace(/(\*\*|__)(.*?)\1/g, "$2");
-  text = text.replace(/(\*|_)(.*?)\1/g, "$2");
+  // Bold/italic emphasis markers (underscore emphasis is intentionally not
+  // handled: `snake_case` and `__init__` must survive).
+  text = text.replace(BOLD_RE, "$1");
+  text = text.replace(ITALIC_RE, "$1");
   // Collapse runs of blank lines and trim the edges.
   text = text.replace(/\n{3,}/g, "\n\n");
+  text = code.restore(text);
   return text.trim();
 }
 

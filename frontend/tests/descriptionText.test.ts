@@ -43,3 +43,44 @@ test("missing descriptions are empty strings", () => {
 test("whitespace-only descriptions are empty strings", () => {
   assert.equal(cardDescriptionText("   \n\t  "), "");
 });
+
+test("identifiers and snake_case survive verbatim", () => {
+  assert.equal(cardDescriptionText("KB_TRIGGER_LABEL"), "KB_TRIGGER_LABEL");
+  assert.equal(cardDescriptionText("snake_case"), "snake_case");
+  assert.equal(cardDescriptionText("__init__"), "__init__");
+  assert.equal(
+    cardDescriptionText("tests/test_frontend_tile_description.py"),
+    "tests/test_frontend_tile_description.py",
+  );
+});
+
+test("globs and URLs keep their underscores and asterisks", () => {
+  assert.equal(cardDescriptionText("src/**/*.ts"), "src/**/*.ts");
+  assert.equal(
+    cardDescriptionText("https://example.com/a_b_c?x=1_2"),
+    "https://example.com/a_b_c?x=1_2",
+  );
+});
+
+test("fenced code keeps markdown characters verbatim", () => {
+  assert.equal(cardDescriptionText("```\n**not bold**\n```"), "**not bold**");
+});
+
+test("inline code keeps markdown characters verbatim", () => {
+  assert.equal(cardDescriptionText("use `a_b * c` here"), "use a_b * c here");
+});
+
+test("a real session footer is stripped only at the end", () => {
+  assert.equal(
+    cardDescriptionText("Fix the tile\n\n<!-- agy-session:abc -->"),
+    "Fix the tile",
+  );
+  assert.equal(
+    cardDescriptionText("before <!-- agy-session:abc --> still"),
+    "before <!-- agy-session:abc --> still",
+  );
+});
+
+test("bold and italic still flatten at word boundaries", () => {
+  assert.equal(cardDescriptionText("a **bold** and *italic* word"), "a bold and italic word");
+});
