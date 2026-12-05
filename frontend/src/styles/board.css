@@ -1328,9 +1328,6 @@ body[data-page="kanban"] main {
   font-size: 0.84rem;
   word-break: break-word;
 }
-.kb-fact-value select {
-  max-width: 100%;
-}
 .kb-workspace {
   display: grid;
   grid-template-columns: 72px 1fr;
