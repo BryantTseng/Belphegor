@@ -84,6 +84,7 @@ export interface Attachment {
   id: string;
   name: string;
   is_image?: boolean;
+  /** null/0 means the size is unknown; the Files tab hides it instead of showing "0 B". */
   size_bytes?: number | null;
   url?: string | null;
 }
