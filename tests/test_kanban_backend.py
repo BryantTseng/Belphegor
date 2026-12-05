@@ -186,6 +186,47 @@ class TestPlankaCardDetail(unittest.TestCase):
             ],
         )
 
+    def test_card_detail_autolinks_pr_announcement_comment(self):
+        board = _board()
+
+        def fake_api(method, path, payload=None, *, api_key=None):
+            if path == "/users/me":
+                return {"item": {"username": "bryant"}}
+            if path == "/cards/c1":
+                return {
+                    "item": {
+                        "id": "c1",
+                        "boardId": "b1",
+                        "listId": "l1",
+                        "name": "Fix it",
+                        "description": "",
+                    },
+                    "included": {},
+                }
+            if path == "/boards/b1":
+                return _bundle()
+            if path == "/cards/c1/comments":
+                return {
+                    "items": [
+                        {
+                            "id": "21",
+                            "text": "🔗 Pull request: https://github.com/o/r/pull/39",
+                            "userId": "u1",
+                            "createdAt": "2026-01-01",
+                        }
+                    ],
+                    "included": {"users": [{"id": "u1", "username": "bridge"}]},
+                }
+            return {}
+
+        board._api = fake_api  # type: ignore[method-assign]
+
+        detail = board.card_detail("c1")
+
+        html = detail["card"]["comments"][0]["body_html"]
+        self.assertIn('<a href="https://github.com/o/r/pull/39"', html)
+        self.assertIn('target="_blank"', html)
+
     def test_card_detail_tolerates_users_me_failure_and_nulls_is_self(self):
         board = _board()
 

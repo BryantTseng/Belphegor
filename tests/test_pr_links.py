@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
+import report_ui  # noqa: E402
 from kb_agent import runtime, workspace
 
 
@@ -44,6 +45,16 @@ class TestBranchPrUrls(unittest.TestCase):
         with mock.patch.object(workspace.subprocess, "run") as run:
             self.assertEqual(bridge.branch_pr_urls(Path("/tmp"), ""), [])
         run.assert_not_called()
+
+
+class TestPrLinkRendering(unittest.TestCase):
+    def test_announced_pr_comment_renders_as_anchor(self):
+        url = "https://github.com/o/r/pull/55"
+        html = report_ui.markdown_to_html(f"🔗 Pull request: {url}")
+        self.assertIn(
+            f'<a href="{url}" target="_blank" rel="noopener">{url}</a>',
+            html,
+        )
 
 
 class TestAnnouncePrLinks(unittest.TestCase):
