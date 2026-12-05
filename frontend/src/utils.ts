@@ -137,38 +137,162 @@ export function safeUrl(raw: string | null | undefined): string | null {
   return null;
 }
 
-const NAMED_COLORS: Record<string, string> = {
-  "berry-red": "#e0616d",
-  "pumpkin-orange": "#e58b4c",
-  "lagoon-blue": "#4f9cf0",
-  "pink-tulip": "#d977b8",
-  "light-mud": "#a1a1aa",
-  "orange-peel": "#f0a35e",
-  "bright-moss": "#7ac555",
-  "antique-blue": "#6d8fd1",
-  "dark-granite": "#6b7280",
-  "gunmetal": "#94a3b8",
-  "wet-moss": "#5f9e6e",
-  "midnight-blue": "#3b5b8c",
+/**
+ * Canonical Planka v2 label palette (all 42 server-defined colors).
+ * Keys are matched case-insensitively; values are lowercase `#rrggbb`.
+ * `silver-glint` and `pirate-gold` are solid stand-ins for Planka's gradients.
+ */
+const PLANKA_LABEL_COLORS: Record<string, string> = {
+  "muddy-grey": "#69655a",
+  "autumn-leafs": "#c9b037",
+  "morning-sky": "#52b9d5",
+  "antique-blue": "#6c99bb",
+  "egg-yellow": "#f9c423",
+  "desert-sand": "#fad371",
+  "dark-granite": "#8b8680",
+  "fresh-salad": "#ced85e",
+  "lagoon-blue": "#109dc0",
+  "midnight-blue": "#0a63a0",
+  "light-orange": "#fdae5f",
+  "pumpkin-orange": "#ed9223",
+  "light-concrete": "#afb0a4",
+  "sunny-grass": "#beca02",
+  "navy-blue": "#1d7299",
+  "lilac-eyes": "#406cbd",
+  "apricot-red": "#fc736c",
+  "orange-peel": "#de692f",
+  "silver-glint": "#a9a9a9",
+  "bright-moss": "#96b352",
+  "deep-ocean": "#004c70",
+  "summer-sky": "#5d9cec",
+  "berry-red": "#e83855",
+  "light-cocoa": "#a85540",
+  "grey-stone": "#aab2bd",
+  "tank-green": "#8aa177",
+  "coral-green": "#2b6a6c",
+  "sugar-plum": "#7e86c7",
+  "pink-tulip": "#e34f7c",
+  "shady-rust": "#87564a",
+  "wet-rock": "#83949b",
+  "wet-moss": "#4a8753",
+  "turquoise-sea": "#00858a",
+  "lavender-fields": "#b287bd",
+  "piggy-red": "#f97394",
+  "light-mud": "#c7a57a",
+  "gun-metal": "#4f6573",
+  "modern-green": "#77ce87",
+  "french-coast": "#00b4b1",
+  "sweet-lilac": "#975298",
+  "red-burgundy": "#ad5f7d",
+  "pirate-gold": "#c08a12",
+  // Legacy aliases kept for boards created with the old 16-color table.
+  "gunmetal": "#4f6573",
   "tiny-red": "#f87171",
-  "light-concrete": "#cbd5e1",
-  "sunny-yellow": "#e3c15a",
+  "sunny-yellow": "#f9c423",
   "soft-blue": "#7dd3fc",
 };
 
-const HEX_RE = /^#[0-9a-f]{3,8}$/i;
+/** Accept `#rgb`, `#rrggbb` and `#rrggbbaa`; reject everything else. */
+const HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+const CARD_BG: readonly [number, number, number] = [0x16, 0x1b, 0x22];
+const LABEL_TINT_ALPHA = 0.28;
+const MIN_CONTRAST = 4.5;
+
+function normalizeHex(value: string): string | null {
+  if (!HEX_RE.test(value)) return null;
+  const raw = value.slice(1).toLowerCase();
+  if (raw.length === 3) {
+    return `#${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`;
+  }
+  if (raw.length === 8) return `#${raw.slice(0, 6)}`;
+  return `#${raw}`;
+}
+
+/** Resolve a Planka label color name or hex string to a safe lowercase `#rrggbb`. */
+export function labelColorHex(color: string | null | undefined): string | null {
+  const value = (color ?? "").trim();
+  if (!value) return null;
+  const hex = normalizeHex(value);
+  if (hex) return hex;
+  return PLANKA_LABEL_COLORS[value.toLowerCase()] ?? null;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  return [
+    Number.parseInt(hex.slice(1, 3), 16),
+    Number.parseInt(hex.slice(3, 5), 16),
+    Number.parseInt(hex.slice(5, 7), 16),
+  ];
+}
+
+function channelLuminance(value: number): number {
+  const srgb = value / 255;
+  return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance([r, g, b]: readonly [number, number, number]): number {
+  return (
+    0.2126 * channelLuminance(r) +
+    0.7152 * channelLuminance(g) +
+    0.0722 * channelLuminance(b)
+  );
+}
+
+function contrastRatio(
+  foreground: readonly [number, number, number],
+  background: readonly [number, number, number],
+): number {
+  const a = relativeLuminance(foreground);
+  const b = relativeLuminance(background);
+  const [hi, lo] = a >= b ? [a, b] : [b, a];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** The visible chip background: 28% label hex over the dark card surface. */
+function tintedBackground(rgb: readonly [number, number, number]): [number, number, number] {
+  return [
+    LABEL_TINT_ALPHA * rgb[0] + (1 - LABEL_TINT_ALPHA) * CARD_BG[0],
+    LABEL_TINT_ALPHA * rgb[1] + (1 - LABEL_TINT_ALPHA) * CARD_BG[1],
+    LABEL_TINT_ALPHA * rgb[2] + (1 - LABEL_TINT_ALPHA) * CARD_BG[2],
+  ];
+}
+
+function rgbToHex([r, g, b]: readonly [number, number, number]): string {
+  const channel = (value: number) =>
+    Math.round(Math.min(255, Math.max(0, value))).toString(16).padStart(2, "0");
+  return `#${channel(r)}${channel(g)}${channel(b)}`;
+}
+
+/** Start at the label hex and lighten toward white until text hits WCAG AA. */
+function readableInk(
+  base: readonly [number, number, number],
+  background: readonly [number, number, number],
+): string {
+  for (let step = 0; step <= 50; step += 1) {
+    const t = Math.min(1, step * 0.02);
+    const ink: [number, number, number] = [
+      Math.round(base[0] + (255 - base[0]) * t),
+      Math.round(base[1] + (255 - base[1]) * t),
+      Math.round(base[2] + (255 - base[2]) * t),
+    ];
+    if (contrastRatio(ink, background) >= MIN_CONTRAST) return rgbToHex(ink);
+  }
+  return "#ffffff";
+}
 
 /** Build a label chip style from an API color without trusting arbitrary CSS. */
 export function labelStyle(color: string | null | undefined): CSSProperties {
-  const value = (color ?? "").trim();
-  let hex: string | null = null;
-  if (HEX_RE.test(value)) hex = value;
-  else if (value && /^[a-z-]+$/i.test(value)) hex = NAMED_COLORS[value.toLowerCase()] ?? null;
+  const hex = labelColorHex(color);
   if (!hex) return {};
+  const base = hexToRgb(hex);
+  const background = tintedBackground(base);
+  const ink = readableInk(base, background);
   return {
     borderColor: hex,
-    backgroundColor: `${hex}26`,
-    color: hex,
+    backgroundColor: `${hex}47`,
+    color: ink,
+    boxShadow: `inset 2px 0 0 ${hex}`,
   };
 }
 

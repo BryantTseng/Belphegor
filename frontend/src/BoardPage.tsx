@@ -197,11 +197,15 @@ export function BoardPage() {
   }, [board]);
 
   const labels = useMemo(() => {
-    const seen = new Map<string, string>();
+    const seen = new Map<string, { id: string; title: string; color: string | null }>();
     for (const card of board?.cards ?? []) {
-      for (const label of card.labels ?? []) seen.set(label.id, label.title);
+      for (const label of card.labels ?? []) {
+        if (!seen.has(label.id)) {
+          seen.set(label.id, { id: label.id, title: label.title, color: label.color ?? null });
+        }
+      }
     }
-    return [...seen.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+    return [...seen.values()].sort((a, b) => a.title.localeCompare(b.title));
   }, [board]);
 
   const counts = useMemo(() => {
