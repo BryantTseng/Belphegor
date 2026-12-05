@@ -264,7 +264,7 @@ function TranscriptView({
     <div className={preview ? "kb-transcript kb-transcript-preview" : "kb-transcript"}>
       <header className="kb-transcript-head">
         <div>
-          <strong title={node.name}>{node.name}</strong>
+          <strong>{node.name}</strong>
           <span className="kb-muted kb-small"> · {node.id}</span>
         </div>
         <div className="kb-transcript-status">

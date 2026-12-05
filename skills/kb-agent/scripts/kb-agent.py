@@ -347,20 +347,17 @@ def cmd_create(cli: PlankaClient, args) -> None:
     elif ws_label == "scratch":
         ensure_and_attach("scratch", "muddy-grey")
         attached.append("scratch")
-    if args.just_do_it:
-        ensure_and_attach("just-do-it", "pink-tulip")
-        attached.append("just-do-it")
-        ensure_and_attach("direct", "sunny-grass")
-        attached.append("direct")
-    else:
-        if args.direct and not args.plan_first:
-            ensure_and_attach("direct", "sunny-grass")
-            attached.append("direct")
-        else:
-            ensure_and_attach("plan-first", "egg-yellow")
-            attached.append("plan-first")
-        ensure_and_attach("orchestrator", "lilac-eyes")
-        attached.append("orchestrator")
+    if args.direct or args.just_do_it:
+        print(
+            "warning: --direct/--just-do-it are retired and ignored; every card is "
+            "plan-first + orchestrated.",
+            file=sys.stderr,
+        )
+    # Every card is plan-first + orchestrated; mode labels are never optional.
+    ensure_and_attach("plan-first", "egg-yellow")
+    attached.append("plan-first")
+    ensure_and_attach("orchestrator", "lilac-eyes")
+    attached.append("orchestrator")
     if args.trigger:
         ensure_and_attach(cli.trigger_label, "lagoon-blue")
         attached.append(cli.trigger_label)
@@ -554,10 +551,10 @@ def main() -> None:
         choices=["worktree", "scratch"],
         help="Workspace mode: isolated git worktree or standalone scratch dir",
     )
-    p_create.add_argument("--plan-first", action="store_true", help="Attach plan-first label (default: spec/Q&A before coding)")
-    p_create.add_argument("--direct", action="store_true", help="Attach direct label (start coding immediately)")
-    p_create.add_argument("--just-do-it", action="store_true", help="Direct + worktree when a repo is resolvable (otherwise scratch) + orchestrator off (the only way to disable the orchestrator)")
-    p_create.add_argument("--orchestrator", action="store_true", help="Redundant: orchestrator is on by default (ignored with --just-do-it)")
+    p_create.add_argument("--plan-first", action="store_true", help="No-op: every card is plan-first (spec/Q&A before coding)")
+    p_create.add_argument("--direct", action="store_true", help="Deprecated/no-op: every card is plan-first + orchestrated")
+    p_create.add_argument("--just-do-it", action="store_true", help="Deprecated/no-op: every card is plan-first + orchestrated (still implies worktree when --repo is given)")
+    p_create.add_argument("--orchestrator", action="store_true", help="No-op: every card is orchestrated")
     p_create.add_argument("--trigger", action="store_true", help="Attach the configured trigger label to start a run")
 
     p_move = sub.add_parser("move", help="Move a card to a column by name")
