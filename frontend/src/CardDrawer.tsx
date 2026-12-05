@@ -529,7 +529,9 @@ function FilesTab({ attachments }: { attachments: import("./types").Attachment[]
               )}
             </span>
             {file.is_image ? <span className="kb-badge">image</span> : null}
-            <span className="kb-muted">{fmtBytes(file.size_bytes)}</span>
+            {(file.size_bytes ?? 0) > 0 ? (
+              <span className="kb-muted">{fmtBytes(file.size_bytes)}</span>
+            ) : null}
           </li>
         );
       })}

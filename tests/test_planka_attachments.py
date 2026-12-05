@@ -15,6 +15,7 @@ from providers.planka import (
     MAX_ATTACHMENT_BYTES,
     PlankaBoard,
     _NoRedirectHandler,
+    _attachment_size,
     _open_attachment,
 )
 
@@ -48,7 +49,7 @@ def _card_with_attachment(url: str, *, size: int = 8, mime: str = "image/png") -
                     "data": {
                         "url": url,
                         "mimeType": mime,
-                        "sizeInBytes": size,
+                        "size": size,
                         "image": {"width": 1, "height": 1},
                     },
                 }
@@ -314,6 +315,41 @@ class TestSyncAttachmentsIn(unittest.TestCase):
             self.assertEqual(len(attachments), 1)
             self.assertIsNone(attachments[0].local_path)
             self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_size_field_over_limit_skips_download(self):
+        board = _board()
+        board._api = lambda method, path, payload=None, *, api_key=None: (  # type: ignore[method-assign]
+            _card_with_attachment(
+                "http://btsg-wsl.local:8787/attachments/att1/download/badge.png",
+                size=999,
+            )
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("providers.planka._open_attachment") as opened:
+                attachments = board.sync_attachments_in("c1", Path(tmp), max_bytes=10)
+
+            self.assertEqual(len(attachments), 1)
+            self.assertIsNone(attachments[0].local_path)
+            self.assertEqual(attachments[0].size_bytes, 999)
+            opened.assert_not_called()
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+
+class TestAttachmentSize(unittest.TestCase):
+    def test_prefers_v2_size_key(self):
+        self.assertEqual(_attachment_size({"size": 15352, "sizeInBytes": 1}), 15352)
+
+    def test_falls_back_to_legacy_size_in_bytes(self):
+        self.assertEqual(_attachment_size({"sizeInBytes": 4096}), 4096)
+
+    def test_numeric_string_is_accepted(self):
+        self.assertEqual(_attachment_size({"size": "2048"}), 2048)
+
+    def test_missing_or_malformed_values_resolve_to_zero(self):
+        for data in ({}, {"size": None}, {"size": "abc"}, {"size": {}}, None, []):
+            with self.subTest(data=data):
+                self.assertEqual(_attachment_size(data), 0)
 
 
 if __name__ == "__main__":
