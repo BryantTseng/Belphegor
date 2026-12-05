@@ -637,6 +637,212 @@ class TestFallbackTranscripts(unittest.TestCase):
             self.assertEqual([e["kind"] for e in page["entries"]], ["text", "text", "tool"])
 
 
+class TestRunAttribution(unittest.TestCase):
+    """Subagent activity nodes are attributed to the run that spawned them."""
+
+    BASE = 1_700_000_000.0  # 2023-11-14T22:13:20Z
+
+    def _iso(self, ts):
+        return activity._iso(ts)
+
+    def _run(self, run_id, started_ts, ended_ts=None):
+        return {
+            "run_id": run_id,
+            "status": "succeeded",
+            "started_ts": started_ts,
+            "ended_ts": ended_ts,
+            "started_at": activity._iso(started_ts),
+            "ended_at": activity._iso(ended_ts) if ended_ts is not None else None,
+        }
+
+    def _node(
+        self,
+        node_id,
+        *,
+        parent_id="ses_root",
+        kind="subagent",
+        started_at=None,
+        ended_at=None,
+        state="completed",
+    ):
+        return {
+            "id": node_id,
+            "parent_id": parent_id,
+            "name": node_id,
+            "kind": kind,
+            "state": state,
+            "model": None,
+            "started_at": started_at,
+            "ended_at": ended_at,
+            "tokens": {},
+            "cost_usd": None,
+            "has_transcript": True,
+            "available": True,
+        }
+
+    def _root(self, started_at=None):
+        return self._node("ses_root", parent_id=None, kind="main", started_at=started_at)
+
+    def _build(self, nodes, runs, *, task_id="card-1"):
+        with mock.patch.object(activity, "_oc_build", return_value=(nodes, True)), mock.patch.object(
+            activity.run_events, "list_runs", return_value=runs
+        ), mock.patch.object(activity, "_active_jobs", return_value={}):
+            return activity.build_activity("card-1", "ses_root", "opencode", task_id=task_id)
+
+    def _by_id(self, result):
+        return {node["id"]: node for node in result["nodes"]}
+
+    def test_maps_children_to_separate_runs(self):
+        base = self.BASE
+        runs = [
+            self._run("run-2", base + 1000, base + 2000),
+            self._run("run-1", base, base + 900),
+        ]
+        nodes = [
+            self._root(self._iso(base + 50)),
+            self._node("child-1", started_at=self._iso(base + 100)),
+            self._node("child-2", started_at=self._iso(base + 1500)),
+        ]
+        by_id = self._by_id(self._build(nodes, runs))
+        self.assertEqual(by_id["child-1"]["run_id"], "run-1")
+        self.assertEqual(by_id["child-2"]["run_id"], "run-2")
+
+    def test_unfinished_run_clamped_to_next_start(self):
+        base = self.BASE
+        runs = [self._run("run-2", base + 1000), self._run("run-1", base)]
+        nodes = [
+            self._root(),
+            self._node("child-1", started_at=self._iso(base + 500)),
+            self._node("child-2", started_at=self._iso(base + 1200)),
+        ]
+        by_id = self._by_id(self._build(nodes, runs))
+        # run-1 has no end timestamp, but must stop at run-2's start.
+        self.assertEqual(by_id["child-1"]["run_id"], "run-1")
+        self.assertEqual(by_id["child-2"]["run_id"], "run-2")
+
+    def test_finished_run_end_bound_is_honored(self):
+        base = self.BASE
+        # A single finished run must reject anything after its recorded end;
+        # dropping the ``ended`` check would wrongly attribute the late child.
+        runs = [self._run("run-1", base, base + 600)]
+        nodes = [
+            self._root(),
+            self._node("inside", started_at=self._iso(base + 500)),
+            self._node("after", started_at=self._iso(base + 700)),
+        ]
+        by_id = self._by_id(self._build(nodes, runs))
+        self.assertEqual(by_id["inside"]["run_id"], "run-1")
+        self.assertIsNone(by_id["after"]["run_id"])
+
+    def test_journal_start_slack(self):
+        base = self.BASE
+        runs = [self._run("run-1", base + 100, base + 300)]
+        nodes = [
+            self._root(),
+            self._node("near", started_at=self._iso(base + 96)),
+            self._node("too-early", started_at=self._iso(base + 94)),
+        ]
+        by_id = self._by_id(self._build(nodes, runs))
+        self.assertEqual(by_id["near"]["run_id"], "run-1")
+        self.assertIsNone(by_id["too-early"]["run_id"])
+
+    def test_pre_journal_gap_and_missing_are_none(self):
+        base = self.BASE
+        runs = [
+            self._run("run-1", base, base + 100),
+            self._run("run-2", base + 500, base + 600),
+        ]
+        nodes = [
+            self._root(),
+            self._node("pre", started_at=self._iso(base - 50)),
+            self._node("gap", started_at=self._iso(base + 300)),
+            self._node("missing"),
+        ]
+        by_id = self._by_id(self._build(nodes, runs))
+        self.assertIsNone(by_id["pre"]["run_id"])
+        self.assertIsNone(by_id["gap"]["run_id"])
+        self.assertIsNone(by_id["missing"]["run_id"])
+
+    def test_root_is_always_none_regardless_of_order(self):
+        base = self.BASE
+        runs = [self._run("run-1", base, base + 1000)]
+        nodes = [
+            # Non-root first: root detection must not depend on node order.
+            self._node("child", started_at=self._iso(base + 100)),
+            self._node("main-node", parent_id="parent-x", kind="main", started_at=self._iso(base + 100)),
+            self._node("parentless", parent_id=None, kind="subagent", started_at=self._iso(base + 100)),
+        ]
+        by_id = self._by_id(self._build(nodes, runs))
+        self.assertIsNone(by_id["main-node"]["run_id"])
+        self.assertIsNone(by_id["parentless"]["run_id"])
+        self.assertEqual(by_id["child"]["run_id"], "run-1")
+
+    def test_no_journal_leaves_non_root_none(self):
+        nodes = [self._root(), self._node("child", started_at=self._iso(self.BASE + 10))]
+        by_id = self._by_id(self._build(nodes, []))
+        self.assertIsNone(by_id["ses_root"]["run_id"])
+        self.assertIsNone(by_id["child"]["run_id"])
+
+    def test_falls_back_to_ended_at(self):
+        base = self.BASE
+        runs = [self._run("run-1", base, base + 200)]
+        nodes = [
+            self._root(),
+            self._node("child", started_at=None, ended_at=self._iso(base + 150)),
+        ]
+        by_id = self._by_id(self._build(nodes, runs))
+        self.assertEqual(by_id["child"]["run_id"], "run-1")
+
+    def test_overlapping_windows_use_later_start(self):
+        base = self.BASE
+        runs = [
+            self._run("run-2", base + 100, base + 200),
+            self._run("run-1", base, base + 1000),
+        ]
+        nodes = [
+            self._root(),
+            self._node("overlap", started_at=self._iso(base + 150)),
+            self._node("only-run-1", started_at=self._iso(base + 500)),
+        ]
+        by_id = self._by_id(self._build(nodes, runs))
+        # A node inside both windows belongs to the later-started run.
+        self.assertEqual(by_id["overlap"]["run_id"], "run-2")
+        self.assertEqual(by_id["only-run-1"]["run_id"], "run-1")
+
+    def test_malformed_timestamps_are_tolerated(self):
+        base = self.BASE
+        runs = [
+            {"run_id": "bad-run", "started_ts": "not-a-number", "ended_ts": None},
+            self._run("run-1", base, base + 1000),
+        ]
+        nodes = [
+            self._root(),
+            self._node("garbage", started_at="not-a-date"),
+            self._node("valid", started_at=self._iso(base + 10)),
+        ]
+        by_id = self._by_id(self._build(nodes, runs))
+        self.assertIsNone(by_id["garbage"]["run_id"])
+        self.assertEqual(by_id["valid"]["run_id"], "run-1")
+
+    def test_epoch_parser_variants(self):
+        self.assertEqual(activity._epoch("2023-11-14T22:13:20Z"), self.BASE)
+        self.assertEqual(activity._epoch("2023-11-15T00:13:20+02:00"), self.BASE)
+        self.assertEqual(activity._epoch("2023-11-14T22:13:20"), self.BASE)
+        self.assertAlmostEqual(activity._epoch(int(self.BASE * 1000)), self.BASE)
+        self.assertIsNone(activity._epoch("nope"))
+        self.assertIsNone(activity._epoch(None))
+
+    def test_empty_root_has_run_id_none(self):
+        runs = [self._run("run-1", self.BASE, self.BASE + 10)]
+        with mock.patch.object(activity, "_oc_build", return_value=([], False)), mock.patch.object(
+            activity.run_events, "list_runs", return_value=runs
+        ), mock.patch.object(activity, "_active_jobs", return_value={}):
+            result = activity.build_activity("card-1", "ses_root", "opencode", task_id="card-1")
+        self.assertEqual(len(result["nodes"]), 1)
+        self.assertIsNone(result["nodes"][0]["run_id"])
+        self.assertFalse(result["nodes"][0]["available"])
+
+
 class TestOpenCodeSubagentToolNormalization(unittest.TestCase):
     def test_subagent_and_task_tools_emit_running_then_done(self):
         events = [

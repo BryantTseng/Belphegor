@@ -142,6 +142,8 @@ export interface TokenCounts {
 export interface ActivityNode {
   id: string;
   parent_id?: string | null;
+  /** Run that spawned this node; null when the backend cannot attribute it. */
+  run_id?: string | null;
   name: string;
   kind?: string | null;
   state?: string | null;
