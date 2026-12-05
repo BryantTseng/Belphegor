@@ -10,9 +10,24 @@ import type { CardLabel } from "./types";
 /** Titles the bridge generates; never user-selectable. */
 export const SYNTHETIC_LABEL_RE = /^(model|session|access):/i;
 
+/** Audit-status titles the bridge manages; never selectable when creating. */
+export const AUDITED_LABEL_RE = /^(?:audited$|audit:)/i;
+
 /** True when a label title is bridge-synthesized (case-insensitive prefix). */
 export function isSyntheticLabel(title: string): boolean {
   return SYNTHETIC_LABEL_RE.test(title.trim());
+}
+
+/**
+ * True when a label title is a bridge-managed audit status (`audited` or an
+ * `audit:<flag>` entry).
+ *
+ * These stay visible in the filter list (users filter flagged cards), but must
+ * never be attachable at creation time: selecting `audited` would make the
+ * runner skip auditing the new card.
+ */
+export function isAuditLabel(title: string): boolean {
+  return AUDITED_LABEL_RE.test(title.trim());
 }
 
 /** True when a board label is something the user should see and pick. */
@@ -20,9 +35,24 @@ export function isSelectableLabel(label: CardLabel): boolean {
   return !isSyntheticLabel(label.title);
 }
 
+/**
+ * True when a label may be attached from the create-card picker.
+ *
+ * Stricter than {@link isSelectableLabel}: audit-status labels stay filterable
+ * but are not offered when creating a card.
+ */
+export function isPickableLabel(label: CardLabel): boolean {
+  return isSelectableLabel(label) && !isAuditLabel(label.title);
+}
+
 /** Board labels with synthetic titles removed, preserving board order. */
 export function selectableLabels(labels: readonly CardLabel[]): CardLabel[] {
   return labels.filter(isSelectableLabel);
+}
+
+/** Board labels safe to offer in the create-card picker, preserving order. */
+export function pickableLabels(labels: readonly CardLabel[]): CardLabel[] {
+  return labels.filter(isPickableLabel);
 }
 
 /** Shape POST /api/kanban/cards accepts for the `labels` field. */
@@ -36,7 +66,8 @@ export interface SelectedLabelPayload {
  *
  * - Preserves board order (never click/insertion order).
  * - Ignores ids that are not on the board snapshot.
- * - Skips synthetic labels defensively, even if an id slipped through.
+ * - Skips non-pickable labels defensively (synthetic and audit-status), even
+ *   if an id slipped through.
  * - Dedupes repeated ids while keeping the first occurrence.
  * - Omits a missing/null color instead of sending an empty value.
  */
@@ -49,7 +80,7 @@ export function selectedLabelPayload(
 
   for (const label of labels) {
     if (!selectedIds.has(label.id) || seen.has(label.id)) continue;
-    if (!isSelectableLabel(label)) continue;
+    if (!isPickableLabel(label)) continue;
     seen.add(label.id);
     payload.push(
       label.color == null ? { title: label.title } : { title: label.title, color: label.color },

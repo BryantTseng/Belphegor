@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import type { BoardColumn, CardLabel } from "../types";
 import { useEscape } from "../hooks";
 import { labelStyle } from "../utils";
-import { selectableLabels, selectedLabelPayload } from "../labels";
+import { pickableLabels, selectedLabelPayload } from "../labels";
 import type { SelectedLabelPayload } from "../labels";
 
 interface Props {
   open: boolean;
   columns: BoardColumn[];
   initialListId?: string;
-  /** Board labels available to attach; synthetic labels are filtered here. */
+  /** Board labels available to attach; synthetic/audit labels are filtered here. */
   labels: CardLabel[];
   /** Configured agent trigger label; selecting it starts a run off Backlog. */
   triggerLabel?: string | null;
@@ -61,7 +61,7 @@ export function NewCardModal({
 
   const trimmed = title.trim();
   const invalid = touched && !trimmed;
-  const options = selectableLabels(labels);
+  const options = pickableLabels(labels);
   const triggerSelected =
     !!triggerLabel &&
     options.some((label) => label.title === triggerLabel && selected.has(label.id));

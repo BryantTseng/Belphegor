@@ -108,6 +108,19 @@ class TestFrontendLabelPalette(unittest.TestCase):
         bundle_css = BUNDLE_CSS.read_text(encoding="utf-8")
         self.assertIn("kb-chip-swatch", bundle_css)
 
+        # The new-card label picker shipped after the palette work; without this
+        # marker the committed bundle is a pre-feature build and must be rebuilt.
+        self.assertIn(
+            "kb-label-picker",
+            bundle_css,
+            "committed app.css is missing the new-card label picker styles",
+        )
+        self.assertIn(
+            "starts an agent run",
+            bundle_js,
+            "committed app.js is missing the label picker trigger hint",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

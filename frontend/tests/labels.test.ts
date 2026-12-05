@@ -2,9 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  AUDITED_LABEL_RE,
   SYNTHETIC_LABEL_RE,
+  isAuditLabel,
+  isPickableLabel,
   isSelectableLabel,
   isSyntheticLabel,
+  pickableLabels,
   selectableLabels,
   selectedLabelPayload,
 } from "../src/labels.ts";
@@ -117,4 +121,64 @@ test("an empty selection produces an empty payload", () => {
   const board = [label("a", "Alpha", "red")];
   assert.deepEqual(selectedLabelPayload(board, new Set()), []);
   assert.deepEqual(selectedLabelPayload([], new Set(["a"])), []);
+});
+
+test("audit-status titles are matched case-insensitively", () => {
+  for (const title of ["audited", "Audited", "AUDITED", "audit:security", "Audit:Secrets"]) {
+    assert.ok(AUDITED_LABEL_RE.test(title), `${title} should match the audit pattern`);
+    assert.equal(isAuditLabel(title), true, `${title} should be an audit label`);
+  }
+  for (const title of ["audit", "auditing", "audited-by", "needs audit", "audits"]) {
+    assert.equal(isAuditLabel(title), false, `${title} should not be an audit label`);
+  }
+});
+
+test("pickableLabels keeps ordinary labels but drops audit status", () => {
+  const board = [
+    label("agy", "agy"),
+    label("audited", "audited"),
+    label("plan", "plan-first"),
+    label("repo", "repo:kb-agent"),
+    label("flag", "audit:security"),
+  ];
+
+  assert.deepEqual(
+    pickableLabels(board).map((item) => item.title),
+    ["agy", "plan-first", "repo:kb-agent"],
+  );
+  for (const title of ["plan-first", "repo:kb-agent", "agy"]) {
+    assert.equal(isPickableLabel(label("x", title)), true, `${title} should be pickable`);
+  }
+  for (const title of ["audited", "audit:security"]) {
+    assert.equal(isPickableLabel(label("x", title)), false, `${title} should not be pickable`);
+  }
+});
+
+test("audit labels stay selectable for filtering but are not pickable", () => {
+  const audited = label("audited", "audited");
+  const flagged = label("flag", "audit:security");
+
+  assert.equal(isSelectableLabel(audited), true);
+  assert.equal(isSelectableLabel(flagged), true);
+  assert.equal(isPickableLabel(audited), false);
+  assert.equal(isPickableLabel(flagged), false);
+});
+
+test("selectedLabelPayload never sends audit-status labels", () => {
+  const board = [
+    label("audited", "audited", "4caf50"),
+    label("a", "Alpha", "egg-yellow"),
+    label("flag", "audit:security", "e53935"),
+    label("model", "model:gpt-5", "red"),
+  ];
+  const payload = selectedLabelPayload(board, new Set(["audited", "a", "flag", "model"]));
+
+  assert.deepEqual(payload, [{ title: "Alpha", color: "egg-yellow" }]);
+});
+
+test("pickableLabels does not mutate or reorder the board snapshot", () => {
+  const board = [label("z", "Zeta"), label("a", "agy"), label("b", "Beta")];
+  pickableLabels(board);
+
+  assert.deepEqual(board.map((item) => item.id), ["z", "a", "b"]);
 });

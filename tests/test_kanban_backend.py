@@ -85,6 +85,35 @@ class TestPlankaBoardSnapshot(unittest.TestCase):
         self.assertEqual(card["labels"], [{"id": "lb1", "title": "agy", "color": "lagoon-blue"}])
         self.assertEqual(snap["labels"], [{"id": "lb1", "title": "agy", "color": "lagoon-blue"}])
 
+    def test_snapshot_includes_all_board_labels_sorted_case_insensitively(self):
+        board = _board()
+        bundle = _bundle()
+        # Three board labels, only one attached to a card. The snapshot must
+        # expose the whole palette (not just used labels) sorted by title.
+        bundle["included"]["labels"] = [
+            {"id": "lb2", "name": "Zeta", "color": "berry-red"},
+            {"id": "lb1", "name": "agy", "color": "lagoon-blue"},
+            {"id": "lb3", "name": "Beta", "color": "egg-yellow"},
+        ]
+        bundle["included"]["cardLabels"] = [{"cardId": "c1", "labelId": "lb1"}]
+        board._api = lambda method, path, payload=None, *, api_key=None: bundle  # type: ignore[method-assign]
+
+        snap = board.board_snapshot("b1")
+
+        self.assertEqual(
+            [label["title"] for label in snap["labels"]],
+            ["agy", "Beta", "Zeta"],
+        )
+        self.assertEqual(
+            [label["id"] for label in snap["labels"]],
+            ["lb1", "lb3", "lb2"],
+        )
+        # Per-card labels stay limited to what is actually attached.
+        self.assertEqual(
+            snap["cards"][0]["labels"],
+            [{"id": "lb1", "title": "agy", "color": "lagoon-blue"}],
+        )
+
 
 class TestPlankaCardDetail(unittest.TestCase):
     def _fake_api(self, method, path, payload=None, *, api_key=None):
