@@ -708,6 +708,45 @@ class TestKanbanService(unittest.TestCase):
         self.assertEqual(card["list_name"], "To-Do")
 
 
+class TestBoardCacheTTL(unittest.TestCase):
+    def setUp(self):
+        self.fake = _FakeBoard()
+        self.patch = mock.patch.object(runtime, "BOARD", self.fake)
+        self.patch.start()
+        kanban.invalidate()
+
+    def tearDown(self):
+        self.patch.stop()
+        kanban.invalidate()
+
+    def test_cache_ttl_is_short(self):
+        self.assertLessEqual(kanban.CACHE_TTL_SECONDS, 5.0)
+
+    def test_board_cache_expires_after_ttl_window(self):
+        ttl = kanban.CACHE_TTL_SECONDS
+        start = 1000.0
+        # board() stores on the first call, then reads on the next. A read at
+        # half the TTL stays cached; a read just past it must refetch.
+        clock = types.SimpleNamespace(
+            monotonic=mock.Mock(
+                side_effect=[
+                    start,
+                    start + ttl / 2,
+                    start + ttl + 0.1,
+                    start + ttl + 0.1,
+                ]
+            )
+        )
+        with mock.patch.object(kanban, "time", clock):
+            kanban.board("b1")  # store at `start`
+            kanban.board("b1")  # read at start + ttl/2 -> cache hit
+            self.assertEqual(self.fake.snapshot_count, 1)
+
+            kanban.board("b1")  # read past TTL -> refetch + restamp
+
+        self.assertEqual(self.fake.snapshot_count, 2)
+
+
 class _FakeResp(io.BytesIO):
     def __init__(self, data: bytes, headers: dict, url: str):
         super().__init__(data)

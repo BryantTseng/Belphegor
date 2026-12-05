@@ -338,6 +338,28 @@ class TestKanbanCreateRoute(unittest.TestCase):
         self.assertEqual(self.board.labels, [])
 
 
+class TestJsonCacheControl(unittest.TestCase):
+    def test_send_json_is_non_cacheable(self):
+        handler = _Harness("/api/kanban/boards", method="GET")
+        handler._send_json(200, {"ok": True})
+
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(handler.header("Cache-Control"), "no-store")
+        self.assertEqual(handler.json_body(), {"ok": True})
+
+    def test_live_boards_route_is_non_cacheable(self):
+        class _ListBoard:
+            def list_boards(self):
+                return [{"id": "b1", "name": "KB"}]
+
+        handler = _Harness("/api/kanban/boards", method="GET")
+        with mock.patch.object(runtime, "BOARD", _ListBoard()):
+            handler.do_GET()
+
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(handler.header("Cache-Control"), "no-store")
+
+
 class TestAttachmentDisposition(unittest.TestCase):
     def _send(self, content_type: str, *, inline: bool):
         handler = _Harness("/", method="GET")
