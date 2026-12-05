@@ -30,6 +30,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { EmptyState, ErrorNotice, Skeleton } from "./components/Shared";
 import { CardDrawer } from "./CardDrawer";
+import { isSyntheticLabel, selectableLabels } from "./labels";
 import { useBoardPan, useHashCardId } from "./hooks";
 import {
   cardRef,
@@ -214,6 +215,10 @@ export function BoardPage() {
   }, [board]);
 
   const labels = useMemo(() => {
+    // Prefer the board label snapshot (includes labels not yet on any card);
+    // fall back to deriving the set from cards for older backends.
+    if (board?.labels) return selectableLabels(board.labels);
+
     const seen = new Map<string, { id: string; title: string; color: string | null }>();
     for (const card of board?.cards ?? []) {
       for (const label of card.labels ?? []) {
@@ -222,7 +227,9 @@ export function BoardPage() {
         }
       }
     }
-    return [...seen.values()].sort((a, b) => a.title.localeCompare(b.title));
+    return [...seen.values()]
+      .filter((label) => !isSyntheticLabel(label.title))
+      .sort((a, b) => a.title.localeCompare(b.title));
   }, [board]);
 
   const counts = useMemo(() => {
@@ -420,19 +427,22 @@ export function BoardPage() {
         open={newCard.open}
         columns={columns}
         initialListId={newCard.listId}
+        labels={labels}
+        triggerLabel={board?.trigger_label}
         pending={createMutation.isPending}
         error={newCardError}
         onClose={() => {
           setNewCard({ open: false });
           setNewCardError(null);
         }}
-        onCreate={({ title, description, listId }) => {
+        onCreate={({ title, description, listId, labels: selectedLabels }) => {
           if (!effectiveBoardId) return;
           createMutation.mutate({
             board_id: effectiveBoardId,
             list_id: listId,
             title,
             description,
+            labels: selectedLabels,
           });
         }}
       />

@@ -1049,6 +1049,18 @@ class PlankaBoard(BoardProvider):
         lists.sort(key=lambda l: (l.get("position") or 0, str(l.get("id") or "")))
         lists_by_id = {str(l["id"]): l for l in lists}
         labels_by_id = {str(l["id"]): l for l in (inc.get("labels") or [])}
+        # Expose every board label (used or not) so the create-card picker can
+        # offer the full palette, sorted case-insensitively by title.
+        board_labels = [
+            {
+                "id": str(l.get("id") or ""),
+                "title": str(l.get("name") or ""),
+                "color": str(l.get("color") or ""),
+            }
+            for l in (inc.get("labels") or [])
+            if l.get("name")
+        ]
+        board_labels.sort(key=lambda l: l["title"].lower())
 
         cl_by_card: dict[str, list[str]] = {}
         for cl in inc.get("cardLabels") or []:
@@ -1080,6 +1092,7 @@ class PlankaBoard(BoardProvider):
                 {"id": str(l["id"]), "name": str(l["name"]), "type": str(l.get("type") or "active")}
                 for l in lists
             ],
+            "labels": board_labels,
             "cards": cards,
         }
 

@@ -824,11 +824,15 @@ class Handler(BaseHTTPRequestHandler):
                     title = str(data.get("title") or "").strip()
                     if not board_id or not list_id or not title:
                         raise ValueError("board_id, list_id and title are required")
+                    labels = data.get("labels")
+                    if labels is not None and not isinstance(labels, list):
+                        raise ValueError("labels must be a list")
                     result = kanban.create_card(
                         board_id=board_id,
                         list_id=list_id,
                         title=title,
                         description=str(data.get("description") or ""),
+                        labels=labels,
                     )
                 elif path == "/api/kanban/move":
                     card_id = str(data.get("card_id") or "").strip()
