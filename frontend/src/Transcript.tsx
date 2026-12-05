@@ -138,9 +138,10 @@ function TranscriptView({
     virtualizer.scrollToIndex(entries.length - 1, { align: "end" });
   }, [entries.length, virtualizer]);
 
-  // Auto-scroll to the newest row while following. The preview always follows
-  // (it has no toggle); the panel follows until the user scrolls up.
-  const shouldFollow = preview || following;
+  // Auto-scroll to the newest row while following. Both the panel and the
+  // preview stay pinned to the bottom until the user scrolls up; scrolling
+  // back to the bottom resumes following.
+  const shouldFollow = following;
   useEffect(() => {
     if (!shouldFollow || entries.length === 0) return;
     scrollToLatest();
@@ -161,7 +162,7 @@ function TranscriptView({
   }, [entries.length, shouldFollow, scrollToLatest]);
 
   const onScroll = () => {
-    if (preview || programmaticScrollRef.current) return;
+    if (programmaticScrollRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
     const atBottom = isAtScrollBottom(el);
@@ -188,6 +189,7 @@ function TranscriptView({
         </div>
         <div className="kb-transcript-status">
           {preview ? <span className="kb-preview-chip">Preview</span> : null}
+          {preview && !following ? <span className="kb-muted kb-small">paused</span> : null}
           {live ? (
             <span className="kb-live-pill">
               <span className="kb-dot kb-dot-live" aria-hidden="true" /> live · {fmtTime(new Date(now).toISOString())}

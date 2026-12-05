@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Transcript } from "./Transcript";
 import type { ActivityNode } from "./types";
@@ -13,27 +14,56 @@ interface Props {
   boardId: string | null;
   node: ActivityNode;
   anchor: DOMRect;
+  onPointerEnter?: () => void;
+  onPointerLeave?: () => void;
+  /** Reports the popover's own rect so the drawer can keep it open across the gap. */
+  onRectChange?: (rect: DOMRect | null) => void;
 }
 
 /**
  * Floating live transcript preview shown while a subagent node is hovered.
  * Portaled to <body> so the drawer's scroll container cannot clip it.
  */
-export function TranscriptPopover({ cardId, boardId, node, anchor }: Props) {
+export function TranscriptPopover({
+  cardId,
+  boardId,
+  node,
+  anchor,
+  onPointerEnter,
+  onPointerLeave,
+  onRectChange,
+}: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(0);
 
-  // Track the real height so the wrapper can be clamped inside the viewport.
+  // Track the real height so the wrapper can be clamped inside the viewport,
+  // and report the rect so the drawer knows when the pointer is over it.
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const update = () => setHeight(element.getBoundingClientRect().height);
+    const update = () => {
+      const rect = element.getBoundingClientRect();
+      setHeight(rect.height);
+      onRectChange?.(rect);
+    };
     update();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [node.id]);
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(update);
+      observer.observe(element);
+    }
+    return () => {
+      observer?.disconnect();
+      onRectChange?.(null);
+    };
+  }, [node.id, onRectChange]);
+
+  const handlePointerEnter = (_event: ReactPointerEvent<HTMLDivElement>) => {
+    onPointerEnter?.();
+  };
+  const handlePointerLeave = (_event: ReactPointerEvent<HTMLDivElement>) => {
+    onPointerLeave?.();
+  };
 
   if (typeof document === "undefined" || typeof window === "undefined") return null;
 
@@ -62,6 +92,8 @@ export function TranscriptPopover({ cardId, boardId, node, anchor }: Props) {
       className="kb-transcript-popover"
       role="region"
       aria-label={`Live preview for ${label} (${node.id})`}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
       style={{
         position: "fixed",
         left: `${left}px`,
