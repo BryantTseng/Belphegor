@@ -802,6 +802,14 @@ body[data-page="kanban"] main {
   flex: 1;
   min-width: 0;
 }
+.kb-card-description {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--muted);
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .kb-drag-handle {
   cursor: grab;
   margin-left: auto;
@@ -1652,6 +1660,22 @@ body[data-page="kanban"] main {
 }
 .kb-files a:hover {
   text-decoration: underline;
+}
+.kb-file-thumb {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  display: block;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--input);
+}
+.kb-file-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 /* Activity */
