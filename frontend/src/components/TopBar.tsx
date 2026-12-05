@@ -15,8 +15,6 @@ interface Props {
   onLabelFilterChange: (value: string) => void;
   statusFilter: CardStatusFilter;
   onStatusFilterChange: (filter: CardStatusFilter) => void;
-  activeCount: number;
-  needsCount: number;
   canCreate: boolean;
   refreshing: boolean;
   onNewCard: () => void;
@@ -106,8 +104,6 @@ export function TopBar({
   onLabelFilterChange,
   statusFilter,
   onStatusFilterChange,
-  activeCount,
-  needsCount,
   canCreate,
   refreshing,
   onNewCard,
@@ -206,21 +202,6 @@ export function TopBar({
                   {label.title}
                 </option>
               ))}
-            </select>
-          </label>
-
-          <label className="kb-select-wrap">
-            <span className="kb-sr-only">Filter by status</span>
-            <select
-              className="kb-select"
-              value={statusFilter}
-              onChange={(event) => onStatusFilterChange(event.target.value as CardStatusFilter)}
-              aria-label="Filter by status"
-            >
-              <option value="all">All statuses</option>
-              <option value="active">Running ({activeCount})</option>
-              <option value="idle">Idle</option>
-              <option value="needs">Needs action ({needsCount})</option>
             </select>
           </label>
 
