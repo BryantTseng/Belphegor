@@ -22,10 +22,10 @@ const SCROLL_PADDING = 24;
 type Tone = "live" | "ok" | "error" | "idle";
 
 const DOT_FILL: Record<Tone, string> = {
-  live: "var(--yellow)",
-  ok: "var(--green)",
+  live: "var(--kb-live, var(--green))",
+  ok: "var(--kb-done, var(--accent))",
   error: "var(--red)",
-  idle: "var(--muted)",
+  idle: "var(--kb-idle, var(--yellow))",
 };
 
 function clampZoom(value: number): number {

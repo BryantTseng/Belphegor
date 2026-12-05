@@ -23,6 +23,9 @@ body[data-page="kanban"] main {
   line-height: 1.4;
   /* Slightly brighter muted text for readability while keeping dark tokens. */
   --muted: #9aa6b2;
+  --kb-live: var(--green);
+  --kb-idle: var(--yellow);
+  --kb-done: var(--accent);
 }
 .kb-shell {
   grid-template-columns: 238px minmax(0, 1fr);
@@ -44,7 +47,7 @@ body[data-page="kanban"] main {
   font-size: 0.74rem;
 }
 .kb-ok {
-  color: var(--green);
+  color: var(--kb-done);
 }
 .kb-sr-only {
   position: absolute;
@@ -597,9 +600,9 @@ body[data-page="kanban"] main {
   gap: 6px;
   align-items: center;
   font-size: 0.72rem;
-  color: var(--yellow);
-  border: 1px solid rgba(210, 153, 34, 0.45);
-  background: rgba(210, 153, 34, 0.12);
+  color: var(--kb-live);
+  border: 1px solid rgba(63, 185, 80, 0.45);
+  background: rgba(63, 185, 80, 0.12);
   border-radius: 999px;
   padding: 1px 8px;
   line-height: 1.5;
@@ -660,6 +663,16 @@ body[data-page="kanban"] main {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.kb-column-done {
+  border-color: rgba(88, 166, 255, 0.35);
+}
+.kb-column-done .kb-column-head {
+  background: rgba(88, 166, 255, 0.08);
+  border-bottom-color: rgba(88, 166, 255, 0.35);
+}
+.kb-column-done .kb-column-head h2 {
+  color: var(--kb-done);
+}
 .kb-column-body {
   padding: 8px;
   display: grid;
@@ -689,7 +702,7 @@ body[data-page="kanban"] main {
   outline-offset: 2px;
 }
 .kb-card-active {
-  border-color: rgba(210, 153, 34, 0.55);
+  border-color: rgba(63, 185, 80, 0.55);
 }
 .kb-card-overlay {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
@@ -736,7 +749,7 @@ body[data-page="kanban"] main {
   align-items: center;
   gap: 4px;
   font-size: 0.62rem;
-  color: var(--yellow);
+  color: var(--kb-live);
   white-space: nowrap;
 }
 .kb-card-flag .kb-spinner {
@@ -863,7 +876,7 @@ body[data-page="kanban"] main {
   background: var(--hover);
 }
 .kb-list-row-active {
-  box-shadow: inset 2px 0 0 var(--yellow);
+  box-shadow: inset 2px 0 0 var(--kb-live);
 }
 .kb-list-id {
   flex: 0 0 58px;
@@ -1065,23 +1078,23 @@ body[data-page="kanban"] main {
   background: var(--muted);
 }
 .kb-dot-live {
-  background: var(--yellow);
+  background: var(--kb-live);
   animation: kb-pulse 1.2s ease-in-out infinite;
 }
 .kb-dot-ok {
-  background: var(--green);
+  background: var(--kb-done);
 }
 .kb-dot-error {
   background: var(--red);
 }
 .kb-dot-idle {
-  background: var(--muted);
+  background: var(--kb-idle);
 }
 .kb-spinner {
   width: 12px;
   height: 12px;
-  border: 2px solid rgba(210, 153, 34, 0.3);
-  border-top-color: var(--yellow);
+  border: 2px solid rgba(63, 185, 80, 0.3);
+  border-top-color: var(--kb-live);
   border-radius: 50%;
   display: inline-block;
   animation: kb-spin 0.8s linear infinite;
@@ -1256,16 +1269,22 @@ body[data-page="kanban"] main {
   gap: 4px;
 }
 .kb-prop-status-live {
-  color: var(--yellow);
+  color: var(--kb-live);
 }
 .kb-prop-status-ok {
-  color: var(--green);
+  color: var(--kb-done);
 }
 .kb-prop-status-idle {
-  color: var(--muted);
+  color: var(--kb-idle);
 }
 .kb-prop-status-warn {
   color: var(--yellow);
+}
+.kb-prop-status-good {
+  color: var(--green);
+}
+.kb-prop-status-muted {
+  color: var(--muted);
 }
 .kb-drawer-props .kb-label {
   font-size: 0.6rem;
@@ -1920,8 +1939,8 @@ body[data-page="kanban"] main {
   stroke: var(--accent);
 }
 .kb-graph-node-live .kb-graph-node-rect {
-  stroke: var(--yellow);
-  fill: rgba(210, 153, 34, 0.12);
+  stroke: var(--kb-live);
+  fill: rgba(63, 185, 80, 0.12);
 }
 .kb-graph-node-active .kb-graph-node-rect {
   fill: var(--hover);
@@ -2531,10 +2550,11 @@ body[data-page="kanban"] main {
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
 }
 .kb-card-active {
-  background: rgba(210, 153, 34, 0.035);
+  background: rgba(63, 185, 80, 0.035);
 }
 .kb-card-active:hover {
-  border-color: rgba(210, 153, 34, 0.7);
+  background: rgba(63, 185, 80, 0.035);
+  border-color: rgba(63, 185, 80, 0.7);
 }
 .kb-card-overlay {
   width: 280px;
