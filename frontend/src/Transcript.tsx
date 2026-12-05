@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { getTranscript, queryKeys } from "./api";
-import type { ActivityNode, TranscriptEntry } from "./types";
+import type { ActivityNode, TranscriptEntry, TranscriptResponse } from "./types";
 import { useNow } from "./hooks";
 import { EmptyState, Skeleton } from "./components/Shared";
 import { fmtTime, isAtScrollBottom, isNodeLive } from "./utils";
@@ -72,13 +72,37 @@ function TranscriptView({
 
   const transcriptQuery = useQuery({
     queryKey: [...queryKeys.transcript(cardId, node.id), variant],
-    queryFn: ({ signal }) =>
-      getTranscript(cardId, node.id, session.cursor, preview ? 500 : 200, signal),
+    queryFn: async ({ signal }) => {
+      // The first request has no cursor yet. The preview opens on the newest
+      // page; the panel walks forward across every page so it has full history
+      // and can still scroll to the newest entry.
+      const firstLoad = session.cursor === 0;
+      if (preview) {
+        return getTranscript(cardId, node.id, session.cursor, 500, signal, firstLoad);
+      }
+      if (!firstLoad) {
+        return getTranscript(cardId, node.id, session.cursor, 200, signal);
+      }
+      let after = 0;
+      let result: TranscriptResponse | null = null;
+      const combined: TranscriptEntry[] = [];
+      for (let page = 0; page < 20; page += 1) {
+        result = await getTranscript(cardId, node.id, after, 500, signal);
+        combined.push(...(result.entries ?? []));
+        const next = result.next_cursor;
+        if (result.done || (result.entries?.length ?? 0) < 500) break;
+        if (typeof next !== "number" || next <= after) break;
+        after = next;
+      }
+      if (!result) throw new Error("Transcript unavailable");
+      return { ...result, entries: combined };
+    },
     enabled: node.has_transcript !== false,
     refetchInterval: (query) => {
       const data = query.state.data;
-      if (!live || data?.done) return false;
-      return 2_000;
+      if (data?.done) return false;
+      // A just-finished node still gets a final poll for its trailing entries.
+      return live ? 2_000 : 5_000;
     },
   });
 
