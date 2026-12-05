@@ -112,6 +112,10 @@ export interface BoardData {
   name: string;
   columns: BoardColumn[];
   cards: Card[];
+  /** Full board label snapshot; falls back to card-derived labels when absent. */
+  labels?: CardLabel[];
+  /** Agent trigger label configured for this board, shown in the create picker. */
+  trigger_label?: string | null;
 }
 
 export interface BoardsResponse {
@@ -205,6 +209,8 @@ export interface NewCardInput {
   list_id: string;
   title: string;
   description?: string;
+  /** Board labels to attach at creation; omitted or empty means none. */
+  labels?: Array<{ title: string; color?: string | null }>;
 }
 
 // Run report / Q&A contract ------------------------------------------------

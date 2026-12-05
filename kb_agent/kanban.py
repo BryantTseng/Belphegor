@@ -160,9 +160,11 @@ def board(board_id: str) -> dict[str, Any]:
     with _cache_lock:
         cached = _cache_get(_board_cache.get(bid))
     if cached is not None:
+        cached["trigger_label"] = runtime.TRIGGER_LABEL
         return _apply_active(cached)
 
     snapshot = _require("board_snapshot")(bid)
+    snapshot["trigger_label"] = runtime.TRIGGER_LABEL
     with _cache_lock:
         _board_cache[bid] = (time.monotonic(), snapshot)
     return _apply_active(copy.deepcopy(snapshot))
@@ -306,18 +308,23 @@ def create_card(
     """Create a card, attach optional labels, and enqueue if it carries the trigger label."""
     created = _require("create_card")(board_id, list_id, title, description)
     card_id = str((created or {}).get("id") or "")
-    for label_title, color in _normalize_labels(labels):
+    normalized = _normalize_labels(labels)
+    for label_title, color in normalized:
         try:
             _require("add_label")(card_id, label_title, color)
         except Exception:
             log.warning("card %s: adding label %r failed", card_id, label_title, exc_info=True)
 
     invalidate(str(board_id))
-    if card_id and any(
+    present_on_card = any(
         str(lbl.get("title") or "") == runtime.TRIGGER_LABEL
         for lbl in (created or {}).get("labels") or []
         if isinstance(lbl, dict)
-    ):
+    )
+    # Planka's create response omits labels (always ``[]``), so also trust the
+    # normalized request titles rather than relying on the response alone.
+    requested_trigger = any(title == runtime.TRIGGER_LABEL for title, _ in normalized)
+    if card_id and (requested_trigger or present_on_card):
         _enqueue_once(card_id)
     return created
 

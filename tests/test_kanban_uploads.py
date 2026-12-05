@@ -241,8 +241,15 @@ class TestKanbanUploadRoute(unittest.TestCase):
 
 
 class _CreateBoard:
+    def __init__(self):
+        self.labels: list[tuple[str, str, str]] = []
+
     def create_card(self, board_id, list_id, title, description=""):
+        # Real Planka create responses always report an empty label list.
         return {"id": "c9", "title": title, "labels": []}
+
+    def add_label(self, task_id, title, color):
+        self.labels.append((task_id, title, color))
 
 
 class TestKanbanCreateRoute(unittest.TestCase):
@@ -250,9 +257,12 @@ class TestKanbanCreateRoute(unittest.TestCase):
         self.board = _CreateBoard()
         self.patch = mock.patch.object(runtime, "BOARD", self.board)
         self.patch.start()
+        self.enqueue_patch = mock.patch.object(jobs, "enqueue")
+        self.enqueue = self.enqueue_patch.start()
         kanban.invalidate()
 
     def tearDown(self):
+        self.enqueue_patch.stop()
         self.patch.stop()
         kanban.invalidate()
 
@@ -277,6 +287,55 @@ class TestKanbanCreateRoute(unittest.TestCase):
         self.assertEqual(payload["card"]["id"], "c9")
         self.assertEqual(payload["card"]["title"], "New")
         self.assertNotIn("id", payload)
+        self.assertEqual(self.board.labels, [])
+
+    def test_create_forwards_labels_and_response(self):
+        body = json.dumps(
+            {
+                "board_id": "b1",
+                "list_id": "l1",
+                "title": "New",
+                "labels": [{"title": "bug", "color": "red"}, "docs"],
+            }
+        ).encode("utf-8")
+        handler = _Harness(
+            "/api/kanban/cards",
+            body=body,
+            headers={
+                "Host": "127.0.0.1:8787",
+                "Content-Length": str(len(body)),
+                "Content-Type": "application/json",
+            },
+        )
+        handler.do_POST()
+
+        self.assertEqual(handler.status, 200)
+        payload = handler.json_body()
+        self.assertIs(payload["ok"], True)
+        self.assertEqual(payload["card"]["id"], "c9")
+        self.assertEqual(
+            self.board.labels,
+            [("c9", "bug", "red"), ("c9", "docs", "4f7cff")],
+        )
+
+    def test_create_rejects_non_list_labels(self):
+        body = json.dumps(
+            {"board_id": "b1", "list_id": "l1", "title": "New", "labels": "bug"}
+        ).encode("utf-8")
+        handler = _Harness(
+            "/api/kanban/cards",
+            body=body,
+            headers={
+                "Host": "127.0.0.1:8787",
+                "Content-Length": str(len(body)),
+                "Content-Type": "application/json",
+            },
+        )
+        handler.do_POST()
+
+        self.assertEqual(handler.status, 400)
+        self.assertIn("labels", handler.json_body()["error"])
+        self.assertEqual(self.board.labels, [])
 
 
 class TestAttachmentDisposition(unittest.TestCase):

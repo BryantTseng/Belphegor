@@ -3096,6 +3096,100 @@ body[data-page="kanban"] main {
   }
 }
 
+/* New card label picker ------------------------------------------------ */
+/* A compact multi-select built from the existing `.kb-label` chip language.
+ * Colored chips keep their inline label style; selection is an outline so it
+ * stacks on top of the inline border/background instead of fighting it. */
+.kb-modal {
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+}
+.kb-label-picker {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 6px;
+}
+.kb-label-picker legend {
+  padding: 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.4;
+}
+.kb-label-picker-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 2px;
+  scrollbar-width: thin;
+}
+.kb-label-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--input);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  opacity: 0.86;
+  transition:
+    opacity 120ms ease,
+    outline-color 120ms ease;
+}
+.kb-label-toggle:hover:not(:disabled) {
+  opacity: 1;
+}
+.kb-label-toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.kb-label-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.kb-label-selected {
+  opacity: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-label-selected:focus-visible {
+  outline-offset: 3px;
+}
+.kb-label-picker-hint {
+  margin: 0;
+  padding: 6px 8px;
+  border-left: 2px solid var(--accent);
+  border-radius: 4px;
+  background: rgba(88, 166, 255, 0.08);
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+@media (max-width: 720px) {
+  .kb-label-picker-options {
+    max-height: 40vh;
+  }
+  .kb-label-toggle {
+    padding: 5px 10px;
+    font-size: 0.82rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .kb-board,
   .kb-board *,
