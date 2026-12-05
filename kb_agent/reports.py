@@ -126,6 +126,7 @@ def report_detail(task_id: str, comment_id: str) -> dict[str, Any]:
         "title": str(report.get("title") or f"Task #{task_id}"),
         "status": str(report.get("status") or "NEEDS_INPUT"),
         "mode": str(report.get("mode") or ""),
+        "phase": str(report.get("phase") or ""),
         "agent_name": str(report.get("agent_name") or ""),
         "model": str(report.get("model") or ""),
         "git_footer": str(report.get("git_footer") or ""),

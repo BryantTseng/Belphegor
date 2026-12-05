@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import sys
 import tempfile
@@ -131,29 +132,97 @@ class PlanApprovalGateTests(unittest.TestCase):
             runner._plan_approval_pending(["[bridge] only bridge notes"])
         )
 
-    def test_add_label_failure_keeps_plan_first_and_does_not_approve(self):
-        task = SimpleNamespace(id="c1")
+
+class PlanApprovalNoLabelMutationTests(unittest.TestCase):
+    """Plan approval is a run-phase decision, never a label rewrite."""
+
+    def _approved_task(self) -> Task:
+        return Task(
+            id="c1",
+            title="Approved plan",
+            labels=[
+                Label(id="1", title=runtime.TRIGGER_LABEL),
+                Label(id="2", title="session:abc-123"),
+                Label(id="3", title=runtime.PLAN_FIRST_LABEL),
+                Label(id="4", title=runtime.ORCHESTRATOR_LABEL),
+            ],
+        )
+
+    def test_handle_approval_starts_implement_run_without_touching_labels(self):
+        task = self._approved_task()
+        comments = [comment("m1", "do it")]
         board = SimpleNamespace(
-            add_label=mock.Mock(side_effect=RuntimeError("boom")),
+            get_task=mock.Mock(return_value=task),
+            get_comments=mock.Mock(return_value=comments),
+            current_bucket=lambda t: "to-do",
+            is_from_bot=lambda c: False,
+            add_label=mock.Mock(),
             remove_labels=mock.Mock(),
         )
-        with mock.patch.object(runtime, "BOARD", board, create=True), self.assertLogs(
-            "bridge", level="WARNING"
+        placeholder = SimpleNamespace(id="ph1")
+        with (
+            mock.patch.object(runtime, "BOARD", board, create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(
+                runner.run_events, "has_approved_plan", return_value=False
+            ),
+            mock.patch.object(runner.jobs, "acquire_slot", return_value=placeholder),
+            mock.patch.object(runner, "run_task") as run_task,
         ):
-            self.assertFalse(runner._apply_plan_approval(task))
-        board.add_label.assert_called_once()
-        board.remove_labels.assert_not_called()
+            runner.handle("c1")
 
-    def test_successful_approval_adds_direct_before_removing_plan_first(self):
-        task = SimpleNamespace(id="c1")
-        calls = []
+        # The approval must not add `direct`, drop `plan-first`, or make any
+        # other label mutation.
+        board.add_label.assert_not_called()
+        board.remove_labels.assert_not_called()
+        self.assertIn(runtime.PLAN_FIRST_LABEL, task.label_titles)
+        self.assertNotIn(runtime.DIRECT_LABEL, task.label_titles)
+
+        run_task.assert_called_once()
+        args = run_task.call_args.args
+        kwargs = run_task.call_args.kwargs
+        # plan_only is positional in the current signature; accept a keyword
+        # form too so a harmless refactor does not break the invariant.
+        plan_only = kwargs.get("plan_only", args[8] if len(args) > 8 else None)
+        self.assertFalse(plan_only)
+        self.assertEqual(kwargs.get("run_kind"), "implement")
+        self.assertEqual(kwargs.get("run_label"), "Implement approved plan")
+
+    def test_already_approved_card_runs_non_plan_without_touching_labels(self):
+        # A card whose journal already shows an approved plan must not re-enter
+        # the plan phase, and the decision must not rewrite any labels.
+        task = self._approved_task()
+        comments = [comment("m1", "continue")]
         board = SimpleNamespace(
-            add_label=mock.Mock(side_effect=lambda *a: calls.append("add")),
-            remove_labels=mock.Mock(side_effect=lambda *a: calls.append("remove")),
+            get_task=mock.Mock(return_value=task),
+            get_comments=mock.Mock(return_value=comments),
+            current_bucket=lambda t: "to-do",
+            is_from_bot=lambda c: False,
+            add_label=mock.Mock(),
+            remove_labels=mock.Mock(),
         )
-        with mock.patch.object(runtime, "BOARD", board, create=True):
-            self.assertTrue(runner._apply_plan_approval(task))
-        self.assertEqual(calls, ["add", "remove"])
+        placeholder = SimpleNamespace(id="ph1")
+        with (
+            mock.patch.object(runtime, "BOARD", board, create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(runner.run_events, "has_approved_plan", return_value=True),
+            mock.patch.object(runner.jobs, "acquire_slot", return_value=placeholder),
+            mock.patch.object(runner, "run_task") as run_task,
+        ):
+            runner.handle("c1")
+
+        board.add_label.assert_not_called()
+        board.remove_labels.assert_not_called()
+        self.assertIn(runtime.PLAN_FIRST_LABEL, task.label_titles)
+        self.assertNotIn(runtime.DIRECT_LABEL, task.label_titles)
+
+        run_task.assert_called_once()
+        args = run_task.call_args.args
+        kwargs = run_task.call_args.kwargs
+        plan_only = kwargs.get("plan_only", args[8] if len(args) > 8 else None)
+        self.assertFalse(plan_only)
+        self.assertFalse(kwargs.get("plan_approved"))
+        self.assertNotEqual(kwargs.get("run_kind"), "plan")
 
 
 class LegacyModeReconcileTests(unittest.TestCase):
@@ -387,6 +456,9 @@ class RunTaskConsistencyTests(unittest.TestCase):
         plan_only: bool = False,
         access_items=None,
         order: list[str] | None = None,
+        run_kind: str | None = None,
+        run_label: str | None = None,
+        plan_approved: bool = False,
     ):
         task = Task(id="c1", title="Card")
         board = mock.Mock()
@@ -407,6 +479,7 @@ class RunTaskConsistencyTests(unittest.TestCase):
         )
         placeholder = SimpleNamespace(id="ph1")
         notify = mock.Mock()
+        save_report = mock.Mock()
         access_block = mock.Mock(return_value="\n\nACCESS_BLOCK")
         proceed_block = mock.Mock(return_value="\n\nPROCEED_BLOCK")
         normalize = mock.Mock(return_value=(access_items[0], None)) if access_items else mock.Mock()
@@ -435,12 +508,12 @@ class RunTaskConsistencyTests(unittest.TestCase):
             mock.patch.object(runner.workspace, "commit_run", return_value=None),
             mock.patch.object(runner.workspace, "announce_pr_links"),
             mock.patch.object(runner.prompt_build, "system_prompt", return_value=""),
-            mock.patch.object(runner, "is_orchestrator", return_value=False),
+            mock.patch.object(runner, "is_orchestrator", return_value=True),
             mock.patch.object(runner.approvals, "credentials_for", return_value=({}, [])),
             mock.patch.object(runner.approvals, "access_request_block", access_block),
             mock.patch.object(runner.approvals, "proceed_block", proceed_block),
             mock.patch.object(runner.notifications, "notify", notify),
-            mock.patch.object(runner, "save_report"),
+            mock.patch.object(runner, "save_report", save_report),
             mock.patch.object(runner, "report_link", return_value="http://report/1"),
             mock.patch.object(runner.run_events, "start_run", return_value="run1"),
             mock.patch.object(runner.run_events, "finish_run"),
@@ -457,6 +530,12 @@ class RunTaskConsistencyTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+        run_kwargs = {"run_kind": run_kind, "run_label": run_label}
+        # The approval signal may travel as an explicit `plan_approved` flag or
+        # be derived from `run_kind`; pass it only when run_task accepts it so
+        # the report-phase contract is tested either way.
+        if "plan_approved" in inspect.signature(runner.run_task).parameters:
+            run_kwargs["plan_approved"] = plan_approved
         runner.run_task(
             task,
             "c1",
@@ -467,9 +546,14 @@ class RunTaskConsistencyTests(unittest.TestCase):
             [],
             placeholder,
             plan_only=plan_only,
+            **run_kwargs,
         )
         return SimpleNamespace(
-            board=board, notify=notify, access_block=access_block, proceed_block=proceed_block
+            board=board,
+            notify=notify,
+            access_block=access_block,
+            proceed_block=proceed_block,
+            save_report=save_report,
         )
 
     def test_notification_uses_reply_summary_not_report_link(self):
@@ -513,6 +597,47 @@ class RunTaskConsistencyTests(unittest.TestCase):
             any("no parsed QUESTIONS block" in line for line in logs.output),
             logs.output,
         )
+
+    def _report_payload(self, ctx) -> dict:
+        self.assertTrue(ctx.save_report.called, "save_report was not called")
+        return ctx.save_report.call_args.args[1]
+
+    def test_report_metadata_mode_is_always_plan_first(self):
+        ctx = self._run(
+            "Implemented.\n\nSTATUS: DONE",
+            plan_only=False,
+            run_kind="implement",
+            plan_approved=True,
+        )
+        payload = self._report_payload(ctx)
+        self.assertEqual(payload["mode"], "plan-first")
+
+    def test_report_metadata_phase_plan(self):
+        ctx = self._run("Planned.\n\nSTATUS: NEEDS_INPUT", plan_only=True, run_kind="plan")
+        payload = self._report_payload(ctx)
+        self.assertEqual(payload["phase"], "plan")
+        self.assertEqual(payload["mode"], "plan-first")
+
+    def test_report_metadata_phase_implement(self):
+        ctx = self._run(
+            "Implemented.\n\nSTATUS: DONE",
+            plan_only=False,
+            run_kind="implement",
+            plan_approved=True,
+        )
+        payload = self._report_payload(ctx)
+        self.assertEqual(payload["phase"], "implement")
+        self.assertEqual(payload["mode"], "plan-first")
+
+    def test_report_metadata_phase_follow_up(self):
+        ctx = self._run(
+            "Answered.\n\nSTATUS: NEEDS_INPUT",
+            plan_only=False,
+            run_kind="follow-up",
+        )
+        payload = self._report_payload(ctx)
+        self.assertEqual(payload["phase"], "follow-up")
+        self.assertEqual(payload["mode"], "plan-first")
 
     def test_doing_move_happens_before_workspace_setup(self):
         order: list[str] = []

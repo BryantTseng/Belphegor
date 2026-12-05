@@ -140,6 +140,7 @@ class TestReportApi(unittest.TestCase):
         self.assertEqual(detail["comment_id"], "c1")
         self.assertEqual(detail["title"], "Card one")
         self.assertEqual(detail["mode"], "direct")
+        self.assertEqual(detail["phase"], "")
         self.assertEqual(detail["agent_name"], "agy")
         self.assertEqual(detail["model"], "gpt-test")
         self.assertEqual(detail["git_footer"], "branch `main`")
@@ -188,6 +189,15 @@ class TestReportApi(unittest.TestCase):
         detail = reports.report_detail("t1", "c1")
 
         self.assertFalse(detail["still_open"])
+
+    def test_detail_phase_defaults_to_empty_and_round_trips(self):
+        # Older stored reports have no `phase` key: report_detail must still
+        # expose the field as an empty string.
+        self._save(comment_id="c1")
+        self.assertEqual(reports.report_detail("t1", "c1")["phase"], "")
+
+        self._save(comment_id="c2", phase="implement")
+        self.assertEqual(reports.report_detail("t1", "c2")["phase"], "implement")
 
     def test_detail_exact_miss_raises_not_found(self):
         self._save(comment_id="c1")
