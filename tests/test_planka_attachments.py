@@ -139,7 +139,7 @@ class TestAttachmentBytes(unittest.TestCase):
 
     def test_size_cap_is_enforced(self):
         board = _board()
-        self.assertEqual(MAX_ATTACHMENT_BYTES, 25 * 1024 * 1024)
+        self.assertEqual(MAX_ATTACHMENT_BYTES, 100 * 1024 * 1024)
 
         def fake_open(req):
             return FakeResponse(b"x" * 11, url=req.full_url)

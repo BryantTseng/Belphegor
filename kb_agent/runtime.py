@@ -157,4 +157,4 @@ def active_jobs() -> dict[str, str]:
         return dict(_active)
 
 
-MAX_ATTACHMENT_BYTES = int(ENV.get("KB_MAX_ATTACHMENT_MB", "25")) * 1024 * 1024
+MAX_ATTACHMENT_BYTES = int(ENV.get("KB_MAX_ATTACHMENT_MB", "100")) * 1024 * 1024

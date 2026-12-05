@@ -13,7 +13,7 @@ from provider_test_helpers import ROOT  # noqa: F401  (sys.path bootstrap)
 from providers import (
     Task,
 )
-from providers.planka import HEX_TO_PLANKA_COLOR, PlankaBoard, SESSION_TAG_RE
+from providers.planka import HEX_TO_PLANKA_COLOR, PlankaBoard, SESSION_TAG_RE, _is_inline_image
 
 
 class TestPlankaBoardFromEnv(unittest.TestCase):
@@ -27,6 +27,17 @@ class TestPlankaBoardFromEnv(unittest.TestCase):
             }
         )
         self.assertEqual(board.webhook_url, "http://127.0.0.1:9123/planka")
+
+
+class TestInlineImageTypes(unittest.TestCase):
+    def test_only_raster_images_are_inline(self):
+        for mime in ("image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "IMAGE/PNG; charset=x"):
+            with self.subTest(mime=mime):
+                self.assertTrue(_is_inline_image(mime))
+        for mime in ("image/svg+xml", "text/html", "application/pdf", ""):
+            with self.subTest(mime=mime):
+                self.assertFalse(_is_inline_image(mime))
+        self.assertTrue(_is_inline_image("", {"width": 1, "height": 1}))
 
 
 class TestPlankaSessionTagCompat(unittest.TestCase):
@@ -217,6 +228,59 @@ class TestPlankaSessionTagCompat(unittest.TestCase):
             self.assertTrue(att.is_image)
             self.assertEqual(seen_req[0].full_url, "http://127.0.0.1:3000/api/cards/c1/attachments")
             self.assertEqual(seen_req[0].headers.get("X-api-key"), "bot-key")
+
+    def test_planka_upload_attachment_as_user_selects_user_key(self):
+        import io
+        from unittest import mock
+
+        board = PlankaBoard(
+            base_url="http://127.0.0.1:3000",
+            api_key="user-key",
+            webhook_url="http://127.0.0.1:8787/planka",
+            webhook_secret="sec",
+            bot_api_key="bot-key",
+            bot_username="agy",
+        )
+        seen_req = []
+
+        class _FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        payload = json.dumps(
+            {
+                "item": {
+                    "id": "att1",
+                    "name": "Badge",
+                    "type": "file",
+                    "data": {
+                        "url": "http://localhost:3000/attachments/att1/download/badge.png",
+                        "mimeType": "image/png",
+                        "sizeInBytes": 8,
+                        "image": {"width": 1, "height": 1},
+                    },
+                }
+            }
+        ).encode()
+
+        def fake_urlopen(req, timeout=60):
+            seen_req.append(req)
+            return _FakeResp(payload)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "badge.png"
+            p.write_bytes(b"\x89PNGDATA")
+            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                self.assertIsNotNone(board.upload_attachment("c1", p, name="Badge"))
+                self.assertIsNotNone(
+                    board.upload_attachment("c1", p, name="Badge", as_user=True)
+                )
+
+        self.assertEqual(seen_req[0].headers.get("X-api-key"), "bot-key")
+        self.assertEqual(seen_req[1].headers.get("X-api-key"), "user-key")
 
     def test_provider_specific_session_marker(self):
         board = PlankaBoard(

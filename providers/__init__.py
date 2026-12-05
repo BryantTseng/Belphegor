@@ -356,15 +356,35 @@ class BoardProvider(ABC):
         return []
 
     def sync_attachments_in(
-        self, task_id: str, dest_dir: Path, max_bytes: int = 25 * 1024 * 1024
+        self, task_id: str, dest_dir: Path, max_bytes: int = 100 * 1024 * 1024
     ) -> list[Attachment]:
         """Download file attachments on `task_id` into `dest_dir` and return attachment metadata."""
         return []
 
     def upload_attachment(
-        self, task_id: str, file_path: Path, name: str | None = None
+        self,
+        task_id: str,
+        file_path: Path,
+        name: str | None = None,
+        *,
+        as_user: bool = False,
     ) -> Attachment | None:
-        """Upload a local file as a native attachment on `task_id`."""
+        """Upload a local file as a native attachment on `task_id`.
+
+        With `as_user=True` the upload is attributed to the human user (their API
+        key) instead of the bot user, which is what the native board's comment
+        composer wants. Backends without a separate user/bot identity may ignore it.
+        """
+        return None
+
+    def attachment_bytes(
+        self, attachment_id: str, max_bytes: int | None = None
+    ) -> tuple[bytes, str, str] | None:
+        """Return `(data, content_type, filename)` for an attachment, or `None`.
+
+        Providers that cannot serve attachment bytes leave this default in place;
+        callers should treat the `None` return as "not supported".
+        """
         return None
 
 

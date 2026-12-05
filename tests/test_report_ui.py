@@ -209,6 +209,44 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn("<strong>OK</strong>", out)
         self.assertIn('<pre class="mermaid">', out)
 
+    def test_markdown_to_html_renders_inline_image(self):
+        md = "Screenshot: ![arch](/api/kanban/attachment?id=att1&inline=1)"
+        out = report_ui.markdown_to_html(md)
+        self.assertIn("<img", out)
+        self.assertIn('src="/api/kanban/attachment?id=att1&amp;inline=1"', out)
+        self.assertIn('alt="arch"', out)
+        self.assertIn('loading="lazy"', out)
+        self.assertIn('decoding="async"', out)
+        self.assertIn('referrerpolicy="no-referrer"', out)
+        self.assertNotIn("![", out)
+
+        remote = report_ui.markdown_to_html("![logo](https://cdn.example.com/logo.png)")
+        self.assertIn('<img src="https://cdn.example.com/logo.png" alt="logo"', remote)
+
+    def test_markdown_to_html_rejects_unsafe_image_sources(self):
+        cases = (
+            ("javascript", "![js](javascript:alert(1))", "js"),
+            ("data-svg", "![svg](data:image/svg+xml;base64,PHN2Zy8+)", "svg"),
+            ("protocol-relative", "![pr](//evil.example/x.png)", "pr"),
+            ("backslash-authority", "![bs](/\\evil.example/x.png)", "bs"),
+        )
+        for name, md, alt in cases:
+            with self.subTest(name=name):
+                out = report_ui.markdown_to_html(md)
+                self.assertNotIn("<img", out)
+                self.assertNotIn("evil.example", out)
+                self.assertIn(alt, out)
+
+    def test_markdown_to_html_escapes_image_alt(self):
+        out = report_ui.markdown_to_html('![a "quote" <tag>](/img/x.png)')
+        self.assertIn('alt="a &quot;quote&quot; &lt;tag&gt;"', out)
+        self.assertNotIn("<tag>", out)
+
+    def test_markdown_to_html_image_inside_code_stays_literal(self):
+        out = report_ui.markdown_to_html("`![x](/a.png)`")
+        self.assertNotIn("<img", out)
+        self.assertIn("![x](/a.png)", out)
+
     @staticmethod
     def _diagram_src(out: str) -> str | None:
         m = re.search(r'src="(data:image/svg\+xml;base64,[^"]+)"', out)

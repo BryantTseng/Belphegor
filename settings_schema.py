@@ -89,7 +89,7 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         "KB_MAX_ATTACHMENT_MB", "Max Attachment Size (MB)", "runtime", "int",
-        default="25", minimum=1, maximum=1024,
+        default="100", minimum=1, maximum=1024,
         help="Largest inbound/outbound card attachment accepted (1-1024 MB).",
     ),
     Setting(

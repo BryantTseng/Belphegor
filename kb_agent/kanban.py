@@ -9,9 +9,14 @@ from __future__ import annotations
 
 import copy
 import logging
+import mimetypes
+import os
 import re
+import tempfile
 import threading
 import time
+import urllib.parse
+from pathlib import Path
 from typing import Any, Iterable
 
 from providers import Label, Task
@@ -299,6 +304,103 @@ def comment(card_id: str, text: str) -> None:
     _enqueue_once(cid)
 
 
+# Raster image types the native board may render inline; SVG/HTML stay downloads.
+_INLINE_RASTER_TYPES = frozenset(
+    {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"}
+)
+
+
+def _sanitize_filename(raw: str) -> str:
+    """Reduce an upload filename to a safe basename (no paths/control chars, ~120 chars)."""
+    base = os.path.basename(str(raw or "").replace("\\", "/"))
+    base = re.sub(r"[\x00-\x1f\x7f]", "", base).strip().strip(".")
+    if not base:
+        return "attachment"
+    stem, ext = os.path.splitext(base)
+    if not stem:
+        stem, ext = base, ""
+    ext = ext[:16]
+    stem = stem[: max(1, 120 - len(ext))].strip() or "attachment"
+    return f"{stem}{ext}"
+
+
+def upload_attachment(
+    card_id: str, filename: str, data: bytes, mime: str = ""
+) -> dict[str, Any]:
+    """Upload binary data onto a card and return the frontend attachment shape.
+
+    Files are stored as native card attachments and later referenced from the
+    Markdown comment body. The temp file keeps the original extension so the
+    provider can infer a MIME type when the caller did not supply one.
+    """
+    cid = str(card_id or "").strip()
+    if not _ID_RE.fullmatch(cid):
+        raise ValueError("invalid card_id")
+
+    name = _sanitize_filename(filename)
+    raw = bytes(data) if isinstance(data, (bytes, bytearray)) else b""
+    if not raw:
+        raise ValueError("attachment data is required")
+    if len(raw) > runtime.MAX_ATTACHMENT_BYTES:
+        raise ValueError(
+            f"attachment exceeds the maximum allowed size ({runtime.MAX_ATTACHMENT_BYTES} bytes)"
+        )
+
+    upload = _require("upload_attachment")
+    content_type = str(mime or "").strip() or (
+        mimetypes.guess_type(name)[0] or "application/octet-stream"
+    )
+    ext = os.path.splitext(name)[1]
+    if not ext:
+        base_type = content_type.lower().split(";")[0].strip()
+        # Extensionless pastes (clipboard images) still need a suffix so the
+        # provider can infer the MIME type; keep the original name otherwise.
+        if base_type and base_type != "application/octet-stream":
+            guessed = mimetypes.guess_extension(base_type)
+            if guessed:
+                ext = guessed
+                name = f"{name}{guessed}"
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="kb-upload-", suffix=ext, delete=False
+        ) as tmp:
+            tmp.write(raw)
+            tmp_path = tmp.name
+        uploaded = upload(cid, Path(tmp_path), name=name, as_user=True)
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                log.info("could not remove temp upload %s", tmp_path, exc_info=True)
+
+    if not uploaded:
+        raise ValueError("board provider did not store the attachment")
+
+    aid = str(getattr(uploaded, "id", "") or "")
+    if not aid:
+        raise ValueError("board provider did not return an attachment id")
+    out_name = str(getattr(uploaded, "name", "") or name)
+    size_bytes = int(getattr(uploaded, "size_bytes", 0) or len(raw))
+    # Prefer the provider's classification; otherwise only safe raster types are inline.
+    provider_is_image = getattr(uploaded, "is_image", None)
+    if provider_is_image is None:
+        base_type = content_type.lower().split(";")[0].strip()
+        is_image = base_type in _INLINE_RASTER_TYPES
+    else:
+        is_image = bool(provider_is_image)
+
+    invalidate()
+    return {
+        "id": aid,
+        "name": out_name,
+        "is_image": is_image,
+        "size_bytes": size_bytes,
+        "url": f"/api/kanban/attachment?id={urllib.parse.quote(aid, safe='')}",
+    }
+
+
 __all__ = [
     "CACHE_TTL_SECONDS",
     "board",
@@ -308,4 +410,5 @@ __all__ = [
     "create_card",
     "invalidate",
     "move_card",
+    "upload_attachment",
 ]

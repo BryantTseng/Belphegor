@@ -19,6 +19,7 @@ import prompts
 from console import render as render_console
 from console.assets import resolve_static
 from planka_stack import PLANKA_HOST, PLANKA_PORT, is_planka_path, upstream_target
+from providers import BoardProvider
 from settings_schema import RESTART_REQUIRED_KEYS
 from tools import describe_access_tools
 from ui import (
@@ -42,6 +43,15 @@ from kb_agent import approvals, intake, jobs, overview, prompt_build, reports, r
 from kb_agent.web.proxy import HOP_BY_HOP_HEADERS
 
 log = logging.getLogger("bridge")
+
+# Only safe raster image types may be rendered inline; SVG/HTML stay downloads.
+_INLINE_RASTER_TYPES = {
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -116,20 +126,23 @@ class Handler(BaseHTTPRequestHandler):
         log.exception("kanban request failed")
         return self._send_json(500, {"error": str(exc)})
 
-    def _send_attachment(self, data: bytes, content_type: str, filename: str):
-        """Send an attachment as a download; never inline SVG/HTML."""
+    def _send_attachment(
+        self, data: bytes, content_type: str, filename: str, inline: bool = False
+    ):
+        """Send an attachment; raster images may be inline, everything else downloads."""
         if isinstance(data, str):
             data = data.encode("utf-8")
         safe_type = (content_type or "application/octet-stream").strip()
         lowered = safe_type.lower().split(";")[0].strip()
         if lowered in ("text/html", "application/xhtml+xml", "image/svg+xml"):
             safe_type = "application/octet-stream"
+        disposition = "inline" if inline and lowered in _INLINE_RASTER_TYPES else "attachment"
         safe_name = str(filename or "attachment").replace("\\", "\\\\").replace('"', '\\"')
         safe_name = safe_name.replace("\r", "").replace("\n", "")
         self.send_response(200)
         self.send_header("Content-Type", safe_type)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
+        self.send_header("Content-Disposition", f'{disposition}; filename="{safe_name}"')
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
@@ -479,28 +492,38 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/kanban/attachment":
             qs = urllib.parse.parse_qs(parsed.query)
             attachment_id = (qs.get("id") or [""])[0].strip()
+            inline = (qs.get("inline") or ["0"])[0].strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            )
             if not attachment_id:
                 return self._send_json(400, {"error": "id is required"})
             try:
-                from kb_agent import kanban
-
-                loader = getattr(kanban, "attachment", None)
-                if callable(loader):
-                    result = loader(attachment_id)
-                else:
-                    board = getattr(runtime, "BOARD", None)
-                    provider_loader = getattr(board, "attachment_bytes", None)
-                    if not callable(provider_loader):
-                        return self._send_json(
-                            501, {"error": "attachments are not supported by this board"}
-                        )
-                    result = provider_loader(attachment_id)
+                board = getattr(runtime, "BOARD", None)
+                provider_loader = getattr(board, "attachment_bytes", None)
+                if not callable(provider_loader) or (
+                    getattr(type(board), "attachment_bytes", None)
+                    is BoardProvider.attachment_bytes
+                ):
+                    return self._send_json(
+                        501, {"error": "attachments are not supported by this board"}
+                    )
+                try:
+                    result = provider_loader(
+                        attachment_id, max_bytes=runtime.MAX_ATTACHMENT_BYTES
+                    )
+                except TypeError:
+                    result = provider_loader(
+                        attachment_id, runtime.MAX_ATTACHMENT_BYTES
+                    )
                 if not result:
                     return self._send_json(404, {"error": "attachment not found"})
                 data, content_type, filename = result
             except Exception as e:
                 return self._kanban_error(e)
-            return self._send_attachment(data, content_type, filename)
+            return self._send_attachment(data, content_type, filename, inline=inline)
         self.send_response(404)
         self.end_headers()
 
@@ -663,6 +686,45 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 log.exception("delete task dir failed")
                 return self._send_json(500, {"error": str(e)})
+        if path == "/api/kanban/attachments":
+            if self._cross_origin_write():
+                return self._send_json(403, {"error": "cross-origin writes are not allowed"})
+            qs = urllib.parse.parse_qs(parsed.query)
+            card_id = (qs.get("card_id") or [""])[0].strip()
+            name = (qs.get("name") or [""])[0].strip()
+            try:
+                length = int(self.headers.get("Content-Length", 0) or 0)
+            except ValueError:
+                return self._send_json(400, {"error": "Invalid Content-Length header"})
+            if length < 0:
+                return self._send_json(400, {"error": "Invalid Content-Length header"})
+            if length > runtime.MAX_ATTACHMENT_BYTES:
+                return self._send_json(
+                    413,
+                    {
+                        "error": (
+                            "attachment exceeds the maximum allowed size "
+                            f"({runtime.MAX_ATTACHMENT_BYTES} bytes)"
+                        )
+                    },
+                )
+            data = self.rfile.read(length) if length else b""
+            if not card_id or not name or not data:
+                return self._send_json(
+                    400, {"error": "card_id, name and file data are required"}
+                )
+            try:
+                from kb_agent import kanban
+
+                attachment = kanban.upload_attachment(
+                    card_id,
+                    name,
+                    data,
+                    self.headers.get("Content-Type") or "",
+                )
+            except Exception as e:
+                return self._kanban_error(e)
+            return self._send_json(200, {"ok": True, "attachment": attachment})
         if path in (
             "/api/kanban/cards",
             "/api/kanban/move",

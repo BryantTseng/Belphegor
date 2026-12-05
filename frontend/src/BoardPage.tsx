@@ -11,7 +11,15 @@ import {
 import type { DragEndEvent, DragStartEvent } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { addComment, createCard, getBoard, getBoards, moveCard, queryKeys } from "./api";
+import {
+  addComment,
+  createCard,
+  getBoard,
+  getBoards,
+  moveCard,
+  queryKeys,
+  uploadAttachment,
+} from "./api";
 import type { BoardData, BoardViewMode, Card, CardStatusFilter } from "./types";
 import { BoardColumn } from "./components/BoardColumn";
 import { CardTileView } from "./components/CardTile";
@@ -181,6 +189,14 @@ export function BoardPage() {
     onSuccess: (_data, vars) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.card(vars.cardId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.activity(vars.cardId) });
+      if (effectiveBoardId) void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+    },
+  });
+
+  const uploadMutation = useMutation({
+    mutationFn: ({ cardId, file }: { cardId: string; file: File }) => uploadAttachment(cardId, file),
+    onSuccess: (_data, vars) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.card(vars.cardId) });
       if (effectiveBoardId) void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
     },
   });
@@ -429,6 +445,8 @@ export function BoardPage() {
           movePending={moveMutation.isPending}
           onComment={(cardId, text) => commentMutation.mutateAsync({ cardId, text })}
           commentPending={commentMutation.isPending}
+          onUpload={(cardId, file) => uploadMutation.mutateAsync({ cardId, file })}
+          uploadPending={uploadMutation.isPending}
           notify={notify}
         />
       ) : null}

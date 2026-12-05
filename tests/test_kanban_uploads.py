@@ -1,0 +1,253 @@
+"""HTTP-level tests for native /kanban attachment uploads and inline serving."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import types
+import unittest
+from email.message import Message
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+for p in (str(ROOT), str(ROOT / "tests")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
+
+from kb_agent import kanban, runtime  # noqa: E402
+from kb_agent.web.server import Handler  # noqa: E402
+from providers import BoardProvider  # noqa: E402
+
+
+class _Harness(Handler):
+    """Drive handler methods directly with in-memory request/response streams."""
+
+    def __init__(self, path: str, *, method: str = "POST", body: bytes = b"", headers=None):
+        self.command = method
+        self.path = path
+        self.headers = Message()
+        for key, value in (headers or {}).items():
+            self.headers[key] = str(value)
+        self.rfile = io.BytesIO(body)
+        self.wfile = io.BytesIO()
+        self.status: int | None = None
+        self.response_headers: dict[str, str] = {}
+
+    def send_response(self, code, message=None):
+        self.status = code
+
+    def send_header(self, key, value):
+        self.response_headers[key] = value
+
+    def end_headers(self):
+        pass
+
+    def json_body(self) -> dict:
+        return json.loads(self.wfile.getvalue().decode("utf-8"))
+
+    def header(self, name: str) -> str:
+        for key, value in self.response_headers.items():
+            if key.lower() == name.lower():
+                return value
+        return ""
+
+
+class _UploadBoard:
+    def __init__(self):
+        self.calls: list[tuple[str, str, bool, bytes]] = []
+
+    def upload_attachment(self, task_id, file_path, name=None, *, as_user=False):
+        raw = file_path.read_bytes()
+        self.calls.append((task_id, name, as_user, raw))
+        return types.SimpleNamespace(
+            id="att1",
+            name=name or file_path.name,
+            is_image=True,
+            size_bytes=len(raw),
+        )
+
+
+class _AttachmentBoard:
+    def __init__(self, payload=(b"PNGDATA", "image/png", "pic.png")):
+        self.payload = payload
+        self.calls: list[tuple[str, int | None]] = []
+
+    def attachment_bytes(self, attachment_id, max_bytes=None):
+        self.calls.append((attachment_id, max_bytes))
+        return self.payload
+
+
+class _PositionalAttachmentBoard:
+    """Provider whose ``attachment_bytes`` only accepts a positional cap."""
+
+    def __init__(self):
+        self.args: tuple = ()
+
+    def attachment_bytes(self, attachment_id, *args):
+        self.args = (attachment_id, *args)
+        return b"PNGDATA", "image/png", "pic.png"
+
+
+class _BaseAttachmentBoard:
+    """Board that only inherits the interface's non-abstract stub."""
+
+    attachment_bytes = BoardProvider.attachment_bytes
+
+
+class TestKanbanUploadRoute(unittest.TestCase):
+    def setUp(self):
+        self.board = _UploadBoard()
+        self.patch = mock.patch.object(runtime, "BOARD", self.board)
+        self.patch.start()
+        kanban.invalidate()
+
+    def tearDown(self):
+        self.patch.stop()
+        kanban.invalidate()
+
+    def test_cross_origin_upload_is_rejected(self):
+        handler = _Harness(
+            "/api/kanban/attachments?card_id=c1&name=pic.png",
+            body=b"pngdata",
+            headers={
+                "Host": "127.0.0.1:8787",
+                "Origin": "http://evil.example",
+                "Content-Length": "7",
+                "Content-Type": "image/png",
+            },
+        )
+        handler.do_POST()
+
+        self.assertEqual(handler.status, 403)
+        self.assertIn("cross-origin", handler.json_body()["error"])
+        self.assertEqual(self.board.calls, [])
+
+    def test_over_cap_upload_returns_413_without_reading(self):
+        handler = _Harness(
+            "/api/kanban/attachments?card_id=c1&name=pic.png",
+            body=b"12345",
+            headers={
+                "Host": "127.0.0.1:8787",
+                "Content-Length": "5",
+                "Content-Type": "image/png",
+            },
+        )
+        with mock.patch.object(runtime, "MAX_ATTACHMENT_BYTES", 4):
+            handler.do_POST()
+
+        self.assertEqual(handler.status, 413)
+        self.assertIn("maximum allowed size", handler.json_body()["error"])
+        self.assertEqual(self.board.calls, [])
+
+    def test_empty_body_is_rejected(self):
+        handler = _Harness(
+            "/api/kanban/attachments?card_id=c1&name=pic.png",
+            body=b"",
+            headers={"Host": "127.0.0.1:8787", "Content-Length": "0"},
+        )
+        handler.do_POST()
+
+        self.assertEqual(handler.status, 400)
+        self.assertEqual(self.board.calls, [])
+
+    def test_success_returns_frontend_attachment_shape(self):
+        handler = _Harness(
+            "/api/kanban/attachments?card_id=c1&name=pic.png",
+            body=b"\x89PNGDATA",
+            headers={
+                "Host": "127.0.0.1:8787",
+                "Content-Length": "8",
+                "Content-Type": "image/png",
+            },
+        )
+        handler.do_POST()
+
+        self.assertEqual(handler.status, 200)
+        body = handler.json_body()
+        self.assertTrue(body["ok"])
+        self.assertEqual(
+            body["attachment"],
+            {
+                "id": "att1",
+                "name": "pic.png",
+                "is_image": True,
+                "size_bytes": 8,
+                "url": "/api/kanban/attachment?id=att1",
+            },
+        )
+        self.assertEqual(
+            self.board.calls,
+            [("c1", "pic.png", True, b"\x89PNGDATA")],
+        )
+
+
+class TestAttachmentDisposition(unittest.TestCase):
+    def _send(self, content_type: str, *, inline: bool):
+        handler = _Harness("/", method="GET")
+        handler._send_attachment(b"payload", content_type, "file.bin", inline=inline)
+        return handler
+
+    def test_raster_images_are_inline_only_when_requested(self):
+        for content_type in ("image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"):
+            with self.subTest(content_type=content_type):
+                self.assertTrue(self._send(content_type, inline=True).header("Content-Disposition").startswith("inline;"))
+                self.assertTrue(self._send(content_type, inline=False).header("Content-Disposition").startswith("attachment;"))
+
+    def test_non_raster_and_active_content_stay_downloads(self):
+        for content_type in ("application/pdf", "text/plain", "image/svg+xml", "text/html"):
+            with self.subTest(content_type=content_type):
+                handler = self._send(content_type, inline=True)
+                self.assertTrue(
+                    handler.header("Content-Disposition").startswith("attachment;")
+                )
+
+        svg = self._send("image/svg+xml", inline=True)
+        self.assertEqual(svg.header("Content-Type"), "application/octet-stream")
+        self.assertEqual(svg.header("X-Content-Type-Options"), "nosniff")
+
+
+class TestAttachmentGetRoute(unittest.TestCase):
+    def test_inline_flag_and_configured_cap_reach_provider(self):
+        board = _AttachmentBoard()
+        handler = _Harness("/api/kanban/attachment?id=att1&inline=1", method="GET")
+        with mock.patch.object(runtime, "BOARD", board):
+            handler.do_GET()
+
+        self.assertEqual(handler.status, 200)
+        self.assertTrue(handler.header("Content-Disposition").startswith("inline;"))
+        self.assertEqual(board.calls, [("att1", runtime.MAX_ATTACHMENT_BYTES)])
+
+    def test_default_is_download(self):
+        board = _AttachmentBoard()
+        handler = _Harness("/api/kanban/attachment?id=att1", method="GET")
+        with mock.patch.object(runtime, "BOARD", board):
+            handler.do_GET()
+
+        self.assertEqual(handler.status, 200)
+        self.assertTrue(handler.header("Content-Disposition").startswith("attachment;"))
+
+    def test_positional_cap_fallback_when_keyword_is_unsupported(self):
+        board = _PositionalAttachmentBoard()
+        handler = _Harness("/api/kanban/attachment?id=att1", method="GET")
+        with mock.patch.object(runtime, "BOARD", board):
+            handler.do_GET()
+
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(board.args, ("att1", runtime.MAX_ATTACHMENT_BYTES))
+
+    def test_base_provider_stub_reports_unsupported(self):
+        handler = _Harness("/api/kanban/attachment?id=att1", method="GET")
+        with mock.patch.object(runtime, "BOARD", _BaseAttachmentBoard()):
+            handler.do_GET()
+
+        self.assertEqual(handler.status, 501)
+        self.assertIn("not supported", handler.json_body()["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

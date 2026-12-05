@@ -27,7 +27,7 @@ require_intake = true
 # 'auto' uses notify-send when available; 'off' disables desktop popups.
 notify = "auto"
 # Largest inbound/outbound card attachment accepted (1-1024 MB).
-max_attachment_mb = 25
+max_attachment_mb = 100
 # How often the bridge reconciles board cards (5-3600 seconds).
 reconcile_every = 60
 # Optional CA bundle path used for outbound TLS requests.
