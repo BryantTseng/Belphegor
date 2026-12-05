@@ -613,6 +613,14 @@ body[data-page="kanban"] main {
   overflow-x: auto;
   padding-bottom: 12px;
   min-height: 320px;
+  cursor: grab;
+}
+.kb-columns.kb-panning,
+.kb-columns.kb-panning * {
+  cursor: grabbing;
+}
+.kb-columns.kb-panning {
+  user-select: none;
 }
 .kb-column {
   flex: 0 0 280px;
