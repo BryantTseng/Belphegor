@@ -267,8 +267,33 @@ class TestPlankaMutations(unittest.TestCase):
         self.assertEqual(card["title"], "New")
         post = [c for c in calls if c[0] == "POST"][0]
         self.assertEqual(post[1], "/lists/l1/cards")
+        self.assertEqual(post[2]["type"], "project")
         self.assertEqual(post[2]["position"], 65537)
         self.assertEqual(post[2]["name"], "New")
+        self.assertEqual(post[2]["description"], "desc")
+        self.assertEqual(post[3], "bot-key")
+
+    def test_create_card_omits_empty_description(self):
+        board = _board()
+        calls = []
+
+        def fake_api(method, path, payload=None, *, api_key=None):
+            calls.append((method, path, payload, api_key))
+            if method == "GET" and path == "/boards/b1":
+                return _bundle()
+            if method == "POST" and path == "/lists/l1/cards":
+                return {"item": {"id": "c9", "name": "New", "description": "", "listId": "l1", "position": 65537}}
+            return {}
+
+        board._api = fake_api  # type: ignore[method-assign]
+        board.create_card("b1", "l1", "New")
+
+        post = [c for c in calls if c[0] == "POST"][0]
+        self.assertEqual(post[1], "/lists/l1/cards")
+        self.assertEqual(post[2]["type"], "project")
+        self.assertNotIn("description", post[2])
+        self.assertEqual(post[2]["name"], "New")
+        self.assertEqual(post[2]["position"], 65537)
         self.assertEqual(post[3], "bot-key")
 
     def test_move_card_patches_with_bot_key(self):

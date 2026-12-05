@@ -186,6 +186,45 @@ class TestKanbanUploadRoute(unittest.TestCase):
         )
 
 
+class _CreateBoard:
+    def create_card(self, board_id, list_id, title, description=""):
+        return {"id": "c9", "title": title, "labels": []}
+
+
+class TestKanbanCreateRoute(unittest.TestCase):
+    def setUp(self):
+        self.board = _CreateBoard()
+        self.patch = mock.patch.object(runtime, "BOARD", self.board)
+        self.patch.start()
+        kanban.invalidate()
+
+    def tearDown(self):
+        self.patch.stop()
+        kanban.invalidate()
+
+    def test_create_returns_card_envelope(self):
+        body = json.dumps(
+            {"board_id": "b1", "list_id": "l1", "title": "New"}
+        ).encode("utf-8")
+        handler = _Harness(
+            "/api/kanban/cards",
+            body=body,
+            headers={
+                "Host": "127.0.0.1:8787",
+                "Content-Length": str(len(body)),
+                "Content-Type": "application/json",
+            },
+        )
+        handler.do_POST()
+
+        self.assertEqual(handler.status, 200)
+        payload = handler.json_body()
+        self.assertIs(payload["ok"], True)
+        self.assertEqual(payload["card"]["id"], "c9")
+        self.assertEqual(payload["card"]["title"], "New")
+        self.assertNotIn("id", payload)
+
+
 class TestAttachmentDisposition(unittest.TestCase):
     def _send(self, content_type: str, *, inline: bool):
         handler = _Harness("/", method="GET")
