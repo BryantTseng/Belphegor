@@ -58,7 +58,11 @@ from kb_agent.task_model import PH, SESSION_PREFIX
 log = logging.getLogger("bridge")
 
 PLAN_APPROVE_RE = re.compile(
-    r"^\s*(do it|proceed|go ahead|implement|start implementing|approved? to implement|lgtm\b.*implement)\b",
+    r"^\s*(?:"
+    r"(?:do it|do all|do everything|proceed|go ahead|implement|start implementing|"
+    r"approved? to implement|lgtm\b.*implement)\b"
+    r"|(?:yes|ok|okay|sounds good|ship it|approved?|approve|lgtm|continue)\s*[.!]?\s*$"
+    r")",
     re.I,
 )
 
@@ -492,7 +496,9 @@ def run_task(
         if items:
             status = "NEEDS_INPUT"
             requested = items
-            access_footer += approvals.access_request_block(task_id, placeholder.id, items)
+            access_footer += approvals.access_request_block(
+                task_id, placeholder.id, items, reason=first_paragraph(reply)
+            )
         if errors:
             access_footer += "\n\n_Requests the bridge can't grant: " + "; ".join(errors) + "_"
 
@@ -543,7 +549,8 @@ def run_task(
             attach_footer += "\n\n⚠️ Could not attach: " + "; ".join(attach_errors)
 
     reply, questions = extract_questions(reply)
-    if status == "NEEDS_INPUT" and not questions and not plan_only and not access_footer:
+    notification_summary = first_paragraph(reply)
+    if status == "NEEDS_INPUT" and not questions and not access_footer:
         log.warning("task %s: NEEDS_INPUT report has no parsed QUESTIONS block", task_id)
     mode_label = (
         "plan-first" if plan_only else ("orchestrator" if is_orchestrator(task) else "direct")
@@ -577,7 +584,7 @@ def run_task(
     )
     if access_footer:
         planka_reply += access_footer
-    if plan_only and status != "DONE" and not access_footer and not reply.startswith("⚠️"):
+    if plan_only and status != "DONE" and not reply.startswith("⚠️"):
         planka_reply += approvals.proceed_block(task_id, placeholder.id)
     if attach_footer:
         planka_reply += attach_footer
@@ -617,28 +624,28 @@ def run_task(
             notifications.notify(
                 task,
                 f"⏸️ {runtime.AGENT.name} reported DONE with {len(open_items)} open checklist item(s)",
-                first_paragraph(reply),
+                notification_summary,
             )
         else:
             # Never auto-move to Done: park in Pending for user review/deployment/manual close.
             if not runtime.BOARD.move_to(task, runtime.BUCKET_PENDING):
                 runtime.BOARD.move_to(task, runtime.BUCKET_NEEDS_ACTION)
-            notifications.notify(task, f"✅ {runtime.AGENT.name} ready in Pending", first_paragraph(reply))
+            notifications.notify(task, f"✅ {runtime.AGENT.name} ready in Pending", notification_summary)
     else:
         runtime.BOARD.move_to(task, runtime.BUCKET_NEEDS_ACTION)
         if requested:
             notifications.notify(
                 task,
                 f"🔐 {runtime.AGENT.name} needs access: " + ", ".join(requested),
-                first_paragraph(reply),
+                notification_summary,
                 [
                     ("✅ Approve", approvals.access_link(task_id, placeholder.id, "approve", requested)),
                     ("❌ Deny", approvals.access_link(task_id, placeholder.id, "deny", requested)),
                 ],
             )
         elif reply.startswith("⚠️"):
-            notifications.notify(task, f"⚠️ {runtime.AGENT.name} run failed", first_paragraph(reply))
+            notifications.notify(task, f"⚠️ {runtime.AGENT.name} run failed", notification_summary)
         else:
-            notifications.notify(task, f"❓ {runtime.AGENT.name} needs your input", first_paragraph(reply))
+            notifications.notify(task, f"❓ {runtime.AGENT.name} needs your input", notification_summary)
 
     log.info("task %s: finished, status %s (%s)", task_id, status, git_footer)

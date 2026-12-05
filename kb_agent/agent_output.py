@@ -10,7 +10,7 @@ import ecc
 from providers import Comment
 
 
-STATUS_RE = re.compile(r"\n*\s*STATUS:\s*(NEEDS_INPUT|DONE)\s*$")
+STATUS_RE = re.compile(r"\n*\s*STATUS:\s*(NEEDS_INPUT|DONE|BLOCKED)\s*\.?\s*$", re.I)
 ACCESS_REQUEST_RE = re.compile(r"^\s*ACCESS_REQUEST:\s*(.+?)\s*$", re.M)
 DONE_CMD_RE = re.compile(
     r"^\s*(?:please\s+)?(?:mark\s+(?:this\s+)?(?:card\s+)?(?:as\s+)?)?(?:move\s+(?:this\s+)?(?:card\s+)?to\s+)?(done|close)\s*[.!]?\s*$",
@@ -180,7 +180,10 @@ def split_status(text: str) -> tuple[str, str]:
     m = STATUS_RE.search(text)
     if not m:
         return text, "NEEDS_INPUT"
-    return text[: m.start()].rstrip(), m.group(1)
+    status = m.group(1).upper()
+    if status == "BLOCKED":
+        status = "NEEDS_INPUT"
+    return text[: m.start()].rstrip(), status
 
 
 def extract_checklists(text: str) -> tuple[str, list[tuple[str, list[tuple[str, bool]]]]]:
@@ -245,11 +248,13 @@ def _is_pr_link_comment(comment: Comment) -> bool:
     return bool(m and PR_URL_RE.fullmatch(m.group("url")))
 
 
-def _report_still_open(comments: list[Comment], comment_id: str) -> bool:
-    """Return whether a report link still points at an unanswered report.
+def link_still_open(
+    comments: list[Comment], comment_id: str, *, allow_pr_links: bool = True
+) -> bool:
+    """Return whether a signed link still points at an unanswered comment.
 
-    ``announce_pr_links()`` posts PR-link comments after the report, so a
-    report is still answerable when it is the newest comment or every newer
+    ``announce_pr_links()`` posts PR-link comments after a report/request, so
+    the target stays answerable when it is the newest comment or every newer
     comment is just one of those announcements. Any other newer comment (a
     newer report, the user's answer, an agent status) closes it.
     """
@@ -260,4 +265,11 @@ def _report_still_open(comments: list[Comment], comment_id: str) -> bool:
     idx = next((i for i, c in enumerate(comments) if c.id == comment_id), None)
     if idx is None:
         return False
+    if not allow_pr_links:
+        return idx == len(comments) - 1
     return all(_is_pr_link_comment(c) for c in comments[idx + 1 :])
+
+
+def _report_still_open(comments: list[Comment], comment_id: str) -> bool:
+    """Return whether a report link still points at an unanswered report."""
+    return link_still_open(comments, comment_id)

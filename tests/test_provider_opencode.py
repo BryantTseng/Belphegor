@@ -81,7 +81,10 @@ class TestOpenCodeAgent(unittest.TestCase):
             opencode_bin="opencode", base_env={}, worker_model=worker_model
         )
         cfg = json.loads(agent._config_content(TASK_PERMISSION_CONFIG))
-        self.assertEqual(cfg["permission"], "allow")
+        self.assertEqual(
+            cfg["permission"],
+            {"*": "allow", "webfetch": "allow", "websearch": "allow"},
+        )
         for name in ("general", "explore"):
             self.assertEqual(cfg["agents"][name]["model"], worker_model)
         audit_cfg = json.loads(agent._config_content(AUDIT_PERMISSION_CONFIG))
@@ -230,7 +233,10 @@ class TestOpenCodeAgent(unittest.TestCase):
                             procs=set(),
                         )
                 cfg = json.loads(captured["env"]["OPENCODE_CONFIG_CONTENT"])
-                self.assertEqual(cfg["permission"], "allow")
+                self.assertEqual(
+            cfg["permission"],
+            {"*": "allow", "webfetch": "allow", "websearch": "allow"},
+        )
                 self.assertEqual(cfg["agents"]["reviewer"]["model"], "openrouter/reviewer")
                 self.assertEqual(cfg["agents"]["general"]["model"], "openrouter/worker")
 
@@ -444,7 +450,10 @@ class TestOpenCodeAgent(unittest.TestCase):
                     "hello",
                 ],
             )
-            self.assertEqual(json.loads(TASK_PERMISSION_CONFIG)["permission"], "allow")
+            self.assertEqual(
+                json.loads(TASK_PERMISSION_CONFIG)["permission"],
+                {"*": "allow", "webfetch": "allow", "websearch": "allow"},
+            )
             self.assertEqual(json.loads(AUDIT_PERMISSION_CONFIG)["permission"]["*"], "deny")
             self.assertEqual(json.loads(AUDIT_PERMISSION_CONFIG)["permission"]["read"], "allow")
 

@@ -62,8 +62,8 @@ _UNITS: tuple[PromptUnit, ...] = (
             "The user talks to you ONLY through card comments: your final message is posted as a "
             "comment on the card, so write it in concise, clear markdown. "
             "NEVER call interactive tools like `ask_question` or `ask_permission` (they cannot prompt "
-            "in headless mode); instead, put clear numbered questions directly in your markdown reply "
-            "and end with `STATUS: NEEDS_INPUT`."
+            "in headless mode); instead, emit a structured `QUESTIONS:` block (see Report formatting); "
+            "numbered prose questions are not parsed. End with `STATUS: NEEDS_INPUT`."
         ),
         placeholders=("task_id",),
     ),
@@ -132,7 +132,8 @@ _UNITS: tuple[PromptUnit, ...] = (
             "- If you have decisions or clarifying questions for the user, emit a `QUESTIONS:` block before "
             "`STATUS:` (the bridge renders this as an interactive form alongside your report; format below).\n"
             "- Wait for the user to answer, or reply `do it` / `proceed` (equivalent approvals like `go ahead`, "
-            "`implement`, or `LGTM — implement` also work), before implementing.\n"
+            "`implement`, or `LGTM — implement` also work), before implementing. Q&A form answers are answers, "
+            "not approval: only `do it` or an explicit approval implements.\n"
             "- End this turn with `STATUS: NEEDS_INPUT`.\n"
             "- If there is nothing to plan or implement (the request is already satisfied or needs no change), "
             "end this turn with `STATUS: DONE` instead. Before reporting DONE, review every open item on the "
@@ -213,7 +214,8 @@ _UNITS: tuple[PromptUnit, ...] = (
             "before the status line. Use the exact item names in the `Items:` list, request each only when "
             "needed, and never ask the user to paste secrets in comments. Items: {{access_items}}. "
             "The user approves in a comment and the next run gets the credentials as environment "
-            "variables / CLI config."
+            "variables / CLI config. Always include a one-line reason for the request. Tool-permission "
+            "prompts (e.g. Web Search) are not `access:*` items and must be enabled in config or skipped."
         ),
         placeholders=("access_items",),
     ),
@@ -275,7 +277,9 @@ _UNITS: tuple[PromptUnit, ...] = (
             "visual only when it genuinely clarifies architecture/flow — use the `diagram-design` skill to "
             "pick the best type and emit it as a fenced ```diagram-design block (or `ATTACH:` a generated "
             "image); don't pad with verbose prose.\n"
-            "- Whenever ending with `STATUS: NEEDS_INPUT` to ask decisions, use a `QUESTIONS:` block. "
+            "- Whenever ending with `STATUS: NEEDS_INPUT` to ask decisions, use a `QUESTIONS:` block: any "
+            "decision or clarification needs one, even a single question. If you need credentials/access, "
+            "also emit `ACCESS_REQUEST: <items>` with a one-line reason. "
             "The header must be exactly the plural `QUESTIONS:` on its own line (not `QUESTION:` or "
             "`## QUESTIONS:`), and indent each option line with at least 2 spaces:\n"
             "QUESTIONS:\n"
@@ -292,7 +296,8 @@ _UNITS: tuple[PromptUnit, ...] = (
         description="The exact trailing status line the bridge parses. Structural: agents must keep STATUS: NEEDS_INPUT / STATUS: DONE.",
         default=(
             "End your final message with exactly one status line on its own, as the very last line, in plain "
-            "text (not inside backticks or a code block) and with nothing after it:\n"
+            "text (not inside backticks or a code block) and with nothing after it. It must be the last "
+            "non-empty line with no text after it (trailing blank lines are fine):\n"
             "STATUS: NEEDS_INPUT  (you asked a question, proposed a plan awaiting sign-off, requested access, or are blocked)\n"
             "STATUS: DONE         (your work for this run is finished; the bridge moves the card to Pending for user review — never Done)"
         ),

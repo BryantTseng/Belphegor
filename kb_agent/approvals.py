@@ -14,6 +14,7 @@ from providers import Comment, Task
 from tools import load_access_tools
 
 from kb_agent import jobs, runtime
+from kb_agent.agent_output import link_still_open
 from kb_agent.task_model import ACCESS_PREFIX, latest_access_request
 
 log = logging.getLogger("bridge")
@@ -91,7 +92,9 @@ def access_link(task_id: str, request_comment_id: str, action: str, items: list[
     return f"{APPROVAL_BASE}/access?{q}"
 
 
-def access_request_block(task_id: str, request_comment_id: str, items: list[str]) -> str:
+def access_request_block(
+    task_id: str, request_comment_id: str, items: list[str], reason: str = ""
+) -> str:
     links = [f"[✅ Approve all]({access_link(task_id, request_comment_id, 'approve', items)})"]
     if len(items) > 1:
         links += [
@@ -99,8 +102,12 @@ def access_request_block(task_id: str, request_comment_id: str, items: list[str]
             for i in items
         ]
     links.append(f"[❌ Deny]({access_link(task_id, request_comment_id, 'deny', items)})")
+    block = f"\n\n---\n**{ACCESS_REQUEST_HEAD}** {', '.join(f'`{i}`' for i in items)}"
+    if reason:
+        block += f"\n\n_Why:_ {reason[:300]}"
     return (
-        f"\n\n---\n**{ACCESS_REQUEST_HEAD}** {', '.join(f'`{i}`' for i in items)}\n\n"
+        block
+        + "\n\n"
         + " · ".join(links)
         + "\n\n*or reply `approve`, `approve <item>`, `deny`*"
     )
@@ -108,9 +115,10 @@ def access_request_block(task_id: str, request_comment_id: str, items: list[str]
 
 def request_still_open(task_id: str, request_comment_id: str) -> bool:
     comments = runtime.BOARD.get_comments(task_id)
-    if not comments or comments[-1].id != request_comment_id:
+    if not link_still_open(comments, request_comment_id):
         return False
-    return ACCESS_REQUEST_HEAD in comments[-1].body_text
+    target = next((c for c in comments if c.id == request_comment_id), None)
+    return bool(target and ACCESS_REQUEST_HEAD in target.body_text)
 
 
 def access_page(
@@ -206,7 +214,7 @@ def handle_proceed_click(method: str, query: str) -> tuple[int, str]:
 
     back = f'<p><a href="{runtime.BOARD.task_url(task_id)}">Back to the task</a></p>'
     comments = runtime.BOARD.get_comments(task_id)
-    if not comments or comments[-1].id != comment_id:
+    if not link_still_open(comments, comment_id):
         return 409, access_page(
             "Already answered",
             "<p>This spec was already answered or superseded.</p>" + back,

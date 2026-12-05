@@ -86,10 +86,59 @@ def _add_option(parsed: list[dict[str, Any]], text: str) -> None:
     parsed[-1]["options"].append({"label": label, "recommended": rec})
 
 
+_PROSE_QUESTION_LIMIT = 500
+
+
+def _prose_question(
+    lines: list[str], start: int
+) -> tuple[dict[str, Any] | None, int]:
+    """Return a single free-text question when a header is followed by prose.
+
+    ``QUESTIONS:`` is occasionally followed by a plain paragraph instead of a
+    bullet/numbered list (a free-text ask). In that case the paragraph becomes
+    one question with no options. Leading blank lines are skipped and the
+    paragraph ends at a blank line, heading, another ``QUESTIONS`` header, or a
+    ``STATUS:`` line. If a list marker appears, return ``(None, start)`` so the
+    normal numbered/bulleted parser keeps handling the block unchanged.
+    """
+    j = start
+    while j < len(lines) and not lines[j].strip():
+        j += 1
+    if j >= len(lines):
+        return None, j
+
+    para: list[str] = []
+    while j < len(lines):
+        raw = lines[j]
+        stripped = raw.strip()
+        if not stripped:
+            break
+        if _is_questions_header(raw) or re.match(r"^#{1,6}\s", stripped):
+            break
+        if stripped.upper().startswith("STATUS:"):
+            break
+        if _Q_LABEL_RE.match(raw) or _marker_info(raw):
+            # Markers mean this block is a normal list, not loose prose.
+            return None, start
+        para.append(stripped)
+        j += 1
+
+    text = re.sub(r"\s+", " ", " ".join(para)).strip()
+    if not text:
+        return None, j
+    if len(text) > _PROSE_QUESTION_LIMIT:
+        text = text[: _PROSE_QUESTION_LIMIT - 1].rstrip() + "…"
+    return {"id": "q1", "prompt": text, "options": [], "multi": False}, j
+
+
 def _parse_questions_block(
     lines: list[str], start: int
 ) -> tuple[list[dict[str, Any]], int]:
     """Parse the body after a ``QUESTIONS`` header; return ``(questions, end)``."""
+    prose_question, prose_end = _prose_question(lines, start)
+    if prose_question is not None:
+        return [prose_question], prose_end
+
     parsed: list[dict[str, Any]] = []
     q_indent = 0
     bullet_questions = False

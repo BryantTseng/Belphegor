@@ -108,10 +108,12 @@ def render_report_page(
         panel_html = (
             '<form method="post" class="panel">'
             "<h3>Your Decisions</h3>"
+            '<p class="panel-hint">Submitting answers does not approve implementation.</p>'
             + "".join(q_cards)
             + '<div class="actions">'
-            + '<button type="submit" name="action" value="submit" class="btn-primary">Submit Answers &amp; Resume</button>'
-            + '<button type="submit" name="action" value="proceed_defaults" class="btn-secondary">Proceed with Defaults</button>'
+            + '<button type="submit" name="action" value="proceed" class="btn-primary">Approve &amp; Implement</button>'
+            + '<button type="submit" name="action" value="submit" class="btn-secondary">Submit Answers Only</button>'
+            + '<button type="submit" name="action" value="proceed_defaults" class="btn-secondary">Use Defaults &amp; Implement</button>'
             + "</div></form>"
         )
     elif status == "DONE":
