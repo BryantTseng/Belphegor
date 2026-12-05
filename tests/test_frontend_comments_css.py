@@ -52,7 +52,8 @@ class TestChatStyleComments(unittest.TestCase):
         for path in (BOARD_CSS, BUNDLE_CSS):
             body = _require_body(path.read_text(encoding="utf-8"), ".kb-comment--self", path)
             self.assertIn("flex-direction:row-reverse", body, f"{path.name} self lane is not reversed")
-            self.assertIn("justify-content:flex-end", body, f"{path.name} self lane is not right-aligned")
+            # row-reverse makes main-start the right edge, so flex-start packs right.
+            self.assertIn("justify-content:flex-start", body, f"{path.name} self lane is not right-aligned")
 
     def test_agent_lane_is_left_aligned(self) -> None:
         for path in (BOARD_CSS, BUNDLE_CSS):

@@ -17,6 +17,7 @@ import {
 } from "./components/Shared";
 import {
   cardRef,
+  commentRole,
   elapsedMs,
   fmtBytes,
   fmtElapsed,
@@ -458,13 +459,6 @@ function uploadMarkdown(attachment: UploadResponse["attachment"]): string {
 function commentInitial(author: string | null | undefined): string {
   const name = (author ?? "").trim();
   return name ? name.charAt(0).toUpperCase() : "?";
-}
-
-/** Who wrote a comment: `is_self` wins, otherwise fall back to the legacy `is_bot` flag. */
-function commentRole(comment: CardComment): { isSelf: boolean; isAgent: boolean; label: string } {
-  const isSelf = comment.is_self ?? !comment.is_bot;
-  const isAgent = Boolean(comment.is_bot) && !isSelf;
-  return { isSelf, isAgent, label: isAgent ? "Agent" : isSelf ? "You" : "Human" };
 }
 
 function CommentsTab({

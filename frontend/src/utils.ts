@@ -90,6 +90,20 @@ export function fmtRelative(ts: string | null | undefined, now: number = Date.no
   );
 }
 
+/**
+ * Who wrote a comment. Agents win over the resolved self flag: in single-key mode
+ * the bot posts as the admin account, so `is_self` and `is_bot` can both be true.
+ * A resolved self flag decides humans; legacy responses default non-bots to "You".
+ */
+export function commentRole(comment: {
+  is_bot?: boolean;
+  is_self?: boolean | null;
+}): { isSelf: boolean; isAgent: boolean; label: string } {
+  const isAgent = Boolean(comment.is_bot);
+  const isSelf = !isAgent && (comment.is_self ?? true);
+  return { isSelf, isAgent, label: isAgent ? "Agent" : isSelf ? "You" : "Human" };
+}
+
 export function elapsedMs(
   start: string | null | undefined,
   end: string | null | undefined,

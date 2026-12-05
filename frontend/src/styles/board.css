@@ -1467,7 +1467,7 @@ body[data-page="kanban"] main {
 }
 .kb-comment--self {
   flex-direction: row-reverse;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 .kb-comment--agent,
 .kb-comment--other {
