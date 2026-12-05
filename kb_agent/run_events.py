@@ -556,11 +556,30 @@ def list_runs(task_id: str) -> list[dict]:
         return []
 
 
+def has_approved_plan(task_id: str) -> bool:
+    """Return True when the card's run journal contains an ``implement`` run.
+
+    Plan approval is derived from the append-only journal (no extra label is
+    introduced). Any journal failure is treated as "not approved" so the card
+    stays safely plan-only.
+    """
+    try:
+        return any(
+            str(run.get("kind") or "") == "implement" for run in list_runs(task_id)
+        )
+    except Exception:  # noqa: BLE001 - approval check must never break a run
+        log.warning(
+            "run journal: has_approved_plan failed for task %s", task_id, exc_info=True
+        )
+        return False
+
+
 __all__ = [
     "start_run",
     "append",
     "finish_run",
     "list_runs",
     "read_events",
+    "has_approved_plan",
     "clean_run_label",
 ]

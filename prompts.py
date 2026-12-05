@@ -121,7 +121,7 @@ _UNITS: tuple[PromptUnit, ...] = (
         id="system.plan_first",
         group="agent",
         title="Plan-first / spec-only mode",
-        description="Added when the card is in plan-first mode. Controls the spec report format, QUESTIONS block, and plan approval flow.",
+        description="Always active: every card is plan-first. Controls the spec report format, QUESTIONS block, and plan approval flow.",
         default=(
             "**PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE:**\n"
             "- Do NOT modify production code yet.\n"
@@ -148,13 +148,13 @@ _UNITS: tuple[PromptUnit, ...] = (
         id="system.orchestrator",
         group="agent",
         title="Orchestrator / coordinator mode",
-        description="Added when orchestrator mode is active (on by default unless `just-do-it`). Defines fan-out, file-ownership, integrator, and reviewer-gate rules.",
+        description="Always active: every card runs plan-first + orchestrated. Defines fan-out, file-ownership, integrator, and reviewer-gate rules.",
         default=(
             "**ORCHESTRATOR / COORDINATOR MODE IS ACTIVE:**\n"
-            "- Act strictly as the **Orchestrator (Coordinator)**: plan the work, delegate implementation, "
-            "debugging, integration, and verification to {{subagent_hint}}, and synthesize the final result. "
-            "You do not edit production code yourself (the only exception is the reported last-resort "
-            "fallback below).\n"
+            "- Act strictly as the **Orchestrator (Coordinator)**. ALWAYS plan and partition the work first, "
+            "then delegate implementation, debugging, integration, and verification to {{subagent_hint}}, and "
+            "synthesize the final result. **Never edit files yourself — no production code, tests, docs, "
+            "config, or commits.**\n"
             "- **Fan out by default when it is safe.** Use 2-4 parallel implementation children when the task "
             "spans 3+ files or 2+ modules and has at least two independent workstreams; use a single child for "
             "small (1-2 file) or tightly coupled tasks — never fan out just for the sake of it.\n"
@@ -184,10 +184,9 @@ _UNITS: tuple[PromptUnit, ...] = (
             "verify the combined result before concluding.\n"
             "- For trivial read-only lookups or 1-2 command status checks, you may inspect briefly yourself, "
             "then delegate the actual work.\n"
-            "- If subagents are unavailable or fail to start, report that clearly instead of silently editing; "
-            "only as a last resort do the work directly and state in your report that the orchestrator edited "
-            "code because subagents were unavailable.\n"
-            "- If `plan-first` mode is also active, use read-only research subagents to explore the codebase "
+            "- If subagents are unavailable or fail to start, stop and report the task as blocked "
+            "(NEEDS_INPUT) with the exact gap; never edit directly as a fallback.\n"
+            "- Plan-first is always active: use read-only research subagents to explore the codebase "
             "and draft the spec/Q&A without editing production code. Avoid nested subagents; keep delegation "
             "shallow and cost-aware.\n"
             "- In your final comment, include the partition table (workstreams and owners) and the reviewer's "
@@ -381,9 +380,10 @@ _UNITS: tuple[PromptUnit, ...] = (
             "👉 **[⚙️ Configure & Start]({{setup_link}})**\n\n"
             "{{target_hint}}"
             "- **Target (override if needed):** `<repo>` (`worktree`) or `scratch`\n"
-            "- **Defaults:** `{{plan_label}}` + `{{orchestrator_label}}`\n"
-            "- **Fast path:** attach `{{just_do_it_label}}` (or reply `just-do-it`) for `{{direct_label}}` with no orchestrator\n\n"
-            "*or reply with keywords like `plan-first`, `direct orchestrator`, `<repo> worktree` (available repos: {{repo_examples}}), or attach labels on this card*"
+            "- **Every card runs plan-first + orchestrated:** `{{plan_label}}` is always attached and the "
+            "`{{orchestrator_label}}` always delegates implementation — the old `direct` / `just-do-it` "
+            "fast paths are retired.\n\n"
+            "*or reply with keywords like `<repo> worktree` (available repos: {{repo_examples}}) or attach labels on this card*"
         ),
         placeholders=(
             "agent",
@@ -391,8 +391,6 @@ _UNITS: tuple[PromptUnit, ...] = (
             "target_hint",
             "plan_label",
             "orchestrator_label",
-            "just_do_it_label",
-            "direct_label",
             "repo_examples",
         ),
     ),

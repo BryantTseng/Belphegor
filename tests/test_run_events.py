@@ -225,6 +225,45 @@ class TestRunEvents(unittest.TestCase):
         self.assertEqual(run_events.list_runs("missing"), [])
         self.assertFalse(run_events.append("missing/run", "x"))
 
+    # ---- has_approved_plan ----------------------------------------------
+
+    def test_has_approved_plan_unknown_card_is_false(self):
+        self.assertFalse(run_events.has_approved_plan("missing"))
+
+    def test_has_approved_plan_true_when_a_summary_is_implement(self):
+        with mock.patch.object(
+            run_events,
+            "list_runs",
+            return_value=[{"kind": "plan"}, {"kind": "implement"}],
+        ):
+            self.assertTrue(run_events.has_approved_plan("card-1"))
+
+    def test_has_approved_plan_false_without_an_implement_summary(self):
+        with mock.patch.object(
+            run_events,
+            "list_runs",
+            return_value=[{"kind": "plan"}, {"kind": "follow-up"}, {"kind": None}],
+        ):
+            self.assertFalse(run_events.has_approved_plan("card-1"))
+
+    def test_has_approved_plan_false_when_list_runs_raises(self):
+        with (
+            mock.patch.object(
+                run_events, "list_runs", side_effect=RuntimeError("journal unavailable")
+            ),
+            self.assertLogs("bridge.run_events", level="WARNING"),
+        ):
+            self.assertFalse(run_events.has_approved_plan("card-1"))
+
+    def test_has_approved_plan_reads_implement_runs_from_the_journal(self):
+        plan_run = run_events.start_run("card-j", "ses_j", "opencode", kind="plan")
+        run_events.finish_run(plan_run, "NEEDS_INPUT", summary="Planned.")
+        self.assertFalse(run_events.has_approved_plan("card-j"))
+
+        implement_run = run_events.start_run("card-j", "ses_j", "opencode", kind="implement")
+        run_events.finish_run(implement_run, "DONE", summary="Implemented.")
+        self.assertTrue(run_events.has_approved_plan("card-j"))
+
 
 if __name__ == "__main__":
     unittest.main()

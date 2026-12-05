@@ -43,6 +43,7 @@ from kb_agent import (
     overview,
     prompt_build,
     reports,
+    run_events,
     runner,
     runtime,
     task_model,
@@ -255,7 +256,7 @@ def _slug(title: str) -> str:
 
 
 def execution_mode_of(task: Task) -> str:
-    """Return 'plan-first' or 'direct'; plan-first is the default."""
+    """Return the mandatory execution mode, which is always 'plan-first'."""
     return task_model.execution_mode_of(
         task,
         current_bucket=lambda: runtime.BOARD.current_bucket(task),
@@ -291,6 +292,7 @@ def is_plan_first(task: Task) -> bool:
         direct_label=runtime.DIRECT_LABEL,
         just_do_it_label=runtime.JUST_DO_IT_LABEL,
         planning_bucket=runtime.BUCKET_PLANNING,
+        approved=run_events.has_approved_plan(task.id),
     )
 
 

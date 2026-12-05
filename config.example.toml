@@ -88,7 +88,9 @@ audit_bucket = "auditing"
 plan_first_label = "plan-first"
 # Orchestrator mode label.
 orchestrator_label = "orchestrator"
-# Escape-hatch label.
+# Retired label, kept for backward compatibility. Ignored for mode/orchestration
+# (every card is plan-first + orchestrated); it may still imply `worktree` when
+# resolving the workspace.
 just_do_it_label = "just-do-it"
 # Initial Planka board name.
 planka_board_name = "General"

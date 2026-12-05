@@ -19,10 +19,9 @@ description: >-
 
 1. **Always ask before creating/triggering cards:** Whenever the user asks you to create a kanban card (and didn't already specify these), explicitly ask:
    - **Workspace mode:** existing repo (`--repo clerk` / `--repo dotfiles`) in **`--workspace worktree`** *(isolated branch, safe for parallel cards, the default)* or **`--workspace scratch`** *(standalone folder)*?
-   - **Execution mode:** **`--plan-first`** *(the default: explore, write spec & numbered Q&A before coding; the bridge selects it for every new card)*, **`--direct`** *(skip planning; orchestrator still on)*, or **`--just-do-it`** *(direct + worktree when a repo is resolvable (otherwise scratch) + orchestrator off — the only way to disable the orchestrator)*?
    - **Start now?** Attach **`--trigger`** (`agy`) immediately or leave unstarted in Backlog/To-Do?
-   New cards default to `plan-first` + `orchestrator` (independent defaults; the bridge decides from labels before each run), so use `--direct` to skip planning while keeping the orchestrator, and pass `--just-do-it` only when the user explicitly wants to skip planning *and* turn delegation off.
-2. **Trigger label starts real runs:** Adding the configured trigger label (`KB_TRIGGER_LABEL`, e.g. `agy` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). New cards default to `plan-first` + `orchestrator` and infer their workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
+   Every card is **`plan-first` + orchestrated** — the CLI always attaches both labels; explicit approval unlocks implementation without swapping labels. `direct` / `just-do-it` are retired: the flags are accepted only for compatibility and ignored (a warning is printed), so never present them as execution-mode choices.
+2. **Trigger label starts real runs:** Adding the configured trigger label (`KB_TRIGGER_LABEL`, e.g. `agy` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). Every card is `plan-first` + `orchestrator` and infers its workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
 3. **Never touch session metadata:** Cards persist their conversation ID as an invisible Markdown comment `<!-- <provider>-session:<conversation-id> -->` (`agy-session` or `claude-session`) at the bottom of the card description. Never add, edit, or delete it manually (`scripts/kb-agent.py edit` preserves whichever marker exists automatically).
 4. **Never grant access or click approvals:** `access:*` labels (e.g. `access:gh`, `access:azure`, `access:aws:<profile>`, `access:aws-elevated:<profile>`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access`. Which items exist depends on the machine: only tools listed in `[tools] enabled` (or all available when empty) are offered (see **Access Tools** below).
 5. **Never print secrets:** `~/.config/kb-agent/config.toml` (the `[secrets]` section) and `~/.config/kb-agent/planka.env` hold tokens/secrets (`chmod 600`). Never echo or log their contents. A legacy `~/.config/kb-agent/env` is only a fallback.
@@ -47,21 +46,19 @@ $KB show <card_id>
 # Create a card (defaults to Backlog, does NOT start an agent run)
 $KB create "Task title" --desc "Details..." --list "To-Do"
 
-# Create a repo-backed, plan-first card (isolated git worktree of clerk, spec/Q&A before coding)
-$KB create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --plan-first
+# Create a repo-backed card (isolated git worktree of clerk; every card is plan-first + orchestrated)
+$KB create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree
 
 # Create a card with the defaults (plan-first + orchestrator; worktree inferred from the board)
 $KB create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk
 
-# Create an orchestrator card (agent acts as coordinator, delegating coding & review to subagents)
-$KB create "Multi-module refactor" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --direct --orchestrator
+# Create a multi-module refactor card (the agent acts as orchestrator, delegating coding & review to subagents)
+$KB create "Multi-module refactor" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree
 
-# Create a just-do-it card (direct + worktree when a repo is resolvable, otherwise scratch + orchestrator off; the only way to disable the orchestrator)
-$KB create "Quick fix" --desc "Details..." --list "To-Do" --repo clerk --just-do-it
-$KB create "Scratch note" --desc "Details..." --list "To-Do" --workspace scratch --just-do-it
+# --direct / --just-do-it are retired; accepted for compatibility but ignored (a warning is printed).
 
 # Create AND immediately start an agent run (ONLY when user explicitly asks!)
-$KB create "Task title" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --plan-first --trigger
+$KB create "Task title" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --trigger
 
 # Move a card between columns (e.g. drag to Auditing to trigger read-only audit)
 $KB move <card_id> "Auditing"
@@ -112,7 +109,7 @@ $KB delete <card_id>
   - Dedicated bridge repos dir: `~/workspace/kb-agent/repos/<name>` (auto-discovered via `KB_REPOS_ROOT`; keeps the user's personal `~/workspace` untouched).
   - Scratch cards: `~/workspace/kanban-tasks/task-<id>-<slug>/`
   - Repo-backed cards (`repo:<name>` + `worktree`): isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on branch `kanban/<id-tail>-<slug>` with shared `CARGO_TARGET_DIR` (clean up after PR merge with `git -C ~/workspace/kb-agent/repos/<repo> worktree remove <path>`). Legacy `in-place` cards still run directly inside the repo.
-- **Plan-first workflow:** The **bridge** selects `plan-first` + `orchestrator` for every new card from its labels before each run (independent defaults; the agent never chooses plan vs implement). Only an explicit approval command (`do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`) swaps `plan-first` for `direct` and unlocks implementation while keeping the orchestrator on; bare `ok` / `yes` / `approved` are Q&A answers, not approval, and the gate reads only the latest genuine user comment. Attach `direct` to skip planning alone (it wins over `plan-first` when both are present; legacy cards with no mode label get a visible one), or `just-do-it` to also turn the orchestrator off (direct + `worktree` when a repo is resolvable, otherwise `scratch`) — the only way to do so.
+- **Plan-first workflow:** Every card runs **`plan-first` + `orchestrator`**; the **bridge** enforces both before each run and the agent never chooses plan vs implement. The agent explores the codebase and writes the spec/Q&A without touching production code; only an explicit approval command (`do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`) unlocks implementation. Approval is recorded in the run journal and does **not** swap any label — `plan-first` + `orchestrator` stay attached. Bare `ok` / `yes` / `approved` are Q&A answers, not approval, and the gate reads only the latest genuine user comment. `direct` / `just-do-it` are retired and ignored. The orchestrator never edits code itself and reports the task blocked (`NEEDS_INPUT`) if subagents fail.
 - **Live Task Lists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands (`agy`), and `Agent`/`Task`/`TodoWrite` calls (`claude`) automatically stream live into a native `Subagents & Tasks` checklist on the card (`showOnFrontOfCard: true`) and check off when finished.
 - **Two-Way Card Attachments:** Card attachments are auto-downloaded into `<task-dir>/.kanban-attachments/` (git-excluded) before each run so agents can inspect images/PDFs/files; agents can emit `ATTACH: <path>` to upload generated images/files directly onto the card as `Agy`.
 - **Host audit logs:** `~/.local/share/kb-agent/logs/<conversation-id>.jsonl`
