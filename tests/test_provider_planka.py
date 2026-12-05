@@ -254,6 +254,7 @@ class TestPlankaSessionTagCompat(unittest.TestCase):
             "tank-green", "coral-green", "sugar-plum", "pink-tulip", "shady-rust",
             "wet-rock", "wet-moss", "turquoise-sea", "lavender-fields", "piggy-red",
             "light-mud", "gun-metal", "modern-green", "french-coast", "sweet-lilac",
+            "red-burgundy", "pirate-gold",
         }
         for hx, color in HEX_TO_PLANKA_COLOR.items():
             self.assertIn(color, valid_colors, f"invalid Planka v2 color {color!r} for #{hx}")

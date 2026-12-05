@@ -1,4 +1,5 @@
 import type { BoardViewMode, CardStatusFilter } from "../types";
+import { labelColorHex } from "../utils";
 import { Spinner } from "./Shared";
 
 interface Props {
@@ -9,7 +10,7 @@ interface Props {
   onViewModeChange: (mode: BoardViewMode) => void;
   search: string;
   onSearchChange: (value: string) => void;
-  labels: ReadonlyArray<[string, string]>;
+  labels: ReadonlyArray<{ id: string; title: string; color?: string | null }>;
   labelFilter: string;
   onLabelFilterChange: (value: string) => void;
   statusFilter: CardStatusFilter;
@@ -114,7 +115,8 @@ export function TopBar({
   onOpenSidebar,
   onClearAll,
 }: Props) {
-  const labelTitle = labelFilter === "all" ? null : labels.find(([id]) => id === labelFilter)?.[1] ?? labelFilter;
+  const selectedLabel = labelFilter === "all" ? null : labels.find((label) => label.id === labelFilter) ?? null;
+  const labelTitle = labelFilter === "all" ? null : selectedLabel?.title ?? labelFilter;
   const hasFilters = search.trim().length > 0 || labelFilter !== "all" || statusFilter !== "all";
 
   return (
@@ -199,9 +201,9 @@ export function TopBar({
               aria-label="Filter by label"
             >
               <option value="all">All labels</option>
-              {labels.map(([id, title]) => (
-                <option key={id} value={id}>
-                  {title}
+              {labels.map((label) => (
+                <option key={label.id} value={label.id}>
+                  {label.title}
                 </option>
               ))}
             </select>
@@ -266,6 +268,11 @@ export function TopBar({
           ) : null}
           {labelTitle ? (
             <span className="kb-chip">
+              <span
+                className="kb-chip-swatch"
+                aria-hidden="true"
+                style={{ backgroundColor: labelColorHex(selectedLabel?.color) ?? "var(--muted)" }}
+              />
               <span className="kb-chip-key">Label</span>
               <span className="kb-chip-value" title={labelTitle}>
                 {labelTitle}

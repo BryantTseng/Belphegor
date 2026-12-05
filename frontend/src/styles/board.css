@@ -481,6 +481,12 @@ body[data-page="kanban"] main {
   background: var(--input);
   font-size: 0.71rem;
 }
+.kb-chip-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
 .kb-chip-key {
   color: var(--muted);
   flex: 0 0 auto;
@@ -717,7 +723,7 @@ body[data-page="kanban"] main {
 .kb-list .kb-label {
   font-size: 0.75rem;
   line-height: 1.5;
-  padding: 1px 7px;
+  padding: 2px 8px;
 }
 .kb-card-flag {
   display: inline-flex;
@@ -1858,10 +1864,14 @@ body[data-page="kanban"] main {
   align-items: center;
   gap: 3px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 7px;
   padding: 1px 7px;
   font-size: 0.75rem;
   line-height: 1.5;
+  font-weight: 600;
+  min-width: 0;
+  background: var(--input);
+  color: var(--muted);
   white-space: nowrap;
   max-width: 100%;
   overflow: hidden;
@@ -1870,7 +1880,7 @@ body[data-page="kanban"] main {
 .kb-card .kb-label,
 .kb-list .kb-label {
   font-size: 0.75rem;
-  padding: 1px 7px;
+  padding: 2px 8px;
 }
 .kb-card-flag {
   font-size: 0.76rem;
