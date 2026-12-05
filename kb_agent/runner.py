@@ -61,6 +61,32 @@ PLAN_APPROVE_RE = re.compile(
     r"^\s*(do it|proceed|go ahead|implement|start implementing|approved? to implement|lgtm\b.*implement)\b",
     re.I,
 )
+BRIDGE_NOTE_PREFIX = "[bridge]"
+ACCESS_CMD_RE = re.compile(r"^(approve|deny)\b", re.I)
+RUN_TRIGGER_MAX = 160
+
+
+def _pending_without_bridge(pending: list[str]) -> list[str]:
+    """User notes only: bridge-generated notes are internal context, not triggers."""
+    return [
+        p.strip()
+        for p in pending or []
+        if p and not p.strip().startswith(BRIDGE_NOTE_PREFIX)
+    ]
+
+
+def _access_only_pending(pending: list[str]) -> bool:
+    """True when every genuine user note is just an access approve/deny command."""
+    notes = _pending_without_bridge(pending)
+    return bool(notes) and all(ACCESS_CMD_RE.match(note) for note in notes)
+
+
+def _latest_trigger(pending: list[str]) -> str | None:
+    """Latest genuine user note, clipped for the run journal (or None)."""
+    notes = _pending_without_bridge(pending)
+    if not notes:
+        return None
+    return run_events.clean_run_label(notes[-1], RUN_TRIGGER_MAX) or None
 
 
 def _session_of(task: Task) -> str | None:
@@ -172,6 +198,7 @@ def handle(task_id: str) -> None:
         task = intake.reconcile_default_labels(task)
 
     plan_only = is_plan_first(task)
+    plan_approved = False
     if not new_session and plan_only and pending and any(PLAN_APPROVE_RE.match(p) for p in pending):
         runtime.BOARD.remove_labels(
             task, lambda t: t.strip().lower() == runtime.PLAN_FIRST_LABEL.lower()
@@ -189,6 +216,7 @@ def handle(task_id: str) -> None:
             )
         task = runtime.BOARD.get_task(task_id)
         plan_only = False
+        plan_approved = True
         pending = pending + [
             "[bridge] The user approved the plan/spec. Exit plan-only mode and proceed with full implementation."
         ]
@@ -227,8 +255,32 @@ def handle(task_id: str) -> None:
     except Exception:
         log.warning("task %s: checking for pre-placeholder comments failed", task_id, exc_info=True)
 
+    run_kind, run_label = task_model.describe_run_intent(
+        card_title=task.title,
+        pending=pending,
+        new_session=new_session,
+        plan_only=plan_only,
+        plan_approved=plan_approved,
+        resume=resume,
+        access_only=_access_only_pending(pending),
+    )
+    run_trigger = _latest_trigger(pending)
+
     try:
-        run_task(task, task_id, session_id, new_session, prompt, resume, granted, placeholder, plan_only)
+        run_task(
+            task,
+            task_id,
+            session_id,
+            new_session,
+            prompt,
+            resume,
+            granted,
+            placeholder,
+            plan_only,
+            run_kind=run_kind,
+            run_label=run_label,
+            run_trigger=run_trigger,
+        )
     finally:
         jobs.finish_job(task_id)
 
@@ -243,6 +295,9 @@ def run_task(
     granted: list[str],
     placeholder: Comment,
     plan_only: bool = False,
+    run_kind: str | None = None,
+    run_label: str | None = None,
+    run_trigger: str | None = None,
 ) -> None:
     status, commit, reply = "NEEDS_INPUT", None, "⚠️ Bridge error before the run started."
     cwd: Path | None = None
@@ -263,6 +318,10 @@ def run_task(
                 sid or task_id,
                 runtime.AGENT.name,
                 cwd=cwd,
+                label=run_label,
+                kind=run_kind,
+                trigger=run_trigger,
+                comment_id=getattr(placeholder, "id", None),
             )
         except Exception:  # noqa: BLE001 - telemetry must never break a run
             log.warning("task %s: starting run journal failed", task_id, exc_info=True)
@@ -463,7 +522,19 @@ def run_task(
                 _journal_start(attached_session_id or task_id)
             if journal_run_id:
                 model = getattr(result, "model", None) if "result" in locals() else None
-                run_events.finish_run(journal_run_id, status, model=model, git_footer=git_footer)
+                summary = None
+                if "reply" in locals() and reply:
+                    try:
+                        summary = run_events.clean_run_label(first_paragraph(reply), 160) or None
+                    except Exception:  # noqa: BLE001 - summary is optional telemetry
+                        summary = None
+                run_events.finish_run(
+                    journal_run_id,
+                    status,
+                    model=model,
+                    git_footer=git_footer,
+                    summary=summary,
+                )
         except Exception:  # noqa: BLE001 - never change run outcome for telemetry
             log.warning("task %s: finishing run journal failed", task_id, exc_info=True)
         runtime.RUN_SLOTS.release()

@@ -97,6 +97,129 @@ class TestRunEvents(unittest.TestCase):
         self.assertEqual(meta["task_id"], "../../card")
         self.assertEqual(meta["session_id"], "../ses")
 
+    def test_run_identity_fields_round_trip(self):
+        run_id = run_events.start_run(
+            "card-id",
+            "ses_id",
+            "opencode",
+            model="m",
+            cwd="/tmp/w",
+            label="Plan — Improve card",
+            kind="plan",
+            trigger="Please plan this",
+            comment_id="cmt-1",
+        )
+
+        started = run_events.read_events(run_id)[0]
+        self.assertEqual(started["label"], "Plan — Improve card")
+        self.assertEqual(started["kind"], "plan")
+        self.assertEqual(started["trigger"], "Please plan this")
+        self.assertEqual(started["comment_id"], "cmt-1")
+
+        runs = run_events.list_runs("card-id")
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["label"], "Plan — Improve card")
+        self.assertEqual(runs[0]["kind"], "plan")
+        self.assertEqual(runs[0]["trigger"], "Please plan this")
+        self.assertEqual(runs[0]["comment_id"], "cmt-1")
+        self.assertIsNone(runs[0]["summary"])
+        self.assertEqual(runs[0]["index"], 1)
+        self.assertEqual(runs[0]["total"], 1)
+
+        self.assertTrue(run_events.finish_run(run_id, "DONE", summary="Planned the card."))
+        events = run_events.read_events(run_id)
+        self.assertEqual(events[-1]["summary"], "Planned the card.")
+
+        runs = run_events.list_runs("card-id")
+        self.assertEqual(runs[0]["summary"], "Planned the card.")
+
+        meta = json.loads(
+            (self.root / "runs" / "card-id" / "ses_id" / "meta.json").read_text(encoding="utf-8")
+        )
+        entry = meta["runs"][0]
+        self.assertEqual(entry["label"], "Plan — Improve card")
+        self.assertEqual(entry["kind"], "plan")
+        self.assertEqual(entry["trigger"], "Please plan this")
+        self.assertEqual(entry["comment_id"], "cmt-1")
+        self.assertEqual(entry["summary"], "Planned the card.")
+
+    def test_index_and_total_follow_chronological_order(self):
+        with mock.patch.object(
+            run_events.time,
+            "time",
+            side_effect=[10.0, 10.1, 20.0, 20.1, 30.0, 30.1],
+        ):
+            first = run_events.start_run("card-order", "ses_a", "claude")
+            second = run_events.start_run("card-order", "ses_b", "claude")
+            third = run_events.start_run("card-order", "ses_c", "claude")
+
+        runs = run_events.list_runs("card-order")
+        self.assertEqual([r["run_id"] for r in runs], [third, second, first])
+        self.assertEqual([r["index"] for r in runs], [3, 2, 1])
+        self.assertEqual([r["total"] for r in runs], [3, 3, 3])
+
+    def test_legacy_events_without_identity_keys_list_cleanly(self):
+        legacy_dir = self.root / "runs" / "legacy-card" / "legacy-session"
+        legacy_dir.mkdir(parents=True)
+        records = [
+            {
+                "seq": 1,
+                "ts": 1000.0,
+                "run_id": "legacy-card/legacy-session/r1",
+                "type": "run.started",
+                "task_id": "legacy-card",
+                "session_id": "legacy-session",
+                "agent": "claude",
+                "model": "m",
+                "cwd": "/tmp/w",
+            },
+            {
+                "seq": 2,
+                "ts": 1001.0,
+                "run_id": "legacy-card/legacy-session/r1",
+                "type": "run.finished",
+                "status": "DONE",
+                "model": "m",
+                "git_footer": None,
+                "ended_at": 1001.0,
+            },
+        ]
+        (legacy_dir / "events.jsonl").write_text(
+            "\n".join(json.dumps(record) for record in records) + "\n",
+            encoding="utf-8",
+        )
+
+        runs = run_events.list_runs("legacy-card")
+        self.assertEqual(len(runs), 1)
+        run = runs[0]
+        self.assertEqual(run["status"], "DONE")
+        self.assertIsNone(run["label"])
+        self.assertIsNone(run["kind"])
+        self.assertIsNone(run["trigger"])
+        self.assertIsNone(run["comment_id"])
+        self.assertIsNone(run["summary"])
+        self.assertEqual(run["index"], 1)
+        self.assertEqual(run["total"], 1)
+
+    def test_list_runs_tolerates_missing_started_ts(self):
+        legacy_dir = self.root / "runs" / "no-ts-card" / "ses-x"
+        legacy_dir.mkdir(parents=True)
+        record = {
+            "seq": 1,
+            "run_id": "no-ts-card/ses-x/r1",
+            "type": "run.started",
+            "task_id": "no-ts-card",
+            "session_id": "ses-x",
+            "agent": "claude",
+        }
+        (legacy_dir / "events.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+        runs = run_events.list_runs("no-ts-card")
+        self.assertEqual(len(runs), 1)
+        self.assertIsNone(runs[0]["started_ts"])
+        self.assertEqual(runs[0]["index"], 1)
+        self.assertEqual(runs[0]["total"], 1)
+
     def test_unknown_run_is_safe(self):
         self.assertEqual(run_events.read_events("missing/run"), [])
         self.assertEqual(run_events.list_runs("missing"), [])

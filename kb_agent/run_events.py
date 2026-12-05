@@ -7,11 +7,13 @@ truth; ``meta.json`` is a convenience snapshot for operators and older UI code.
 Public API (all functions are defensive: they log and return safe defaults
 instead of raising into the task runner):
 
-- ``start_run(task_id, session_id, agent, model=None, cwd=None) -> run_id``
+- ``start_run(task_id, session_id, agent, model=None, cwd=None, *, label=None,
+  kind=None, trigger=None, comment_id=None) -> run_id``
 - ``append(run_id, type, **fields)``
-- ``finish_run(run_id, status, model=None, git_footer=None)``
-- ``list_runs(task_id) -> list[dict]`` (newest first)
+- ``finish_run(run_id, status, model=None, git_footer=None, *, summary=None)``
+- ``list_runs(task_id) -> list[dict]`` (newest first, with ``index``/``total``)
 - ``read_events(run_id, after=0) -> list[dict]`` (events with ``seq > after``)
+- ``clean_run_label(text, limit=64) -> str`` (pure, human-readable label)
 
 Files are created with ``0600`` permissions inside ``0700`` directories.
 """
@@ -35,6 +37,55 @@ MAX_META_RUNS = 50
 _SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _LOCK = threading.RLock()
 _SEQ_CACHE: dict[str, int] = {}
+
+_MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_HTML_TAG_RE = re.compile(r"<[^>]*>")
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s*")
+_MD_EMPHASIS_RE = re.compile(r"[`*_~]+")
+_WS_RE = re.compile(r"\s+")
+_SURROUNDING_QUOTES = "\"'“”‘’"
+
+
+def clean_run_label(text: Any, limit: int = 64) -> str:
+    """Return a short, single-line, human-readable label from markdown-ish text.
+
+    Pure helper shared by the run journal and task classification.  It keeps the
+    first non-empty line, turns markdown links into their text, drops HTML tags
+    and markdown emphasis/heading markers, collapses whitespace, strips
+    surrounding quotes, and truncates to *limit* characters with a single
+    trailing ellipsis.  The result never contains newlines and never exceeds
+    *limit* characters.
+    """
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 64
+    if limit <= 0:
+        return ""
+
+    raw = str(text if text is not None else "")
+    line = ""
+    for candidate in raw.splitlines():
+        if candidate.strip():
+            line = candidate.strip()
+            break
+    if not line:
+        return ""
+
+    line = _MD_IMAGE_RE.sub(r"\1", line)
+    line = _MD_LINK_RE.sub(r"\1", line)
+    line = _HTML_TAG_RE.sub("", line)
+    line = _HEADING_RE.sub("", line)
+    line = _MD_EMPHASIS_RE.sub("", line)
+    line = _WS_RE.sub(" ", line).strip()
+    line = line.strip(_SURROUNDING_QUOTES).strip()
+    if not line:
+        return ""
+
+    if len(line) > limit:
+        line = line[: max(0, limit - 1)].rstrip() + "…"
+    return line[:limit]
 
 
 # ---------------------------------------------------------------------------
@@ -175,7 +226,8 @@ def _write_json_atomic(path: Path, payload: dict) -> None:
 
 
 def _update_meta(run_id: str, *, run_entry: dict | None = None, status: str | None = None,
-                 model: str | None = None, git_footer: str | None = None) -> None:
+                 model: str | None = None, git_footer: str | None = None,
+                 summary: str | None = None) -> None:
     """Create/merge ``meta.json`` for the session journal (best effort)."""
     directory = _run_dir(run_id)
     if directory is None:
@@ -205,6 +257,8 @@ def _update_meta(run_id: str, *, run_entry: dict | None = None, status: str | No
             found["model"] = model
         if git_footer is not None:
             found["git_footer"] = git_footer
+        if summary is not None:
+            found["summary"] = summary
         found["ended_at"] = _iso(now)
         found["ended_ts"] = now
 
@@ -229,6 +283,11 @@ def start_run(
     agent: str,
     model: str | None = None,
     cwd: str | Path | None = None,
+    *,
+    label: str | None = None,
+    kind: str | None = None,
+    trigger: str | None = None,
+    comment_id: Any = None,
 ) -> str:
     """Start a journal entry and return its opaque ``run_id``.
 
@@ -257,6 +316,10 @@ def start_run(
                 "agent": str(agent or ""),
                 "model": model,
                 "cwd": str(cwd) if cwd is not None else None,
+                "label": label,
+                "kind": kind,
+                "trigger": trigger,
+                "comment_id": comment_id,
             }
             with open(events, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -276,6 +339,11 @@ def start_run(
                     "ended_ts": None,
                     "cwd": str(cwd) if cwd is not None else None,
                     "git_footer": None,
+                    "label": label,
+                    "kind": kind,
+                    "trigger": trigger,
+                    "comment_id": comment_id,
+                    "summary": None,
                 },
             )
     except Exception:  # noqa: BLE001 - telemetry must never break a run
@@ -319,6 +387,8 @@ def finish_run(
     status: str,
     model: str | None = None,
     git_footer: str | None = None,
+    *,
+    summary: str | None = None,
 ) -> bool:
     """Record the terminal status for a run. Never raises."""
     try:
@@ -329,10 +399,17 @@ def finish_run(
             status=str(status or "unknown"),
             model=model,
             git_footer=git_footer,
+            summary=summary,
             ended_at=now,
         )
         with _LOCK:
-            _update_meta(run_id, status=str(status or "unknown"), model=model, git_footer=git_footer)
+            _update_meta(
+                run_id,
+                status=str(status or "unknown"),
+                model=model,
+                git_footer=git_footer,
+                summary=summary,
+            )
         return True
     except Exception:  # noqa: BLE001
         log.warning("run journal: finish_run failed for %s", run_id, exc_info=True)
@@ -395,6 +472,11 @@ def _summaries_from_events(events: list[dict]) -> dict[str, dict]:
                 "ended_ts": None,
                 "cwd": event.get("cwd"),
                 "git_footer": None,
+                "label": event.get("label"),
+                "kind": event.get("kind"),
+                "trigger": event.get("trigger"),
+                "comment_id": event.get("comment_id"),
+                "summary": None,
                 "event_count": 0,
             }
         if summary is None:
@@ -412,6 +494,11 @@ def _summaries_from_events(events: list[dict]) -> dict[str, dict]:
                 "ended_ts": None,
                 "cwd": None,
                 "git_footer": None,
+                "label": None,
+                "kind": None,
+                "trigger": None,
+                "comment_id": None,
+                "summary": None,
                 "event_count": 0,
             }
         summary["event_count"] = int(summary.get("event_count") or 0) + 1
@@ -419,6 +506,8 @@ def _summaries_from_events(events: list[dict]) -> dict[str, dict]:
             summary["status"] = str(event.get("status") or "unknown")
             summary["model"] = event.get("model") or summary.get("model")
             summary["git_footer"] = event.get("git_footer") or summary.get("git_footer")
+            if event.get("summary") is not None:
+                summary["summary"] = event.get("summary")
             ended = event.get("ended_at") or event.get("ts")
             summary["ended_at"] = _iso(ended)
             summary["ended_ts"] = ended
@@ -456,10 +545,22 @@ def list_runs(task_id: str) -> list[dict]:
             ),
             reverse=True,
         )
+        total = len(summaries)
+        for position, item in enumerate(summaries):
+            # Newest-first order, but ``index`` counts chronologically from 1.
+            item["index"] = total - position
+            item["total"] = total
         return summaries
     except Exception:  # noqa: BLE001
         log.warning("run journal: list_runs failed for task %s", task_id, exc_info=True)
         return []
 
 
-__all__ = ["start_run", "append", "finish_run", "list_runs", "read_events"]
+__all__ = [
+    "start_run",
+    "append",
+    "finish_run",
+    "list_runs",
+    "read_events",
+    "clean_run_label",
+]

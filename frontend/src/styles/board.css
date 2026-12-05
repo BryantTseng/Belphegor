@@ -1652,8 +1652,8 @@ body[data-page="kanban"] main {
 }
 .kb-run {
   display: flex;
-  gap: 10px;
-  align-items: center;
+  gap: 8px;
+  align-items: flex-start;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1662,6 +1662,55 @@ body[data-page="kanban"] main {
 }
 .kb-run-main {
   min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+.kb-run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+}
+.kb-run-kind {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--input);
+  color: var(--accent);
+  font-size: 0.64rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.6;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.kb-run-index {
+  color: var(--muted);
+  font-size: 0.7rem;
+  white-space: nowrap;
+}
+.kb-run-status {
+  font-weight: 600;
+}
+.kb-run-label {
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-run-meta {
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.kb-run .kb-dot {
+  margin-top: 4px;
 }
 .kb-activity-split {
   display: grid;
@@ -1775,6 +1824,7 @@ body[data-page="kanban"] main {
   color: var(--text);
   font-size: 0.75rem;
   line-height: 1.5;
+  text-overflow: ellipsis;
 }
 .kb-run-scope-select:focus-visible {
   outline: 2px solid var(--accent);
