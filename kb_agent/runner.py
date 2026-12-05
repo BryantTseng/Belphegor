@@ -61,7 +61,7 @@ PLAN_APPROVE_RE = re.compile(
     r"^\s*(?:"
     r"(?:do it|do all|do everything|proceed|go ahead|implement|start implementing|"
     r"approved? to implement|lgtm\b.*implement)\b"
-    r"|(?:yes|ok|okay|sounds good|ship it|approved?|approve|lgtm|continue)\s*[.!]?\s*$"
+    r"|(?:yes|ok|okay|sounds good|ship it|approved?|approve|lgtm)\s*[.!]?\s*$"
     r")",
     re.I,
 )

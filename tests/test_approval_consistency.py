@@ -20,6 +20,7 @@ from kb_agent import agent_output, approvals, runtime  # noqa: E402
 from kb_agent import runner  # noqa: E402
 from kb_agent.runner import PLAN_APPROVE_RE  # noqa: E402
 from providers import Comment, Task  # noqa: E402
+from report import format_qa_reply  # noqa: E402
 
 
 def comment(cid: str, body: str = "") -> Comment:
@@ -63,7 +64,6 @@ class PlanApproveRegexTests(unittest.TestCase):
             "approved",
             "approve",
             "lgtm",
-            "continue",
         ):
             with self.subTest(phrase=phrase):
                 self.assertIsNotNone(PLAN_APPROVE_RE.match(phrase))
@@ -82,6 +82,13 @@ class PlanApproveRegexTests(unittest.TestCase):
     def test_plan_approve_re_is_anchored(self):
         self.assertIsNone(PLAN_APPROVE_RE.match("please do it"))
         self.assertIsNone(PLAN_APPROVE_RE.match("some prose\nyes"))
+
+    def test_blank_free_reply_resume_is_not_an_approval(self):
+        # A blank free-reply resumes the plan-first flow with "continue"; it is
+        # not a plan approval, so it must never flip the card to direct mode.
+        reply = format_qa_reply([], {"action": ["free_reply"], "free_reply_text": ["  "]})
+        self.assertEqual(reply, "continue")
+        self.assertIsNone(PLAN_APPROVE_RE.match(reply))
 
 
 class LinkStillOpenTests(unittest.TestCase):

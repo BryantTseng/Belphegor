@@ -59,7 +59,7 @@ class PlankaSummaryTests(unittest.TestCase):
         qs = _questions(2)
         out = format_planka_summary(reply, qs, "http://r/2", "NEEDS_INPUT")
 
-        self.assertTrue(out.startswith("**Needs your input — 2 question(s)**"))
+        self.assertTrue(out.startswith("**Needs your input — 2 questions**"))
         self.assertIn("We should ship the fix behind a flag.", out)
         self.assertIn("- 1. Question number 1?", out)
         self.assertIn("- 2. Question number 2?", out)

@@ -147,13 +147,14 @@ def format_planka_summary(
 
     if questions:
         count = len(questions)
-        lines = [f"**Needs your input — {count} question(s)**", tldr]
+        noun = "question" if count == 1 else "questions"
+        lines = [f"**Needs your input — {count} {noun}**", tldr]
         for idx, q in enumerate(questions[:3], 1):
             prompt = _truncate(_collapse_whitespace(str(q.get("prompt") or "")), 140)
             lines.append(f"- {idx}. {prompt}")
         if count > 3:
             lines.append(f"- … and {count - 3} more")
-        lines.append(f"👉 **[📝 Answer {count} questions]({url})**")
+        lines.append(f"👉 **[📝 Answer {count} {noun}]({url})**")
         return ensure_balanced_fences("\n".join(lines))
 
     if status == "DONE":

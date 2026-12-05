@@ -183,12 +183,12 @@ class ReportUiTests(unittest.TestCase):
 
         qs = [{"id": "q1", "prompt": "Proceed with A?", "options": [], "multi": False}]
         with_q = report_ui.format_planka_summary("## TL;DR\nPlan.", qs, "http://r/2", "NEEDS_INPUT")
-        self.assertIn("**Needs your input — 1 question(s)**", with_q)
+        self.assertIn("**Needs your input — 1 question**", with_q)
         self.assertIn("Plan.", with_q)
         self.assertIn("Proceed with A?", with_q)
-        self.assertIn("👉 **[📝 Answer 1 questions](http://r/2)**", with_q)
+        self.assertIn("👉 **[📝 Answer 1 question](http://r/2)**", with_q)
         self.assertNotIn("TL;DR", with_q)
-        self.assertNotEqual(with_q.strip(), "👉 **[📝 Answer 1 questions](http://r/2)**")
+        self.assertNotEqual(with_q.strip(), "👉 **[📝 Answer 1 question](http://r/2)**")
 
         long_md = "Summary line.\n\n" + "\n".join(f"Line {i}" for i in range(40))
         long_sum = report_ui.format_planka_summary(long_md, [], "http://r/3", "DONE")
