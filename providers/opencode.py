@@ -45,7 +45,7 @@ from providers import (
     parse_model_list,
     resolve_model_candidates,
 )
-from providers.common import OPENCODE_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool
+from providers.common import OPENCODE_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool, subagent_label
 from providers.streaming import stream_process
 from providers.transcripts import iter_jsonl, parse_json_line
 
@@ -170,12 +170,9 @@ def _subagent_type(inp: dict) -> str:
 
 
 def _subagent_label(inp: dict) -> str:
-    desc = _subagent_description(inp)
-    stype = _subagent_type(inp)
-    label = f"[subagent] {desc}"
-    if stype and stype.lower() not in desc.lower():
-        label += f" ({stype})"
-    return label[:160]
+    role = _subagent_type(inp) or str(inp.get("description") or "").strip() or "subagent"
+    desc = str(inp.get("description") or "").strip()
+    return subagent_label(role, desc)
 
 
 def _subagent_child_session_id(state: dict) -> str | None:
@@ -465,7 +462,6 @@ class OpenCodeAgent(AgentProvider):
                         inp = state.get("input") if isinstance(state.get("input"), dict) else {}
                         tlow = tool_name.lower()
                         if _is_subagent_tool(tlow):
-                            stype = _subagent_type(inp)
                             label = _subagent_label(inp)
                             child_sid = _subagent_child_session_id(state)
                             if child_sid:
