@@ -204,3 +204,85 @@ export interface NewCardInput {
   title: string;
   description?: string;
 }
+
+// Run report / Q&A contract ------------------------------------------------
+
+/** Compact report pointer used to decide whether a card has a report at all. */
+export interface ReportSummary {
+  comment_id: string;
+  title: string;
+  status: string;
+  saved_at?: string | null;
+}
+
+export interface ReportSummaryResponse {
+  report: ReportSummary | null;
+}
+
+export interface ReportQuestionOption {
+  label: string;
+  recommended?: boolean;
+}
+
+export interface ReportQuestion {
+  id: string;
+  prompt: string;
+  options: ReportQuestionOption[];
+  multi?: boolean;
+}
+
+export interface ReportAttachment {
+  name: string;
+  url: string;
+  is_image?: boolean;
+}
+
+/** Full report payload rendered inside the card drawer's slide-over panel. */
+export interface ReportDetail {
+  task_id: string;
+  comment_id: string;
+  title: string;
+  status: string;
+  mode?: string | null;
+  agent_name?: string | null;
+  model?: string | null;
+  git_footer?: string | null;
+  saved_at?: string | null;
+  body_html?: string | null;
+  attachments?: ReportAttachment[];
+  questions?: ReportQuestion[];
+  still_open: boolean;
+}
+
+export interface ReportResponse {
+  report: ReportDetail;
+  /** Signed standalone `/report?...` URL, shown as a secondary link. */
+  url?: string | null;
+}
+
+/** One question's chosen option labels plus an optional free-form note. */
+export interface ReportAnswer {
+  selected: string[];
+  note?: string;
+}
+
+export type ReportAction =
+  | "submit"
+  | "proceed"
+  | "proceed_defaults"
+  | "free_reply"
+  | "audit"
+  | "mark_done";
+
+export interface ReportActionInput {
+  card_id: string;
+  comment_id: string;
+  action: ReportAction;
+  answers?: Record<string, ReportAnswer>;
+  reply_text?: string;
+}
+
+export interface ReportActionResponse {
+  ok: boolean;
+  flash?: string | null;
+}

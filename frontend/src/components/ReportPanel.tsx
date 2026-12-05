@@ -1,0 +1,426 @@
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { getReport, queryKeys, submitReport } from "../api";
+import type {
+  ReportAction,
+  ReportActionInput,
+  ReportAnswer,
+  ReportQuestion,
+} from "../types";
+import { useEscape } from "../hooks";
+import { ErrorNotice, SafeHtml, Skeleton } from "./Shared";
+import { safeUrl } from "../utils";
+
+interface Props {
+  cardId: string;
+  commentId: string;
+  onClose: () => void;
+  /** Called after a successful action so the drawer/board can refresh. */
+  onChanged: () => void;
+  notify: (text: string, error?: boolean) => void;
+}
+
+type ReportMutationInput = Pick<ReportActionInput, "action" | "answers" | "reply_text">;
+
+const MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+
+/** Recommended option for a single-choice question, falling back to the first. */
+function defaultSelection(question: ReportQuestion): string[] {
+  if (question.multi) return [];
+  const option = question.options.find((item) => item.recommended) ?? question.options[0];
+  return option ? [option.label] : [];
+}
+
+/**
+ * Native report/Q&A slide-over opened from the card drawer. Mirrors the
+ * standalone /report page: renders the saved report HTML plus the same review
+ * actions, and refreshes the card once an action is accepted.
+ */
+export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: Props) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const initialisedRef = useRef<string | null>(null);
+  const [selections, setSelections] = useState<Record<string, string[]>>({});
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [replyText, setReplyText] = useState("");
+  const [flash, setFlash] = useState<string | null>(null);
+
+  useEscape(true, onClose);
+
+  useEffect(() => {
+    closeRef.current?.focus();
+  }, [commentId]);
+
+  const reportQuery = useQuery({
+    queryKey: queryKeys.report(cardId, commentId),
+    queryFn: ({ signal }) => getReport(cardId, commentId, signal),
+  });
+
+  const response = reportQuery.data;
+  const report = response?.report;
+  const questions = report?.questions ?? [];
+
+  // Seed the form once per report so a background refetch never wipes edits.
+  useEffect(() => {
+    if (!report || initialisedRef.current === report.comment_id) return;
+    initialisedRef.current = report.comment_id;
+    const next: Record<string, string[]> = {};
+    for (const question of report.questions ?? []) next[question.id] = defaultSelection(question);
+    setSelections(next);
+    setNotes({});
+  }, [report]);
+
+  // Render mermaid diagrams when the report body contains them. Failures are
+  // swallowed so the raw <pre class="mermaid"> text remains readable offline.
+  useEffect(() => {
+    const host = bodyRef.current;
+    if (!host || !report?.body_html?.includes("mermaid")) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const mod = await import(/* @vite-ignore */ MERMAID_URL);
+        if (cancelled) return;
+        const mermaid = mod?.default ?? mod;
+        mermaid?.initialize?.({ startOnLoad: false, theme: "dark" });
+        await mermaid?.run?.({ nodes: host.querySelectorAll(".mermaid") });
+      } catch {
+        /* offline / CDN failure: leave the raw diagram text in place */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [report?.body_html]);
+
+  const mutation = useMutation({
+    mutationFn: (input: ReportMutationInput) =>
+      submitReport({ card_id: cardId, comment_id: commentId, ...input }),
+    onSuccess: (data) => {
+      const message = data.flash?.trim() || "Report action submitted.";
+      setFlash(message);
+      notify(message);
+      onChanged();
+    },
+    onError: (error) => {
+      const message = error instanceof Error ? error.message : "Report action failed";
+      notify(message, true);
+    },
+  });
+
+  const runAction = (action: ReportAction, extra?: Omit<ReportMutationInput, "action">) => {
+    if (mutation.isPending) return;
+    setFlash(null);
+    mutation.mutate({ action, ...extra });
+  };
+
+  const buildAnswers = (): Record<string, ReportAnswer> => {
+    const answers: Record<string, ReportAnswer> = {};
+    for (const question of questions) {
+      const note = (notes[question.id] ?? "").trim();
+      answers[question.id] = {
+        selected: selections[question.id] ?? [],
+        ...(note ? { note } : {}),
+      };
+    }
+    return answers;
+  };
+
+  const toggleOption = (question: ReportQuestion, label: string, checked: boolean) => {
+    setSelections((prev) => {
+      const current = prev[question.id] ?? [];
+      if (!question.multi) return { ...prev, [question.id]: checked ? [label] : [] };
+      const has = current.includes(label);
+      if (checked && !has) return { ...prev, [question.id]: [...current, label] };
+      if (!checked && has) {
+        return { ...prev, [question.id]: current.filter((value) => value !== label) };
+      }
+      return prev;
+    });
+  };
+
+  const done = report?.status === "DONE";
+  const badgeLabel = done ? "Ready for Review" : "Needs Your Input";
+  const agentModel = [report?.agent_name, report?.model].filter(Boolean).join(" · ");
+  const standalone = safeUrl(response?.url);
+
+  return (
+    <aside
+      className="kb-report-panel"
+      role="dialog"
+      aria-modal="true"
+      aria-label={report ? `${report.title} — Report` : "Report"}
+    >
+      <header className="kb-report-head">
+        <div className="kb-report-head-main">
+          <div className="kb-report-meta">
+            {report ? (
+              <span className={`kb-report-badge ${done ? "kb-report-badge-done" : "kb-report-badge-input"}`}>
+                {badgeLabel}
+              </span>
+            ) : null}
+            {report?.mode ? <span className="kb-report-pill">{report.mode}</span> : null}
+            {agentModel ? <span className="kb-report-pill">{agentModel}</span> : null}
+            {report?.git_footer ? (
+              <span className="kb-report-pill kb-report-pill-mono" title={report.git_footer}>
+                {report.git_footer}
+              </span>
+            ) : null}
+          </div>
+          <h2 className="kb-report-title">{report?.title ?? "Loading report…"}</h2>
+        </div>
+        <div className="kb-report-head-actions">
+          {standalone ? (
+            <a
+              className="kb-report-standalone"
+              href={standalone}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open standalone ↗
+            </a>
+          ) : null}
+          <button
+            type="button"
+            ref={closeRef}
+            className="kb-btn kb-btn-ghost kb-btn-icon"
+            onClick={onClose}
+            aria-label="Close report"
+            title="Close report (Esc)"
+          >
+            ✕
+          </button>
+        </div>
+      </header>
+
+      <div className="kb-report-body" ref={bodyRef}>
+        {flash ? (
+          <div className="kb-report-flash" role="status">
+            {flash}
+          </div>
+        ) : null}
+
+        {reportQuery.isError ? (
+          <ErrorNotice error={reportQuery.error} onRetry={() => void reportQuery.refetch()} />
+        ) : reportQuery.isLoading ? (
+          <Skeleton lines={10} />
+        ) : !report ? (
+          <ErrorNotice
+            error={new Error("Report not available")}
+            onRetry={() => void reportQuery.refetch()}
+          />
+        ) : (
+          <div className="kb-report-grid">
+            <div className="kb-report-main">
+              <SafeHtml html={report.body_html} />
+              {(report.attachments ?? []).length > 0 ? (
+                <section className="kb-report-attachments">
+                  <h3>Attachments &amp; Visuals</h3>
+                  <div className="kb-report-attachment-grid">
+                    {(report.attachments ?? []).map((attachment) => {
+                      const href = safeUrl(attachment.url);
+                      const isImage =
+                        attachment.is_image ||
+                        /\.(?:png|jpe?g|gif|webp|svg)$/i.test(attachment.name);
+                      if (!href) {
+                        return (
+                          <span key={`${attachment.name}-${attachment.url}`} className="kb-report-attachment">
+                            {attachment.name}
+                          </span>
+                        );
+                      }
+                      if (isImage) {
+                        return (
+                          <figure key={`${attachment.name}-${href}`} className="kb-report-attachment">
+                            <a href={href} target="_blank" rel="noopener noreferrer">
+                              <img src={href} alt={attachment.name} loading="lazy" />
+                            </a>
+                            <figcaption>{attachment.name}</figcaption>
+                          </figure>
+                        );
+                      }
+                      return (
+                        <a
+                          key={`${attachment.name}-${href}`}
+                          className="kb-report-attachment kb-report-attachment-file"
+                          href={href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          📎 {attachment.name}
+                        </a>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
+            </div>
+
+            <aside className="kb-report-actions" aria-label="Report actions">
+              {!report.still_open ? (
+                <div className="kb-report-action-card">
+                  <h3>Action status</h3>
+                  <p className="kb-muted">
+                    This report has already been answered or superseded by a newer comment.
+                  </p>
+                  <div className="kb-report-action-row">
+                    <button type="button" className="kb-btn" onClick={onClose}>
+                      Close
+                    </button>
+                  </div>
+                </div>
+              ) : questions.length > 0 ? (
+                <div className="kb-report-action-card">
+                  <h3>Your Decisions</h3>
+                  <p className="kb-muted">
+                    Submitting answers does not approve implementation.
+                  </p>
+                  {questions.map((question, index) => {
+                    const chosen = selections[question.id] ?? [];
+                    const inputType = question.multi ? "checkbox" : "radio";
+                    return (
+                      <div key={question.id} className="kb-report-question">
+                        <div className="kb-report-question-title">
+                          <span className="kb-report-question-num">{index + 1}</span>
+                          <span>{question.prompt}</span>
+                        </div>
+                        <div className="kb-report-options">
+                          {question.options.map((option) => (
+                            <label key={option.label} className="kb-report-option">
+                              <input
+                                type={inputType}
+                                name={question.id}
+                                value={option.label}
+                                checked={chosen.includes(option.label)}
+                                disabled={mutation.isPending}
+                                onChange={(event) =>
+                                  toggleOption(question, option.label, event.target.checked)
+                                }
+                              />
+                              <span>
+                                {option.label}
+                                {option.recommended ? (
+                                  <span className="kb-report-rec">Recommended</span>
+                                ) : null}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                        <input
+                          className="kb-report-note"
+                          type="text"
+                          value={notes[question.id] ?? ""}
+                          placeholder="Optional note or override…"
+                          disabled={mutation.isPending}
+                          onChange={(event) =>
+                            setNotes((prev) => ({ ...prev, [question.id]: event.target.value }))
+                          }
+                        />
+                      </div>
+                    );
+                  })}
+                  {mutation.isError ? <ErrorNotice error={mutation.error} /> : null}
+                  <div className="kb-report-action-row">
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-primary"
+                      disabled={mutation.isPending}
+                      onClick={() => runAction("proceed", { answers: buildAnswers() })}
+                    >
+                      {mutation.isPending ? "Working…" : "Approve & Implement"}
+                    </button>
+                    <button
+                      type="button"
+                      className="kb-btn"
+                      disabled={mutation.isPending}
+                      onClick={() => runAction("submit", { answers: buildAnswers() })}
+                    >
+                      Submit Answers Only
+                    </button>
+                    <button
+                      type="button"
+                      className="kb-btn"
+                      disabled={mutation.isPending}
+                      onClick={() => runAction("proceed_defaults")}
+                    >
+                      Use Defaults &amp; Implement
+                    </button>
+                  </div>
+                </div>
+              ) : done ? (
+                <div className="kb-report-action-card">
+                  <h3>Review Actions</h3>
+                  <textarea
+                    className="kb-report-textarea"
+                    rows={3}
+                    value={replyText}
+                    placeholder="Optional feedback or follow-up instructions…"
+                    disabled={mutation.isPending}
+                    onChange={(event) => setReplyText(event.target.value)}
+                  />
+                  {mutation.isError ? <ErrorNotice error={mutation.error} /> : null}
+                  <div className="kb-report-action-row">
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-primary"
+                      disabled={mutation.isPending}
+                      onClick={() =>
+                        runAction("free_reply", { reply_text: replyText.trim() })
+                      }
+                    >
+                      Post Follow-up
+                    </button>
+                    <button
+                      type="button"
+                      className="kb-btn"
+                      disabled={mutation.isPending}
+                      onClick={() => runAction("audit")}
+                    >
+                      🔍 Send to Auditing
+                    </button>
+                    <button
+                      type="button"
+                      className="kb-btn"
+                      disabled={mutation.isPending}
+                      onClick={() => runAction("mark_done")}
+                    >
+                      ✅ Mark Done
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="kb-report-action-card">
+                  <h3>Reply &amp; Resume</h3>
+                  <p className="kb-muted">
+                    No structured questions were found in this report, so reply below and the
+                    agent will resume.
+                  </p>
+                  <textarea
+                    className="kb-report-textarea"
+                    rows={4}
+                    value={replyText}
+                    placeholder="Type your reply (or leave blank to proceed)…"
+                    disabled={mutation.isPending}
+                    onChange={(event) => setReplyText(event.target.value)}
+                  />
+                  {mutation.isError ? <ErrorNotice error={mutation.error} /> : null}
+                  <div className="kb-report-action-row">
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-primary"
+                      disabled={mutation.isPending}
+                      onClick={() =>
+                        runAction("free_reply", { reply_text: replyText.trim() })
+                      }
+                    >
+                      {mutation.isPending ? "Sending…" : "Send Reply & Resume"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </aside>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

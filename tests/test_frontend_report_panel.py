@@ -1,0 +1,89 @@
+"""Source-only guard for the native in-drawer report panel.
+
+Intentionally inspects frontend source, not the rebuilt bundle, so it passes
+before the integrator regenerates ``console/static/kanban``.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+# Allow both ``python3 -m unittest tests.test_frontend_report_panel`` and
+# ``python3 -m unittest discover -s tests`` to resolve the shared helper.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from provider_test_helpers import ROOT  # noqa: E402  (sys.path bootstrap)
+
+BOARD_CSS = ROOT / "frontend" / "src" / "styles" / "board.css"
+REPORT_PANEL = ROOT / "frontend" / "src" / "components" / "ReportPanel.tsx"
+CARD_DRAWER = ROOT / "frontend" / "src" / "CardDrawer.tsx"
+UTILS = ROOT / "frontend" / "src" / "utils.ts"
+API = ROOT / "frontend" / "src" / "api.ts"
+
+
+def _normalized(body: str) -> str:
+    return re.sub(r"\s+", "", body)
+
+
+class TestReportPanelStyles(unittest.TestCase):
+    def test_panel_slides_in_from_the_left(self) -> None:
+        css = _normalized(BOARD_CSS.read_text(encoding="utf-8"))
+        self.assertIn(".kb-report-panel{position:fixed;left:0;top:0;bottom:0;", css)
+        self.assertIn("width:min(920px,100vw)", css)
+        self.assertIn("z-index:75", css)
+        self.assertIn("animation:kb-report-in", css)
+
+    def test_left_slide_keyframes(self) -> None:
+        css = BOARD_CSS.read_text(encoding="utf-8")
+        self.assertIn("@keyframes kb-report-in", css)
+        self.assertRegex(css, r"transform:\s*translateX\(-\d+px\)")
+
+    def test_narrow_screens_use_full_width(self) -> None:
+        css = BOARD_CSS.read_text(encoding="utf-8")
+        self.assertIn("@media (max-width: 1000px)", css)
+        self.assertIn("width: 100vw", css)
+
+
+class TestReportPanelSource(unittest.TestCase):
+    def test_panel_is_native_not_an_iframe(self) -> None:
+        source = REPORT_PANEL.read_text(encoding="utf-8")
+        self.assertNotIn("<iframe", source)
+        self.assertIn("getReport", source)
+        self.assertIn("useEscape", source)
+        self.assertIn("submitReport", source)
+        self.assertIn("SafeHtml", source)
+
+    def test_panel_covers_every_report_action(self) -> None:
+        source = REPORT_PANEL.read_text(encoding="utf-8")
+        for action in (
+            "submit",
+            "proceed",
+            "proceed_defaults",
+            "free_reply",
+            "audit",
+            "mark_done",
+        ):
+            self.assertIn(f'"{action}"', source, f"missing report action {action}")
+
+    def test_drawer_opens_reports_from_links_and_header(self) -> None:
+        source = CARD_DRAWER.read_text(encoding="utf-8")
+        self.assertIn("reportLinkTarget", source)
+        self.assertIn("📊 Report", source)
+        self.assertIn("ReportPanel", source)
+
+    def test_utils_exports_report_link_parser(self) -> None:
+        source = UTILS.read_text(encoding="utf-8")
+        self.assertIn("export function reportLinkTarget", source)
+        self.assertIn('"/report"', source)
+
+    def test_api_exposes_report_endpoints(self) -> None:
+        source = API.read_text(encoding="utf-8")
+        for symbol in ("getReportSummary", "getReport", "submitReport", "reportSummary"):
+            self.assertIn(symbol, source, f"api.ts is missing {symbol}")
+
+
+if __name__ == "__main__":
+    unittest.main()
