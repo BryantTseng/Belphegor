@@ -8,6 +8,8 @@ import {
   filterNodesForRun,
   isRootNode,
   nodeRunId,
+  pickVisibleSelection,
+  resolveRunScope,
 } from "../src/runScope.ts";
 import type { ActivityNode, Run } from "../src/types.ts";
 
@@ -103,4 +105,57 @@ test("defaultRunScope falls back to ALL_RUNS when the newest run has no children
 
 test("defaultRunScope falls back to ALL_RUNS without runs", () => {
   assert.equal(defaultRunScope([], nodes), ALL_RUNS);
+});
+
+test("a nested subagent keeps its earlier-run ancestor in a scoped filter", () => {
+  // run-a spawns the parent, run-b spawns the child under it.
+  const parent = makeNode({ id: "parent", parent_id: "root", run_id: "run-a" });
+  const child = makeNode({ id: "child", parent_id: "parent", run_id: "run-b" });
+  const chain = [root, parent, child];
+  assert.deepEqual(
+    filterNodesForRun(chain, "run-b").map((node) => node.id),
+    ["root", "parent", "child"],
+  );
+  assert.deepEqual(
+    filterNodesForRun(chain, "run-a").map((node) => node.id),
+    ["root", "parent"],
+  );
+});
+
+test("resolveRunScope keeps a sticky choice across a new polls array", () => {
+  const firstPoll = [makeRun("run-b"), makeRun("run-a")];
+  const secondPoll = [makeRun("run-b"), makeRun("run-a")];
+  assert.equal(resolveRunScope("run-a", firstPoll, nodes), "run-a");
+  assert.equal(resolveRunScope("run-a", secondPoll, nodes), "run-a");
+});
+
+test("resolveRunScope falls back to the default for a stale choice", () => {
+  const runs = [makeRun("run-b"), makeRun("run-a")];
+  assert.equal(resolveRunScope("run-gone", runs, nodes), "run-b");
+  assert.equal(resolveRunScope("run-gone", [], nodes), ALL_RUNS);
+});
+
+test("resolveRunScope honors an explicit ALL_RUNS choice and no choice", () => {
+  const runs = [makeRun("run-b"), makeRun("run-a")];
+  assert.equal(resolveRunScope(ALL_RUNS, runs, nodes), ALL_RUNS);
+  assert.equal(resolveRunScope(null, runs, nodes), "run-b");
+});
+
+test("pickVisibleSelection keeps a visible current node", () => {
+  assert.equal(pickVisibleSelection(nodes, "a2"), "a2");
+});
+
+test("pickVisibleSelection falls back to the pinned root when hidden", () => {
+  const visible = [root, a1, a2];
+  assert.equal(pickVisibleSelection(visible, "b1"), "root");
+});
+
+test("pickVisibleSelection prefers a live node when nothing is selected", () => {
+  const live = makeNode({ id: "live", parent_id: "root", run_id: "run-a", state: "running" });
+  assert.equal(pickVisibleSelection([root, live], null), "live");
+});
+
+test("pickVisibleSelection returns null for an empty list", () => {
+  assert.equal(pickVisibleSelection([], "a1"), null);
+  assert.equal(pickVisibleSelection([], null), null);
 });

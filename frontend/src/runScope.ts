@@ -1,5 +1,16 @@
 import type { ActivityNode, Run } from "./types";
 
+// Mirrors `utils.isNodeLive` (which `node --test` cannot import extensionless).
+const ACTIVE_STATE_RE = /run|start|active|work|progress|queue|pending/i;
+const DONE_STATE_RE = /done|complete|finish|success|fail|error|cancel|stop/i;
+
+function isLiveNode(node: ActivityNode): boolean {
+  if (node.ended_at) return false;
+  const state = node.state ?? "";
+  if (!state) return false;
+  return ACTIVE_STATE_RE.test(state) && !DONE_STATE_RE.test(state);
+}
+
 /**
  * Sentinel scope for the Agents tab: show every node the card's shared session
  * has spawned, including unattributed ones and earlier runs.
@@ -33,12 +44,61 @@ export function countByRun(nodes: ActivityNode[]): Record<string, number> {
 }
 
 /**
- * Keep the root plus the selected run's children. `ALL_RUNS` returns the input
- * untouched, so unattributed nodes are only visible there.
+ * Keep the root, the selected run's children, and every ancestor of a kept
+ * node. Walking the parent chain matters because a run can spawn a subagent
+ * under a parent from an earlier run; scoping to the child's run must not
+ * orphan it. `ALL_RUNS` returns the input untouched, so unattributed nodes are
+ * only visible there.
  */
 export function filterNodesForRun(nodes: ActivityNode[], scope: RunScope): ActivityNode[] {
   if (scope === ALL_RUNS) return nodes;
-  return nodes.filter((node) => isRootNode(node) || nodeRunId(node) === scope);
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const keep = new Set<string>();
+  for (const node of nodes) {
+    if (!isRootNode(node) && nodeRunId(node) !== scope) continue;
+    keep.add(node.id);
+    let parentId = node.parent_id ?? null;
+    while (parentId && byId.has(parentId) && !keep.has(parentId)) {
+      const parent = byId.get(parentId) as ActivityNode;
+      keep.add(parent.id);
+      parentId = parent.parent_id ?? null;
+    }
+  }
+  return nodes.filter((node) => keep.has(node.id));
+}
+
+/**
+ * Resolve the scope to display. A valid user choice (including `ALL_RUNS`) is
+ * sticky across polls; an absent or stale choice falls back to the computed
+ * default. Keep the caller's stored choice untouched so it can survive a
+ * transient poll that temporarily omits the run.
+ */
+export function resolveRunScope(
+  choice: RunScope | null,
+  runs: Run[],
+  nodes: ActivityNode[],
+): RunScope {
+  if (choice === ALL_RUNS) return ALL_RUNS;
+  if (choice && runs.some((run) => run.run_id === choice)) return choice;
+  return defaultRunScope(runs, nodes);
+}
+
+/**
+ * Pick the node to show for the current scope. Keep the current selection when
+ * it is still visible; otherwise prefer a live node when nothing is selected,
+ * then the pinned root, then the first node. An empty list selects nothing.
+ */
+export function pickVisibleSelection(
+  nodes: ActivityNode[],
+  currentId: string | null,
+): string | null {
+  if (nodes.length === 0) return null;
+  if (currentId && nodes.some((node) => node.id === currentId)) return currentId;
+  if (!currentId) {
+    const live = [...nodes].reverse().find(isLiveNode);
+    if (live) return live.id;
+  }
+  return (nodes.find(isRootNode) ?? nodes[0]).id;
 }
 
 /**

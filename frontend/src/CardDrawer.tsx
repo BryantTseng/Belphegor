@@ -10,9 +10,10 @@ import { Transcript } from "./Transcript";
 import {
   ALL_RUNS,
   countByRun,
-  defaultRunScope,
   filterNodesForRun,
   isRootNode,
+  pickVisibleSelection,
+  resolveRunScope,
 } from "./runScope";
 import type { RunScope } from "./runScope";
 import {
@@ -153,35 +154,18 @@ export function CardDrawer({
     () => nodes.reduce((total, node) => total + (isRootNode(node) ? 0 : 1), 0),
     [nodes],
   );
-  const runIds = useMemo(() => runs.map((run) => run.run_id), [runs]);
-
-  // Keep a user's scope across polls; drop it only when that run disappears.
-  useEffect(() => {
-    if (!runScopeChoice || runScopeChoice === ALL_RUNS) return;
-    if (!runIds.includes(runScopeChoice)) setRunScopeChoice(null);
-  }, [runIds, runScopeChoice]);
-
-  const runScope = useMemo<RunScope>(() => {
-    if (runScopeChoice === ALL_RUNS) return ALL_RUNS;
-    if (runScopeChoice && runIds.includes(runScopeChoice)) return runScopeChoice;
-    return defaultRunScope(runs, nodes);
-  }, [runScopeChoice, runIds, runs, nodes]);
+  const runScope = useMemo<RunScope>(
+    () => resolveRunScope(runScopeChoice, runs, nodes),
+    [runScopeChoice, runs, nodes],
+  );
 
   const visibleNodes = useMemo(() => filterNodesForRun(nodes, runScope), [nodes, runScope]);
 
-  // Auto-select the most useful visible node. A scope change that hides the
-  // current selection falls back to the pinned root (or the first node).
+  // Keep the selected node valid across polls and scope changes.
   useEffect(() => {
     if (tab !== "agents" || visibleNodes.length === 0) return;
-    if (selectedNodeId && visibleNodes.some((node) => node.id === selectedNodeId)) return;
-    const fallback = visibleNodes.find(isRootNode) ?? visibleNodes[0];
-    if (!selectedNodeId) {
-      const preferred =
-        [...visibleNodes].reverse().find((node) => isNodeLive(node)) ?? fallback;
-      setSelectedNodeId(preferred?.id ?? null);
-      return;
-    }
-    setSelectedNodeId(fallback?.id ?? null);
+    const next = pickVisibleSelection(visibleNodes, selectedNodeId);
+    if (next !== selectedNodeId) setSelectedNodeId(next);
   }, [tab, selectedNodeId, visibleNodes]);
 
   useEffect(() => {

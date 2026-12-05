@@ -611,6 +611,20 @@ class TestRunAttribution(unittest.TestCase):
         self.assertEqual(by_id["child-1"]["run_id"], "run-1")
         self.assertEqual(by_id["child-2"]["run_id"], "run-2")
 
+    def test_finished_run_end_bound_is_honored(self):
+        base = self.BASE
+        # A single finished run must reject anything after its recorded end;
+        # dropping the ``ended`` check would wrongly attribute the late child.
+        runs = [self._run("run-1", base, base + 600)]
+        nodes = [
+            self._root(),
+            self._node("inside", started_at=self._iso(base + 500)),
+            self._node("after", started_at=self._iso(base + 700)),
+        ]
+        by_id = self._by_id(self._build(nodes, runs))
+        self.assertEqual(by_id["inside"]["run_id"], "run-1")
+        self.assertIsNone(by_id["after"]["run_id"])
+
     def test_journal_start_slack(self):
         base = self.BASE
         runs = [self._run("run-1", base + 100, base + 300)]
