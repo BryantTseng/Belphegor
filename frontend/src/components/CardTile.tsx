@@ -8,9 +8,16 @@ import type {
 } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { Card } from "../types";
+import type { Card, CardLabel } from "../types";
 import { cardRef, isActiveHighLevel } from "../utils";
 import { LabelChip, Spinner } from "./Shared";
+
+const SYNTHETIC_LABEL_RE = /^(model|session|access):/i;
+
+/** Labels that add useful signal to compact card/list surfaces. */
+export function visibleLabels(labels: Card["labels"]): CardLabel[] {
+  return (labels ?? []).filter((label) => !SYNTHETIC_LABEL_RE.test(label.title.trim()));
+}
 
 interface CardTileViewProps {
   card: Card;
@@ -50,7 +57,7 @@ export function CardTileView({
   onPointerDown,
   style,
 }: CardTileViewProps) {
-  const labels = card.labels ?? [];
+  const labels = visibleLabels(card.labels);
   const checklistTotal = card.checklist_total ?? card.checklist_count ?? null;
   const checklistDone = card.checklist_done ?? null;
   const active = isActiveHighLevel(card.active ?? null);
