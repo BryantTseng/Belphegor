@@ -227,11 +227,11 @@ class TestClaudeAgent(unittest.TestCase):
             self.assertEqual(
                 captured,
                 [
-                    ("Subagents & Tasks", "[subagent] Check auth flow (Explore)", False),
-                    ("Subagents & Tasks", "[subagent] Explore flaky check", False),
+                    ("Subagents & Tasks", "[subagent] Explore · Check auth flow", False),
+                    ("Subagents & Tasks", "[subagent] Explore · Explore flaky check", False),
                     ("Subagents & Tasks", "Write tests", False),
                     ("Subagents & Tasks", "Update docs", False),
-                    ("Subagents & Tasks", "[subagent] Check auth flow (Explore)", True),
+                    ("Subagents & Tasks", "[subagent] Explore · Check auth flow", True),
                     ("Subagents & Tasks", "Write tests", True),
                 ],
             )

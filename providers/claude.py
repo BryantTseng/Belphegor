@@ -46,7 +46,7 @@ from providers import (
     resolve_model_candidates,
     unregister_proxy_token,
 )
-from providers.common import CLAUDE_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool
+from providers.common import CLAUDE_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool, subagent_label
 from providers.streaming import stream_process
 from providers.transcripts import format_tool_call, iter_jsonl, parse_json_line
 
@@ -345,12 +345,12 @@ class ClaudeAgent(AgentProvider):
                                 inp = item.get("input") or {}
                                 tid = str(item.get("id") or "")
                                 if tname in ("Agent", "Task"):
-                                    desc = str(inp.get("description") or inp.get("subagent_type") or "subagent").strip()
+                                    desc = str(inp.get("description") or "").strip()
                                     stype = str(inp.get("subagent_type") or "").strip()
-                                    label = f"[subagent] {desc[:120]}" + (f" ({stype})" if stype and stype.lower() not in desc.lower() else "")
+                                    label = subagent_label(stype or desc or "subagent", desc[:120])
                                     if tid:
-                                        subagent_by_id[tid] = label[:160]
-                                    track_subtask(label[:160], False)
+                                        subagent_by_id[tid] = label
+                                    track_subtask(label, False)
                                 elif tname == "TodoWrite":
                                     for todo in inp.get("todos") or []:
                                         content = str(todo.get("content") or "").strip()

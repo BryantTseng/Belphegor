@@ -305,6 +305,46 @@ export function safeUrl(raw: string | null | undefined): string | null {
 }
 
 /**
+ * Thumbnail URL for an attachment: like `safeUrl`, but appends `inline=1` so
+ * the backend streams the image instead of forcing a download. URLs that
+ * already carry an `inline` param are left untouched; unsafe URLs return null.
+ */
+export function attachmentThumbUrl(raw: string | null | undefined): string | null {
+  const url = safeUrl(raw);
+  if (!url) return null;
+  const hashIndex = url.indexOf("#");
+  const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : "";
+  const origin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "http://localhost";
+  let parsed: URL;
+  try {
+    parsed = new URL(base, origin);
+  } catch {
+    return null;
+  }
+  if (parsed.searchParams.has("inline")) return url;
+  const separator = base.includes("?") ? "&" : "?";
+  return `${base}${separator}inline=1${hash}`;
+}
+
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif)$/i;
+
+/**
+ * Whether an attachment can be previewed as a raster image. SVG is excluded
+ * on purpose: the backend serves it as a download, so it is not thumbnailable.
+ */
+export function isImageAttachment(file: {
+  name?: string | null;
+  is_image?: boolean | null;
+}): boolean {
+  if (file.is_image) return true;
+  return IMAGE_EXT_RE.test((file.name ?? "").trim());
+}
+
+/**
  * Recognize a standalone `/report?...` link and return its comment id.
  *
  * Report links in comments may be relative (`/report?t=…&c=…&s=…`) or
