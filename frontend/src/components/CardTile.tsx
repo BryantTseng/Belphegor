@@ -97,10 +97,9 @@ export function CardTileView({
     >
       <div className="kb-card-top">
         <div className="kb-card-labels">
-          {labels.slice(0, 4).map((label) => (
+          {labels.map((label) => (
             <LabelChip key={label.id} label={label} />
           ))}
-          {labels.length > 4 ? <span className="kb-card-more">+{labels.length - 4}</span> : null}
         </div>
         <div className="kb-card-indicators">
           {active ? (
