@@ -9,7 +9,7 @@ import time
 
 from providers import Comment, Task
 
-from kb_agent import audit, jobs, notifications, runner, runtime, task_model, workspace
+from kb_agent import audit, jobs, kanban, notifications, runner, runtime, task_model, workspace
 from kb_agent.task_model import is_placeholder
 
 log = logging.getLogger("bridge")
@@ -67,7 +67,7 @@ def recover_interrupted() -> None:
                 )
                 interrupted_run = True
         if interrupted_run and not t.done:
-            runtime.BOARD.move_to(t, runtime.BUCKET_NEEDS_ACTION)
+            kanban.move_to(t, runtime.BUCKET_NEEDS_ACTION)
             notifications.notify(
                 t,
                 f"⚠️ {runtime.AGENT.name} run was interrupted",

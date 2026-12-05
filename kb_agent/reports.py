@@ -16,7 +16,7 @@ from report_ui import (
     verify_report_sig,
 )
 
-from kb_agent import approvals, jobs, runtime
+from kb_agent import approvals, jobs, kanban, runtime
 from kb_agent.agent_output import _report_still_open
 
 # Board ids (cards and comments) share one conservative grammar.
@@ -222,14 +222,14 @@ def apply_report_action(
 
     if action == "mark_done":
         task = runtime.BOARD.get_task(task_id)
-        if runtime.BOARD.move_to(task, "done"):
+        if kanban.move_to(task, "done"):
             runtime.BOARD.post_comment(task_id, "✅ _Moved to Done._")
             return 200, "Card moved to Done."
         return 200, "Could not find a Done list on this board."
 
     if action == "audit":
         task = runtime.BOARD.get_task(task_id)
-        if runtime.BOARD.move_to(task, runtime.BUCKET_AUDITING):
+        if kanban.move_to(task, runtime.BUCKET_AUDITING):
             jobs.enqueue(task_id)
             return 200, "Card moved to Auditing — audit started."
         return 200, "Could not find an Auditing list on this board."

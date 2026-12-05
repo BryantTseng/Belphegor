@@ -83,17 +83,71 @@ def boards() -> dict[str, Any]:
     return copy.deepcopy(result)
 
 
+# Cached columns an active job may still be leaving; only these are overridden.
+_PRE_ACTIVE_COLUMNS = {
+    "run": {
+        runtime.BUCKET_BACKLOG,
+        "to-do",
+        "todo",
+        runtime.BUCKET_PLANNING,
+        runtime.BUCKET_NEEDS_ACTION,
+        runtime.BUCKET_DOING,
+    },
+    "audit": {
+        runtime.BUCKET_BACKLOG,
+        "to-do",
+        "todo",
+        runtime.BUCKET_PLANNING,
+        runtime.BUCKET_NEEDS_ACTION,
+        runtime.BUCKET_AUDITING,
+    },
+}
+
+# Live-job kind -> column the card should appear in while it runs.
+_ACTIVE_TARGETS = {
+    "run": runtime.BUCKET_DOING,
+    "audit": runtime.BUCKET_AUDITING,
+}
+
+
+def _column_named(columns: Any, name: str) -> dict[str, Any] | None:
+    """Return the snapshot column whose name matches ``name`` (case-insensitive)."""
+    if not isinstance(columns, list):
+        return None
+    wanted = name.strip().lower()
+    for column in columns:
+        if isinstance(column, dict) and str(column.get("name") or "").strip().lower() == wanted:
+            return column
+    return None
+
+
 def _apply_active(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Stamp live run state (``"run"``/``"audit"``) on each card.
 
     Applied after cache reads so a cached snapshot never carries a stale flag.
+    For a live job the column is also made authoritative: a card cached in a
+    pre-active column is returned in the job's target column (Doing/Auditing),
+    so a slow runner move cannot leave it looking parked in To-Do.
     """
     cards = snapshot.get("cards") if isinstance(snapshot, dict) else None
     if isinstance(cards, list):
         active = runtime.active_jobs()
+        columns = snapshot.get("columns") if isinstance(snapshot, dict) else None
         for card in cards:
-            if isinstance(card, dict):
-                card["active"] = active.get(str(card.get("id") or "")) or None
+            if not isinstance(card, dict):
+                continue
+            kind = active.get(str(card.get("id") or "")) or None
+            card["active"] = kind
+            target_bucket = _ACTIVE_TARGETS.get(kind)
+            if target_bucket is None:
+                continue
+            cached_column = str(card.get("list_name") or "").strip().lower()
+            if cached_column not in _PRE_ACTIVE_COLUMNS[kind]:
+                continue
+            target = _column_named(columns, target_bucket)
+            if target is not None:
+                card["list_id"] = target.get("id")
+                card["list_name"] = target.get("name")
     return snapshot
 
 
@@ -293,6 +347,20 @@ def move_card(task_id: str, list_id: str, position: float | None = None) -> bool
     return True
 
 
+def move_to(task, bucket: str) -> bool:
+    """Move a task to a named bucket and drop that board's cached snapshot.
+
+    Runner-side moves happen after slow setup, so invalidating here keeps the
+    native board from serving a stale column until the 15s cache expires.
+    """
+    try:
+        return bool(_require("move_to")(task, bucket))
+    finally:
+        # Clear the cache even if the provider raised (e.g. a network error),
+        # so the next read reflects the provider's real state.
+        invalidate(getattr(task, "project_id", None) or None)
+
+
 def comment(card_id: str, text: str) -> None:
     """Post a user comment (always enqueues a run to answer it)."""
     cid = str(card_id or "").strip()
@@ -410,5 +478,6 @@ __all__ = [
     "create_card",
     "invalidate",
     "move_card",
+    "move_to",
     "upload_attachment",
 ]
