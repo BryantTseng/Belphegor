@@ -41,13 +41,16 @@ import {
   resolveDropTarget,
 } from "./dragMove";
 import { isSyntheticLabel, selectableLabels } from "./labels";
+import type { SelectedLabelPayload } from "./labels";
 import { useBoardPan, useHashCardId } from "./hooks";
 import {
   cardRef,
+  insertMarkdownAt,
   isActiveHighLevel,
   isNeedsActionColumn,
   readBoardPref,
   setCardHash,
+  uploadMarkdown,
   writeBoardPref,
 } from "./utils";
 
@@ -94,6 +97,7 @@ export function BoardPage() {
   const lastOverTargetRef = useRef<string | null>(null);
   const [newCard, setNewCard] = useState<{ open: boolean; listId?: string }>({ open: false });
   const [newCardError, setNewCardError] = useState<unknown>(null);
+  const [createUploading, setCreateUploading] = useState(false);
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
 
   const notify = (text: string, error = false) => {
@@ -289,6 +293,87 @@ export function BoardPage() {
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
+
+  /**
+   * Create the card first, then upload any queued files sequentially and
+   * persist their Markdown in one description update. A failed upload keeps
+   * the new card and reports via the toast (the card-created toast already
+   * fired from the mutation's `onSuccess`).
+   */
+  const submitNewCard = async (input: {
+    title: string;
+    description: string;
+    listId: string;
+    labels: SelectedLabelPayload[];
+    files: File[];
+  }) => {
+    if (!effectiveBoardId) return;
+    setNewCardError(null);
+
+    let created: CardResponse;
+    try {
+      created = await createMutation.mutateAsync({
+        board_id: effectiveBoardId,
+        list_id: input.listId,
+        title: input.title,
+        description: input.description,
+        labels: input.labels,
+      });
+    } catch {
+      // createMutation.onError feeds `newCardError`; swallow the rejection here.
+      return;
+    }
+
+    const cardId = created.card.id;
+    if (input.files.length === 0) return;
+
+    setCreateUploading(true);
+    try {
+      let nextDescription = input.description;
+      for (const file of input.files) {
+        const response = await uploadAttachment(cardId, file);
+        nextDescription = insertMarkdownAt(
+          nextDescription,
+          uploadMarkdown({
+            ...response.attachment,
+            is_image: response.attachment.is_image ?? false,
+          }),
+          nextDescription.length,
+        ).value;
+      }
+      const updated = await updateCard({ card_id: cardId, description: nextDescription });
+      // Seed the open drawer so the appended image Markdown shows immediately.
+      queryClient.setQueryData<CardResponse>(queryKeys.card(cardId), (previous) => {
+        const card = {
+          ...(previous?.card ?? updated.card),
+          ...updated.card,
+          workspace: previous?.card.workspace ?? updated.workspace ?? null,
+        };
+        return {
+          ...(previous ?? {}),
+          card,
+          runs: updated.runs ?? previous?.runs,
+          workspace: updated.workspace ?? previous?.workspace ?? null,
+        };
+      });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.card(cardId) });
+      if (effectiveBoardId) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+      }
+    } catch (error) {
+      // Uploaded attachments still belong to the card even if the description
+      // update failed, so refresh the drawer before stopping.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.card(cardId) });
+      notify(
+        `Card created, but image upload failed: ${
+          error instanceof Error ? error.message : "unknown error"
+        }`,
+        true,
+      );
+    } finally {
+      setCreateUploading(false);
+    }
+  };
 
   const cardMap = useMemo(() => {
     const map = new Map<string, Card>();
@@ -719,22 +804,13 @@ export function BoardPage() {
         initialListId={newCard.listId}
         labels={labels}
         triggerLabel={board?.trigger_label}
-        pending={createMutation.isPending}
+        pending={createMutation.isPending || createUploading}
         error={newCardError}
         onClose={() => {
           setNewCard({ open: false });
           setNewCardError(null);
         }}
-        onCreate={({ title, description, listId, labels: selectedLabels }) => {
-          if (!effectiveBoardId) return;
-          createMutation.mutate({
-            board_id: effectiveBoardId,
-            list_id: listId,
-            title,
-            description,
-            labels: selectedLabels,
-          });
-        }}
+        onCreate={submitNewCard}
       />
 
       {hashCardId ? (

@@ -397,6 +397,67 @@ export function attachmentThumbUrl(raw: string | null | undefined): string | nul
   return `${base}${separator}inline=1${hash}`;
 }
 
+/** The attachment fields needed to build Markdown for an upload. */
+export interface AttachmentMarkdownInput {
+  id: string;
+  name: string;
+  is_image: boolean;
+}
+
+/**
+ * Markdown that links a freshly uploaded attachment. Images render inline via
+ * `inline=1`; everything else links to the download endpoint.
+ */
+export function uploadMarkdown(attachment: AttachmentMarkdownInput): string {
+  // Markdown labels can't escape brackets reliably; flatten them instead.
+  const name = attachment.name.replace(/[[\]]/g, "_").trim() || "attachment";
+  const id = encodeURIComponent(attachment.id);
+  return attachment.is_image
+    ? `![${name}](/api/kanban/attachment?id=${id}&inline=1)`
+    : `[${name}](/api/kanban/attachment?id=${id})`;
+}
+
+/**
+ * Files offered by a paste or drop. `files` is the fast path; some browsers
+ * only populate `items` (e.g. a screenshot copied from an app), so fall back
+ * to file-kind items when the list is empty.
+ */
+export function collectClipboardFiles(clipboard: DataTransfer | null): File[] {
+  if (!clipboard) return [];
+  const files = Array.from(clipboard.files ?? []);
+  if (files.length > 0) return files;
+  for (const item of Array.from(clipboard.items ?? [])) {
+    if (item.kind !== "file") continue;
+    const file = item.getAsFile();
+    if (file) files.push(file);
+  }
+  return files;
+}
+
+/** Drag events only carry the `Files` type when the OS is dragging files. */
+export function isFileDrag(types: readonly string[] | undefined): boolean {
+  return Array.from(types ?? []).includes("Files");
+}
+
+/**
+ * Insert `markdown` over `[start, end)`, padding with newlines when the
+ * adjoining text lacks one so uploaded blocks stay on their own lines. Returns
+ * the new value plus the caret position just after the inserted text.
+ */
+export function insertMarkdownAt(
+  value: string,
+  markdown: string,
+  start: number,
+  end: number = start,
+): { value: string; caret: number } {
+  const before = value.slice(0, start);
+  const after = value.slice(end);
+  const lead = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
+  const trail = after.length > 0 && !after.startsWith("\n") ? "\n" : "";
+  const insert = `${lead}${markdown}${trail}`;
+  return { value: `${before}${insert}${after}`, caret: before.length + insert.length };
+}
+
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif)$/i;
 
 /**
