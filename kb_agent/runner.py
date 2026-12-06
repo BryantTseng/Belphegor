@@ -226,6 +226,23 @@ def handle(task_id: str) -> None:
         task = runtime.BOARD.get_task(task_id)
         pending = pending + [f"[bridge] {n}" for n in access_notes]
 
+    # An audit request needs an existing agent session to inspect. Without one
+    # the card would fall into the ``new_session`` branch below and start a
+    # fresh, quota-consuming run, so drop the trigger and tell the user instead.
+    if session_id is None and wants_audit(task):
+        runtime.BOARD.post_comment(
+            task_id,
+            "⚠️ _Nothing to audit yet — this card has no agent session._",
+        )
+        runtime.BOARD.remove_labels(task, lambda t: t == audit.AUDIT_REQUEST_LABEL)
+        notifications.notify(
+            task,
+            "⚠️ Nothing to audit yet",
+            "This card has no agent session, so there is no run to audit.",
+        )
+        log.info("task %s: audit requested without an agent session; skipped", task_id)
+        return
+
     new_session = session_id is None
     if new_session:
         if task.done:

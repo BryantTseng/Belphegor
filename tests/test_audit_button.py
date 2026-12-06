@@ -55,6 +55,7 @@ class _AuditBoard:
         self.removed: list[str] = []
         self.added: list[tuple[str, str, str]] = []
         self.moves: list[tuple[str, str]] = []
+        self.move_ok = True
 
     def get_comments(self, task_id: str) -> list[Comment]:
         return []
@@ -73,12 +74,13 @@ class _AuditBoard:
 
     def move_to(self, task: Task, bucket: str) -> bool:
         self.moves.append((task.id, bucket))
-        return True
+        return self.move_ok
 
 
 class AuditCompletionTests(unittest.TestCase):
-    def _run(self, verdict: str, labels: list[str], *, forced: bool = False):
+    def _run(self, verdict: str, labels: list[str], *, forced: bool = False, move_ok: bool = True):
         board = _AuditBoard(labels)
+        board.move_ok = move_ok
         agent = SimpleNamespace(
             name="claude",
             extract_usage_summary=mock.Mock(return_value=SimpleNamespace(models=[])),
@@ -139,6 +141,20 @@ class AuditCompletionTests(unittest.TestCase):
         self.assertIn("interrupted", board.published[-1][2].lower())
         notify.assert_not_called()
 
+    def test_failed_need_action_move_warns_but_keeps_the_audit_comment(self):
+        with self.assertLogs("bridge", level="WARNING") as logs:
+            board, notify = self._run(
+                "VERDICT: OK\nFLAGS: ", [audit.AUDIT_REQUEST_LABEL], move_ok=False
+            )
+
+        self.assertEqual(board.moves, [("c1", runtime.BUCKET_NEEDS_ACTION)])
+        self.assertTrue(board.published)
+        notify.assert_called_once()
+        title, body = notify.call_args.args[1], notify.call_args.args[2]
+        self.assertIn("not in Need Action", title)
+        self.assertIn("could not be moved to Need Action", body)
+        self.assertTrue(any("moving the card" in line for line in logs.output))
+
 
 class MaybeAuditQueueTests(unittest.TestCase):
     def test_reaudit_runs_and_waits_in_place_without_a_column_move(self):
@@ -165,6 +181,42 @@ class MaybeAuditQueueTests(unittest.TestCase):
         audit_task.assert_called_once()
         self.assertNotIn("on_queued", acquire.call_args.kwargs)
         move_to.assert_not_called()
+
+
+class NoSessionAuditGuardTests(unittest.TestCase):
+    def test_no_session_audit_request_warns_without_starting_a_run(self):
+        task = _task([runtime.TRIGGER_LABEL, audit.AUDIT_REQUEST_LABEL])
+        board = SimpleNamespace(
+            get_task=mock.Mock(return_value=task),
+            get_comments=mock.Mock(return_value=[]),
+            current_bucket=lambda t: runtime.BUCKET_NEEDS_ACTION,
+            is_from_bot=lambda c: False,
+            post_comment=mock.Mock(),
+            remove_labels=mock.Mock(),
+        )
+        with (
+            mock.patch.object(runtime, "BOARD", board),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy")),
+            mock.patch.object(runner.audit, "maybe_audit") as maybe_audit,
+            mock.patch.object(runner.jobs, "acquire_slot") as acquire_slot,
+            mock.patch.object(runner.notifications, "notify") as notify,
+        ):
+            runner.handle("c1")
+
+        # The on-demand audit must never fall through to a fresh agent run.
+        board.post_comment.assert_called_once()
+        warning = board.post_comment.call_args.args[1]
+        self.assertIn("Nothing to audit yet", warning)
+        self.assertIn("no agent session", warning)
+        board.remove_labels.assert_called_once()
+        self.assertIs(board.remove_labels.call_args.args[0], task)
+        predicate = board.remove_labels.call_args.args[1]
+        self.assertTrue(predicate(audit.AUDIT_REQUEST_LABEL))
+        self.assertFalse(predicate(audit.AUDITED_LABEL))
+        notify.assert_called_once()
+        self.assertIn("Nothing to audit", notify.call_args.args[1])
+        maybe_audit.assert_not_called()
+        acquire_slot.assert_not_called()
 
 
 class _RecoveryBoard:

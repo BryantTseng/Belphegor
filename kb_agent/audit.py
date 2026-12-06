@@ -251,10 +251,25 @@ def audit_task(
     runtime.BOARD.add_label(task.id, AUDITED_LABEL, AUDITED_COLOR)
 
     # Every audit result (clean or flagged) lands in Need Action — there is no
-    # Flagged column, and the user decides when the card moves to Done.
-    kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
-    if verdict == "OK":
-        notifications.notify(task, "✅ Audit passed — ready in Need Action", first_paragraph(body))
+    # Flagged column, and the user decides when the card moves to Done. The
+    # audit comment is already posted above, so a failed move must not hide the
+    # result; tell the user to move the card manually instead.
+    moved = kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+    if moved:
+        if verdict == "OK":
+            notifications.notify(task, "✅ Audit passed — ready in Need Action", first_paragraph(body))
+        else:
+            notifications.notify(task, f"🚩 Audit flagged: {', '.join(flags) or 'see audit'}", first_paragraph(body))
     else:
-        notifications.notify(task, f"🚩 Audit flagged: {', '.join(flags) or 'see audit'}", first_paragraph(body))
+        log.warning(
+            "task %s: audit finished but moving the card to %s failed",
+            task.id,
+            runtime.BUCKET_NEEDS_ACTION,
+        )
+        notifications.notify(
+            task,
+            "⚠️ Audit finished — card not in Need Action",
+            "The audit comment was posted, but the card could not be moved to Need Action; "
+            "drag it there manually.",
+        )
     log.info("task %s: audit %s %s", task.id, verdict, flags)

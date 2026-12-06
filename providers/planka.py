@@ -49,6 +49,7 @@ HEX_TO_PLANKA_COLOR = {
     "fbc02d": "egg-yellow",      # plan-first
     "1e88e5": "antique-blue",    # repo:*
     "fb8c00": "pumpkin-orange",  # in-place
+    "ff9800": "pumpkin-orange",  # audit-request (on-demand audit trigger)
     "43a047": "sunny-grass",     # direct
     "00acc1": "turquoise-sea",   # model:*
     "ad1457": "pink-tulip",      # just-do-it
