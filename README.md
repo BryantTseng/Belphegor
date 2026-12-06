@@ -46,7 +46,7 @@ Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT
   8. **Done** *(closed list)* — **never entered automatically**; only moved here when you drag the card manually or comment `done` / `mark done` / `move to done` / `close` (0 tokens)
   9. **Flagged** — auditor found issues (`audit:<flag>` red labels)
 - **Model Labels (`model:<name>`):** The bridge automatically attaches the model used by the run (e.g. `model:gemini-4-hydrogen-medium`, `model:claude-sonnet-4-6`) as a sky-blue label on the card.
-- **Notifications:** Linux uses `notify-send` when `KB_NOTIFY=auto` (default); set `KB_NOTIFY=off` to disable desktop popups (e.g. on macOS when using the optional `swiftbar/kb-agent.30s.py` menu-bar plugin).
+- **Notifications:** Linux uses `notify-send` when `KB_NOTIFY=auto` (default); set `KB_NOTIFY=off` to disable desktop popups (for example on macOS where `notify-send` is unavailable).
 - **Native Planka Checklists (`CHECKLIST:` + Live `Subagents & Tasks`):**
   - **Live automatic tracking:** Whenever an agent spawns a subagent, swarm worker, workflow, or background command (`agy`: `invoke_subagent`, `swarm`, `run_workflow`, backgrounded `run_command`; `claude`: `Agent`/`Task`, `TodoWrite`), the bridge syncs each one live into a **`Subagents & Tasks`** Task List on the card (`showOnFrontOfCard: true`) and checks items off as they finish (or on clean turn completion). On `opencode` and `claude`, subagent items render as `[subagent] <role> · <description>`, where `<role>` is the agent type (for example `general`, `explore`, or `reviewer`) so you can tell which kind of child is running; `agy` already emits role-first labels such as `[subagent] API Auditor (self)`.
   - **Explicit `CHECKLIST:` blocks:** Agents can also include `CHECKLIST: <Title>` blocks with `- [x]` / `- [ ]` items before `STATUS:` to sync deliverables/follow-ups onto the card face.
@@ -132,8 +132,6 @@ kb-agent/
 │   └── Dockerfile            # Isolated container image for Claude Code (`kb-agent:latest`, optional `ca-bundle.pem`)
 ├── skills/
 │   └── kb-agent/             # Agent skill: SKILL.md + scripts/kb-agent.py board CLI
-├── swiftbar/
-│   └── kb-agent.30s.py         # Optional macOS SwiftBar menu-bar status & quick-jump plugin
 ├── planka_stack.py           # Single source of Planka config; starts Planka & provisions board, bot, lists, labels
 ├── planka/
 │   └── docker-compose.yml    # Planka v2 + PostgreSQL 16 (127.0.0.1 only, --net=host)
@@ -298,19 +296,17 @@ migration; `migrate.sh` rewrites the legacy env file and converts it to `config.
 
 ## Daily Operations & Backups
 
-### Service Management (Linux `systemd` vs. macOS `run.sh` + SwiftBar)
+### Service Management (Linux `systemd` vs. macOS `run.sh`)
 - **Linux (`systemd` user service):**
   ```bash
   systemctl --user status|restart|stop kb-agent
   journalctl --user -u kb-agent -f
   ```
-- **macOS (`run.sh` + optional SwiftBar menu-bar plugin):**
+- **macOS (`run.sh`):**
   ```bash
   ~/workspace/kb-agent/run.sh
-  # Optional SwiftBar plugin (shows Need Action / Flagged / Doing / Auditing counts & click-through links):
-  ln -sf ~/workspace/kb-agent/swiftbar/kb-agent.30s.py ~/Library/Application\ Support/SwiftBar/kb-agent.30s.py
   ```
-  Set `[runtime] notify = "off"` in `~/.config/kb-agent/config.toml` when using SwiftBar.
+  Set `[runtime] notify = "off"` in `~/.config/kb-agent/config.toml` to suppress desktop notifications.
   Behind corporate TLS inspection (e.g. Netskope/Zscaler), place your PEM CA bundle at `~/workspace/kb-agent/agent/ca-bundle.pem` (gitignored) before building `kb-agent:latest`.
 
 ### Versioning
