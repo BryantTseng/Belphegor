@@ -4,10 +4,9 @@ import assert from "node:assert/strict";
 import {
   POSITION_STEP,
   cardsInList,
-  currentInsertionIndex,
   dropInsertionIndex,
-  liveInsertionIndex,
   moveCardInList,
+  planDrop,
   positionBetween,
   resolveDropTarget,
 } from "../src/dragMove.ts";
@@ -217,94 +216,139 @@ test("cardsInList filters without mutating and keeps order", () => {
   assert.notEqual(list, cards);
 });
 
-test("liveInsertionIndex follows a cross-column preview when dropping down", () => {
-  // onDragOver already moved A into the target list, before Y:
-  // [X, A, Y, Z]. The snapshot would still say A lives in another list.
-  const preview = [
-    card("X", "l2", 1),
-    card("A", "l2", 1.5, "Two"),
-    card("Y", "l2", 2),
-    card("Z", "l2", 3),
-  ];
-  const target = resolveDropTarget("Z", preview, "A");
-  assert.ok(target);
-  const targetCards = cardsInList(preview, target.listId).filter(
-    (entry) => entry.id !== "A",
-  );
+test("planDrop plans a cross-list drop before the hovered card", () => {
+  const cards = [card("a", "l1", 1), card("x", "l2", 1), card("y", "l2", 2)];
+  const plan = planDrop(cards, "y", "a");
+  assert.ok(plan);
 
-  const dropIndex = liveInsertionIndex(target, preview, "A", targetCards.length);
+  assert.deepEqual(plan, { listId: "l2", index: 1, position: 1.5, unchanged: false });
 
-  // Must land after Z, matching dnd-kit's arrayMove preview, not one slot above.
-  assert.equal(dropIndex, 3);
-  const moved = moveCardInList(preview, "A", target.listId, dropIndex, 4, "Two");
-  assert.deepEqual(ids(cardsInList(moved, "l2")), ["X", "Y", "Z", "A"]);
+  // The plan applies verbatim through moveCardInList.
+  const moved = moveCardInList(cards, "a", plan.listId, plan.index, plan.position, "L2");
+  assert.deepEqual(ids(cardsInList(moved, "l1")), []);
+  assert.deepEqual(ids(cardsInList(moved, "l2")), ["x", "a", "y"]);
 });
 
-test("liveInsertionIndex inserts before the hovered card when moving up", () => {
-  // Same preview: A sits between X and Y.
-  const preview = [
-    card("X", "l2", 1),
-    card("A", "l2", 1.5, "Two"),
-    card("Y", "l2", 2),
-    card("Z", "l2", 3),
-  ];
-  const target = resolveDropTarget("X", preview, "A");
-  assert.ok(target);
-  const targetCards = cardsInList(preview, target.listId).filter(
-    (entry) => entry.id !== "A",
-  );
+test("planDrop appends onto an empty column surface", () => {
+  const cards = [card("a", "l1", 1), card("b", "l1", 2)];
+  const plan = planDrop(cards, "col:l3", "a");
+  assert.ok(plan);
 
-  const dropIndex = liveInsertionIndex(target, preview, "A", targetCards.length);
+  assert.deepEqual(plan, {
+    listId: "l3",
+    index: 0,
+    position: POSITION_STEP,
+    unchanged: false,
+  });
 
-  // Dragging upward over X inserts before it.
-  assert.equal(dropIndex, 0);
-  const moved = moveCardInList(preview, "A", target.listId, dropIndex, 0.5, "Two");
-  assert.deepEqual(ids(cardsInList(moved, "l2")), ["A", "X", "Y", "Z"]);
+  const moved = moveCardInList(cards, "a", plan.listId, plan.index, plan.position, "L3");
+  assert.deepEqual(ids(cardsInList(moved, "l3")), ["a"]);
+  assert.deepEqual(ids(cardsInList(moved, "l1")), ["b"]);
 });
 
-test("liveInsertionIndex falls back to the target index when the active card is absent", () => {
-  const cards = [card("X", "l2", 1), card("Y", "l2", 2)];
+test("planDrop appends onto a populated column surface", () => {
+  const cards = [card("a", "l1", 1), card("x", "l2", 1), card("y", "l2", 2)];
+  const plan = planDrop(cards, "col:l2", "a");
+  assert.ok(plan);
 
-  assert.equal(liveInsertionIndex({ listId: "l2", index: 1 }, cards, "missing", 2), 1);
-  // Out-of-range fallbacks still clamp to the target length.
-  assert.equal(liveInsertionIndex({ listId: "l2", index: 9 }, cards, "missing", 2), 2);
+  assert.deepEqual(plan, {
+    listId: "l2",
+    index: 2,
+    position: 2 + POSITION_STEP,
+    unchanged: false,
+  });
+  const moved = moveCardInList(cards, "a", plan.listId, plan.index, plan.position, "L2");
+  assert.deepEqual(ids(cardsInList(moved, "l2")), ["x", "y", "a"]);
 });
 
-test("currentInsertionIndex reports the self-over slot with no movement", () => {
-  const cards = [card("X", "l2", 1), card("A", "l2", 2), card("Y", "l2", 3)];
+test("planDrop reorders downward inside a list (arrayMove semantics)", () => {
+  const cards = [card("a", "l1", 1), card("b", "l1", 2), card("c", "l1", 3)];
+  const plan = planDrop(cards, "c", "a");
+  assert.ok(plan);
 
-  assert.deepEqual(currentInsertionIndex(cards, "A"), { listId: "l2", index: 1 });
-  // The index counts the cards before the active card, which is the same slot
-  // among the list with the active card removed (a no-op self drop).
-  const withoutActive = cardsInList(cards, "l2").filter((entry) => entry.id !== "A");
-  assert.equal(withoutActive[1 - 1].id, "X");
-  assert.equal(withoutActive[1].id, "Y");
+  // Hovering a lower card inserts *after* it: index 2, not 1.
+  assert.deepEqual(plan, {
+    listId: "l1",
+    index: 2,
+    position: 3 + POSITION_STEP,
+    unchanged: false,
+  });
+  const moved = moveCardInList(cards, "a", plan.listId, plan.index, plan.position);
+  assert.deepEqual(ids(cardsInList(moved, "l1")), ["b", "c", "a"]);
 });
 
-test("currentInsertionIndex follows a cross-column preview on self drop", () => {
-  // A started in l1 but onDragOver previewed it into l2 between X and Y.
-  const preview = [
-    card("X", "l2", 1),
-    card("A", "l2", 1.5, "Two"),
-    card("Y", "l2", 2),
-    card("Z", "l2", 3),
-  ];
-  const snapshot = [card("A", "l1", 1), card("B", "l1", 2)];
+test("planDrop reorders upward inside a list before the hovered card", () => {
+  const cards = [card("a", "l1", 1), card("b", "l1", 2), card("c", "l1", 3)];
+  const plan = planDrop(cards, "a", "c");
+  assert.ok(plan);
 
-  assert.deepEqual(currentInsertionIndex(preview, "A"), { listId: "l2", index: 1 });
-  // Compared with the snapshot this is a change, so the self-over branch must
-  // commit the preview rather than roll it back.
-  assert.notDeepEqual(currentInsertionIndex(preview, "A"), currentInsertionIndex(snapshot, "A"));
+  assert.deepEqual(plan, { listId: "l1", index: 0, position: 0.5, unchanged: false });
+  const moved = moveCardInList(cards, "c", plan.listId, plan.index, plan.position);
+  assert.deepEqual(ids(cardsInList(moved, "l1")), ["c", "a", "b"]);
 });
 
-test("currentInsertionIndex returns to the original slot after moving back", () => {
-  const snapshot = [card("A", "l1", 1), card("B", "l1", 2)];
-  const movedBack = [card("A", "l1", 1), card("B", "l1", 2)];
+test("planDrop reports an unchanged drop on the card's own current slot", () => {
+  const cards = [card("a", "l1", 1), card("b", "l1", 2), card("c", "l1", 3)];
 
-  assert.deepEqual(currentInsertionIndex(movedBack, "A"), { listId: "l1", index: 0 });
-  assert.deepEqual(currentInsertionIndex(movedBack, "A"), currentInsertionIndex(snapshot, "A"));
+  // C is already last: dropping on its own column surface appends to the same
+  // slot, so callers must skip the cache write and the API move.
+  const plan = planDrop(cards, "col:l1", "c");
+  assert.ok(plan);
+  assert.equal(plan.listId, "l1");
+  assert.equal(plan.index, 2);
+  assert.equal(plan.unchanged, true);
+
+  // Same for the only card in a single-card list.
+  const single = [card("solo", "l1", 1)];
+  const soloPlan = planDrop(single, "col:l1", "solo");
+  assert.ok(soloPlan);
+  assert.equal(soloPlan.unchanged, true);
+  assert.equal(soloPlan.index, 0);
 });
 
-test("currentInsertionIndex returns null when the active card is gone", () => {
-  assert.equal(currentInsertionIndex([card("B", "l1", 1)], "A"), null);
+test("planDrop returns null for self, missing and unknown over ids", () => {
+  const cards = [card("a", "l1", 1), card("b", "l1", 2)];
+
+  assert.equal(planDrop(cards, "a", "a"), null);
+  assert.equal(planDrop(cards, null, "a"), null);
+  assert.equal(planDrop(cards, undefined, "a"), null);
+  assert.equal(planDrop(cards, "missing", "a"), null);
+});
+
+test("planDrop returns null when the active card is not in the base cards", () => {
+  const cards = [card("b", "l1", 1)];
+
+  assert.equal(planDrop(cards, "b", "a"), null);
+});
+
+test("planDrop never mutates the input cards", () => {
+  const cards = [card("a", "l1", 1), card("b", "l1", 2), card("c", "l2", 1)];
+  const before = structuredClone(cards);
+
+  // Freezing would throw on any attempted mutation.
+  for (const entry of cards) Object.freeze(entry);
+  Object.freeze(cards);
+
+  const plan = planDrop(cards, "c", "a");
+  assert.ok(plan);
+
+  assert.deepEqual(cards, before);
+  assert.deepEqual(ids(cards), ["a", "b", "c"]);
+});
+
+test("planDrop is deterministic and idempotent across alternating over ids", () => {
+  const cards = [card("a", "l1", 1), card("x", "l2", 1), card("y", "l2", 2)];
+
+  const overX = planDrop(cards, "x", "a");
+  const overY = planDrop(cards, "y", "a");
+  const backToX = planDrop(cards, "x", "a");
+
+  // Near a boundary dnd-kit can flip A -> B -> A; each resolution must match
+  // the first one for that target (no drift from hover history).
+  assert.deepEqual(backToX, overX);
+  assert.deepEqual(planDrop(cards, "y", "a"), overY);
+  assert.notDeepEqual(overX, overY);
+
+  // The base array is untouched, so repeated drops are safe.
+  assert.deepEqual(ids(cards), ["a", "x", "y"]);
 });

@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BoardPage } from "./BoardPage";
+import { BoardErrorBoundary } from "./components/BoardErrorBoundary";
 import "./styles/board.css";
 
 const queryClient = new QueryClient({
@@ -22,7 +23,9 @@ if (container) {
   createRoot(container).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
-        <BoardPage />
+        <BoardErrorBoundary>
+          <BoardPage />
+        </BoardErrorBoundary>
       </QueryClientProvider>
     </StrictMode>,
   );
