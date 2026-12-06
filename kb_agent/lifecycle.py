@@ -9,7 +9,18 @@ import time
 
 from providers import Comment, Task
 
-from kb_agent import audit, jobs, kanban, notifications, pr_links, runner, runtime, task_model, workspace
+from kb_agent import (
+    audit,
+    jobs,
+    kanban,
+    notifications,
+    pr_links,
+    run_events,
+    runner,
+    runtime,
+    task_model,
+    workspace,
+)
 from kb_agent.task_model import is_placeholder
 
 log = logging.getLogger("bridge")
@@ -48,7 +59,28 @@ def _has_intake_comment(comments: list[Comment]) -> Comment | None:
     )
 
 
-def recover_interrupted() -> None:
+def recover_interrupted(*, close_orphans: bool = False) -> None:
+    # Closing orphaned journals is a startup-only action: it must only run when
+    # a fresh bridge process starts (``reconcile_loop``). The default is off so a
+    # direct call (tests, tooling) can never mutate live journals in a shared
+    # state root.
+    if close_orphans:
+        # A fresh process owns no live runs, so every unfinished journal entry
+        # was orphaned by the previous process (a crash/restart that never wrote
+        # ``run.finished``). Close them before touching placeholders so the board
+        # never keeps showing an abandoned run as "running" forever.
+        try:
+            closed = run_events.finish_orphan_runs(
+                "interrupted", summary="Bridge restarted before this run finished."
+            )
+            log.info(
+                "recovery: closed %d orphaned run journal entr%s",
+                closed,
+                "y" if closed == 1 else "ies",
+            )
+        except Exception:  # noqa: BLE001 - recovery continues even if the journal fails
+            log.warning("recovery: closing orphaned run entries failed", exc_info=True)
+
     runtime.AGENT.force_cleanup()
     for t in runtime.BOARD.list_triggered_tasks(runtime.TRIGGER_LABEL):
         interrupted_run = False
@@ -180,7 +212,7 @@ def sync_late_pr_links(tasks: list[Task], *, interval: int | None = None) -> dic
 
 def reconcile_loop() -> None:
     try:
-        recover_interrupted()
+        recover_interrupted(close_orphans=True)
     except Exception:
         log.exception("recovery failed")
 

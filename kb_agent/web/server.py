@@ -540,9 +540,13 @@ class Handler(BaseHTTPRequestHandler):
             if not board_id:
                 return self._send_json(400, {"error": "board_id is required"})
             try:
-                from kb_agent import kanban
+                from kb_agent import build_info, kanban
 
-                return self._send_json(200, kanban.board(board_id))
+                payload = dict(kanban.board(board_id))
+                # Identity of the served bundle; shallow-copied above so the
+                # cached board snapshot never carries (or serves stale) build ids.
+                payload["build_id"] = build_info.build_id()
+                return self._send_json(200, payload)
             except Exception as e:
                 return self._kanban_error(e)
         if path == "/api/kanban/card":

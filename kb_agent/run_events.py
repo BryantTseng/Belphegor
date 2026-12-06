@@ -12,6 +12,8 @@ instead of raising into the task runner):
 - ``append(run_id, type, **fields)``
 - ``finish_run(run_id, status, model=None, git_footer=None, *, summary=None)``
 - ``list_runs(task_id) -> list[dict]`` (newest first, with ``index``/``total``)
+- ``unfinished_runs(runs_root=None) -> list[dict]`` (started, never finished)
+- ``finish_orphan_runs(status="interrupted") -> int`` (startup recovery)
 - ``read_events(run_id, after=0) -> list[dict]`` (events with ``seq > after``)
 - ``clean_run_label(text, limit=64) -> str`` (pure, human-readable label)
 
@@ -194,11 +196,18 @@ def _last_seq(path: Path) -> int:
 
 
 def _next_seq(path: Path) -> int:
+    """Return the next free ``seq`` for *path*.
+
+    In-process appends are serialised by ``_LOCK``. The on-disk tail is
+    reconciled on each call as well, so an external append (startup recovery or
+    a normally-single bridge writer) cannot produce a duplicate sequence. This
+    is not a cross-process file lock: two processes appending in the same
+    instant could still collide, but normal single-bridge operation is safe.
+    """
     key = str(path)
-    if key not in _SEQ_CACHE:
-        _SEQ_CACHE[key] = _last_seq(path)
-    _SEQ_CACHE[key] += 1
-    return _SEQ_CACHE[key]
+    sequence = max(_SEQ_CACHE.get(key, 0), _last_seq(path)) + 1
+    _SEQ_CACHE[key] = sequence
+    return sequence
 
 
 def _read_json(path: Path) -> dict | None:
@@ -560,6 +569,191 @@ def list_runs(task_id: str) -> list[dict]:
         return []
 
 
+def _sorted_dirs(path: Path) -> list[Path]:
+    try:
+        return sorted(entry for entry in path.iterdir() if entry.is_dir())
+    except OSError:
+        return []
+
+
+def _unfinished_entry(entry: dict, task_hint: str) -> dict | None:
+    """Normalize one meta entry into an unfinished-run record (or ``None``)."""
+    run_id = str(entry.get("run_id") or "").strip()
+    if not run_id:
+        return None
+    if entry.get("ended_ts") is not None or entry.get("ended_at") is not None:
+        return None
+    status = str(entry.get("status") or "").strip().lower()
+    if status not in ("", "running", "active"):
+        return None
+    return {
+        "run_id": run_id,
+        "task_id": str(entry.get("task_id") or task_hint),
+        "session_id": entry.get("session_id"),
+        "kind": entry.get("kind"),
+        "started_ts": entry.get("started_ts"),
+        "status": "running",
+    }
+
+
+def _meta_unfinished(session_dir: Path, task_hint: str) -> tuple[list[dict], int] | None:
+    """Return ``(unfinished, run_count)`` from ``meta.json`` (``None`` if unusable)."""
+    meta = _read_json(session_dir / "meta.json")
+    if not isinstance(meta, dict) or not isinstance(meta.get("runs"), list):
+        return None
+    runs = [entry for entry in meta["runs"] if isinstance(entry, dict)]
+    unfinished = [
+        found
+        for found in (_unfinished_entry(entry, task_hint) for entry in runs)
+        if found is not None
+    ]
+    return unfinished, len(runs)
+
+
+def _events_unfinished(session_dir: Path, task_hint: str) -> list[dict]:
+    """Derive unfinished runs from the append-only journal (meta fallback)."""
+    events = session_dir / "events.jsonl"
+    if not events.is_file():
+        return []
+    started: dict[str, dict] = {}
+    finished: set[str] = set()
+    try:
+        with open(events, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                if not raw.strip():
+                    continue
+                try:
+                    value = json.loads(raw)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if not isinstance(value, dict):
+                    continue
+                run_id = str(value.get("run_id") or "").strip()
+                if not run_id:
+                    continue
+                kind = str(value.get("type") or "")
+                if kind == "run.started":
+                    started[run_id] = value
+                elif kind == "run.finished":
+                    finished.add(run_id)
+    except OSError:
+        return []
+    return [
+        {
+            "run_id": run_id,
+            "task_id": str(event.get("task_id") or task_hint),
+            "session_id": event.get("session_id"),
+            "kind": event.get("kind"),
+            "started_ts": event.get("ts"),
+            "status": "running",
+        }
+        for run_id, event in started.items()
+        if run_id not in finished
+    ]
+
+
+def _session_unfinished(session_dir: Path, task_hint: str) -> list[dict]:
+    from_meta = _meta_unfinished(session_dir, task_hint)
+    if from_meta is None:
+        return _events_unfinished(session_dir, task_hint)
+    unfinished, run_count = from_meta
+    try:
+        # A newer journal than meta means the snapshot cannot be trusted: either
+        # a live run is still appending, or a crash landed between the start
+        # event and the meta write. A truncated run list has the same problem.
+        stale = (session_dir / "events.jsonl").stat().st_mtime > (
+            session_dir / "meta.json"
+        ).stat().st_mtime
+    except OSError:
+        stale = False
+    if stale or run_count >= MAX_META_RUNS:
+        return _events_unfinished(session_dir, task_hint)
+    return unfinished
+
+
+def unfinished_runs(runs_root: str | Path | None = None) -> list[dict]:
+    """Return every run with a ``run.started`` and no ``run.finished``.
+
+    Reads ``meta.json`` (cheap) and falls back to ``events.jsonl`` when meta is
+    missing, truncated, or older than the journal.  Never raises.
+    """
+    try:
+        root = Path(runs_root) if runs_root is not None else _runs_root()
+        if not root.is_dir():
+            return []
+        found: list[dict] = []
+        for task_dir in _sorted_dirs(root):
+            for session_dir in _sorted_dirs(task_dir):
+                found.extend(_session_unfinished(session_dir, task_dir.name))
+        return found
+    except Exception:  # noqa: BLE001 - liveness reads must never break a poll
+        log.warning("run journal: unfinished_runs failed", exc_info=True)
+        return []
+
+
+def _has_finished_event(run_id: str) -> bool:
+    """True when the journal already records a terminal event for *run_id*."""
+    return any(
+        str(event.get("type") or "") == "run.finished"
+        for event in read_events(run_id)
+    )
+
+
+def _active_cards() -> set[str]:
+    """Snapshot the process-local active task ids (empty when unavailable)."""
+    try:
+        from kb_agent import runtime
+
+        return set(runtime.active_jobs())
+    except Exception:  # noqa: BLE001 - recovery works without the map
+        return set()
+
+
+def finish_orphan_runs(
+    status: str = "interrupted",
+    *,
+    summary: str | None = "Bridge restarted before this run finished.",
+) -> int:
+    """Close every unfinished run left behind by a previous process.
+
+    A fresh process cannot own a live run, so all unfinished journals are
+    orphans. Runs the current process still considers active are skipped as a
+    safety net for a side-by-side recovery call. Idempotent and never raises;
+    returns the number of runs closed.
+    """
+    try:
+        closed = 0
+        for run in unfinished_runs():
+            run_id = str(run.get("run_id") or "").strip()
+            if not run_id:
+                continue
+            if str(run.get("task_id") or "") in _active_cards():
+                # Re-read per candidate: a webhook-started run may acquire its
+                # slot and write its journal while this scan is in progress.
+                continue
+            if _has_finished_event(run_id):
+                # A racing writer finished it after the scan; never append a
+                # second terminal event (it would win and hide the real status).
+                continue
+            events = _events_path(run_id)
+            if events is not None:
+                # Drop any cached cursor so seq continues after another writer.
+                _SEQ_CACHE.pop(str(events), None)
+            if finish_run(run_id, status, summary=summary):
+                closed += 1
+        if closed:
+            log.info(
+                "run journal: closed %d orphaned run%s as %s",
+                closed,
+                "" if closed == 1 else "s",
+                status,
+            )
+        return closed
+    except Exception:  # noqa: BLE001 - startup recovery must never raise
+        log.warning("run journal: finish_orphan_runs failed", exc_info=True)
+        return 0
+
+
 def has_approved_plan(task_id: str) -> bool:
     """Return True when the card's run journal contains an ``implement`` run.
 
@@ -583,6 +777,8 @@ __all__ = [
     "append",
     "finish_run",
     "list_runs",
+    "unfinished_runs",
+    "finish_orphan_runs",
     "read_events",
     "has_approved_plan",
     "clean_run_label",

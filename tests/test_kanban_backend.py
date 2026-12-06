@@ -21,7 +21,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Task  # noqa: E402
 from providers.planka import PlankaBoard  # noqa: E402
-from kb_agent import activity, jobs, kanban, runtime  # noqa: E402
+from kb_agent import activity, jobs, kanban, liveness, runtime  # noqa: E402
 from kb_agent.web import server as web_server  # noqa: E402
 
 
@@ -461,9 +461,13 @@ class TestKanbanService(unittest.TestCase):
         self.patches = [
             mock.patch.object(runtime, "BOARD", self.fake),
             mock.patch.object(jobs, "enqueue"),
+            # Hermetic liveness: never scan the real runs tree; tests drive the
+            # process-local map via runtime.active_jobs patches.
+            mock.patch.object(liveness, "_journal_kinds", return_value={}),
         ]
         self.enqueue = self.patches[1].start()
         self.patches[0].start()
+        self.patches[2].start()
         kanban.invalidate()
 
     def tearDown(self):
@@ -745,6 +749,98 @@ class TestKanbanService(unittest.TestCase):
         self.assertIsNone(card["active"])
         self.assertEqual(card["list_id"], "l1")
         self.assertEqual(card["list_name"], "To-Do")
+
+    def test_apply_active_marks_queued_without_moving_the_column(self):
+        # A queued card is waiting for a slot, not executing: its column must
+        # stay exactly where it is, but the flag lets the UI show "Queued".
+        for list_name, list_id in (("To-Do", "l1"), ("Planning", "l4"), ("Need Action", "l6")):
+            with self.subTest(list_name=list_name):
+                snapshot = {
+                    "columns": [
+                        {"id": "l1", "name": "To-Do"},
+                        {"id": "l2", "name": "Doing"},
+                        {"id": "l4", "name": "Planning"},
+                        {"id": "l6", "name": "Need Action"},
+                    ],
+                    "cards": [{"id": "c1", "list_id": list_id, "list_name": list_name}],
+                }
+
+                with mock.patch.object(runtime, "active_jobs", return_value={}), mock.patch.object(
+                    jobs, "queued_ids", return_value={"c1"}
+                ):
+                    card = kanban._apply_active(snapshot)["cards"][0]
+
+                self.assertEqual(card["active"], "queued")
+                self.assertEqual(card["list_id"], list_id)
+                self.assertEqual(card["list_name"], list_name)
+
+    def test_apply_active_queued_only_marks_cards_actually_queued(self):
+        snapshot = {
+            "columns": [{"id": "l1", "name": "To-Do"}],
+            "cards": [
+                {"id": "c1", "list_id": "l1", "list_name": "To-Do"},
+                {"id": "c2", "list_id": "l1", "list_name": "To-Do"},
+            ],
+        }
+
+        with mock.patch.object(runtime, "active_jobs", return_value={}), mock.patch.object(
+            jobs, "queued_ids", return_value={"c1"}
+        ):
+            cards = kanban._apply_active(snapshot)["cards"]
+
+        self.assertEqual([card["active"] for card in cards], ["queued", None])
+
+    def test_card_marks_queued_active_and_reports_a_queued_run(self):
+        self.fake.card_list_name = "To-Do"
+
+        with mock.patch.object(runtime, "active_jobs", return_value={}), mock.patch.object(
+            jobs, "queued_ids", return_value={"c1"}
+        ):
+            out = kanban.card("c1")
+
+        # card() mirrors _apply_active: queued flag, column untouched.
+        self.assertEqual(out["card"]["active"], "queued")
+        self.assertEqual(out["card"]["list_name"], "To-Do")
+        self.assertEqual(
+            [run["kind"] for run in out["runs"]],
+            ["queued", "session"],
+        )
+        self.assertTrue(out["runs"][0]["active"])
+
+    def test_runs_for_reports_queued_from_a_busy_state(self):
+        # `_runs_for` reads the precise queue set (not the coarser is_busy,
+        # which also stays true while a task is running).
+        with mock.patch.object(runtime, "active_jobs", return_value={}), mock.patch.object(
+            jobs, "queued_ids", return_value={"c1"}
+        ):
+            runs = kanban._runs_for("c1", None)
+
+        self.assertEqual(
+            runs,
+            [{"id": "c1", "kind": "queued", "status": "queued", "active": True}],
+        )
+
+    def test_board_api_payload_carries_a_build_id(self):
+        # The live board response is how a long-running tab notices a rebuilt
+        # bundle, so the JSON (not just the internal dict) must carry the id.
+        self.fake.board_snapshot = lambda board_id: {
+            "id": board_id,
+            "name": "KB",
+            "columns": [],
+            "cards": [],
+            "labels": [],
+        }  # type: ignore[assignment]
+
+        harness = _SseHarness("/api/kanban/board?board_id=b1")
+        with mock.patch.object(runtime, "BOARD", self.fake), mock.patch.object(
+            jobs, "queued_ids", return_value=set()
+        ):
+            harness.do_GET()
+
+        self.assertEqual(harness.status, 200)
+        payload = json.loads(harness.body())
+        self.assertEqual(payload["id"], "b1")
+        self.assertRegex(payload.get("build_id") or "", r"^[0-9a-f]{12}$")
 
     def test_apply_active_never_pulls_cards_out_of_done(self):
         snapshot = self._overlay_snapshot("Done", "l5")

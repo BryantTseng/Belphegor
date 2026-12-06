@@ -31,7 +31,9 @@ import { NewCardModal } from "./components/NewCardModal";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { EmptyState, ErrorNotice, Skeleton } from "./components/Shared";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { CardDrawer } from "./CardDrawer";
+import { nextBuildState } from "./buildWatch";
 import { moveCardInList, planDrop, resolveDropTarget } from "./dragMove";
 import { isSyntheticLabel, selectableLabels } from "./labels";
 import type { SelectedLabelPayload } from "./labels";
@@ -53,6 +55,39 @@ import {
 
 function boardHasActive(board: BoardData | undefined): boolean {
   return !!board?.cards.some((card) => isActiveHighLevel(card.active ?? null));
+}
+
+/**
+ * Fast polling also covers queued cards: they will start (and change columns)
+ * as soon as a run slot frees, so a 15s idle poll would miss the transition.
+ * `isActiveHighLevel` stays running-only, so counts and the live dot ignore
+ * queued cards; only the poll cadence and card/list/drawer surfaces react.
+ */
+function boardNeedsFastPoll(board: BoardData | undefined): boolean {
+  return !!board?.cards.some(
+    (card) =>
+      card.active === "queued" ||
+      isActiveHighLevel(card.active ?? null),
+  );
+}
+
+const DISMISSED_BUILD_KEY = "kb.build.dismissed";
+
+function readDismissedBuild(): string | null {
+  try {
+    return window.sessionStorage.getItem(DISMISSED_BUILD_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeDismissedBuild(id: string): void {
+  try {
+    window.sessionStorage.setItem(DISMISSED_BUILD_KEY, id);
+  } catch {
+    // Storage can be unavailable (private mode, disabled cookies); the
+    // dismissal then only lasts for this page instance.
+  }
 }
 
 interface MoveCardVars {
@@ -96,6 +131,12 @@ export function BoardPage() {
   const [createUploading, setCreateUploading] = useState(false);
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
   const [soundOn, setSoundOn] = useState(readSoundPref);
+  // Build identity: the first id this tab sees is the bundle it loaded. A newer
+  // incoming id flags the tab stale and is kept until a reload (never re-adopt).
+  const seenBuildRef = useRef<string>("");
+  const autoReloadedRef = useRef(false);
+  const [staleBuildId, setStaleBuildId] = useState<string | null>(null);
+  const [dismissedBuildId, setDismissedBuildId] = useState<string | null>(readDismissedBuild);
 
   const notify = (text: string, error = false) => {
     setToast({ text, error });
@@ -140,10 +181,49 @@ export function BoardPage() {
       // A drag (or its drop settling) owns the cache: polling now would race
       // the optimistic placement and make the card visibly jump.
       if (dragBusy) return false;
-      return boardHasActive(query.state.data) ? 2_000 : 15_000;
+      return boardNeedsFastPoll(query.state.data) ? 2_000 : 15_000;
     },
     refetchIntervalInBackground: true,
   });
+
+  // A long-lived tab keeps its loaded bundle until it reloads, even after the
+  // bridge rebuilds. Treat the first build id this tab sees as its own; a later
+  // different id means the served JS changed underneath it. Only successful
+  // board responses are trusted (an error is not evidence of a new build).
+  useEffect(() => {
+    if (boardQuery.isError || !boardQuery.data) return;
+    const incoming = boardQuery.data.build_id?.trim() || undefined;
+    const next = nextBuildState(seenBuildRef.current, incoming);
+    seenBuildRef.current = next.seen;
+    if (!incoming) return; // No id in this response: nothing to compare.
+    if (next.stale) {
+      setStaleBuildId(incoming);
+    } else {
+      // Same id as the loaded bundle again (e.g. a rolled-back build): the
+      // notice no longer applies.
+      setStaleBuildId(null);
+    }
+  }, [boardQuery.data, boardQuery.isError]);
+
+  // Reload a stale tab on its own only while it is hidden and nothing would be
+  // lost: an open drawer or an in-flight drag keeps the old page until the user
+  // returns. A visible tab only ever shows the banner. The guard makes the
+  // reload one-shot (and survives StrictMode's double effect run).
+  useEffect(() => {
+    if (!staleBuildId) return;
+
+    const reloadIfSafe = () => {
+      if (autoReloadedRef.current) return;
+      if (document.visibilityState !== "hidden") return;
+      if (hashCardId || dragBusy) return;
+      autoReloadedRef.current = true;
+      window.location.reload();
+    };
+
+    reloadIfSafe();
+    document.addEventListener("visibilitychange", reloadIfSafe);
+    return () => document.removeEventListener("visibilitychange", reloadIfSafe);
+  }, [staleBuildId, hashCardId, dragBusy]);
 
   // Sidebar liveness: each non-active board gets a light poll so its live dot
   // is honest. The current board is already covered by boardQuery (2s/15s).
@@ -160,6 +240,12 @@ export function BoardPage() {
   });
 
   const board = boardQuery.data;
+
+  // The open drawer card's live flag from the faster board poll; the card
+  // query alone can lag a queued/planning run by up to its idle interval.
+  const drawerBoardActive = hashCardId
+    ? (board?.cards.find((card) => card.id === hashCardId)?.active ?? null)
+    : null;
 
   // Snapshot the current board plus every sidebar board already loaded so a
   // needs-action arrival on any of them can ring.
@@ -496,6 +582,17 @@ export function BoardPage() {
     setStatusFilter("all");
   };
 
+  const reloadForNewBuild = () => window.location.reload();
+
+  // Dismiss is per announced build id: a later build re-arms the banner.
+  const dismissBuildBanner = () => {
+    if (!staleBuildId) return;
+    setDismissedBuildId(staleBuildId);
+    writeDismissedBuild(staleBuildId);
+  };
+
+  const showUpdateBanner = !!staleBuildId && staleBuildId !== dismissedBuildId;
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
@@ -693,6 +790,10 @@ export function BoardPage() {
           onClearAll={clearAllFilters}
         />
 
+        {showUpdateBanner ? (
+          <UpdateBanner onReload={reloadForNewBuild} onDismiss={dismissBuildBanner} />
+        ) : null}
+
         {boardsQuery.isError ? (
           <ErrorNotice error={boardsQuery.error} onRetry={() => void boardsQuery.refetch()} />
         ) : boardsQuery.isLoading ? (
@@ -769,6 +870,7 @@ export function BoardPage() {
           cardId={hashCardId}
           columns={columns}
           boardId={effectiveBoardId}
+          boardActive={drawerBoardActive}
           onClose={() => setCardHash(null)}
           onMove={(cardId, listId) => {
             const name = columns.find((column) => column.id === listId)?.name;

@@ -54,6 +54,6 @@ export function SafeHtml({ html, text }: { html?: string | null; text?: string |
   return <div className="kb-muted">No description.</div>;
 }
 
-export function StatusDot({ tone }: { tone: "live" | "ok" | "error" | "idle" }) {
+export function StatusDot({ tone }: { tone: "live" | "queued" | "ok" | "error" | "idle" }) {
   return <span className={`kb-dot kb-dot-${tone}`} aria-hidden="true" />;
 }

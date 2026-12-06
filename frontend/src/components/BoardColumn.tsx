@@ -1,5 +1,6 @@
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { stageKey } from "../stageTone";
 import type { BoardColumn as BoardColumnType, Card } from "../types";
 import { CardTile } from "./CardTile";
 import { EmptyState } from "./Shared";
@@ -28,10 +29,12 @@ export function BoardColumn({
   });
   const isDone = column.type === "closed" || column.name.trim().toLowerCase() === "done";
   const isOver = isDropTarget ?? drop.isOver;
+  const stage = stageKey(column.name, column.type);
 
   return (
     <section
       ref={drop.setNodeRef}
+      data-stage={stage}
       className={`kb-column${isDone ? " kb-column-done" : ""}${isOver ? " kb-column-over" : ""}`}
       aria-label={`${column.name} column`}
     >

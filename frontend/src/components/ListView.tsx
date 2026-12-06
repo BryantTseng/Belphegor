@@ -1,5 +1,12 @@
 import type { BoardColumn, Card } from "../types";
-import { activeFlagLabel, cardRef, compareCardsByPosition, isActiveHighLevel } from "../utils";
+import {
+  activeFlagLabel,
+  cardRef,
+  compareCardsByPosition,
+  isActiveHighLevel,
+  isQueued,
+} from "../utils";
+import { stageKey } from "../stageTone";
 import { visibleLabels } from "./CardTile";
 import { LabelChip } from "./Shared";
 
@@ -18,8 +25,14 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
         const columnCards = cards
           .filter((card) => card.list_id === column.id)
           .sort(compareCardsByPosition);
+        const stage = stageKey(column.name, column.type);
         return (
-          <section key={column.id} className="kb-list-group" aria-label={`${column.name} cards`}>
+          <section
+            key={column.id}
+            data-stage={stage}
+            className="kb-list-group"
+            aria-label={`${column.name} cards`}
+          >
             <header className="kb-list-group-head">
               <h2>{column.name}</h2>
               <span className="kb-count">{columnCards.length}</span>
@@ -30,6 +43,7 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
             ) : (
               columnCards.map((card) => {
                 const active = isActiveHighLevel(card.active ?? null);
+                const queued = isQueued(card.active ?? null);
                 const activeFlag = activeFlagLabel(card.active ?? null);
                 const labels = visibleLabels(card.labels);
                 const checklistTotal = card.checklist_total ?? card.checklist_count ?? null;
@@ -38,7 +52,10 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                 return (
                   <div
                     key={card.id}
-                    className={`kb-list-row${active ? " kb-list-row-active" : ""}`}
+                    data-stage={stage}
+                    className={`kb-list-row${active ? " kb-list-row-active" : ""}${
+                      queued ? " kb-list-row-queued" : ""
+                    }`}
                     onClick={(event) => {
                       const target = event.target as HTMLElement;
                       if (target.closest("button, select, a, input")) return;
@@ -69,6 +86,11 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
 
                     <span className="kb-list-meta">
                       {active ? <span className="kb-sr-only">{activeFlag.title}</span> : null}
+                      {queued ? (
+                        <span className="kb-list-queued-badge" title="Queued">
+                          queued
+                        </span>
+                      ) : null}
                       {card.branch ? (
                         <span className="kb-list-branch kb-mono" title={card.branch}>
                           {card.branch}
