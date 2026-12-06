@@ -2496,9 +2496,6 @@ body[data-page="kanban"] main {
   font-size: 0.75rem;
   padding: 2px 8px;
 }
-.kb-card-flag {
-  font-size: 0.76rem;
-}
 .kb-card-title {
   font-size: 0.92rem;
   line-height: 1.35;

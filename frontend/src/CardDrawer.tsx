@@ -556,7 +556,7 @@ function CardProperties({
   onMove: (cardId: string, listId: string) => void;
   movePending: boolean;
 }) {
-  const status = active ? (card.active === "audit" ? "Audit" : "Running") : card.done ? "Done" : "Idle";
+  const status = active ? (card.active === "audit" ? "Auditing" : "Running") : card.done ? "Done" : "Idle";
   const statusTone = active ? "live" : card.done ? "ok" : "idle";
   const workspace = card.workspace;
   const session = card.session_id ?? (card.has_session ? "attached" : null);
