@@ -3655,6 +3655,29 @@ body[data-page="kanban"] main {
 .kb-label-selected:focus-visible {
   outline-offset: 3px;
 }
+/* Label editor in the card drawer's Details tab (existing cards). */
+.kb-label-editor-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+.kb-label-editor-new {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.kb-label-editor-new input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.kb-label-new input {
+  width: 100%;
+}
+
 .kb-label-picker-hint {
   margin: 0;
   padding: 6px 8px;

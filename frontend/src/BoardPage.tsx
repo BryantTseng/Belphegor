@@ -13,12 +13,14 @@ import type { DragEndEvent, DragOverEvent, DragStartEvent } from "@dnd-kit/core"
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  addCardLabel,
   addComment,
   createCard,
   getBoard,
   getBoards,
   moveCard,
   queryKeys,
+  removeCardLabel,
   requestAudit,
   updateCard,
   uploadAttachment,
@@ -402,6 +404,30 @@ export function BoardPage() {
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.card(vars.card_id) });
       if (effectiveBoardId) void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+    },
+  });
+
+  const labelMutation = useMutation({
+    mutationFn: (vars: {
+      cardId: string;
+      action: "add" | "remove";
+      title: string;
+      color?: string;
+    }) =>
+      vars.action === "add"
+        ? addCardLabel(vars.cardId, vars.title, vars.color)
+        : removeCardLabel(vars.cardId, vars.title),
+    onSuccess: (data, vars) => {
+      queryClient.setQueryData<CardResponse>(queryKeys.card(vars.cardId), (prev) => ({
+        ...(prev ?? {}),
+        card: { ...(prev?.card ?? data.card), ...data.card },
+        runs: data.runs ?? prev?.runs,
+        workspace: data.workspace ?? prev?.workspace ?? null,
+      }));
+      void queryClient.invalidateQueries({ queryKey: queryKeys.card(vars.cardId) });
+      if (effectiveBoardId) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+      }
     },
   });
 
@@ -887,6 +913,11 @@ export function BoardPage() {
         <CardDrawer
           cardId={hashCardId}
           columns={columns}
+          labels={labels}
+          onLabelChange={(cardId, action, title, color) =>
+            labelMutation.mutateAsync({ cardId, action, title, color })
+          }
+          labelPending={labelMutation.isPending}
           boardId={effectiveBoardId}
           boardActive={drawerBoardActive}
           onClose={() => setCardHash(null)}

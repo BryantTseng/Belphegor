@@ -56,6 +56,7 @@ export function NewCardModal({
   const [description, setDescription] = useState("");
   const [listId, setListId] = useState(initialListId ?? columns[0]?.id ?? "");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [newLabel, setNewLabel] = useState("");
   const [touched, setTouched] = useState(false);
   const [files, setFiles] = useState<QueuedFile[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -95,6 +96,7 @@ export function NewCardModal({
     setDescription("");
     setTouched(false);
     setSelected(new Set());
+    setNewLabel("");
     setListId(initialListId ?? columns[0]?.id ?? "");
     titleRef.current?.focus();
     // Intentionally not keyed on `columns`: polling refreshes its identity and
@@ -169,11 +171,19 @@ export function NewCardModal({
             event.preventDefault();
             setTouched(true);
             if (!trimmed || pending) return;
+            const chosen = selectedLabelPayload(labels, selected);
+            const extra = newLabel.trim();
+            if (
+              extra &&
+              !chosen.some((label) => label.title.toLowerCase() === extra.toLowerCase())
+            ) {
+              chosen.push({ title: extra });
+            }
             onCreate({
               title: trimmed,
               description: description.trim(),
               listId,
-              labels: selectedLabelPayload(labels, selected),
+              labels: chosen,
               files: files.map((entry) => entry.file),
             });
           }}
@@ -300,6 +310,18 @@ export function NewCardModal({
               ) : null}
             </fieldset>
           ) : null}
+
+          <label className="kb-field kb-label-new">
+            <span>New label (optional)</span>
+            <input
+              type="text"
+              value={newLabel}
+              maxLength={128}
+              placeholder="Type a label name"
+              disabled={pending}
+              onChange={(event) => setNewLabel(event.target.value)}
+            />
+          </label>
 
           {error ? (
             <div className="kb-error" role="alert">

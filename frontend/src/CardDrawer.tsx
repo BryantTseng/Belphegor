@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent } from "react";
+import type { FormEvent, MouseEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getActivity, getCard, getReportSummary, queryKeys, submitAccess, submitReport } from "./api";
 import type {
@@ -8,6 +8,7 @@ import type {
   BoardColumn,
   CardComment,
   CardDetail,
+  CardLabel,
   Run,
   UploadResponse,
 } from "./types";
@@ -17,6 +18,7 @@ import { AgentGraph } from "./AgentGraph";
 import { ReportPanel } from "./components/ReportPanel";
 import { UploadChips } from "./components/UploadChips";
 import { reportBadgeState } from "./reportBadge";
+import { isAuditLabel, isSyntheticLabel } from "./labels";
 import { useAttachmentComposer } from "./useAttachmentComposer";
 import { Transcript } from "./Transcript";
 import { TranscriptPopover } from "./TranscriptPopover";
@@ -56,6 +58,7 @@ import {
   fmtBytes,
   fmtRelative,
   isActiveHighLevel,
+  labelStyle,
   isCardLive,
   isImageAttachment,
   isNodeLive,
@@ -103,6 +106,15 @@ interface Props {
   cardId: string;
   boardId: string | null;
   columns: BoardColumn[];
+  /** Board label catalog for the label editor in Details. */
+  labels: CardLabel[];
+  onLabelChange: (
+    cardId: string,
+    action: "add" | "remove",
+    title: string,
+    color?: string,
+  ) => Promise<unknown>;
+  labelPending: boolean;
   /** The open card's live flag from the faster board poll. */
   boardActive?: ActiveRun;
   onClose: () => void;
@@ -126,6 +138,9 @@ export function CardDrawer({
   cardId,
   boardId,
   columns,
+  labels,
+  onLabelChange,
+  labelPending,
   boardActive,
   onClose,
   onMove,
@@ -590,6 +605,9 @@ export function CardDrawer({
                   key={card.id}
                   card={card}
                   status={status}
+                  labels={labels}
+                  onLabelChange={onLabelChange}
+                  labelPending={labelPending}
                   onEdit={onEdit}
                   editPending={editPending}
                   onUpload={onUpload}
@@ -825,6 +843,9 @@ function CardProperties({
 function DetailsTab({
   card,
   status,
+  labels,
+  onLabelChange,
+  labelPending,
   onEdit,
   editPending,
   onUpload,
@@ -835,6 +856,14 @@ function DetailsTab({
 }: {
   card: CardDetail;
   status: CardStatus;
+  labels: CardLabel[];
+  onLabelChange: (
+    cardId: string,
+    action: "add" | "remove",
+    title: string,
+    color?: string,
+  ) => Promise<unknown>;
+  labelPending: boolean;
   onEdit: (
     cardId: string,
     patch: { title?: string; description?: string },
@@ -849,6 +878,8 @@ function DetailsTab({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(card.description ?? "");
   const [editError, setEditError] = useState<string | null>(null);
+  const [labelDraft, setLabelDraft] = useState("");
+  const [labelError, setLabelError] = useState<string | null>(null);
   const {
     textareaRef,
     fileInputRef,
@@ -876,7 +907,48 @@ function DetailsTab({
     setEditing(false);
     setDraft("");
     setEditError(null);
+    setLabelDraft("");
+    setLabelError(null);
   }, [card.id]);
+
+  const cardLabels = card.labels ?? [];
+  const attachedTitles = useMemo(
+    () => new Set(cardLabels.map((item) => item.title.trim().toLowerCase())),
+    [cardLabels],
+  );
+  // Merge the board catalog with the card's own labels so a label created
+  // out-of-band is still editable. Bridge-owned labels are never user-editable.
+  const editableLabels = useMemo(() => {
+    const byTitle = new Map<string, CardLabel>();
+    for (const item of [...labels, ...cardLabels]) {
+      if (isSyntheticLabel(item.title) || isAuditLabel(item.title)) continue;
+      const key = item.title.trim().toLowerCase();
+      if (!byTitle.has(key)) byTitle.set(key, item);
+    }
+    return [...byTitle.values()].sort((a, b) => a.title.localeCompare(b.title));
+  }, [labels, cardLabels]);
+
+  const changeLabel = async (
+    action: "add" | "remove",
+    title: string,
+    color?: string,
+  ) => {
+    if (labelPending || busy) return;
+    setLabelError(null);
+    try {
+      await onLabelChange(card.id, action, title, color);
+    } catch (error) {
+      setLabelError(error instanceof Error ? error.message : "Could not update labels");
+    }
+  };
+
+  const submitNewLabel = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const title = labelDraft.trim();
+    if (!title || labelPending || busy) return;
+    setLabelDraft("");
+    void changeLabel("add", title);
+  };
 
   const beginEdit = () => {
     // Seed from the loaded card only when entering; polling must not overwrite
@@ -1008,16 +1080,64 @@ function DetailsTab({
         )}
       </section>
 
-      {(card.labels ?? []).length > 0 ? (
-        <section>
-          <h3>Labels</h3>
+      <section>
+        <h3>Labels</h3>
+        {cardLabels.length > 0 ? (
           <div className="kb-label-row">
-            {(card.labels ?? []).map((label) => (
+            {cardLabels.map((label) => (
               <LabelChip key={label.id} label={label} />
             ))}
           </div>
-        </section>
-      ) : null}
+        ) : (
+          <p className="kb-muted">No labels on this card yet.</p>
+        )}
+        {editableLabels.length > 0 ? (
+          <div className="kb-label-editor-options" aria-label="Card labels">
+            {editableLabels.map((label) => {
+              const active = attachedTitles.has(label.title.trim().toLowerCase());
+              return (
+                <button
+                  key={label.id}
+                  type="button"
+                  className={`kb-label kb-label-toggle${active ? " kb-label-selected" : ""}`}
+                  style={labelStyle(label.color)}
+                  aria-pressed={active}
+                  title={active ? `Remove ${label.title}` : `Add ${label.title}`}
+                  disabled={labelPending || busy}
+                  onClick={() =>
+                    void changeLabel(active ? "remove" : "add", label.title, label.color ?? undefined)
+                  }
+                >
+                  {label.title}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        <form className="kb-label-editor-new" onSubmit={submitNewLabel}>
+          <input
+            type="text"
+            value={labelDraft}
+            maxLength={128}
+            placeholder="New label name"
+            aria-label="New label name"
+            disabled={labelPending || busy}
+            onChange={(event) => setLabelDraft(event.target.value)}
+          />
+          <button
+            type="submit"
+            className="kb-btn kb-btn-ghost kb-btn-sm"
+            disabled={labelPending || busy || !labelDraft.trim()}
+          >
+            Add
+          </button>
+        </form>
+        {labelError ? (
+          <p className="kb-error" role="alert">
+            {labelError}
+          </p>
+        ) : null}
+      </section>
 
       <section className="kb-facts">
         <div>

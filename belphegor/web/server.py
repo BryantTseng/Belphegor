@@ -941,6 +941,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in (
             "/api/kanban/cards",
             "/api/kanban/edit",
+            "/api/kanban/labels",
             "/api/kanban/move",
             "/api/kanban/audit",
             "/api/kanban/comments",
@@ -993,6 +994,19 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(result, dict):
                         result = {}
                     return self._send_json(200, {"ok": True, **result})
+                elif path == "/api/kanban/labels":
+                    card_id = str(data.get("card_id") or "").strip()
+                    action = str(data.get("action") or "add").strip().lower()
+                    title = str(data.get("title") or "").strip()
+                    if action not in ("add", "remove"):
+                        raise ValueError("action must be 'add' or 'remove'")
+                    if action == "add":
+                        color = data.get("color")
+                        if color is not None and not isinstance(color, str):
+                            raise ValueError("color must be a string")
+                        result = kanban.add_label(card_id, title, color)
+                    else:
+                        result = kanban.remove_label(card_id, title)
                 elif path == "/api/kanban/move":
                     card_id = str(data.get("card_id") or "").strip()
                     list_id = str(data.get("list_id") or "").strip()

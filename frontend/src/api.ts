@@ -104,6 +104,31 @@ export function updateCard(input: UpdateCardInput): Promise<UpdateCardResponse> 
   });
 }
 
+/** Attach an existing board label (or create a new one) to a card. */
+export function addCardLabel(
+  cardId: string,
+  title: string,
+  color?: string | null,
+): Promise<UpdateCardResponse> {
+  return request<UpdateCardResponse>("/api/kanban/labels", {
+    method: "POST",
+    body: JSON.stringify({
+      card_id: cardId,
+      action: "add",
+      title,
+      ...(color ? { color } : {}),
+    }),
+  });
+}
+
+/** Detach a label from a card (the board label itself is kept). */
+export function removeCardLabel(cardId: string, title: string): Promise<UpdateCardResponse> {
+  return request<UpdateCardResponse>("/api/kanban/labels", {
+    method: "POST",
+    body: JSON.stringify({ card_id: cardId, action: "remove", title }),
+  });
+}
+
 export function moveCard(
   cardId: string,
   listId: string,

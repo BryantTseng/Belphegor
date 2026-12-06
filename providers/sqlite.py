@@ -617,8 +617,41 @@ class BuiltinBoard(BoardProvider):
             retired_ids,
         )
 
+    def _seed_labels(
+        self,
+        conn: sqlite3.Connection,
+        board_id: str,
+        now: str,
+        default_labels: list[tuple[str, str]],
+    ) -> None:
+        """Add the standard workflow labels to a board, without duplicating any."""
+        existing = {
+            str(row["title"]).strip().lower()
+            for row in conn.execute(
+                "SELECT title FROM labels WHERE board_id = ?", (board_id,)
+            ).fetchall()
+        }
+        position = int(
+            conn.execute(
+                "SELECT COALESCE(MAX(position), 0) FROM labels WHERE board_id = ?",
+                (board_id,),
+            ).fetchone()[0]
+        )
+        for title, color in default_labels:
+            if title.strip().lower() in existing:
+                continue
+            position += 65536
+            conn.execute(
+                """
+                INSERT INTO labels
+                    (id, board_id, title, color, position, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (_new_id(), board_id, title, color, position, now, now),
+            )
+
     def ensure_setup(self) -> None:
-        """Idempotently seed the General board, standard columns, and labels."""
+        """Idempotently seed the default board, standard columns, and labels."""
         default_labels = [(self.trigger_label, "4f7cff"), *DEFAULT_LABEL_COLORS]
         with self._write() as conn:
             now = _now()
@@ -649,15 +682,6 @@ class BuiltinBoard(BoardProvider):
                         """,
                         (_new_id(), board_id, name, list_type, index * 65536, now, now),
                     )
-                for index, (title, color) in enumerate(default_labels, start=1):
-                    conn.execute(
-                        """
-                        INSERT INTO labels
-                            (id, board_id, title, color, position, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (_new_id(), board_id, title, color, index * 65536, now, now),
-                    )
             else:
                 board_id = str(board["id"])
                 existing_columns = {
@@ -685,30 +709,11 @@ class BuiltinBoard(BoardProvider):
                         (_new_id(), board_id, name, list_type, max_list_pos, now, now),
                     )
 
-                existing_labels = {
-                    str(row["title"]).strip().lower()
-                    for row in conn.execute(
-                        "SELECT title FROM labels WHERE board_id = ?", (board_id,)
-                    ).fetchall()
-                }
-                max_label_pos = (
-                    conn.execute(
-                        "SELECT COALESCE(MAX(position), 0) FROM labels WHERE board_id = ?",
-                        (board_id,),
-                    ).fetchone()[0]
-                )
-                for title, color in default_labels:
-                    if title.strip().lower() in existing_labels:
-                        continue
-                    max_label_pos += 65536
-                    conn.execute(
-                        """
-                        INSERT INTO labels
-                            (id, board_id, title, color, position, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (_new_id(), board_id, title, color, max_label_pos, now, now),
-                    )
+            # Every board needs the workflow labels; boards created through the
+            # UI (create_board) used to get none, which hid the label picker on
+            # every card and made labels impossible to add. Backfill all boards.
+            for row in conn.execute("SELECT id FROM boards").fetchall():
+                self._seed_labels(conn, str(row["id"]), now, default_labels)
 
             # Imported boards may still have the retired Auditing/Flagged
             # lists. Move their cards to Need Action and delete the lists.
@@ -803,6 +808,12 @@ class BuiltinBoard(BoardProvider):
                     (_new_id(), board_id, column_name, list_type, index * 65536, now, now),
                 )
                 clean_columns.append(column_name)
+            self._seed_labels(
+                conn,
+                board_id,
+                now,
+                [(self.trigger_label, "4f7cff"), *DEFAULT_LABEL_COLORS],
+            )
         return {
             "id": board_id,
             "name": board_name,

@@ -338,6 +338,15 @@ def create_card(
     requested_trigger = any(title == runtime.TRIGGER_LABEL for title, _ in normalized)
     if card_id and (requested_trigger or present_on_card):
         _enqueue_once(card_id)
+    # Providers return a card snapshot taken *before* labels were attached, and
+    # some omit labels entirely. Re-read so the UI sees them immediately.
+    if card_id:
+        try:
+            refreshed = card(card_id)
+            if isinstance(refreshed, dict) and isinstance(refreshed.get("card"), dict):
+                return refreshed["card"]
+        except Exception:
+            log.warning("card %s: could not re-read after creation", card_id, exc_info=True)
     return created
 
 
@@ -365,6 +374,56 @@ def edit_card(
         if len(description) > 20000:
             raise ValueError("description is too long")
     _require("edit_card")(cid, title=title, description=description)
+    invalidate()
+    return card(cid)
+
+
+# Labels the bridge owns (run metadata and audit state). They must never be
+# attachable/detachable from the board UI, or a user could fake a session and
+# hijack approvals, or clear an audit finding without re-auditing.
+_BRIDGE_LABEL_RE = re.compile(
+    r"^(?:(?:model|session|access|audit):|audited$|audit-request$)", re.IGNORECASE
+)
+
+
+def _label_title(raw: Any) -> str:
+    title = str(raw or "").strip()
+    if not title:
+        raise ValueError("label title is required")
+    if len(title) > 128:
+        raise ValueError("label title is too long")
+    return title
+
+
+def add_label(card_id: str, title: str, color: Any = None) -> dict[str, Any]:
+    """Attach a label to an existing card, creating the board label if needed."""
+    cid = str(card_id or "").strip()
+    if not _ID_RE.fullmatch(cid):
+        raise ValueError("invalid card_id")
+    label_title = _label_title(title)
+    if _BRIDGE_LABEL_RE.match(label_title):
+        raise ValueError("bridge-managed labels cannot be edited from the board")
+    label_color = str(color or "").strip() or "4f7cff"
+    _require("add_label")(cid, label_title, label_color)
+    # Adding the trigger label to an open card is an explicit request to run it.
+    if label_title == runtime.TRIGGER_LABEL:
+        _enqueue_once(cid)
+    invalidate()
+    return card(cid)
+
+
+def remove_label(card_id: str, title: str) -> dict[str, Any]:
+    """Detach a label from an existing card (does not delete the board label)."""
+    cid = str(card_id or "").strip()
+    if not _ID_RE.fullmatch(cid):
+        raise ValueError("invalid card_id")
+    label_title = _label_title(title)
+    if _BRIDGE_LABEL_RE.match(label_title):
+        raise ValueError("bridge-managed labels cannot be edited from the board")
+    task = _require("get_task")(cid)
+    _require("remove_labels")(
+        task, lambda label: str(label).strip().lower() == label_title.lower()
+    )
     invalidate()
     return card(cid)
 
