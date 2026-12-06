@@ -101,6 +101,18 @@ class TestStatusToneColors(unittest.TestCase):
             self.assertIn("--kb-idle:var(--yellow)", body, f"{path.name} lost the idle=yellow token")
             self.assertIn("--kb-done:var(--accent)", body, f"{path.name} lost the done=blue token")
 
+    def test_board_needs_indicator_uses_idle_tone(self) -> None:
+        expectations = (
+            (".kb-board-dot-needs", "background:var(--kb-idle)"),
+            (".kb-board-row-active .kb-board-dot-needs", "background:var(--kb-idle)"),
+            (".kb-board-count-needs", "color:var(--kb-idle)"),
+            (".kb-board-row-active .kb-board-count-needs", "color:var(--kb-idle)"),
+        )
+        for path, css in _css_sources():
+            for selector, expected in expectations:
+                body = _require_body(css, selector, path)
+                self.assertIn(expected, body, f"{path.name} {selector} lost {expected}")
+
     def test_status_dots_use_tone_tokens(self) -> None:
         for path, css in _css_sources():
             live = _require_body(css, ".kb-dot-live", path)

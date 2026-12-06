@@ -8,6 +8,7 @@ interface Props {
   activeBoardId: string | null;
   activeBoardCardCount?: number;
   liveBoardIds: ReadonlySet<string>;
+  needsByBoard: ReadonlyMap<string, number>;
   statusFilter: CardStatusFilter;
   totalCount: number;
   activeCount: number;
@@ -30,6 +31,7 @@ export function Sidebar({
   activeBoardId,
   activeBoardCardCount,
   liveBoardIds,
+  needsByBoard,
   statusFilter,
   totalCount,
   activeCount,
@@ -112,6 +114,11 @@ export function Sidebar({
                 const active = board.id === activeBoardId;
                 const live = liveBoardIds.has(board.id);
                 const count = active ? (activeBoardCardCount ?? board.card_count) : board.card_count;
+                const needs = needsByBoard.get(board.id) ?? 0;
+                const title =
+                  needs > 0
+                    ? `${board.name} — ${needs} ${needs === 1 ? "card needs" : "cards need"} action`
+                    : board.name;
                 return (
                   <button
                     key={board.id}
@@ -119,15 +126,29 @@ export function Sidebar({
                     className={`kb-board-row${active ? " kb-board-row-active" : ""}`}
                     onClick={() => selectBoard(board.id)}
                     aria-current={active ? "page" : undefined}
-                    title={board.name}
+                    title={title}
                   >
                     <span className="kb-board-state">
-                      {live ? <Spinner label={`${board.name} has active cards`} /> : <span className="kb-board-dot" aria-hidden="true" />}
+                      {live ? (
+                        <Spinner label={`${board.name} has active cards`} />
+                      ) : needs > 0 ? (
+                        <span className="kb-board-dot kb-board-dot-needs" aria-hidden="true" />
+                      ) : (
+                        <span className="kb-board-dot" aria-hidden="true" />
+                      )}
                     </span>
                     <span className="kb-board-name">{board.name}</span>
-                    <span className="kb-board-count" title={`${count} cards`}>
+                    <span
+                      className={`kb-board-count${needs > 0 ? " kb-board-count-needs" : ""}`}
+                      title={`${count} cards`}
+                    >
                       {count}
                     </span>
+                    {needs > 0 ? (
+                      <span className="kb-sr-only">
+                        {needs} {needs === 1 ? "card needs action" : "cards need action"}
+                      </span>
+                    ) : null}
                   </button>
                 );
               })
