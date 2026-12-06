@@ -570,6 +570,51 @@ body[data-page="kanban"] main {
   padding: 4px 8px;
   font-size: 0.76rem;
 }
+/* Drawer "📊 Report" action: intentionally louder than the ghost controls so a
+ * saved report is obvious without hijacking the default Comments tab. */
+.kb-report-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: #1f6feb;
+  border: 1px solid #58a6ff;
+  color: #fff;
+  font-weight: 700;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.kb-report-btn:hover:not(:disabled) {
+  background: #2f81f7;
+  border-color: #79c0ff;
+  color: #fff;
+}
+.kb-report-btn:focus-visible {
+  outline: 2px solid #79c0ff;
+  outline-offset: 2px;
+}
+.kb-report-state {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  background: rgba(0, 0, 0, 0.22);
+  color: #fff;
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+.kb-report-state[data-status="NEEDS_INPUT"] {
+  background: rgba(240, 180, 60, 0.24);
+  border-color: rgba(255, 205, 120, 0.75);
+  color: #ffe3ac;
+}
+.kb-report-state[data-status="DONE"] {
+  background: rgba(63, 185, 80, 0.28);
+  border-color: rgba(126, 231, 143, 0.75);
+  color: #c7f8cf;
+}
 .kb-board input,
 .kb-board select,
 .kb-board textarea {
