@@ -78,6 +78,8 @@ bot_username = "agy"
 bot_marker = ""
 # Cards here stay parked until moved out.
 backlog_bucket = "backlog"
+# Cards wait here while every run slot (max_concurrent) is busy.
+queue_bucket = "queue"
 # Plan-first runs park here while the orchestrator gathers info and plans.
 planning_bucket = "planning"
 # Manual audit trigger column.

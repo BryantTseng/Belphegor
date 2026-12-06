@@ -233,13 +233,42 @@ class MigratePendingListTests(unittest.TestCase):
         self.assertTrue(planka_stack._migrate_pending_list(api, "admin-key", lists))
         self.assertEqual(
             api.calls,
-            [("PATCH", "/lists/l4", {"name": "Planning", "position": 131073}, "admin-key")],
+            [("PATCH", "/lists/l4", {"name": "Planning", "position": 196608}, "admin-key")],
         )
         self.assertEqual(lists[1]["name"], "Planning")
+        self.assertEqual(lists[1]["position"], 196608)
 
         # A repeat call on the same (already mutated) payload is a no-op.
         self.assertTrue(planka_stack._migrate_pending_list(api, "admin-key", lists))
         self.assertEqual(len(api.calls), 1)
+
+    def test_renames_pending_to_midpoint_before_next_column(self):
+        api = _FakeApi()
+        lists = [
+            {"id": "l1", "name": "To-Do", "position": 131072},
+            {"id": "l4", "name": "Pending", "position": 100},
+            {"id": "l5", "name": "Need Action", "position": 393216},
+        ]
+        self.assertTrue(planka_stack._migrate_pending_list(api, "admin-key", lists))
+        self.assertEqual(
+            api.calls,
+            [("PATCH", "/lists/l4", {"name": "Planning", "position": 262144}, "admin-key")],
+        )
+        self.assertEqual(lists[1]["position"], 262144)
+
+    def test_migration_avoids_custom_column_positions(self):
+        api = _FakeApi()
+        lists = [
+            {"id": "l1", "name": "To-Do", "position": 131072},
+            {"id": "l4", "name": "Pending", "position": 100},
+            {"id": "c1", "name": "Custom", "position": 163840},
+            {"id": "l5", "name": "Need Action", "position": 196608},
+        ]
+        self.assertTrue(planka_stack._migrate_pending_list(api, "admin-key", lists))
+        self.assertEqual(lists[1]["position"], 147456)
+        self.assertEqual(lists[2]["position"], 163840)
+        positions = [l["position"] for l in lists]
+        self.assertEqual(len(positions), len(set(positions)))
 
     def test_both_lists_warns_and_does_not_patch(self):
         api = _FakeApi()

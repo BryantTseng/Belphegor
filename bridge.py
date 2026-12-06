@@ -11,8 +11,9 @@ Architecture:
   ~/workspace/kanban-tasks/task-<id>-<slug>/ (a git repo, one commit per run).
 - The session/conversation ID is persisted on the card (invisible description tag on Planka).
 - Your comments resume that session; replies are posted back as the bot user.
-- Columns: To-Do until a run starts (⏳ Queued if slots full) -> Planning during plan-only
-  runs while the orchestrator gathers info and plans -> Doing (30s progress) -> Need Action
+- Columns: To-Do -> Queue while a run waits for a free slot
+  (`[runtime] max_concurrent`) -> Planning during plan-only runs while the
+  orchestrator gathers info and plans -> Doing (30s progress) -> Need Action
   (finished runs land here for user review; never auto-Done). Dragging a card into Auditing
   triggers the read-only auditor -> Need Action (clean) or Flagged (problems found).
 - The board is the source of truth: every 60s and at startup the bridge re-derives what
@@ -92,6 +93,7 @@ from kb_agent.runtime import (
     BUCKET_FLAGGED,
     BUCKET_NEEDS_ACTION,
     BUCKET_PLANNING,
+    BUCKET_QUEUE,
     CLAUDE_OAUTH_TOKEN,
     CONFIG_FILE_PATH,
     DEFAULT_AGY_ORCHESTRATOR_MODEL,
@@ -112,6 +114,7 @@ from kb_agent.runtime import (
     ORCHESTRATOR_MODEL,
     PH_AUDIT,
     PH_QUEUED,
+    PH_QUEUED_AUDIT,
     PH_WORKING,
     PLAN_FIRST_LABEL,
     PORT,
