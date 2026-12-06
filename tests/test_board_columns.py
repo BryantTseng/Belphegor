@@ -191,6 +191,69 @@ class EnsureBoardListsTests(unittest.TestCase):
             if method == "PATCH" and path == "/lists/l2"
         ]
         self.assertEqual(patches, [("/lists/l2", {"position": 196608})])
+        positions = [l["position"] for l in lists] + [
+            body["position"] for body in created.values() if "position" in body
+        ]
+        self.assertEqual(len(positions), len(set(positions)))
+
+    def test_custom_column_at_midpoint_gets_a_free_queue_position(self):
+        api = _FakeApi()
+        lists = [
+            {"id": "l1", "name": "Backlog", "position": 65536},
+            {"id": "l2", "name": "To-Do", "position": 131072},
+            {"id": "c1", "name": "Custom", "position": 163840},
+            {"id": "l3", "name": "Planning", "position": 196608},
+            {"id": "l4", "name": "Need Action", "position": 262144},
+            {"id": "l5", "name": "Doing", "position": 327680},
+            {"id": "l6", "name": "Auditing", "position": 393216},
+            {"id": "l7", "name": "Done", "type": "closed", "position": 458752},
+            {"id": "l8", "name": "Flagged", "position": 524288},
+        ]
+        planka_stack._ensure_board_lists(api, "admin-key", "board-1", "General", lists)
+        by_name = {l["name"]: l for l in lists}
+        created = {
+            body["name"]: body
+            for method, _, body, _ in api.calls
+            if method == "POST" and isinstance(body, dict) and body.get("name")
+        }
+        self.assertEqual(created["Queue"]["position"], 147456)
+        self.assertLess(by_name["To-Do"]["position"], created["Queue"]["position"])
+        self.assertLess(created["Queue"]["position"], by_name["Planning"]["position"])
+        self.assertEqual(by_name["Custom"]["position"], 163840)
+        positions = [l["position"] for l in lists] + [
+            body["position"] for body in created.values() if "position" in body
+        ]
+        self.assertEqual(len(positions), len(set(positions)))
+
+    def test_tight_gap_without_successor_shifts_planning(self):
+        api = _FakeApi()
+        lists = [
+            {"id": "l1", "name": "To-Do", "position": 131072},
+            {"id": "l2", "name": "Planning", "position": 131073},
+        ]
+        planka_stack._ensure_board_lists(api, "admin-key", "board-1", "General", lists)
+        by_name = {l["name"]: l for l in lists}
+        created = {
+            body["name"]: body
+            for method, _, body, _ in api.calls
+            if method == "POST" and isinstance(body, dict) and body.get("name")
+        }
+        self.assertGreater(by_name["Planning"]["position"], 131073)
+        self.assertEqual(created["Queue"]["position"], 163840)
+        self.assertLess(by_name["To-Do"]["position"], created["Queue"]["position"])
+        self.assertLess(created["Queue"]["position"], by_name["Planning"]["position"])
+        patches = [
+            (path, body)
+            for method, path, body, _ in api.calls
+            if method == "PATCH" and path == "/lists/l2"
+        ]
+        self.assertEqual(
+            patches, [("/lists/l2", {"position": by_name["Planning"]["position"]})]
+        )
+        positions = [l["position"] for l in lists] + [
+            body["position"] for body in created.values() if "position" in body
+        ]
+        self.assertEqual(len(positions), len(set(positions)))
 
     def test_ensure_board_lists_is_idempotent(self):
         api = _FakeApi()

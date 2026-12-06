@@ -412,6 +412,105 @@ def _nearest_standard(
     return None, None
 
 
+def _free_position_between(low: int, high: int, occupied: set[int]) -> int | None:
+    """Return a free integer strictly inside ``(low, high)``, if one exists."""
+    if high - low <= 1:
+        return None
+    inside = sorted(position for position in occupied if low < position < high)
+    points = [low, *inside, high]
+    for left, right in zip(points, points[1:]):
+        if right - left >= 2:
+            return (left + right) // 2
+    return None
+
+
+def _free_position_after(low: int, occupied: set[int]) -> int:
+    """Return the first free position at least one step above ``low``."""
+    candidate = low + _LIST_POSITION_STEP
+    while candidate in occupied:
+        candidate += _LIST_POSITION_STEP
+    return candidate
+
+
+def _shift_standard_right(
+    api: PlankaApi,
+    key: str,
+    columns: list[dict[str, Any]],
+    by_name: dict[str, dict[str, Any]],
+    index: int,
+    low: int,
+    *,
+    board_name: str = "",
+    depth: int = 0,
+) -> bool:
+    """Move one standard column right, cascading through packed successors.
+
+    The new position is chosen from all occupied positions (including custom
+    columns), stays after ``low`` and before the column's next standard
+    neighbour, and never duplicates another column's position.
+    """
+    if depth > len(_STANDARD_LIST_NAMES):
+        return False
+    column = by_name.get(_STANDARD_LIST_NAMES[index])
+    if column is None:
+        return False
+    col_pos = _int_position(column)
+    floor = max(low, col_pos) if col_pos is not None else low
+    next_index, next_col = _nearest_standard(by_name, index, before=False)
+    next_pos = _int_position(next_col)
+
+    def allowed_positions() -> set[int]:
+        occupied = {p for p in (_int_position(c) for c in columns) if p is not None}
+        if col_pos is not None:
+            occupied.discard(col_pos)
+        return occupied
+
+    candidate: int | None = None
+    if next_pos is not None:
+        if next_pos - floor > 1:
+            candidate = _free_position_between(floor, next_pos, allowed_positions())
+        if candidate is None and next_index is not None:
+            if not _shift_standard_right(
+                api,
+                key,
+                columns,
+                by_name,
+                next_index,
+                floor,
+                board_name=board_name,
+                depth=depth + 1,
+            ):
+                return False
+            next_pos = _int_position(next_col)
+            if next_pos is not None and next_pos - floor > 1:
+                candidate = _free_position_between(floor, next_pos, allowed_positions())
+    else:
+        candidate = _free_position_after(floor, allowed_positions())
+
+    if candidate is None:
+        return False
+    if col_pos is not None and candidate <= col_pos:
+        candidate = _free_position_after(max(floor, col_pos), allowed_positions())
+
+    list_id = str(column.get("id") or "")
+    if not list_id:
+        log.warning(
+            "cannot shift Planka list %s on board %s to make room (missing id)",
+            column.get("name") or "?",
+            board_name or "?",
+        )
+        return False
+    api.call("PATCH", f"/lists/{list_id}", {"position": candidate}, key=key)
+    column["position"] = candidate
+    log.info(
+        "shifted Planka list %s on board %s to position=%s to make room",
+        column.get("name") or "?",
+        board_name or "?",
+        candidate,
+    )
+    return True
+
+
 def _migrate_pending_list(
     api: PlankaApi, key: str, lists: list[dict[str, Any]], board_name: str = ""
 ) -> bool:
@@ -431,23 +530,45 @@ def _migrate_pending_list(
         )
         return False
     pending = lists_by_name["pending"]
-    # Pending is excluded from the standard map, and its stale position is
-    # ignored when choosing a destination with room for the Queue column.
-    by_name = _standard_columns(lists)
+    # Ignore Pending's stale position and choose a destination that leaves room
+    # for Queue while respecting every existing column, custom ones included.
+    others = [column for column in lists if column is not pending]
+    by_name = _standard_columns(others)
+    occupied = {p for p in (_int_position(c) for c in others) if p is not None}
     todo = _int_position(by_name.get("to-do"))
     planning_index = _STANDARD_LIST_NAMES.index("planning")
     _, before_col = _nearest_standard(by_name, planning_index, before=True)
-    _, after_col = _nearest_standard(by_name, planning_index, before=False)
+    after_index, after_col = _nearest_standard(by_name, planning_index, before=False)
     before = _int_position(before_col)
     after = _int_position(after_col)
+    position: int | None = None
     if todo is None:
         position = 3 * _LIST_POSITION_STEP
+        while position in occupied:
+            position += _LIST_POSITION_STEP
     else:
         base = max(todo, before if before is not None else todo)
-        if after is not None and after - base > 1:
-            position = (base + after) // 2
-        else:
-            position = base + _LIST_POSITION_STEP
+        if after is not None and after > base:
+            position = _free_position_between(base, after, occupied)
+            if position is None and after_index is not None:
+                if _shift_standard_right(
+                    api,
+                    key,
+                    others,
+                    by_name,
+                    after_index,
+                    base,
+                    board_name=board_name,
+                ):
+                    after = _int_position(by_name.get(_STANDARD_LIST_NAMES[after_index]))
+                    occupied = {
+                        p for p in (_int_position(c) for c in others) if p is not None
+                    }
+                    if after is not None and after > base:
+                        position = _free_position_between(base, after, occupied)
+        if position is None:
+            position = _free_position_after(base, occupied)
+    assert position is not None
     api.call("PATCH", f"/lists/{pending['id']}", {"name": "Planning", "position": position}, key=key)
     pending["name"] = "Planning"
     pending["position"] = position
@@ -484,60 +605,13 @@ def _list_insert_position(columns: list[dict[str, Any]], index: int) -> int:
         None,
     )
     if before is not None and after is not None and after > before:
-        return (before + after) // 2
+        free = _free_position_between(before, after, set(positions.values()))
+        return free if free is not None else (before + after) // 2
     if before is not None:
         return before + _LIST_POSITION_STEP
     if after is not None:
         return after - _LIST_POSITION_STEP
     return (index + 1) * _LIST_POSITION_STEP
-
-
-def _shift_successor_for_room(
-    api: PlankaApi,
-    key: str,
-    board_id: str,
-    board_name: str,
-    columns: list[dict[str, Any]],
-    index: int,
-    name: str,
-) -> bool:
-    """Shift the nearest successor standard list right to open an integer gap."""
-    by_name = _standard_columns(columns)
-    _, before_col = _nearest_standard(by_name, index, before=True)
-    after_index, after_col = _nearest_standard(by_name, index, before=False)
-    if after_col is None:
-        return False
-    next_pos: int | None = None
-    if after_index is not None:
-        _, next_col = _nearest_standard(by_name, after_index, before=False)
-        next_pos = _int_position(next_col)
-    before_pos = _int_position(before_col)
-    after_pos = _int_position(after_col)
-    if before_pos is not None and next_pos is not None and next_pos - before_pos > 1:
-        new_pos = (before_pos + next_pos) // 2
-    else:
-        new_pos = (before_pos if before_pos is not None else 0) + 2 * _LIST_POSITION_STEP
-    if after_pos is not None and new_pos <= after_pos:
-        new_pos = after_pos + _LIST_POSITION_STEP
-    list_id = str(after_col.get("id") or "")
-    if not list_id:
-        log.warning(
-            "cannot shift Planka list %s on board %s to make room for %s (missing id)",
-            after_col.get("name") or "?",
-            board_name or board_id,
-            name,
-        )
-        return False
-    api.call("PATCH", f"/lists/{list_id}", {"position": new_pos}, key=key)
-    after_col["position"] = new_pos
-    log.info(
-        "shifted Planka list %s on board %s to position=%s to make room for %s",
-        after_col.get("name") or "?",
-        board_name or board_id,
-        new_pos,
-        name,
-    )
-    return True
 
 
 def _insert_position_with_room(
@@ -549,17 +623,47 @@ def _insert_position_with_room(
     index: int,
     name: str,
 ) -> int:
-    """Return a unique insert position, shifting successors when the gap is too tight."""
+    """Return a unique insert position, shifting successors when no gap exists.
+
+    Position selection considers every column (custom ones included): a free
+    integer is preferred inside the two standard neighbours, and a successor is
+    only moved once no free integer gap remains.
+    """
     for _ in range(_MAX_LIST_SHIFTS):
-        position = _list_insert_position(columns, index)
-        existing = {p for p in (_int_position(c) for c in columns) if p is not None}
-        if position not in existing:
+        by_name = _standard_columns(columns)
+        occupied = {p for p in (_int_position(c) for c in columns) if p is not None}
+        _, before_col = _nearest_standard(by_name, index, before=True)
+        after_index, after_col = _nearest_standard(by_name, index, before=False)
+        before_pos = _int_position(before_col)
+        after_pos = _int_position(after_col)
+        if before_pos is None and after_pos is None:
+            position = (index + 1) * _LIST_POSITION_STEP
+            while position in occupied:
+                position += _LIST_POSITION_STEP
             return position
-        if not _shift_successor_for_room(api, key, board_id, board_name, columns, index, name):
+        if before_pos is None:
+            position = after_pos - _LIST_POSITION_STEP
+            while position in occupied:
+                position -= _LIST_POSITION_STEP
+            return position
+        if after_pos is None:
+            return _free_position_after(before_pos, occupied)
+        position = _free_position_between(before_pos, after_pos, occupied)
+        if position is not None:
+            return position
+        if after_index is None or not _shift_standard_right(
+            api,
+            key,
+            columns,
+            by_name,
+            after_index,
+            before_pos,
+            board_name=board_name,
+        ):
             break
-    existing = {p for p in (_int_position(c) for c in columns) if p is not None}
-    position = (max(existing) if existing else 0) + _LIST_POSITION_STEP
-    while position in existing:
+    occupied = {p for p in (_int_position(c) for c in columns) if p is not None}
+    position = (max(occupied) if occupied else 0) + _LIST_POSITION_STEP
+    while position in occupied:
         position += _LIST_POSITION_STEP
     log.warning(
         "board %s: no gap for list %s; using fallback position=%s",

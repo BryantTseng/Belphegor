@@ -52,7 +52,7 @@ def recover_interrupted() -> None:
     runtime.AGENT.force_cleanup()
     for t in runtime.BOARD.list_triggered_tasks(runtime.TRIGGER_LABEL):
         interrupted_run = False
-        queued_marker: Comment | None = None
+        queued_markers: list[Comment] = []
         queued_audit = False
         for c in runtime.BOARD.get_comments(t.id):
             if not (runtime.BOARD.is_from_bot(c) and is_placeholder(c)):
@@ -61,8 +61,9 @@ def recover_interrupted() -> None:
             if "Queued" in body:
                 # Keep the marker's intent: queued audits must return to
                 # Auditing, because audits are triggered positionally.
-                queued_marker = c
-                queued_audit = "audit" in body.lower()
+                queued_markers.append(c)
+                if "audit" in body.lower():
+                    queued_audit = True
                 continue
             if "Audit" in body:
                 runtime.BOARD.edit_comment(t.id, c.id, "⚠️ _Audit interrupted (bridge restarted)._")
@@ -74,28 +75,45 @@ def recover_interrupted() -> None:
                 )
                 interrupted_run = True
 
+        def _delete_queued_markers() -> None:
+            for marker in queued_markers:
+                try:
+                    runtime.BOARD.delete_comment(t.id, marker.id)
+                except Exception:  # noqa: BLE001 - recovery continues for other cards
+                    log.warning("task %s: deleting queued marker failed", t.id, exc_info=True)
+
         bucket = runtime.BOARD.current_bucket(t)
-        if queued_marker is not None and runtime.BUCKET_QUEUE and bucket == runtime.BUCKET_QUEUE:
+        if queued_markers and runtime.BUCKET_QUEUE and bucket == runtime.BUCKET_QUEUE:
             target = runtime.BUCKET_AUDITING if queued_audit else "to-do"
             kind = "audit" if queued_audit else "run/plan"
+            routed = False
             try:
-                kanban.move_to(t, target)
-                log.info("task %s: queued %s returned to %s after restart", t.id, kind, target)
+                routed = bool(kanban.move_to(t, target))
             except Exception:  # noqa: BLE001 - recovery continues for other cards
                 log.warning(
                     "task %s: returning queued card to %s failed", t.id, target, exc_info=True
                 )
-            try:
-                runtime.BOARD.delete_comment(t.id, queued_marker.id)
-            except Exception:  # noqa: BLE001 - recovery continues for other cards
-                log.warning("task %s: deleting queued marker failed", t.id, exc_info=True)
-        elif queued_marker is not None:
+            if routed:
+                log.info("task %s: queued %s returned to %s after restart", t.id, kind, target)
+                _delete_queued_markers()
+            else:
+                # Keep the markers so the next restart can retry the route.
+                log.warning(
+                    "task %s: could not route queued %s to %s; retaining marker",
+                    t.id,
+                    kind,
+                    target,
+                )
+                notifications.notify(
+                    t,
+                    "⚠️ Queued card could not be routed",
+                    f"This card was queued when the bridge restarted and could not be moved to "
+                    f"{target}; it will be retried on the next restart.",
+                )
+        elif queued_markers:
             # Shutdown landed before the Queue move; the card never left its
-            # column, so just drop the marker and leave it in place.
-            try:
-                runtime.BOARD.delete_comment(t.id, queued_marker.id)
-            except Exception:  # noqa: BLE001 - recovery continues for other cards
-                log.warning("task %s: deleting queued marker failed", t.id, exc_info=True)
+            # column, so just drop the markers and leave it in place.
+            _delete_queued_markers()
         elif runtime.BUCKET_QUEUE and bucket == runtime.BUCKET_QUEUE:
             # Queue is transient: without a marker the run type is unknown, so
             # ask the user to re-drag instead of silently dropping the intent.

@@ -258,17 +258,25 @@ class AuditQueueTransitionTests(unittest.TestCase):
 
 
 class LifecycleQueueRecoveryTests(unittest.TestCase):
-    def _recover(self, move_to, *, body=runtime.PH_QUEUED, bucket=runtime.BUCKET_QUEUE):
+    def _recover(
+        self,
+        move_to,
+        *,
+        body=runtime.PH_QUEUED,
+        bucket=runtime.BUCKET_QUEUE,
+        bodies=None,
+    ):
         task = Task(
             id="c1",
             title="Card",
             labels=[Label(id="1", title=runtime.TRIGGER_LABEL)],
         )
-        comments = (
-            []
-            if body is None
-            else [Comment(id="m1", body_text=body, body_raw=body)]
-        )
+        if bodies is None:
+            bodies = [] if body is None else [body]
+        comments = [
+            Comment(id=f"m{index}", body_text=text, body_raw=text)
+            for index, text in enumerate(bodies, start=1)
+        ]
         board = SimpleNamespace(
             list_triggered_tasks=mock.Mock(return_value=[task]),
             get_comments=mock.Mock(return_value=comments),
@@ -328,13 +336,40 @@ class LifecycleQueueRecoveryTests(unittest.TestCase):
         board.delete_comment.assert_called_once_with("c1", "m1")
         notify.assert_not_called()
 
-    def test_recover_interrupted_survives_queue_move_failure(self):
+    def test_recover_interrupted_retains_markers_when_move_raises(self):
         move_to = mock.Mock(side_effect=RuntimeError("board down"))
 
         with self.assertLogs("bridge", level="WARNING"):
-            _task, board, _notify = self._recover(move_to)
+            _task, board, notify = self._recover(
+                move_to, bodies=[runtime.PH_QUEUED, runtime.PH_QUEUED_AUDIT]
+            )
 
-        board.delete_comment.assert_called_once_with("c1", "m1")
+        move_to.assert_called_once()
+        board.delete_comment.assert_not_called()
+        notify.assert_called_once()
+
+    def test_recover_interrupted_retains_markers_when_move_returns_false(self):
+        move_to = mock.Mock(return_value=False)
+
+        _task, board, notify = self._recover(move_to)
+
+        move_to.assert_called_once()
+        board.delete_comment.assert_not_called()
+        notify.assert_called_once()
+
+    def test_recover_interrupted_deletes_all_markers_on_success(self):
+        move_to = mock.Mock(return_value=True)
+
+        task, board, notify = self._recover(
+            move_to, bodies=[runtime.PH_QUEUED, runtime.PH_QUEUED_AUDIT]
+        )
+
+        move_to.assert_called_once_with(task, runtime.BUCKET_AUDITING)
+        self.assertEqual(
+            [call.args for call in board.delete_comment.call_args_list],
+            [("c1", "m1"), ("c1", "m2")],
+        )
+        notify.assert_not_called()
 
 
 class KanbanQueueOverlayTests(unittest.TestCase):

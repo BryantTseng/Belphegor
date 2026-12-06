@@ -256,6 +256,20 @@ class MigratePendingListTests(unittest.TestCase):
         )
         self.assertEqual(lists[1]["position"], 262144)
 
+    def test_migration_avoids_custom_column_positions(self):
+        api = _FakeApi()
+        lists = [
+            {"id": "l1", "name": "To-Do", "position": 131072},
+            {"id": "l4", "name": "Pending", "position": 100},
+            {"id": "c1", "name": "Custom", "position": 163840},
+            {"id": "l5", "name": "Need Action", "position": 196608},
+        ]
+        self.assertTrue(planka_stack._migrate_pending_list(api, "admin-key", lists))
+        self.assertEqual(lists[1]["position"], 147456)
+        self.assertEqual(lists[2]["position"], 163840)
+        positions = [l["position"] for l in lists]
+        self.assertEqual(len(positions), len(set(positions)))
+
     def test_both_lists_warns_and_does_not_patch(self):
         api = _FakeApi()
         lists = [
