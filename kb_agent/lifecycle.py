@@ -9,7 +9,7 @@ import time
 
 from providers import Comment, Task
 
-from kb_agent import audit, jobs, kanban, notifications, runner, runtime, task_model, workspace
+from kb_agent import audit, jobs, kanban, notifications, pr_links, runner, runtime, task_model, workspace
 from kb_agent.task_model import is_placeholder
 
 log = logging.getLogger("bridge")
@@ -94,6 +94,23 @@ def needs_work(task: Task) -> bool:
     return _wants_audit(task)
 
 
+def sync_late_pr_links(tasks: list[Task], *, interval: int | None = None) -> dict:
+    """Throttled pickup of late/manual PRs for active cards (never raises).
+
+    ``interval`` overrides ``pr_links.PR_SYNC_INTERVAL`` /
+    ``KB_PR_SYNC_INTERVAL`` when an integrator needs to tune cadence.
+    """
+    try:
+        return pr_links.sync_stale_pr_links(
+            tasks,
+            interval=interval,
+            bucket_of=runtime.BOARD.current_bucket,
+        )
+    except Exception:
+        log.warning("late PR link sync failed", exc_info=True)
+        return {}
+
+
 def reconcile_loop() -> None:
     try:
         recover_interrupted()
@@ -103,10 +120,12 @@ def reconcile_loop() -> None:
     while not runtime.SHUTDOWN.is_set():
         try:
             runtime.BOARD.ensure_setup()
-            for t in runtime.BOARD.list_triggered_tasks(runtime.TRIGGER_LABEL):
+            tasks = runtime.BOARD.list_triggered_tasks(runtime.TRIGGER_LABEL)
+            for t in tasks:
                 if not jobs.is_busy(t.id) and needs_work(t):
                     log.info("task %s: picked up by reconcile", t.id)
                     jobs.enqueue(t.id)
+            sync_late_pr_links(tasks)
         except Exception:
             log.exception("reconcile failed")
         runtime.SHUTDOWN.wait(runtime.BOARD.reconcile_interval)
