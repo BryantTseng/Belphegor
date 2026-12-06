@@ -121,6 +121,12 @@ export function CardTileView({
           ))}
         </div>
         <div className="kb-card-indicators">
+          {active ? (
+            <span className="kb-live-pill" title={activeFlag.title}>
+              <span className="kb-spinner" aria-hidden="true" />
+              {activeFlag.text}
+            </span>
+          ) : null}
           {queued ? (
             <span className="kb-card-queued-badge" title="Queued">
               queued

@@ -806,6 +806,7 @@ body[data-page="kanban"] main {
   display: grid;
   gap: 6px;
   min-width: 0;
+  position: relative;
   cursor: default;
   line-height: 1.4;
 }
@@ -819,6 +820,21 @@ body[data-page="kanban"] main {
 .kb-card-active {
   border-color: rgba(63, 185, 80, 0.55);
   animation: kb-card-blink 1.8s ease-in-out infinite;
+}
+/* Full-card live ring: a 2px green outline plus a soft glow layered over the
+ * card. The pseudo-element only pulses opacity (never box-shadow), so the
+ * stage tint and the theme's inset stage rail stay intact. No background fill,
+ * so card text keeps its contrast. */
+.kb-card-active::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px var(--kb-live),
+    0 0 12px rgba(63, 185, 80, 0.35);
+  opacity: var(--kb-ring-alpha, 1);
 }
 /* A queued run is parked, not executing: amber reads as "waiting" and stays
  * visually distinct from the green active/running treatment. */
@@ -854,6 +870,7 @@ body[data-page="kanban"] main {
   cursor: grabbing;
   width: 100%;
   will-change: transform;
+  /* Drag preview stays static: the live ring is drawn by ::after, not here. */
   animation: none;
 }
 .kb-card-top {
@@ -1273,15 +1290,24 @@ body[data-page="kanban"] main {
     opacity: 0.35;
   }
 }
+/* Registered custom property so the blink can animate it smoothly. The
+ * initial value is the fully visible 1, which keeps the live ring drawn when
+ * animation is disabled (prefers-reduced-motion). Browsers without @property
+ * support cannot interpolate it and degrade to a stepped pulse. */
+@property --kb-ring-alpha {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+/* Pulse only the ring's opacity; animating box-shadow or border-color here
+ * would overwrite the stage tint and the theme's inset stage rail. */
 @keyframes kb-card-blink {
   0%,
   100% {
-    border-color: rgba(63, 185, 80, 0.55);
-    box-shadow: 0 0 0 0 rgba(63, 185, 80, 0);
+    --kb-ring-alpha: 0.55;
   }
   50% {
-    border-color: rgba(63, 185, 80, 0.95);
-    box-shadow: 0 0 0 2px rgba(63, 185, 80, 0.18);
+    --kb-ring-alpha: 1;
   }
 }
 @keyframes kb-list-row-blink {
