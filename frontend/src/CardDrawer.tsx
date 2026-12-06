@@ -842,7 +842,7 @@ function DetailsTab({
                 type="button"
                 className="kb-btn kb-btn-ghost kb-btn-sm"
                 onClick={cancelEdit}
-                disabled={editPending}
+                disabled={editPending || busy}
               >
                 Cancel
               </button>

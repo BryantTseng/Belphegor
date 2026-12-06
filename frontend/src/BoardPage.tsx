@@ -327,22 +327,8 @@ export function BoardPage() {
     const cardId = created.card.id;
     if (input.files.length === 0) return;
 
-    setCreateUploading(true);
-    try {
-      let nextDescription = input.description;
-      for (const file of input.files) {
-        const response = await uploadAttachment(cardId, file);
-        nextDescription = insertMarkdownAt(
-          nextDescription,
-          uploadMarkdown({
-            ...response.attachment,
-            is_image: response.attachment.is_image ?? false,
-          }),
-          nextDescription.length,
-        ).value;
-      }
-      const updated = await updateCard({ card_id: cardId, description: nextDescription });
-      // Seed the open drawer so the appended image Markdown shows immediately.
+    // Seed the open drawer so the appended image Markdown shows immediately.
+    const seedCard = (updated: CardResponse) => {
       queryClient.setQueryData<CardResponse>(queryKeys.card(cardId), (previous) => {
         const card = {
           ...(previous?.card ?? updated.card),
@@ -356,11 +342,44 @@ export function BoardPage() {
           workspace: updated.workspace ?? previous?.workspace ?? null,
         };
       });
+    };
+
+    setCreateUploading(true);
+    // Kept outside the try so a partial failure can still persist the
+    // attachments that already uploaded.
+    let nextDescription = input.description;
+    let uploadedAny = false;
+    try {
+      for (const file of input.files) {
+        const response = await uploadAttachment(cardId, file);
+        nextDescription = insertMarkdownAt(
+          nextDescription,
+          uploadMarkdown({
+            ...response.attachment,
+            is_image: response.attachment.is_image ?? false,
+          }),
+          nextDescription.length,
+        ).value;
+        uploadedAny = true;
+      }
+      const updated = await updateCard({ card_id: cardId, description: nextDescription });
+      seedCard(updated);
       void queryClient.invalidateQueries({ queryKey: queryKeys.card(cardId) });
       if (effectiveBoardId) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
       }
     } catch (error) {
+      // A later upload or the final persist failed after earlier uploads
+      // succeeded. Best-effort persist the accumulated description so those
+      // attachments stay linked, wrapped so it never masks the original error.
+      if (uploadedAny) {
+        try {
+          const updated = await updateCard({ card_id: cardId, description: nextDescription });
+          seedCard(updated);
+        } catch {
+          // Ignore: the card is already created; report the original failure.
+        }
+      }
       // Uploaded attachments still belong to the card even if the description
       // update failed, so refresh the drawer before stopping.
       void queryClient.invalidateQueries({ queryKey: queryKeys.card(cardId) });

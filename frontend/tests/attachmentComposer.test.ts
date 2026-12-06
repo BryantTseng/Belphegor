@@ -10,7 +10,7 @@ import {
 
 // The card description editor and the comments composer share the same
 // attachment Markdown/URL form and the same clipboard helpers, so the pure
-// pieces live in util.ts and are exercised once here.
+// pieces live in utils.ts and are exercised once here.
 
 interface AttachmentRef {
   id: string;

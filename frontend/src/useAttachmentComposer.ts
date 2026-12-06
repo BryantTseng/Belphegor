@@ -59,10 +59,11 @@ export function useAttachmentComposer(opts: Options): AttachmentComposer {
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const [dragging, setDragging] = useState(false);
 
-  // The latest controlled value, plus a fresh caret read on every text change.
+  // Keep the latest controlled value in sync. The saved caret survives value
+  // changes so an Attach/drop after typing mid-text still inserts at the
+  // last caret even once the textarea has blurred.
   useEffect(() => {
     textRef.current = value;
-    selectionRef.current = null;
   }, [value]);
 
   // Restore the caret after an upload inserts Markdown into the controlled textarea.
@@ -86,10 +87,11 @@ export function useAttachmentComposer(opts: Options): AttachmentComposer {
     const start = selection?.start ?? (focused && el ? el.selectionStart : current.length);
     const end = selection?.end ?? (focused && el ? el.selectionEnd : current.length);
     const result = insertMarkdownAt(current, markdown, start, end);
-    // Keep the ref in sync immediately: the next sequential upload runs before
-    // React's effect commits the previous insertion.
+    // Keep both refs in sync immediately: the next sequential upload runs
+    // before React's effect commits the previous insertion, and it should
+    // append after the markdown we just inserted.
     textRef.current = result.value;
-    selectionRef.current = null;
+    selectionRef.current = { start: result.caret, end: result.caret };
     setValue(result.value);
     setCaret(result.caret);
   };
