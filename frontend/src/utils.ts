@@ -777,6 +777,12 @@ const BOARD_LABEL_COLORS: Record<string, string> = {
 /** Accept `#rgb`, `#rrggbb` and `#rrggbbaa`; reject everything else. */
 const HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
+/**
+ * Accept bare `rgb`, `rrggbb` and `rrggbbaa` (no leading `#`), which is how the
+ * SQLite board stores label colors.
+ */
+const BARE_HEX_RE = /^(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
 const CARD_BG: readonly [number, number, number] = [0x16, 0x1b, 0x22];
 const LABEL_TINT_ALPHA = 0.28;
 const MIN_CONTRAST = 4.5;
@@ -791,12 +797,19 @@ function normalizeHex(value: string): string | null {
   return `#${raw}`;
 }
 
-/** Resolve a board label color name or hex string to a safe lowercase `#rrggbb`. */
+/**
+ * Resolve a board label palette name or a hex color (with or without a leading
+ * `#`) to a safe lowercase `#rrggbb`.
+ */
 export function labelColorHex(color: string | null | undefined): string | null {
   const value = (color ?? "").trim();
   if (!value) return null;
   const hex = normalizeHex(value);
   if (hex) return hex;
+  if (BARE_HEX_RE.test(value)) {
+    const bare = normalizeHex(`#${value}`);
+    if (bare) return bare;
+  }
   return BOARD_LABEL_COLORS[value.toLowerCase()] ?? null;
 }
 

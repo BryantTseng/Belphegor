@@ -198,10 +198,6 @@
   background: linear-gradient(90deg, rgba(88, 166, 255, 0.16), rgba(88, 166, 255, 0.04));
   border-color: rgba(88, 166, 255, 0.28);
 }
-.kb-board .kb-view-row:hover {
-  background: rgba(88, 166, 255, 0.07);
-  color: var(--text);
-}
 
 /* List view -------------------------------------------------------------- */
 .kb-board .kb-list-group[data-stage] {

@@ -193,10 +193,12 @@ class TestStageMarkup(unittest.TestCase):
         self.assertIn("stageKey(column.name, column.type)", source, "BoardColumn must pass name+type")
         # Pinned by test_frontend_status_colors.py; keep the done detection intact.
         self.assertIn("kb-column-done", source, f"{BOARD_COLUMN.name} no longer marks done columns")
-        self.assertIn('"closed"', source, f"{BOARD_COLUMN.name} lost the closed-stage check")
-        self.assertTrue(
-            re.search(r'"done"', source, re.IGNORECASE),
-            f"{BOARD_COLUMN.name} no longer detects the Done stage case-insensitively",
+        # Done detection moved into cardCollapse.isDoneColumn (it delegates to
+        # stageKey, which still owns the `type === "closed"` -> done rule).
+        self.assertIn(
+            "isDoneColumn(column)",
+            source,
+            f"{BOARD_COLUMN.name} no longer derives the Done stage from the column",
         )
 
     def test_list_view_publishes_stage(self) -> None:

@@ -23,6 +23,8 @@ export function visibleLabels(labels: Card["labels"]): CardLabel[] {
 interface CardTileViewProps {
   card: Card;
   onOpen: (cardId: string) => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
   overlay?: boolean;
   dragging?: boolean;
   nodeRef?: (element: HTMLElement | null) => void;
@@ -46,6 +48,29 @@ function GripIcon() {
   );
 }
 
+/** Right-pointing when collapsed, rotated down when expanded. */
+export function ChevronIcon({ collapsed }: { collapsed: boolean }) {
+  return (
+    <svg
+      className={`kb-chevron${collapsed ? "" : " kb-chevron-open"}`}
+      viewBox="0 0 16 16"
+      width="12"
+      height="12"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="M6 3.5 10.5 8 6 12.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 /**
  * Presentational card. Never calls dnd-kit hooks, so it is safe inside
  * DragOverlay (which must not register a second sortable with the same id).
@@ -53,6 +78,8 @@ function GripIcon() {
 export function CardTileView({
   card,
   onOpen,
+  collapsed: collapsedProp,
+  onToggleCollapse,
   overlay,
   dragging,
   nodeRef,
@@ -72,6 +99,8 @@ export function CardTileView({
   const ref = cardRef(card);
   const description = cardDescriptionText(card.description);
   const sessionTail = card.session_id ? card.session_id.slice(-8) : null;
+  // The drag overlay always shows the full card; only real tiles collapse.
+  const collapsed = !overlay && Boolean(collapsedProp);
 
   const openCard = () => onOpen(card.id);
 
@@ -99,13 +128,38 @@ export function CardTileView({
     onPointerDown(event);
   };
 
+  // Shared between the expanded footer and the collapsed row so the sortable
+  // activator keeps working in both states.
+  const dragHandle = (
+    <button
+      type="button"
+      className="kb-drag-handle"
+      ref={dragHandleRef}
+      {...dragHandleProps}
+      onPointerDown={
+        overlay
+          ? undefined
+          : (event) => {
+              // Keep the sensor single-firing: the article must not also start it.
+              event.stopPropagation();
+              onDragHandlePointerDown?.(event);
+            }
+      }
+      onClick={(event) => event.stopPropagation()}
+      aria-label={`Drag card ${card.title}`}
+      title="Drag card"
+    >
+      <GripIcon />
+    </button>
+  );
+
   return (
     <article
       ref={nodeRef}
       style={style}
-      className={`kb-card${active ? " kb-card-active" : ""}${queued ? " kb-card-queued" : ""}${
-        overlay ? " kb-card-overlay" : ""
-      }${dragging ? " kb-card-dragging" : ""}`}
+      className={`kb-card${collapsed ? " kb-card-collapsed" : ""}${active ? " kb-card-active" : ""}${
+        queued ? " kb-card-queued" : ""
+      }${overlay ? " kb-card-overlay" : ""}${dragging ? " kb-card-dragging" : ""}`}
       role={overlay ? undefined : "button"}
       tabIndex={overlay ? undefined : 0}
       aria-roledescription={overlay ? undefined : "draggable card"}
@@ -114,79 +168,112 @@ export function CardTileView({
       onKeyDown={overlay ? undefined : handleKeyDown}
       onPointerDown={overlay ? undefined : handlePointerDown}
     >
-      <div className="kb-card-top">
-        <div className="kb-card-labels">
-          {labels.map((label) => (
-            <LabelChip key={label.id} label={label} />
-          ))}
-        </div>
-        <div className="kb-card-indicators">
-          {queued ? (
-            <span className="kb-card-queued-badge" title="Queued">
-              queued
-            </span>
+      {collapsed ? (
+        <>
+          {onToggleCollapse ? (
+            <button
+              type="button"
+              className="kb-card-collapse"
+              aria-expanded={!collapsed}
+              aria-label="Expand card"
+              title="Expand card"
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggleCollapse();
+              }}
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              <ChevronIcon collapsed />
+            </button>
           ) : null}
+          <span className="kb-card-title" title={card.title}>
+            {card.title}
+          </span>
           <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
             #{ref}
           </span>
-        </div>
-      </div>
+          {dragHandle}
+        </>
+      ) : (
+        <>
+          <div className="kb-card-top">
+            <div className="kb-card-labels">
+              {labels.map((label) => (
+                <LabelChip key={label.id} label={label} />
+              ))}
+            </div>
+            <div className="kb-card-indicators">
+              {active ? (
+                <span className="kb-live-pill" title={activeFlag.title}>
+                  <span className="kb-spinner" aria-hidden="true" />
+                  {activeFlag.text}
+                </span>
+              ) : null}
+              {queued ? (
+                <span className="kb-card-queued-badge" title="Queued">
+                  queued
+                </span>
+              ) : null}
+              <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
+                #{ref}
+              </span>
+              {!overlay && onToggleCollapse ? (
+                <button
+                  type="button"
+                  className="kb-card-collapse"
+                  aria-expanded={true}
+                  aria-label="Collapse card"
+                  title="Collapse card"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onToggleCollapse();
+                  }}
+                  onPointerDown={(event) => event.stopPropagation()}
+                >
+                  <ChevronIcon collapsed={false} />
+                </button>
+              ) : null}
+            </div>
+          </div>
 
-      <span className="kb-card-title" title={card.title}>
-        {card.title}
-      </span>
+          <span className="kb-card-title" title={card.title}>
+            {card.title}
+          </span>
 
-      <div className="kb-card-foot">
-        {checklistTotal != null ? (
-          <span className="kb-card-meta" title="Checklist items">
-            ☑ {checklistDone != null ? `${checklistDone}/` : ""}
-            {checklistTotal}
-          </span>
-        ) : null}
-        <span
-          className="kb-card-meta"
-          title={`${commentCount} comment${commentCount === 1 ? "" : "s"}`}
-        >
-          💬 {commentCount}
-        </span>
-        {sessionTail ? (
-          <span className="kb-card-meta kb-card-session kb-mono" title={card.session_id ?? undefined}>
-            ⌁ {sessionTail}
-          </span>
-        ) : null}
-        {card.done ? <span className="kb-card-meta kb-ok">done</span> : null}
-        {card.branch ? (
-          <span className="kb-card-branch kb-mono" title={card.branch}>
-            {card.branch}
-          </span>
-        ) : null}
-        <button
-          type="button"
-          className="kb-drag-handle"
-          ref={dragHandleRef}
-          {...dragHandleProps}
-          onPointerDown={
-            overlay
-              ? undefined
-              : (event) => {
-                  // Keep the sensor single-firing: the article must not also start it.
-                  event.stopPropagation();
-                  onDragHandlePointerDown?.(event);
-                }
-          }
-          onClick={(event) => event.stopPropagation()}
-          aria-label={`Drag card ${card.title}`}
-          title="Drag card"
-        >
-          <GripIcon />
-        </button>
-      </div>
+          <div className="kb-card-foot">
+            {checklistTotal != null ? (
+              <span className="kb-card-meta" title="Checklist items">
+                ☑ {checklistDone != null ? `${checklistDone}/` : ""}
+                {checklistTotal}
+              </span>
+            ) : null}
+            <span
+              className="kb-card-meta"
+              title={`${commentCount} comment${commentCount === 1 ? "" : "s"}`}
+            >
+              💬 {commentCount}
+            </span>
+            {sessionTail ? (
+              <span className="kb-card-meta kb-card-session kb-mono" title={card.session_id ?? undefined}>
+                ⌁ {sessionTail}
+              </span>
+            ) : null}
+            {card.done ? <span className="kb-card-meta kb-ok">done</span> : null}
+            {card.branch ? (
+              <span className="kb-card-branch kb-mono" title={card.branch}>
+                {card.branch}
+              </span>
+            ) : null}
+            {dragHandle}
+          </div>
 
-      {description ? (
-        <p className="kb-card-description" title={description}>
-          {description}
-        </p>
-      ) : null}
+          {description ? (
+            <p className="kb-card-description" title={description}>
+              {description}
+            </p>
+          ) : null}
+        </>
+      )}
     </article>
   );
 }
@@ -194,12 +281,14 @@ export function CardTileView({
 interface Props {
   card: Card;
   onOpen: (cardId: string) => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
   dragging?: boolean;
   overlay?: boolean;
 }
 
 /** Sortable wrapper used inside board columns. */
-export function CardTile({ card, onOpen, dragging, overlay }: Props) {
+export function CardTile({ card, onOpen, collapsed, onToggleCollapse, dragging, overlay }: Props) {
   const sortable = useSortable({ id: card.id, data: { type: "card", listId: card.list_id } });
   const style = overlay
     ? undefined
@@ -226,6 +315,8 @@ export function CardTile({ card, onOpen, dragging, overlay }: Props) {
     <CardTileView
       card={card}
       onOpen={onOpen}
+      collapsed={collapsed}
+      onToggleCollapse={onToggleCollapse}
       nodeRef={overlay ? undefined : sortable.setNodeRef}
       dragHandleRef={overlay ? undefined : sortable.setActivatorNodeRef}
       dragHandleProps={overlay ? undefined : dragHandleProps}

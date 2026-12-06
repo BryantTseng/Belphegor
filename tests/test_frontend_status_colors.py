@@ -244,10 +244,12 @@ class TestStatusToneColors(unittest.TestCase):
     def test_board_column_detects_done_columns(self) -> None:
         source = BOARD_COLUMN.read_text(encoding="utf-8")
         self.assertIn("kb-column-done", source, f"{BOARD_COLUMN.name} no longer marks done columns")
-        self.assertIn('"closed"', source, f"{BOARD_COLUMN.name} lost the closed-stage check")
-        self.assertTrue(
-            re.search(r'"done"', source, re.IGNORECASE),
-            f"{BOARD_COLUMN.name} no longer detects the Done stage case-insensitively",
+        # Done detection is centralized in cardCollapse.isDoneColumn, which
+        # delegates to stageKey's `type === "closed"` -> done rule.
+        self.assertIn(
+            "isDoneColumn(column)",
+            source,
+            f"{BOARD_COLUMN.name} no longer derives the Done stage from the column",
         )
 
 

@@ -25,7 +25,7 @@ import {
   updateCard,
   uploadAttachment,
 } from "./api";
-import type { BoardData, BoardViewMode, Card, CardResponse, CardStatusFilter } from "./types";
+import type { BoardData, BoardViewMode, Card, CardResponse } from "./types";
 import { BoardColumn } from "./components/BoardColumn";
 import { CardTileView } from "./components/CardTile";
 import { CommandPalette } from "./components/CommandPalette";
@@ -37,6 +37,16 @@ import { EmptyState, ErrorNotice, Skeleton } from "./components/Shared";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { CardDrawer } from "./CardDrawer";
 import { nextBuildState } from "./buildWatch";
+import {
+  isDoneColumn,
+  normalizeOverrides,
+  pruneOverrides,
+  readOverrides,
+  setColumnOverrides,
+  toggleCardOverride,
+  writeOverrides,
+  type CollapseOverrides,
+} from "./cardCollapse";
 import { moveCardInList, planDrop, resolveDropTarget } from "./dragMove";
 import { isSyntheticLabel, selectableLabels } from "./labels";
 import type { SelectedLabelPayload } from "./labels";
@@ -63,8 +73,8 @@ function boardHasActive(board: BoardData | undefined): boolean {
 /**
  * Fast polling also covers queued cards: they will start (and change columns)
  * as soon as a run slot frees, so a 15s idle poll would miss the transition.
- * `isActiveHighLevel` stays running-only, so counts and the live dot ignore
- * queued cards; only the poll cadence and card/list/drawer surfaces react.
+ * `isActiveHighLevel` stays running-only, so the live dot ignores queued
+ * cards; only the poll cadence and card/list/drawer surfaces react.
  */
 function boardNeedsFastPoll(board: BoardData | undefined): boolean {
   return !!board?.cards.some(
@@ -120,7 +130,6 @@ export function BoardPage() {
   const { onPointerDown: onBoardPointerDown, panning } = useBoardPan();
   const [boardId, setBoardId] = useState<string | null>(() => readBoardPref());
   const [labelFilter, setLabelFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState<CardStatusFilter>("all");
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<BoardViewMode>("board");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -137,6 +146,11 @@ export function BoardPage() {
   // cannot make the button dim or spin on its own.
   const [refreshing, setRefreshing] = useState(false);
   const [soundOn, setSoundOn] = useState(readSoundPref);
+  // Per-card collapse overrides, namespaced by board id in localStorage. Done
+  // cards default to collapsed; only explicit disagreements are stored.
+  const [collapseOverrides, setCollapseOverrides] = useState<CollapseOverrides>(() =>
+    boardId ? readOverrides(boardId) : {},
+  );
   // Build identity: the first id this tab sees is the bundle it loaded. A newer
   // incoming id flags the tab stale and is kept until a reload (never re-adopt).
   const seenBuildRef = useRef<string>("");
@@ -178,6 +192,13 @@ export function BoardPage() {
     setBoardId(effectiveBoardId);
     writeBoardPref(effectiveBoardId);
   }, [effectiveBoardId, boardId]);
+
+  // Overrides are per board, so re-read them whenever the active board changes
+  // (including the persisted id falling back to the first available board).
+  useEffect(() => {
+    if (!effectiveBoardId) return;
+    setCollapseOverrides(readOverrides(effectiveBoardId));
+  }, [effectiveBoardId]);
 
   const boardQuery = useQuery({
     queryKey: queryKeys.board(effectiveBoardId ?? ""),
@@ -259,6 +280,34 @@ export function BoardPage() {
   });
 
   const board = boardQuery.data;
+
+  /**
+   * Apply a collapse update: drop overrides for cards the board no longer has
+   * (deleted/moved away cards would otherwise keep orphaned entries forever),
+   * then persist the pruned map for the active board.
+   */
+  const commitCollapse = (next: CollapseOverrides) => {
+    const cards = board?.cards ?? [];
+    const doneByList = new Map(
+      (board?.columns ?? []).map((column) => [column.id, isDoneColumn(column)] as const),
+    );
+    // Column-wide actions would otherwise pin the current default on every card
+    // (collapsing a Done column stores true×N), leaving a moved card stuck. Keep
+    // only genuine disagreements, then drop ids the board no longer has.
+    const normalized = normalizeOverrides(
+      next,
+      cards.map((card) => ({
+        id: card.id,
+        doneColumn: doneByList.get(card.list_id) ?? false,
+      })),
+    );
+    const pruned = pruneOverrides(
+      normalized,
+      cards.map((card) => card.id),
+    );
+    setCollapseOverrides(pruned);
+    if (effectiveBoardId) writeOverrides(effectiveBoardId, pruned);
+  };
 
   // The open drawer card's live flag from the faster board poll; the card
   // query alone can lag a queued/planning run by up to its idle interval.
@@ -593,27 +642,12 @@ export function BoardPage() {
       .sort((a, b) => a.title.localeCompare(b.title));
   }, [board]);
 
-  const counts = useMemo(() => {
-    let active = 0;
-    let needs = 0;
-    const cards = board?.cards ?? [];
-    for (const card of cards) {
-      if (isActiveHighLevel(card.active ?? null)) active += 1;
-      if (isNeedsActionColumn(card.list_name)) needs += 1;
-    }
-    return { active, needs, total: cards.length };
-  }, [board]);
-
   const filteredCards = useMemo(() => {
     const query = search.trim().toLowerCase();
     return (board?.cards ?? []).filter((card) => {
       if (labelFilter !== "all" && !(card.labels ?? []).some((label) => label.id === labelFilter)) {
         return false;
       }
-      const active = isActiveHighLevel(card.active ?? null);
-      if (statusFilter === "active" && !active) return false;
-      if (statusFilter === "idle" && active) return false;
-      if (statusFilter === "needs" && !isNeedsActionColumn(card.list_name)) return false;
       if (query) {
         const haystack = [
           card.title,
@@ -629,7 +663,7 @@ export function BoardPage() {
       }
       return true;
     });
-  }, [board, labelFilter, statusFilter, search]);
+  }, [board, labelFilter, search]);
 
   const columns = board?.columns ?? [];
   const activeSummary = boardsQuery.data?.boards.find((summary) => summary.id === effectiveBoardId);
@@ -639,7 +673,6 @@ export function BoardPage() {
   const clearAllFilters = () => {
     setSearch("");
     setLabelFilter("all");
-    setStatusFilter("all");
   };
 
   const reloadForNewBuild = () => window.location.reload();
@@ -809,17 +842,12 @@ export function BoardPage() {
       <Sidebar
         boards={boardsQuery.data?.boards ?? []}
         activeBoardId={effectiveBoardId}
-        activeBoardCardCount={board ? counts.total : undefined}
+        activeBoardCardCount={board?.cards.length}
         liveBoardIds={liveBoardIds}
         needsByBoard={needsByBoard}
-        statusFilter={statusFilter}
-        totalCount={counts.total}
-        activeCount={counts.active}
-        needsCount={counts.needs}
         loading={boardsQuery.isLoading}
         open={sidebarOpen}
         onSelectBoard={selectBoard}
-        onStatusFilterChange={setStatusFilter}
         onClose={() => setSidebarOpen(false)}
       />
 
@@ -835,8 +863,6 @@ export function BoardPage() {
           labels={labels}
           labelFilter={labelFilter}
           onLabelFilterChange={setLabelFilter}
-          statusFilter={statusFilter}
-          onStatusFilterChange={setStatusFilter}
           canCreate={!!effectiveBoardId}
           refreshing={refreshing}
           soundOn={soundOn}
@@ -881,6 +907,13 @@ export function BoardPage() {
                   cards={filteredCards.filter((card) => card.list_id === column.id)}
                   activeCardId={activeDragCard?.id ?? null}
                   isDropTarget={overListId === column.id}
+                  overrides={collapseOverrides}
+                  onToggleCard={(cardId, doneColumn) =>
+                    commitCollapse(toggleCardOverride(collapseOverrides, cardId, doneColumn))
+                  }
+                  onSetColumn={(cardIds, collapsed) =>
+                    commitCollapse(setColumnOverrides(collapseOverrides, cardIds, collapsed))
+                  }
                   onOpenCard={setCardHash}
                   onAddCard={(listId) => setNewCard({ open: true, listId })}
                 />

@@ -196,13 +196,28 @@ def pr_link_label(link: dict[str, Any]) -> str:
     return title or str(link.get("url") or "")
 
 
+def _summary_link_label(link: dict[str, Any]) -> str:
+    """Return a PR label that survives this renderer's ``[label](url)`` pattern.
+
+    ``_INLINE_LINK_RE`` matches ``\\[([^\\]]+)\\]\\(([^)]+)\\)``, so a label that
+    contains ``[`` or ``]`` would truncate the visible text (or swallow the
+    href). Collapse whitespace and swap the brackets for parentheses; the full
+    URL is still emitted as the link target.
+    """
+    label = _collapse_whitespace(pr_link_label(link))
+    return label.replace("[", "(").replace("]", ")")
+
+
 def _summary_extras(pr_links: Any, followups: Any) -> str:
     """Build the consolidated PR / follow-up block appended to a summary."""
     blocks: list[str] = []
-    urls = [link["url"] for link in normalize_pr_links(pr_links)]
-    if urls:
+    links = normalize_pr_links(pr_links)
+    if links:
         blocks.append(
-            "🔗 **Pull requests**\n" + "\n".join(f"- {url}" for url in urls)
+            "🔗 **Pull requests**\n"
+            + "\n".join(
+                f"- [{_summary_link_label(link)}]({link['url']})" for link in links
+            )
         )
     items = normalize_followups(followups)
     if items:
@@ -249,22 +264,23 @@ def format_board_summary(
     a report link, up to three question previews, then an explicit action link —
     while the full text lives on the report page.
 
-    A single consolidated ``🔗 **Pull requests**`` block (one bullet per safe
-    URL, never truncated) and an optional compact ``**Follow-ups**`` list are
-    always appended immediately before the report/action link, so announced PRs
-    survive both the feed comment and the saved-report summary. Follow-ups keep
-    their existing routing semantics: they still mean the card needs action.
+    A single consolidated ``🔗 **Pull requests**`` block (one labelled bullet
+    per safe URL, never truncated) and an optional compact ``**Follow-ups**``
+    list are always appended immediately before the report/action link, so
+    announced PRs survive both the feed comment and the saved-report summary.
+    Follow-ups keep their existing routing semantics: they still mean the card
+    needs action.
     """
     extras = _summary_extras(pr_links, followups)
     is_long = len(reply.splitlines()) > long_line_threshold or len(reply) > 1400
     if not questions and not is_long:
         body = reply.rstrip() if reply.strip() else _FALLBACK_TLDR
-        return _with_extras(body, f"[📊 Open Report]({url})", extras)
+        return _with_extras(body, f"[📊 Open report]({url})", extras)
 
     if questions:
         count = len(questions)
         noun = "question" if count == 1 else "questions"
-        lines = [f"📊 **[Report ready — {count} {noun}]({url})**", ""]
+        lines = [f"📊 **Report ready — {count} {noun}**", ""]
         for idx, q in enumerate(questions[:3], 1):
             prompt = _truncate(_collapse_whitespace(str(q.get("prompt") or "")), 140)
             lines.append(f"- {idx}. {prompt}")
@@ -272,19 +288,19 @@ def format_board_summary(
             lines.append(f"- … and {count - 3} more")
         return _with_extras(
             "\n".join(lines),
-            f"👉 **[📝 Answer {count} {noun}]({url})**",
+            f"[📝 Answer {count} {noun}]({url})",
             extras,
         )
 
     if status == "DONE":
         return _with_extras(
             "✅ **DONE — full report ready for review**",
-            f"👉 **[📊 Open Full Report & Review Actions]({url})**",
+            f"[📊 Open report]({url})",
             extras,
         )
     return _with_extras(
         "📄 **Report ready**",
-        f"👉 **[📊 Open Full Report]({url})**",
+        f"[📊 Open report]({url})",
         extras,
     )
 
