@@ -163,6 +163,7 @@ class TestGitBuildMetadata(unittest.TestCase):
             self.assertEqual(call.kwargs["timeout"], 2)
             self.assertTrue(call.kwargs["capture_output"])
             self.assertTrue(call.kwargs["text"])
+            self.assertEqual(call.kwargs["env"]["GIT_OPTIONAL_LOCKS"], "0")
 
     def test_detects_dirty_worktree(self):
         with mock.patch.object(
@@ -227,12 +228,13 @@ class TestGitBuildMetadata(unittest.TestCase):
 
 class TestImportComposition(unittest.TestCase):
     def test_import_composes_metadata_at_import(self):
-        with mock.patch.object(
-            version.subprocess,
-            "run",
-            side_effect=_fake_run("42\n", "abc1234\n", ""),
-        ):
-            module = _load_version_module()
+        with mock.patch.dict(os.environ, {"KB_VERSION_BUILD": "on"}):
+            with mock.patch.object(
+                version.subprocess,
+                "run",
+                side_effect=_fake_run("42\n", "abc1234\n", ""),
+            ):
+                module = _load_version_module()
         self.assertEqual(
             module.VERSION,
             version.compose_version(module.BASE_VERSION, 42, "abc1234"),

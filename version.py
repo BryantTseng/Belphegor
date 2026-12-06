@@ -4,8 +4,11 @@ The standalone ``VERSION`` file at the repository root is the single source of
 truth for the intentional semver base. This module reads and validates it once
 at import time, then appends git-derived build metadata (commit count, short
 SHA, and an optional ``.dirty`` marker) so the visible app version changes with
-every commit without rewriting the ``VERSION`` file. Set ``KB_VERSION_BUILD``
-to ``off`` (or ``0``/``false``/``no``) to disable the metadata.
+every commit without rewriting the ``VERSION`` file. Git is queried read-only,
+with optional locks disabled so importing never refreshes ``.git/index``. Set
+the ``KB_VERSION_BUILD`` process environment variable to ``off`` (or
+``0``/``false``/``no``) to disable the metadata; it is read before config.toml,
+so it cannot be set there.
 """
 
 from __future__ import annotations
@@ -18,8 +21,8 @@ from pathlib import Path
 VERSION_FILE = Path(__file__).with_name("VERSION")
 _FALLBACK = "0.0.0"
 
-# Strict semver: optional pre-release and optional build metadata, e.g.
-# 1.2.3-rc.1+build.5. ASCII digits only.
+# Permissive semver check (legacy): optional pre-release and optional build
+# metadata, e.g. 1.2.3-rc.1+build.5. ASCII digits only.
 _SEMVER_RE = re.compile(
     r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
 )
@@ -34,7 +37,7 @@ GitMetadata = tuple[int, str, bool]
 
 
 def is_valid_version(value: str) -> bool:
-    """Return True if ``value`` is a valid semver string."""
+    """Return True if ``value`` looks like a semver string (permissive)."""
     return bool(_SEMVER_RE.fullmatch(value))
 
 
@@ -70,13 +73,22 @@ def compose_version(
     return f"{version}.dirty" if dirty else version
 
 
+def _git_env() -> dict[str, str]:
+    """Return an environment that stops read-only git calls writing ``.git/index``."""
+    env = os.environ.copy()
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    return env
+
+
 def _git_build_metadata(root: Path) -> GitMetadata | None:
     """Return ``(commit_count, short_sha, dirty)`` for ``root``, or ``None``.
 
-    Any failure (git missing, not a repository, no commits, timeout, or
-    unparseable output) yields ``None`` so callers can fall back to the plain
-    base version.
+    The queries are read-only and run with ``GIT_OPTIONAL_LOCKS=0`` so importing
+    this module never refreshes the repository index. Any failure (git missing,
+    not a repository, no commits, timeout, or unparseable output) yields
+    ``None`` so callers can fall back to the plain base version.
     """
+    env = _git_env()
     try:
         count_text = subprocess.run(
             ["git", "-C", str(root), "rev-list", "--count", "HEAD"],
@@ -84,6 +96,7 @@ def _git_build_metadata(root: Path) -> GitMetadata | None:
             capture_output=True,
             text=True,
             check=True,
+            env=env,
         ).stdout.strip()
         sha = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "--short=7", "HEAD"],
@@ -91,6 +104,7 @@ def _git_build_metadata(root: Path) -> GitMetadata | None:
             capture_output=True,
             text=True,
             check=True,
+            env=env,
         ).stdout.strip()
         status = subprocess.run(
             ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
@@ -98,6 +112,7 @@ def _git_build_metadata(root: Path) -> GitMetadata | None:
             capture_output=True,
             text=True,
             check=True,
+            env=env,
         ).stdout
         count = int(count_text)
     except (OSError, ValueError, subprocess.SubprocessError):
