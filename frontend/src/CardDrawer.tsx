@@ -34,6 +34,7 @@ import {
   LabelChip,
   SafeHtml,
   Skeleton,
+  Spinner,
   StatusDot,
 } from "./components/Shared";
 import {
@@ -396,9 +397,12 @@ export function CardDrawer({
             <div className="kb-drawer-meta">
               <span className="kb-mono">#{card ? cardRef(card) : cardId}</span>
               {card ? <span>{card.list_name}</span> : null}
-              {active && card ? (
-                <span className="kb-live-pill">
-                  <StatusDot tone="live" /> {activeFlagLabel(card.active ?? null).text}
+              {active ? (
+                <span
+                  className="kb-live-pill"
+                  title={activeFlagLabel(card?.active ?? null).title}
+                >
+                  <Spinner label={activeFlagLabel(card?.active ?? null).title} />
                 </span>
               ) : null}
             </div>
@@ -553,15 +557,7 @@ function CardProperties({
   onMove: (cardId: string, listId: string) => void;
   movePending: boolean;
 }) {
-  const status = active
-    ? card.active === "audit"
-      ? "Audit"
-      : card.active === "plan"
-        ? "Planning"
-        : "Running"
-    : card.done
-      ? "Done"
-      : "Idle";
+  const status = active ? activeFlagLabel(card.active ?? null).title : card.done ? "Done" : "Idle";
   const statusTone = active ? "live" : card.done ? "ok" : "idle";
   const workspace = card.workspace;
   const session = card.session_id ?? (card.has_session ? "attached" : null);

@@ -69,8 +69,7 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                     <span className="kb-list-meta">
                       {active ? (
                         <span className="kb-card-flag" title={activeFlag.title}>
-                          <Spinner label="Agent running" />
-                          {activeFlag.text}
+                          <Spinner label={activeFlag.title} />
                         </span>
                       ) : null}
                       {card.branch ? (

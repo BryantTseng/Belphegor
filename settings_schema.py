@@ -423,7 +423,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting(
         "KB_VERSION", "App Version", "derived", "text",
         default="", read_only=True,
-        help="kb-agent application version, read from the VERSION file.",
+        help="kb-agent application version: VERSION base plus git build metadata.",
     ),
     Setting(
         "KB_ENV_FILE", "Legacy Env File", "derived", "path",

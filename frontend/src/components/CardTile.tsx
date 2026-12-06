@@ -121,8 +121,7 @@ export function CardTileView({
         <div className="kb-card-indicators">
           {active ? (
             <span className="kb-card-flag" title={activeFlag.title}>
-              <Spinner label="Agent running" />
-              {activeFlag.text}
+              <Spinner label={activeFlag.title} />
             </span>
           ) : null}
           <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
