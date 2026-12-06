@@ -286,7 +286,12 @@ def handle(task_id: str) -> None:
 
     granted = task_model.granted_access(task)
     try:
-        placeholder = jobs.acquire_slot(task_id, runtime.PH_WORKING, "plan" if plan_only else "run")
+        placeholder = jobs.acquire_slot(
+            task_id,
+            runtime.PH_WORKING,
+            "plan" if plan_only else "run",
+            on_queued=lambda: kanban.move_to(task, runtime.BUCKET_QUEUE),
+        )
     except runtime.ShuttingDown:
         log.info("task %s: not started, bridge is shutting down", task_id)
         return

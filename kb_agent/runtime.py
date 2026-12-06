@@ -96,11 +96,13 @@ SHARE_CARGO_TARGET = ENV.get("KB_SHARE_CARGO_TARGET", "1") == "1"
 
 # Placeholder comments start with ⏳ so a restarted bridge can find interrupted ones.
 PH_QUEUED = f"{PH} _Queued: waiting for a free slot ({MAX_CONCURRENT} runs at a time)…_"
+PH_QUEUED_AUDIT = f"{PH} _Queued for audit: waiting for a free slot ({MAX_CONCURRENT} runs at a time)…_"
 PH_WORKING = f"{PH} _Working on it…_"
 PH_AUDIT = f"{PH} **🔍 Audit**: _reviewing…_"
 
 # Board column names (lower-cased)
 BUCKET_BACKLOG = ENV.get("KB_BACKLOG_BUCKET", "backlog").strip().lower()
+BUCKET_QUEUE = ENV.get("KB_QUEUE_BUCKET", "queue").strip().lower()
 BUCKET_PLANNING = ENV.get("KB_PLANNING_BUCKET", "planning").strip().lower()
 BUCKET_DOING = "doing"
 BUCKET_NEEDS_ACTION = "need action"
