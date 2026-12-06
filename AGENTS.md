@@ -33,7 +33,6 @@ Operational notes for AI agents (`agy`, `claudecode`, etc.) working in this repo
 - `agent/Dockerfile`: Debian bookworm-slim image for containerized Claude Code runs (`claude`, `gh`, `aws`, `az>=2.70`, `uv`, `git`, `ripgrep`, `nodejs`, optional gitignored `ca-bundle.pem`).
 - `skills_pack.py`: Repo-owned core skills pack in `skills/` (`kb-agent`, `kb-investigation`, `kb-verification`, `kb-diagram`; versioned by `skills/VERSION`). `KB_SKILLS` (default on) is the single switch. `prompt_block()` injects a compact skill router plus the phase-preloaded skill (`plan` → `kb-investigation`, `implement`/`review` → `kb-verification`; preloaded skills are excluded from the advertised list), and providers project the pack without copying it: OpenCode gets skill paths via `opencode_config`, `agy` gets `.agents` symlinks via `materialize_agy`, and Claude mounts the repo `skills/` dir once. Architecture/flow work defaults to diagrams (`kb-diagram`).
 - `skills/kb-agent/`: The agent-facing board `SKILL.md` and bundled `scripts/kb-agent.py` board CLI (installed by `install.sh`), part of the in-tree core pack.
-- `tui/`: Optional read-only Rust terminal UI (`cargo run --release` in `tui/`).
 
 ## Native Board (`/kanban`)
 

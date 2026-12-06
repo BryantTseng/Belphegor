@@ -132,7 +132,6 @@ kb-agent/
 │   └── Dockerfile            # Isolated container image for Claude Code (`kb-agent:latest`, optional `ca-bundle.pem`)
 ├── skills/
 │   └── kb-agent/             # Agent skill: SKILL.md + scripts/kb-agent.py board CLI
-├── tui/                      # Optional read-only Rust terminal UI (cargo run --release)
 ├── planka_stack.py           # Single source of Planka config; starts Planka & provisions board, bot, lists, labels
 ├── planka/
 │   └── docker-compose.yml    # Planka v2 + PostgreSQL 16 (127.0.0.1 only, --net=host)
