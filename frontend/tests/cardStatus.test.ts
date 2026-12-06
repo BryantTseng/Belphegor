@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { activeFlagLabel, resolveCardStatus } from "../src/utils.ts";
+import { activeFlagLabel, resolveCardStatus, statusActivityInput } from "../src/utils.ts";
 import type { ActivityNode, Card, Run } from "../src/types.ts";
 
 function makeCard(overrides: Partial<Card> = {}): Card {
@@ -65,6 +65,54 @@ test("a queued run reports Queued instead of Running or Idle", () => {
   assert.deepEqual(
     resolveCardStatus({ card: makeCard(), runs: [makeRun("run-1", { status: "queued" })] }),
     { kind: "queued", title: "Queued", tone: "idle" },
+  );
+});
+
+test("a queued run beats a stale live node, but a live run still wins", () => {
+  const queued = makeRun("run-queued", { status: "queued" });
+  const staleNode = makeNode({ id: "agent-stale", state: "running" });
+  assert.deepEqual(
+    resolveCardStatus({ card: makeCard({ active: null }), runs: [queued], nodes: [staleNode] }),
+    { kind: "queued", title: "Queued", tone: "idle" },
+  );
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: null }),
+      runs: [queued, makeRun("run-live", { kind: "plan", status: "running" })],
+      nodes: [staleNode],
+    }),
+    { kind: "plan", title: "Planning", tone: "live" },
+  );
+});
+
+test("cached activity only counts while the Agents tab is open", () => {
+  const runs = [makeRun("run-1", { kind: "plan", status: "running" })];
+  const nodes = [makeNode({ id: "agent-1", state: "running" })];
+
+  // The activity query is disabled outside Agents but its cache survives; a
+  // reopened drawer must not resurrect a live badge from it.
+  assert.deepEqual(statusActivityInput("details", runs, nodes), { runs: [], nodes: [] });
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: null }),
+      ...statusActivityInput("comments", runs, nodes),
+    }),
+    { kind: null, title: "Idle", tone: "idle" },
+  );
+});
+
+test("the Agents tab passes activity through for the status", () => {
+  const runs = [makeRun("run-1", { kind: "plan", status: "running" })];
+  const nodes = [makeNode({ id: "agent-1", state: "running" })];
+
+  assert.deepEqual(statusActivityInput("agents", runs, nodes), { runs, nodes });
+  assert.deepEqual(statusActivityInput("agents", undefined, undefined), { runs: [], nodes: [] });
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: null }),
+      ...statusActivityInput("agents", runs, nodes),
+    }),
+    { kind: "plan", title: "Planning", tone: "live" },
   );
 });
 

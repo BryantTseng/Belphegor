@@ -142,13 +142,37 @@ export interface CardStatusInput {
   nodes?: ReadonlyArray<ActivityNode>;
 }
 
+/** Activity data the drawer may use for the status. */
+export interface StatusActivityInput {
+  runs: ReadonlyArray<StatusRun>;
+  nodes: ReadonlyArray<ActivityNode>;
+}
+
+/**
+ * Gate cached activity data behind the Agents tab. The activity query is only
+ * enabled there, but TanStack keeps its cache for ~5 minutes; after a run ends,
+ * reopening the drawer on another tab must not resurrect a live badge from that
+ * cache. Card-query runs are passed to the resolver separately and stay
+ * authoritative.
+ */
+export function statusActivityInput(
+  tab: string | null | undefined,
+  runs: ReadonlyArray<StatusRun> | null | undefined,
+  nodes: ReadonlyArray<ActivityNode> | null | undefined,
+): StatusActivityInput {
+  if (tab !== "agents") return { runs: [], nodes: [] };
+  return { runs: runs ?? [], nodes: nodes ?? [] };
+}
+
 /**
  * Resolve the one status every drawer surface displays.
  *
- * Priority: the card's own `active` flag, then a finished card, then the fresh
- * board flag, then live activity (runs before nodes). With nothing live, a
- * queued run wins over plain idle. `card.done` deliberately beats the board and
- * activity fallbacks so a finished card never inherits a stale live flag.
+ * Priority: the card's own `active` flag (which intentionally outranks `done`,
+ * so a live run on a Done card still reads live), then a finished card, then the
+ * fresh board flag, then live runs, then queued runs, then live nodes. With
+ * nothing live, a queued run wins over plain idle. `card.done` deliberately
+ * beats the board and activity fallbacks so a finished card never inherits a
+ * stale live flag.
  */
 export function resolveCardStatus({
   card,
@@ -156,6 +180,7 @@ export function resolveCardStatus({
   runs,
   nodes,
 }: CardStatusInput): CardStatus {
+  // A run still going on a card already in Done must keep showing live.
   const direct = liveKind(card?.active ?? null);
   if (direct) return liveStatus(direct);
 
@@ -168,9 +193,12 @@ export function resolveCardStatus({
     (run) => !isQueuedRun(run) && isRunLive(run.status, run.ended_at),
   );
   if (liveRun) return liveStatus(kindFromRun(liveRun));
+
+  // Queued runs never coexist with a real live node, so a stale live node must
+  // not mask a waiting run.
+  if ((runs ?? []).some(isQueuedRun)) return { kind: "queued", title: "Queued", tone: "idle" };
   if ((nodes ?? []).some(isNodeLive)) return liveStatus("run");
 
-  if ((runs ?? []).some(isQueuedRun)) return { kind: "queued", title: "Queued", tone: "idle" };
   return { kind: null, title: "Idle", tone: "idle" };
 }
 

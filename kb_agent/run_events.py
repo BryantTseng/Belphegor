@@ -194,10 +194,11 @@ def _last_seq(path: Path) -> int:
 def _next_seq(path: Path) -> int:
     """Return the next free ``seq`` for *path*.
 
-    The on-disk tail is reconciled on every append so a journal written by
-    another process (a concurrent bridge instance, tests, or startup recovery
-    racing an active writer) can never yield duplicate sequence numbers.  The
-    in-process ``_LOCK`` still serialises threads.
+    In-process appends are serialised by ``_LOCK``. The on-disk tail is
+    reconciled on each call as well, so an external append (startup recovery or
+    a normally-single bridge writer) cannot produce a duplicate sequence. This
+    is not a cross-process file lock: two processes appending in the same
+    instant could still collide, but normal single-bridge operation is safe.
     """
     key = str(path)
     sequence = max(_SEQ_CACHE.get(key, 0), _last_seq(path)) + 1
@@ -694,6 +695,16 @@ def _has_finished_event(run_id: str) -> bool:
     )
 
 
+def _active_cards() -> set[str]:
+    """Snapshot the process-local active task ids (empty when unavailable)."""
+    try:
+        from kb_agent import runtime
+
+        return set(runtime.active_jobs())
+    except Exception:  # noqa: BLE001 - recovery works without the map
+        return set()
+
+
 def finish_orphan_runs(
     status: str = "interrupted",
     *,
@@ -707,16 +718,14 @@ def finish_orphan_runs(
     returns the number of runs closed.
     """
     try:
-        try:
-            from kb_agent import runtime
-
-            active_cards = set(runtime.active_jobs())
-        except Exception:  # noqa: BLE001 - recovery works without the map
-            active_cards = set()
         closed = 0
         for run in unfinished_runs():
             run_id = str(run.get("run_id") or "").strip()
-            if not run_id or str(run.get("task_id") or "") in active_cards:
+            if not run_id:
+                continue
+            if str(run.get("task_id") or "") in _active_cards():
+                # Re-read per candidate: a webhook-started run may acquire its
+                # slot and write its journal while this scan is in progress.
                 continue
             if _has_finished_event(run_id):
                 # A racing writer finished it after the scan; never append a

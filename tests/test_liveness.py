@@ -114,6 +114,24 @@ class TestActiveKinds(LivenessTestCase):
 
         self.assertEqual(liveness.active_kind("card-recent"), "run")
 
+    def test_missing_started_ts_is_treated_as_stale(self):
+        session = self.root / "runs" / "card-nots" / "ses-nots"
+        session.mkdir(parents=True)
+        record = {
+            "seq": 1,
+            "run_id": "card-nots/ses-nots/r1",
+            "type": "run.started",
+            "task_id": "card-nots",
+            "session_id": "ses-nots",
+            "agent": "claude",
+        }
+        (session / "events.jsonl").write_text(
+            json.dumps(record) + "\n", encoding="utf-8"
+        )
+        liveness.reset_cache()
+
+        self.assertEqual(liveness.active_kinds(), {})
+
     def test_journal_scan_failure_degrades_to_map_only(self):
         with (
             mock.patch.object(
@@ -246,6 +264,30 @@ class TestFinishOrphanRuns(LivenessTestCase):
         return (
             mock.patch.object(runtime, "BOARD", board),
             mock.patch.object(runtime, "AGENT", agent),
+        )
+
+    def test_skips_a_run_that_becomes_active_during_the_scan(self):
+        run_id = run_events.start_run("card-new", "ses-new", "opencode")
+        candidate = {
+            "run_id": run_id,
+            "task_id": "card-new",
+            "kind": None,
+            "started_ts": time.time(),
+            "status": "running",
+        }
+
+        def scan(*_args, **_kwargs):
+            # A webhook-started run acquires its slot and writes its journal
+            # while the orphan scan is in progress.
+            runtime._active["card-new"] = "run"
+            return [candidate]
+
+        with mock.patch.object(run_events, "unfinished_runs", side_effect=scan):
+            self.assertEqual(run_events.finish_orphan_runs(), 0)
+
+        runtime._active.pop("card-new", None)
+        self.assertEqual(
+            [run["run_id"] for run in run_events.unfinished_runs()], [run_id]
         )
 
     def test_recover_interrupted_closes_orphans_when_startup_opt_in(self):

@@ -21,7 +21,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Task  # noqa: E402
 from providers.planka import PlankaBoard  # noqa: E402
-from kb_agent import activity, jobs, kanban, runtime  # noqa: E402
+from kb_agent import activity, jobs, kanban, liveness, runtime  # noqa: E402
 from kb_agent.web import server as web_server  # noqa: E402
 
 
@@ -461,9 +461,13 @@ class TestKanbanService(unittest.TestCase):
         self.patches = [
             mock.patch.object(runtime, "BOARD", self.fake),
             mock.patch.object(jobs, "enqueue"),
+            # Hermetic liveness: never scan the real runs tree; tests drive the
+            # process-local map via runtime.active_jobs patches.
+            mock.patch.object(liveness, "_journal_kinds", return_value={}),
         ]
         self.enqueue = self.patches[1].start()
         self.patches[0].start()
+        self.patches[2].start()
         kanban.invalidate()
 
     def tearDown(self):

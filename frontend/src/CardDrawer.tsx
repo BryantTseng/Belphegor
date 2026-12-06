@@ -57,11 +57,13 @@ import {
   isActiveHighLevel,
   isImageAttachment,
   isNodeLive,
+  isQueuedRun,
   isRunLive,
   parseTs,
   reportLinkTarget,
   resolveCardStatus,
   safeUrl,
+  statusActivityInput,
 } from "./utils";
 import type { ApprovalLink, CardStatus } from "./utils";
 
@@ -266,8 +268,14 @@ export function CardDrawer({
   const cardQuery = useQuery({
     queryKey: queryKeys.card(cardId),
     queryFn: ({ signal }) => getCard(cardId, signal),
-    refetchInterval: (query) =>
-      isActiveHighLevel(query.state.data?.card.active ?? null) ? 2_000 : 15_000,
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      const live = isActiveHighLevel(data?.card.active ?? null);
+      // A queued run is not "active" yet, but it is about to be; poll fast so
+      // the transition to Running is prompt.
+      const queued = (data?.runs ?? []).some(isQueuedRun);
+      return live || queued ? 2_000 : 15_000;
+    },
     refetchIntervalInBackground: true,
   });
 
@@ -445,11 +453,14 @@ export function CardDrawer({
   // One resolved status for every drawer surface: the card's own flag, the
   // faster board poll, then live activity. The card query's runs carry the
   // "queued" marker before a run starts (card.active is still null then).
+  // Activity runs/nodes only count while the Agents tab is open: its query is
+  // disabled elsewhere, but TanStack keeps the last poll cached for minutes.
+  const activity = statusActivityInput(tab, runs, nodes);
   const status = resolveCardStatus({
     card: card ?? null,
     boardActive,
-    runs: [...(cardQuery.data?.runs ?? []), ...runs],
-    nodes,
+    runs: [...(cardQuery.data?.runs ?? []), ...activity.runs],
+    nodes: activity.nodes,
   });
   const selectedNode = visibleNodes.find((node) => node.id === selectedNodeId) ?? null;
   const wide = tab === "agents" && agentView === "graph";

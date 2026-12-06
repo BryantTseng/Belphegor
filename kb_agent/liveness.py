@@ -103,10 +103,12 @@ def _scan_journal(root: Path) -> dict[str, str]:
         if not card_id:
             continue
         started = _number(run.get("started_ts"))
-        if started is not None and started < cutoff:
-            # Stale journal entry (crashed long ago, never closed).
+        if started is None or started < cutoff:
+            # Unparseable legacy timestamps and stale entries (crashed long ago,
+            # never closed) must not keep a card "active" forever. Startup
+            # cleanup still closes them on the next real restart.
             continue
-        score = started if started is not None else float("inf")
+        score = started
         kind = _journal_kind(run.get("kind"))
         current = newest.get(card_id)
         if current is None or score >= current[0]:
