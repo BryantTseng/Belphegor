@@ -237,6 +237,38 @@ class TestKanbanWorkspace(unittest.TestCase):
             {"modified": 1, "added": 0, "deleted": 0, "untracked": 2},
         )
 
+    def test_non_utf8_filename_still_counts_as_dirty(self):
+        repo = self._repo(f"task-{CARD_ID}-bad-name")
+        raw_path = os.fsencode(repo) + b"/bad-\xff.txt"
+        fd = os.open(raw_path, os.O_CREAT | os.O_WRONLY, 0o644)
+        os.close(fd)
+
+        out = kanban._workspace_for(self._card("scratch"), CARD_ID)
+
+        self.assertTrue(out["dirty"])
+        self.assertEqual(out["dirty_count"], 1)
+        self.assertEqual(len(out["dirty_files"]), 1)
+        self.assertIn("bad-", out["dirty_files"][0])
+        self.assertIn("\ufffd", out["dirty_files"][0])
+        self.assertEqual(out["dirty_summary"]["untracked"], 1)
+
+    def test_git_status_failure_reports_unknown_state(self):
+        self._repo(f"task-{CARD_ID}-fail")
+        real_run = subprocess.run
+
+        def fake_run(cmd, *args, **kwargs):
+            if "status" in cmd:
+                return subprocess.CompletedProcess(cmd, 128, "", "fatal: boom")
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(kanban.subprocess, "run", side_effect=fake_run):
+            out = kanban._workspace_for(self._card("scratch"), CARD_ID)
+
+        self.assertIsNone(out["dirty"])
+        self.assertEqual(out["dirty_count"], 0)
+        self.assertEqual(out["dirty_files"], [])
+        self.assertEqual(out["dirty_summary"], CLEAN_SUMMARY)
+
     def test_resolved_workdir_dir_beats_a_stale_other_repo_dir(self):
         repos_root = self.root / "repos"
         repos_root.mkdir()

@@ -285,28 +285,40 @@ def _classify_status(code: str) -> str:
     return "modified"
 
 
-def _dirty_for_repo(path: Path, prefix: str = "") -> tuple[dict[str, int], list[str]]:
+def _dirty_for_repo(
+    path: Path, prefix: str = ""
+) -> tuple[dict[str, int], list[str]] | None:
     """Parse ``git status --porcelain -z`` for one repo into counts + sample paths.
 
     The NUL-delimited form keeps filenames with spaces, quotes and UTF-8
-    intact (no quoting/escaping to undo). Rename/copy records carry the new
-    path first and the original as the next record; they count once and show
-    the new path. Reads git directly (not ``workspace.git``) because stripping
-    the output would eat the leading status-column space of an unstaged
-    modification. Never raises: a failed status call reports a clean tree.
+    intact (no quoting/escaping to undo). The output is decoded leniently
+    (``errors="replace"``) because git prints raw bytes for filenames that are
+    not valid UTF-8; such a path still counts and is shown with a replacement
+    character. Rename/copy records carry the new path first and the original as
+    the next record; they count once and show the new path. Reads git directly
+    (not ``workspace.git``) because stripping the output would eat the leading
+    status-column space of an unstaged modification.
+
+    Returns ``None`` when the tree could not be inspected (spawn failure or a
+    non-zero exit), so callers can report "unknown" instead of "clean".
     """
-    summary = _empty_dirty_summary()
-    files: list[str] = []
     try:
-        raw = subprocess.run(
+        res = subprocess.run(
             ["git", "status", "--porcelain", "-z"],
             cwd=path,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
-        ).stdout
+        )
     except Exception:
-        return summary, files
+        return None
+    if res.returncode != 0:
+        return None
+    raw = res.stdout
+
+    summary = _empty_dirty_summary()
+    files: list[str] = []
 
     records = raw.split("\0")
     index = 0
@@ -381,8 +393,13 @@ def _workspace_for(card: dict[str, Any], card_id: str) -> dict[str, Any] | None:
             head = workspace.git(repos[0][0], "rev-parse", "--short", "HEAD") or None
         except Exception:
             log.info("card %s: git workspace inspection failed", card_id, exc_info=True)
+        unknown = False
         for repo, prefix in repos:
-            summary, files = _dirty_for_repo(repo, prefix)
+            result = _dirty_for_repo(repo, prefix)
+            if result is None:
+                unknown = True
+                continue
+            summary, files = result
             for key, value in summary.items():
                 dirty_summary[key] += value
             for rel in files:
@@ -390,7 +407,9 @@ def _workspace_for(card: dict[str, Any], card_id: str) -> dict[str, Any] | None:
                     break
                 dirty_files.append(rel)
         dirty_count = sum(dirty_summary.values())
-        dirty = dirty_count > 0
+        # Any repo we could not inspect makes the card's state unknown even if
+        # sibling repos looked clean; counts still reflect what did succeed.
+        dirty = None if unknown else dirty_count > 0
 
     return {
         "mode": mode,
