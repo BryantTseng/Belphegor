@@ -37,7 +37,6 @@ const DRAG_THRESHOLD = 3;
  */
 export function ImageLightbox({ target, onClose }: Props) {
   const overlayRef = useRef<HTMLDivElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
   const svgHostRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -81,6 +80,19 @@ export function ImageLightbox({ target, onClose }: Props) {
         previousFocus.focus();
       }
     };
+  }, [open]);
+
+  // Minimal focus trap: the close button is the only focusable control, so
+  // Tab/Shift+Tab stay inside the dialog instead of reaching the page behind.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Tab") return;
+      event.preventDefault();
+      closeButtonRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
   // Native listener so the wheel can preventDefault (React's is passive).
@@ -195,7 +207,6 @@ export function ImageLightbox({ target, onClose }: Props) {
         ×
       </button>
       <div
-        ref={stageRef}
         className={dragging ? "kb-lightbox-stage dragging" : "kb-lightbox-stage"}
         onMouseDown={handleStageMouseDown}
         onClick={handleStageClick}

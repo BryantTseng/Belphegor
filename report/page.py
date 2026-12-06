@@ -333,21 +333,16 @@ def render_report_page(
   </div>
 </div>
 <script type="module">
-  if (document.querySelector('.mermaid')) {{
-    try {{
-      const {{ default: mermaid }} = await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs');
-      mermaid.initialize({{ startOnLoad: false, theme: 'dark' }});
-      await mermaid.run({{ querySelector: '.mermaid' }});
-    }} catch (_) {{ /* offline fallback: raw <pre class="mermaid"> stays visible */ }}
-  }}
-
   // ---- click-to-zoom lightbox for body images, diagrams & attachments ----
+  // Registered before the Mermaid CDN import: a slow/offline CDN must not delay
+  // zoom wiring (and a module's top-level await would otherwise block it).
   (() => {{
     const overlay = document.getElementById('lightbox');
     const stage = document.getElementById('lightbox-stage');
     if (!overlay || !stage) return;
     const hitSelector = '.report-body img, .diagram-img, .mermaid-wrap svg, .att-card img';
-    let scale = 1, tx = 0, ty = 0, dragging = false, moved = false, startX = 0, startY = 0;
+    let scale = 1, tx = 0, ty = 0, dragging = false, moved = false;
+    let startX = 0, startY = 0, originX = 0, originY = 0;
 
     const apply = () => {{
       stage.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
@@ -374,6 +369,8 @@ def render_report_page(
     document.addEventListener('click', (e) => {{
       const hit = e.target.closest ? e.target.closest(hitSelector) : null;
       if (hit && !overlay.contains(hit)) {{
+        // Modified / middle clicks keep the anchor's native open-in-new-tab.
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         e.preventDefault();   // don't follow the attachment <a> wrapper
         e.stopPropagation();
         open(hit);
@@ -421,6 +418,7 @@ def render_report_page(
 
     stage.addEventListener('mousedown', (e) => {{
       dragging = true; moved = false;
+      originX = e.clientX; originY = e.clientY;
       startX = e.clientX - tx; startY = e.clientY - ty;
       stage.classList.add('dragging');
       e.preventDefault();
@@ -428,7 +426,9 @@ def render_report_page(
     window.addEventListener('mousemove', (e) => {{
       if (!dragging) return;
       tx = e.clientX - startX; ty = e.clientY - startY;
-      if (Math.abs(tx) > 3 || Math.abs(ty) > 3) moved = true;
+      // Compare against the press origin: absolute tx/ty would stay "moved"
+      // after any pan and permanently break the fit <-> 2x toggle.
+      if (Math.abs(e.clientX - originX) > 3 || Math.abs(e.clientY - originY) > 3) moved = true;
       apply();
     }});
     window.addEventListener('mouseup', () => {{
@@ -436,6 +436,14 @@ def render_report_page(
       stage.classList.remove('dragging');
     }});
   }})();
+
+  if (document.querySelector('.mermaid')) {{
+    try {{
+      const {{ default: mermaid }} = await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs');
+      mermaid.initialize({{ startOnLoad: false, theme: 'dark' }});
+      await mermaid.run({{ querySelector: '.mermaid' }});
+    }} catch (_) {{ /* offline fallback: raw <pre class="mermaid"> stays visible */ }}
+  }}
 </script>
 <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Diagram viewer">
   <button id="lightbox-close" type="button" aria-label="Close">&times;</button>
