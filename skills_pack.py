@@ -358,7 +358,7 @@ _CAPABILITY_LINES: dict[str, str] = {
     "belphegor": "Kanban board / card / Belphegor service work → `belphegor`",
     "kb-investigation": "Planning, unfamiliar repo, tracing code → `kb-investigation`",
     "kb-verification": "Before claiming done, diffs and test evidence → `kb-verification`",
-    "kb-diagram": "Architecture, flow, sequence, schema → `kb-diagram`",
+    "kb-diagram": "Architecture, flow, sequence, schema → `kb-diagram` (inline SVG)",
 }
 
 _PROVIDER_HINTS: dict[str, str] = {

@@ -142,8 +142,14 @@ class Harness:
         is_error: bool = False,
         save_report_error: Exception | None = None,
         checklist_error: Exception | None = None,
+        journal_id: str | None = None,
+        append_error: Exception | None = None,
     ) -> None:
         self.text = text
+        self.journal_id = journal_id
+        self.append_error = append_error
+        self.journal_events: list[str] = []
+        self.finish_run = mock.Mock(wraps=runner.run_events.finish_run)
         self.links = list(links)
         self.errors = list(errors)
         self.is_error = is_error
@@ -160,6 +166,12 @@ class Harness:
         self.announce = mock.Mock()
         self.reports_dir: Path | None = None
         self.task = Task(id="t1", title="Test card")
+
+    def _record_journal_event(self, run_id: str, event_type: str, **fields) -> bool:
+        if self.append_error is not None:
+            raise self.append_error
+        self.journal_events.append(event_type)
+        return True
 
     def _install(self, stack: contextlib.ExitStack, workspace_dir: Path) -> None:
         stack.enter_context(mock.patch.object(runtime, "BOARD", self.board))
@@ -198,7 +210,25 @@ class Harness:
                 return_value="http://reports.test/r?t=t1&c=c1",
             )
         )
-        stack.enter_context(mock.patch.object(runner.run_events, "start_run", return_value=None))
+        stack.enter_context(mock.patch.object(runner.run_events, "start_run", return_value=self.journal_id))
+        runs_root = workspace_dir.parent / "runs"
+        if self.journal_id:
+            (runs_root / self.journal_id).mkdir(parents=True, exist_ok=True)
+        stack.enter_context(
+            mock.patch.object(
+                runner.run_events,
+                "_runs_root",
+                return_value=runs_root,
+            )
+        )
+        stack.enter_context(
+            mock.patch.object(
+                runner.run_events, "append", side_effect=self._record_journal_event
+            )
+        )
+        stack.enter_context(
+            mock.patch.object(runner.run_events, "finish_run", self.finish_run)
+        )
         if self.save_report_error is not None:
             stack.enter_context(
                 mock.patch.object(runner, "save_report", side_effect=self.save_report_error)
@@ -343,6 +373,48 @@ class RoutingIntegrationTests(unittest.TestCase):
         ).run()
 
         self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+
+
+class MermaidReportWarningTests(unittest.TestCase):
+    """Mermaid fences are warned about on the journal, before ``run.finished``."""
+
+    MERMAID_REPLY = (
+        "The request path:\n\n"
+        "```mermaid\nflowchart LR\n  A[client] --> B[service]\n```\n\n"
+        "STATUS: DONE"
+    )
+
+    def test_mermaid_fence_warns_once_before_finishing_the_run(self):
+        harness = Harness(text=self.MERMAID_REPLY, journal_id="t1/run1")
+        with self.assertLogs("bridge", level="WARNING") as captured:
+            harness.run()
+
+        mermaid_warnings = [line for line in captured.output if "mermaid fence" in line]
+        self.assertEqual(len(mermaid_warnings), 1)
+        # The warning event must precede the terminal event so readers that
+        # stop at ``run.finished`` still see it.
+        self.assertEqual(harness.journal_events, ["report_warning", "run.finished"])
+        harness.finish_run.assert_called_once()
+        # The report content is untouched by the warning.
+        self.assertIn("```mermaid", harness.latest_report()["raw_markdown"])
+        self.assertIn("```mermaid", harness.published)
+
+    def test_journal_append_failure_does_not_break_the_run(self):
+        harness = Harness(
+            text=self.MERMAID_REPLY,
+            journal_id="t1/run1",
+            append_error=RuntimeError("journal unavailable"),
+        )
+        with self.assertLogs("bridge", level="WARNING") as captured:
+            harness.run()
+
+        self.assertTrue(
+            any("appending report warning" in line for line in captured.output)
+        )
+        self.assertEqual(harness.journal_events, [])
+        harness.finish_run.assert_called_once()
+        self.assertEqual(harness.latest_report()["status"], "DONE")
+        self.assertIn("```mermaid", harness.published)
 
 
 class PrLinkIntegrationTests(unittest.TestCase):

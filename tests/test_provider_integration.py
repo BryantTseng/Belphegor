@@ -650,19 +650,16 @@ class TestOrchestratorMode(unittest.TestCase):
                 self.assertIn("`Agent` tool", p_orch)
                 self.assertIn("`swarm` or `invoke_subagent`", p_orch_agy)
 
-                # Diagram policy: diagrams are a first-class, always-preferred
-                # report tool, with each supported inline format offered.
+                # Diagram policy: diagrams are a first-class report tool in the
+                # single supported format — one self-contained inline SVG block.
                 p_plan = bridge.system_prompt(plain, [], cwd, plan_only=True)
-                for token in (
-                    "kb-diagram",
-                    "```svg",
-                    "```mermaid",
-                    "```diagram-design",
-                ):
-                    self.assertIn(token, p_plan)
-                self.assertIn("first-class", p_plan)
-                for token in ("diagram-design", "```svg", "```mermaid", "```diagram-design"):
-                    self.assertIn(token, p_plain)
+                for prompt in (p_plan, p_plain):
+                    self.assertIn("first-class", prompt)
+                    self.assertIn("kb-diagram", prompt)
+                    self.assertIn("```svg", prompt)
+                    self.assertIn("self-contained inline `<svg>` element", prompt)
+                    self.assertNotIn("```mermaid", prompt)
+                    self.assertNotIn("```diagram-design", prompt)
 
     def test_system_prompt_passes_derived_phase_to_skills_pack(self):
         from types import SimpleNamespace

@@ -20,7 +20,7 @@ from pathlib import Path
 import skills_pack
 import prompts
 from providers import Comment, Task
-from report.markdown import format_extras_block
+from report.markdown import contains_mermaid_fence, format_extras_block
 from report_ui import (
     ensure_balanced_fences,
     extract_questions,
@@ -606,6 +606,24 @@ def run_task(
         try:
             if not journal_run_id:
                 _journal_start(attached_session_id or task_id)
+            if "reply" in locals() and reply and contains_mermaid_fence(reply):
+                log.warning(
+                    "task %s: report contains a mermaid fence; inline SVG is required",
+                    task_id,
+                )
+                if journal_run_id:
+                    try:
+                        run_events.append(
+                            journal_run_id,
+                            "report_warning",
+                            message="report contains a mermaid fence; inline SVG is required",
+                        )
+                    except Exception:  # noqa: BLE001 - telemetry must never break the run
+                        log.warning(
+                            "task %s: appending report warning to run journal failed",
+                            task_id,
+                            exc_info=True,
+                        )
             if journal_run_id:
                 model = getattr(result, "model", None) if "result" in locals() else None
                 summary = None
