@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
@@ -55,6 +57,29 @@ class TestSkillsResolution(unittest.TestCase):
         body = investigation.body()
         self.assertNotIn("---\nname:", body)
         self.assertIn("# KB Investigation", body)
+
+    def test_diagram_skill_is_svg_only(self):
+        pack = skills_pack.resolve()
+        assert pack is not None
+        diagram = pack.get("kb-diagram")
+        assert diagram is not None
+        self.assertTrue(diagram.description)
+        self.assertNotIn("\n", diagram.description)
+        body = diagram.body()
+        self.assertIn("<svg", body)
+        self.assertIn("```svg", body)
+        for retired in ("mermaid", "diagram-design"):
+            self.assertNotIn(retired, diagram.description.lower())
+            self.assertNotIn(retired, body.lower())
+        blocks = re.findall(r"```svg\n(.*?)```", body, re.S)
+        self.assertEqual(len(blocks), 4)
+        for block in blocks:
+            lowered = block.lower()
+            for unsafe in ("<script", "onload=", 'href="http', "<image"):
+                self.assertNotIn(unsafe, lowered)
+            root = ET.fromstring(block)
+            self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+            self.assertTrue(root.get("viewBox"))
 
     def test_missing_skill_dir_is_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -230,6 +255,7 @@ class TestPromptBlock(unittest.TestCase):
         self.assertNotIn("Planning, unfamiliar repo, tracing code", block)
         self.assertIn("Before claiming done", block)
         self.assertIn("kb-diagram", block)
+        self.assertIn("(inline SVG)", block)
 
     def test_implement_preloads_verification(self):
         block = skills_pack.prompt_block(self.pack, "opencode", "implement")
