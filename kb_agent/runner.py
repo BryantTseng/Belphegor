@@ -14,11 +14,13 @@ import re
 import subprocess
 import tempfile
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 
-import ecc
+import skills_pack
 import prompts
 from providers import Comment, Task
+from report.markdown import format_extras_block
 from report_ui import (
     ensure_balanced_fences,
     extract_questions,
@@ -35,7 +37,9 @@ from kb_agent import (
     jobs,
     kanban,
     notifications,
+    pr_links,
     prompt_build,
+    routing,
     run_events,
     runtime,
     task_model,
@@ -45,14 +49,15 @@ from kb_agent.agent_output import (
     ACCESS_REQUEST_RE,
     ATTACHMENTS_DIR_NAME,
     DONE_CMD_RE,
+    FOLLOWUPS_LIST_NAME,
     SUBTASK_LIST_NAME,
     _is_reserved_checklist,
-    ecc_skills_footer,
     extract_attachments,
     extract_checklists,
-    filter_ecc_skills_used,
+    filter_skills_used,
     first_paragraph,
-    split_status,
+    parse_status_detail,
+    skills_footer,
 )
 from kb_agent.task_model import PH, SESSION_PREFIX
 
@@ -354,6 +359,15 @@ def run_task(
     git_footer: str | None = None
     attached_session_id = session_id
     journal_run_id: str | None = None
+    result = None
+    run_started_at = datetime.now(timezone.utc)
+    run_env: dict[str, str] = {}
+    status_quality = agent_output.StatusQuality.MISSING
+    raw_status = ""
+    provider_error = False
+    timed_out = False
+    access_requested = False
+    checklist_unreadable = False
 
     def _journal_start(sid: str | None) -> None:
         """Start the append-only run journal once per run (telemetry only)."""
@@ -376,7 +390,7 @@ def run_task(
 
     try:
         # Show the card in Doing immediately once the run slot is held: the
-        # workspace/ECC/attachment setup below can be slow, and a card that
+        # workspace/skills/attachment setup below can be slow, and a card that
         # sits in To-Do while it is actually running looks parked. Plan-only
         # runs surface in Planning instead, since they make no changes yet.
         # This is a visibility nicety only — a board/network error must not
@@ -430,14 +444,14 @@ def run_task(
             cwd, repo_ctx = workspace.ensure_task_workspace(task)
             agent_cwd = runtime.AGENT.agent_workdir(cwd)
             workspace._ensure_git_exclude(cwd, f"{ATTACHMENTS_DIR_NAME}/")
-            if runtime.AGENT.name == "agy" and ecc.enabled(runtime.ENV):
-                pack = ecc.resolve(runtime.ENV)
+            if runtime.AGENT.name == "agy" and skills_pack.enabled(runtime.ENV):
+                pack = skills_pack.resolve(runtime.ENV)
                 if pack is not None:
                     try:
-                        ecc.materialize_agy(pack, cwd)
+                        skills_pack.materialize_agy(pack, cwd)
                         workspace._ensure_git_exclude(cwd, ".agents/")
                     except Exception:
-                        log.warning("task %s: ECC materialisation failed", task_id, exc_info=True)
+                        log.warning("task %s: skills materialisation failed", task_id, exc_info=True)
             try:
                 inbound_atts = runtime.BOARD.sync_attachments_in(
                     task_id, cwd / ATTACHMENTS_DIR_NAME, max_bytes=runtime.MAX_ATTACHMENT_BYTES
@@ -470,7 +484,9 @@ def run_task(
                     extra_env = {**creds_env, **approvals.gh_fence_env(granted, tmp)}
                     if repo_ctx and runtime.SHARE_CARGO_TARGET and (cwd / "Cargo.toml").exists():
                         extra_env.setdefault("CARGO_TARGET_DIR", str(repo_ctx["repo_path"] / "target"))
+                    run_env = dict(extra_env)
                     orch = is_orchestrator(task)
+                    phase = "plan" if plan_only else "implement"
                     result = runtime.AGENT.run_task(
                         task=task,
                         session_id=session_id,
@@ -483,6 +499,7 @@ def run_task(
                             plan_only=plan_only,
                             agent_cwd=agent_cwd,
                             orchestrator=orch,
+                            phase=phase,
                         ),
                         resume=resume,
                         cwd=cwd,
@@ -494,6 +511,7 @@ def run_task(
                         procs=runtime._procs,
                         on_subtask=on_subtask,
                         model_override=runtime.ORCHESTRATOR_MODEL if orch else None,
+                        phase=phase,
                     )
             finally:
                 subtask_q.put(None)
@@ -512,8 +530,11 @@ def run_task(
                             "task %s: attaching model label %s failed", task_id, model_lbl, exc_info=True
                         )
 
-            reply, status = split_status(result.text)
-            if ecc.enabled(runtime.ENV):
+            parsed = parse_status_detail(result.text)
+            reply, status = parsed.body, parsed.status
+            status_quality = parsed.quality
+            raw_status = parsed.raw_status
+            if skills_pack.enabled(runtime.ENV):
                 used: list[str] = []
                 sid = result.session_id or attached_session_id or session_id or ""
                 if sid:
@@ -521,17 +542,19 @@ def run_task(
                         used = runtime.AGENT.extract_skills_used(sid, runtime.LOGS_DIR, task_id=task.id)
                     except Exception:
                         used = []
-                used = filter_ecc_skills_used(used, ecc.resolve(runtime.ENV))
-                reply += ecc_skills_footer(used)
+                used = filter_skills_used(used, skills_pack.resolve(runtime.ENV))
+                reply += skills_footer(used)
             if plan_only and status != "DONE":
                 status = "NEEDS_INPUT"
             if result.is_error:
+                provider_error = True
                 status = "NEEDS_INPUT"
             if cred_errors:
                 reply += "\n\n⚠️ Some granted access could not be provided:\n" + "\n".join(
                     f"- {e}" for e in cred_errors
                 )
         except subprocess.TimeoutExpired:
+            timed_out = True
             reply = f"⚠️ Timed out after {runtime.RUN_TIMEOUT // 60} minutes. Comment again to continue."
         except Exception as e:
             log.exception("task %s failed", task_id)
@@ -621,6 +644,7 @@ def run_task(
         if items:
             status = "NEEDS_INPUT"
             requested = items
+            access_requested = True
             access_footer += approvals.access_request_block(
                 task_id, placeholder.id, items, reason=access_reason
             )
@@ -674,6 +698,7 @@ def run_task(
             attach_footer += "\n\n⚠️ Could not attach: " + "; ".join(attach_errors)
 
     reply, questions = extract_questions(reply)
+    questions_parsed = bool(questions)
     notification_summary = re.sub(
         r"^\s*TL;DR\s*:?\s*", "", first_paragraph(reply), flags=re.I
     )
@@ -684,6 +709,90 @@ def run_task(
     mode_label = runtime.PLAN_FIRST_LABEL
     phase = "plan" if plan_only else ("implement" if plan_approved else "follow-up")
     report_url = ""
+
+    # Retire live subagent tracking before routing: a DONE card whose only open
+    # non-reserved rows are gone should still reach Pending, even when manual
+    # Follow-ups remain open (those keep it in Need Action, but must not leave
+    # stale subagent rows behind).
+    if status == "DONE":
+        try:
+            if not runtime.BOARD.open_checklist_items(
+                task_id, exclude_lists={SUBTASK_LIST_NAME, FOLLOWUPS_LIST_NAME}
+            ):
+                runtime.BOARD.complete_checklists(task_id, {SUBTASK_LIST_NAME})
+        except Exception:
+            log.warning("task %s: completing Subagents & Tasks checklist failed", task_id, exc_info=True)
+
+    open_items: list[str] = []
+    followups: list[str] = []
+    try:
+        open_items = list(runtime.BOARD.open_checklist_items(task_id))
+    except Exception:
+        checklist_unreadable = True
+        log.warning("task %s: reading checklist items failed", task_id, exc_info=True)
+    if open_items:
+        try:
+            non_followup = set(
+                runtime.BOARD.open_checklist_items(
+                    task_id, exclude_lists={FOLLOWUPS_LIST_NAME}
+                )
+            )
+        except Exception:
+            log.warning("task %s: reading Follow-ups checklist failed", task_id, exc_info=True)
+            non_followup = set(open_items)
+        followups = [name for name in open_items if name not in non_followup]
+
+    # Discover PR links once, from both the reply and the repo branches, then
+    # persist them so the report, the console, and the reconcile loop agree.
+    links: list[dict] = []
+    pr_errors: list[str] = []
+    try:
+        links, pr_errors = pr_links.collect_pr_links(
+            task_id,
+            repo_ctx,
+            cwd,
+            reply,
+            started_at=run_started_at,
+            env=run_env,
+        )
+    except Exception as exc:  # noqa: BLE001 - PR discovery is best effort
+        log.warning("task %s: collecting PR links failed", task_id, exc_info=True)
+        pr_errors = [f"{type(exc).__name__}: {exc}"]
+
+    pr_sync: dict[str, object] = {}
+    checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    try:
+        pr_links.save_pr_link_state(
+            task_id,
+            links,
+            last_checked_at=checked_at,
+            last_error="; ".join(pr_errors) or None,
+        )
+        pr_sync = {
+            "last_checked_at": checked_at,
+            "last_error": "; ".join(pr_errors) or None,
+        }
+    except Exception:
+        log.warning("task %s: persisting PR links failed", task_id, exc_info=True)
+        pr_sync = {"last_error": "; ".join(pr_errors) or "failed to persist PR link state"}
+
+    decision = routing.decide_target_column(
+        routing.RunSignals(
+            status=status,
+            status_quality=status_quality,
+            raw_status=raw_status,
+            provider_error=provider_error,
+            timed_out=timed_out,
+            forced_stop=runtime.FORCE.is_set(),
+            access_requested=access_requested,
+            questions_parsed=questions_parsed,
+            checklist_unreadable=checklist_unreadable,
+            open_checklist_items=tuple(open_items),
+            followup_items=tuple(followups),
+            pr_present=bool(links),
+        )
+    )
+
     try:
         report_payload = {
             "task_id": task_id,
@@ -693,11 +802,14 @@ def run_task(
             "mode": mode_label,
             "phase": phase,
             "agent_name": runtime.AGENT.name,
-            "model": getattr(result, "model", "") if "result" in locals() else "",
+            "model": getattr(result, "model", "") if result is not None else "",
             "git_footer": git_footer,
             "raw_markdown": reply,
             "questions": questions,
             "attachments": uploaded_atts,
+            "pr_links": links,
+            "pr_sync": pr_sync,
+            "followups": followups,
             "requested_access": requested,
             "access_reason": access_reason,
         }
@@ -708,11 +820,25 @@ def run_task(
     except Exception:
         log.exception("task %s: saving report failed", task_id)
 
-    planka_reply = (
-        format_planka_summary(reply, questions, report_url, status)
-        if report_url
-        else reply
-    )
+    if report_url:
+        planka_reply = format_planka_summary(
+            reply,
+            questions,
+            report_url,
+            status,
+            pr_links=links,
+            followups=followups,
+        )
+    else:
+        # No report link: the fallback comment still carries the canonical block.
+        planka_reply = reply
+        extras = format_extras_block(links, followups)
+        if extras:
+            planka_reply = (
+                f"{planka_reply.rstrip()}\n\n{extras}"
+                if planka_reply.strip()
+                else extras
+            )
     if access_footer:
         planka_reply += access_footer
     if plan_only and status != "DONE" and not reply.startswith("⚠️"):
@@ -723,34 +849,52 @@ def run_task(
         planka_reply += f"\n\n*{git_footer}*"
     # Keep fences balanced so appended footers aren't swallowed into an open code block.
     planka_reply = ensure_balanced_fences(planka_reply)
+
+    # Fold checklist notices into the canonical comment. Posting them as a new
+    # comment would make the just-published report link look superseded
+    # (link_still_open treats any newer non-PR comment as closing it).
+    followup_set = set(followups)
+    notices: list[str] = []
+    if decision.column != routing.COLUMN_PENDING and status == "DONE" and open_items:
+        listing = "\n".join(
+            f"- [ ] {name}" + (" _(Follow-ups)_" if name in followup_set else "")
+            for name in open_items
+        )
+        notices.append(
+            f"⏸️ Not moving to Done: {len(open_items)} checklist item(s) still open:\n"
+            f"{listing}\n\nFinish them (or check them off) and comment to resume."
+        )
+    if decision.column != routing.COLUMN_PENDING and checklist_unreadable:
+        notices.append(
+            "⚠️ Checklist items could not be read; keeping this card in Need Action "
+            "so Follow-ups are not missed."
+        )
+    if notices:
+        # Balance first, then append: ensure_balanced_fences only closes a
+        # dangling fence at the very end, so appending afterwards keeps the
+        # notice outside any code block.
+        planka_reply = ensure_balanced_fences(
+            planka_reply.rstrip() + "\n\n" + "\n\n".join(notices)
+        )
     runtime.BOARD.publish(task_id, placeholder.id, planka_reply)
     reply = planka_reply
 
-    if repo_ctx and cwd is not None:
-        if repo_ctx.get("multi_repo"):
-            pr_targets = [(r["worktree"], r["branch"]) for r in repo_ctx.get("repos") or []]
-        else:
-            pr_targets = [(cwd, workspace.git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or repo_ctx["branch"])]
-        workspace.announce_pr_links(task_id, pr_targets)
-
-    if status == "DONE":
+    if links:
         try:
-            if not runtime.BOARD.open_checklist_items(task_id, exclude_lists={SUBTASK_LIST_NAME}):
-                runtime.BOARD.complete_checklists(task_id, {SUBTASK_LIST_NAME})
-        except Exception:
-            log.warning("task %s: completing Subagents & Tasks checklist failed", task_id, exc_info=True)
-        try:
-            open_items = runtime.BOARD.open_checklist_items(task_id)
-        except Exception:
-            log.warning("task %s: reading checklist items failed", task_id, exc_info=True)
-            open_items = []
-        if open_items:
-            listing = "\n".join(f"- [ ] {name}" for name in open_items)
-            runtime.BOARD.post_comment(
-                task_id,
-                f"⏸️ Not moving to Done: {len(open_items)} checklist item(s) still open:\n"
-                f"{listing}\n\nFinish them (or check them off) and comment to resume.",
+            pr_links.save_pr_links(
+                task_id, [{**link, "announced": True} for link in links]
             )
+        except Exception:
+            log.warning("task %s: marking PR links announced failed", task_id, exc_info=True)
+
+    if decision.column == routing.COLUMN_PENDING:
+        # Never auto-move to Done: finished runs land in the review column
+        # (main renamed Pending -> Need Action; BUCKET_PENDING aliases it).
+        if not kanban.move_to(task, runtime.BUCKET_PENDING):
+            kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+        notifications.notify(task, f"✅ {runtime.AGENT.name} ready in Need Action", notification_summary)
+    else:
+        if status == "DONE" and open_items:
             kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
             notifications.notify(
                 task,
@@ -758,24 +902,27 @@ def run_task(
                 notification_summary,
             )
         else:
-            # Never auto-move to Done: park in Need Action for user review/deployment/manual close.
             kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
-            notifications.notify(task, f"✅ {runtime.AGENT.name} ready in Need Action", notification_summary)
-    else:
-        kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
-        if requested:
-            notifications.notify(
-                task,
-                f"🔐 {runtime.AGENT.name} needs access: " + ", ".join(requested),
-                notification_summary,
-                [
-                    ("✅ Approve", approvals.access_link(task_id, placeholder.id, "approve", requested)),
-                    ("❌ Deny", approvals.access_link(task_id, placeholder.id, "deny", requested)),
-                ],
-            )
-        elif reply.startswith("⚠️"):
-            notifications.notify(task, f"⚠️ {runtime.AGENT.name} run failed", notification_summary)
-        else:
-            notifications.notify(task, f"❓ {runtime.AGENT.name} needs your input", notification_summary)
+            if requested:
+                notifications.notify(
+                    task,
+                    f"🔐 {runtime.AGENT.name} needs access: " + ", ".join(requested),
+                    notification_summary,
+                    [
+                        ("✅ Approve", approvals.access_link(task_id, placeholder.id, "approve", requested)),
+                        ("❌ Deny", approvals.access_link(task_id, placeholder.id, "deny", requested)),
+                    ],
+                )
+            elif reply.startswith("⚠️"):
+                notifications.notify(task, f"⚠️ {runtime.AGENT.name} run failed", notification_summary)
+            else:
+                notifications.notify(task, f"❓ {runtime.AGENT.name} needs your input", notification_summary)
 
-    log.info("task %s: finished, status %s (%s)", task_id, status, git_footer)
+    log.info(
+        "task %s: finished, status %s -> %s (%s; %s)",
+        task_id,
+        status,
+        decision.column,
+        decision.reason,
+        git_footer,
+    )

@@ -52,7 +52,6 @@ from .logs import _SAFE_SESSION_RE, list_recent_logs, read_log_tail
 from .pricing import get_pricing_overview, list_pricing_models
 from .settings import (
     _ALLOWED_ACCESS_TOOLS,
-    _ECC_VERSION_RE,
     _read_config_values,
     _SHA256_RE,
     _validate_setting_value,
@@ -93,7 +92,6 @@ __all__ = [
     "SETTINGS_BY_KEY",
     "Setting",
     "_ALLOWED_ACCESS_TOOLS",
-    "_ECC_VERSION_RE",
     "_SAFE_SESSION_RE",
     "_SHA256_RE",
     "_TASK_DIR_NAME_RE",

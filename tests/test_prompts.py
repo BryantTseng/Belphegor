@@ -113,14 +113,40 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("{{task_id}}", prompts.get_unit("system.identity").default)
         self.assertIn("kanban card #7 through", prompts.render("system.identity", {"task_id": "7"}, env=self.env))
 
-    def test_orchestrator_prompt_forwards_ecc_skills_to_subagents(self):
+    def test_orchestrator_prompt_forwards_skill_names_to_subagents(self):
         out = prompts.render(
             "system.orchestrator",
             {"subagent_hint": "a subagent"},
             env=self.env,
         )
-        self.assertIn("Forward the relevant ECC skill names into every subagent prompt", out)
-        self.assertIn("do not inherit the parent's ECC routing block", out)
+        self.assertIn("Forward the relevant skill names into every subagent prompt", out)
+        self.assertIn("do not inherit the parent's skill routing block", out)
+        self.assertNotIn("ECC", out)
+
+    def test_plan_first_frames_the_decision(self):
+        text = prompts.get_unit("system.plan_first").default
+        self.assertIn("options you considered", text)
+        self.assertIn("trade-offs", text)
+        self.assertIn("out of scope", text)
+        self.assertIn("risks", text)
+        self.assertIn("acceptance criteria", text)
+
+    def test_report_prompt_makes_diagrams_first_class(self):
+        text = prompts.get_unit("system.report").default
+        self.assertIn("Diagrams are a first-class report tool", text)
+        self.assertIn("ALWAYS consider a diagram", text)
+        self.assertIn("```svg", text)
+        self.assertIn("```mermaid", text)
+        self.assertIn("```diagram-design", text)
+        self.assertIn("`kb-diagram` skill", text)
+        self.assertNotIn("`diagram-design` skill", text)
+        self.assertIn("Limitations / not verified", text)
+        self.assertIn("Attachment vs fenced block", text)
+
+    def test_questions_prompt_is_recommendation_first(self):
+        text = prompts.get_unit("system.report").default
+        self.assertIn("recommendation-first", text)
+        self.assertIn("ask only when the answer changes the plan or unblocks access", text.lower())
 
     def test_orchestrator_prompt_defines_fanout_contract(self):
         unit = prompts.get_unit("system.orchestrator")

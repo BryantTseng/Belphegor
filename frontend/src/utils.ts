@@ -22,6 +22,34 @@ export function isNeedsActionColumn(columnName: string | null | undefined): bool
   return NEEDS_ACTION_RE.test(columnName ?? "");
 }
 
+/** Minimal board shape the sidebar needs to count cards awaiting action. */
+export interface BoardNeedsSource {
+  id: string;
+  cards: ReadonlyArray<Pick<Card, "list_name">>;
+}
+
+/** Count cards sitting in a "needs action" column. */
+export function needsActionCount(cards: ReadonlyArray<Pick<Card, "list_name">>): number {
+  let total = 0;
+  for (const card of cards) {
+    if (isNeedsActionColumn(card.list_name)) total += 1;
+  }
+  return total;
+}
+
+/** Per-board needs-action counts; boards with none are omitted. */
+export function buildNeedsByBoard(
+  boards: ReadonlyArray<BoardNeedsSource | null | undefined>,
+): Map<string, number> {
+  const needs = new Map<string, number>();
+  for (const board of boards) {
+    if (!board) continue;
+    const count = needsActionCount(board.cards);
+    if (count > 0) needs.set(board.id, count);
+  }
+  return needs;
+}
+
 function numericIndex(index: Card["index"]): number | null {
   if (typeof index === "number") return Number.isFinite(index) ? index : null;
   if (typeof index === "string" && index.trim()) {
