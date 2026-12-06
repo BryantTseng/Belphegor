@@ -51,4 +51,3 @@ away.
 - **Linux (`systemd`):** `~/.config/systemd/user/belphegor.service` (`systemctl --user status belphegor`, `journalctl --user -u belphegor -f`).
 - **macOS (`run.sh`):** `~/workspace/belphegor/run.sh` (set `BELPHEGOR_NOTIFY=off` to suppress desktop notifications).
 - Check liveness: `lsof -iTCP:8787 -sTCP:LISTEN` and `curl -sf http://127.0.0.1:8787/health` (the response includes the running version); `/api/status` adds jobs, repos, and pricing state.
-- **Older pre-1.0 config:** run `python3 scripts/normalize_config.py --dry-run`, then `python3 scripts/normalize_config.py --write`.

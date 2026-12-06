@@ -218,7 +218,6 @@ belphegor/
 ├── ui_backend/                   # settings, pricing, catalog, tasks, logs
 ├── tools/                        # gh, azure, aws access tools
 ├── skills/                       # belphegor, kb-investigation, kb-verification, kb-diagram
-├── scripts/normalize_config.py   # rewrite an older pre-1.0 config in place
 ├── agent/Dockerfile              # belphegor:latest image for containerized Claude
 ├── install.sh / run.sh / belphegor.service
 └── tests/                        # offline unit tests
@@ -247,4 +246,3 @@ The Python suite is offline-safe: no network or live board service is required. 
 - **Run diagnostics:** inspect `~/.local/share/belphegor/logs/`, `runs/`, and `reports/`, plus the card drawer's **Agents** tab for live and historical transcripts.
 - **Settings are read-only:** `port`, `bind`, `public_url`, and board/label/column names are lockout-risk values; edit `config.toml` and restart instead of changing them in the console.
 - **Skills not applied:** check `GET /api/skills/status`, then confirm `[skills] skills = "on"`.
-- **Older pre-1.0 config:** run `python3 scripts/normalize_config.py --dry-run`, then `python3 scripts/normalize_config.py --write`.
