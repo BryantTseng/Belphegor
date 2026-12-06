@@ -133,6 +133,9 @@ export function BoardPage() {
   const [newCardError, setNewCardError] = useState<unknown>(null);
   const [createUploading, setCreateUploading] = useState(false);
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
+  // Manual refresh only: never derived from isFetching, so background polling
+  // cannot make the button dim or spin on its own.
+  const [refreshing, setRefreshing] = useState(false);
   const [soundOn, setSoundOn] = useState(readSoundPref);
   // Build identity: the first id this tab sees is the bundle it loaded. A newer
   // incoming id flags the tab stale and is kept until a reload (never re-adopt).
@@ -188,6 +191,19 @@ export function BoardPage() {
     },
     refetchIntervalInBackground: true,
   });
+
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.allSettled([
+        boardsQuery.refetch(),
+        effectiveBoardId ? boardQuery.refetch() : Promise.resolve(),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   // A long-lived tab keeps its loaded bundle until it reloads, even after the
   // bridge rebuilds. Treat the first build id this tab sees as its own; a later
@@ -822,14 +838,11 @@ export function BoardPage() {
           statusFilter={statusFilter}
           onStatusFilterChange={setStatusFilter}
           canCreate={!!effectiveBoardId}
-          refreshing={boardsQuery.isFetching || boardQuery.isFetching}
+          refreshing={refreshing}
           soundOn={soundOn}
           onToggleSound={toggleSound}
           onNewCard={() => setNewCard({ open: true, listId: columns[0]?.id })}
-          onRefresh={() => {
-            void boardsQuery.refetch();
-            if (effectiveBoardId) void boardQuery.refetch();
-          }}
+          onRefresh={() => void handleRefresh()}
           onOpenSidebar={() => setSidebarOpen(true)}
           onClearAll={clearAllFilters}
         />

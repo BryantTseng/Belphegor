@@ -1267,6 +1267,10 @@ body[data-page="kanban"] main {
     transform: rotate(360deg);
   }
 }
+.kb-icon-spin {
+  animation: kb-spin 0.8s linear infinite;
+  display: inline-flex;
+}
 @keyframes kb-pulse {
   0%,
   100% {
@@ -3716,5 +3720,8 @@ body[data-page="kanban"] main {
   .kb-cursor {
     animation: none;
     opacity: 1;
+  }
+  .kb-icon-spin {
+    animation: none;
   }
 }
