@@ -199,17 +199,60 @@ class TestKanbanWorkspace(unittest.TestCase):
         )
         self.assertTrue(out["branch"])
 
-    def test_non_git_directory_is_clean_with_zero_counts(self):
+    def test_non_git_directory_reports_unknown_state(self):
         (self.root / f"task-{CARD_ID}-plain").mkdir()
 
         out = kanban._workspace_for(self._card("scratch"), CARD_ID)
 
-        self.assertFalse(out["dirty"])
+        self.assertIsNone(out["dirty"])
         self.assertEqual(out["dirty_count"], 0)
         self.assertEqual(out["dirty_files"], [])
         self.assertEqual(out["dirty_summary"], CLEAN_SUMMARY)
         self.assertIsNone(out["branch"])
         self.assertIsNone(out["head"])
+
+    def test_missing_workspace_reports_unknown_state(self):
+        out = kanban._workspace_for(self._card("worktree"), CARD_ID)
+
+        self.assertIsNotNone(out)
+        self.assertIsNone(out["path"])
+        self.assertIsNone(out["dirty"])
+        self.assertEqual(out["dirty_count"], 0)
+
+    def test_filenames_with_spaces_quotes_and_utf8_are_preserved(self):
+        repo = self._repo(f"task-{CARD_ID}-names", {"old name.txt": "one\n"})
+        _git(repo, "mv", "old name.txt", "new name.txt")
+        (repo / 'quote"d name.txt').write_text("x\n")
+        (repo / "naïve-文件.txt").write_text("y\n")
+
+        out = kanban._workspace_for(self._card("scratch"), CARD_ID)
+
+        self.assertEqual(out["dirty_count"], 3)
+        self.assertCountEqual(
+            out["dirty_files"],
+            ["new name.txt", 'quote"d name.txt', "naïve-文件.txt"],
+        )
+        self.assertEqual(
+            out["dirty_summary"],
+            {"modified": 1, "added": 0, "deleted": 0, "untracked": 2},
+        )
+
+    def test_resolved_workdir_dir_beats_a_stale_other_repo_dir(self):
+        repos_root = self.root / "repos"
+        repos_root.mkdir()
+        clerk = repos_root / "clerk"
+        clerk.mkdir()
+        _git(clerk, "init", "-q")
+        stale = self._repo(f"aaa-task-{CARD_ID}-stale", {"stale.txt": "a\n"})
+        (stale / "stale.txt").write_text("changed\n")
+        real = self._repo(f"clerk-task-{CARD_ID}-real", {"real.txt": "a\n"})
+        (real / "real.txt").write_text("changed\n")
+
+        with mock.patch.object(runtime, "REPOS_ROOT", repos_root):
+            out = kanban._workspace_for(self._card("repo:clerk", "worktree"), CARD_ID)
+
+        self.assertEqual(out["path"], str(real))
+        self.assertEqual(out["dirty_files"], ["real.txt"])
 
     def test_invalid_card_id_returns_none(self):
         self.assertIsNone(kanban._workspace_for({}, "../bad"))

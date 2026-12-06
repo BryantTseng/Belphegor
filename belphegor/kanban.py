@@ -230,21 +230,33 @@ def _workspace_git_repos(path: Path) -> list[tuple[Path, str]]:
     return [(child, f"{child.name}/") for child in children]
 
 
-def _select_workspace_dir(dirs: Iterable[Path], mode: str | None, card_id: str) -> Path | None:
+def _select_workspace_dir(
+    dirs: Iterable[Path],
+    mode: str | None,
+    card_id: str,
+    workdir_name: str | None = None,
+) -> Path | None:
     """Pick the directory a run would actually use (deterministically).
 
-    Directories that look like a git workspace win, then the name shape that
-    matches the card's mode (``task-<id>-...`` for ``scratch``,
+    Directories that look like a git workspace win, then the name matching the
+    card's resolved workdir (``<workdir>-task-<id>-...``), then the name shape
+    that matches the card's mode (``task-<id>-...`` for ``scratch``,
     ``<repo>-task-<id>-...`` for ``worktree``), then plain name order. This
-    stops a stale scratch dir from shadowing the real worktree and vice versa.
+    stops a stale scratch/other-repo dir from shadowing the real worktree and
+    vice versa.
     """
     candidates = list(dirs)
     if not candidates:
         return None
     scratch_prefix = f"task-{card_id}-"
+    workdir_prefix = f"{workdir_name}-task-{card_id}-" if workdir_name else None
 
-    def sort_key(path: Path) -> tuple[int, int, str]:
+    def sort_key(path: Path) -> tuple[int, int, int, str]:
         has_git = 0 if _workspace_git_repos(path) else 1
+        if workdir_prefix:
+            workdir_mismatch = 0 if path.name.startswith(workdir_prefix) else 1
+        else:
+            workdir_mismatch = 0
         is_scratch_name = path.name.startswith(scratch_prefix)
         if mode == "scratch":
             mode_mismatch = 0 if is_scratch_name else 1
@@ -252,7 +264,7 @@ def _select_workspace_dir(dirs: Iterable[Path], mode: str | None, card_id: str) 
             mode_mismatch = 0 if not is_scratch_name else 1
         else:
             mode_mismatch = 0
-        return (has_git, mode_mismatch, path.name)
+        return (has_git, workdir_mismatch, mode_mismatch, path.name)
 
     return min(candidates, key=sort_key)
 
@@ -274,17 +286,20 @@ def _classify_status(code: str) -> str:
 
 
 def _dirty_for_repo(path: Path, prefix: str = "") -> tuple[dict[str, int], list[str]]:
-    """Parse ``git status --porcelain`` for one repo into counts + sample paths.
+    """Parse ``git status --porcelain -z`` for one repo into counts + sample paths.
 
-    Reads git directly (not ``workspace.git``) because stripping the output
-    would eat the leading status-column space of an unstaged modification.
-    Never raises: a failed status call reports a clean tree.
+    The NUL-delimited form keeps filenames with spaces, quotes and UTF-8
+    intact (no quoting/escaping to undo). Rename/copy records carry the new
+    path first and the original as the next record; they count once and show
+    the new path. Reads git directly (not ``workspace.git``) because stripping
+    the output would eat the leading status-column space of an unstaged
+    modification. Never raises: a failed status call reports a clean tree.
     """
     summary = _empty_dirty_summary()
     files: list[str] = []
     try:
         raw = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", "status", "--porcelain", "-z"],
             cwd=path,
             capture_output=True,
             text=True,
@@ -293,20 +308,23 @@ def _dirty_for_repo(path: Path, prefix: str = "") -> tuple[dict[str, int], list[
     except Exception:
         return summary, files
 
-    for line in raw.splitlines():
-        if not line.strip():
+    records = raw.split("\0")
+    index = 0
+    while index < len(records):
+        entry = records[index]
+        index += 1
+        if not entry.strip():
             continue
-        code = line[:2]
-        target = line[3:].strip() if len(line) > 3 else ""
-        if " -> " in target:
-            target = target.split(" -> ", 1)[1].strip()
-        if target.startswith('"') and target.endswith('"'):
-            target = target[1:-1]
+        code = entry[:2]
+        target = entry[3:] if len(entry) > 3 else ""
+        if "R" in code or "C" in code:
+            # The original path follows as its own NUL-delimited record.
+            index += 1
         if not target:
             continue
         if any(
-            target == prefix.rstrip("/") or target.startswith(prefix)
-            for prefix in _DIRTY_IGNORED_PREFIXES
+            target == ignored.rstrip("/") or target.startswith(ignored)
+            for ignored in _DIRTY_IGNORED_PREFIXES
         ):
             continue
         summary[_classify_status(code)] += 1
@@ -329,13 +347,20 @@ def _workspace_for(card: dict[str, Any], card_id: str) -> dict[str, Any] | None:
     except OSError:
         return None
 
+    task = _task_from_card(card, card_id)
     mode: str | None = None
     try:
-        mode = workspace.workspace_mode_of(_task_from_card(card, card_id))
+        mode = workspace.workspace_mode_of(task)
     except Exception:
         log.info("card %s: could not derive workspace mode", card_id, exc_info=True)
 
-    path = _select_workspace_dir(dirs, mode, card_id)
+    workdir_name: str | None = None
+    try:
+        workdir_name, _repo_list = workspace.resolve_workdir(task)
+    except Exception:
+        log.info("card %s: could not resolve workdir", card_id, exc_info=True)
+
+    path = _select_workspace_dir(dirs, mode, card_id, workdir_name)
     if mode is None and path is not None:
         mode = "scratch" if path.name.startswith(f"task-{card_id}-") else "worktree"
     if mode is None and path is None:
@@ -343,7 +368,9 @@ def _workspace_for(card: dict[str, Any], card_id: str) -> dict[str, Any] | None:
 
     branch: str | None = None
     head: str | None = None
-    dirty = False
+    # Unknown unless at least one git repo could be inspected (e.g. no dir yet
+    # or an uninitialised scratch dir); then it is exactly ``dirty_count > 0``.
+    dirty: bool | None = None
     dirty_count = 0
     dirty_files: list[str] = []
     dirty_summary = _empty_dirty_summary()

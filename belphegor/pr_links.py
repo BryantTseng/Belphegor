@@ -456,49 +456,60 @@ def _current_branch(cwd: Path, env: Mapping[str, str] | None = None) -> str | No
     return branch
 
 
-def _task_slug(cwd: Path, task_id: str) -> str:
-    """Return the card-title slug from a `...-task-<task_id>-<slug>` directory name."""
-    marker = f"-task-{task_id}-"
-    for candidate in (cwd, cwd.parent):
-        index = candidate.name.find(marker)
-        if index != -1:
-            slug = candidate.name[index + len(marker):].strip()
-            if slug:
-                return slug
-    return ""
-
-
 def _expected_task_branches(cwd: Path, task_id: str, env: Mapping[str, str] | None = None) -> list[str]:
     """Return local branches that may carry this task's PR.
 
-    New worktrees use the card-title slug (`<slug>`, or `<slug>-<n>` on
-    collision); legacy worktrees keep `kanban/<id-tail>-<slug>`. Both are
-    matched so older cards still resolve their PRs.
+    Slug branch names no longer embed the card id, so a bare `<slug>` /
+    `<slug>-<n>` ref is ambiguous: another card with the same title may own it.
+    Candidates therefore come from `git worktree list --porcelain`, and only a
+    worktree whose *path* contains this card's full id
+    (`...-task-<task_id>-...`) qualifies — this also covers the repo itself
+    when it is the task directory. Legacy `kanban/<id-tail>...` refs are still
+    matched so older cards keep resolving their PRs. Never raises.
     """
-    try:
-        res = _run(
-            ["git", "-C", str(cwd), "for-each-ref", "--format=%(refname:short)", "refs/heads/"],
-            cwd,
-            env,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    if res.returncode != 0:
-        return []
-    slug = _task_slug(cwd, task_id)
-    slug_pattern = re.compile(re.escape(slug) + r"-\d+") if slug else None
+    marker = f"-task-{task_id}-" if task_id else ""
     short = task_id[-6:] if len(task_id) > 6 else task_id
     legacy_prefix = f"kanban/{short}" if short else ""
     branches: list[str] = []
-    for line in res.stdout.splitlines():
-        name = line.strip()
-        if not name:
-            continue
-        if slug_pattern is not None and (name == slug or slug_pattern.fullmatch(name)):
-            branches.append(name)
-        elif legacy_prefix and name.startswith(legacy_prefix):
-            branches.append(name)
-    return branches
+
+    if marker:
+        try:
+            res = _run(
+                ["git", "-C", str(cwd), "worktree", "list", "--porcelain"], cwd, env
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            res = None
+        if res is not None and res.returncode == 0:
+            worktree_path = ""
+            for line in res.stdout.splitlines():
+                if line.startswith("worktree "):
+                    worktree_path = line[len("worktree "):]
+                elif line.startswith("branch "):
+                    ref = line[len("branch "):].strip()
+                    name = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+                    if name and name != "HEAD" and marker in worktree_path:
+                        branches.append(name)
+                    worktree_path = ""
+                elif not line.strip():
+                    worktree_path = ""
+
+    if legacy_prefix:
+        try:
+            res = _run(
+                ["git", "-C", str(cwd), "for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+                cwd,
+                env,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            res = None
+        if res is not None and res.returncode == 0:
+            branches.extend(
+                name
+                for name in (line.strip() for line in res.stdout.splitlines())
+                if name and name.startswith(legacy_prefix)
+            )
+
+    return _dedupe(branches)
 
 
 def _parse_gh_rows(

@@ -167,14 +167,29 @@ def _default_base_ref(repo_path: Path) -> str:
     return "HEAD"
 
 
-def _ensure_git_worktree(repo_path: Path, wt: Path, branch: str, lock_key: str) -> tuple[str, str]:
-    """Create or reuse a git worktree at `wt` for `repo_path`. Returns `(branch, base_ref)`."""
+def _ensure_git_worktree(
+    repo_path: Path,
+    wt: Path,
+    branch: str,
+    lock_key: str,
+    slug: str | None = None,
+) -> tuple[str, str]:
+    """Create or reuse a git worktree at `wt` for `repo_path`. Returns `(branch, base_ref)`.
+
+    Pass `slug` when a *new* task worktree may be created: the unique branch
+    name is then chosen inside the same lock that guards creation, so two
+    concurrent cards with the same title cannot both pick `<slug>` (the second
+    serializes and gets the numeric suffix). Reused worktrees keep their current
+    branch, including legacy `kanban/<id-tail>-<slug>` names.
+    """
     if not (repo_path / ".git").exists():
         raise RuntimeError(f"Configured repo `{repo_path.name}` is not a git repo: {repo_path}")
     with _repo_lock(lock_key):
         if wt.exists() and (wt / ".git").exists():
             cur_branch = git(wt, "rev-parse", "--abbrev-ref", "HEAD") or branch
             return cur_branch, _default_base_ref(repo_path)
+        if slug is not None:
+            branch = _unique_branch_name([repo_path], slug)
         subprocess.run(
             ["git", "-C", str(repo_path), "fetch", "--prune", "origin"],
             capture_output=True,
@@ -264,9 +279,8 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
                 "mode": runtime.INPLACE_LABEL,
             }
         existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
-        default_branch = _unique_branch_name([repo_path], slug)
         wt = existing[0] if existing and (existing[0] / ".git").exists() else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
-        branch, base_ref = _ensure_git_worktree(repo_path, wt, default_branch, repo_name)
+        branch, base_ref = _ensure_git_worktree(repo_path, wt, slug, repo_name, slug=slug)
         return wt, {
             "name": repo_name,
             "repo_path": repo_path,
@@ -297,28 +311,43 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
                 "multi_repo": True,
                 "repos": sub_ctxs,
             }
-        default_branch = _unique_branch_name([spath for _sname, spath in repo_list], slug)
-        existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
-        umbrella = existing[0] if existing and existing[0].is_dir() else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
-        umbrella.mkdir(parents=True, exist_ok=True)
-        sub_ctxs = []
-        for sname, spath in repo_list:
-            wt = umbrella / sname
-            branch, base_ref = _ensure_git_worktree(spath, wt, default_branch, f"{workdir_name}/{sname}")
-            sub_ctxs.append(
-                {
-                    "name": sname,
-                    "repo_path": spath,
-                    "worktree": wt,
-                    "branch": branch,
-                    "base_ref": base_ref,
-                }
+        # One shared name for every sub-repo, chosen under an umbrella lock so
+        # concurrent same-title cards serialize here and the second gets the
+        # numeric suffix. The key is distinct from the per-sub-repo keys (which
+        # are acquired inside) to keep the locks non-reentrant-safe.
+        with _repo_lock(f"{workdir_name}::umbrella"):
+            shared_branch = _unique_branch_name(
+                [spath for _sname, spath in repo_list], slug
             )
+            existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
+            umbrella = (
+                existing[0]
+                if existing and existing[0].is_dir()
+                else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+            )
+            umbrella.mkdir(parents=True, exist_ok=True)
+            sub_ctxs = []
+            for sname, spath in repo_list:
+                wt = umbrella / sname
+                branch, base_ref = _ensure_git_worktree(
+                    spath, wt, shared_branch, f"{workdir_name}/{sname}"
+                )
+                sub_ctxs.append(
+                    {
+                        "name": sname,
+                        "repo_path": spath,
+                        "worktree": wt,
+                        "branch": branch,
+                        "base_ref": base_ref,
+                    }
+                )
         return umbrella, {
             "name": workdir_name,
             "repo_path": repo_list[0][1].parent,
-            "branch": default_branch,
-            "base_ref": sub_ctxs[0]["base_ref"],
+            "branch": sub_ctxs[0]["branch"] if sub_ctxs else shared_branch,
+            "base_ref": (
+                sub_ctxs[0]["base_ref"] if sub_ctxs else _default_base_ref(repo_list[0][1])
+            ),
             "mode": runtime.WORKTREE_LABEL,
             "multi_repo": True,
             "repos": sub_ctxs,
@@ -416,23 +445,43 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
                     },
                     None,
                 )
-            default_branch = _unique_branch_name([spath for _sname, spath in repo_list], slug)
-            sub_ctxs = [
-                {
-                    "name": sname,
-                    "repo_path": spath,
-                    "worktree": umbrella / sname,
-                    "branch": default_branch,
-                    "base_ref": _default_base_ref(spath),
-                }
-                for sname, spath in repo_list
-            ]
+            # An existing umbrella already has checked-out branches (possibly
+            # legacy `kanban/<id-tail>-...`); report those. Only a brand-new
+            # umbrella needs the computed slug.
+            fallback = (
+                ""
+                if existing and existing[0].is_dir()
+                else _unique_branch_name([spath for _sname, spath in repo_list], slug)
+            )
+            sub_ctxs = []
+            for sname, spath in repo_list:
+                wt = umbrella / sname
+                branch = (
+                    git(wt, "rev-parse", "--abbrev-ref", "HEAD")
+                    if (wt / ".git").exists()
+                    else ""
+                )
+                if not branch:
+                    if not fallback:
+                        fallback = _unique_branch_name(
+                            [spath_ for _sname_, spath_ in repo_list], slug
+                        )
+                    branch = fallback
+                sub_ctxs.append(
+                    {
+                        "name": sname,
+                        "repo_path": spath,
+                        "worktree": wt,
+                        "branch": branch,
+                        "base_ref": _default_base_ref(spath),
+                    }
+                )
             return (
                 umbrella,
                 {
                     "name": workdir_name,
                     "repo_path": repo_list[0][1].parent,
-                    "branch": default_branch,
+                    "branch": sub_ctxs[0]["branch"] if sub_ctxs else fallback,
                     "base_ref": sub_ctxs[0]["base_ref"],
                     "mode": runtime.WORKTREE_LABEL,
                     "multi_repo": True,

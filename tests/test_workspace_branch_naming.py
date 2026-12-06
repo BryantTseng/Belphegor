@@ -100,19 +100,94 @@ class TestSlugBranchNaming(unittest.TestCase):
         self.assertEqual(ctx2["branch"], "cross-fix-2")
         self.assertEqual([r["branch"] for r in ctx2["repos"]], ["cross-fix-2", "cross-fix-2"])
 
-    def test_pr_candidates_recognize_slug_and_legacy_branches(self):
-        repo = self.repos_root / "repo-task-019383abc123-wtf-is-dirty"
-        _init_git_repo(repo)
-        for branch in ("wtf-is-dirty", "wtf-is-dirty-2", "wtf-is-dirty-extra", "kanban/abc123-old"):
+    def test_multi_repo_reuses_legacy_branch_in_ctx_and_preview(self):
+        _init_git_repo(self.repos_root / "suite" / "api")
+        _init_git_repo(self.repos_root / "suite" / "web")
+        task_id = "019383000020"
+        umbrella = self.tasks_root / f"suite-task-{task_id}-legacy-title"
+        umbrella.mkdir(parents=True)
+        legacy = "kanban/000020-legacy"
+        for name in ("api", "web"):
+            source = self.repos_root / "suite" / name
             subprocess.run(
-                ["git", "-C", str(repo), "branch", branch],
+                ["git", "-C", str(source), "branch", legacy],
                 check=True,
                 capture_output=True,
             )
-        self.assertEqual(
-            set(pr_links._expected_task_branches(repo, "019383abc123")),
-            {"wtf-is-dirty", "wtf-is-dirty-2", "kanban/abc123-old"},
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(source),
+                    "worktree",
+                    "add",
+                    str(umbrella / name),
+                    legacy,
+                ],
+                check=True,
+                capture_output=True,
+            )
+
+        task = Task(id=task_id, title="Legacy title", project_name="suite")
+        cwd, ctx = workspace.ensure_task_workspace(task)
+        self.assertEqual(cwd, umbrella)
+        self.assertEqual(ctx["branch"], legacy)
+        self.assertEqual([r["branch"] for r in ctx["repos"]], [legacy, legacy])
+        self.assertEqual(_current_branch(cwd / "api"), legacy)
+
+        _pcwd, preview_ctx, warning = workspace.preview_workspace(task)
+        self.assertIsNone(warning)
+        self.assertEqual(preview_ctx["branch"], legacy)
+        self.assertEqual([r["branch"] for r in preview_ctx["repos"]], [legacy, legacy])
+
+    def test_preview_of_a_fresh_multi_repo_reports_the_slug(self):
+        _init_git_repo(self.repos_root / "suite" / "api")
+        _init_git_repo(self.repos_root / "suite" / "web")
+
+        task = Task(id="019383000021", title="Fresh suite", project_name="suite")
+        cwd, ctx, warning = workspace.preview_workspace(task)
+
+        self.assertIsNone(warning)
+        self.assertEqual(ctx["branch"], "fresh-suite")
+        self.assertEqual([r["branch"] for r in ctx["repos"]], ["fresh-suite", "fresh-suite"])
+        self.assertFalse(cwd.exists())
+
+    def test_pr_candidates_only_match_this_cards_worktrees(self):
+        task_id = "019383abc123"
+        repo = self.repos_root / f"repo-task-{task_id}-wtf-is-dirty"
+        _init_git_repo(repo)
+        subprocess.run(
+            ["git", "-C", str(repo), "checkout", "-q", "-b", "wtf-is-dirty"],
+            check=True,
+            capture_output=True,
         )
+        # A different card with the same title owns the -2 branch.
+        other = self.repos_root / "repo-task-999999999999-wtf-is-dirty"
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "wtf-is-dirty-2",
+                str(other),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), "branch", "kanban/abc123-old"],
+            check=True,
+            capture_output=True,
+        )
+
+        branches = pr_links._expected_task_branches(repo, task_id)
+
+        self.assertEqual(set(branches), {"wtf-is-dirty", "kanban/abc123-old"})
+        self.assertNotIn("wtf-is-dirty-2", branches)
 
 
 if __name__ == "__main__":
