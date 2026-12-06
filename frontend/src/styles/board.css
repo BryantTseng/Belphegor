@@ -1648,6 +1648,50 @@ body[data-page="kanban"] main {
   height: auto;
   border-radius: 6px;
 }
+/* Comment action pills: report/approval/proceed links inside a comment bubble are
+ * actions, not prose, so they match the blue .kb-report-btn drawer action. Scoped to
+ * .kb-comment-body so report pages and other markdown keep plain links. */
+.kb-comment-body .kb-markdown a[href*="/report?"],
+.kb-comment-body .kb-markdown a[href*="/access?"],
+.kb-comment-body .kb-markdown a[href*="/proceed?"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid #58a6ff;
+  background: #1f6feb;
+  color: #fff;
+  font-weight: 600;
+  line-height: 1.5;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.kb-comment-body .kb-markdown a[href*="/report?"]:hover,
+.kb-comment-body .kb-markdown a[href*="/access?"]:hover,
+.kb-comment-body .kb-markdown a[href*="/proceed?"]:hover {
+  background: #2f81f7;
+  border-color: #79c0ff;
+  color: #fff;
+}
+.kb-comment-body .kb-markdown a[href*="/report?"]:focus-visible,
+.kb-comment-body .kb-markdown a[href*="/access?"]:focus-visible,
+.kb-comment-body .kb-markdown a[href*="/proceed?"]:focus-visible {
+  outline: 2px solid #79c0ff;
+  outline-offset: 2px;
+}
+/* Deny is destructive: keep the pill shape but drop the filled blue. */
+.kb-comment-body .kb-markdown a[href*="a=deny"] {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--muted);
+}
+.kb-comment-body .kb-markdown a[href*="a=deny"]:hover {
+  background: rgba(248, 81, 73, 0.12);
+  border-color: rgba(248, 81, 73, 0.55);
+  color: var(--text);
+}
 
 /* Comments */
 .kb-comments {
