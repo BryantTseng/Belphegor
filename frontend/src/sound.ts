@@ -64,10 +64,12 @@ export function unlockAudio(): void {
 }
 
 /**
- * Unlock audio on the first real user gesture. Listeners use the capture phase
- * so the context is ready before any card interaction handler runs, and detach
- * themselves after firing. Idempotent: repeat calls share one listener set, and
- * the returned cleanup is safe even when no gesture ever happens.
+ * Unlock audio on the first real user gesture: a pointerdown, keydown,
+ * touchstart or click (assistive technology and programmatic activation may
+ * dispatch only a click). Listeners use the capture phase so the context is
+ * ready before any card interaction handler runs, and detach themselves after
+ * firing. Idempotent: repeat calls share one listener set, and the returned
+ * cleanup is safe even when no gesture ever happens.
  */
 export function installAudioUnlock(): () => void {
   if (typeof window === "undefined") return () => {};
@@ -78,6 +80,7 @@ export function installAudioUnlock(): () => void {
       target.removeEventListener("pointerdown", onGesture, true);
       target.removeEventListener("keydown", onGesture, true);
       target.removeEventListener("touchstart", onGesture, true);
+      target.removeEventListener("click", onGesture, true);
       if (detachAudioUnlock === detach) detachAudioUnlock = null;
     }
 
@@ -89,6 +92,7 @@ export function installAudioUnlock(): () => void {
     target.addEventListener("pointerdown", onGesture, true);
     target.addEventListener("keydown", onGesture, true);
     target.addEventListener("touchstart", onGesture, true);
+    target.addEventListener("click", onGesture, true);
     detachAudioUnlock = detach;
   }
   return () => {
