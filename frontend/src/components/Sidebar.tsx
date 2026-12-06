@@ -73,13 +73,6 @@ export function Sidebar({
       {open ? <div className="kb-sidebar-backdrop" onMouseDown={onClose} aria-hidden="true" /> : null}
       <aside className={`kb-sidebar${open ? " kb-sidebar-open" : ""}`} aria-label="Boards and views">
         <div className="kb-sidebar-head">
-          <div className="kb-brand">
-            <span className="kb-brand-mark" aria-hidden="true">B</span>
-            <span className="kb-brand-text">
-              <strong>belphegor</strong>
-              <span>Boards</span>
-            </span>
-          </div>
           <button
             type="button"
             className="kb-btn kb-btn-ghost kb-sidebar-close"
