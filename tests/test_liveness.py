@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb_agent import activity, jobs, kanban, lifecycle, liveness, run_events, runtime  # noqa: E402
+from belphegor import activity, jobs, kanban, lifecycle, liveness, run_events, runtime  # noqa: E402
 
 
 class _FakeBoard:

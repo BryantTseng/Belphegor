@@ -29,12 +29,22 @@ class TestSkillsResolution(unittest.TestCase):
         self.assertEqual(pack.names(), skills_pack.CORE_SKILLS)
         self.assertEqual(
             set(pack.names()),
-            {"kb-agent", "kb-investigation", "kb-verification", "kb-diagram"},
+            {"belphegor", "kb-investigation", "kb-verification", "kb-diagram"},
         )
         self.assertEqual(pack.version, "1")
         self.assertEqual(pack.root, ROOT / "skills")
         self.assertEqual(skills_pack.skills_dir(pack), ROOT / "skills")
         self.assertEqual(skills_pack.skills_dir(None), ROOT / "skills")
+        # The board skill itself is renamed; the remaining core skills keep
+        # their historical names.
+        self.assertEqual(pack.names()[0], "belphegor")
+        board_skill = pack.get("belphegor")
+        assert board_skill is not None
+        self.assertEqual(board_skill.path, ROOT / "skills" / "belphegor")
+        self.assertTrue((board_skill.path / "SKILL.md").is_file())
+        self.assertTrue(
+            (board_skill.path / "scripts" / "belphegor.py").is_file()
+        )
 
     def test_enabled_values(self):
         self.assertTrue(skills_pack.enabled({}))
@@ -102,7 +112,7 @@ class TestSkillsResolution(unittest.TestCase):
         pack = skills_pack.resolve()
         self.assertEqual(
             skills_pack.describe(pack),
-            "kb-agent@1, kb-investigation@1, kb-verification@1, kb-diagram@1",
+            "belphegor@1, kb-investigation@1, kb-verification@1, kb-diagram@1",
         )
         self.assertEqual(skills_pack.describe(None), "")
 
@@ -125,7 +135,7 @@ class TestOpencodeConfig(unittest.TestCase):
         self.assertEqual(cfg["agents"], {"k": 1})
 
     def test_dict_shape_and_dedupe(self):
-        existing = str(self.pack.get("kb-agent").path.resolve())  # type: ignore[union-attr]
+        existing = str(self.pack.get("belphegor").path.resolve())  # type: ignore[union-attr]
         base = {"skills": {"paths": ["/base", existing]}}
         cfg = skills_pack.opencode_config(self.pack, base)
         paths = cfg["skills"]["paths"]

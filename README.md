@@ -1,19 +1,20 @@
 # Belphegor (Planka v2 ↔ Headless `agy` / `claude`)
 
 **Belphegor** — formerly **kb-agent** (and `kanban-bridge`) — is a standalone repository
-([BryantTseng/kanban-agent](https://github.com/BryantTseng/kanban-agent)) that bridges a
+([BryantTseng/Belphegor](https://github.com/BryantTseng/Belphegor)) that bridges a
 self-hosted **Planka v2** kanban board to headless **`agy --sandbox`**, **Claude Code
 (`claude`)**, or **OpenCode** sessions, with pluggable `BoardProvider` and `AgentProvider`
 interfaces so you can swap boards (e.g. Trello, Linear) or agent runtimes without touching the
-orchestrator. The package used to live in `dotfiles/kanban-bridge`; `migrate.sh` upgrades an
-existing install in place.
+orchestrator. The package used to live in `dotfiles/kanban-bridge`; `migrate.sh` upgrades such an
+install to the intermediate `kb-agent` names and then hands off to
+`migrate_to_belphegor.sh`, which finishes the Belphegor rename.
 
-> **Rename status:** Phase 1 renames the user-visible brand and the `BELPHEGOR_*`
-> environment/settings keys (legacy `KB_*` keys are still read as a fallback). Technical
-> identifiers keep their current names until Phase 2: the `kb_agent/` package, the
-> `~/.config/kb-agent`, `~/.local/share/kb-agent`, and `~/workspace/kb-agent` paths, the
-> `kb-agent.service` unit, the `kb-agent:latest` image, the `kb-agent` skill id, `bridge.py`,
-> and the `kanban/` branch prefix.
+> **Rename status:** Phase 2 is complete: the `belphegor/` package, the `~/.config/belphegor`,
+> `~/.local/share/belphegor`, and `~/workspace/belphegor` paths, the `belphegor.service` unit,
+> the `belphegor:latest` image, and the `belphegor` core skill all use the new name. The
+> compatibility surface keeps `bridge.py`, the `[bridge]` config section/logger, the `kanban/`
+> branch prefix, `PLANKA_*` keys, `KB_*` env fallbacks, and legacy config-file fallbacks.
+> Upgrading from the old `kb-agent` names? Run `./migrate_to_belphegor.sh` (see below).
 
 ---
 
@@ -22,7 +23,7 @@ existing install in place.
 - **Live Board UI:** Self-hosted Planka v2 at `BELPHEGOR_PUBLIC_URL/board` (default `http://localhost:8787/board`), proxied by the bridge from the same host and port as the console, backed by PostgreSQL 16 with real-time WebSocket auto-refresh (no manual page reloads).
 - **Multi-Page Console:** A stdlib-only web console served from the same host/port as Planka, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Overview** (`/` — status + stat cards), **Board** (`/kanban` — native React kanban board), **Workspaces** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — all non-secret settings), **Prompts** (`/prompts` — hot-editable agent prompts + per-card extras), and **Logs** (`/logs`). The legacy `/ui` route still serves the Overview page, and pages read slimmer per-page JSON endpoints (`/api/status`, `/api/kanban/*`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/settings/meta`, `/api/prompts`, `/api/logs`) instead of one over-fetching `/api/status`. Console pages need no build step or third-party deps; the native board ships prebuilt.
 - **Console Task Monitoring:** The **Tasks** page (`/tasks`) lists the tasks root (`BELPHEGOR_TASKS_ROOT`) with per-directory and total sizes plus modified times, and provides **Delete** / **Delete All Task Directories** buttons (directories owned by an active run are protected; deletion is permanent).
-- **Console Settings (`/settings`):** The Settings page is schema-driven and covers every non-secret Belphegor setting: runtime limits/notifications, provider/model fallback stacks, access tools, paths, containers/proxy, core skills, and pricing/catalog overrides. Per-field **restart required** badges plus **Save Settings** / **Save & Restart Bridge** make it clear what needs a restart. Secrets are status-only (**Set** / **Not set**): they are never displayed or written by the console; only their presence is checked. Lockout-risk values (port/bind/public URL) and board/label/column names are read-only; edit `~/.config/kb-agent/config.toml` and restart to change them.
+- **Console Settings (`/settings`):** The Settings page is schema-driven and covers every non-secret Belphegor setting: runtime limits/notifications, provider/model fallback stacks, access tools, paths, containers/proxy, core skills, and pricing/catalog overrides. Per-field **restart required** badges plus **Save Settings** / **Save & Restart Bridge** make it clear what needs a restart. Secrets are status-only (**Set** / **Not set**): they are never displayed or written by the console; only their presence is checked. Lockout-risk values (port/bind/public URL) and board/label/column names are read-only; edit `~/.config/belphegor/config.toml` and restart to change them.
 
 ### Native Board (`/kanban`)
 
@@ -38,7 +39,7 @@ Comments render **newest first** (the API still stores them oldest → newest), 
 
 The **Prompts** page (`/prompts`) lists every prompt unit the bridge sends to an agent, grouped as **Agent** system instructions (identity, workspace, limits, plan-first, orchestrator, access, checklist, attachments, report, status), the **Task** prompt (header + comments intro), and **Roles** (auditor instructions + new-card intake). Each unit can be edited in place: saved edits are re-read on every run, so they apply to future sessions immediately — no bridge restart. Overrides apply to resume comments too, because resume runs render the editable `task.comments` intro. Use the `{{placeholder}}` chips shown for a unit; unknown placeholders are rejected. **Reset to default** restores one unit and **Reset all overrides** restores every unit. A read-only preview assembles the new-session system + task + provider-wrapped prompt for a card id (or a synthetic example when left blank) without posting or creating anything; resume runs contain only new comments, and inbound attachments / container workdir mapping are not previewed. **Per-card instructions** add extra text to one card's system prompt (blank text deletes the entry).
 
-Overrides live in `prompt-overrides.json` in the state directory (`BELPHEGOR_STATE_ROOT`, default `~/.local/share/kb-agent/`), written atomically with `0600` permissions; override the path with `BELPHEGOR_PROMPTS_FILE`. A corrupt or missing file falls back to the built-in defaults. The fixed `### ⚙️ Configure this run` intake heading and the `STATUS:` parsing contract remain structural and cannot be removed (the status unit is editable but must keep the lines the bridge parses).
+Overrides live in `prompt-overrides.json` in the state directory (`BELPHEGOR_STATE_ROOT`, default `~/.local/share/belphegor/`), written atomically with `0600` permissions; override the path with `BELPHEGOR_PROMPTS_FILE`. A corrupt or missing file falls back to the built-in defaults. The fixed `### ⚙️ Configure this run` intake heading and the `STATUS:` parsing contract remain structural and cannot be removed (the status unit is editable but must keep the lines the bridge parses).
 - **Trigger:** Applying the configured trigger label (`BELPHEGOR_TRIGGER_LABEL`, default `agy` — or `claude`) to any open card outside **Backlog** starts a headless `agy --sandbox` or `claude` session in `~/workspace/kanban-tasks/task-<id>-<slug>/`.
 - **Session Persistence:** The session/conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->` (`agy-session` or `claude-session`), keeping Planka's label picker clean. Every human comment on the card resumes that exact session.
 - **Bot User:** Card moves, live checklist updates, labels, attachments, and replies are performed as a dedicated Planka `boardUser` (`BOT_USERNAME`, board `editor` role) so Planka's **Actions** feed cleanly separates bot updates from your manual drags/edits.
@@ -61,29 +62,29 @@ Overrides live in `prompt-overrides.json` in the state directory (`BELPHEGOR_STA
   - **Inbound (Planka → Agent):** Before every run, any files/images attached to the card are downloaded into `<task-dir>/.kanban-attachments/` (excluded from git via `.git/info/exclude`) and listed in the prompt so the agent can inspect screenshots, PDFs, or logs directly.
   - **Outbound (Agent → Planka):** When you ask the agent to generate an image, diagram, or file, it emits `ATTACH: <path>` (or `ATTACH: <path> | <title>`) before `STATUS:`, and the bridge uploads the file directly onto the card as **`Agy`** (validating workspace/session boundaries and blocking sensitive files like `.env` / `*.pem`).
 - **Pre-Run Intake (`⚙️ Configure this run` — 0 tokens):** Every card is **`plan-first` + `orchestrator`** — both labels are attached to every card and cannot be turned off (the old `direct` / `just-do-it` fast paths are deprecated and ignored). The workspace is inferred from the board (a repo board → isolated `worktree`; a general board → standalone `scratch`), so most cards start immediately. The bridge posts a signed 1-click setup form link (`http://localhost:8787/setup?...`) on the card and parks it in **Need Action** only when the workspace is truly unknowable; the setup form only changes the repo/workspace and never changes the mode. The bridge (not the agent) enforces the mode before every run.
-- **Git Tracking & Isolated Repos (`~/workspace/kb-agent/repos/`):**
+- **Git Tracking & Isolated Repos (`~/workspace/belphegor/repos/`):**
   - **Standalone scratch cards (`scratch`):** Each card gets its own git repo in `~/workspace/kanban-tasks/task-<id>-<slug>/` (one commit per run).
-  - **Repo worktree cards (`repo:<name>` + `worktree`):** Clone repos the bridge should work on into `~/workspace/kb-agent/repos/<name>` (keeping your personal `~/workspace` untouched). The bridge auto-discovers `kb-agent/repos/*/.git` and creates an isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on a fresh feature branch `kanban/<id-tail>-<slug>` branched from `origin/main`, so concurrent cards never collide.
-  - **Legacy in-place cards (`repo:<name>` + `in-place`):** No longer offered by intake or the CLI, but existing cards labeled `in-place` still resolve and run directly inside `~/workspace/kb-agent/repos/<name>`.
+  - **Repo worktree cards (`repo:<name>` + `worktree`):** Clone repos the bridge should work on into `~/workspace/belphegor/repos/<name>` (keeping your personal `~/workspace` untouched). The bridge auto-discovers `~/workspace/belphegor/repos/*/.git` and creates an isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on a fresh feature branch `kanban/<id-tail>-<slug>` branched from `origin/main`, so concurrent cards never collide.
+  - **Legacy in-place cards (`repo:<name>` + `in-place`):** No longer offered by intake or the CLI, but existing cards labeled `in-place` still resolve and run directly inside `~/workspace/belphegor/repos/<name>`.
   - Both repo modes defer to the repo's `AGENTS.md` (e.g., Dev Worker + Mandatory Reviewer Gate swarm), let the agent make clean PR commits, share `CARGO_TARGET_DIR` for fast Rust builds, and diff against `merge-base origin/main HEAD` during a manual audit.
 - **Plan-First Spec Gate (mandatory):** Every card runs **`plan-first`** — the **bridge** enforces it before each run, and the orchestrator agent never chooses plan vs implement. While plan-first is active the agent explores the codebase, writes a design spec, and asks numbered clarifying questions on the card without touching production code. Only an explicit approval unlocks implementation: `do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement` (the Q&A **Do it** button posts `do it`). Approval is recorded in the run journal and does **not** swap any label — `plan-first` + `orchestrator` stay attached. Bare answers like `ok`, `yes`, `sounds good`, `ship it`, or `approved` are Q&A answers, **not** approval, and never unlock implementation; the gate only reads the latest genuine user comment, so an older `do it` cannot override a newer comment. `direct` and `just-do-it` are deprecated and ignored.
-- **Orchestrator Mode (mandatory):** Every card runs its agent as a **Coordinator** that delegates coding, debugging, and review to subagents (`Agent` in Claude Code; `swarm` / `invoke_subagent` in Agy; the `subagent` tool with its `general` / `explore` subagents in OpenCode) instead of editing production code directly. The orchestrator **never edits files itself — no production code, tests, docs, config, or commits.** It fans out adaptively: 2-4 parallel implementation children when the task spans 3+ files or 2+ modules and has at least two independent workstreams, but a single child for small (1-2 file) or tightly coupled tasks. It partitions work with one writer per file, reserves shared/hot files for a dedicated integrator child that also makes the commit (the orchestrator stays non-editing), and gates the result through one aggregated read-only reviewer pass (per-workstream verdicts plus one aggregate verdict, max two fix rounds). If subagents are unavailable or fail to start, the orchestrator stops and reports the task as blocked (`NEEDS_INPUT`) with the exact gap; it never edits directly as a fallback. This helps wall-clock time on independent modules but not on small or tightly coupled changes. `direct` / `just-do-it` are deprecated and ignored — they no longer change the mode or turn the orchestrator off. On `agy`, orchestrator mode automatically switches to `gemini-pro-orchestrator-neon` by default (override or set for `claude` via `BELPHEGOR_ORCHESTRATOR_MODEL` in `~/.config/kb-agent/config.toml`).
+- **Orchestrator Mode (mandatory):** Every card runs its agent as a **Coordinator** that delegates coding, debugging, and review to subagents (`Agent` in Claude Code; `swarm` / `invoke_subagent` in Agy; the `subagent` tool with its `general` / `explore` subagents in OpenCode) instead of editing production code directly. The orchestrator **never edits files itself — no production code, tests, docs, config, or commits.** It fans out adaptively: 2-4 parallel implementation children when the task spans 3+ files or 2+ modules and has at least two independent workstreams, but a single child for small (1-2 file) or tightly coupled tasks. It partitions work with one writer per file, reserves shared/hot files for a dedicated integrator child that also makes the commit (the orchestrator stays non-editing), and gates the result through one aggregated read-only reviewer pass (per-workstream verdicts plus one aggregate verdict, max two fix rounds). If subagents are unavailable or fail to start, the orchestrator stops and reports the task as blocked (`NEEDS_INPUT`) with the exact gap; it never edits directly as a fallback. This helps wall-clock time on independent modules but not on small or tightly coupled changes. `direct` / `just-do-it` are deprecated and ignored — they no longer change the mode or turn the orchestrator off. On `agy`, orchestrator mode automatically switches to `gemini-pro-orchestrator-neon` by default (override or set for `claude` via `BELPHEGOR_ORCHESTRATOR_MODEL` in `~/.config/belphegor/config.toml`).
 - **Reviewer Subagent Model (`BELPHEGOR_REVIEWER_MODEL`):** The **Settings** page exposes a read-only reviewer picker (all providers). OpenCode pins a dedicated `reviewer` subagent and falls back to `BELPHEGOR_WORKER_MODEL` when unset. Claude Code defines the reviewer natively via its `--agents` CLI flag; Agy passes the reviewer model as a prompt hint only (no dedicated subagent definition). The reviewer verifies diffs and test results inside normal task turns — unlike the **Auditor**, which is a separate, manually triggered whole-run audit started from the drawer's **🔍 Audit** button (or **🔍 Run Audit** in the report panel).
 - **Long Runs & Skills:** Default `BELPHEGOR_RUN_TIMEOUT=3600` (60 min) with slash-commands/skills enabled by default so heavy Rust builds, ephemeral Docker Postgres integration tests, and multi-agent swarm reviews finish cleanly.
 - **Explicit Access Grants:** The agent never gets `gh`, AWS, or Azure credentials by default. It requests them with `ACCESS_REQUEST: <items>`, and the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served on `http://localhost:8787/access?...`. Approving attaches `access:<item>` and injects credentials for the run (`aws-elevated:*` is removed after one run).
 - **Board as Source of Truth:** On startup and every 60 seconds, the bridge reconciles all `agy`-labelled cards, recovers interrupted placeholders, and catches any comments posted while offline.
-- **Auto-Reload & Graceful Stop:** Editing `VERSION`, `bridge.py`, `ui.py`, `report_ui.py`, `settings_schema.py`, `version.py`, `kb_agent/**/*.py`, `providers/*.py`, `tools/*.py`, `console/**/*.py`, `report/*.py`, or `ui_backend/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
+- **Auto-Reload & Graceful Stop:** Editing `VERSION`, `bridge.py`, `ui.py`, `report_ui.py`, `settings_schema.py`, `version.py`, `belphegor/**/*.py`, `providers/*.py`, `tools/*.py`, `console/**/*.py`, `report/*.py`, or `ui_backend/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
 
 ---
 
 ## Directory Layout
 
 ```text
-kb-agent/
+belphegor/
 ├── README.md                 # This setup plan & runbook
 ├── AGENTS.md                 # Operational guardrails (symlinked as CLAUDE.md & GEMINI.md)
 ├── bridge.py                 # Thin uv PEP 723 entrypoint + compat re-exports
-├── kb_agent/                 # Extracted implementation package
+├── belphegor/                # Extracted implementation package
 │   ├── runtime.py            # Config snapshot + mutable process state
 │   ├── task_model.py         # Task/session classification helpers
 │   ├── workspace.py          # Repo discovery, git, task workspaces/worktrees
@@ -136,22 +137,23 @@ kb-agent/
 │   ├── claude.py             # Claude Code provider (Docker+auth-proxy or host mode) + auditor
 │   └── opencode.py           # OpenCode provider + read-only auditor
 ├── agent/
-│   └── Dockerfile            # Isolated container image for Claude Code (`kb-agent:latest`, optional `ca-bundle.pem`)
+│   └── Dockerfile            # Isolated container image for Claude Code (`belphegor:latest`, optional `ca-bundle.pem`)
 ├── skills/
-│   └── kb-agent/             # Agent skill: SKILL.md + scripts/kb-agent.py board CLI
+│   └── belphegor/            # Agent skill: SKILL.md + scripts/belphegor.py board CLI
 ├── planka_stack.py           # Single source of Planka config; starts Planka & provisions board, bot, lists, labels
 ├── planka/
 │   └── docker-compose.yml    # Planka v2 + PostgreSQL 16 (127.0.0.1 only, --net=host)
 ├── tests/                    # Fast isolated unit tests (providers, console, tools, migrate_env)
-├── kb-agent.service          # systemd user service unit
+├── belphegor.service         # systemd user service unit
 ├── run.sh                    # Standalone runner (alternative to systemd)
 ├── install.sh                # Idempotent fresh-install bootstrap
-├── migrate.sh                # Upgrade an existing kanban-bridge install
-├── migrate_env.py            # Env-file rewriter used by migrate.sh (BRIDGE_* -> KB_*)
-├── migrate_env_prefix.py     # Env-file rewriter used by migrate.sh (KB_* -> BELPHEGOR_*)
+├── migrate.sh                # Upgrade kanban-bridge -> intermediate kb-agent (then hand off)
+├── migrate_to_belphegor.sh   # Rename an existing kb-agent install to Belphegor
+├── migrate_env.py            # Env-file rewriter used by the migration scripts (BRIDGE_* -> KB_*)
+├── migrate_env_prefix.py     # Env-file rewriter used by the migration scripts (KB_* -> BELPHEGOR_*)
 ├── migrate_to_toml.py        # Explicit env -> config.toml converter (install/migrate)
 ├── config.py                 # TOML config loader/writer (secrets, flat env view)
-├── config.example.toml       # Sectioned template for ~/.config/kb-agent/config.toml
+├── config.example.toml       # Sectioned template for ~/.config/belphegor/config.toml
 ├── planka.env                # Generated runtime env for Docker Compose (not edited)
 └── .gitignore                # venv, bytecode, cloned repos, image CA bundle, Planka .env
 ```
@@ -163,7 +165,7 @@ kb-agent/
 ### Prerequisites
 - Linux (tested on EndeavourOS / Arch with COSMIC desktop)
 - `docker` + `docker compose`, `uv`, `agy` (authenticated), `git`, `python3 (3.11+)`, `openssl`, `notify-send`
-- Optional CLIs for approved access grants: `gh`, `aws`, `az`. Each access tool lives in `tools/<name>.py`; set `BELPHEGOR_TOOLS` in `~/.config/kb-agent/config.toml` to limit which ones this machine offers (unset = all available).
+- Optional CLIs for approved access grants: `gh`, `aws`, `az`. Each access tool lives in `tools/<name>.py`; set `BELPHEGOR_TOOLS` in `~/.config/belphegor/config.toml` to limit which ones this machine offers (unset = all available).
 
 ### Step 1 — Rootless Docker Host Loopback (if using Rootless Docker)
 On rootless Docker (`rootlesskit`), `planka` runs with `network_mode: host` (bound strictly to `HOST=127.0.0.1` and `PORT=3000`) so it can POST webhooks to `http://127.0.0.1:8787/planka` reliably even offline or across Wi-Fi changes.
@@ -179,17 +181,17 @@ systemctl --user restart docker.service
 
 ### Step 2 — Bootstrap (one config file)
 ```bash
-git clone git@github.com:BryantTseng/kanban-agent.git ~/workspace/kb-agent
-~/workspace/kb-agent/install.sh
+git clone https://github.com/BryantTseng/Belphegor.git ~/workspace/belphegor
+~/workspace/belphegor/install.sh
 ```
-This links `~/workspace/kb-agent` to the repository, creates `~/.config/kb-agent/config.toml`
+This links `~/workspace/belphegor` to the repository, creates `~/.config/belphegor/config.toml`
 from `config.example.toml` (`chmod 600` in a `700` dir), generates the secrets, installs and
-enables `kb-agent.service` (it does not start it), and links the bundled skill. Re-running it
-never overwrites existing values. If a legacy `~/.config/kb-agent/env` exists, `install.sh`
+enables `belphegor.service` (it does not start it), and links the bundled skill. Re-running it
+never overwrites existing values. If a legacy `~/.config/belphegor/env` exists, `install.sh`
 converts it with `migrate_to_toml.py` first.
 
 ### Step 3 — Configure
-Edit **`~/.config/kb-agent/config.toml`**. It is the only file you edit (sectioned TOML with
+Edit **`~/.config/belphegor/config.toml`**. It is the only file you edit (sectioned TOML with
 native types; the legacy `env` file is only a fallback):
 ```toml
 [runtime]
@@ -214,30 +216,30 @@ already exists.
 Planka itself listens only on `127.0.0.1:3000`. The bridge proxies `/board` (HTTP and WebSockets) to it, so you never need a second port.
 
 ### Step 3b — Skill (agent board CLI)
-The agent-facing skill ships in this repo at `skills/kb-agent/`: `SKILL.md` (board semantics and
-safety guardrails) plus `scripts/kb-agent.py` (the board CLI that reads `PLANKA_*` from
-`config.toml`, falling back to the legacy env file, and never prints secrets). `install.sh` links it into `~/.config/opencode/skills/kb-agent`,
-`~/.claude/skills/kb-agent`, and the workspace skill dirs when present, removing stale
-`kanban-bridge` links.
+The agent-facing skill ships in this repo at `skills/belphegor/`: `SKILL.md` (board semantics and
+safety guardrails) plus `scripts/belphegor.py` (the board CLI that reads `PLANKA_*` from
+`config.toml`, falling back to the legacy env file, and never prints secrets). `install.sh` links it into `~/.config/opencode/skills/belphegor`,
+`~/.claude/skills/belphegor`, and the workspace skill dirs when present, removing stale
+`kanban-bridge` and previous `kb-agent` links.
 
 Containerized Claude mounts this repo's `skills/` directory as a single read-only bind.
 `BELPHEGOR_SKILLS_DIR` is an explicit override: point it at another skills directory (for example
-a merged directory that adds project-specific skills next to `kb-agent`) and that directory
+a merged directory that adds project-specific skills next to `belphegor`) and that directory
 is mounted instead:
 
 ```bash
-mkdir -p ~/workspace/kb-agent/skills-merged
-ln -sfn ~/workspace/kb-agent/skills/kb-agent ~/workspace/kb-agent/skills-merged/kb-agent
-# BELPHEGOR_SKILLS_DIR=~/workspace/kb-agent/skills-merged
+mkdir -p ~/workspace/belphegor/skills-merged
+ln -sfn ~/workspace/belphegor/skills/belphegor ~/workspace/belphegor/skills-merged/belphegor
+# BELPHEGOR_SKILLS_DIR=~/workspace/belphegor/skills-merged
 ```
 
 ### Step 4 — Start the Bridge (starts & provisions Planka)
 ```bash
-systemctl --user start kb-agent.service
-systemctl --user status kb-agent.service
+systemctl --user start belphegor.service
+systemctl --user status belphegor.service
 curl -sf http://127.0.0.1:8787/health
 ```
-On startup the bridge runs `planka_stack.py`: it starts the `planka` + `planka-postgres` containers, waits for health, and idempotently creates the admin key, bot user, board, lists, and labels. The minted `PLANKA_API_KEY` and `PLANKA_BOT_API_KEY` are written back into `[secrets]` in `config.toml` (or to the legacy env file while it is the active fallback). To run only the Planka step: `python3 ~/workspace/kb-agent/planka_stack.py up`.
+On startup the bridge runs `planka_stack.py`: it starts the `planka` + `planka-postgres` containers, waits for health, and idempotently creates the admin key, bot user, board, lists, and labels. The minted `PLANKA_API_KEY` and `PLANKA_BOT_API_KEY` are written back into `[secrets]` in `config.toml` (or to the legacy env file while it is the active fallback). To run only the Planka step: `python3 ~/workspace/belphegor/planka_stack.py up`.
 
 
 Open **`[runtime] public_url` + `/board`** (default **http://localhost:8787/board**), open the board, create a card in **To-Do**, and attach the trigger label (`[board] trigger_label`).
@@ -247,7 +249,7 @@ Open **`[runtime] public_url` + `/board`** (default **http://localhost:8787/boar
 ## Migrating from kanban-bridge
 
 ```bash
-cd ~/workspace/kb-agent
+cd /path/to/Belphegor     # this repository checkout
 ./migrate.sh --dry-run     # preview, change nothing
 ./migrate.sh               # migrate, install, enable and start
 ```
@@ -258,7 +260,7 @@ Flags: `--dry-run` (preview), `--no-start` (install/enable but don't start), `--
 What it does, in order:
 
 - preflights Linux + systemd, `python3`, `curl`, a free port (or the old service holding it),
-  and that `kb-agent.service` is not already active;
+  and that the intermediate `kb-agent.service` is not already active;
 - stops the old `kanban-bridge.service` before touching config, so no run can rewrite the
   config files mid-migration;
 - moves `~/.config/kanban-bridge` to `~/.config/kb-agent` (or backs the old dir up with a
@@ -275,8 +277,15 @@ What it does, in order:
 - moves `~/.local/share/kanban-bridge` → `~/.local/share/kb-agent` and the old repos directory
   into `~/workspace/kb-agent/repos` when the destination is empty (these are **moved**, not
   backed up);
-- repoints/creates the compatibility symlinks, runs `install.sh`, starts `kb-agent.service`
-  unless `--no-start`, and polls `/health` for up to 60 s.
+- repoints/creates the compatibility symlinks, then runs `install.sh` with
+  `BELPHEGOR_ALLOW_LEGACY_CONFIG=1` (its explicit opt-in: a plain `./install.sh` still refuses to
+  run over a legacy config and points at `./migrate_to_belphegor.sh`), starts the current
+  `belphegor.service` unless `--no-start`, and polls `/health` for up to 60 s.
+
+This first upgrade lands on the previous `kb-agent` config/state paths but already installs the
+current `belphegor.service`. Run `./migrate_to_belphegor.sh` afterwards to finish the rename
+(next section): it stops the intermediate `belphegor.service`, moves the config/state/workspace,
+and restarts it.
 
 It never prints env values and never stops or restarts Planka.
 
@@ -291,15 +300,58 @@ restore that instead. If both config dirs existed before migration, a
 move them back if needed. The old unit file was deleted; re-install it from your previous
 dotfiles checkout and re-enable `kanban-bridge.service`.
 
+## Migrating from kb-agent
+
+```bash
+cd /path/to/Belphegor     # this repository checkout
+./migrate_to_belphegor.sh --dry-run     # preview, change nothing
+./migrate_to_belphegor.sh               # migrate, install, enable and start
+```
+
+Flags: `--dry-run` (preview), `--no-start` (install/enable but don't start), `--build-image`
+(also build the `belphegor:latest` image with `BELPHEGOR_CONTAINER_CLI`).
+
+What it does, in order:
+
+- preflights Linux + systemd, `python3`, `curl`, a free port (or the old service holding it),
+  and that `belphegor.service` is not already active — except in the normal
+  `migrate.sh` hand-off, where `belphegor.service` is running against the intermediate
+  `~/.config/kb-agent` config; that unit is stopped automatically and the migration continues;
+- stops `kb-agent.service` before touching config, so no run can rewrite the config files
+  mid-migration; the old unit is disabled and removed only after the rest succeeds;
+- moves `~/.config/kb-agent` to `~/.config/belphegor` (or backs the old dir up with a mode-`700`
+  timestamp when both exist), then leaves `~/.config/kb-agent` as a compatibility symlink;
+- atomically rewrites `~/.local/share/kb-agent` → `~/.local/share/belphegor`,
+  `~/workspace/kb-agent` → `~/workspace/belphegor`, and `kb-agent:latest` → `belphegor:latest`
+  inside `config.toml`, the legacy `env`, and `planka.env` (mode-`600` timestamped backups;
+  values are never printed), then runs `migrate_env_prefix.py` on an existing env file
+  (`KB_*` → `BELPHEGOR_*`);
+- moves `~/.local/share/kb-agent` → `~/.local/share/belphegor` (leaves the old directory in
+  place when both exist);
+- repoints `~/workspace/belphegor` at the repo, carries cloned repos over when the old
+  workspace was a real directory, and leaves `~/workspace/kb-agent` as a compatibility symlink;
+- disables and removes the old unit, runs `install.sh`, retags `kb-agent:latest` →
+  `belphegor:latest` when the old image exists (or builds it with `--build-image`), starts
+  `belphegor.service` unless `--no-start`, and polls `/health` for up to 60 s.
+
+It never prints config values and never stops or restarts Planka.
+
+**Rollback:** stop `belphegor.service`, reinstall the old unit from your previous checkout, and
+restore any `.bak.<timestamp>` files next to the migrated config. State and repos were **moved**
+(not backed up); move them back if needed.
+
 ## Legacy compatibility
 
 During and after migration these paths keep working:
 
-- `~/workspace/kanban-bridge` → symlink to `~/workspace/kb-agent`
-- `~/.config/kanban-bridge` → symlink to `~/.config/kb-agent`
+- `~/workspace/kanban-bridge` → symlink to `~/workspace/belphegor`
+- `~/.config/kanban-bridge` → symlink to `~/.config/belphegor`
+- `~/workspace/kb-agent` → symlink to `~/workspace/belphegor`
+- `~/.config/kb-agent` → symlink to `~/.config/belphegor`
 
-Old service/unit names (`kanban-bridge.service`) and `BRIDGE_*` keys are not supported after
-migration; `migrate.sh` rewrites the legacy env file and converts it to `config.toml` for you.
+Old service/unit names (`kanban-bridge.service`, `kb-agent.service`) are not supported after
+migration; the migration scripts rewrite the legacy config/env files, and `migrate_to_belphegor.sh`
+retags `kb-agent:latest` as `belphegor:latest`.
 
 ---
 
@@ -308,15 +360,15 @@ migration; `migrate.sh` rewrites the legacy env file and converts it to `config.
 ### Service Management (Linux `systemd` vs. macOS `run.sh`)
 - **Linux (`systemd` user service):**
   ```bash
-  systemctl --user status|restart|stop kb-agent
-  journalctl --user -u kb-agent -f
+  systemctl --user status|restart|stop belphegor
+  journalctl --user -u belphegor -f
   ```
 - **macOS (`run.sh`):**
   ```bash
-  ~/workspace/kb-agent/run.sh
+  ~/workspace/belphegor/run.sh
   ```
-  Set `[runtime] notify = "off"` in `~/.config/kb-agent/config.toml` to suppress desktop notifications.
-  Behind corporate TLS inspection (e.g. Netskope/Zscaler), place your PEM CA bundle at `~/workspace/kb-agent/agent/ca-bundle.pem` (gitignored) before building `kb-agent:latest`.
+  Set `[runtime] notify = "off"` in `~/.config/belphegor/config.toml` to suppress desktop notifications.
+  Behind corporate TLS inspection (e.g. Netskope/Zscaler), place your PEM CA bundle at `~/workspace/belphegor/agent/ca-bundle.pem` (gitignored) before building `belphegor:latest`.
 
 ### Versioning
 The root `VERSION` file is the intentional semver base and the only version file you edit. At runtime `version.py` appends git-derived build metadata — `0.1.0+build.<commit-count>.<short-sha>`, plus `.dirty` when tracked files have uncommitted changes — so the displayed version advances with every commit without rewriting `VERSION`. The value is exposed at `/health` and `/api/status`, shown in the console header, and surfaced as the read-only `BELPHEGOR_VERSION` setting. Set the `BELPHEGOR_VERSION_BUILD` **process environment variable** to `off` (also `0`/`false`/`no`) to display the plain base version; it is not a `config.toml` key because `version.py` is imported before the runtime copies config into the environment. A checkout without git (or with no commits) also falls back to the plain base. Bump the base through the CLI instead of editing by hand:
@@ -337,8 +389,8 @@ State lives in four places:
    ```
    Restore: `gunzip -c planka-YYYY-MM-DD.sql.gz | docker exec -i planka-postgres psql -U postgres -d planka`
 2. **Planka uploaded files:** Docker volumes `planka_attachments`, `planka_avatars`, `planka_backgrounds`, `planka_favicons`.
-3. **Task git repos & host audit logs:** `~/workspace/kanban-tasks/` and `~/.local/share/kb-agent/logs/`.
-4. **Secrets (back up encrypted only, e.g. `restic`/`borg`):** `~/.config/kb-agent/`.
+3. **Task git repos & host audit logs:** `~/workspace/kanban-tasks/` and `~/.local/share/belphegor/logs/`.
+4. **Secrets (back up encrypted only, e.g. `restic`/`borg`):** `~/.config/belphegor/`.
 
 ---
 
@@ -351,10 +403,10 @@ Containers never see your real `CLAUDE_OAUTH_TOKEN`; each run receives a per-run
 
 1. **Build the agent image:**
    ```bash
-   docker build -t kb-agent:latest ~/workspace/kb-agent/agent/
-   docker run --rm kb-agent:latest sh -c 'claude --version; gh --version; aws --version; az version'
+   docker build -t belphegor:latest ~/workspace/belphegor/agent/
+   docker run --rm belphegor:latest sh -c 'claude --version; gh --version; aws --version; az version'
    ```
-2. **Generate a Claude OAuth token** in your own terminal (`claude setup-token`) and add it to `~/.config/kb-agent/config.toml`:
+2. **Generate a Claude OAuth token** in your own terminal (`claude setup-token`) and add it to `~/.config/belphegor/config.toml`:
    ```toml
    [runtime]
    agent_provider = "claude"
@@ -375,7 +427,7 @@ Containers never see your real `CLAUDE_OAUTH_TOKEN`; each run receives a per-run
    ```
 3. **Restart the bridge:**
    ```bash
-   systemctl --user restart kb-agent.service
+   systemctl --user restart belphegor.service
    curl -sf http://127.0.0.1:8787/health   # -> {"ok": true, "board": "planka", "agent": "claude"}
    ```
 
@@ -394,7 +446,7 @@ Uses your local `claude` CLI login directly in `cwd` (stripping all bridge secre
 
 ## Core skills (default on)
 
-The core skill pack ships in-tree under `skills/` (`kb-agent`, `kb-investigation`,
+The core skill pack ships in-tree under `skills/` (`belphegor`, `kb-investigation`,
 `kb-verification`, `kb-diagram`). `BELPHEGOR_SKILLS` is the single switch:
 
 ```toml
@@ -416,7 +468,7 @@ skills (out of scope here). Check `GET /api/skills/status` for the active state.
 
 ```bash
 python3 -m unittest discover -s tests -q
-bash -n install.sh migrate.sh run.sh
+bash -n install.sh migrate.sh migrate_to_belphegor.sh run.sh
 python3 -m compileall -q .
 ```
 
@@ -426,5 +478,5 @@ The suite is offline-safe (no network, no live Planka/Docker calls).
 
 ## Adding New Providers Later
 
-- **New Board (`BoardProvider`):** Implement `providers/<board>.py`, register in `providers/__init__.py`, set `[runtime] board_provider = "<board>"` in `~/.config/kb-agent/config.toml`, and restart `kb-agent.service`.
-- **New Agent (`AgentProvider`):** Implement `providers/<agent>.py`, register in `providers/__init__.py`, set `[runtime] agent_provider = "<agent>"` in `~/.config/kb-agent/config.toml`, and restart `kb-agent.service`.
+- **New Board (`BoardProvider`):** Implement `providers/<board>.py`, register in `providers/__init__.py`, set `[runtime] board_provider = "<board>"` in `~/.config/belphegor/config.toml`, and restart `belphegor.service`.
+- **New Agent (`AgentProvider`):** Implement `providers/<agent>.py`, register in `providers/__init__.py`, set `[runtime] agent_provider = "<agent>"` in `~/.config/belphegor/config.toml`, and restart `belphegor.service`.

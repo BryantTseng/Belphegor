@@ -23,7 +23,7 @@ _SAFE_SIDECAR_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 def _merged_pr_links(report: dict[str, Any]) -> list[dict[str, Any]]:
     """Merge saved report PR links with the per-task sidecar (late syncs).
 
-    Kept lazy so the ``report`` package does not import ``kb_agent`` at module
+    Kept lazy so the ``report`` package does not import ``belphegor`` at module
     load time. A missing/unreadable sidecar simply leaves the saved links.
     """
     saved = normalize_pr_links(report.get("pr_links"))
@@ -35,7 +35,7 @@ def _merged_pr_links(report: dict[str, Any]) -> list[dict[str, Any]]:
     if not _SAFE_SIDECAR_ID_RE.fullmatch(task_id):
         return saved
     try:
-        from kb_agent import pr_links
+        from belphegor import pr_links
 
         sidecar = pr_links.load_pr_link_state(task_id)
     except Exception:

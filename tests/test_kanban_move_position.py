@@ -23,8 +23,8 @@ for p in (str(ROOT), str(ROOT / "tests")):
 
 os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
-from kb_agent import kanban  # noqa: E402
-from kb_agent.web.server import Handler  # noqa: E402
+from belphegor import kanban  # noqa: E402
+from belphegor.web.server import Handler  # noqa: E402
 
 
 class _Harness(Handler):

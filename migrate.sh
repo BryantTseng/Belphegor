@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # One-shot, user-run migration from the legacy kanban-bridge install to Belphegor.
 #
-# This script is intentionally NOT executed by the packaging step. It preserves
-# secrets/state, installs the new service, and keeps compatibility symlinks so
-# old paths keep working. It never prints env values and never touches Planka.
+# This script is intentionally NOT executed by the packaging step. It first lands
+# on the intermediate kb-agent paths, installs the current belphegor.service, and
+# then hands off to migrate_to_belphegor.sh to finish the rename. It preserves
+# secrets/state and keeps compatibility symlinks so old paths keep working. It
+# never prints env values and never touches Planka.
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -16,7 +18,10 @@ WS_OLD="${HOME}/workspace/kanban-bridge"
 WS_NEW="${HOME}/workspace/kb-agent"
 SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
 UNIT_OLD="kanban-bridge.service"
-UNIT_NEW="kb-agent.service"
+# The repo now ships belphegor.service, so that is what install.sh installs here.
+# The intermediate step still keeps config/state under the kb-agent names until
+# migrate_to_belphegor.sh moves them.
+UNIT_NEW="belphegor.service"
 PREFLIGHT_PORT=8787
 ENV_FILE=""
 
@@ -32,7 +37,7 @@ Upgrade an existing kanban-bridge install to Belphegor and start the new unit.
 
 Options:
   --dry-run       print what would happen, change nothing
-  --no-start      install and enable kb-agent.service but do not start it
+  --no-start      install and enable belphegor.service but do not start it
   --build-image   build the kb-agent:latest Docker image after installing
   -h, --help      show this help
 
@@ -310,12 +315,17 @@ else
   say "Note: $WS_OLD is a real directory; leaving it as-is."
 fi
 
-# --- 5. Install the new service --------------------------------------------
-say "Running $SRC_DIR/install.sh"
+# --- 5. Install the current service -----------------------------------------
+# install.sh normally refuses to run while the config still lives at the
+# intermediate ~/.config/kb-agent path (it points users at
+# migrate_to_belphegor.sh instead). This script already performed that config
+# migration, so opt in for this one invocation only; a plain ./install.sh keeps
+# the safe default refusal.
+say "Running $SRC_DIR/install.sh (BELPHEGOR_ALLOW_LEGACY_CONFIG=1)"
 if [ "$DRY_RUN" = 1 ]; then
-  say "[dry-run] $SRC_DIR/install.sh"
+  say "[dry-run] BELPHEGOR_ALLOW_LEGACY_CONFIG=1 $SRC_DIR/install.sh"
 else
-  "$SRC_DIR/install.sh"
+  BELPHEGOR_ALLOW_LEGACY_CONFIG=1 "$SRC_DIR/install.sh"
 fi
 
 # --- 6. Start + health check ------------------------------------------------
@@ -360,7 +370,9 @@ else
 fi
 
 say ""
-say "Migration complete."
+say "Intermediate migration complete (kanban-bridge -> kb-agent names)."
+say "Next: run ./migrate_to_belphegor.sh to finish the Belphegor rename"
+say "      (it stops $UNIT_NEW, moves the config/state, and starts it again)."
 say "  Config:  $CFG_NEW (legacy compat: $CFG_OLD)"
 say "  Service: systemctl --user status $UNIT_NEW"
 say "  Health:  curl -sf $HEALTH_URL"

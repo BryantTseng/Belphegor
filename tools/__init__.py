@@ -4,7 +4,7 @@ Adding a tool:
   1. Create `tools/<name>.py` implementing `AccessTool`.
   2. Register it in `_tool_classes()` below.
   3. Optionally restrict it per machine with `[tools] enabled = ["gh", ...]` in
-     `~/.config/kb-agent/config.toml` (empty/unset = every tool whose
+     `~/.config/belphegor/config.toml` (empty/unset = every tool whose
      `available()` check passes on this machine).
 """
 

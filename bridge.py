@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Belphegor bridge (formerly kb-agent): work with headless AI coding sessions through a kanban board.
+"""Belphegor bridge: work with headless AI coding sessions through a kanban board.
 
 Architecture:
 - Board layer is pluggable via `providers.BoardProvider` (Planka v2 now; Trello/Linear later).
@@ -21,8 +21,9 @@ Architecture:
   each card needs from labels, metadata, and comments, so restarts lose nothing.
 
 This module is now a thin `uv run` entrypoint: the implementation lives in the
-``kb_agent`` package, and the imports below keep the historical ``bridge.<name>``
-surface resolving for tests and external scripts.
+``belphegor`` package, and the imports below keep the historical ``bridge.<name>``
+surface resolving for tests and external scripts. The entrypoint file name is
+unchanged from the pre-rename ``kb-agent`` project.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ import skills_pack
 from providers import Comment, Task
 from version import VERSION
 
-from kb_agent import (
+from belphegor import (
     agent_output,
     approvals,
     audit,
@@ -52,7 +53,7 @@ from kb_agent import (
     task_model,
     workspace,
 )
-from kb_agent.agent_output import (
+from belphegor.agent_output import (
     DONE_CMD_RE,
     _is_pr_link_comment,
     _is_reserved_checklist,
@@ -62,29 +63,29 @@ from kb_agent.agent_output import (
     filter_skills_used,
     skills_footer,
 )
-from kb_agent.lifecycle import (
+from belphegor.lifecycle import (
     describe_jobs,
     force_stop,
     needs_work,
     reconcile_loop,
     recover_interrupted,
 )
-from kb_agent.main import main, snapshot_mtimes, watched_sources
-from kb_agent.reports import handle_report_click
-from kb_agent.task_model import (
+from belphegor.main import main, snapshot_mtimes, watched_sources
+from belphegor.reports import handle_report_click
+from belphegor.task_model import (
     LEGACY_PLACEHOLDERS,
     PH,
     SESSION_PREFIX,
     is_placeholder,
     session_id_is_compatible,
 )
-from kb_agent.web.proxy import HOP_BY_HOP_HEADERS, ProxyHandler
-from kb_agent.web.server import Handler
+from belphegor.web.proxy import HOP_BY_HOP_HEADERS, ProxyHandler
+from belphegor.web.server import Handler
 
-# Config snapshot and read-only constants live in kb_agent.runtime; re-export the
+# Config snapshot and read-only constants live in belphegor.runtime; re-export the
 # immutable ones here so `bridge.<CONST>` keeps resolving. Mutable state must be
 # accessed as `runtime.<name>` so patches/mutations are shared.
-from kb_agent.runtime import (
+from belphegor.runtime import (
     AGENT_NAME,
     BIND,
     BOARD_NAME,
@@ -137,7 +138,7 @@ from kb_agent.runtime import (
     _parse_repos,
 )
 
-# Repo discovery / git / worktree helpers live in kb_agent.workspace.
+# Repo discovery / git / worktree helpers live in belphegor.workspace.
 discover_repos = workspace.discover_repos
 discover_workdirs = workspace.discover_workdirs
 resolve_repo = workspace.resolve_repo
@@ -155,31 +156,31 @@ _repo_lock = workspace._repo_lock
 _default_base_ref = workspace._default_base_ref
 _ensure_git_worktree = workspace._ensure_git_worktree
 
-# Prompt assembly lives in kb_agent.prompt_build.
+# Prompt assembly lives in belphegor.prompt_build.
 subagent_tool_hint = prompt_build.subagent_tool_hint
 build_task_prompt = prompt_build.build_task_prompt
 system_prompt = prompt_build.system_prompt
 preview_prompts = prompt_build.preview_prompts
 
-# Overview endpoints / board creation live in kb_agent.overview.
+# Overview endpoints / board creation live in belphegor.overview.
 STANDARD_COLUMNS = overview.STANDARD_COLUMNS
 BOARD_NAME_RE = overview.BOARD_NAME_RE
 boards_overview = overview.boards_overview
 tasks_overview = overview.tasks_overview
 create_board_workspace = overview.create_board_workspace
 
-# Desktop notifications live in kb_agent.notifications.
+# Desktop notifications live in belphegor.notifications.
 NOTIFY_MODE = notifications.NOTIFY_MODE
 notifications_enabled = notifications.notifications_enabled
 notify = notifications.notify
 
-# Slot acquisition / queueing / job cleanup live in kb_agent.jobs.
+# Slot acquisition / queueing / job cleanup live in belphegor.jobs.
 acquire_slot = jobs.acquire_slot
 finish_job = jobs.finish_job
 enqueue = jobs.enqueue
 is_busy = jobs.is_busy
 
-# The auditor lives in kb_agent.audit.
+# The auditor lives in belphegor.audit.
 AUDITED_LABEL = audit.AUDITED_LABEL
 AUDITED_COLOR = audit.AUDITED_COLOR
 FLAG_PREFIX = audit.FLAG_PREFIX
@@ -193,7 +194,7 @@ build_dossier = audit.build_dossier
 maybe_audit = audit.maybe_audit
 audit_task = audit.audit_task
 
-# Signed access/proceed approvals live in kb_agent.approvals.
+# Signed access/proceed approvals live in belphegor.approvals.
 ACCESS_PREFIX = task_model.ACCESS_PREFIX
 ACCESS_COLOR = approvals.ACCESS_COLOR
 ACCESS_REQUEST_HEAD = approvals.ACCESS_REQUEST_HEAD
@@ -212,7 +213,7 @@ proceed_block = approvals.proceed_block
 handle_proceed_click = approvals.handle_proceed_click
 credentials_for = approvals.credentials_for
 
-# Pre-run intake lives in kb_agent.intake.
+# Pre-run intake lives in belphegor.intake.
 LABEL_COLORS = intake.LABEL_COLORS
 reconcile_default_labels = intake.reconcile_default_labels
 sign_setup = intake.sign_setup
@@ -223,7 +224,7 @@ apply_intake_reply = intake.apply_intake_reply
 _guess_repo_from_text = intake._guess_repo_from_text
 handle_setup_click = intake.handle_setup_click
 
-# Task dispatch (intake/done/audit decisions plus the run loop) lives in kb_agent.runner.
+# Task dispatch (intake/done/audit decisions plus the run loop) lives in belphegor.runner.
 handle = runner.handle
 run_task = runner.run_task
 is_parked_in_backlog = runner.is_parked_in_backlog

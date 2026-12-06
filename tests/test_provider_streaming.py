@@ -65,7 +65,7 @@ class TestCwdEnvPinning(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp).resolve()
             stale = {
-                "PWD": "/home/btsg/workspace/kb-agent",
+                "PWD": "/home/btsg/workspace/belphegor",
                 "OLDPWD": "/home/btsg/workspace/dotfiles",
             }
             agents = [
@@ -101,7 +101,7 @@ class TestCwdEnvPinning(unittest.TestCase):
                 cmd=[sys.executable, "-c", child],
                 cwd=worktree,
                 env={
-                    "PWD": "/home/btsg/workspace/kb-agent",
+                    "PWD": "/home/btsg/workspace/belphegor",
                     "OLDPWD": "/home/btsg/workspace/dotfiles",
                 },
                 timeout=30,

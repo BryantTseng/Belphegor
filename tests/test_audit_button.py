@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
-from kb_agent import audit, lifecycle, runner, runtime, task_model  # noqa: E402
+from belphegor import audit, lifecycle, runner, runtime, task_model  # noqa: E402
 from providers import Comment, Label, Task  # noqa: E402
 
 

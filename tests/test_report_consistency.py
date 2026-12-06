@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb_agent.runner import PLAN_APPROVE_RE
+from belphegor.runner import PLAN_APPROVE_RE
 from report import (
     extract_questions,
     format_planka_summary,

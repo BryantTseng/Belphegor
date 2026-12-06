@@ -18,7 +18,7 @@ for p in (str(ROOT), str(ROOT / "tests")):
 os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Comment  # noqa: E402
-from kb_agent import audit, jobs, reports, runtime  # noqa: E402
+from belphegor import audit, jobs, reports, runtime  # noqa: E402
 import report_ui  # noqa: E402
 
 

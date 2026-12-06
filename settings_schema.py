@@ -283,12 +283,12 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         "BELPHEGOR_STATE_ROOT", "State Root", "paths", "path",
-        default="~/.local/share/kb-agent",
+        default="~/.local/share/belphegor",
         help="Directory for logs, reports, and runtime state.",
     ),
     Setting(
         "BELPHEGOR_REPOS_ROOT", "Repos Root", "paths", "path",
-        default="~/workspace/kb-agent/repos",
+        default="~/workspace/belphegor/repos",
         help="Directory scanned for repos (BELPHEGOR_REPOS_ROOT/*/.git).",
     ),
     Setting(
@@ -303,7 +303,7 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         "BELPHEGOR_PROMPTS_FILE", "Prompt Overrides File", "paths", "path",
-        default="~/.local/share/kb-agent/prompt-overrides.json", advanced=True,
+        default="~/.local/share/belphegor/prompt-overrides.json", advanced=True,
         help="Where console prompt overrides are stored.",
     ),
 
@@ -320,7 +320,7 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         "BELPHEGOR_AGENT_IMAGE", "Agent Image", "containers", "text",
-        default="kb-agent:latest",
+        default="belphegor:latest",
         help="Container image used for Claude Code runs.",
     ),
     Setting(
@@ -403,7 +403,7 @@ SETTINGS: tuple[Setting, ...] = (
     # --- Derived & Setup (read-only) ------------------------------------
     Setting(
         "BELPHEGOR_CONFIG_FILE", "Config File", "derived", "path",
-        default="~/.config/kb-agent/config.toml", read_only=True,
+        default="~/.config/belphegor/config.toml", read_only=True,
         help="Active TOML configuration file.",
     ),
     Setting(
@@ -413,8 +413,9 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         "BELPHEGOR_ENV_FILE", "Legacy Env File", "derived", "path",
-        default="~/.config/kb-agent/env", read_only=True,
-        help="Legacy env fallback; only read when config.toml is absent.",
+        default="~/.config/belphegor/env", read_only=True,
+        help="Legacy env fallback; only read when config.toml is absent. "
+        "Pre-rename installs may still resolve ~/.config/kb-agent/env.",
     ),
     Setting(
         "PLANKA_URL", "Planka URL", "derived", "url",

@@ -41,8 +41,8 @@ from ui import (
 )
 from version import VERSION
 
-from kb_agent import approvals, intake, jobs, overview, prompt_build, reports, runtime, workspace
-from kb_agent.web.proxy import HOP_BY_HOP_HEADERS
+from belphegor import approvals, intake, jobs, overview, prompt_build, reports, runtime, workspace
+from belphegor.web.proxy import HOP_BY_HOP_HEADERS
 
 log = logging.getLogger("bridge")
 
@@ -218,7 +218,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self._send_json(400, {"error": "limit must be an integer"})
         try:
-            from kb_agent import activity, kanban
+            from belphegor import activity, kanban
 
             card_data = kanban.card(card_id) or {}
             session_id = card_data.get("session_id") or (card_data.get("card") or {}).get("session_id")
@@ -529,7 +529,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"error": str(e)})
         if path == "/api/kanban/boards":
             try:
-                from kb_agent import kanban
+                from belphegor import kanban
 
                 return self._send_json(200, kanban.boards())
             except Exception as e:
@@ -540,7 +540,7 @@ class Handler(BaseHTTPRequestHandler):
             if not board_id:
                 return self._send_json(400, {"error": "board_id is required"})
             try:
-                from kb_agent import build_info, kanban
+                from belphegor import build_info, kanban
 
                 payload = dict(kanban.board(board_id))
                 # Identity of the served bundle; shallow-copied above so the
@@ -555,7 +555,7 @@ class Handler(BaseHTTPRequestHandler):
             if not card_id:
                 return self._send_json(400, {"error": "card_id is required"})
             try:
-                from kb_agent import kanban
+                from belphegor import kanban
 
                 return self._send_json(200, kanban.card(card_id))
             except Exception as e:
@@ -566,7 +566,7 @@ class Handler(BaseHTTPRequestHandler):
             if not card_id:
                 return self._send_json(400, {"error": "card_id is required"})
             try:
-                from kb_agent import activity, kanban
+                from belphegor import activity, kanban
 
                 card_data = kanban.card(card_id) or {}
                 session_id = (card_data.get("session_id")
@@ -618,7 +618,7 @@ class Handler(BaseHTTPRequestHandler):
                         400, {"error": "updated_after must be a non-negative integer"}
                     )
             try:
-                from kb_agent import activity, kanban
+                from belphegor import activity, kanban
 
                 card_data = kanban.card(card_id) or {}
                 session_id = (card_data.get("session_id")
@@ -947,7 +947,7 @@ class Handler(BaseHTTPRequestHandler):
                     400, {"error": "card_id, name and file data are required"}
                 )
             try:
-                from kb_agent import kanban
+                from belphegor import kanban
 
                 attachment = kanban.upload_attachment(
                     card_id,
@@ -974,7 +974,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self._send_json(400, {"error": str(e)})
             try:
-                from kb_agent import pr_links
+                from belphegor import pr_links
 
                 try:
                     task = runtime.BOARD.get_task(card_id)
@@ -1021,7 +1021,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 return self._send_json(400, {"error": "Expected JSON object"})
             try:
-                from kb_agent import kanban
+                from belphegor import kanban
 
                 if path == "/api/kanban/cards":
                     board_id = str(data.get("board_id") or "").strip()
@@ -1142,7 +1142,7 @@ class Handler(BaseHTTPRequestHandler):
         if event.event_type == "task.comment.created" and event.comment:
             if runtime.BOARD.is_from_bot(event.comment, event.doer_username):
                 return
-        from kb_agent import kanban
+        from belphegor import kanban
 
         kanban.invalidate()
         jobs.enqueue(event.task_id)

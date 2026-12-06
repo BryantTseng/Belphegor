@@ -6,7 +6,7 @@ This module owns the single source of truth for:
 - mutable process-wide runtime state (``BOARD``/``AGENT`` providers, run slots,
   shutdown flags, and the active-job registry).
 
-Other modules should import ``from kb_agent import runtime`` and reference
+Other modules should import ``from belphegor import runtime`` and reference
 ``runtime.<name>`` so patches and mutations are visible everywhere, even when a
 name is aliased back into ``bridge`` for backwards compatibility.
 """
@@ -21,7 +21,7 @@ from pathlib import Path
 from config import config_path, legacy_env_path, load_config_env
 from providers import AgentProvider, BoardProvider
 
-from kb_agent.task_model import PH
+from belphegor.task_model import PH
 
 # TOML is authoritative; ambient env fills gaps; the legacy env file is a fallback.
 ENV = load_config_env()
@@ -38,7 +38,7 @@ PORT = int(ENV.get("BELPHEGOR_PORT", "8787"))
 BIND = ENV.get("BELPHEGOR_BIND", "127.0.0.1")
 
 TASKS_ROOT = Path(ENV.get("BELPHEGOR_TASKS_ROOT", "~/workspace/kanban-tasks")).expanduser()
-STATE_ROOT = Path(ENV.get("BELPHEGOR_STATE_ROOT", "~/.local/share/kb-agent")).expanduser()
+STATE_ROOT = Path(ENV.get("BELPHEGOR_STATE_ROOT", "~/.local/share/belphegor")).expanduser()
 LOGS_DIR = STATE_ROOT / "logs"
 REPORTS_DIR = STATE_ROOT / "reports"
 
@@ -75,7 +75,7 @@ REQUIRE_INTAKE = ENV.get("BELPHEGOR_REQUIRE_INTAKE", "1") == "1"
 
 # Dynamic repo discovery: scans BELPHEGOR_REPOS_ROOT/*/.git (isolated from ~/workspace)
 # plus optional BELPHEGOR_REPOS overrides.
-REPOS_ROOT = Path(ENV.get("BELPHEGOR_REPOS_ROOT", "~/workspace/kb-agent/repos")).expanduser()
+REPOS_ROOT = Path(ENV.get("BELPHEGOR_REPOS_ROOT", "~/workspace/belphegor/repos")).expanduser()
 
 
 def _parse_repos(raw: str) -> dict[str, Path]:
@@ -144,7 +144,7 @@ _active: dict[str, str] = {}  # task id -> "run" / "plan" / "audit"
 _active_lock = threading.Lock()
 _procs: set = set()
 
-# Bound at startup by kb_agent.main.main(); kept as None so helper code that
+# Bound at startup by belphegor.main.main(); kept as None so helper code that
 # inspects the provider (e.g. system_prompt before a run) behaves like the old
 # unbound module globals did.
 BOARD: BoardProvider | None = None

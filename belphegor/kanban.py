@@ -22,7 +22,7 @@ from typing import Any, Iterable
 
 from providers import Label, Task
 
-from kb_agent import jobs, liveness, runtime, workspace
+from belphegor import jobs, liveness, runtime, workspace
 
 log = logging.getLogger("bridge.kanban")
 
@@ -436,9 +436,9 @@ def request_audit(card_id: str) -> dict[str, Any]:
     if not _ID_RE.fullmatch(cid):
         raise ValueError("invalid card_id")
 
-    # Imported lazily: kb_agent.audit imports this module (jobs/kanban helpers),
+    # Imported lazily: belphegor.audit imports this module (jobs/kanban helpers),
     # so a module-level import here would be circular.
-    from kb_agent.audit import AUDIT_REQUEST_COLOR, AUDIT_REQUEST_LABEL
+    from belphegor.audit import AUDIT_REQUEST_COLOR, AUDIT_REQUEST_LABEL
 
     try:
         _require("add_label")(cid, AUDIT_REQUEST_LABEL, AUDIT_REQUEST_COLOR)

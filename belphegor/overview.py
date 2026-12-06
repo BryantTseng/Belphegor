@@ -10,7 +10,7 @@ import time
 
 from ui import list_task_dirs
 
-from kb_agent import runtime, workspace
+from belphegor import runtime, workspace
 
 STANDARD_COLUMNS = [
     "Backlog",
@@ -133,7 +133,7 @@ def create_board_workspace(name: str, git_url: str | None = None) -> dict:
         raise ValueError(f"A board named {name!r} already exists")
 
     runtime.REPOS_ROOT.mkdir(parents=True, exist_ok=True)
-    identity = ["-c", "user.name=kb-agent", "-c", "user.email=kb-agent@localhost"]
+    identity = ["-c", "user.name=belphegor", "-c", "user.email=belphegor@localhost"]
     try:
         if git_url:
             subprocess.run(

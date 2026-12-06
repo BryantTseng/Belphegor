@@ -259,7 +259,7 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn("![x](/a.png)", out)
 
     def test_markdown_to_html_autolinks_bare_pr_announcement(self):
-        url = "https://github.com/BryantTseng/kanban-agent/pull/39"
+        url = "https://github.com/BryantTseng/Belphegor/pull/39"
         out = report_ui.markdown_to_html(f"🔗 Pull request: {url}")
         self.assertIn(
             f'<a href="{url}" target="_blank" rel="noopener">{url}</a>',

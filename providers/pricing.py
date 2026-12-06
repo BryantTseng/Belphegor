@@ -56,7 +56,7 @@ def _pricing_cache_ttl(env: dict[str, str] | None = None) -> int:
 
 def _pricing_cache_path(env: dict[str, str] | None = None) -> Path:
     src = env if env is not None else os.environ
-    state_root = Path(_env_get(src, "BELPHEGOR_STATE_ROOT", "KB_STATE_ROOT", "~/.local/share/kb-agent")).expanduser()
+    state_root = Path(_env_get(src, "BELPHEGOR_STATE_ROOT", "KB_STATE_ROOT", "~/.local/share/belphegor")).expanduser()
     return state_root / "openrouter-pricing-cache.json"
 
 
@@ -141,7 +141,7 @@ def _load_openrouter_pricing(
                 ctx = ssl.create_default_context(cafile=src.get("SSL_CERT_FILE") or None)
                 req = urllib.request.Request(
                     url,
-                    headers={"User-Agent": "kb-agent/1.0", "Accept": "application/json"},
+                    headers={"User-Agent": "belphegor/1.0", "Accept": "application/json"},
                     method="GET",
                 )
                 with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:

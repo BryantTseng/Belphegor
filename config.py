@@ -1,10 +1,14 @@
-"""TOML configuration for Belphegor (formerly kb-agent; Python 3.11+, stdlib only).
+"""TOML configuration for Belphegor (Python 3.11+, stdlib only).
 
-The bridge reads ``~/.config/kb-agent/config.toml`` when it exists. The file is
+The bridge reads ``~/.config/belphegor/config.toml`` when it exists. The file is
 private (``0600`` inside a ``0700`` directory) and holds every setting the old
 env file used to hold, including a dedicated ``[secrets]`` table. Process
 environment values still fill gaps so tests and one-off overrides keep working,
 but the TOML file is authoritative.
+
+Installs that predate the rename keep working: when the new path is absent the
+legacy ``~/.config/kb-agent/config.toml`` (and its ``env`` sibling) is used
+instead. ``BELPHEGOR_CONFIG_FILE`` / ``BELPHEGOR_ENV_FILE`` still win over both.
 
 ``BELPHEGOR_*`` environment keys are canonical; legacy ``KB_*`` keys keep
 working as an input fallback (see :func:`load_config_env`).
@@ -35,8 +39,11 @@ from settings_schema import (
 )
 
 CONFIG_VERSION = 1
-DEFAULT_CONFIG_PATH = Path("~/.config/kb-agent/config.toml")
-DEFAULT_ENV_PATH = Path("~/.config/kb-agent/env")
+DEFAULT_CONFIG_PATH = Path("~/.config/belphegor/config.toml")
+DEFAULT_ENV_PATH = Path("~/.config/belphegor/env")
+# Pre-rename installs: read these only when the new default is absent.
+LEGACY_CONFIG_PATH = Path("~/.config/kb-agent/config.toml")
+LEGACY_ENV_PATH = Path("~/.config/kb-agent/env")
 
 # Sections are always emitted in this order so diffs stay small.
 SECTION_ORDER: tuple[str, ...] = (
@@ -98,22 +105,47 @@ def _alias_legacy_env(values: Mapping[str, str]) -> dict[str, str]:
     return result
 
 
+def _resolve_existing(primary: Path, legacy: Path) -> Path:
+    """Prefer ``primary`` when it exists, else ``legacy`` when it exists, else ``primary``."""
+    primary_path = Path(os.path.expanduser(str(primary)))
+    legacy_path = Path(os.path.expanduser(str(legacy)))
+    if primary_path.is_file():
+        return primary_path
+    if legacy_path.is_file():
+        return legacy_path
+    return primary_path
+
+
 def config_path(env: Mapping[str, str] | None = None) -> Path:
-    """Return the active TOML path (``BELPHEGOR_CONFIG_FILE`` or legacy override)."""
+    """Return the active TOML path.
+
+    Resolution order: ``BELPHEGOR_CONFIG_FILE`` (or legacy ``KB_CONFIG_FILE``)
+    override -> ``~/.config/belphegor/config.toml`` if it exists -> legacy
+    ``~/.config/kb-agent/config.toml`` if it exists -> the new default path.
+    """
     source = _source(env)
     raw = str(source.get("BELPHEGOR_CONFIG_FILE", "") or "").strip()
     if not raw:
         raw = str(source.get("KB_CONFIG_FILE", "") or "").strip()
-    return Path(os.path.expanduser(raw or str(DEFAULT_CONFIG_PATH)))
+    if raw:
+        return Path(os.path.expanduser(raw))
+    return _resolve_existing(DEFAULT_CONFIG_PATH, LEGACY_CONFIG_PATH)
 
 
 def legacy_env_path(env: Mapping[str, str] | None = None) -> Path:
-    """Return the legacy env path (``BELPHEGOR_ENV_FILE`` or legacy override)."""
+    """Return the legacy env-file path (``KEY=VALUE`` fallback for TOML).
+
+    Resolution order: ``BELPHEGOR_ENV_FILE`` (or legacy ``KB_ENV_FILE``)
+    override -> ``~/.config/belphegor/env`` if it exists -> legacy
+    ``~/.config/kb-agent/env`` if it exists -> the new default path.
+    """
     source = _source(env)
     raw = str(source.get("BELPHEGOR_ENV_FILE", "") or "").strip()
     if not raw:
         raw = str(source.get("KB_ENV_FILE", "") or "").strip()
-    return Path(os.path.expanduser(raw or str(DEFAULT_ENV_PATH)))
+    if raw:
+        return Path(os.path.expanduser(raw))
+    return _resolve_existing(DEFAULT_ENV_PATH, LEGACY_ENV_PATH)
 
 
 # ---------------------------------------------------------------------------
@@ -252,8 +284,10 @@ def load_config_env(
     * Legacy ``KB_*`` process keys are aliased to ``BELPHEGOR_*`` before the
       TOML flat map is merged; an explicitly set ``BELPHEGOR_*`` key always wins.
 
-    ``BELPHEGOR_CONFIG_FILE`` and ``BELPHEGOR_ENV_FILE`` are always included. A
-    missing config is not an error; malformed TOML raises :class:`ConfigError`.
+    ``BELPHEGOR_CONFIG_FILE`` and ``BELPHEGOR_ENV_FILE`` are always included and
+    reflect the paths actually resolved (override, new default, or legacy
+    fallback). A missing config is not an error; malformed TOML raises
+    :class:`ConfigError`.
     """
     source = _alias_legacy_env(_source(env))
     config_file = Path(path) if path is not None else config_path(source)
@@ -707,6 +741,8 @@ __all__ = [
     "CONFIG_VERSION",
     "DEFAULT_CONFIG_PATH",
     "DEFAULT_ENV_PATH",
+    "LEGACY_CONFIG_PATH",
+    "LEGACY_ENV_PATH",
     "ConfigError",
     "backup_file",
     "canonical_env_key",

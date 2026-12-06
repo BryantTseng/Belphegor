@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
-from kb_agent import pr_links, runtime  # noqa: E402
+from belphegor import pr_links, runtime  # noqa: E402
 
 
 def res(returncode=0, stdout="", stderr=""):

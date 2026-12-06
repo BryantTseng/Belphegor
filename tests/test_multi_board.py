@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-from kb_agent import run_events, runtime, task_model, workspace
+from belphegor import run_events, runtime, task_model, workspace
 from providers import Label, Task  # noqa: E402
 from providers.claude import _worktree_git_mount  # noqa: E402
 from providers.planka import PlankaBoard  # noqa: E402

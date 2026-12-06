@@ -17,8 +17,8 @@ from report_ui import (
     verify_report_sig,
 )
 
-from kb_agent import approvals, jobs, kanban, pr_links, runtime
-from kb_agent.agent_output import _report_still_open
+from belphegor import approvals, jobs, kanban, pr_links, runtime
+from belphegor.agent_output import _report_still_open
 
 # Board ids (cards and comments) share one conservative grammar.
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")

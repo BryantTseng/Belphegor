@@ -15,6 +15,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import migrate_env_prefix
 from migrate_env_prefix import rewrite_env_file, rewrite_env_text
@@ -200,6 +201,36 @@ class TestRewriteEnvFile(unittest.TestCase):
             self.assertEqual(mode_of(target), 0o600)
             self.assertIsNotNone(result["backup"])
             self.assertEqual(mode_of(Path(str(result["backup"]))), 0o600)
+
+
+class TestDefaultPath(unittest.TestCase):
+    def test_prefers_new_path_when_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            new_env = home / ".config" / "belphegor" / "env"
+            old_env = home / ".config" / "kb-agent" / "env"
+            for path in (new_env, old_env):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": tmp}):
+                self.assertEqual(migrate_env_prefix.default_env_path(), str(new_env))
+
+    def test_falls_back_to_legacy_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            old_env = home / ".config" / "kb-agent" / "env"
+            old_env.parent.mkdir(parents=True)
+            old_env.write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": tmp}):
+                self.assertEqual(migrate_env_prefix.default_env_path(), str(old_env))
+
+    def test_returns_new_default_when_neither_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"HOME": tmp}):
+                self.assertEqual(
+                    migrate_env_prefix.default_env_path(),
+                    migrate_env_prefix.DEFAULT_ENV_PATH,
+                )
 
 
 class TestCli(unittest.TestCase):

@@ -408,11 +408,56 @@ class TestLoadConfigEnv(unittest.TestCase):
         self.assertEqual(
             config.legacy_env_path(custom), Path("~/custom.env").expanduser()
         )
-        defaults = config.config_path({})
-        self.assertEqual(defaults, config.DEFAULT_CONFIG_PATH.expanduser())
-        self.assertEqual(
-            config.legacy_env_path({}), config.DEFAULT_ENV_PATH.expanduser()
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"HOME": tmp}):
+                defaults = config.config_path({})
+                self.assertEqual(defaults, config.DEFAULT_CONFIG_PATH.expanduser())
+                self.assertEqual(
+                    config.legacy_env_path({}), config.DEFAULT_ENV_PATH.expanduser()
+                )
+
+    def test_new_default_paths_win_when_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            new_config = home / ".config" / "belphegor" / "config.toml"
+            new_env = home / ".config" / "belphegor" / "env"
+            old_config = home / ".config" / "kb-agent" / "config.toml"
+            old_env = home / ".config" / "kb-agent" / "env"
+            for path in (new_config, new_env, old_config, old_env):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": tmp}):
+                self.assertEqual(config.config_path({}), new_config)
+                self.assertEqual(config.legacy_env_path({}), new_env)
+
+    def test_legacy_config_path_fallback_when_new_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            old_config = home / ".config" / "kb-agent" / "config.toml"
+            old_env = home / ".config" / "kb-agent" / "env"
+            old_config.parent.mkdir(parents=True)
+            old_config.write_text("", encoding="utf-8")
+            old_env.write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": tmp}):
+                self.assertEqual(config.config_path({}), old_config)
+                self.assertEqual(config.legacy_env_path({}), old_env)
+
+    def test_legacy_path_fallback_is_skipped_by_explicit_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            old_config = home / ".config" / "kb-agent" / "config.toml"
+            old_config.parent.mkdir(parents=True)
+            old_config.write_text("", encoding="utf-8")
+            explicit = home / "explicit.toml"
+            with mock.patch.dict(os.environ, {"HOME": tmp}):
+                self.assertEqual(
+                    config.config_path({"BELPHEGOR_CONFIG_FILE": str(explicit)}),
+                    explicit,
+                )
+                self.assertEqual(
+                    config.config_path({"KB_CONFIG_FILE": str(explicit)}),
+                    explicit,
+                )
 
 
 class TestUpdateConfig(unittest.TestCase):

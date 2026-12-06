@@ -8,7 +8,7 @@ from typing import Callable
 
 from providers import Comment, Task
 
-from kb_agent.run_events import clean_run_label
+from belphegor.run_events import clean_run_label
 
 
 log = logging.getLogger("bridge")
@@ -129,9 +129,9 @@ def wants_audit(task: Task) -> bool:
     Column position and the ``audited`` label are deliberately ignored, so a
     card can be re-audited from any column at any time.
     """
-    # Imported lazily: kb_agent.audit imports this module (is_placeholder), so a
+    # Imported lazily: belphegor.audit imports this module (is_placeholder), so a
     # module-level import here would be circular.
-    from kb_agent.audit import AUDIT_REQUEST_LABEL
+    from belphegor.audit import AUDIT_REQUEST_LABEL
 
     return AUDIT_REQUEST_LABEL in task.label_titles
 

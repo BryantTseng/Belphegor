@@ -25,7 +25,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-log = logging.getLogger("kb-agent.prompts")
+log = logging.getLogger("bridge.prompts")
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
 # Any brace-delimited token, used for validation so unknown/case-wrong tokens
@@ -34,7 +34,7 @@ ANY_PLACEHOLDER_RE = re.compile(r"\{\{([^{}]*)\}\}")
 MAX_UNIT_BYTES = 64 * 1024
 MAX_STORE_BYTES = 512 * 1024
 DEFAULT_FILENAME = "prompt-overrides.json"
-DEFAULT_STATE_ROOT = "~/.local/share/kb-agent"
+DEFAULT_STATE_ROOT = "~/.local/share/belphegor"
 
 _LOCK = threading.Lock()
 

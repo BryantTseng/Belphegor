@@ -17,7 +17,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import planka_stack  # noqa: E402
 import settings_schema  # noqa: E402
-from kb_agent import overview, runtime  # noqa: E402
+from belphegor import overview, runtime  # noqa: E402
 
 
 class StandardColumnsTests(unittest.TestCase):

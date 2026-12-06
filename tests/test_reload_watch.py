@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kb_agent.main import changed_sources_are_valid, watched_sources
+from belphegor.main import changed_sources_are_valid, watched_sources
 
 ROOT = Path(__file__).resolve().parent.parent
 

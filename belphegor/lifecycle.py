@@ -9,7 +9,7 @@ import time
 
 from providers import Comment, Task
 
-from kb_agent import (
+from belphegor import (
     audit,
     jobs,
     kanban,
@@ -21,7 +21,7 @@ from kb_agent import (
     task_model,
     workspace,
 )
-from kb_agent.task_model import is_placeholder
+from belphegor.task_model import is_placeholder
 
 log = logging.getLogger("bridge")
 

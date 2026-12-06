@@ -23,7 +23,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import page_theme  # noqa: E402
-from kb_agent import approvals, intake, runtime  # noqa: E402
+from belphegor import approvals, intake, runtime  # noqa: E402
 from providers import Task  # noqa: E402
 
 LEGACY_ACCESS_VALUES = (
