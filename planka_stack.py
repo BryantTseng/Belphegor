@@ -53,9 +53,9 @@ DEFAULT_BOARD_NAME = "General"
 BOARD_LISTS: list[tuple[str, str]] = [
     ("Backlog", "active"),
     ("To-Do", "active"),
+    ("Planning", "active"),
     ("Need Action", "active"),
     ("Doing", "active"),
-    ("Pending", "active"),
     ("Auditing", "active"),
     ("Done", "closed"),
     ("Flagged", "active"),
@@ -371,6 +371,40 @@ def _find_or_create_board(api: PlankaApi, key: str, name: str) -> str:
     return str(board["id"])
 
 
+def _migrate_pending_list(
+    api: PlankaApi, key: str, lists: list[dict[str, Any]], board_name: str = ""
+) -> bool:
+    """Rename a legacy Pending list to Planning in place, preserving cards and order.
+
+    Mutates the matching list dict so a repeated call on the same payload is a
+    no-op. Returns ``False`` when the board still has both Planning and Pending
+    (manual cleanup required), ``True`` otherwise.
+    """
+    lists_by_name = {(l.get("name") or "").strip().lower(): l for l in lists if l.get("name")}
+    if "pending" not in lists_by_name:
+        return True
+    if "planning" in lists_by_name:
+        log.warning(
+            "Planka board%s has both Planning and Pending lists; remove Pending manually",
+            f" {board_name!r}" if board_name else "",
+        )
+        return False
+    pending = lists_by_name["pending"]
+    todo = lists_by_name.get("to-do")
+    try:
+        position = int(todo.get("position")) + 1 if todo else 3 * 65536
+    except (TypeError, ValueError):
+        position = 3 * 65536
+    api.call("PATCH", f"/lists/{pending['id']}", {"name": "Planning", "position": position}, key=key)
+    pending["name"] = "Planning"
+    log.info(
+        "renamed Planka list Pending -> Planning%s (position=%s)",
+        f" on {board_name!r}" if board_name else "",
+        position,
+    )
+    return True
+
+
 def provision(env: dict[str, str]) -> dict[str, str]:
     """Idempotently create the admin key, bot user, board, memberships, lists, and labels."""
     api = PlankaApi(PLANKA_INTERNAL_URL)
@@ -416,7 +450,21 @@ def provision(env: dict[str, str]) -> dict[str, str]:
         elif m.get("role") != "editor":
             api.call("PATCH", f"/board-memberships/{m['id']}", {"role": "editor"}, key=admin_key)
 
-    existing_lists = {(l.get("name") or "").strip().lower() for l in inc.get("lists") or [] if l.get("name")}
+    # Migrate the legacy Pending column to Planning in place on every board,
+    # preserving cards and order (the configured board first, then the rest).
+    primary_lists = inc.get("lists") or []
+    _migrate_pending_list(api, admin_key, primary_lists, board_name)
+
+    projects = api.call("GET", "/projects", key=admin_key) or {}
+    for other in (projects.get("included") or {}).get("boards") or []:
+        other_id = str(other.get("id") or "")
+        if not other_id or other_id == bid:
+            continue
+        other_bundle = api.call("GET", f"/boards/{other_id}", key=admin_key) or {}
+        other_lists = (other_bundle.get("included") or {}).get("lists") or []
+        _migrate_pending_list(api, admin_key, other_lists, str(other.get("name") or ""))
+
+    existing_lists = {(l.get("name") or "").strip().lower() for l in primary_lists if l.get("name")}
     for idx, (name, ltype) in enumerate(BOARD_LISTS, start=1):
         if name.lower() not in existing_lists:
             api.call("POST", f"/boards/{bid}/lists", {"name": name, "type": ltype, "position": idx * 65536}, key=admin_key)
