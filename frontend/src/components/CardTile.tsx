@@ -11,7 +11,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { Card, CardLabel } from "../types";
 import { activeFlagLabel, cardDescriptionText, cardRef, isActiveHighLevel, isQueued } from "../utils";
-import { LabelChip, Spinner } from "./Shared";
+import { LabelChip } from "./Shared";
 
 const SYNTHETIC_LABEL_RE = /^(model|session|access):/i;
 
@@ -109,7 +109,7 @@ export function CardTileView({
       role={overlay ? undefined : "button"}
       tabIndex={overlay ? undefined : 0}
       aria-roledescription={overlay ? undefined : "draggable card"}
-      aria-label={`Card #${ref}: ${card.title}`}
+      aria-label={`Card #${ref}: ${card.title}${active ? ` · ${activeFlag.title}` : ""}`}
       onClick={overlay ? undefined : handleClick}
       onKeyDown={overlay ? undefined : handleKeyDown}
       onPointerDown={overlay ? undefined : handlePointerDown}
@@ -121,11 +121,6 @@ export function CardTileView({
           ))}
         </div>
         <div className="kb-card-indicators">
-          {active ? (
-            <span className="kb-card-flag" title={activeFlag.title}>
-              <Spinner label={activeFlag.title} />
-            </span>
-          ) : null}
           {queued ? (
             <span className="kb-card-queued-badge" title="Queued">
               queued
