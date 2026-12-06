@@ -75,6 +75,10 @@ class PromptRegistryTests(unittest.TestCase):
         for cmd in ("git push", "gh", "aws", "az", "deploy/credentialed"):
             self.assertIn(cmd, text)
         self.assertIn("STATUS: NEEDS_INPUT", text)
+        # An implementation run with local commits and no PR requests gh up front.
+        self.assertIn("created local commits but has no PR yet", text)
+        self.assertIn("request `gh` before finishing", text)
+        self.assertIn("next approved run pushes the branch and opens the PR", text)
         # Unprivileged work stays allowed.
         self.assertIn(
             "Local edits, commits, tests, and builds are allowed without access.", text
@@ -90,6 +94,28 @@ class PromptRegistryTests(unittest.TestCase):
         self.assertIn("Access currently granted for this run: {{granted}}.", unit.default)
         self.assertIn("Only these items may be used.", unit.default)
         self.assertEqual(unit.placeholders, ("granted",))
+
+    def test_repo_summary_makes_push_and_pr_agent_work(self):
+        unit = prompts.get_unit("system.repo_summary")
+        text = unit.default
+        # Push/PR are the agent's job, not a human-only follow-up.
+        self.assertIn("Pushing the feature branch and opening the PR are YOUR job", text)
+        self.assertIn("NOT human-only work", text)
+        # Without gh, request it and stop so the user can approve.
+        self.assertIn("ACCESS_REQUEST: gh", text)
+        self.assertIn("item names only on that line", text)
+        self.assertIn("reason on the next line", text)
+        self.assertIn("STATUS: NEEDS_INPUT", text)
+        self.assertIn(
+            "Never list pushing the branch or opening the PR as a `CHECKLIST: Follow-ups` item",
+            text,
+        )
+        self.assertIn("re-send any push/PR Follow-up item checked (`- [x]`)", text)
+        # Existing completion contract is preserved.
+        self.assertIn("Never merge, deploy, restart services, or configure secrets yourself", text)
+        self.assertIn("PR_URL: <url>", text)
+        self.assertIn("one `PR_URL: <url>` line per PR", text)
+        self.assertEqual(unit.placeholders, ())
 
 
 class PromptRenderingTests(unittest.TestCase):

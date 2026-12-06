@@ -526,6 +526,22 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def commits_ahead(path: Path, base_ref: str | None) -> int | None:
+    """Number of commits on ``HEAD`` that are not on ``base_ref``, else ``None``.
+
+    Uses an explicit base ref rather than ``@{u}``: fresh worktrees often have no
+    upstream configured, and a missing/bad base must not look like zero commits.
+    """
+    if not base_ref:
+        return None
+    out = git(path, "rev-list", "--count", f"{base_ref}..HEAD")
+    try:
+        count = int(out.strip())
+    except (TypeError, ValueError):
+        return None
+    return count if count >= 0 else None
+
+
 def branch_pr_links(
     cwd: Path,
     branch: str,

@@ -168,3 +168,63 @@ test("dark colors get lightened text ink", () => {
 test("labelStyle is deterministic", () => {
   assert.deepEqual(labelStyle("midnight-blue"), labelStyle("midnight-blue"));
 });
+
+test("bare 6-digit hex (how the SQLite board stores colors) resolves", () => {
+  assert.equal(labelColorHex("4f7cff"), "#4f7cff");
+  assert.equal(labelColorHex("FBC02D"), "#fbc02d");
+  assert.equal(labelColorHex("  00acc1  "), "#00acc1");
+});
+
+test("bare 3-digit hex expands to 6 digits", () => {
+  assert.equal(labelColorHex("abc"), "#aabbcc");
+});
+
+test("bare 8-digit hex strips the alpha channel", () => {
+  assert.equal(labelColorHex("AABBCCDD"), "#aabbcc");
+});
+
+test("invalid bare hex lengths and characters stay null", () => {
+  for (const value of ["abcd", "12345", "abcdefa", "gggggg", "zzz"]) {
+    assert.equal(labelColorHex(value), null, `expected ${value} -> null`);
+    assert.deepEqual(labelStyle(value), {});
+  }
+});
+
+test("bare hex and #-prefixed hex produce identical chip styles", () => {
+  const bare = labelStyle("4f7cff") as Record<string, string>;
+  assert.deepEqual(bare, labelStyle("#4f7cff"));
+  assert.equal(bare.borderColor, "#4f7cff");
+  assert.equal(bare.backgroundColor, "#4f7cff47");
+  assert.equal(bare.boxShadow, "inset 2px 0 0 #4f7cff");
+  assert.match(bare.color, /^#[0-9a-f]{6}$/);
+});
+
+test("every real live board color renders a non-empty chip style", () => {
+  const live = [
+    "4f7cff",
+    "fbc02d",
+    "43a047",
+    "7e57c2",
+    "ad1457",
+    "9e9e9e",
+    "00acc1",
+    "ff9800",
+    "4caf50",
+  ];
+  for (const value of live) {
+    const style = labelStyle(value) as Record<string, string>;
+    assert.notDeepEqual(style, {}, `${value} must produce styling`);
+    assert.equal(style.borderColor, `#${value}`, `${value} borderColor`);
+  }
+});
+
+test("bare-hex chips meet WCAG AA contrast (>= 4.5)", () => {
+  for (const value of ["fbc02d", "7e57c2"]) {
+    const style = labelStyle(value) as Record<string, string>;
+    const ratio = contrast(parseRgb(style.color), compositedBackground(style.borderColor));
+    assert.ok(
+      ratio >= 4.5,
+      `${value}: contrast ${ratio.toFixed(3)} < 4.5 (ink ${style.color})`,
+    );
+  }
+});
