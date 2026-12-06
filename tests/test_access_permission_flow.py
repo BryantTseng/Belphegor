@@ -315,7 +315,7 @@ class RunnerFenceWiringTests(unittest.TestCase):
             mock.patch.object(
                 runtime, "RUN_SLOTS", SimpleNamespace(release=mock.Mock()), create=True
             ),
-            mock.patch.object(runner.ecc, "enabled", return_value=False),
+            mock.patch.object(runner.skills_pack, "enabled", return_value=False),
             mock.patch.object(
                 runner.workspace, "ensure_task_workspace", return_value=(cwd, None)
             ),

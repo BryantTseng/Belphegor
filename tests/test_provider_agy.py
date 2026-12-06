@@ -246,6 +246,29 @@ class TestAgyFinalResponseAndBridgeParsers(unittest.TestCase):
                 ],
             )
 
+    def test_agy_materialises_core_skills_pack(self):
+        import skills_pack
+
+        pack = skills_pack.resolve({})
+        self.assertIsNotNone(pack)
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp) / "task"
+            cwd.mkdir()
+            root = skills_pack.materialize_agy(pack, cwd)
+
+            self.assertEqual(Path(root), cwd / ".agents")
+            skills_dir = cwd / ".agents" / "skills"
+            self.assertTrue(skills_dir.is_dir())
+            skills = sorted(p.name for p in skills_dir.iterdir())
+            # agy loads skills from disk, so every core skill (including the
+            # prompt-preloaded one) must be materialised.
+            self.assertEqual(set(skills), set(skills_pack.CORE_SKILLS))
+            self.assertTrue(all((skills_dir / name).is_dir() for name in skills))
+            self.assertTrue(
+                (cwd / ".agents" / "agents" / "reviewer.md").is_file(),
+                "core pack must materialise the reviewer agent for agy",
+            )
+
     def test_extract_checklists_and_done_command_regex(self):
         import os
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")

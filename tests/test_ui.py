@@ -194,7 +194,6 @@ class TestSettingsSchema(unittest.TestCase):
             "KB_AGENT_IMAGE": "kb-agent:latest",
             "KB_PROMPTS_FILE": "~/.local/share/kb-agent/prompt-overrides.json",
             "KB_OPENCODE_BIN": "opencode",
-            "KB_ECC_VERSION": "2.2.3",
             "KB_PRICING_URL": "https://openrouter.ai/api/v1/models",
         }
         for key, expected in cases.items():
@@ -217,7 +216,7 @@ class TestSettingsSchema(unittest.TestCase):
             validate_settings_updates({"KB_DOCKER_USER": ""})["KB_DOCKER_USER"], ""
         )
 
-    def test_list_model_and_ecc_validation(self):
+    def test_list_model_and_skills_validation(self):
         self.assertEqual(
             validate_settings_updates({"KB_TOOLS": "gh, aws"})["KB_TOOLS"], "gh,aws"
         )
@@ -247,28 +246,13 @@ class TestSettingsSchema(unittest.TestCase):
             validate_settings_updates({"KB_REVIEWER_MODEL": ""})["KB_REVIEWER_MODEL"], ""
         )
         self.assertEqual(
-            validate_settings_updates({"KB_ECC_VERSION": "1.2.3-rc_1"})[
-                "KB_ECC_VERSION"
-            ],
-            "1.2.3-rc_1",
+            validate_settings_updates({"KB_SKILLS": "on"})["KB_SKILLS"], "on"
         )
         self.assertEqual(
-            validate_settings_updates({"KB_ECC_VERSION": ""})["KB_ECC_VERSION"],
-            "2.2.3",
-        )
-        for value in ("../x", "!bad"):
-            with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    validate_settings_updates({"KB_ECC_VERSION": value})
-        self.assertEqual(
-            validate_settings_updates({"KB_ECC_SHA256": "a" * 64})["KB_ECC_SHA256"],
-            "a" * 64,
-        )
-        self.assertEqual(
-            validate_settings_updates({"KB_ECC_SHA256": ""})["KB_ECC_SHA256"], ""
+            validate_settings_updates({"KB_SKILLS": "OFF"})["KB_SKILLS"], "off"
         )
         with self.assertRaises(ValueError):
-            validate_settings_updates({"KB_ECC_SHA256": "abc"})
+            validate_settings_updates({"KB_SKILLS": "maybe"})
 
     def test_rejects_secret_readonly_and_unknown(self):
         for key in (

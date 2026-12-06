@@ -183,7 +183,7 @@ class Harness:
         )
         stack.enter_context(mock.patch.object(runner.prompt_build, "system_prompt", return_value=""))
         stack.enter_context(mock.patch.object(runner.notifications, "notify", self.notify))
-        stack.enter_context(mock.patch.object(runner.ecc, "enabled", return_value=False))
+        stack.enter_context(mock.patch.object(runner.skills_pack, "enabled", return_value=False))
         stack.enter_context(
             mock.patch.object(
                 runner.pr_links,
