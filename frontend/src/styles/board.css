@@ -25,7 +25,8 @@ body[data-page="kanban"] main {
   --muted: #9aa6b2;
   --kb-live: var(--green);
   --kb-idle: var(--yellow);
-  --kb-done: var(--accent);
+  /* Done/ok is green (complete), matching the green "finished" status tone. */
+  --kb-done: var(--green);
 }
 .kb-shell {
   grid-template-columns: 238px minmax(0, 1fr);
@@ -777,12 +778,13 @@ body[data-page="kanban"] main {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Done column reads as complete: green frame/heading, not the old blue. */
 .kb-column-done {
-  border-color: rgba(88, 166, 255, 0.35);
+  border-color: rgba(63, 185, 80, 0.35);
 }
 .kb-column-done .kb-column-head {
-  background: rgba(88, 166, 255, 0.08);
-  border-bottom-color: rgba(88, 166, 255, 0.35);
+  background: rgba(63, 185, 80, 0.08);
+  border-bottom-color: rgba(63, 185, 80, 0.35);
 }
 .kb-column-done .kb-column-head h2 {
   color: var(--kb-done);
