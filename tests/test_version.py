@@ -15,11 +15,15 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestVersionFile(unittest.TestCase):
-    def test_version_file_is_valid_and_matches_module(self):
+    def test_version_file_is_valid_and_matches_base_version(self):
         text = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
         self.assertTrue(version.is_valid_version(text))
-        self.assertEqual(text, version.VERSION)
-        self.assertEqual(text, version.__version__)
+        self.assertEqual(text, version.BASE_VERSION)
+
+    def test_runtime_version_builds_on_base_version(self):
+        self.assertTrue(version.VERSION.startswith(version.BASE_VERSION))
+        self.assertTrue(version.is_valid_version(version.VERSION))
+        self.assertEqual(version.VERSION, version.__version__)
 
 
 class TestReadVersion(unittest.TestCase):
