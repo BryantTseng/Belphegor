@@ -1,15 +1,35 @@
 /* Native /kanban board. Only this page is React; tokens come from console.css.
- * Layout: a sticky Linear-style sidebar + fluid main, aligned under the
- * existing console header (which stays visible). */
+ * Layout: a fixed-height shell under the existing console header (which stays
+ * visible): sidebar + fluid main, with ONE vertical scroll on the board area. */
 
+/* The board page owns its viewport: the console header keeps its auto row and
+ * the board area absorbs the remaining height, so the document never scrolls.
+ * `dvh` (after `vh`) avoids mobile browser chrome clipping the last row. */
 body[data-page="kanban"] {
+  box-sizing: border-box;
   padding: 16px;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
 }
 body[data-page="kanban"] .wrap {
+  display: grid;
   max-width: none;
+  height: 100%;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
 }
 body[data-page="kanban"] main {
+  display: grid;
   gap: 14px;
+  min-height: 0;
+  overflow: hidden;
+  grid-template-rows: minmax(0, 1fr);
+}
+body[data-page="kanban"] .kb-board-shell,
+body[data-page="kanban"] #board-root {
+  height: 100%;
+  min-height: 0;
 }
 
 .kb-board,
@@ -28,15 +48,35 @@ body[data-page="kanban"] main {
   /* Done/ok is green (complete), matching the green "finished" status tone. */
   --kb-done: var(--green);
 }
+/* Same element doubles as the board grid (`.kb-board`): one full-height row so
+ * the sidebar and main column stretch instead of sizing to their content. */
 .kb-shell {
   grid-template-columns: 238px minmax(0, 1fr);
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
+  height: 100%;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
 }
+/* Flex column: the topbar (and optional update banner) take auto height and the
+ * board view absorbs the rest through `flex: 1 1 auto`. */
 .kb-shell-main {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 14px;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+/* Auto-height edge states (error/empty) are direct children of the flex column,
+ * below `overflow: hidden`; let them shrink and scroll instead of clipping.
+ * Scoped to direct children so drawer/modal `.kb-error` and per-column
+ * `.kb-empty` keep their own layout. */
+.kb-shell-main > .kb-error,
+.kb-shell-main > .kb-empty {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 .kb-mono {
   font-family: var(--mono);
@@ -60,15 +100,17 @@ body[data-page="kanban"] main {
 }
 
 /* Sidebar --------------------------------------------------------------- */
+/* The sidebar scrolls independently inside the fixed-height shell; it is no
+ * longer sticky relative to the document (the page itself never scrolls). */
 .kb-sidebar {
-  position: sticky;
-  top: 12px;
-  max-height: calc(100vh - 24px);
+  position: static;
+  align-self: stretch;
+  min-height: 0;
+  max-height: 100%;
   overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  align-self: start;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -249,9 +291,10 @@ body[data-page="kanban"] main {
 }
 
 /* Top bar --------------------------------------------------------------- */
+/* Normal flow (not sticky): the topbar lives in the shell's auto row and the
+ * scrollable board view below it never slides under the document. */
 .kb-topbar {
-  position: sticky;
-  top: 12px;
+  position: static;
   z-index: 25;
   display: grid;
   gap: 9px;
@@ -649,13 +692,16 @@ body[data-page="kanban"] main {
 }
 
 /* Board columns --------------------------------------------------------- */
+/* Board columns: the ONE vertical scroller for the whole board area. All
+ * columns move together; horizontal panning still lives here too. */
 .kb-columns {
   display: flex;
   gap: 12px;
   align-items: flex-start;
-  overflow-x: auto;
+  overflow: auto;
+  flex: 1 1 auto;
+  min-height: 0;
   padding-bottom: 12px;
-  min-height: 320px;
   cursor: grab;
 }
 .kb-columns.kb-panning,
@@ -665,6 +711,7 @@ body[data-page="kanban"] main {
 .kb-columns.kb-panning {
   user-select: none;
 }
+/* No height cap: the column grows with its cards and the board area scrolls. */
 .kb-column {
   flex: 0 0 280px;
   background: var(--card);
@@ -672,7 +719,6 @@ body[data-page="kanban"] main {
   border-radius: 12px;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 215px);
   min-height: 180px;
 }
 .kb-column-over {
@@ -714,11 +760,11 @@ body[data-page="kanban"] main {
 .kb-column-done .kb-column-head h2 {
   color: var(--kb-done);
 }
+/* Cards grow with the column; vertical scrolling belongs to `.kb-columns`. */
 .kb-column-body {
   padding: 8px;
   display: grid;
   gap: 8px;
-  overflow-y: auto;
   align-content: start;
 }
 
@@ -969,10 +1015,14 @@ body[data-page="kanban"] main {
 }
 
 /* List view ------------------------------------------------------------- */
+/* List view scrolls in the same bounded board area as the columns view. */
 .kb-list {
   display: grid;
   gap: 12px;
   min-width: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 .kb-list-group {
   background: var(--card);
