@@ -461,6 +461,7 @@ export function CardDrawer({
             <>
               {tab === "details" ? (
                 <DetailsTab
+                  key={card.id}
                   card={card}
                   active={active}
                   onEdit={onEdit}

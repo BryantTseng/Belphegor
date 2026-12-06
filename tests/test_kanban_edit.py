@@ -146,14 +146,14 @@ class TestKanbanEdit(unittest.TestCase):
         # service, whose ValueError must map to a 400 response.
         long_description = "x" * 100_000
         handler = _edit_request({"card_id": "c1", "description": long_description})
-        error = ValueError("description exceeds maximum length (20000 characters)")
+        error = ValueError("description is too long")
         with mock.patch.object(
             kanban, "edit_card", side_effect=error, create=True
         ) as edit_card:
             handler.do_POST()
 
         self.assertEqual(handler.status, 400)
-        self.assertIn("description exceeds", handler.json_body()["error"])
+        self.assertIn("description is too long", handler.json_body()["error"])
         edit_card.assert_called_once_with("c1", description=long_description)
 
     def test_cross_origin_edit_is_rejected(self):

@@ -22,7 +22,7 @@ import {
   updateCard,
   uploadAttachment,
 } from "./api";
-import type { BoardData, BoardViewMode, Card, CardStatusFilter } from "./types";
+import type { BoardData, BoardViewMode, Card, CardResponse, CardStatusFilter } from "./types";
 import { BoardColumn } from "./components/BoardColumn";
 import { CardTileView } from "./components/CardTile";
 import { CommandPalette } from "./components/CommandPalette";
@@ -264,7 +264,22 @@ export function BoardPage() {
   // excerpt on cards, so refresh both the open drawer and the board snapshot.
   const editMutation = useMutation({
     mutationFn: updateCard,
-    onSuccess: (_data, vars) => {
+    onSuccess: (data, vars) => {
+      // Seed the drawer from the mutation response so the new description shows
+      // immediately instead of flashing the previous one until the refetch.
+      queryClient.setQueryData<CardResponse>(queryKeys.card(vars.card_id), (prev) => {
+        const card = {
+          ...(prev?.card ?? data.card),
+          ...data.card,
+          workspace: prev?.card.workspace ?? data.workspace ?? null,
+        };
+        return {
+          ...(prev ?? {}),
+          card,
+          runs: data.runs ?? prev?.runs,
+          workspace: data.workspace ?? prev?.workspace ?? null,
+        };
+      });
       void queryClient.invalidateQueries({ queryKey: queryKeys.card(vars.card_id) });
       if (effectiveBoardId) void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
     },

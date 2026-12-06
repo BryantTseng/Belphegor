@@ -496,6 +496,63 @@ class TestPlankaEditCard(unittest.TestCase):
         _, _, payload, _ = self._patch_payload(calls)
         self.assertEqual(payload["description"], "<!-- agy-session:sess-1 -->")
 
+    def test_description_without_existing_tag_stays_untagged(self):
+        board, calls = self._board_with("Old body")
+
+        board.edit_card("c1", description="New body")
+
+        _, _, payload, _ = self._patch_payload(calls)
+        self.assertEqual(payload["description"], "New body")
+        self.assertNotIn("<!--", payload["description"])
+
+    def test_mid_body_pasted_tag_is_stripped(self):
+        board, calls = self._board_with("Old body\n\n<!-- agy-session:sess-1 -->")
+
+        board.edit_card(
+            "c1",
+            description="Intro\n\n<!-- claude-session:do-not-dupe -->\n\nMore text",
+        )
+
+        _, _, payload, _ = self._patch_payload(calls)
+        self.assertEqual(
+            payload["description"],
+            "Intro\n\n\n\nMore text\n\n<!-- agy-session:sess-1 -->",
+        )
+        self.assertEqual(payload["description"].count("<!--"), 1)
+
+    def test_self_edit_card_update_webhook_is_suppressed_once(self):
+        board, _ = self._board_with("Old body")
+        board.edit_card("c1", description="New body")
+        payload = json.dumps(
+            {
+                "event": "cardUpdate",
+                "data": {"item": {"id": "c1"}},
+                "user": {"username": "admin"},
+            }
+        ).encode()
+
+        self.assertIsNone(board.parse_webhook({"authorization": "Bearer sec"}, payload))
+
+        # Suppression is one-shot: a later real edit to the same card is delivered.
+        again = board.parse_webhook({"authorization": "Bearer sec"}, payload)
+        self.assertIsNotNone(again)
+        self.assertEqual(again.event_type, "task.updated")
+        self.assertEqual(again.task_id, "c1")
+
+        other = board.parse_webhook(
+            {"authorization": "Bearer sec"},
+            json.dumps(
+                {
+                    "event": "cardUpdate",
+                    "data": {"item": {"id": "c2"}},
+                    "user": {"username": "admin"},
+                }
+            ).encode(),
+        )
+        self.assertIsNotNone(other)
+        self.assertEqual(other.event_type, "task.updated")
+        self.assertEqual(other.task_id, "c2")
+
     def test_title_only_does_not_touch_description(self):
         board, calls = self._board_with("Old body\n\n<!-- agy-session:sess-1 -->")
 
