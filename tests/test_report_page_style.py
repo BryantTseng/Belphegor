@@ -144,7 +144,7 @@ class ReportPageStyleTests(unittest.TestCase):
             'id="lightbox-stage"',
             'id="lightbox-close"',
             'id="lightbox-hint"',
-            ".diagram-img, .mermaid-wrap svg, .att-card img",
+            ".report-body img, .diagram-img, .mermaid-wrap svg, .att-card img",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.page)

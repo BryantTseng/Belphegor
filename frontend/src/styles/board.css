@@ -3374,6 +3374,83 @@ body[data-page="kanban"] main {
   color: var(--muted);
   font-size: 0.74rem;
 }
+/* Report visuals open in a full-screen viewer (see ImageLightbox.tsx). */
+.kb-report-main .kb-markdown img,
+.kb-report-main .kb-report-attachment img,
+.kb-report-main .mermaid-wrap svg,
+.kb-report-main .diagram-img {
+  cursor: zoom-in;
+}
+.kb-report-main .kb-markdown img:hover,
+.kb-report-main .kb-report-attachment img:hover,
+.kb-report-main .mermaid-wrap svg:hover,
+.kb-report-main .diagram-img:hover {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.kb-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  background: rgba(5, 7, 12, 0.9);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  touch-action: none;
+}
+.kb-lightbox-stage {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  cursor: grab;
+}
+.kb-lightbox-stage.dragging {
+  cursor: grabbing;
+}
+.kb-lightbox-stage img,
+.kb-lightbox-stage svg {
+  max-width: 92vw;
+  max-height: 88vh;
+  transform-origin: center center;
+  user-select: none;
+  -webkit-user-drag: none;
+  background: #fff;
+  border-radius: 8px;
+}
+.kb-lightbox-close {
+  position: absolute;
+  top: 1rem;
+  right: 1.2rem;
+  z-index: 2;
+  font-size: 1.5rem;
+  line-height: 1;
+  width: 2.6rem;
+  height: 2.6rem;
+  padding: 0;
+  color: #fff;
+  cursor: pointer;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+.kb-lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+.kb-lightbox-hint {
+  position: absolute;
+  bottom: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  color: #cbd4ea;
+  font-size: 0.82rem;
+  padding: 0.35rem 0.8rem;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  white-space: nowrap;
+}
 .kb-report-attachment-file {
   color: var(--accent);
   text-decoration: none;

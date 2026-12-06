@@ -10,6 +10,8 @@ import type {
 } from "../types";
 import { useEscape } from "../hooks";
 import { ErrorNotice, SafeHtml, Skeleton } from "./Shared";
+import { ImageLightbox } from "./ImageLightbox";
+import type { ImageLightboxTarget } from "./ImageLightbox";
 import { safeUrl } from "../utils";
 
 interface Props {
@@ -24,6 +26,10 @@ interface Props {
 type ReportMutationInput = Pick<ReportActionInput, "action" | "answers" | "reply_text">;
 
 const MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+
+/** Visuals inside the report body that open the in-place lightbox. */
+const ZOOM_SELECTOR =
+  ".kb-markdown img, .kb-report-attachment img, .mermaid-wrap svg, .diagram-img";
 
 /** Display label for a saved PR link; falls back to repo/number, then the URL. */
 function prLinkLabel(link: PrLink): string {
@@ -57,6 +63,7 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [replyText, setReplyText] = useState("");
   const [flash, setFlash] = useState<string | null>(null);
+  const [zoomTarget, setZoomTarget] = useState<ImageLightboxTarget | null>(null);
 
   useEscape(true, onClose);
 
@@ -103,6 +110,69 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
     return () => {
       cancelled = true;
     };
+  }, [report?.body_html]);
+
+  // Delegated zoom handling for every visual in the report body: body markdown
+  // images, attachment thumbnails, fenced diagram images and Mermaid SVGs.
+  // Delegation also covers SVGs Mermaid renders after this effect runs.
+  useEffect(() => {
+    const host = bodyRef.current;
+    if (!host) return;
+
+    const targetFor = (node: Element | null): ImageLightboxTarget | null => {
+      if (!node || !host.contains(node)) return null;
+      if (node instanceof SVGSVGElement) return { svg: node, alt: "diagram" };
+      if (node instanceof HTMLImageElement) {
+        return { src: node.currentSrc || node.src, alt: node.alt };
+      }
+      return null;
+    };
+
+    const findNode = (target: EventTarget | null): Element | null => {
+      if (!(target instanceof Element)) return null;
+      const node = target.closest(ZOOM_SELECTOR);
+      return node && host.contains(node) ? node : null;
+    };
+
+    const onClick = (event: MouseEvent): void => {
+      // Modified / middle clicks keep the anchor's native open-in-new-tab.
+      if (event.defaultPrevented || event.button !== 0) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const candidate = targetFor(findNode(event.target));
+      if (!candidate) return;
+      event.preventDefault();
+      setZoomTarget(candidate);
+    };
+
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const node = event.target instanceof Element ? event.target.closest(".kb-markdown img") : null;
+      const candidate = targetFor(node);
+      if (!candidate) return;
+      event.preventDefault();
+      setZoomTarget(candidate);
+    };
+
+    host.addEventListener("click", onClick);
+    host.addEventListener("keydown", onKeyDown);
+    return () => {
+      host.removeEventListener("click", onClick);
+      host.removeEventListener("keydown", onKeyDown);
+    };
+  }, [report?.body_html]);
+
+  // Body markdown images are not natively focusable; make them keyboard
+  // operable. Attachment thumbnails stay as-is (their anchor is focusable).
+  useEffect(() => {
+    const host = bodyRef.current;
+    if (!host) return;
+    for (const img of host.querySelectorAll<HTMLImageElement>(".kb-markdown img")) {
+      img.tabIndex = 0;
+      img.setAttribute("role", "button");
+      const alt = img.alt.trim();
+      img.setAttribute("aria-label", alt ? `Zoom image: ${alt}` : "Zoom image");
+    }
   }, [report?.body_html]);
 
   const mutation = useMutation({
@@ -604,6 +674,10 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
           </div>
         )}
       </div>
+
+      {zoomTarget ? (
+        <ImageLightbox target={zoomTarget} onClose={() => setZoomTarget(null)} />
+      ) : null}
     </aside>
   );
 }
