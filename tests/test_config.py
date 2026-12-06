@@ -170,6 +170,8 @@ class TestSchemaMapping(unittest.TestCase):
         self.assertEqual(schema.toml_key_for("OPENROUTER_API_KEY"), "openrouter_api_key")
         self.assertEqual(schema.toml_section_for("KB_TOOLS"), "tools")
         self.assertEqual(schema.toml_key_for("KB_TOOLS"), "enabled")
+        self.assertEqual(schema.toml_section_for("KB_SKILLS"), "skills")
+        self.assertEqual(schema.toml_key_for("KB_SKILLS"), "skills")
         self.assertEqual(schema.toml_section_for("KB_MAX_CONCURRENT"), "runtime")
         self.assertEqual(schema.toml_key_for("KB_MAX_CONCURRENT"), "max_concurrent")
         self.assertEqual(schema.toml_key_for("KB_AGY_EFFORT"), "agy_effort")
@@ -191,6 +193,13 @@ class TestSchemaMapping(unittest.TestCase):
         self.assertIsNone(schema.env_key_for_toml("runtime", "not_a_key"))
 
 
+class TestSkillsSection(unittest.TestCase):
+    def test_skills_section_replaces_ecc(self):
+        self.assertIn("skills", config.SECTION_ORDER)
+        self.assertNotIn("ecc", config.SECTION_ORDER)
+        self.assertIn("[skills]", config.render_config({"skills": {"skills": "on"}}))
+
+
 class TestFlattenRender(unittest.TestCase):
     def representative_data(self) -> dict:
         return {
@@ -206,6 +215,7 @@ class TestFlattenRender(unittest.TestCase):
                 "planka_admin_name": "Admin Person",
                 "planka_admin_username": "adminuser",
             },
+            "skills": {"skills": "on"},
             "pricing": {
                 "catalog_timeout": 10.5,
                 "model_pricing": '{"m": [1, 2]}',
@@ -227,6 +237,7 @@ class TestFlattenRender(unittest.TestCase):
         self.assertEqual(flat["KB_PUBLIC_URL"], "http://example:8787/")
         self.assertEqual(flat["PLANKA_URL"], "http://example:8787/board")
         self.assertEqual(flat["KB_OPENCODE_MODEL"], "a,b")
+        self.assertEqual(flat["KB_SKILLS"], "on")
         self.assertEqual(flat["KB_MODEL_CATALOG_TIMEOUT"], "10.5")
         self.assertEqual(flat["KB_MODEL_PRICING"], '{"m": [1, 2]}')
         self.assertEqual(flat["PLANKA_ADMIN_EMAIL"], "admin@example.com")

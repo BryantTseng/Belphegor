@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
-import ecc
 from providers import Comment
 
 
@@ -24,9 +25,52 @@ ATTACHMENTS_DIR_NAME = ".kanban-attachments"
 _FORBIDDEN_ATTACH_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".kdbx")
 _FORBIDDEN_ATTACH_NAMES = {".env", ".netrc", "credentials", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
 
-PR_URL_RE = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+")
+# GitHub.com and GitHub Enterprise (`https://<host>/<owner>/<repo>/pull/<n>`).
+# The trailing lookahead keeps `.../pull/12.` or `.../pull/12/files` from
+# leaking into a match while still allowing the canonical PR URL itself.
+PR_URL_RE = re.compile(
+    r"https://(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}"
+    r"(?::\d+)?/[^\s/]+/[^\s/]+/pull/\d+(?![\w/-])"
+)
 
 SUBTASK_LIST_NAME = "Subagents & Tasks"
+FOLLOWUPS_LIST_NAME = "Follow-ups"
+RESERVED_CHECKLIST_NAMES = (SUBTASK_LIST_NAME, FOLLOWUPS_LIST_NAME)
+_RESERVED_CHECKLIST_NAMES_LOWER = frozenset(name.lower() for name in RESERVED_CHECKLIST_NAMES)
+
+_STATUS_TOKEN_MAP = {"DONE": "DONE", "NEEDS_INPUT": "NEEDS_INPUT", "BLOCKED": "NEEDS_INPUT"}
+# Match a status line even when the agent wraps it in markdown (bold, quotes,
+# backticks, a blockquote) or leaves a trailing period.
+_STATUS_LINE_RE = re.compile(
+    r"""^\s*
+        [*_`"'>#]*\s*
+        STATUS\s*:\s*
+        [*_`"']*
+        (?P<token>[A-Za-z_]+)
+        [*_`"'.]*
+        \s*$""",
+    re.I | re.X,
+)
+_STATUS_PREFIX_RE = re.compile(r"""^\s*[*_`"'>#]*\s*STATUS\s*:""", re.I)
+_FENCE_LINE_RE = re.compile(r"^\s*```[\w-]*\s*$")
+
+
+class StatusQuality(str, Enum):
+    """How confidently the trailing ``STATUS:`` line was parsed."""
+
+    OK = "ok"
+    MISSING = "missing"
+    MALFORMED = "malformed"
+
+
+@dataclass(frozen=True)
+class StatusParse:
+    """Full result of :func:`parse_status_detail`."""
+
+    body: str
+    status: str
+    quality: StatusQuality
+    raw_status: str = ""
 
 
 def extract_attachments(text: str) -> tuple[str, list[tuple[str, str | None]]]:
@@ -152,13 +196,32 @@ def format_inbound_attachments(
     return intro + "\n" + "\n".join(lines)
 
 
-def filter_ecc_skills_used(
-    skills: list[str], pack: ecc.HarnessPack | None
-) -> list[str]:
-    """Keep only skills provided by the resolved ECC pack, preserving order."""
+def _pack_skill_names(pack) -> set[str]:
+    """Skill names advertised by a resolved skills pack (``SkillSet`` or compat pack)."""
+    if pack is None:
+        return set()
+    names = getattr(pack, "names", None)
+    if callable(names):
+        try:
+            return {str(name) for name in names()}
+        except Exception:  # pragma: no cover - defensive against exotic packs
+            pass
+    available: set[str] = set()
+    for skill in getattr(pack, "skills", ()) or ():
+        name = getattr(skill, "name", None)
+        if name is None:
+            name = getattr(skill, "path", None) or skill
+        name = Path(str(name)).name if name is not None else ""
+        if name:
+            available.add(name)
+    return available
+
+
+def filter_skills_used(skills: list[str], pack) -> list[str]:
+    """Keep only skills provided by the resolved pack, preserving order."""
     if pack is None:
         return []
-    available = {p.name for p in pack.skills}
+    available = _pack_skill_names(pack)
     kept: list[str] = []
     seen: set[str] = set()
     for skill in skills:
@@ -168,22 +231,76 @@ def filter_ecc_skills_used(
     return kept
 
 
-def ecc_skills_footer(skills: list[str]) -> str:
-    """Report which ECC skills the agent loaded (report-only, never gates status)."""
+def skills_footer(skills: list[str]) -> str:
+    """Report which skills the agent loaded (report-only, never gates status)."""
     if not skills:
-        return "\n\n*ECC skills used: none*"
-    return "\n\n*ECC skills used: " + ", ".join(skills) + "*"
+        return "\n\n*Skills used: none*"
+    return "\n\n*Skills used: " + ", ".join(skills) + "*"
+
+
+def _is_ignorable_status_trailer(line: str) -> bool:
+    """Blank lines and stray markdown fences may follow the status line."""
+    return not line.strip() or bool(_FENCE_LINE_RE.match(line))
+
+
+def _strip_status_body(lines: list[str]) -> str:
+    """Join body lines, dropping a dangling fence opened only to wrap the status."""
+    body_lines = list(lines)
+    while body_lines and not body_lines[-1].strip():
+        body_lines.pop()
+    fence_count = sum(1 for line in body_lines if _FENCE_LINE_RE.match(line))
+    if fence_count % 2 == 1 and body_lines and _FENCE_LINE_RE.match(body_lines[-1]):
+        body_lines.pop()
+        while body_lines and not body_lines[-1].strip():
+            body_lines.pop()
+    return "\n".join(body_lines).rstrip()
+
+
+def parse_status_detail(text: str) -> StatusParse:
+    """Locate the last ``STATUS:`` line and report quality explicitly.
+
+    Tolerates markdown wrappers (bold, quotes, backticks, blockquotes) around
+    the line/token and trailing fences, but requires the status token to be one
+    of ``DONE`` / ``NEEDS_INPUT`` / ``BLOCKED``. ``BLOCKED`` maps to
+    ``NEEDS_INPUT`` while ``raw_status`` preserves the original token.
+    """
+    lines = text.splitlines()
+    idx = next(
+        (i for i in range(len(lines) - 1, -1, -1) if _STATUS_PREFIX_RE.match(lines[i])),
+        None,
+    )
+    if idx is None:
+        return StatusParse(text, "NEEDS_INPUT", StatusQuality.MISSING)
+
+    match = _STATUS_LINE_RE.match(lines[idx])
+    trailing_ok = all(_is_ignorable_status_trailer(line) for line in lines[idx + 1 :])
+    body = _strip_status_body(lines[:idx])
+    if match is None or not trailing_ok:
+        return StatusParse(body, "NEEDS_INPUT", StatusQuality.MALFORMED)
+
+    raw = match.group("token").upper()
+    mapped = _STATUS_TOKEN_MAP.get(raw)
+    if mapped is None:
+        return StatusParse(body, "NEEDS_INPUT", StatusQuality.MALFORMED, raw)
+    return StatusParse(body, mapped, StatusQuality.OK, raw)
+
+
+def parse_status(text: str) -> tuple[str, str, StatusQuality]:
+    """Return ``(body, status, quality)`` for the last status line."""
+    parsed = parse_status_detail(text)
+    return parsed.body, parsed.status, parsed.quality
 
 
 def split_status(text: str) -> tuple[str, str]:
-    """Strip the trailing status line; anything unclear counts as needing input."""
-    m = STATUS_RE.search(text)
-    if not m:
-        return text, "NEEDS_INPUT"
-    status = m.group(1).upper()
-    if status == "BLOCKED":
-        status = "NEEDS_INPUT"
-    return text[: m.start()].rstrip(), status
+    """Strip the trailing status line (backwards-compatible wrapper).
+
+    Missing or malformed statuses still report ``NEEDS_INPUT`` here so
+    historical callers keep working; new code should use
+    :func:`parse_status` / :func:`parse_status_detail` to see the quality and
+    let :mod:`kb_agent.routing` make the routing decision.
+    """
+    parsed = parse_status_detail(text)
+    return parsed.body, parsed.status
 
 
 def extract_checklists(text: str) -> tuple[str, list[tuple[str, list[tuple[str, bool]]]]]:
@@ -220,8 +337,12 @@ def extract_checklists(text: str) -> tuple[str, list[tuple[str, list[tuple[str, 
 
 
 def _is_reserved_checklist(name: str) -> bool:
-    """True for the live 'Subagents & Tasks' list, which must stay append-only."""
-    return name.strip().lower() == SUBTASK_LIST_NAME.lower()
+    """True for bridge-reserved lists, which must stay append-only.
+
+    ``Subagents & Tasks`` carries live subagent tracking; ``Follow-ups`` is the
+    human-only checklist (merge, deploy, restart, configure secrets).
+    """
+    return name.strip().lower() in _RESERVED_CHECKLIST_NAMES_LOWER
 
 
 def first_paragraph(md_text: str) -> str:
