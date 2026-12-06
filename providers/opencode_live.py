@@ -205,7 +205,13 @@ def _ensure_session(
         )
         log.debug("live transcript: began session %s", session_id)
     if state is not None:
-        state.setdefault("sessions", set()).add(session_id)
+        sessions = state.setdefault("sessions", set())
+        lock = state.get("lock")
+        if lock is None:
+            sessions.add(session_id)
+        else:
+            with lock:
+                sessions.add(session_id)
     return session
 
 
@@ -521,19 +527,35 @@ class OpenCodeLiveStream:
             "task_id": task_id,
             "tool_names": {},
             "sessions": set(),
+            # Guards ``sessions`` between the SSE reader thread and the run
+            # loop iterating it during cleanup.
+            "lock": threading.Lock(),
         }
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     @property
     def sessions(self) -> set[str]:
-        return set(self.state.get("sessions") or ())
+        """A consistent copy of the touched session ids (thread-safe)."""
+        lock = self.state.get("lock")
+        sessions = self.state.get("sessions") or ()
+        if lock is None:
+            return set(sessions)
+        with lock:
+            return set(sessions)
 
     def track(self, session_id: str | None) -> None:
         """Remember a session id discovered outside the event stream."""
         sid = str(session_id or "").strip()
-        if sid:
-            self.state.setdefault("sessions", set()).add(sid)
+        if not sid:
+            return
+        sessions = self.state.setdefault("sessions", set())
+        lock = self.state.get("lock")
+        if lock is None:
+            sessions.add(sid)
+        else:
+            with lock:
+                sessions.add(sid)
 
     def start(self) -> None:
         if not self.url or not self.password:

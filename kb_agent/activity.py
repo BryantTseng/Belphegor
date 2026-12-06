@@ -889,12 +889,54 @@ def _live_entry(item: dict) -> dict:
     return entry
 
 
-def _merge_live(entries: list[dict], node_id: str) -> list[dict]:
+# Providers whose live stream keys are unrelated to their persisted file keys,
+# so a finished live row can duplicate the canonical row until a full refetch.
+_DEDUPE_LIVE_AGENTS = frozenset({"claude", "agy"})
+
+
+def _normalize_live_text(value: Any) -> str:
+    """Collapse whitespace so equivalent streamed/file text compares equal."""
+    return " ".join(str(value or "").split())
+
+
+def _live_duplicates_canonical(
+    entry: dict, canonical: list[dict], agent: str | None
+) -> bool:
+    """True when a live entry already exists as a canonical file row.
+
+    Claude/agy live keys never match the persisted ``{agent}:{seq}`` keys, so
+    compare by kind + normalized text instead: an exact match, or a canonical
+    text that is a prefix of the (still growing) live text, means the file row
+    already covers it. Entries whose kind/text do not match are kept, and an
+    empty canonical text never suppresses a genuinely new live row.
+    """
+    if agent not in _DEDUPE_LIVE_AGENTS:
+        return False
+    live_text = _normalize_live_text(entry.get("text"))
+    if not live_text:
+        return False
+    kind = str(entry.get("kind") or "")
+    for stored in canonical:
+        if str(stored.get("kind") or "") != kind:
+            continue
+        stored_text = _normalize_live_text(stored.get("text"))
+        if not stored_text:
+            continue
+        if stored_text == live_text or live_text.startswith(stored_text):
+            return True
+    return False
+
+
+def _merge_live(
+    entries: list[dict], node_id: str, agent: str | None = None
+) -> list[dict]:
     """Upsert in-memory live entries into a transcript page by stable ``key``.
 
     Live entries replace the stored row bearing the same ``key`` (the text is
     still growing), new keys are appended, and the result is ordered by
-    ascending ``seq``. Without a live store the page is returned unchanged.
+    ascending ``seq``. For Claude/agy a live row that already has an equivalent
+    canonical file row is skipped (their keys differ). Without a live store the
+    page is returned unchanged.
     """
     merged = [dict(entry) for entry in entries or [] if isinstance(entry, dict)]
     store = live_store()
@@ -907,6 +949,7 @@ def _merge_live(entries: list[dict], node_id: str) -> list[dict]:
         return merged
     if not snapshot:
         return merged
+    canonical = list(merged)
     index: dict[str, int] = {
         str(entry["key"]): pos for pos, entry in enumerate(merged) if entry.get("key")
     }
@@ -918,14 +961,16 @@ def _merge_live(entries: list[dict], node_id: str) -> list[dict]:
         pos = index.get(key)
         if pos is not None:
             merged[pos] = entry
-        else:
-            index[key] = len(merged)
-            merged.append(entry)
+            continue
+        if _live_duplicates_canonical(entry, canonical, agent):
+            continue
+        index[key] = len(merged)
+        merged.append(entry)
     merged.sort(key=lambda entry: _int(entry.get("seq")))
     return merged
 
 
-def _with_live(page: dict, node_id: str) -> dict:
+def _with_live(page: dict, node_id: str, agent: str | None = None) -> dict:
     """Attach merged live entries and the top-level ``live`` flag to a page.
 
     While a session is live the in-memory deltas are folded in so the UI can
@@ -939,7 +984,7 @@ def _with_live(page: dict, node_id: str) -> dict:
     page["live"] = live
     entries = page.get("entries") or []
     if live or not entries:
-        page["entries"] = _merge_live(entries, node_id)
+        page["entries"] = _merge_live(entries, node_id, agent)
     return page
 
 
@@ -1432,7 +1477,7 @@ def read_transcript(
     # clients see deltas before the persistent store is flushed. Cursor fields
     # were already computed from stored rows, so live seq values cannot move
     # them forward.
-    return _with_live(page, node)
+    return _with_live(page, node, agent)
 
 
 __all__ = ["build_activity", "read_transcript"]

@@ -1121,6 +1121,59 @@ class TestLiveTranscriptMerge(unittest.TestCase):
         self.assertFalse(page["live"])
 
 
+class TestLiveDedupe(unittest.TestCase):
+    """Claude/agy live rows that already exist canonically are not duplicated."""
+
+    @staticmethod
+    def _canonical(seq, kind, text):
+        return {"seq": seq, "key": f"claude:{seq}", "kind": kind, "text": text, "live": False}
+
+    def _merge(self, canonical, live, agent):
+        store = _FakeLiveStore({"ses_x": [live]})
+        with mock.patch.object(activity, "STORE", store):
+            return activity._merge_live([dict(row) for row in canonical], "ses_x", agent)
+
+    def test_claude_exact_text_duplicate_is_suppressed(self):
+        canonical = [self._canonical(1, "text", "hello   world")]
+        merged = self._merge(
+            canonical, _live_part("claude:0", 10**12, "hello world"), "claude"
+        )
+        self.assertEqual(len(merged), 1)
+        self.assertFalse(merged[0]["live"])
+
+    def test_agy_canonical_prefix_is_suppressed(self):
+        canonical = [self._canonical(1, "reasoning", "I will list")]
+        merged = self._merge(
+            canonical,
+            _live_part("agy:0", 10**12, "I will list the files", kind="reasoning"),
+            "agy",
+        )
+        self.assertEqual(len(merged), 1)
+        self.assertFalse(merged[0]["live"])
+
+    def test_live_only_entry_is_kept(self):
+        canonical = [self._canonical(1, "text", "finished output")]
+        merged = self._merge(
+            canonical, _live_part("claude:0", 10**12, "brand new output"), "claude"
+        )
+        self.assertEqual([e["key"] for e in merged], ["claude:1", "claude:0"])
+        self.assertTrue(merged[-1]["live"])
+
+    def test_empty_canonical_text_does_not_hide_live_entry(self):
+        canonical = [self._canonical(1, "tool", "")]
+        merged = self._merge(
+            canonical, _live_part("claude:0", 10**12, "tool output", kind="tool"), "claude"
+        )
+        self.assertEqual(len(merged), 2)
+
+    def test_opencode_agent_never_dedupes(self):
+        canonical = [self._canonical(1, "text", "same text")]
+        merged = self._merge(
+            canonical, _live_part("m:0", 10**12, "same text"), "opencode"
+        )
+        self.assertEqual(len(merged), 2)
+
+
 class TestFileTranscriptKeys(unittest.TestCase):
     """Claude and agy entries carry stable ``{agent}:{seq}`` keys."""
 

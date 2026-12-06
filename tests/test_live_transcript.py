@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from kb_agent.live_transcript import (  # noqa: E402
     SEQ_BASE,
     STORE,
+    SUBSCRIBER_QUEUE_MAX,
     LiveTranscriptStore,
 )
 
@@ -173,6 +174,43 @@ class TestLiveTranscriptStore(unittest.TestCase):
         self.assertIsNot(old, new)
         self.assertEqual(self.store.snapshot("ses_1"), [])
         self.assertTrue(self.store.is_live("ses_1"))
+
+    def test_begin_finishes_superseded_session_and_notifies_subscribers(self):
+        old = self.store.begin("ses_1")
+        q = self.store.subscribe("ses_1")
+        self.assertIsNotNone(q)
+        old.append("ses_1", key="m1:0", kind="text", delta="old")
+        drain(q)  # discard entry frames; only the terminal frame matters
+
+        new = self.store.begin("ses_1")
+
+        self.assertIsNot(old, new)
+        self.assertFalse(old.is_live())
+        self.assertEqual(drain(q), [{"type": "done"}])
+        self.assertEqual(old._subscribers, [])  # cleaned up, not re-targeted
+
+        # A late unsubscribe for the old queue must not disturb the new session.
+        q_new = self.store.subscribe("ses_1")
+        self.store.unsubscribe("ses_1", q)
+        new.append("ses_1", key="m2:0", kind="text", delta="new")
+        self.assertEqual([m["type"] for m in drain(q_new)], ["entry"])
+
+    def test_subscriber_queue_is_bounded_and_drops_oldest(self):
+        session = self.store.begin("ses_1")
+        q = self.store.subscribe("ses_1")
+        self.assertIsNotNone(q)
+        self.assertEqual(q.maxsize, SUBSCRIBER_QUEUE_MAX)
+
+        total = SUBSCRIBER_QUEUE_MAX + 20
+        for index in range(total):
+            session.append("ses_1", key=f"m:{index}", kind="text", delta=str(index))
+
+        self.assertLessEqual(q.qsize(), SUBSCRIBER_QUEUE_MAX)
+        messages = drain(q)
+        self.assertEqual(len(messages), SUBSCRIBER_QUEUE_MAX)
+        # The newest frame survives; the oldest frames were dropped.
+        self.assertEqual(messages[-1]["entry"]["key"], f"m:{total - 1}")
+        self.assertNotEqual(messages[0]["entry"]["key"], "m:0")
 
 
 if __name__ == "__main__":

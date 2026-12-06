@@ -31,6 +31,11 @@ log = logging.getLogger("bridge.live_transcript")
 # Persistent provider stores use small rowids; live rows sort after them.
 SEQ_BASE = 10**12
 
+# Bounded subscriber queues: each append carries cumulative text, so an
+# unbounded queue would grow quadratically when a client stalls. On overflow
+# the oldest frame is dropped (the next snapshot refills state anyway).
+SUBSCRIBER_QUEUE_MAX = 256
+
 
 def _now_iso() -> str:
     return (
@@ -223,6 +228,11 @@ class LiveSession:
             except ValueError:
                 pass
 
+    def clear_subscribers(self) -> None:
+        """Drop every subscriber queue after a terminal ``done`` broadcast."""
+        with self._lock:
+            self._subscribers.clear()
+
     def _broadcast_locked(self, message: dict) -> None:
         for q in list(self._subscribers):
             self._put(q, message)
@@ -231,8 +241,22 @@ class LiveSession:
     def _put(q: queue.Queue, message: dict) -> None:
         try:
             q.put_nowait(message)
+            return
+        except queue.Full:
+            pass
         except Exception:  # noqa: BLE001 - a dead subscriber must not break a run
             log.debug("dropping live transcript subscriber that stopped accepting")
+            return
+        # Bounded queue is full: drop the oldest frame and retry once so a
+        # stalled client never blocks the provider's event thread.
+        try:
+            q.get_nowait()
+        except Exception:  # noqa: BLE001 - already drained
+            pass
+        try:
+            q.put_nowait(message)
+        except Exception:  # noqa: BLE001 - still full/dead; drop this frame
+            log.debug("dropping live transcript frame for a backed-up subscriber")
 
 
 class LiveTranscriptStore:
@@ -265,7 +289,17 @@ class LiveTranscriptStore:
             agent=agent,
         )
         with self._lock:
+            previous = self._sessions.get(sid)
+            timer = self._timers.pop(sid, None)
             self._sessions[sid] = session
+        if timer is not None:
+            timer.cancel()
+        if previous is not None and previous is not session:
+            # Superseded session: finish it so its SSE subscribers receive the
+            # terminal ``done`` instead of silently re-targeting the new
+            # session's queues, then release their references.
+            previous.finish()
+            previous.clear_subscribers()
         return session
 
     def get(self, session_id: str) -> LiveSession | None:
@@ -319,7 +353,7 @@ class LiveTranscriptStore:
         session = self.get(session_id)
         if session is None:
             return None
-        q: queue.Queue = queue.Queue()
+        q: queue.Queue = queue.Queue(maxsize=SUBSCRIBER_QUEUE_MAX)
         session.subscribe(q)
         return q
 
@@ -340,6 +374,7 @@ __all__ = [
     "LiveEntry",
     "LiveSession",
     "LiveTranscriptStore",
-    "STORE",
     "SEQ_BASE",
+    "STORE",
+    "SUBSCRIBER_QUEUE_MAX",
 ]

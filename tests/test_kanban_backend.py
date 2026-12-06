@@ -973,7 +973,7 @@ class TestTranscriptStreamHandler(unittest.TestCase):
         self.assertEqual(harness.status, 200)
         self.assertEqual(harness.header("Content-Type"), "text/event-stream")
         self.assertEqual(harness.header("Cache-Control"), "no-cache")
-        self.assertEqual(harness.header("Connection"), "keep-alive")
+        self.assertEqual(harness.header("Connection"), "close")
         self.assertEqual(harness.header("X-Accel-Buffering"), "no")
         self.assertEqual(harness.header("Content-Length"), "")
         self.assertEqual(harness.protocol_version, "HTTP/1.1")

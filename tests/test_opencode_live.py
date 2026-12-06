@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -246,6 +247,36 @@ class TestSseStream(unittest.TestCase):
         stream = OpenCodeLiveStream("", "pw", store=LiveTranscriptStore())
         stream.start()
         self.assertIsNone(stream._thread)
+
+    def test_sessions_snapshot_is_thread_safe(self):
+        stream = OpenCodeLiveStream("", "", store=LiveTranscriptStore())
+        errors: list[Exception] = []
+        stop = threading.Event()
+
+        def writer():
+            for index in range(400):
+                stream.track(f"ses_{index}")
+
+        def reader():
+            try:
+                while not stop.is_set():
+                    stream.sessions
+            except Exception as exc:  # noqa: BLE001 - surface race failures
+                errors.append(exc)
+
+        writer_thread = threading.Thread(target=writer)
+        reader_thread = threading.Thread(target=reader)
+        reader_thread.start()
+        writer_thread.start()
+        writer_thread.join()
+        stop.set()
+        reader_thread.join()
+
+        self.assertEqual(errors, [])
+        snapshot = stream.sessions
+        self.assertEqual(len(snapshot), 400)
+        snapshot.clear()
+        self.assertEqual(len(stream.sessions), 400)  # callers get an independent copy
 
 
 class TestServerLifecycle(unittest.TestCase):
