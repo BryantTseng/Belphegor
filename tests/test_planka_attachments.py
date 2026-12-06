@@ -231,6 +231,28 @@ class TestInternalAttachmentUrl(unittest.TestCase):
             f"{INTERNAL_URL}/attachments/att1/download/badge.png",
         )
 
+    def test_partial_segment_prefix_is_not_stripped(self):
+        board = _board()
+        raw = "http://btsg-wsl.local:8787/boardroom/attachments/att1/download/badge.png"
+        self.assertEqual(
+            board._internal_attachment_url(raw),
+            f"{INTERNAL_URL}/boardroom/attachments/att1/download/badge.png",
+        )
+
+    def test_trailing_slash_base_url_still_strips_prefix(self):
+        board = _board(base_url="http://btsg-wsl.local:8787/board/")
+        self.assertEqual(
+            board._internal_attachment_url(
+                "http://btsg-wsl.local:8787/board/attachments/att1/download/badge.png"
+            ),
+            f"{INTERNAL_URL}/attachments/att1/download/badge.png",
+        )
+
+    def test_already_internal_url_is_returned_unchanged(self):
+        board = _board()
+        raw = f"{INTERNAL_URL}/attachments/att1/download/att1"
+        self.assertEqual(board._internal_attachment_url(raw), raw)
+
     def test_path_only_input(self):
         board = _board()
         self.assertEqual(
