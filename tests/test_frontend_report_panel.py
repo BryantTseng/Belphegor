@@ -23,6 +23,7 @@ CARD_DRAWER = ROOT / "frontend" / "src" / "CardDrawer.tsx"
 UTILS = ROOT / "frontend" / "src" / "utils.ts"
 API = ROOT / "frontend" / "src" / "api.ts"
 TYPES = ROOT / "frontend" / "src" / "types.ts"
+REPORT_PAGE = ROOT / "report" / "page.py"
 
 
 def _normalized(body: str) -> str:
@@ -69,6 +70,18 @@ class TestReportPanelSource(unittest.TestCase):
         ):
             self.assertIn(f'"{action}"', source, f"missing report action {action}")
 
+    def test_panel_requests_an_audit_without_a_column(self) -> None:
+        source = REPORT_PANEL.read_text(encoding="utf-8")
+        self.assertIn("🔍 Run Audit", source)
+        self.assertNotIn("Send to Auditing", source)
+        self.assertIn('runAction("audit")', source)
+
+    def test_standalone_report_page_uses_run_audit(self) -> None:
+        source = REPORT_PAGE.read_text(encoding="utf-8")
+        self.assertIn('name="action" value="audit"', source)
+        self.assertIn("🔍 Run Audit", source)
+        self.assertNotIn("Send to Auditing", source)
+
     def test_drawer_opens_reports_from_links_and_header(self) -> None:
         source = CARD_DRAWER.read_text(encoding="utf-8")
         self.assertIn("reportLinkTarget", source)
@@ -105,6 +118,27 @@ class TestReportPanelSource(unittest.TestCase):
         self.assertIn("interface PrLink", source)
         for field in ("pr_links?", "pr_sync?", "followups?"):
             self.assertIn(field, source, f"types.ts is missing {field}")
+
+
+class TestDrawerAuditButton(unittest.TestCase):
+    """Audits are requested from the drawer, never by moving the card."""
+
+    def test_api_posts_an_audit_request(self) -> None:
+        source = API.read_text(encoding="utf-8")
+        self.assertIn("export function requestAudit", source)
+        self.assertIn('"/api/kanban/audit"', source)
+        self.assertIn("card_id:cardId", _normalized(source))
+
+    def test_drawer_header_and_details_expose_the_audit_button(self) -> None:
+        source = CARD_DRAWER.read_text(encoding="utf-8")
+        self.assertIn("🔍 Audit", source)
+        self.assertIn("onAudit", source)
+        self.assertIn("auditPending", source)
+        self.assertIn("kb-audit-btn", source)
+        normalized = _normalized(source)
+        # Disabled while the request is in flight or an audit run is active.
+        self.assertIn('status.kind==="audit"', normalized)
+        self.assertIn("Auditing…", source)
 
 
 class TestDrawerReportButton(unittest.TestCase):

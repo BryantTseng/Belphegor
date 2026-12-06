@@ -1008,6 +1008,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/kanban/cards",
             "/api/kanban/edit",
             "/api/kanban/move",
+            "/api/kanban/audit",
             "/api/kanban/comments",
             "/api/kanban/stop",
         ):
@@ -1084,6 +1085,11 @@ class Handler(BaseHTTPRequestHandler):
                                 "position must be a finite non-negative number"
                             )
                         result = kanban.move_card(card_id, list_id, position)
+                elif path == "/api/kanban/audit":
+                    card_id = str(data.get("card_id") or "").strip()
+                    if not card_id:
+                        raise ValueError("card_id is required")
+                    result = kanban.request_audit(card_id)
                 elif path == "/api/kanban/comments":
                     card_id = str(data.get("card_id") or "").strip()
                     text = str(data.get("text") or "").strip()

@@ -18,7 +18,7 @@ for p in (str(ROOT), str(ROOT / "tests")):
 os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Comment  # noqa: E402
-from kb_agent import jobs, reports, runtime  # noqa: E402
+from kb_agent import audit, jobs, reports, runtime  # noqa: E402
 import report_ui  # noqa: E402
 
 
@@ -28,6 +28,7 @@ class _FakeBoard:
         self.moved: list[tuple[str, str]] = []
         self.posted: list[tuple[str, str]] = []
         self.user_comments: list[tuple[str, str]] = []
+        self.added_labels: list[tuple[str, str, str]] = []
 
     def get_comments(self, task_id: str) -> list[Comment]:
         return self.comments
@@ -38,6 +39,9 @@ class _FakeBoard:
     def move_to(self, task, bucket: str) -> bool:
         self.moved.append((task.id, bucket))
         return True
+
+    def add_label(self, task_id: str, title: str, color: str) -> None:
+        self.added_labels.append((task_id, title, color))
 
     def post_comment(self, task_id: str, text: str) -> None:
         self.posted.append((task_id, text))
@@ -346,7 +350,7 @@ class TestReportApi(unittest.TestCase):
         self.assertEqual(self.board.posted, [("t1", "✅ _Moved to Done._")])
         self.enqueue.assert_not_called()
 
-    def test_audit_moves_card_and_enqueues(self):
+    def test_audit_requests_via_label_and_enqueues_without_moving(self):
         raw = self._save()
 
         status, flash = reports.apply_report_action(
@@ -354,9 +358,13 @@ class TestReportApi(unittest.TestCase):
         )
 
         self.assertEqual(status, 200)
-        self.assertEqual(flash, "Card moved to Auditing — audit started.")
-        self.assertEqual(self.board.moved, [("t1", runtime.BUCKET_AUDITING)])
+        self.assertEqual(flash, "Audit requested.")
+        self.assertEqual(
+            self.board.added_labels,
+            [("t1", audit.AUDIT_REQUEST_LABEL, audit.AUDIT_REQUEST_COLOR)],
+        )
         self.enqueue.assert_called_once_with("t1")
+        self.assertEqual(self.board.moved, [])
         self.assertEqual(self.board.user_comments, [])
 
     def test_closed_report_rejects_action(self):
@@ -385,6 +393,22 @@ class TestReportApi(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("Reply posted to Planka", page)
         self.assertEqual(self.board.user_comments, [("t1", "[bridge:answers]\n1. Beta")])
+        self.enqueue.assert_called_once_with("t1")
+
+    def test_handle_report_click_audit_uses_the_label_trigger(self):
+        self._save()
+        url = report_ui.report_link("http://board", runtime.SECRET, "t1", "c1")
+        query = url.split("?", 1)[1]
+
+        status, page = reports.handle_report_click("POST", query, b"action=audit")
+
+        self.assertEqual(status, 200)
+        self.assertIn("Audit requested.", page)
+        self.assertEqual(
+            self.board.added_labels,
+            [("t1", audit.AUDIT_REQUEST_LABEL, audit.AUDIT_REQUEST_COLOR)],
+        )
+        self.assertEqual(self.board.moved, [])
         self.enqueue.assert_called_once_with("t1")
 
 

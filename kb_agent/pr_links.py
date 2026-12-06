@@ -851,13 +851,13 @@ def sync_stale_pr_links(
 ) -> dict[str, list[dict[str, Any]]]:
     """Reconcile helper: sync PR links for active, due tasks; never raises.
 
-    Done cards, parked backlog cards, and audit-only cards are skipped.  Pass
+    Done cards and parked backlog cards are skipped.  Pass
     ``bucket_of`` (e.g. ``runtime.BOARD.current_bucket``) to honor those
     buckets without paying for a board lookup on every reconcile tick.
     Pending/Need Action/Doing stay eligible so late or manually opened PRs are
     still picked up after a run has finished.
     """
-    skip_buckets = {"done", runtime.BUCKET_AUDITING, runtime.BUCKET_BACKLOG}
+    skip_buckets = {"done", runtime.BUCKET_BACKLOG}
     results: dict[str, list[dict[str, Any]]] = {}
     for task in tasks or []:
         task_id = str(getattr(task, "id", "") or "")

@@ -121,6 +121,11 @@ def _encode_multipart(
 
 # Lists of this name are created (or repaired) as `closed`, so cards in them count as completed.
 DONE_LIST_NAMES = {"done"}
+# Lists retired from the standard board. They are hidden from board listings and
+# snapshots defensively so a failed deletion cannot resurrect them in the native
+# `/kanban` UI. Their cards are excluded from snapshots as well (see
+# `board_snapshot`), keeping every returned `list_id` backed by a visible column.
+RETIRED_LIST_NAMES = frozenset({"auditing", "flagged"})
 MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
 
 # Raster image types the native board may render inline; SVG/HTML stay downloads.
@@ -461,7 +466,9 @@ class PlankaBoard(BoardProvider):
                 [
                     l
                     for l in (inc.get("lists") or [])
-                    if l.get("type") in ("active", "closed") and l.get("name")
+                    if l.get("type") in ("active", "closed")
+                    and l.get("name")
+                    and str(l["name"]).strip().lower() not in RETIRED_LIST_NAMES
                 ],
                 key=lambda l: l.get("position") or 0,
             )
@@ -1095,10 +1102,17 @@ class PlankaBoard(BoardProvider):
         item = bundle.get("item") or {}
         inc = bundle.get("included") or {}
 
+        # Retired Auditing/Flagged columns stay hidden even if a failed deletion
+        # left them behind. Their cards are intentionally excluded from the
+        # snapshot too (they are filtered out below because their list is no
+        # longer in `lists_by_id`), so no card ever references a column the UI
+        # does not render.
         lists = [
             l
             for l in (inc.get("lists") or [])
-            if l.get("name") and l.get("type") in ("active", "closed")
+            if l.get("name")
+            and l.get("type") in ("active", "closed")
+            and str(l["name"]).strip().lower() not in RETIRED_LIST_NAMES
         ]
         lists.sort(key=lambda l: (l.get("position") or 0, str(l.get("id") or "")))
         lists_by_id = {str(l["id"]): l for l in lists}

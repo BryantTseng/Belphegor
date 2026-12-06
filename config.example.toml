@@ -82,8 +82,6 @@ backlog_bucket = "backlog"
 queue_bucket = "queue"
 # Plan-first runs park here while the orchestrator gathers info and plans.
 planning_bucket = "planning"
-# Manual audit trigger column.
-audit_bucket = "auditing"
 # Plan-first gate label.
 plan_first_label = "plan-first"
 # Orchestrator mode label.

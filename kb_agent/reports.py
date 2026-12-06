@@ -300,11 +300,8 @@ def apply_report_action(
         return 200, "Could not find a Done list on this board."
 
     if action == "audit":
-        task = runtime.BOARD.get_task(task_id)
-        if kanban.move_to(task, runtime.BUCKET_AUDITING):
-            jobs.enqueue(task_id)
-            return 200, "Card moved to Auditing — audit started."
-        return 200, "Could not find an Auditing list on this board."
+        kanban.request_audit(task_id)
+        return 200, "Audit requested."
 
     reply_text = format_qa_reply(report.get("questions") or [], form)
     runtime.BOARD.post_user_comment(task_id, reply_text)

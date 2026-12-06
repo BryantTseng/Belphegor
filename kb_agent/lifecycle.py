@@ -35,12 +35,7 @@ def _pending_user_comments(comments: list[Comment]) -> list[str]:
 
 
 def _wants_audit(task: Task) -> bool:
-    return task_model.wants_audit(
-        task,
-        current_bucket=lambda: runtime.BOARD.current_bucket(task),
-        audited_label=audit.AUDITED_LABEL,
-        auditing_bucket=runtime.BUCKET_AUDITING,
-    )
+    return task_model.wants_audit(task)
 
 
 def _needs_intake(task: Task) -> bool:
@@ -86,13 +81,15 @@ def recover_interrupted(*, close_orphans: bool = False) -> None:
         interrupted_run = False
         queued_markers: list[Comment] = []
         queued_audit = False
+        audit_enqueued = False
         for c in runtime.BOARD.get_comments(t.id):
             if not (runtime.BOARD.is_from_bot(c) and is_placeholder(c)):
                 continue
             body = c.body_text or ""
             if "Queued" in body:
-                # Keep the marker's intent: queued audits must return to
-                # Auditing, because audits are triggered positionally.
+                # Keep the marker's intent: an audit must run again on startup,
+                # but no dedicated Auditing column exists anymore, so the card
+                # stays where it is (or is returned to Need Action from Queue).
                 queued_markers.append(c)
                 if "audit" in body.lower():
                     queued_audit = True
@@ -114,9 +111,31 @@ def recover_interrupted(*, close_orphans: bool = False) -> None:
                 except Exception:  # noqa: BLE001 - recovery continues for other cards
                     log.warning("task %s: deleting queued marker failed", t.id, exc_info=True)
 
+        def _ensure_audit_request_label() -> None:
+            if audit.AUDIT_REQUEST_LABEL in t.label_titles:
+                return
+            try:
+                runtime.BOARD.add_label(
+                    t.id, audit.AUDIT_REQUEST_LABEL, audit.AUDIT_REQUEST_COLOR
+                )
+            except Exception:  # noqa: BLE001 - recovery continues for other cards
+                log.warning(
+                    "task %s: restoring %s label failed",
+                    t.id,
+                    audit.AUDIT_REQUEST_LABEL,
+                    exc_info=True,
+                )
+
+        def _enqueue_audit() -> None:
+            nonlocal audit_enqueued
+            if audit_enqueued or jobs.is_busy(t.id):
+                return
+            audit_enqueued = True
+            jobs.enqueue(t.id)
+
         bucket = runtime.BOARD.current_bucket(t)
         if queued_markers and runtime.BUCKET_QUEUE and bucket == runtime.BUCKET_QUEUE:
-            target = runtime.BUCKET_AUDITING if queued_audit else "to-do"
+            target = runtime.BUCKET_NEEDS_ACTION if queued_audit else "to-do"
             kind = "audit" if queued_audit else "run/plan"
             routed = False
             try:
@@ -173,6 +192,12 @@ def recover_interrupted(*, close_orphans: bool = False) -> None:
                 "The bridge restarted mid-run. Comment on the task to continue.",
             )
             log.info("task %s: marked interrupted run", t.id)
+
+        # A queued or interrupted audit keeps (or regains) the audit-request
+        # label, so make sure the auditor runs again on this startup.
+        if not t.done and (queued_audit or audit.AUDIT_REQUEST_LABEL in t.label_titles):
+            _ensure_audit_request_label()
+            _enqueue_audit()
 
 
 def needs_work(task: Task) -> bool:

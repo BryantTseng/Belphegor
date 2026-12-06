@@ -18,6 +18,12 @@ log = logging.getLogger("bridge")
 
 AUDITED_LABEL = "audited"
 AUDITED_COLOR = "4caf50"
+# On-demand trigger: the Audit button attaches this persistent label and the
+# reconcile loop (or the queued job) runs the read-only auditor. It is removed
+# once an audit completes; a shutdown-interrupted audit keeps it so the next
+# startup retries.
+AUDIT_REQUEST_LABEL = "audit-request"
+AUDIT_REQUEST_COLOR = "ff9800"
 FLAG_PREFIX = "audit:"
 FLAG_COLOR = "e53935"
 FLAGS = ("dangerous", "out-of-scope", "secrets", "incomplete")
@@ -152,24 +158,22 @@ def build_dossier(
 
 
 def maybe_audit(task: Task, session_id: str) -> None:
-    if AUDITED_LABEL in task.label_titles:
-        return
+    """Run the read-only auditor for a card carrying ``audit-request``.
+
+    Re-auditing is always allowed (the ``audited`` label is not a gate) and the
+    card is never moved into a dedicated column: it stays where the request was
+    made while the audit runs. A card queued for a slot simply waits in place.
+    """
     cwd, repo_ctx = workspace.ensure_task_workspace(task)
     try:
-        placeholder = jobs.acquire_slot(
-            task.id,
-            runtime.PH_AUDIT,
-            "audit",
-            on_queued=lambda: kanban.move_to(task, runtime.BUCKET_QUEUE),
-        )
+        # No ``on_queued`` move for audits: the request works from any column
+        # (including Done), so a card waiting for a slot stays exactly where it
+        # is. The PH_QUEUED_AUDIT marker still records the intent for restart
+        # recovery.
+        placeholder = jobs.acquire_slot(task.id, runtime.PH_AUDIT, "audit")
     except runtime.ShuttingDown:
         log.info("task %s: audit not started, bridge is shutting down", task.id)
         return
-    try:
-        # A queued audit left Auditing for Queue; restore it now the slot is held.
-        kanban.move_to(task, runtime.BUCKET_AUDITING)
-    except Exception:  # noqa: BLE001 - board hiccups must never break an audit
-        log.warning("task %s: restoring auditing column failed", task.id, exc_info=True)
     try:
         audit_task(task, session_id, cwd, placeholder, repo_ctx=repo_ctx)
     finally:
@@ -227,7 +231,13 @@ def audit_task(
         workspace.git(cwd, "tag", "-f", "audited")
 
     task = runtime.BOARD.get_task(task.id)
-    runtime.BOARD.remove_labels(task, lambda t: t.startswith(FLAG_PREFIX))
+    # Consume the on-demand trigger now that the audit result is published.
+    # The request label is intentionally kept on a shutdown-interrupted audit
+    # (early return above) so the next startup retries it.
+    runtime.BOARD.remove_labels(
+        task,
+        lambda t: t.startswith(FLAG_PREFIX) or t == AUDIT_REQUEST_LABEL,
+    )
     for f in flags:
         runtime.BOARD.add_label(task.id, FLAG_PREFIX + f, FLAG_COLOR)
     for mu in usage_summary.models:
@@ -240,12 +250,11 @@ def audit_task(
                     log.warning("task %s: attaching model label %s failed", task.id, mlbl, exc_info=True)
     runtime.BOARD.add_label(task.id, AUDITED_LABEL, AUDITED_COLOR)
 
+    # Every audit result (clean or flagged) lands in Need Action — there is no
+    # Flagged column, and the user decides when the card moves to Done.
+    kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
     if verdict == "OK":
-        # Clean audit returns to Need Action — user decides when to move to Done.
-        kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
         notifications.notify(task, "✅ Audit passed — ready in Need Action", first_paragraph(body))
     else:
-        if not kanban.move_to(task, runtime.BUCKET_FLAGGED):
-            kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
         notifications.notify(task, f"🚩 Audit flagged: {', '.join(flags) or 'see audit'}", first_paragraph(body))
     log.info("task %s: audit %s %s", task.id, verdict, flags)

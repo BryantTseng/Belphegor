@@ -19,9 +19,7 @@ STANDARD_COLUMNS = [
     "Planning",
     "Need Action",
     "Doing",
-    "Auditing",
     "Done",
-    "Flagged",
 ]
 _BOARDS_CACHE_LOCK = threading.Lock()
 _BOARDS_CACHE: dict = {"ts": 0.0, "data": None}
