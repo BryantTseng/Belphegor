@@ -1,0 +1,128 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { activeFlagLabel, resolveCardStatus } from "../src/utils.ts";
+import type { ActivityNode, Card, Run } from "../src/types.ts";
+
+function makeCard(overrides: Partial<Card> = {}): Card {
+  return {
+    id: "card-1",
+    title: "Why would status be idle",
+    list_id: "list-todo",
+    list_name: "To-Do",
+    ...overrides,
+  };
+}
+
+function makeRun(runId: string, overrides: Partial<Run> = {}): Run {
+  return {
+    run_id: runId,
+    status: "running",
+    started_at: "2026-01-02T09:05:00Z",
+    ...overrides,
+  };
+}
+
+function makeNode(overrides: Partial<ActivityNode> & Pick<ActivityNode, "id">): ActivityNode {
+  return {
+    name: overrides.id,
+    kind: "subagent",
+    state: "running",
+    ...overrides,
+  };
+}
+
+test("a live plan run wins when the card flag is still null", () => {
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: null }),
+      runs: [makeRun("run-1", { kind: "plan", status: "running" })],
+    }),
+    { kind: "plan", title: "Planning", tone: "live" },
+  );
+});
+
+test("the fresh board flag is used when the card query has no flag", () => {
+  assert.deepEqual(
+    resolveCardStatus({ card: makeCard({ active: null }), boardActive: "plan" }),
+    { kind: "plan", title: "Planning", tone: "live" },
+  );
+  assert.deepEqual(
+    resolveCardStatus({ card: makeCard({ active: null }), boardActive: "audit" }),
+    { kind: "audit", title: "Auditing", tone: "live" },
+  );
+});
+
+test("a queued run reports Queued instead of Running or Idle", () => {
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: null }),
+      runs: [makeRun("run-1", { kind: "queued", status: "queued" })],
+    }),
+    { kind: "queued", title: "Queued", tone: "idle" },
+  );
+  // The status alone is enough: the backend may omit the kind.
+  assert.deepEqual(
+    resolveCardStatus({ card: makeCard(), runs: [makeRun("run-1", { status: "queued" })] }),
+    { kind: "queued", title: "Queued", tone: "idle" },
+  );
+});
+
+test("a done card beats stale live board, run and node data", () => {
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ done: true, active: null }),
+      boardActive: "run",
+      runs: [makeRun("run-1", { status: "running" })],
+      nodes: [makeNode({ id: "agent-1", state: "running" })],
+    }),
+    { kind: null, title: "Done", tone: "ok" },
+  );
+});
+
+test("the card's own audit flag maps to Auditing", () => {
+  assert.deepEqual(resolveCardStatus({ card: makeCard({ active: "audit" }) }), {
+    kind: "audit",
+    title: "Auditing",
+    tone: "live",
+  });
+  // An activity run kind audit is treated the same way.
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: null }),
+      runs: [makeRun("run-1", { kind: "audit", status: "in_progress" })],
+    }),
+    { kind: "audit", title: "Auditing", tone: "live" },
+  );
+});
+
+test("a live node without a run still reports Running", () => {
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: null }),
+      nodes: [makeNode({ id: "agent-1", state: "running" })],
+    }),
+    { kind: "run", title: "Running", tone: "live" },
+  );
+});
+
+test("everything settled reports Idle, never Running", () => {
+  const status = resolveCardStatus({
+    card: makeCard({ active: null }),
+    runs: [
+      makeRun("run-1", { status: "completed", ended_at: "2026-01-02T09:10:00Z" }),
+      makeRun("run-2", { status: "failed", ended_at: "2026-01-02T09:20:00Z" }),
+    ],
+    nodes: [makeNode({ id: "agent-1", state: "done", ended_at: "2026-01-02T09:10:00Z" })],
+  });
+  assert.deepEqual(status, { kind: null, title: "Idle", tone: "idle" });
+});
+
+test("activeFlagLabel(null) returns Running, so the resolver must not call it with null", () => {
+  // Documenting the trap: a naive `activeFlagLabel(card.active)` renders
+  // "Running" for an idle card.
+  assert.equal(activeFlagLabel(null).title, "Running");
+  const idle = resolveCardStatus({ card: makeCard({ active: null }) });
+  assert.equal(idle.title, "Idle");
+  assert.notEqual(idle.title, activeFlagLabel(null).title);
+});

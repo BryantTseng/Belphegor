@@ -161,6 +161,12 @@ export function BoardPage() {
 
   const board = boardQuery.data;
 
+  // The open drawer card's live flag from the faster board poll; the card
+  // query alone can lag a queued/planning run by up to its idle interval.
+  const drawerBoardActive = hashCardId
+    ? (board?.cards.find((card) => card.id === hashCardId)?.active ?? null)
+    : null;
+
   // Snapshot the current board plus every sidebar board already loaded so a
   // needs-action arrival on any of them can ring.
   const alertBoards = useMemo(() => {
@@ -769,6 +775,7 @@ export function BoardPage() {
           cardId={hashCardId}
           columns={columns}
           boardId={effectiveBoardId}
+          boardActive={drawerBoardActive}
           onClose={() => setCardHash(null)}
           onMove={(cardId, listId) => {
             const name = columns.find((column) => column.id === listId)?.name;
