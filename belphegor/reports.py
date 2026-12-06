@@ -1,4 +1,4 @@
-"""Saved run-report page and Q&A form handling (extracted from bridge.py)."""
+"""Saved run-report page and Q&A form handling."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import urllib.parse
 from typing import Any
 
 from report.markdown import normalize_followups, normalize_pr_links
-from report_ui import (
+from report import (
     format_qa_reply,
     load_report,
     markdown_to_html,

@@ -1,4 +1,4 @@
-"""Board/task overview endpoints and board workspace creation (extracted from bridge.py)."""
+"""Board/task overview endpoints and board workspace creation."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 
-from ui import list_task_dirs
+from ui_backend import list_task_dirs
 
 from belphegor import runtime, workspace
 

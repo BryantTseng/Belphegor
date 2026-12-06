@@ -289,10 +289,6 @@ def format_board_summary(
     )
 
 
-# Backwards-compatible alias for callers that still use the Planka-era name.
-format_planka_summary = format_board_summary
-
-
 # ---------- lightweight, offline, XSS-safe Markdown -> HTML ----------
 
 _SAFE_LINK_RE = re.compile(r"^(?:https?://|file://|/|#)", re.I)

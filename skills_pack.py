@@ -8,10 +8,9 @@ The pack is repo-owned and ships inside ``skills/``::
     <repo>/skills/kb-verification/SKILL.md
     <repo>/skills/kb-diagram/SKILL.md
 
-One public switch — ``BELPHEGOR_SKILLS`` (default on; legacy ``KB_SKILLS`` is
-accepted as a fallback) — controls whether providers
-expose the pack.  :func:`resolve` returns ``None`` when the switch is off, so
-callers can keep their behaviour unchanged.
+One public switch — ``BELPHEGOR_SKILLS`` (default on) — controls whether
+providers expose the pack.  :func:`resolve` returns ``None`` when the switch is
+off, so callers can keep their behaviour unchanged.
 
 Every integration is defensive: a missing skill, an unreadable version file,
 or a failed symlink must never break an agent run.
@@ -149,12 +148,11 @@ def _version_of(root: Path) -> str:
 
 
 def enabled(env: dict[str, str] | None = None) -> bool:
-    """True unless ``BELPHEGOR_SKILLS`` (or legacy ``KB_SKILLS``) is off/empty."""
+    """True unless ``BELPHEGOR_SKILLS`` is off/empty."""
     values = _env(env)
-    key = "BELPHEGOR_SKILLS" if "BELPHEGOR_SKILLS" in values else "KB_SKILLS"
-    if key not in values:
+    if "BELPHEGOR_SKILLS" not in values:
         return True
-    value = (values.get(key) or "").strip().lower()
+    value = (values.get("BELPHEGOR_SKILLS") or "").strip().lower()
     return bool(value) and value not in _FALSE_VALUES
 
 

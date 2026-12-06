@@ -1,12 +1,10 @@
 """Multi-page web console for Belphegor.
 
-This package replaces the former single embedded ``DASHBOARD_HTML`` string with a
-small multi-page site that shares one navigation shell, one stylesheet and one
+A small multi-page site that shares one navigation shell, one stylesheet and one
 common script. It is intentionally stdlib-only with no build step: pages are
 plain f-strings and static assets are served straight from ``console/static``.
-
-Importing this package is side-effect free apart from building the page string
-for the back-compat ``DASHBOARD_HTML`` symbol.
+Importing this package is side-effect free; pages render on demand via
+``render(name)``.
 """
 
 from __future__ import annotations
@@ -40,7 +38,3 @@ def render(name: str) -> str:
         body=page.BODY,
         scripts=page.SCRIPTS,
     )
-
-
-# Back-compat: the old single-page dashboard is now the Overview page.
-DASHBOARD_HTML = render("overview")

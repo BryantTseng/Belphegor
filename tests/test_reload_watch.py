@@ -16,6 +16,26 @@ class TestWatchedSources(unittest.TestCase):
         self.assertTrue((ROOT / "VERSION").is_file())
         self.assertIn(ROOT / "VERSION", watched_sources())
 
+    def test_includes_root_modules(self):
+        watched = watched_sources()
+        for name in (
+            "bridge.py",
+            "config.py",
+            "prompts.py",
+            "skills_pack.py",
+            "page_theme.py",
+            "settings_schema.py",
+            "version.py",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue((ROOT / name).is_file(), f"missing source {name}")
+                self.assertIn(ROOT / name, watched)
+
+    def test_retired_facades_are_not_watched(self):
+        names = {path.name for path in watched_sources()}
+        self.assertNotIn("ui.py", names)
+        self.assertNotIn("report_ui.py", names)
+
     def test_watched_sources_exist(self):
         for path in watched_sources():
             self.assertTrue(path.is_file(), f"watched source missing: {path}")

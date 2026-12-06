@@ -1,4 +1,4 @@
-"""Pure parsing/formatting helpers for agent output (extracted from bridge.py)."""
+"""Pure parsing/formatting helpers for agent output."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from pathlib import Path
 from providers import Comment
 
 
-STATUS_RE = re.compile(r"\n*\s*STATUS:\s*(NEEDS_INPUT|DONE|BLOCKED)\s*\.?\s*$", re.I)
 ACCESS_REQUEST_RE = re.compile(r"^\s*ACCESS_REQUEST:\s*(.+?)\s*$", re.M)
 DONE_CMD_RE = re.compile(
     r"^\s*(?:please\s+)?(?:mark\s+(?:this\s+)?(?:card\s+)?(?:as\s+)?)?(?:move\s+(?:this\s+)?(?:card\s+)?to\s+)?(done|close)\s*[.!]?\s*$",

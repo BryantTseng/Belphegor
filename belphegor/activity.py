@@ -150,7 +150,6 @@ def _state_root() -> Path:
     except Exception:  # noqa: BLE001
         return Path(
             os.environ.get("BELPHEGOR_STATE_ROOT")
-            or os.environ.get("KB_STATE_ROOT")
             or "~/.local/share/belphegor"
         ).expanduser()
 
@@ -221,7 +220,6 @@ def _empty_root(
 def _opencode_db_path() -> Path:
     raw = (
         os.environ.get("BELPHEGOR_OPENCODE_DB")
-        or os.environ.get("KB_OPENCODE_DB")
         or "~/.local/share/opencode/opencode.db"
     )
     return Path(raw).expanduser()

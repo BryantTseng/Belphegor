@@ -12,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import console  # noqa: E402
 import version  # noqa: E402
 from console.assets import resolve_static  # noqa: E402
-from ui import DASHBOARD_HTML  # noqa: E402
 
 # page name -> (active nav href, unique section marker)
 PAGES = {
@@ -73,16 +72,12 @@ class TestPageRendering(unittest.TestCase):
         self.assertNotIn('id="stat-or"', html)
 
 
-class TestDashboardBackCompat(unittest.TestCase):
-    def test_dashboard_html_importable_from_ui(self):
-        self.assertTrue(DASHBOARD_HTML)
-        self.assertIn("Belphegor Console", DASHBOARD_HTML)
-
-    def test_ui_dashboard_matches_console_overview(self):
-        self.assertEqual(DASHBOARD_HTML, console.render("overview"))
-
-    def test_console_exports_dashboard_html(self):
-        self.assertEqual(console.DASHBOARD_HTML, DASHBOARD_HTML)
+class TestDashboardOverview(unittest.TestCase):
+    def test_overview_renders_full_console_document(self):
+        html = console.render("overview")
+        self.assertTrue(html)
+        self.assertTrue(html.startswith("<!doctype html>"))
+        self.assertIn("Belphegor Console", html)
 
 
 class TestResolveStatic(unittest.TestCase):

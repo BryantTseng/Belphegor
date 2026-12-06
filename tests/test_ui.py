@@ -32,7 +32,7 @@ from settings_schema import (  # noqa: E402
     toml_key_for,
     toml_section_for,
 )
-from ui import (  # noqa: E402
+from ui_backend import (  # noqa: E402
     DEFAULT_AGY_MODELS,
     DEFAULT_OPENCODE_MODELS,
     _git_worktree_mainrepo,
@@ -54,7 +54,6 @@ from ui import (  # noqa: E402
     secret_status,
     task_dir_conflicts_active,
     update_config_file,
-    update_env_file,
     validate_settings_updates,
 )
 
@@ -356,7 +355,7 @@ class TestSettingsSchema(unittest.TestCase):
     def test_update_config_file_round_trips_new_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             config_path = Path(tmp) / "config.toml"
-            write_toml(config_path, {"PLANKA_API_KEY": "secret"})
+            write_toml(config_path, {"WEBHOOK_SECRET": "secret"})
             updates = {
                 "BELPHEGOR_NOTIFY": "off",
                 "BELPHEGOR_TOOLS": "gh,aws",
@@ -371,11 +370,8 @@ class TestSettingsSchema(unittest.TestCase):
         for key, value in updates.items():
             self.assertEqual(read_back[key], value)
         self.assertIn("[secrets]", raw)
-        self.assertIn('planka_api_key = "secret"', raw)
+        self.assertIn('webhook_secret = "secret"', raw)
         self.assertEqual(mode, 0o600)
-
-    def test_update_env_file_alias_points_at_toml_writer(self):
-        self.assertIs(update_env_file, update_config_file)
 
 
 class TestUiEnvSettings(unittest.TestCase):
@@ -385,7 +381,7 @@ class TestUiEnvSettings(unittest.TestCase):
             write_toml(
                 config_path,
                 {
-                    "PLANKA_API_KEY": "super-secret-planka",
+                    "WEBHOOK_SECRET": "super-secret-webhook",
                     "OPENROUTER_API_KEY": "sk-or-secret",
                     "BELPHEGOR_AGENT_PROVIDER": "agy",
                     "BELPHEGOR_OPENCODE_MODEL": "openrouter/anthropic/claude-haiku-5.5",
@@ -407,7 +403,7 @@ class TestUiEnvSettings(unittest.TestCase):
 
             raw = config_path.read_text(encoding="utf-8")
             self.assertIn("[secrets]", raw)
-            self.assertIn('planka_api_key = "super-secret-planka"', raw)
+            self.assertIn('webhook_secret = "super-secret-webhook"', raw)
             self.assertIn('openrouter_api_key = "sk-or-secret"', raw)
             self.assertIn('agent_provider = "opencode"', raw)
             self.assertIn(
@@ -427,7 +423,7 @@ class TestUiEnvSettings(unittest.TestCase):
                 "openrouter/google/gemini-2.5-flash,openrouter/anthropic/claude-haiku-5.5",
             )
             self.assertEqual(read_back["BELPHEGOR_REVIEWER_MODEL"], "openrouter/x/reviewer")
-            self.assertNotIn("PLANKA_API_KEY", read_back)
+            self.assertNotIn("WEBHOOK_SECRET", read_back)
             self.assertNotIn("OPENROUTER_API_KEY", read_back)
 
     def test_rejects_secret_or_invalid_settings(self):

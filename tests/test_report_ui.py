@@ -1,4 +1,4 @@
-"""Unit tests for report_ui (interactive report & Q&A helpers)."""
+"""Unit tests for report (interactive report & Q&A helpers)."""
 
 import base64
 import re
@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import report_ui
+import report
 from report.markdown import contains_mermaid_fence
 
 
@@ -27,7 +27,7 @@ class ReportUiTests(unittest.TestCase):
             "3. Any deployment notes?\n"
             "\nTrailing text."
         )
-        cleaned, qs = report_ui.extract_questions(src)
+        cleaned, qs = report.extract_questions(src)
         self.assertNotIn("QUESTIONS:", cleaned)
         self.assertIn("## TL;DR", cleaned)
         self.assertIn("Trailing text.", cleaned)
@@ -54,7 +54,7 @@ class ReportUiTests(unittest.TestCase):
             "   - clippy\n"
             "   - fmt\n"
         )
-        _, qs = report_ui.extract_questions(src)
+        _, qs = report.extract_questions(src)
         self.assertEqual(len(qs), 1)
         self.assertTrue(qs[0]["multi"])
         self.assertEqual(qs[0]["prompt"], "Which checks should run? and should they block?")
@@ -69,7 +69,7 @@ class ReportUiTests(unittest.TestCase):
         }
         for name, src in variants.items():
             with self.subTest(name=name):
-                cleaned, qs = report_ui.extract_questions(src)
+                cleaned, qs = report.extract_questions(src)
                 self.assertEqual(len(qs), 1, name)
                 self.assertEqual(qs[0]["prompt"], "Question?", name)
                 self.assertEqual([o["label"] for o in qs[0]["options"]], ["Alpha", "Beta"], name)
@@ -85,14 +85,14 @@ class ReportUiTests(unittest.TestCase):
             " - One space\n"
             "\t- Tab indented\n"
         )
-        _, qs = report_ui.extract_questions(src)
+        _, qs = report.extract_questions(src)
         self.assertEqual(len(qs), 2)
         self.assertEqual([o["label"] for o in qs[0]["options"]], ["Option one", "Option two"])
         self.assertEqual([o["label"] for o in qs[1]["options"]], ["One space", "Tab indented"])
 
     def test_extract_questions_lettered_options(self):
         src = "QUESTIONS:\n1. Pick?\n   A) Alpha\n   b. Beta\n"
-        _, qs = report_ui.extract_questions(src)
+        _, qs = report.extract_questions(src)
         self.assertEqual(len(qs), 1)
         self.assertEqual([o["label"] for o in qs[0]["options"]], ["Alpha", "Beta"])
 
@@ -105,7 +105,7 @@ class ReportUiTests(unittest.TestCase):
             "2. Second?\n"
             "* Gamma\n"
         )
-        _, qs = report_ui.extract_questions(src)
+        _, qs = report.extract_questions(src)
         self.assertEqual([q["prompt"] for q in qs], ["First?", "Second?"])
         self.assertEqual([o["label"] for o in qs[0]["options"]], ["Alpha", "Beta"])
         self.assertTrue(qs[0]["options"][0]["recommended"])
@@ -120,7 +120,7 @@ class ReportUiTests(unittest.TestCase):
             "- Second question?\n"
             "  - Gamma\n"
         )
-        _, qs = report_ui.extract_questions(src)
+        _, qs = report.extract_questions(src)
         self.assertEqual([q["prompt"] for q in qs], ["First question?", "Second question?"])
         self.assertEqual([o["label"] for o in qs[0]["options"]], ["Alpha", "Beta"])
         self.assertEqual([o["label"] for o in qs[1]["options"]], ["Gamma"])
@@ -134,23 +134,23 @@ class ReportUiTests(unittest.TestCase):
             "Some trailing prose.\n"
             "STATUS: NEEDS_INPUT\n"
         )
-        cleaned, qs = report_ui.extract_questions(src)
+        cleaned, qs = report.extract_questions(src)
         self.assertEqual(len(qs), 1)
         self.assertIn("Some trailing prose.", cleaned)
         self.assertIn("STATUS: NEEDS_INPUT", cleaned)
 
     def test_sign_and_verify_report_link(self):
-        url = report_ui.report_link("http://127.0.0.1:8787", "sec", "123", "456")
+        url = report.report_link("http://127.0.0.1:8787", "sec", "123", "456")
         self.assertIn("/report?", url)
         sig = url.split("s=")[-1]
-        self.assertTrue(report_ui.verify_report_sig("sec", "123", "456", sig))
-        self.assertFalse(report_ui.verify_report_sig("sec", "123", "999", sig))
-        self.assertFalse(report_ui.verify_report_sig("wrong", "123", "456", sig))
+        self.assertTrue(report.verify_report_sig("sec", "123", "456", sig))
+        self.assertFalse(report.verify_report_sig("sec", "123", "999", sig))
+        self.assertFalse(report.verify_report_sig("wrong", "123", "456", sig))
 
     def test_save_and_load_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             rdir = Path(tmp) / "reports"
-            report_ui.save_report(
+            report.save_report(
                 rdir,
                 {
                     "task_id": "t1",
@@ -160,29 +160,29 @@ class ReportUiTests(unittest.TestCase):
                     "questions": [],
                 },
             )
-            loaded = report_ui.load_report(rdir, "t1", "c1")
+            loaded = report.load_report(rdir, "t1", "c1")
             self.assertIsNotNone(loaded)
             self.assertEqual(loaded["title"], "Test card")
-            latest = report_ui.load_report(rdir, "t1")
+            latest = report.load_report(rdir, "t1")
             self.assertIsNotNone(latest)
             self.assertEqual(latest["comment_id"], "c1")
 
     def test_load_report_exact_miss_does_not_return_latest(self):
         with tempfile.TemporaryDirectory() as tmp:
             rdir = Path(tmp) / "reports"
-            report_ui.save_report(
+            report.save_report(
                 rdir,
                 {"task_id": "t1", "comment_id": "c1", "title": "Old", "questions": []},
             )
-            self.assertIsNone(report_ui.load_report(rdir, "t1", "missing"))
-            self.assertEqual(report_ui.load_report(rdir, "t1")["comment_id"], "c1")
+            self.assertIsNone(report.load_report(rdir, "t1", "missing"))
+            self.assertEqual(report.load_report(rdir, "t1")["comment_id"], "c1")
 
-    def test_format_planka_summary_short_vs_questions_vs_long(self):
-        short = report_ui.format_planka_summary("All good.", [], "http://r/1", "DONE")
+    def test_format_board_summary_short_vs_questions_vs_long(self):
+        short = report.format_board_summary("All good.", [], "http://r/1", "DONE")
         self.assertEqual(short, "All good.\n\n[📊 Open Report](http://r/1)")
 
         qs = [{"id": "q1", "prompt": "Proceed with A?", "options": [], "multi": False}]
-        with_q = report_ui.format_planka_summary("## TL;DR\nPlan.", qs, "http://r/2", "NEEDS_INPUT")
+        with_q = report.format_board_summary("## TL;DR\nPlan.", qs, "http://r/2", "NEEDS_INPUT")
         lines = with_q.splitlines()
         # Link-first header, then previews, then the explicit action link.
         self.assertEqual(lines[0], "📊 **[Report ready — 1 question](http://r/2)**")
@@ -195,7 +195,7 @@ class ReportUiTests(unittest.TestCase):
         self.assertNotEqual(with_q.strip(), "👉 **[📝 Answer 1 question](http://r/2)**")
 
         long_md = "Summary line.\n\n" + "\n".join(f"Line {i}" for i in range(40))
-        long_sum = report_ui.format_planka_summary(long_md, [], "http://r/3", "DONE")
+        long_sum = report.format_board_summary(long_md, [], "http://r/3", "DONE")
         self.assertEqual(
             long_sum,
             "✅ **DONE — full report ready for review**\n\n"
@@ -213,7 +213,7 @@ class ReportUiTests(unittest.TestCase):
             "| `a.py` | **OK** |\n\n"
             "```mermaid\nflowchart LR\n  A --> B\n```\n"
         )
-        out = report_ui.markdown_to_html(md)
+        out = report.markdown_to_html(md)
         self.assertNotIn("<script>", out)
         self.assertIn("&lt;script&gt;", out)
         self.assertIn("<table>", out)
@@ -223,7 +223,7 @@ class ReportUiTests(unittest.TestCase):
 
     def test_markdown_to_html_renders_inline_image(self):
         md = "Screenshot: ![arch](/api/kanban/attachment?id=att1&inline=1)"
-        out = report_ui.markdown_to_html(md)
+        out = report.markdown_to_html(md)
         self.assertIn("<img", out)
         self.assertIn('src="/api/kanban/attachment?id=att1&amp;inline=1"', out)
         self.assertIn('alt="arch"', out)
@@ -232,7 +232,7 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn('referrerpolicy="no-referrer"', out)
         self.assertNotIn("![", out)
 
-        remote = report_ui.markdown_to_html("![logo](https://cdn.example.com/logo.png)")
+        remote = report.markdown_to_html("![logo](https://cdn.example.com/logo.png)")
         self.assertIn('<img src="https://cdn.example.com/logo.png" alt="logo"', remote)
 
     def test_markdown_to_html_rejects_unsafe_image_sources(self):
@@ -244,66 +244,66 @@ class ReportUiTests(unittest.TestCase):
         )
         for name, md, alt in cases:
             with self.subTest(name=name):
-                out = report_ui.markdown_to_html(md)
+                out = report.markdown_to_html(md)
                 self.assertNotIn("<img", out)
                 self.assertNotIn("evil.example", out)
                 self.assertIn(alt, out)
 
     def test_markdown_to_html_escapes_image_alt(self):
-        out = report_ui.markdown_to_html('![a "quote" <tag>](/img/x.png)')
+        out = report.markdown_to_html('![a "quote" <tag>](/img/x.png)')
         self.assertIn('alt="a &quot;quote&quot; &lt;tag&gt;"', out)
         self.assertNotIn("<tag>", out)
 
     def test_markdown_to_html_image_inside_code_stays_literal(self):
-        out = report_ui.markdown_to_html("`![x](/a.png)`")
+        out = report.markdown_to_html("`![x](/a.png)`")
         self.assertNotIn("<img", out)
         self.assertIn("![x](/a.png)", out)
 
     def test_markdown_to_html_autolinks_bare_pr_announcement(self):
         url = "https://github.com/BryantTseng/Belphegor/pull/39"
-        out = report_ui.markdown_to_html(f"🔗 Pull request: {url}")
+        out = report.markdown_to_html(f"🔗 Pull request: {url}")
         self.assertIn(
             f'<a href="{url}" target="_blank" rel="noopener">{url}</a>',
             out,
         )
 
     def test_markdown_to_html_autolink_escapes_query_string(self):
-        out = report_ui.markdown_to_html("https://x.example/p?b=1&c=2")
+        out = report.markdown_to_html("https://x.example/p?b=1&c=2")
         self.assertIn('href="https://x.example/p?b=1&amp;c=2"', out)
         self.assertIn(">https://x.example/p?b=1&amp;c=2</a>", out)
 
     def test_markdown_to_html_autolink_skips_code_links_and_images(self):
-        code = report_ui.markdown_to_html("`https://x.example`")
+        code = report.markdown_to_html("`https://x.example`")
         self.assertNotIn("<a ", code)
         self.assertIn("https://x.example", code)
 
-        link = report_ui.markdown_to_html("[label](https://x.example)")
+        link = report.markdown_to_html("[label](https://x.example)")
         self.assertEqual(link.count("<a "), 1)
         self.assertIn(">label</a>", link)
         self.assertNotIn(">https://x.example</a>", link)
 
-        image = report_ui.markdown_to_html("![alt](https://cdn.example/x.png)")
+        image = report.markdown_to_html("![alt](https://cdn.example/x.png)")
         self.assertIn("<img", image)
         self.assertNotIn("<a ", image)
 
     def test_markdown_to_html_autolink_keeps_emphasis_wrappers(self):
-        bold = report_ui.markdown_to_html("**https://x.example**")
+        bold = report.markdown_to_html("**https://x.example**")
         self.assertIn("<strong><a ", bold)
         self.assertIn("</a></strong>", bold)
 
-        italic = report_ui.markdown_to_html("*https://x.example*")
+        italic = report.markdown_to_html("*https://x.example*")
         self.assertIn("<em><a ", italic)
         self.assertIn("</a></em>", italic)
 
     def test_markdown_to_html_autolink_trims_trailing_punctuation(self):
-        out = report_ui.markdown_to_html("https://x.example/a).")
+        out = report.markdown_to_html("https://x.example/a).")
         self.assertIn(
             '<a href="https://x.example/a" target="_blank" rel="noopener">'
             "https://x.example/a</a>).",
             out,
         )
 
-        out = report_ui.markdown_to_html(
+        out = report.markdown_to_html(
             "https://x.example/a, https://x.example/b; https://x.example/c."
         )
         self.assertIn(">https://x.example/a</a>, ", out)
@@ -311,7 +311,7 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn(">https://x.example/c</a>.</p>", out)
 
     def test_markdown_to_html_autolink_preserves_balanced_parens(self):
-        out = report_ui.markdown_to_html("https://en.wikipedia.org/wiki/Foo_(bar).")
+        out = report.markdown_to_html("https://en.wikipedia.org/wiki/Foo_(bar).")
         self.assertIn(
             'href="https://en.wikipedia.org/wiki/Foo_(bar)"',
             out,
@@ -328,18 +328,18 @@ class ReportUiTests(unittest.TestCase):
             "https:///nohost",
         ):
             with self.subTest(raw=raw):
-                out = report_ui.markdown_to_html(raw)
+                out = report.markdown_to_html(raw)
                 self.assertNotIn("<a ", out)
 
     def test_markdown_to_html_autolink_escapes_script_and_attributes(self):
-        out = report_ui.markdown_to_html(
+        out = report.markdown_to_html(
             "https://x.example/<script>alert(1)</script>"
         )
         self.assertNotIn("<script>", out)
         self.assertIn("&lt;script&gt;", out)
         self.assertEqual(out.count("<a "), 1)
 
-        injected = report_ui.markdown_to_html(
+        injected = report.markdown_to_html(
             'https://x.example/foo" onmouseover="alert(1)'
         )
         self.assertEqual(injected.count("<a "), 1)
@@ -365,7 +365,7 @@ class ReportUiTests(unittest.TestCase):
             '```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
             '<circle cx="5" cy="5" r="4"/></svg>\n```\n'
         )
-        out = report_ui.markdown_to_html(md)
+        out = report.markdown_to_html(md)
         self.assertIn('<div class="diagram-wrap">', out)
         self.assertIn('class="diagram-img"', out)
         self.assertNotIn("<pre><code", out)
@@ -382,7 +382,7 @@ class ReportUiTests(unittest.TestCase):
             '<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="20"/></svg>'
             "<p>footer</p></body></html>"
         )
-        out = report_ui.markdown_to_html(f"```diagram-design\n{doc}\n```\n")
+        out = report.markdown_to_html(f"```diagram-design\n{doc}\n```\n")
         self.assertIn('<div class="diagram-wrap">', out)
         self.assertNotIn("<h1", out)
         self.assertNotIn("footer", out)
@@ -403,7 +403,7 @@ class ReportUiTests(unittest.TestCase):
             '<svg><table><tr><td><form action="https://x"></form></td></tr></table></svg>',
         )
         for raw in variants:
-            out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
+            out = report.markdown_to_html(f"```svg\n{raw}\n```\n")
             self.assertNotIn("<form", out, raw)
             self.assertNotIn("<input", out, raw)
             self.assertNotIn("<style", out, raw)
@@ -421,7 +421,7 @@ class ReportUiTests(unittest.TestCase):
             '<svg><a href="data:text/html,<b>x</b>"/></svg>',
         )
         for raw in raws:
-            out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
+            out = report.markdown_to_html(f"```svg\n{raw}\n```\n")
             src = self._diagram_src(out)
             if src is None:
                 self.assertIn("<pre><code", out, raw)
@@ -438,7 +438,7 @@ class ReportUiTests(unittest.TestCase):
             '<rect width="9" height="9" clip-path="url(#clip)" style="fill:red"/>'
             '<use href="#clip"/></svg>'
         )
-        src = report_ui._diagram_img_src(svg)
+        src = report._diagram_img_src(svg)
         self.assertIsNotNone(src)
         self.assertTrue(src.startswith("data:image/svg+xml;base64,"))
         decoded = self._decode_svg(src)
@@ -451,12 +451,12 @@ class ReportUiTests(unittest.TestCase):
 
     def test_diagram_img_src_rejects_bad_inputs(self):
         for text in ("no svg here <div>hi</div>", "<svg><rect/>", "<svg></svg><form></form></svg>"):
-            self.assertIsNone(report_ui._diagram_img_src(text), text)
+            self.assertIsNone(report._diagram_img_src(text), text)
         huge = "<svg>" + "x" * (2 * 1024 * 1024) + "</svg>"
-        self.assertIsNone(report_ui._diagram_img_src(huge))
+        self.assertIsNone(report._diagram_img_src(huge))
 
     def test_diagram_img_src_adds_svg_namespace_when_missing(self):
-        src = report_ui._diagram_img_src('<svg viewBox="0 0 4 4"><rect width="4" height="4"/></svg>')
+        src = report._diagram_img_src('<svg viewBox="0 0 4 4"><rect width="4" height="4"/></svg>')
         self.assertIsNotNone(src)
         decoded = self._decode_svg(src)
         self.assertIn('xmlns="http://www.w3.org/2000/svg"', decoded)
@@ -470,7 +470,7 @@ class ReportUiTests(unittest.TestCase):
             '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject>'
             '<rect width="4" height="4"/></svg>'
         )
-        src = report_ui._diagram_img_src(raw)
+        src = report._diagram_img_src(raw)
         self.assertIsNotNone(src)
         decoded = self._decode_svg(src).lower()
         self.assertNotIn("<script", decoded)
@@ -480,8 +480,8 @@ class ReportUiTests(unittest.TestCase):
     def test_diagram_fence_handles_deep_nesting_without_crashing(self):
         depth = 6000
         raw = "<svg>" + "<g>" * depth + "<rect/>" + "</g>" * depth + "</svg>"
-        self.assertIsNone(report_ui._diagram_img_src(raw))
-        out = report_ui.markdown_to_html(f"```svg\n{raw}\n```\n")
+        self.assertIsNone(report._diagram_img_src(raw))
+        out = report.markdown_to_html(f"```svg\n{raw}\n```\n")
         # Must not raise; deep nesting falls back to escaped code (or inlines).
         self.assertTrue('<div class="diagram-wrap">' in out or "<pre><code" in out)
         self.assertNotIn("<script", out)
@@ -489,29 +489,29 @@ class ReportUiTests(unittest.TestCase):
 
     def test_diagram_fence_regressions_still_hold(self):
         single = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect/></svg>'
-        out_single = report_ui.markdown_to_html(f"```svg\n{single}\n```\n")
+        out_single = report.markdown_to_html(f"```svg\n{single}\n```\n")
         self.assertIn('<div class="diagram-wrap">', out_single)
         self.assertIn("data:image/svg+xml;base64,", out_single)
 
         nested = '<svg xmlns="http://www.w3.org/2000/svg"><svg><rect/></svg><circle/></svg>'
-        out_nested = report_ui.markdown_to_html(f"```svg\n{nested}\n```\n")
+        out_nested = report.markdown_to_html(f"```svg\n{nested}\n```\n")
         self.assertIn('<div class="diagram-wrap">', out_nested)
         self.assertIn("data:image/svg+xml;base64,", out_nested)
         decoded = self._decode_svg(self._diagram_src(out_nested))
         self.assertEqual(decoded.count("<svg"), 2)
 
-        out_bad = report_ui.markdown_to_html("```svg\n<svg><rect/>\n```\n")
+        out_bad = report.markdown_to_html("```svg\n<svg><rect/>\n```\n")
         self.assertIn("<pre><code", out_bad)
         self.assertNotIn("diagram-wrap", out_bad)
 
     def test_markdown_to_html_svg_fence_without_svg_falls_back(self):
-        out = report_ui.markdown_to_html("```svg\nnot really svg <div>hi</div>\n```\n")
+        out = report.markdown_to_html("```svg\nnot really svg <div>hi</div>\n```\n")
         self.assertIn("<pre><code", out)
         self.assertNotIn("diagram-wrap", out)
 
     def test_markdown_to_html_mermaid_and_plain_code_unchanged(self):
         md = "```mermaid\nflowchart LR\n A-->B\n```\n\n```python\nprint('hi')\n```\n"
-        out = report_ui.markdown_to_html(md)
+        out = report.markdown_to_html(md)
         self.assertIn('<pre class="mermaid">', out)
         self.assertIn('<pre><code class="lang-python">', out)
         self.assertNotIn("diagram-wrap", out)
@@ -529,15 +529,15 @@ class ReportUiTests(unittest.TestCase):
             },
             {"id": "q2", "prompt": "Notes?", "options": [], "multi": False},
         ]
-        reply = report_ui.format_qa_reply(qs, {"action": ["submit"], "q1": ["Beta"], "q2_note": ["Ship it"]})
+        reply = report.format_qa_reply(qs, {"action": ["submit"], "q1": ["Beta"], "q2_note": ["Ship it"]})
         self.assertEqual(reply, "[bridge:answers]\n1. Beta\n2. Ship it")
 
-        defaults = report_ui.format_qa_reply(qs, {"action": ["proceed_defaults"]})
+        defaults = report.format_qa_reply(qs, {"action": ["proceed_defaults"]})
         self.assertEqual(defaults.splitlines()[0], "do it")
         self.assertIn("Use defaults:", defaults)
         self.assertIn("1. Alpha", defaults)
 
-        html_page = report_ui.render_report_page(
+        html_page = report.render_report_page(
             {
                 "task_id": "t1",
                 "title": "Card 1",
@@ -557,7 +557,7 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn("Recommended", html_page)
 
     def test_report_page_hints_when_needs_input_has_no_questions(self):
-        page = report_ui.render_report_page(
+        page = report.render_report_page(
             {
                 "task_id": "t2",
                 "title": "Unstructured question",
@@ -575,7 +575,7 @@ class ReportUiTests(unittest.TestCase):
         self.assertNotIn("Your Decisions", page)
         self.assertNotIn("Submit Answers", page)
 
-    def test_format_planka_summary_never_leaves_fence_open(self):
+    def test_format_board_summary_never_leaves_fence_open(self):
         reply = "\n".join(
             [
                 "I inspected the screenshot and traced the signal-detection path.",
@@ -610,27 +610,27 @@ class ReportUiTests(unittest.TestCase):
                 "Extra detail line 10.",
             ]
         )
-        out = report_ui.format_planka_summary(reply, [], "http://r/9", "DONE")
+        out = report.format_board_summary(reply, [], "http://r/9", "DONE")
         self.assertEqual(out.count("```") % 2, 0)
         self.assertGreater(out.index("Open Full Report"), out.rfind("```"))
 
     def test_ensure_balanced_fences_closes_open_block(self):
-        opened = report_ui.ensure_balanced_fences("a\n```mermaid\nx")
+        opened = report.ensure_balanced_fences("a\n```mermaid\nx")
         self.assertEqual(opened.count("```"), 2)
         self.assertTrue(opened.rstrip().endswith("```"))
 
         balanced = "a\n```\nb\n```\n"
-        self.assertEqual(report_ui.ensure_balanced_fences(balanced), balanced)
+        self.assertEqual(report.ensure_balanced_fences(balanced), balanced)
 
     def test_ensure_balanced_fences_uses_opening_marker(self):
-        tilde = report_ui.ensure_balanced_fences("a\n~~~mermaid\nx")
+        tilde = report.ensure_balanced_fences("a\n~~~mermaid\nx")
         self.assertTrue(tilde.rstrip().endswith("~~~"))
         self.assertFalse(tilde.rstrip().endswith("```"))
 
-        backtick = report_ui.ensure_balanced_fences("a\n```mermaid\nx")
+        backtick = report.ensure_balanced_fences("a\n```mermaid\nx")
         self.assertTrue(backtick.rstrip().endswith("```"))
 
-    def test_format_planka_summary_closes_tilde_fence(self):
+    def test_format_board_summary_closes_tilde_fence(self):
         reply = "\n".join(
             [
                 "I inspected the screenshot and traced the signal-detection path.",
@@ -664,13 +664,13 @@ class ReportUiTests(unittest.TestCase):
                 "Extra detail line 10.",
             ]
         )
-        out = report_ui.format_planka_summary(reply, [], "http://r/10", "DONE")
+        out = report.format_board_summary(reply, [], "http://r/10", "DONE")
         self.assertEqual(out.count("~~~") % 2, 0)
         self.assertGreater(out.index("Open Full Report"), out.rfind("~~~"))
 
 
     def test_report_page_includes_lightbox_overlay_css_and_js(self):
-        page = report_ui.render_report_page(
+        page = report.render_report_page(
             {
                 "task_id": "t9",
                 "title": "Zoom me",
@@ -705,7 +705,7 @@ class ReportUiTests(unittest.TestCase):
 
     def test_report_page_renders_pull_requests_and_followups(self):
         url = "https://github.enterprise.example.com/org/repo/pull/7"
-        page = report_ui.render_report_page(
+        page = report.render_report_page(
             {
                 "task_id": "t-pr",
                 "title": "PR card",
@@ -728,7 +728,7 @@ class ReportUiTests(unittest.TestCase):
 
     def test_report_page_rejects_unsafe_pr_links(self):
         good = "https://github.com/o/r/pull/8"
-        page = report_ui.render_report_page(
+        page = report.render_report_page(
             {
                 "task_id": "t-pr2",
                 "title": "Unsafe PR",
@@ -745,7 +745,7 @@ class ReportUiTests(unittest.TestCase):
 
     def test_report_page_does_not_duplicate_inline_pr_links(self):
         url = "https://github.com/o/r/pull/9"
-        page = report_ui.render_report_page(
+        page = report.render_report_page(
             {
                 "task_id": "t-pr3",
                 "title": "Inline PR",
@@ -768,7 +768,7 @@ class ReportUiTests(unittest.TestCase):
             '<rect width="20" height="20"/></svg>\n'
             "```\n"
         )
-        page = report_ui.render_report_page(
+        page = report.render_report_page(
             {
                 "task_id": "t10",
                 "title": "Diagram card",
@@ -824,7 +824,7 @@ class ContainsMermaidFenceTests(unittest.TestCase):
         self.assertFalse(contains_mermaid_fence("```mermaidjs\nflowchart LR\n```\n"))
 
     def test_existing_rendering_still_converts_mermaid(self):
-        out = report_ui.markdown_to_html("```mermaid\nflowchart LR\n A-->B\n```\n")
+        out = report.markdown_to_html("```mermaid\nflowchart LR\n A-->B\n```\n")
         self.assertIn('<pre class="mermaid">', out)
 
 

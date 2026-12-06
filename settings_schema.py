@@ -16,7 +16,6 @@ could strand the user out of the UI or break the board mapping.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 
 @dataclass(frozen=True)
@@ -64,9 +63,8 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         "BELPHEGOR_BOARD_PROVIDER", "Board Provider", "runtime", "select",
-        default="builtin", choices=("builtin", "planka"),
-        help="Board backend. 'builtin' is the in-process SQLite board; "
-        "'planka' is a deprecated alias that now also uses the built-in board.",
+        default="builtin", choices=("builtin",),
+        help="Board backend. 'builtin' is the bundled in-process SQLite board.",
     ),
     Setting(
         "BELPHEGOR_MAX_CONCURRENT", "Max Concurrent Runs", "runtime", "int",
@@ -391,14 +389,6 @@ SETTINGS: tuple[Setting, ...] = (
         "WEBHOOK_SECRET", "Signing Secret", "secrets", "text", secret=True,
         help="Signs report/approval links and verifies inbound webhooks.",
     ),
-    # Legacy Planka secrets. They remain declared only so migrations place them
-    # in [secrets] instead of leaking them into [extra] as plaintext; nothing in
-    # the runtime reads them any more.
-    Setting("PLANKA_DB_PASSWORD", "Legacy Planka DB Password", "secrets", "text", secret=True, advanced=True),
-    Setting("PLANKA_SECRET_KEY", "Legacy Planka Secret Key", "secrets", "text", secret=True, advanced=True),
-    Setting("PLANKA_API_KEY", "Legacy Planka API Key", "secrets", "text", secret=True, advanced=True),
-    Setting("PLANKA_BOT_API_KEY", "Legacy Planka Bot API Key", "secrets", "text", secret=True, advanced=True),
-    Setting("PLANKA_ADMIN_PASSWORD", "Legacy Planka Admin Password", "secrets", "text", secret=True, advanced=True),
     Setting("CLAUDE_OAUTH_TOKEN", "Claude OAuth Token", "secrets", "text", secret=True),
     Setting("OPENROUTER_API_KEY", "OpenRouter API Key", "secrets", "text", secret=True),
     Setting(
@@ -424,10 +414,9 @@ SETTINGS: tuple[Setting, ...] = (
         help="Belphegor application version: VERSION base plus git build metadata.",
     ),
     Setting(
-        "BELPHEGOR_ENV_FILE", "Legacy Env File", "derived", "path",
+        "BELPHEGOR_ENV_FILE", "Env Fallback File", "derived", "path",
         default="~/.config/belphegor/env", read_only=True,
-        help="Legacy env fallback; only read when config.toml is absent. "
-        "Pre-rename installs may still resolve ~/.config/kb-agent/env.",
+        help="KEY=VALUE fallback; only read when config.toml is absent.",
     ),
     Setting(
         "BELPHEGOR_APPROVAL_BASE", "Approval Base URL", "derived", "url",
@@ -457,37 +446,6 @@ RESTART_REQUIRED_KEYS: tuple[str, ...] = tuple(
 def group_settings(group_id: str) -> tuple[Setting, ...]:
     """Return the settings belonging to one group, in schema order."""
     return tuple(s for s in SETTINGS if s.group == group_id)
-
-
-def settings_meta() -> dict[str, Any]:
-    """Return a JSON-friendly description of the schema (labels/choices/etc.)."""
-    return {
-        "groups": [
-            {"id": gid, "title": title, "description": desc}
-            for gid, title, desc in SETTINGS_GROUPS
-        ],
-        "settings": [
-            {
-                "key": s.key,
-                "label": s.label,
-                "group": s.group,
-                "kind": s.kind,
-                "default": s.default,
-                "choices": list(s.choices),
-                "minimum": s.minimum,
-                "maximum": s.maximum,
-                "help": s.help,
-                "provider": s.provider,
-                "restart": s.restart,
-                "advanced": s.advanced,
-                "secret": s.secret,
-                "read_only": s.read_only,
-                "placeholder": s.placeholder,
-                "single": s.single,
-            }
-            for s in SETTINGS
-        ],
-    }
 
 
 # ---------------------------------------------------------------------------
