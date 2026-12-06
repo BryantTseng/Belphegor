@@ -8,14 +8,42 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from provider_test_helpers import ROOT  # noqa: F401  (sys.path bootstrap)
 
 from providers import (
     Task,
 )
-from providers.agy import AgyAgent
+from providers.agy import AgyAgent, _AgyStreamTracker, _agy_reasoning_delta
 from providers.planka import _encode_multipart
+
+
+class _FakeLiveStore:
+    """Records live-transcript calls so streaming can be tested without the real store."""
+
+    def __init__(self):
+        self.begun: list[tuple[str, dict]] = []
+        self.appends: list[tuple[str, dict]] = []
+        self.ended: list[tuple[str, float]] = []
+
+    def begin(self, session_id, **kwargs):
+        self.begun.append((session_id, kwargs))
+        return object()
+
+    def append(self, session_id, **kwargs):
+        self.appends.append((session_id, kwargs))
+        return object()
+
+    def end(self, session_id, linger=30.0):
+        self.ended.append((session_id, linger))
+
+    def is_live(self, session_id):
+        return any(sid == session_id for sid, _ in self.begun) and not any(
+            sid == session_id for sid, _ in self.ended
+        )
+
 
 
 class TestAgyFinalResponseAndBridgeParsers(unittest.TestCase):
@@ -318,6 +346,219 @@ class TestAgyFinalResponseAndBridgeParsers(unittest.TestCase):
         self.assertLess(body.index(b'name="type"'), body.index(b'name="file"'))
         self.assertLess(body.index(b'name="name"'), body.index(b'name="file"'))
         self.assertIn(b"\x89PNGDATA", body)
+
+
+class TestAgyLiveStreaming(unittest.TestCase):
+    def _deltas(self, store, kind):
+        return [
+            args
+            for _, args in store.appends
+            if args["kind"] == kind and args.get("delta")
+        ]
+
+    def _step(self, **su) -> dict:
+        return {"event": "step_update", "step_update": su}
+
+    def test_reasoning_delta_tolerates_all_known_fields(self):
+        for field in (
+            "reasoning_delta",
+            "thought_delta",
+            "thinking_delta",
+            "reasoning_content",
+            "thought",
+            "reasoning",
+        ):
+            self.assertEqual(_agy_reasoning_delta({field: "x"}), "x", field)
+        # Priority order prevents double-counting aliases and non-strings are ignored.
+        self.assertEqual(
+            _agy_reasoning_delta({"reasoning": "a", "reasoning_content": "b"}), "b"
+        )
+        self.assertEqual(_agy_reasoning_delta({"reasoning": {"nested": 1}, "text_delta": "t"}), "")
+
+    def test_step_updates_map_reasoning_and_text_with_stable_keys(self):
+        store = _FakeLiveStore()
+        tracker = _AgyStreamTracker(store, card_id="9")
+        tracker.handle({"event": "init", "conversation_id": "conv-1"})
+        self.assertEqual(store.begun[0][0], "conv-1")
+        self.assertEqual(store.begun[0][1]["agent"], "agy")
+        self.assertEqual(store.begun[0][1]["card_id"], "9")
+
+        tracker.handle(
+            self._step(
+                conversation_id="conv-1",
+                step_index=3,
+                state="ACTIVE",
+                step_type="agent_response",
+                reasoning_delta="pondering ",
+                text_delta="Hi",
+            )
+        )
+        tracker.handle(
+            self._step(
+                conversation_id="conv-1",
+                step_index=3,
+                state="ACTIVE",
+                step_type="agent_response",
+                thought_delta="deeply",
+                text_delta=" there",
+            )
+        )
+        tracker.handle(
+            self._step(
+                conversation_id="conv-1",
+                step_index=3,
+                state="DONE",
+                step_type="agent_response",
+                text_delta="!",
+            )
+        )
+
+        reasoning = self._deltas(store, "reasoning")
+        self.assertEqual("".join(a["delta"] for a in reasoning), "pondering deeply")
+        self.assertEqual({a["key"] for a in reasoning}, {"agy:3:reasoning"})
+
+        text = self._deltas(store, "text")
+        self.assertEqual("".join(a["delta"] for a in text), "Hi there!")
+        self.assertEqual({a["key"] for a in text}, {"agy:3:text"})
+        self.assertTrue(
+            any(args["key"] == "agy:3:text" and args.get("done") for _, args in store.appends)
+        )
+
+    def test_no_reasoning_entries_without_reasoning_fields(self):
+        store = _FakeLiveStore()
+        tracker = _AgyStreamTracker(store, card_id="9")
+        tracker.handle({"event": "init", "conversation_id": "conv-1"})
+        tracker.handle(
+            self._step(
+                conversation_id="conv-1",
+                step_index=1,
+                state="ACTIVE",
+                step_type="agent_response",
+                text_delta="only text",
+            )
+        )
+        self.assertFalse(any(args["kind"] == "reasoning" for _, args in store.appends))
+        self.assertEqual("".join(a["delta"] for a in self._deltas(store, "text")), "only text")
+
+    def test_tool_events_use_call_id_when_present(self):
+        store = _FakeLiveStore()
+        tracker = _AgyStreamTracker(store, card_id="9")
+        tracker.handle({"event": "init", "conversation_id": "conv-1"})
+        tracker.handle(
+            self._step(
+                conversation_id="conv-1",
+                step_index=4,
+                state="ACTIVE",
+                step_type="tool",
+                tool_name="run_command",
+                tool_call_id="call-1",
+            )
+        )
+        tracker.handle(
+            self._step(
+                conversation_id="conv-1",
+                step_index=4,
+                state="DONE",
+                step_type="tool",
+                tool_name="run_command",
+                tool_call_id="call-1",
+            )
+        )
+        tools = [args for _, args in store.appends if args["kind"] == "tool"]
+        self.assertEqual({a["key"] for a in tools}, {"tool:call-1"})
+        self.assertTrue(any(a.get("tool") == "run_command" for a in tools))
+        self.assertTrue(any(a.get("done") for a in tools))
+
+    def test_deltas_buffer_until_conversation_known(self):
+        store = _FakeLiveStore()
+        tracker = _AgyStreamTracker(store, card_id="9")
+        tracker.handle(
+            self._step(step_index=1, state="ACTIVE", step_type="agent_response", text_delta="early")
+        )
+        self.assertEqual(store.appends, [])
+        self.assertEqual(store.begun, [])
+
+        tracker.handle({"event": "init", "conversation_id": "conv-late"})
+        self.assertEqual(store.begun[0][0], "conv-late")
+        self.assertEqual("".join(a["delta"] for a in self._deltas(store, "text")), "early")
+
+    def test_run_streaming_feeds_live_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            events = [
+                {"event": "init", "conversation_id": "conv-live"},
+                self._step(
+                    conversation_id="conv-live",
+                    step_index=2,
+                    state="ACTIVE",
+                    step_type="agent_response",
+                    reasoning_delta="weighing",
+                    text_delta="Answer",
+                ),
+                self._step(
+                    conversation_id="conv-live",
+                    step_index=2,
+                    state="DONE",
+                    step_type="agent_response",
+                    text_delta=".",
+                ),
+                {"event": "result", "result": {"conversation_id": "conv-live", "status": "SUCCESS", "response": "Answer."}},
+            ]
+            fake_cmd = [
+                sys.executable,
+                "-c",
+                "print(" + repr("\n".join(json.dumps(e) for e in events)) + ")",
+            ]
+            store = _FakeLiveStore()
+            agent = AgyAgent(agy_bin=sys.executable, base_env={})
+            with mock.patch("providers.agy.STORE", store):
+                res = agent._run_streaming(
+                    cmd=fake_cmd,
+                    cwd=tmp_path,
+                    env={},
+                    timeout=30,
+                    procs=set(),
+                    log_dir=tmp_path,
+                    card_id="9",
+                )
+            self.assertFalse(res.is_error)
+            self.assertEqual(store.begun[0][0], "conv-live")
+            self.assertEqual("".join(a["delta"] for a in self._deltas(store, "reasoning")), "weighing")
+            self.assertEqual("".join(a["delta"] for a in self._deltas(store, "text")), "Answer.")
+
+    def test_run_task_ends_live_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            events = [
+                {"event": "init", "conversation_id": "conv-end"},
+                {"event": "result", "result": {"conversation_id": "conv-end", "status": "SUCCESS", "response": "ok"}},
+            ]
+            script = tmp_path / "fake-agy"
+            script.write_text(
+                "#!/usr/bin/env python3\nimport json\n"
+                + "".join(f"print(json.dumps({e!r}))\n" for e in events),
+                encoding="utf-8",
+            )
+            script.chmod(0o755)
+            store = _FakeLiveStore()
+            agent = AgyAgent(agy_bin=str(script), base_env={})
+            with mock.patch("providers.agy.STORE", store):
+                res = agent.run_task(
+                    task=Task(id="9", title="T"),
+                    session_id=None,
+                    prompt="prompt",
+                    system_instructions="system",
+                    resume=False,
+                    cwd=tmp_path,
+                    env_extra={},
+                    on_progress=None,
+                    on_session_id=None,
+                    log_dir=tmp_path,
+                    timeout=30,
+                    procs=set(),
+                )
+            self.assertFalse(res.is_error)
+            self.assertEqual(store.ended[0][0], "conv-end")
 
 
 if __name__ == "__main__":

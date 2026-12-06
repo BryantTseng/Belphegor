@@ -2207,6 +2207,50 @@ body[data-page="kanban"] main {
   flex: 1;
 }
 
+/* Live streamed entries (SSE) ------------------------------------------ */
+.kb-entry-streaming {
+  box-shadow: inset 2px 0 0 rgba(56, 139, 253, 0.55);
+}
+.kb-stream-label {
+  font-style: normal;
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+/* The growing summary must not be clipped by the shared ellipsis rule. */
+.kb-entry-reasoning-live .kb-entry-summary {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+/* Live reasoning grows the row so follow-scroll reaches the newest text
+   instead of hiding it inside a nested scroll box. */
+.kb-entry-reasoning-live pre {
+  max-height: none;
+  overflow: visible;
+}
+.kb-cursor {
+  display: inline-block;
+  width: 0.55ch;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  border-radius: 1px;
+  background: var(--accent);
+  animation: kb-cursor-blink 1s steps(1, end) infinite;
+}
+@keyframes kb-cursor-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
 /* Follow toggle + hover preview (structural rules only; sizing overrides live above). */
 .kb-follow-btn[aria-pressed="true"] {
   color: #fff;
@@ -3340,5 +3384,10 @@ body[data-page="kanban"] main {
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
+  }
+  /* A blinking caret is decorative motion; keep it steadily visible instead. */
+  .kb-cursor {
+    animation: none;
+    opacity: 1;
   }
 }
