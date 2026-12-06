@@ -1,8 +1,6 @@
 """Report rendering, Q&A extraction, signed links, and persistence.
 
-This package is the implementation behind the backwards-compatible
-``report_ui`` module. ``report_ui`` remains a thin re-export shim so existing
-imports and tests keep working unchanged.
+Import from this package directly; there is no facade module.
 """
 
 from __future__ import annotations
@@ -27,7 +25,6 @@ from report.markdown import (
     _split_table_row,
     ensure_balanced_fences,
     format_board_summary,
-    format_planka_summary,
     format_qa_reply,
     markdown_to_html,
 )
@@ -89,7 +86,6 @@ __all__ = [
     "_fence_marker",
     "ensure_balanced_fences",
     "format_board_summary",
-    "format_planka_summary",
     "_local_name",
     "_ensure_svg_namespace",
     "_harden_svg_tree",

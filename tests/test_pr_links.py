@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-import report_ui  # noqa: E402
+import report  # noqa: E402
 from belphegor import pr_links, runtime, workspace  # noqa: E402
 
 
@@ -67,7 +67,7 @@ class TestBranchPrUrls(unittest.TestCase):
 class TestPrLinkRendering(unittest.TestCase):
     def test_announced_pr_comment_renders_as_anchor(self):
         url = "https://github.com/o/r/pull/55"
-        html = report_ui.markdown_to_html(f"🔗 Pull request: {url}")
+        html = report.markdown_to_html(f"🔗 Pull request: {url}")
         self.assertIn(
             f'<a href="{url}" target="_blank" rel="noopener">{url}</a>',
             html,

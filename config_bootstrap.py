@@ -1,28 +1,22 @@
 """Generic Belphegor configuration bootstrap (stdlib only).
 
-This is the Planka-free successor of the setup half of the old
-``planka_stack.py``.  It owns exactly one thing: making sure the user has a
-private, valid ``config.toml`` and the secrets the bridge needs to sign its
-report/approval links.
+It owns exactly one thing: making sure the user has a private, valid
+``config.toml`` and the secrets the bridge needs to sign its report/approval
+links.
 
-It deliberately knows nothing about Planka: no database password, no Planka
-secret key, no ``planka.env`` and no Planka URL are generated here.  Planka-only
-configuration keys that already exist in a user's file are left untouched.
+Resolution rules:
 
-Resolution rules preserved from the old stack:
-
-* ``~/.config/belphegor/config.toml`` is authoritative.  Legacy pre-rename
-  ``~/.config/kb-agent/...`` paths keep working through :mod:`config`.
+* ``~/.config/belphegor/config.toml`` is authoritative.
 * A fresh install copies ``config.example.toml`` verbatim (comments survive),
   falls back to :func:`config.render_config` when the template is missing, and
   lands at mode ``0600`` inside a ``0700`` directory.
-* A legacy env-only install is migrated in place: the env file keeps working
-  and no TOML file is created until the user explicitly migrates.
+* An env-only install keeps using ``~/.config/belphegor/env``; no TOML file is
+  created over it.
 * ``WEBHOOK_SECRET`` is generated once when missing and never overwritten.  It
   also signs report and approval links.
-* ``BELPHEGOR_PUBLIC_URL`` is derived from an explicit public/approval base
-  URL, a legacy ``KANBAN_HOST``, or ``http://localhost:8787``.  The obsolete
-  ``BELPHEGOR_APPROVAL_BASE`` key is removed from the active env view.
+* ``BELPHEGOR_PUBLIC_URL`` is derived from an explicit public/approval base URL
+  or ``http://localhost:8787``.  The obsolete ``BELPHEGOR_APPROVAL_BASE`` key is
+  removed from the active env view.
 
 CLI::
 
@@ -49,8 +43,7 @@ log = logging.getLogger("config_bootstrap")
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = config_mod.config_path()
-ENV_PATH = config_mod.legacy_env_path()  # legacy KEY=VALUE fallback
-LEGACY_HOST_ENV_PATH = ROOT / "planka" / ".env"
+ENV_PATH = config_mod.legacy_env_path()  # KEY=VALUE fallback
 CONFIG_TEMPLATE_PATH = ROOT / "config.example.toml"
 
 DEFAULT_BELPHEGOR_PORT = 8787
@@ -65,15 +58,13 @@ _LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 
 
 # ---------------------------------------------------------------------------
-# Legacy env files
+# Env files
 # ---------------------------------------------------------------------------
 
 
 def read_env(path: Path) -> dict[str, str]:
     """Parse a ``KEY=VALUE`` env file into a flat mapping.
 
-    Legacy ``KB_*``/``BRIDGE_*`` keys are aliased to their canonical
-    ``BELPHEGOR_*`` form when that key is absent.  A canonical key always wins.
     Missing files yield ``{}``.
     """
     out: dict[str, str] = {}
@@ -84,19 +75,14 @@ def read_env(path: Path) -> dict[str, str]:
         match = _LINE_RE.match(line)
         if match:
             out[match.group(1)] = _unquote(match.group(2))
-    for key in list(out):
-        canonical = config_mod.canonical_env_key(key)
-        if canonical != key:
-            out.setdefault(canonical, out[key])
     return out
 
 
 def read_config_env(path: Path | None = None) -> dict[str, str]:
-    """Return the flat ``KEY=value`` view of config.toml (legacy fallback).
+    """Return the flat ``KEY=value`` view of config.toml (env-file fallback).
 
     Process environment is intentionally ignored: :func:`ensure_config` must
-    inspect persisted files, not ambient secrets that could mask a needed
-    legacy migration.
+    inspect persisted files, not ambient values.
     """
     return config_mod.load_config_env(
         env={}, path=Path(path) if path is not None else None
@@ -106,9 +92,9 @@ def read_config_env(path: Path | None = None) -> dict[str, str]:
 def _config_set_values(config_path: Path, updates: dict[str, str | None]) -> None:
     """Merge values into config.toml, preserving comments and unknown keys.
 
-    Derivations without a TOML location (``PLANKA_URL`` and friends) are
-    skipped.  ``allow_secret=True`` is the narrow setup path used to mint the
-    webhook secret.
+    Derivations without a TOML location (derived keys) are skipped.
+    ``allow_secret=True`` is the narrow setup path used to mint the webhook
+    secret.
     """
     persistable: dict[str, str] = {}
     for env_key, value in updates.items():
@@ -199,15 +185,10 @@ def set_env(path: Path, updates: dict[str, str | None]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _derive_updates(
-    env: dict[str, str],
-    legacy_host: dict[str, str],
-) -> dict[str, str | None]:
+def _derive_updates(env: dict[str, str]) -> dict[str, str | None]:
     """Return the values this bootstrap owns.
 
-    Only the webhook secret and the public URL are generated.  Planka-specific
-    secrets (DB password, secret key, API keys) are intentionally *not* minted
-    here; the Planka importer/removal path does not need them.
+    Only the webhook secret and the public URL are generated.
     """
     updates: dict[str, str | None] = {}
     if not env.get("WEBHOOK_SECRET"):
@@ -217,9 +198,6 @@ def _derive_updates(
         public = env["BELPHEGOR_PUBLIC_URL"]
     elif env.get("BELPHEGOR_APPROVAL_BASE"):
         public = env["BELPHEGOR_APPROVAL_BASE"]
-    elif legacy_host.get("KANBAN_HOST"):
-        port = env.get("BELPHEGOR_PORT") or str(DEFAULT_BELPHEGOR_PORT)
-        public = f"http://{legacy_host['KANBAN_HOST']}:{port}"
     else:
         public = DEFAULT_PUBLIC_URL
     updates["BELPHEGOR_PUBLIC_URL"] = public.rstrip("/")
@@ -250,34 +228,24 @@ def ensure_config(
     path: Path | None = None,
     *,
     legacy_env_path: Path | None = None,
-    legacy_host_env_path: Path | None = None,
 ) -> dict[str, str]:
     """Create or repair ``config.toml`` and return the effective flat env.
 
-    A legacy install with no ``config.toml`` keeps using its env file until the
-    user explicitly migrates.  Only a truly fresh install (neither file exists)
-    gets a new TOML file copied from ``config.example.toml``.
-
-    ``legacy_host_env_path`` defaults to the old ``planka/.env`` only to keep
-    the historical ``KANBAN_HOST`` public-URL migration working; no Planka file
-    is ever written.
+    An install with no ``config.toml`` keeps using its env file.  Only a truly
+    fresh install (neither file exists) gets a new TOML file copied from
+    ``config.example.toml``.
     """
     config_path = Path(path) if path is not None else CONFIG_PATH
     legacy_env = (
         Path(legacy_env_path) if legacy_env_path is not None else ENV_PATH
     )
-    legacy_host = read_env(
-        Path(legacy_host_env_path)
-        if legacy_host_env_path is not None
-        else LEGACY_HOST_ENV_PATH
-    )
 
     if not config_path.is_file() and legacy_env.is_file():
         env = read_env(legacy_env)
-        updates = _derive_updates(env, legacy_host)
+        updates = _derive_updates(env)
         set_env(legacy_env, updates)
         env = _apply_updates(read_env(legacy_env), updates)
-        log.info("using legacy env config %s", legacy_env)
+        log.info("using env config %s", legacy_env)
         return env
 
     if not config_path.is_file():
@@ -296,7 +264,7 @@ def ensure_config(
         log.info("created %s", config_path)
 
     env = read_config_env(config_path)
-    updates = _derive_updates(env, legacy_host)
+    updates = _derive_updates(env)
     _config_set_values(config_path, updates)
     env = _apply_updates(read_config_env(config_path), updates)
     _secure_existing(config_path)

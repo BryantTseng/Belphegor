@@ -56,14 +56,6 @@ SSE_EVENT_TYPES = (
     "session.idle",
 )
 
-_TOOL_RUNNING = (
-    "session.tool.input.started",
-    "session.tool.input.delta",
-    "session.tool.input.ended",
-    "session.tool.called",
-    "session.tool.progress",
-)
-
 
 def _iso_from_created(value: Any) -> str | None:
     """Convert OpenCode's millisecond ``created`` timestamp to ISO-8601."""

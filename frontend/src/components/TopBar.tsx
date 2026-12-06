@@ -272,10 +272,13 @@ export function TopBar({
             className="kb-btn kb-btn-icon"
             onClick={onRefresh}
             disabled={refreshing}
+            aria-busy={refreshing}
             aria-label="Refresh board"
             title="Refresh"
           >
-            <IconRefresh />
+            <span className={refreshing ? "kb-icon-spin" : undefined}>
+              <IconRefresh />
+            </span>
           </button>
 
           <button

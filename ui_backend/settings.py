@@ -238,7 +238,3 @@ def update_config_file(config_path: Path, raw_updates: dict[str, Any]) -> dict[s
     updates = validate_settings_updates(raw_updates)
     config_mod.update_config(Path(config_path), updates)
     return updates
-
-
-# Back-compat for callers that still use the old name.
-update_env_file = update_config_file

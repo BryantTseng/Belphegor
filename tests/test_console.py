@@ -12,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import console  # noqa: E402
 import version  # noqa: E402
 from console.assets import resolve_static  # noqa: E402
-from ui import DASHBOARD_HTML  # noqa: E402
 
 # page name -> (active nav href, unique section marker)
 PAGES = {
@@ -63,16 +62,8 @@ class TestPageRendering(unittest.TestCase):
             console.render("does-not-exist")
 
 
-class TestDashboardBackCompat(unittest.TestCase):
-    def test_dashboard_html_importable_from_ui(self):
-        self.assertTrue(DASHBOARD_HTML)
-        self.assertIn("Belphegor Console", DASHBOARD_HTML)
-
-    def test_ui_dashboard_matches_console_board(self):
-        self.assertEqual(DASHBOARD_HTML, console.render("kanban"))
-
-    def test_console_exports_dashboard_html(self):
-        self.assertEqual(console.DASHBOARD_HTML, DASHBOARD_HTML)
+# The old ``DASHBOARD_HTML`` facade and the Overview page are both retired: the
+# board is the entry point, so there is no back-compat symbol or overview page.
 
 
 class TestResolveStatic(unittest.TestCase):

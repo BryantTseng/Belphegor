@@ -482,14 +482,6 @@ def _builtin_board_class():
 
 def load_board_provider(name: str, env: dict[str, str]) -> BoardProvider:
     key = (name or "builtin").strip().lower()
-    if key == "planka":
-        # One-release compatibility alias: existing configs keep starting on
-        # the built-in board instead of failing after Planka was removed.
-        log.warning(
-            "board_provider = 'planka' is deprecated and now maps to the built-in "
-            "SQLite board; update [runtime] board_provider = 'builtin'"
-        )
-        key = "builtin"
     if key == "builtin":
         return _builtin_board_class().from_env(env)
     raise ValueError(f"Unknown board provider {name!r}. Supported: builtin")

@@ -450,13 +450,9 @@ def store_path(env: dict | None = None) -> Path:
     """Resolve the overrides JSON path from ``BELPHEGOR_PROMPTS_FILE`` / ``BELPHEGOR_STATE_ROOT``."""
     env = _env(env)
     raw = env.get("BELPHEGOR_PROMPTS_FILE")
-    if not raw and env is os.environ:
-        raw = os.environ.get("KB_PROMPTS_FILE")
     if raw:
         return Path(str(raw)).expanduser()
     state_root = env.get("BELPHEGOR_STATE_ROOT")
-    if not state_root and env is os.environ:
-        state_root = os.environ.get("KB_STATE_ROOT")
     return Path(str(state_root or DEFAULT_STATE_ROOT)).expanduser() / DEFAULT_FILENAME
 
 

@@ -104,7 +104,6 @@ def _state_root() -> Path:
     except Exception:  # noqa: BLE001 - journal must work even while config loads
         raw = (
             os.environ.get("BELPHEGOR_STATE_ROOT")
-            or os.environ.get("KB_STATE_ROOT")
             or "~/.local/share/belphegor"
         )
         return Path(raw).expanduser()

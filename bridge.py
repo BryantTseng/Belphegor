@@ -5,11 +5,12 @@
 """Belphegor bridge: work with headless AI coding sessions through a kanban board.
 
 Architecture:
-- Board layer is pluggable via `providers.BoardProvider` (Planka v2 now; Trello/Linear later).
+- Board layer is pluggable via `providers.BoardProvider` (built-in SQLite board;
+  Trello/Linear later).
 - Agent layer is pluggable via `providers.AgentProvider` (Agy with `--sandbox` now; Claude later).
 - A card labelled with `BELPHEGOR_TRIGGER_LABEL` (default `agy`) starts a session in
   ~/workspace/kanban-tasks/task-<id>-<slug>/ (a git repo, one commit per run).
-- The session/conversation ID is persisted on the card (invisible description tag on Planka).
+- The session/conversation ID is persisted on the card (invisible description tag).
 - Your comments resume that session; replies are posted back as the bot user.
 - Columns: To-Do -> Queue while a run waits for a free slot
   (`[runtime] max_concurrent`) -> Planning during plan-only runs while the
@@ -20,10 +21,9 @@ Architecture:
 - The board is the source of truth: every 60s and at startup the bridge re-derives what
   each card needs from labels, metadata, and comments, so restarts lose nothing.
 
-This module is now a thin `uv run` entrypoint: the implementation lives in the
-``belphegor`` package, and the imports below keep the historical ``bridge.<name>``
-surface resolving for tests and external scripts. The entrypoint file name is
-unchanged from the pre-rename ``kb-agent`` project.
+This module is a thin `uv run` entrypoint: the implementation lives in the
+``belphegor`` package, and the imports below keep the ``bridge.<name>`` surface
+resolving for tests and external scripts.
 """
 
 from __future__ import annotations

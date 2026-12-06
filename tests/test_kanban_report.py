@@ -19,7 +19,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Comment  # noqa: E402
 from belphegor import audit, jobs, reports, runtime  # noqa: E402
-import report_ui  # noqa: E402
+import report  # noqa: E402
 
 
 class _FakeBoard:
@@ -113,7 +113,7 @@ class TestReportApi(unittest.TestCase):
             ],
         }
         payload.update(overrides)
-        report_ui.save_report(self.reports_dir, payload)
+        report.save_report(self.reports_dir, payload)
         return payload
 
     # ---- summary ---------------------------------------------------------
@@ -383,7 +383,7 @@ class TestReportApi(unittest.TestCase):
 
     def test_handle_report_click_reuses_shared_flash(self):
         self._save()
-        url = report_ui.report_link("http://board", runtime.SECRET, "t1", "c1")
+        url = report.report_link("http://board", runtime.SECRET, "t1", "c1")
         query = url.split("?", 1)[1]
 
         status, page = reports.handle_report_click(
@@ -397,7 +397,7 @@ class TestReportApi(unittest.TestCase):
 
     def test_handle_report_click_audit_uses_the_label_trigger(self):
         self._save()
-        url = report_ui.report_link("http://board", runtime.SECRET, "t1", "c1")
+        url = report.report_link("http://board", runtime.SECRET, "t1", "c1")
         query = url.split("?", 1)[1]
 
         status, page = reports.handle_report_click("POST", query, b"action=audit")
