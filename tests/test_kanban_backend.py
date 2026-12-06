@@ -635,6 +635,28 @@ class TestKanbanService(unittest.TestCase):
     def test_auditing_is_not_an_enqueue_column(self):
         self.assertNotIn("auditing", kanban._ENQUEUE_LISTS)
 
+    def test_move_card_to_todo_list_enqueues_once(self):
+        # Native board drags use the Planka bot key, so the cardUpdate webhook
+        # is self-filtered. The move itself must still start the card.
+        for list_name in ("To-Do", "todo"):
+            with self.subTest(list_name=list_name):
+                self.fake.card_list_name = list_name
+                self.fake.moved.clear()
+                self.enqueue.reset_mock()
+
+                self.assertTrue(kanban.move_card("c1", "l1"))
+
+                self.assertEqual(self.fake.moved, [("c1", "l1", None)])
+                self.enqueue.assert_called_once_with("c1")
+
+    def test_move_card_to_backlog_does_not_enqueue(self):
+        self.fake.card_list_name = "Backlog"
+
+        self.assertTrue(kanban.move_card("c1", "l0"))
+
+        self.assertEqual(self.fake.moved, [("c1", "l0", None)])
+        self.enqueue.assert_not_called()
+
     def test_move_to_invokes_provider_and_invalidates_task_board_cache(self):
         task = Task(id="c1", title="Card", project_id="b1")
         kanban.board("b1")

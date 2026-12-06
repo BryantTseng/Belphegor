@@ -482,6 +482,8 @@ class KanbanQueueOverlayTests(unittest.TestCase):
         self.assertEqual(card["list_name"], "Need Action")
 
     def test_queue_is_not_an_enqueue_column(self):
+        self.assertIn("to-do", kanban._ENQUEUE_LISTS)
+        self.assertIn("todo", kanban._ENQUEUE_LISTS)
         self.assertNotIn(runtime.BUCKET_QUEUE, kanban._ENQUEUE_LISTS)
 
 
