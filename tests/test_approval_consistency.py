@@ -299,6 +299,43 @@ class LegacyModeHandleWiringTests(unittest.TestCase):
         run_task.assert_not_called()
 
 
+class PlanKindSlotAcquireTests(unittest.TestCase):
+    def test_handle_acquires_plan_kind_for_plan_only_new_session(self):
+        for plan_only, expected in ((True, "plan"), (False, "run")):
+            with self.subTest(plan_only=plan_only):
+                task = Task(
+                    id="c1",
+                    title="Card",
+                    labels=[
+                        Label(id="1", title=runtime.TRIGGER_LABEL),
+                        Label(id="2", title=runtime.PLAN_FIRST_LABEL),
+                    ],
+                )
+                board = SimpleNamespace(
+                    get_task=mock.Mock(return_value=task),
+                    get_comments=mock.Mock(return_value=[]),
+                    current_bucket=lambda t: "to-do",
+                    is_from_bot=lambda c: False,
+                )
+                placeholder = SimpleNamespace(id="ph1")
+                with (
+                    mock.patch.object(runtime, "BOARD", board, create=True),
+                    mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
+                    mock.patch.object(runner, "needs_intake", return_value=False),
+                    mock.patch.object(runner, "is_plan_first", return_value=plan_only),
+                    mock.patch.object(runner.intake, "reconcile_default_labels", return_value=task),
+                    mock.patch.object(
+                        runner.prompt_build, "build_task_prompt", return_value="prompt"
+                    ),
+                    mock.patch.object(runner.jobs, "acquire_slot", return_value=placeholder) as acquire,
+                    mock.patch.object(runner.jobs, "finish_job"),
+                    mock.patch.object(runner, "run_task") as run_task,
+                ):
+                    runner.handle("c1")
+                self.assertEqual(acquire.call_args.args[2], expected)
+                run_task.assert_called_once()
+
+
 class LinkStillOpenTests(unittest.TestCase):
     def test_empty_comments_closed(self):
         self.assertFalse(agent_output.link_still_open([], "c1"))
@@ -482,7 +519,9 @@ class RunTaskConsistencyTests(unittest.TestCase):
         save_report = mock.Mock()
         access_block = mock.Mock(return_value="\n\nACCESS_BLOCK")
         proceed_block = mock.Mock(return_value="\n\nPROCEED_BLOCK")
-        normalize = mock.Mock(return_value=(access_items[0], None)) if access_items else mock.Mock()
+        parse_items = (
+            mock.Mock(return_value=(list(access_items), [])) if access_items else mock.Mock()
+        )
 
         if order is None:
             ensure_workspace = mock.patch.object(
@@ -519,7 +558,7 @@ class RunTaskConsistencyTests(unittest.TestCase):
             mock.patch.object(runner.run_events, "finish_run"),
         ]
         if access_items:
-            patches.append(mock.patch.object(runner.approvals, "normalize_access_item", normalize))
+            patches.append(mock.patch.object(runner.approvals, "parse_access_items", parse_items))
         if order is not None:
             def _move_to(_task, bucket):
                 order.append(f"move_to:{bucket}")
@@ -650,6 +689,26 @@ class RunTaskConsistencyTests(unittest.TestCase):
             order.index("ensure_task_workspace"),
             order,
         )
+
+    def test_planning_move_happens_before_workspace_setup(self):
+        order: list[str] = []
+        self._run("Plan ready.\n\nSTATUS: NEEDS_INPUT", plan_only=True, order=order)
+        planning = f"move_to:{runtime.BUCKET_PLANNING}"
+        doing = f"move_to:{runtime.BUCKET_DOING}"
+        self.assertIn(planning, order)
+        self.assertNotIn(doing, order)
+        self.assertIn("ensure_task_workspace", order)
+        self.assertLess(
+            order.index(planning),
+            order.index("ensure_task_workspace"),
+            order,
+        )
+
+    def test_status_done_run_moves_to_need_action_never_done(self):
+        ctx = self._run("Implemented.\n\nSTATUS: DONE", plan_only=False)
+        buckets = [call.args[1] for call in ctx.board.move_to.call_args_list]
+        self.assertIn(runtime.BUCKET_NEEDS_ACTION, buckets)
+        self.assertNotIn("done", buckets)
 
 
 if __name__ == "__main__":

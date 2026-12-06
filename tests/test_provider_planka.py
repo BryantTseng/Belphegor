@@ -61,7 +61,7 @@ class TestPlankaSessionTagCompat(unittest.TestCase):
         def fake_api(method: str, path: str, payload=None, *, api_key=None):
             calls.append((method, path, api_key))
             if path == "/boards/b1":
-                return {"included": {"lists": [{"id": "l2", "name": "Pending", "type": "active"}]}}
+                return {"included": {"lists": [{"id": "l2", "name": "Planning", "type": "active"}]}}
             if path == "/cards/c1" and method == "GET":
                 return {"item": {"id": "c1", "boardId": "b1", "description": "hi"}, "included": {"taskLists": [], "tasks": []}}
             if path == "/cards/c1/task-lists":
@@ -72,7 +72,7 @@ class TestPlankaSessionTagCompat(unittest.TestCase):
 
         board._api = fake_api  # type: ignore[method-assign]
         t = Task(id="c1", title="Card", project_id="b1")
-        self.assertTrue(board.move_to(t, "Pending"))
+        self.assertTrue(board.move_to(t, "Planning"))
         board.sync_checklist("c1", "Subagents & Tasks", [("[subagent] x", False)])
         board.attach_session_label("c1", "sess-1", "session:", "grey")
 
@@ -430,6 +430,180 @@ class TestPlankaChecklistReplace(unittest.TestCase):
         self.assertNotIn("CHECKLIST:", cleaned)
         self.assertIn("Summary of work.", cleaned)
         self.assertIn("All ready for your review.", cleaned)
+
+
+class TestPlankaEditCard(unittest.TestCase):
+    """`edit_card` edits title/description while preserving the session tag."""
+
+    def _board_with(self, current_description: str = "", *, bot_api_key="bot-key"):
+        board = PlankaBoard(
+            base_url="http://127.0.0.1:3000",
+            api_key="admin-key",
+            webhook_url="http://127.0.0.1:8787/planka",
+            webhook_secret="sec",
+            bot_api_key=bot_api_key,
+            bot_username="agy",
+        )
+        calls: list[tuple[str, str, dict | None, str | None]] = []
+
+        def fake_api(method: str, path: str, payload=None, *, api_key=None):
+            calls.append((method, path, payload, api_key))
+            if method == "GET" and path == "/cards/c1":
+                return {"item": {"id": "c1", "description": current_description}}
+            if method == "PATCH" and path == "/cards/c1":
+                return {"item": {"id": "c1", **(payload or {})}}
+            return {"item": {}}
+
+        board._api = fake_api  # type: ignore[method-assign]
+        return board, calls
+
+    @staticmethod
+    def _patch_payload(calls):
+        patches = [c for c in calls if c[0] == "PATCH"]
+        assert len(patches) == 1, patches
+        return patches[0]
+
+    def test_patches_name_and_description_with_bot_key_preserving_tag(self):
+        board, calls = self._board_with("Old body\n\n<!-- agy-session:sess-1 -->")
+
+        out = board.edit_card("c1", title="  New title  ", description="New body")
+
+        method, path, payload, api_key = self._patch_payload(calls)
+        self.assertEqual((method, path, api_key), ("PATCH", "/cards/c1", "bot-key"))
+        self.assertEqual(
+            payload,
+            {"name": "New title", "description": "New body\n\n<!-- agy-session:sess-1 -->"},
+        )
+        self.assertEqual(out["id"], "c1")
+        self.assertEqual(calls[0][0], "GET")
+
+    def test_strips_pasted_tag_from_new_description(self):
+        board, calls = self._board_with("Old body\n\n<!-- agy-session:sess-1 -->")
+
+        board.edit_card(
+            "c1", description="Fresh body\n\n<!-- claude-session:do-not-dupe -->"
+        )
+
+        _, _, payload, _ = self._patch_payload(calls)
+        self.assertEqual(payload["description"], "Fresh body\n\n<!-- agy-session:sess-1 -->")
+        self.assertEqual(payload["description"].count("<!--"), 1)
+
+    def test_empty_body_leaves_only_existing_tag(self):
+        board, calls = self._board_with("Old body\n\n<!-- agy-session:sess-1 -->")
+
+        board.edit_card("c1", description="   ")
+
+        _, _, payload, _ = self._patch_payload(calls)
+        self.assertEqual(payload["description"], "<!-- agy-session:sess-1 -->")
+
+    def test_description_without_existing_tag_stays_untagged(self):
+        board, calls = self._board_with("Old body")
+
+        board.edit_card("c1", description="New body")
+
+        _, _, payload, _ = self._patch_payload(calls)
+        self.assertEqual(payload["description"], "New body")
+        self.assertNotIn("<!--", payload["description"])
+
+    def test_mid_body_pasted_tag_is_stripped(self):
+        board, calls = self._board_with("Old body\n\n<!-- agy-session:sess-1 -->")
+
+        board.edit_card(
+            "c1",
+            description="Intro\n\n<!-- claude-session:do-not-dupe -->\n\nMore text",
+        )
+
+        _, _, payload, _ = self._patch_payload(calls)
+        self.assertEqual(
+            payload["description"],
+            "Intro\n\n\n\nMore text\n\n<!-- agy-session:sess-1 -->",
+        )
+        self.assertEqual(payload["description"].count("<!--"), 1)
+
+    def test_self_edit_card_update_webhook_is_suppressed_once(self):
+        # Admin-key fallback: the PATCH doer is not the bot, so the edit's own
+        # cardUpdate must be suppressed explicitly.
+        board, _ = self._board_with("Old body", bot_api_key=None)
+        board.edit_card("c1", description="New body")
+        payload = json.dumps(
+            {
+                "event": "cardUpdate",
+                "data": {"item": {"id": "c1"}},
+                "user": {"username": "admin"},
+            }
+        ).encode()
+
+        self.assertIsNone(board.parse_webhook({"authorization": "Bearer sec"}, payload))
+
+        # Suppression is one-shot: a later real edit to the same card is delivered.
+        again = board.parse_webhook({"authorization": "Bearer sec"}, payload)
+        self.assertIsNotNone(again)
+        self.assertEqual(again.event_type, "task.updated")
+        self.assertEqual(again.task_id, "c1")
+
+        other = board.parse_webhook(
+            {"authorization": "Bearer sec"},
+            json.dumps(
+                {
+                    "event": "cardUpdate",
+                    "data": {"item": {"id": "c2"}},
+                    "user": {"username": "admin"},
+                }
+            ).encode(),
+        )
+        self.assertIsNotNone(other)
+        self.assertEqual(other.event_type, "task.updated")
+        self.assertEqual(other.task_id, "c2")
+
+    def test_bot_key_edit_does_not_suppress_non_bot_update(self):
+        # With a bot key the doer check handles the bot's own webhook, so the
+        # edit must not arm suppression and eat a genuine same-card update.
+        board, _ = self._board_with("Old body", bot_api_key="bot-key")
+        board.edit_card("c1", description="New body")
+
+        event = board.parse_webhook(
+            {"authorization": "Bearer sec"},
+            json.dumps(
+                {
+                    "event": "cardUpdate",
+                    "data": {"item": {"id": "c1"}},
+                    "user": {"username": "admin"},
+                }
+            ).encode(),
+        )
+        self.assertIsNotNone(event)
+        self.assertEqual(event.event_type, "task.updated")
+        self.assertEqual(event.task_id, "c1")
+
+    def test_title_only_does_not_touch_description(self):
+        board, calls = self._board_with("Old body\n\n<!-- agy-session:sess-1 -->")
+
+        board.edit_card("c1", title="Renamed")
+
+        _, _, payload, _ = self._patch_payload(calls)
+        self.assertEqual(payload, {"name": "Renamed"})
+        self.assertFalse([c for c in calls if c[0] == "GET"])
+
+    def test_blank_title_raises_and_does_not_patch(self):
+        board, calls = self._board_with("Old body")
+
+        with self.assertRaises(ValueError):
+            board.edit_card("c1", title="   ")
+        self.assertFalse([c for c in calls if c[0] == "PATCH"])
+
+    def test_no_fields_raises(self):
+        board, calls = self._board_with("Old body")
+
+        with self.assertRaises(ValueError):
+            board.edit_card("c1")
+        self.assertEqual(calls, [])
+
+    def test_empty_task_id_raises(self):
+        board, calls = self._board_with("Old body")
+
+        with self.assertRaises(ValueError):
+            board.edit_card("   ", title="New")
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

@@ -62,6 +62,35 @@ class PromptRegistryTests(unittest.TestCase):
         self.assertNotIn("### ⚙️ Configure this run", unit.default)
         self.assertIn("{{setup_link}}", unit.default)
 
+    def test_access_request_asks_before_privileged_actions(self):
+        unit = prompts.get_unit("system.access_request")
+        text = unit.default
+        # Ask up front, not after doing the credentialed work.
+        self.assertIn("BEFORE the first privileged action", text)
+        self.assertIn("Only these items may be used.", prompts.get_unit("system.access_granted").default)
+        # The wire format: items only on the ACCESS_REQUEST line, reason on the next.
+        self.assertIn("ACCESS_REQUEST: <comma-separated items>", text)
+        self.assertIn("the one-line reason on the next line", text)
+        # Privileged commands require a matching grant; otherwise request + stop.
+        for cmd in ("git push", "gh", "aws", "az", "deploy/credentialed"):
+            self.assertIn(cmd, text)
+        self.assertIn("STATUS: NEEDS_INPUT", text)
+        # Unprivileged work stays allowed.
+        self.assertIn(
+            "Local edits, commits, tests, and builds are allowed without access.", text
+        )
+        self.assertIn("Never rely on ambient host credentials", text)
+        self.assertIn("never ask the user to paste secrets", text)
+        # The headless tool-permission caveat is still present.
+        self.assertIn("not `access:*` items", text)
+        self.assertEqual(unit.placeholders, ("access_items",))
+
+    def test_access_granted_names_only_listed_items(self):
+        unit = prompts.get_unit("system.access_granted")
+        self.assertIn("Access currently granted for this run: {{granted}}.", unit.default)
+        self.assertIn("Only these items may be used.", unit.default)
+        self.assertEqual(unit.placeholders, ("granted",))
+
 
 class PromptRenderingTests(unittest.TestCase):
     def setUp(self):

@@ -1,9 +1,9 @@
 """Source-only guard for the native card tile's description block.
 
-The description moved out of the drawer's Details tab and onto the bottom of
-each card tile. Intentionally inspects the frontend source (not the rebuilt
-bundle), so it passes before the integrator regenerates
-``console/static/kanban``.
+The description is shown on the bottom of each card tile *and* remains
+viewable/editable in the drawer's Details tab. Intentionally inspects the
+frontend source (not the rebuilt bundle), so it passes before the integrator
+regenerates ``console/static/kanban``.
 """
 
 from __future__ import annotations
@@ -38,9 +38,11 @@ class TestTileDescription(unittest.TestCase):
             "the description block must come after the label/session footer",
         )
 
-    def test_drawer_details_tab_no_longer_duplicates_description(self) -> None:
+    def test_drawer_details_tab_edits_the_description(self) -> None:
         source = CARD_DRAWER.read_text(encoding="utf-8")
-        self.assertNotIn("<h3>Description</h3>", source)
+        self.assertIn("<h3>Description</h3>", source)
+        self.assertIn("kb-description-editor", source)
+        self.assertIn("onEdit", source)
 
     def test_board_css_styles_the_tile_description(self) -> None:
         css = BOARD_CSS.read_text(encoding="utf-8")

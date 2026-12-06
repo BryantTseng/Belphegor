@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import json
 import os
+import queue
 import sys
 import types
 import unittest
@@ -19,7 +21,8 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Task  # noqa: E402
 from providers.planka import PlankaBoard  # noqa: E402
-from kb_agent import jobs, kanban, runtime  # noqa: E402
+from kb_agent import activity, jobs, kanban, runtime  # noqa: E402
+from kb_agent.web import server as web_server  # noqa: E402
 
 
 def _board() -> PlankaBoard:
@@ -50,6 +53,7 @@ def _bundle() -> dict:
                     "description": "Body\n\n<!-- agy-session:sess-1 -->",
                     "listId": "l1",
                     "position": 65536,
+                    "commentsTotal": 3,
                 },
                 {"id": "c2", "name": "Gone", "description": "", "listId": "l9", "position": 1},
             ],
@@ -82,6 +86,7 @@ class TestPlankaBoardSnapshot(unittest.TestCase):
         self.assertFalse(card["done"])
         self.assertTrue(card["has_session"])
         self.assertEqual(card["session_id"], "sess-1")
+        self.assertEqual(card["comment_count"], 3)
         self.assertEqual(card["labels"], [{"id": "lb1", "title": "agy", "color": "lagoon-blue"}])
         self.assertEqual(snap["labels"], [{"id": "lb1", "title": "agy", "color": "lagoon-blue"}])
 
@@ -128,6 +133,7 @@ class TestPlankaCardDetail(unittest.TestCase):
                     "name": "Fix it",
                     "description": "Body\n\n<!-- agy-session:sess-1 -->",
                     "position": 65536,
+                    "commentsTotal": 3,
                 },
                 "included": {
                     "cardLabels": [{"cardId": "c1", "labelId": "lb1"}],
@@ -172,6 +178,7 @@ class TestPlankaCardDetail(unittest.TestCase):
         card = detail["card"]
         self.assertEqual(card["session_id"], "sess-1")
         self.assertEqual(card["list_name"], "To-Do")
+        self.assertEqual(card["comment_count"], 3)
         self.assertEqual(card["labels"][0]["title"], "agy")
         self.assertEqual(detail["session_id"], "sess-1")
         self.assertEqual(card["body_html"], "<p>Body</p>")
@@ -391,6 +398,8 @@ class _FakeBoard:
         self.comments = []
         self.added_labels = []
         self.uploads = []
+        self.edited = []
+        self.card_list_name = "Doing"
 
     def list_boards(self):
         self.list_count += 1
@@ -411,11 +420,18 @@ class _FakeBoard:
         # Real Planka create responses always report an empty label list.
         return {"id": "c9", "title": title, "labels": []}
 
+    def edit_card(self, card_id, *, title=None, description=None):
+        self.edited.append((card_id, title, description))
+        return {"id": card_id}
+
     def add_label(self, task_id, title, color):
         self.added_labels.append((task_id, title, color))
 
     def card_detail(self, task_id):
-        return {"card": {"id": task_id, "title": "Card", "list_name": "Doing"}, "session_id": "s1"}
+        return {
+            "card": {"id": task_id, "title": "Card", "list_name": self.card_list_name},
+            "session_id": "s1",
+        }
 
     def move_card(self, task_id, list_id, position=None):
         self.moved.append((task_id, list_id, position))
@@ -494,6 +510,45 @@ class TestKanbanService(unittest.TestCase):
         self.assertEqual(self.fake.added_labels, [("c9", "bug", "red")])
         self.enqueue.assert_not_called()
 
+    def test_edit_card_forwards_invalidates_and_does_not_enqueue(self):
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 1)
+
+        out = kanban.edit_card("c1", title="  New title  ", description="Body")
+
+        self.assertEqual(out["card"]["id"], "c1")
+        self.assertEqual(self.fake.edited, [("c1", "New title", "Body")])
+        self.enqueue.assert_not_called()
+
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 2)
+
+    def test_edit_card_title_only_forwards_none_description(self):
+        kanban.edit_card("c1", title="Renamed")
+
+        self.assertEqual(self.fake.edited, [("c1", "Renamed", None)])
+        self.enqueue.assert_not_called()
+
+    def test_edit_card_validates_input(self):
+        for bad in ("", "../x", "a/b", "x" * 129):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    kanban.edit_card(bad, title="ok")
+        with self.assertRaises(ValueError):
+            kanban.edit_card("c1", title="   ")
+        with self.assertRaises(ValueError):
+            kanban.edit_card("c1", title="ok", description="x" * 20001)
+        with self.assertRaises(ValueError):
+            kanban.edit_card("c1")
+
+        self.assertEqual(self.fake.edited, [])
+        self.enqueue.assert_not_called()
+
+    def test_edit_card_accepts_max_length_description(self):
+        kanban.edit_card("c1", description="x" * 20000)
+
+        self.assertEqual(self.fake.edited, [("c1", None, "x" * 20000)])
+
     def test_board_includes_labels_and_trigger_label(self):
         snap = kanban.board("b1")
 
@@ -511,6 +566,14 @@ class TestKanbanService(unittest.TestCase):
         self.enqueue.reset_mock()
         kanban.comment("c1", "please continue")
         self.assertEqual(self.fake.comments, [("c1", "please continue")])
+        self.enqueue.assert_called_once_with("c1")
+
+    def test_move_card_to_planning_list_enqueues_a_run(self):
+        self.fake.card_list_name = "Planning"
+
+        self.assertTrue(kanban.move_card("c1", "l4"))
+
+        self.assertEqual(self.fake.moved, [("c1", "l4", None)])
         self.enqueue.assert_called_once_with("c1")
 
     def test_move_to_invokes_provider_and_invalidates_task_board_cache(self):
@@ -645,7 +708,7 @@ class TestKanbanService(unittest.TestCase):
                 {"id": "l1", "name": "To-Do"},
                 {"id": "l2", "name": "Doing"},
                 {"id": "l3", "name": "Auditing"},
-                {"id": "l4", "name": "Pending"},
+                {"id": "l4", "name": "Planning"},
                 {"id": "l5", "name": "Done"},
             ],
             "cards": [{"id": "c1", "list_id": list_id, "list_name": list_name}],
@@ -683,17 +746,45 @@ class TestKanbanService(unittest.TestCase):
         self.assertEqual(card["list_id"], "l1")
         self.assertEqual(card["list_name"], "To-Do")
 
-    def test_apply_active_never_pulls_cards_out_of_pending_or_done(self):
-        for cached, list_id in (("Pending", "l4"), ("Done", "l5")):
-            with self.subTest(cached=cached):
-                snapshot = self._overlay_snapshot(cached, list_id)
+    def test_apply_active_never_pulls_cards_out_of_done(self):
+        snapshot = self._overlay_snapshot("Done", "l5")
 
-                with mock.patch.object(runtime, "active_jobs", return_value={"c1": "run"}):
-                    card = kanban._apply_active(snapshot)["cards"][0]
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "run"}):
+            card = kanban._apply_active(snapshot)["cards"][0]
 
-                self.assertEqual(card["active"], "run")
-                self.assertEqual(card["list_id"], list_id)
-                self.assertEqual(card["list_name"], cached)
+        self.assertEqual(card["active"], "run")
+        self.assertEqual(card["list_id"], "l5")
+        self.assertEqual(card["list_name"], "Done")
+
+    def test_apply_active_plan_card_cached_in_todo_renders_in_planning(self):
+        snapshot = self._overlay_snapshot("To-Do")
+
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "plan"}):
+            card = kanban._apply_active(snapshot)["cards"][0]
+
+        self.assertEqual(card["active"], "plan")
+        self.assertEqual(card["list_id"], "l4")
+        self.assertEqual(card["list_name"], "Planning")
+
+    def test_apply_active_plan_card_cached_in_planning_stays_planning(self):
+        snapshot = self._overlay_snapshot("Planning", "l4")
+
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "plan"}):
+            card = kanban._apply_active(snapshot)["cards"][0]
+
+        self.assertEqual(card["active"], "plan")
+        self.assertEqual(card["list_id"], "l4")
+        self.assertEqual(card["list_name"], "Planning")
+
+    def test_apply_active_run_card_cached_in_planning_moves_to_doing(self):
+        snapshot = self._overlay_snapshot("Planning", "l4")
+
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "run"}):
+            card = kanban._apply_active(snapshot)["cards"][0]
+
+        self.assertEqual(card["active"], "run")
+        self.assertEqual(card["list_id"], "l2")
+        self.assertEqual(card["list_name"], "Doing")
 
     def test_apply_active_leaves_column_when_target_is_missing(self):
         snapshot = {
@@ -806,6 +897,224 @@ class TestAttachmentBytes(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=resp):
             with self.assertRaises(ValueError):
                 board.attachment_bytes("a1")
+
+
+class _SseStore:
+    """Minimal live transcript store double for the SSE endpoint."""
+
+    def __init__(self, events=(), *, available=True):
+        self.queue = queue.Queue()
+        for event in events:
+            self.queue.put(event)
+        self.available = available
+        self.subscribed: list[str] = []
+        self.unsubscribed: list[tuple[str, object]] = []
+
+    def subscribe(self, session_id):
+        self.subscribed.append(session_id)
+        return self.queue if self.available else None
+
+    def unsubscribe(self, session_id, q):
+        self.unsubscribed.append((session_id, q))
+
+
+class _SseHarness(web_server.Handler):
+    """Drive ``_stream_transcript`` directly with in-memory streams."""
+
+    def __init__(self, path: str):
+        self.command = "GET"
+        self.path = path
+        self.headers = {}
+        self.rfile = io.BytesIO(b"")
+        self.wfile = io.BytesIO()
+        self.status: int | None = None
+        self.response_headers: dict[str, str] = {}
+
+    def send_response(self, code, message=None):
+        self.status = code
+
+    def send_header(self, key, value):
+        self.response_headers[key] = str(value)
+
+    def end_headers(self):
+        pass
+
+    def header(self, name: str) -> str:
+        for key, value in self.response_headers.items():
+            if key.lower() == name.lower():
+                return value
+        return ""
+
+    def body(self) -> bytes:
+        return self.wfile.getvalue()
+
+
+def _parse_sse(raw: bytes) -> list[tuple[str, dict | None]]:
+    frames: list[tuple[str, dict | None]] = []
+    for block in raw.decode("utf-8").split("\n\n"):
+        block = block.strip("\n")
+        if not block:
+            continue
+        if block.startswith(":"):
+            frames.append(("comment", None))
+            continue
+        event = None
+        data_lines: list[str] = []
+        for line in block.splitlines():
+            if line.startswith("event: "):
+                event = line[len("event: "):]
+            elif line.startswith("data: "):
+                data_lines.append(line[len("data: "):])
+        payload = json.loads("\n".join(data_lines)) if data_lines else None
+        frames.append((event or "", payload))
+    return frames
+
+
+def _snapshot() -> dict:
+    return {
+        "node_id": "ses_1",
+        "entries": [{"seq": 1, "key": "msg_1:0", "text": "hello"}],
+        "next_cursor": 1,
+        "next_updated_at": None,
+        "done": False,
+        "available": True,
+        "live": True,
+    }
+
+
+class TestTranscriptStreamGenerator(unittest.TestCase):
+    def test_emits_snapshot_entry_and_done_then_unsubscribes(self):
+        store = _SseStore(
+            [
+                {"type": "entry", "entry": {"seq": 2, "key": "msg_1:0", "text": "hello world"}},
+                {"type": "done"},
+            ]
+        )
+        frames = list(
+            web_server.transcript_stream_events(store, "ses_1", _snapshot())
+        )
+        parsed = _parse_sse(b"".join(frames))
+        self.assertEqual([event for event, _ in parsed], ["snapshot", "entry", "done"])
+        self.assertEqual(parsed[0][1], _snapshot())
+        self.assertEqual(parsed[1][1], {"entry": {"seq": 2, "key": "msg_1:0", "text": "hello world"}})
+        self.assertEqual(parsed[2][1], {"done": True})
+        self.assertEqual(store.subscribed, ["ses_1"])
+        self.assertEqual(len(store.unsubscribed), 1)
+        self.assertEqual(store.unsubscribed[0][0], "ses_1")
+
+    def test_no_live_session_sends_snapshot_then_done(self):
+        for store in (None, _SseStore(available=False)):
+            with self.subTest(store=store):
+                parsed = _parse_sse(
+                    b"".join(
+                        web_server.transcript_stream_events(store, "ses_1", _snapshot())
+                    )
+                )
+                self.assertEqual([event for event, _ in parsed], ["snapshot", "done"])
+
+    def test_pings_while_idle_and_unsubscribes_on_close(self):
+        store = _SseStore()
+        generator = web_server.transcript_stream_events(
+            store, "ses_1", _snapshot(), ping_interval=0.01
+        )
+        self.assertEqual(_parse_sse(next(generator))[0][0], "snapshot")
+        # Resuming subscribes, then the empty queue yields a keep-alive comment.
+        self.assertEqual(_parse_sse(next(generator))[0][0], "comment")
+        self.assertEqual(store.subscribed, ["ses_1"])
+        generator.close()
+        self.assertEqual(len(store.unsubscribed), 1)
+
+    def test_ignores_malformed_events(self):
+        store = _SseStore(
+            ["not-a-dict", {"type": "unknown"}, {"type": "entry", "entry": "nope"}, {"type": "done"}]
+        )
+        parsed = _parse_sse(
+            b"".join(web_server.transcript_stream_events(store, "ses_1", _snapshot()))
+        )
+        self.assertEqual([event for event, _ in parsed], ["snapshot", "done"])
+
+
+class TestTranscriptStreamHandler(unittest.TestCase):
+    def _run(self, path: str, store, snapshot):
+        harness = _SseHarness(path)
+        with mock.patch.object(activity, "STORE", store), mock.patch.object(
+            activity, "read_transcript", return_value=snapshot
+        ), mock.patch.object(kanban, "card", return_value={"session_id": "ses_1"}), mock.patch.object(
+            runtime, "AGENT", types.SimpleNamespace(name="opencode")
+        ):
+            harness._stream_transcript()
+        return harness
+
+    def test_streams_sse_headers_and_frames(self):
+        store = _SseStore(
+            [
+                {"type": "entry", "entry": {"seq": 2, "key": "msg_1:0", "text": "hello world"}},
+                {"type": "done"},
+            ]
+        )
+        harness = self._run(
+            "/api/kanban/transcript/stream?card_id=c1&node_id=ses_1&after=0&limit=2",
+            store,
+            _snapshot(),
+        )
+
+        self.assertEqual(harness.status, 200)
+        self.assertEqual(harness.header("Content-Type"), "text/event-stream")
+        self.assertEqual(harness.header("Cache-Control"), "no-cache")
+        self.assertEqual(harness.header("Connection"), "close")
+        self.assertEqual(harness.header("X-Accel-Buffering"), "no")
+        self.assertEqual(harness.header("Content-Length"), "")
+        self.assertEqual(harness.protocol_version, "HTTP/1.1")
+        self.assertTrue(harness.close_connection)
+        parsed = _parse_sse(harness.body())
+        self.assertEqual([event for event, _ in parsed], ["snapshot", "entry", "done"])
+        self.assertEqual(store.unsubscribed[0][0], "ses_1")
+
+    def test_no_live_session_falls_back_to_polling(self):
+        harness = self._run(
+            "/api/kanban/transcript/stream?card_id=c1&node_id=ses_1",
+            _SseStore(available=False),
+            _snapshot(),
+        )
+        parsed = _parse_sse(harness.body())
+        self.assertEqual([event for event, _ in parsed], ["snapshot", "done"])
+
+    def test_client_disconnect_is_quiet(self):
+        class _BrokenWFile(io.BytesIO):
+            def write(self, _data):
+                raise BrokenPipeError("client went away")
+
+            def flush(self):
+                pass
+
+        harness = _SseHarness("/api/kanban/transcript/stream?card_id=c1&node_id=ses_1")
+        harness.wfile = _BrokenWFile()
+        with mock.patch.object(activity, "STORE", _SseStore()), mock.patch.object(
+            activity, "read_transcript", return_value=_snapshot()
+        ), mock.patch.object(kanban, "card", return_value={"session_id": "ses_1"}), mock.patch.object(
+            runtime, "AGENT", types.SimpleNamespace(name="opencode")
+        ):
+            harness._stream_transcript()  # must not raise
+        self.assertEqual(harness.status, 200)
+        self.assertTrue(harness.close_connection)
+
+    def test_get_route_dispatches_to_stream(self):
+        harness = _SseHarness("/api/kanban/transcript/stream?card_id=c1&node_id=ses_1")
+        with mock.patch.object(activity, "STORE", _SseStore(available=False)), mock.patch.object(
+            activity, "read_transcript", return_value=_snapshot()
+        ), mock.patch.object(kanban, "card", return_value={"session_id": "ses_1"}), mock.patch.object(
+            runtime, "AGENT", types.SimpleNamespace(name="opencode")
+        ):
+            harness.do_GET()
+        self.assertEqual(harness.status, 200)
+        self.assertEqual(harness.header("Content-Type"), "text/event-stream")
+        self.assertEqual([event for event, _ in _parse_sse(harness.body())], ["snapshot", "done"])
+
+    def test_requires_card_and_node(self):
+        harness = self._run("/api/kanban/transcript/stream?card_id=c1", None, _snapshot())
+        self.assertEqual(harness.status, 400)
+        self.assertEqual(json.loads(harness.body())["error"], "card_id and node_id are required")
+        self.assertEqual(harness.header("Content-Type"), "application/json; charset=utf-8")
 
 
 if __name__ == "__main__":

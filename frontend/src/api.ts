@@ -1,4 +1,6 @@
 import type {
+  AccessActionInput,
+  AccessActionResponse,
   ActivityResponse,
   BoardData,
   BoardsResponse,
@@ -10,6 +12,8 @@ import type {
   ReportResponse,
   ReportSummaryResponse,
   TranscriptResponse,
+  UpdateCardInput,
+  UpdateCardResponse,
   UploadResponse,
 } from "./types";
 
@@ -86,6 +90,14 @@ export function getCard(cardId: string, signal?: AbortSignal): Promise<CardRespo
 
 export function createCard(input: NewCardInput): Promise<CardResponse> {
   return request<CardResponse>("/api/kanban/cards", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/** Update a card's title and/or description (description may be empty). */
+export function updateCard(input: UpdateCardInput): Promise<UpdateCardResponse> {
+  return request<UpdateCardResponse>("/api/kanban/edit", {
     method: "POST",
     body: JSON.stringify(input),
   });
@@ -190,6 +202,17 @@ export function submitReport(input: ReportActionInput): Promise<ReportActionResp
   });
 }
 
+/**
+ * Approve or deny an access request comment in place (no new tab). With
+ * `items`, only those items are decided; without it, the whole request is.
+ */
+export function submitAccess(input: AccessActionInput): Promise<AccessActionResponse> {
+  return request<AccessActionResponse>("/api/kanban/access", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
 export function getTranscript(
   cardId: string,
   nodeId: string,
@@ -212,6 +235,25 @@ export function getTranscript(
     qs.set("updated_after", String(updatedAfter));
   }
   return request<TranscriptResponse>(`/api/kanban/transcript?${qs.toString()}`, { signal });
+}
+
+/**
+ * Server-sent events URL for a live transcript. The page opens an EventSource
+ * against it and closes it as soon as the backend reports `done`.
+ */
+export function transcriptStreamUrl(
+  cardId: string,
+  nodeId: string,
+  after = 0,
+  limit = 200,
+): string {
+  const qs = new URLSearchParams({
+    card_id: cardId,
+    node_id: nodeId,
+    after: String(after),
+    limit: String(limit),
+  });
+  return `/api/kanban/transcript/stream?${qs.toString()}`;
 }
 
 export const queryKeys = {

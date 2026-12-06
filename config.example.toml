@@ -78,10 +78,8 @@ bot_username = "agy"
 bot_marker = ""
 # Cards here stay parked until moved out.
 backlog_bucket = "backlog"
-# Plan-first parking column.
+# Plan-first runs park here while the orchestrator gathers info and plans.
 planning_bucket = "planning"
-# Finished runs and clean audits land here.
-pending_bucket = "pending"
 # Manual audit trigger column.
 audit_bucket = "auditing"
 # Plan-first gate label.

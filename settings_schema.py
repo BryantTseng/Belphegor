@@ -222,12 +222,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting(
         "KB_PLANNING_BUCKET", "Planning Column", "board", "text",
         default="planning", read_only=True,
-        help="Plan-first parking column; edit config.toml and restart.",
-    ),
-    Setting(
-        "KB_PENDING_BUCKET", "Pending Column", "board", "text",
-        default="pending", read_only=True,
-        help="Finished runs land here; edit config.toml and restart.",
+        help="Plan-first runs park here while the orchestrator gathers info and plans.",
     ),
     Setting(
         "KB_AUDIT_BUCKET", "Auditing Column", "board", "text",
@@ -414,7 +409,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting(
         "KB_VERSION", "App Version", "derived", "text",
         default="", read_only=True,
-        help="kb-agent application version, read from the VERSION file.",
+        help="kb-agent application version: VERSION base plus git build metadata.",
     ),
     Setting(
         "KB_ENV_FILE", "Legacy Env File", "derived", "path",

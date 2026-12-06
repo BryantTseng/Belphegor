@@ -42,10 +42,175 @@ from providers.common import AGY_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, 
 from providers.streaming import stream_process
 from providers.transcripts import format_tool_call, iter_jsonl, parse_json_line
 
+try:  # The live store is shared with the web transcript UI.
+    from kb_agent.live_transcript import STORE
+except Exception:  # pragma: no cover - module arrives with the streaming feature
+    STORE = None
+
 log = logging.getLogger("bridge.agy")
 
 BG_CMD_THRESHOLD_SEC = 2.0
 NONZERO_EXIT_RE = re.compile(r"exited with code\s+(?!0\b)\d+", re.IGNORECASE)
+
+# Fields agy may use to carry chain-of-thought text. Checked in priority order and
+# only the first non-empty string is emitted, so duplicate aliases never double-count.
+_AGY_REASONING_KEYS = (
+    "reasoning_delta",
+    "thought_delta",
+    "thinking_delta",
+    "reasoning_content",
+    "thought",
+    "reasoning",
+)
+
+
+def _live_store():
+    """Return the shared live-transcript store, retrying the import lazily."""
+    global STORE
+    if STORE is None:
+        try:
+            from kb_agent.live_transcript import STORE as _store
+
+            STORE = _store
+        except Exception:
+            return None
+    return STORE
+
+
+def _agy_reasoning_delta(step_update: dict) -> str:
+    """Return the first non-empty reasoning/thought string carried by a step update."""
+    for key in _AGY_REASONING_KEYS:
+        value = step_update.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def _agy_text_delta(step_update: dict) -> str:
+    value = step_update.get("text_delta")
+    return value if isinstance(value, str) else ""
+
+
+class _AgyStreamTracker:
+    """Map agy `step_update` deltas onto the shared live store.
+
+    Pure parsing logic (no subprocess) so streaming can be unit-tested; entries are
+    buffered until the `conversation_id` is known and then flushed in order.
+    """
+
+    def __init__(self, store, *, card_id: str | None = None, agent: str = "agy"):
+        self.store = store
+        self.agent = agent
+        self.card_id = str(card_id) if card_id is not None else None
+        self.session_id: str | None = None
+        self._pending: list[dict] = []
+
+    def begin(self, session_id: str | None) -> None:
+        if not session_id:
+            return
+        sid = str(session_id)
+        if self.session_id == sid:
+            return
+        self.session_id = sid
+        if self.store is None:
+            self._pending.clear()
+            return
+        try:
+            self.store.begin(sid, node_id=sid, card_id=self.card_id, agent=self.agent)
+        except Exception:
+            log.warning("live transcript begin failed", exc_info=True)
+        pending, self._pending = self._pending, []
+        for args in pending:
+            self._append(args)
+
+    def handle(self, ev: dict) -> None:
+        if self.store is None:
+            return
+        etype = ev.get("event")
+        if etype == "init":
+            self.begin(ev.get("conversation_id") or ev.get("session_id"))
+            return
+        if etype == "result":
+            payload = ev.get("result") if isinstance(ev.get("result"), dict) else ev
+            self.begin(payload.get("conversation_id") or payload.get("session_id"))
+            return
+        if etype != "step_update":
+            return
+        su = ev.get("step_update")
+        if not isinstance(su, dict):
+            return
+        self.begin(su.get("conversation_id") or su.get("session_id"))
+
+        raw_idx = su.get("step_index")
+        if raw_idx is None:
+            raw_idx = su.get("sidx")
+        try:
+            sidx = int(raw_idx) if raw_idx is not None else 0
+        except (TypeError, ValueError):
+            sidx = 0
+        state = str(su.get("state") or "").upper()
+        done = state in ("DONE", "ERROR", "FAILED", "DENIED")
+        status = state or None
+
+        reasoning = _agy_reasoning_delta(su) or _agy_reasoning_delta(ev)
+        if reasoning:
+            self._emit(f"agy:{sidx}:reasoning", "reasoning", delta=reasoning, status=status, done=done)
+
+        text = _agy_text_delta(su)
+        if text:
+            self._emit(f"agy:{sidx}:text", "text", delta=text, status=status, done=done)
+
+        tinfo = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+        step_type = str(su.get("step_type") or "").lower()
+        tname = str(su.get("tool_name") or tinfo.get("name") or "")
+        if step_type in ("tool", "subagent") or tname:
+            call_id = str(
+                su.get("tool_call_id")
+                or su.get("tool_use_id")
+                or su.get("call_id")
+                or tinfo.get("id")
+                or tinfo.get("call_id")
+                or ""
+            )
+            key = f"tool:{call_id}" if call_id else f"agy:{sidx}:tool"
+            self._emit(key, "tool", tool=tname or None, status=status, done=done)
+
+    def _emit(
+        self,
+        key: str,
+        kind: str,
+        *,
+        delta: str = "",
+        text: str | None = None,
+        tool: str | None = None,
+        status: str | None = None,
+        done: bool | None = None,
+        replace: bool = False,
+    ) -> None:
+        if self.store is None:
+            return
+        args = {
+            "key": key,
+            "kind": kind,
+            "delta": delta,
+            "text": text,
+            "tool": tool,
+            "status": status,
+            "done": done,
+            "replace": replace,
+        }
+        if self.session_id:
+            self._append(args)
+        else:
+            self._pending.append(args)
+
+    def _append(self, args: dict) -> None:
+        if self.store is None or not self.session_id:
+            return
+        try:
+            self.store.append(self.session_id, **args)
+        except Exception:
+            log.warning("live transcript append failed", exc_info=True)
 
 
 def _describe_tool(tool_name: str, params: dict | None) -> str:
@@ -117,10 +282,22 @@ class AgyAgent(AgentProvider):
         log_dir: Path | None = None,
         known_session_id: str | None = None,
         default_model: str | None = None,
+        card_id: str | None = None,
     ) -> AgentResult:
         buffered_lines: list[str] = []
         session_id = known_session_id
         log_file = None
+
+        # Audits pass neither a card id nor a known session, so they stay off the
+        # live transcript; normal task turns buffer deltas until init reveals the id.
+        _store = _live_store()
+        tracker = (
+            _AgyStreamTracker(_store, card_id=card_id)
+            if _store is not None and (card_id is not None or known_session_id)
+            else None
+        )
+        if tracker is not None and known_session_id:
+            tracker.begin(known_session_id)
 
         def emit_subtask(item_text: str, is_completed: bool) -> None:
             if on_subtask and item_text:
@@ -197,6 +374,9 @@ class AgyAgent(AgentProvider):
                     ev = parse_json_line(line)
                     if ev is None:
                         continue
+
+                    if tracker is not None:
+                        tracker.handle(ev)
 
                     ev_type = ev.get("event")
                     if ev_type == "init":
@@ -486,42 +666,53 @@ class AgyAgent(AgentProvider):
             cwd,
         )
         res: AgentResult | None = None
-        for idx, effective_model in enumerate(model_candidates):
-            cmd = list(base_cmd)
-            if effective_model:
-                cmd += ["--model", effective_model]
-            if self.effort:
-                cmd += ["--effort", self.effort]
-            res = self._run_streaming(
-                cmd=cmd,
-                cwd=cwd,
-                env=env,
-                timeout=timeout,
-                procs=procs,
-                on_progress=on_progress,
-                on_session_id=on_session_id,
-                on_subtask=on_subtask,
-                log_dir=log_dir,
-                known_session_id=session_id if resume else None,
-                default_model=effective_model,
-            )
-            if (
-                effective_model
-                and res.is_error
-                and "invalid model selection" in res.text.lower()
-                and idx + 1 < len(model_candidates)
-            ):
-                next_model = model_candidates[idx + 1]
-                log.warning(
-                    "task %s: agy rejected --model %r; retrying with %s",
-                    task.id,
-                    effective_model,
-                    repr(next_model) if next_model else "default model",
+        try:
+            for idx, effective_model in enumerate(model_candidates):
+                cmd = list(base_cmd)
+                if effective_model:
+                    cmd += ["--model", effective_model]
+                if self.effort:
+                    cmd += ["--effort", self.effort]
+                res = self._run_streaming(
+                    cmd=cmd,
+                    cwd=cwd,
+                    env=env,
+                    timeout=timeout,
+                    procs=procs,
+                    on_progress=on_progress,
+                    on_session_id=on_session_id,
+                    on_subtask=on_subtask,
+                    log_dir=log_dir,
+                    known_session_id=session_id if resume else None,
+                    default_model=effective_model,
+                    card_id=task.id,
                 )
-                continue
+                if (
+                    effective_model
+                    and res.is_error
+                    and "invalid model selection" in res.text.lower()
+                    and idx + 1 < len(model_candidates)
+                ):
+                    next_model = model_candidates[idx + 1]
+                    log.warning(
+                        "task %s: agy rejected --model %r; retrying with %s",
+                        task.id,
+                        effective_model,
+                        repr(next_model) if next_model else "default model",
+                    )
+                    continue
+                return res
+            assert res is not None
             return res
-        assert res is not None
-        return res
+        finally:
+            store = _live_store()
+            if store is not None:
+                end_sid = session_id or (res.session_id if res is not None else None)
+                if end_sid:
+                    try:
+                        store.end(end_sid)
+                    except Exception:
+                        log.warning("live transcript end failed", exc_info=True)
 
     def run_audit(
         self,

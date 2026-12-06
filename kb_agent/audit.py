@@ -231,10 +231,9 @@ def audit_task(
     runtime.BOARD.add_label(task.id, AUDITED_LABEL, AUDITED_COLOR)
 
     if verdict == "OK":
-        # Clean audit returns to Pending — user decides when to move to Done.
-        if not kanban.move_to(task, runtime.BUCKET_PENDING):
-            kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
-        notifications.notify(task, "✅ Audit passed — ready in Pending", first_paragraph(body))
+        # Clean audit returns to Need Action — user decides when to move to Done.
+        kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+        notifications.notify(task, "✅ Audit passed — ready in Need Action", first_paragraph(body))
     else:
         if not kanban.move_to(task, runtime.BUCKET_FLAGGED):
             kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)

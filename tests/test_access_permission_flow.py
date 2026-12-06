@@ -1,0 +1,353 @@
+"""Access-request parsing, decide API, native report access, and gh credential fence."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
+
+from kb_agent import approvals, reports, runner, runtime  # noqa: E402
+from providers import Comment  # noqa: E402
+import report_ui  # noqa: E402
+
+
+class _FakeTool:
+    def __init__(self, kind: str, takes_variant: bool = False):
+        self.kind = kind
+        self.takes_variant = takes_variant
+
+    def validate(self, variant: str) -> str | None:
+        if variant and not self.takes_variant:
+            return "takes no profile"
+        if self.takes_variant and not variant:
+            return f"needs a profile, e.g. `{self.kind}:<profile>`"
+        return None
+
+
+FAKE_TOOLS = {
+    "gh": _FakeTool("gh"),
+    "aws": _FakeTool("aws", takes_variant=True),
+    "azure": _FakeTool("azure"),
+}
+
+
+def _tool_patch():
+    return mock.patch.object(approvals, "load_access_tools", return_value=FAKE_TOOLS)
+
+
+class AccessParseTests(unittest.TestCase):
+    def setUp(self):
+        p = _tool_patch()
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_real_failing_string_em_dash_and_backticked_branch(self):
+        items, errors = approvals.parse_access_items(
+            "gh — to push `kanban/x` and open the fix pr."
+        )
+        self.assertEqual(items, ["gh"])
+        self.assertEqual(errors, [])
+
+    def test_multi_item_list_with_trailing_prose(self):
+        items, errors = approvals.parse_access_items("gh, aws:prod — deploy the stack")
+        self.assertEqual(items, ["gh", "aws:prod"])
+        self.assertEqual(errors, [])
+
+    def test_parenthetical_prose_is_ignored(self):
+        self.assertEqual(
+            approvals.parse_access_items("`gh` (to open a PR)"), (["gh"], [])
+        )
+
+    def test_backticked_multi_item_list(self):
+        self.assertEqual(
+            approvals.parse_access_items("`gh`, `aws:prod`"), (["gh", "aws:prod"], [])
+        )
+
+    def test_stored_block_remainder_with_bold_marker(self):
+        # The stored comment is `**🔐 Access requested:** \`gh\`` so the raw
+        # remainder starts with the closing bold `**`.
+        self.assertEqual(approvals.parse_access_items("** `gh`"), (["gh"], []))
+
+    def test_parse_from_real_access_request_block(self):
+        block = approvals.access_request_block(
+            "t1", "c1", ["gh", "aws:prod"], reason="Need to ship."
+        )
+        raw = block.split(approvals.ACCESS_REQUEST_HEAD, 1)[1]
+        self.assertEqual(approvals.parse_access_items(raw), (["gh", "aws:prod"], []))
+
+    def test_unknown_tool_is_an_error_not_an_item(self):
+        items, errors = approvals.parse_access_items("foo")
+        self.assertEqual(items, [])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("foo", errors[0])
+
+    def test_mixed_known_and_unknown(self):
+        items, errors = approvals.parse_access_items("gh, nope — do it")
+        self.assertEqual(items, ["gh"])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("nope", errors[0])
+
+    def test_variant_tool_requires_a_profile(self):
+        items, errors = approvals.parse_access_items("aws")
+        self.assertEqual(items, [])
+        self.assertTrue(errors)
+
+    def test_fallback_scans_whole_text_for_known_tools(self):
+        self.assertEqual(
+            approvals.parse_access_items("please grant me gh access"), (["gh"], [])
+        )
+
+    def test_fallback_does_not_match_gh_inside_through(self):
+        self.assertEqual(
+            approvals.parse_access_items("push through the build"), ([], [])
+        )
+
+
+class _FakeBoard:
+    def __init__(self, comments: list[Comment] | None = None):
+        self.comments = list(comments or [])
+        self.user_comments: list[tuple[str, str]] = []
+
+    def get_comments(self, task_id: str) -> list[Comment]:
+        return self.comments
+
+    def post_user_comment(self, task_id: str, text: str) -> None:
+        self.user_comments.append((task_id, text))
+
+    def task_url(self, task_id: str) -> str:
+        return f"http://board/{task_id}"
+
+
+class DecideAccessTests(unittest.TestCase):
+    def setUp(self):
+        p = _tool_patch()
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _board(self, *comments: Comment) -> _FakeBoard:
+        return _FakeBoard(comments)
+
+    def _request(self, items: list[str], reason: str = "") -> str:
+        return approvals.access_request_block("t1", "c1", items, reason=reason)
+
+    def _call(self, board, action, items=None):
+        with (
+            mock.patch.object(runtime, "BOARD", board, create=True),
+            mock.patch.object(approvals.jobs, "enqueue") as enqueue,
+        ):
+            status, msg = approvals.decide_access("t1", "c1", action, items)
+        return status, msg, enqueue
+
+    def test_approve_uses_pending_items(self):
+        body = self._request(["gh"])
+        board = self._board(Comment(id="c1", body_text=body))
+        status, msg, enqueue = self._call(board, "approve")
+        self.assertEqual(status, 200)
+        self.assertEqual(board.user_comments, [("t1", "approve gh")])
+        enqueue.assert_called_once_with("t1")
+        self.assertEqual(msg, "Access approved: gh. The agent will resume shortly.")
+
+    def test_deny_uses_pending_items(self):
+        body = self._request(["gh"])
+        board = self._board(Comment(id="c1", body_text=body))
+        status, msg, enqueue = self._call(board, "deny")
+        self.assertEqual(status, 200)
+        self.assertEqual(board.user_comments, [("t1", "deny gh")])
+        enqueue.assert_called_once_with("t1")
+        self.assertEqual(msg, "Access denied: gh. The agent will continue shortly.")
+
+    def test_multi_item_request_approves_all_by_default(self):
+        body = self._request(["gh", "aws:prod"])
+        board = self._board(Comment(id="c1", body_text=body))
+        status, _msg, _enqueue = self._call(board, "approve")
+        self.assertEqual(status, 200)
+        self.assertEqual(board.user_comments, [("t1", "approve gh aws:prod")])
+
+    def test_explicit_subset_is_allowed(self):
+        body = self._request(["gh", "aws:prod"])
+        board = self._board(Comment(id="c1", body_text=body))
+        status, _msg, _enqueue = self._call(board, "approve", ["gh"])
+        self.assertEqual(status, 200)
+        self.assertEqual(board.user_comments, [("t1", "approve gh")])
+
+    def test_stale_request_is_rejected(self):
+        body = self._request(["gh"])
+        board = self._board(
+            Comment(id="c1", body_text=body),
+            Comment(id="c2", body_text="user reply"),
+        )
+        status, msg, enqueue = self._call(board, "approve")
+        self.assertEqual(status, 409)
+        self.assertEqual(msg, "This request was already answered or superseded.")
+        self.assertEqual(board.user_comments, [])
+        enqueue.assert_not_called()
+
+    def test_item_not_in_request_is_rejected(self):
+        body = self._request(["gh"])
+        board = self._board(Comment(id="c1", body_text=body))
+        status, msg, _enqueue = self._call(board, "approve", ["aws:prod"])
+        self.assertEqual(status, 400)
+        self.assertIn("aws:prod", msg)
+        self.assertEqual(board.user_comments, [])
+
+    def test_bad_action_is_rejected(self):
+        body = self._request(["gh"])
+        board = self._board(Comment(id="c1", body_text=body))
+        status, _msg, enqueue = self._call(board, "maybe")
+        self.assertEqual(status, 400)
+        self.assertEqual(board.user_comments, [])
+        enqueue.assert_not_called()
+
+
+class GhFenceTests(unittest.TestCase):
+    def test_fence_on_when_gh_not_granted(self):
+        self.assertEqual(
+            approvals.gh_fence_env(["aws:prod"], "/tmp/run"),
+            {
+                "GH_CONFIG_DIR": "/tmp/run",
+                "GH_TOKEN": "",
+                "GITHUB_TOKEN": "",
+                "GH_ENTERPRISE_TOKEN": "",
+            },
+        )
+
+    def test_fence_off_when_gh_granted(self):
+        self.assertEqual(approvals.gh_fence_env(["gh"], "/tmp/run"), {})
+
+    def test_fence_off_when_gh_variant_granted(self):
+        self.assertEqual(approvals.gh_fence_env(["gh:work"], "/tmp/run"), {})
+
+    def test_fence_on_with_no_grants(self):
+        env = approvals.gh_fence_env([], "/tmp/run")
+        self.assertEqual(env["GH_CONFIG_DIR"], "/tmp/run")
+        self.assertEqual(env["GH_TOKEN"], "")
+
+
+class ReportAccessTests(unittest.TestCase):
+    def setUp(self):
+        p = _tool_patch()
+        p.start()
+        self.addCleanup(p.stop)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.reports_dir = Path(tmp.name) / "reports"
+        self.board = _FakeBoard()
+        p1 = mock.patch.object(runtime, "REPORTS_DIR", self.reports_dir)
+        p2 = mock.patch.object(runtime, "BOARD", self.board)
+        p1.start()
+        p2.start()
+        self.addCleanup(p2.stop)
+        self.addCleanup(p1.stop)
+
+    def _save(self, **overrides) -> None:
+        payload = {
+            "task_id": "t1",
+            "comment_id": "c1",
+            "title": "Card one",
+            "status": "NEEDS_INPUT",
+            "raw_markdown": "Need access.",
+        }
+        payload.update(overrides)
+        report_ui.save_report(self.reports_dir, payload)
+
+    def test_access_from_stored_metadata(self):
+        self.board.comments = [Comment(id="c1", body_text="report")]
+        self._save(requested_access=["gh"], access_reason="Need gh to push.")
+        access = reports.report_detail("t1", "c1")["access"]
+        self.assertEqual(
+            access,
+            {"items": ["gh"], "reason": "Need gh to push.", "still_open": True},
+        )
+
+    def test_access_from_legacy_comment_block(self):
+        body = approvals.access_request_block(
+            "t1", "c1", ["gh"], reason="Need to push the branch."
+        )
+        self.board.comments = [Comment(id="c1", body_text=body)]
+        self._save()
+        access = reports.report_detail("t1", "c1")["access"]
+        self.assertEqual(access["items"], ["gh"])
+        self.assertEqual(access["reason"], "Need to push the branch.")
+        self.assertTrue(access["still_open"])
+
+    def test_access_is_none_without_request(self):
+        self.board.comments = [Comment(id="c1", body_text="just a report")]
+        self._save()
+        self.assertIsNone(reports.report_detail("t1", "c1")["access"])
+
+
+class RunnerFenceWiringTests(unittest.TestCase):
+    def _run(self, granted: list[str]) -> dict[str, str]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cwd = Path(tmp.name)
+        task = SimpleNamespace(id="c1", title="Card")
+        board = mock.Mock()
+        board.sync_attachments_in.return_value = []
+        board.move_to.return_value = True
+        board.get_task.return_value = task
+        board.open_checklist_items.return_value = []
+        agent = SimpleNamespace(
+            name="agy",
+            agent_workdir=lambda c: c,
+            run_task=mock.Mock(
+                return_value=SimpleNamespace(
+                    text="Done.\n\nSTATUS: DONE", session_id=None, is_error=False, model=""
+                )
+            ),
+            extract_skills_used=lambda *a, **k: [],
+        )
+        placeholder = SimpleNamespace(id="ph1")
+        patches = [
+            mock.patch.object(runtime, "BOARD", board, create=True),
+            mock.patch.object(runtime, "AGENT", agent, create=True),
+            mock.patch.object(runtime, "FORCE", mock.Mock(is_set=lambda: False), create=True),
+            mock.patch.object(
+                runtime, "RUN_SLOTS", SimpleNamespace(release=mock.Mock()), create=True
+            ),
+            mock.patch.object(runner.skills_pack, "enabled", return_value=False),
+            mock.patch.object(
+                runner.workspace, "ensure_task_workspace", return_value=(cwd, None)
+            ),
+            mock.patch.object(runner.workspace, "_ensure_git_exclude"),
+            mock.patch.object(runner.workspace, "commit_run", return_value=None),
+            mock.patch.object(runner.workspace, "announce_pr_links"),
+            mock.patch.object(runner.prompt_build, "system_prompt", return_value=""),
+            mock.patch.object(runner, "is_orchestrator", return_value=False),
+            mock.patch.object(runner.approvals, "credentials_for", return_value=({}, [])),
+            mock.patch.object(runner.notifications, "notify"),
+            mock.patch.object(runner, "save_report"),
+            mock.patch.object(runner, "report_link", return_value=""),
+            mock.patch.object(runner.run_events, "start_run", return_value="run1"),
+            mock.patch.object(runner.run_events, "finish_run"),
+            mock.patch.object(runner.kanban, "move_to", return_value=True),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        runner.run_task(task, "c1", None, True, "prompt", False, granted, placeholder)
+        return agent.run_task.call_args.kwargs["env_extra"]
+
+    def test_fence_env_passed_when_gh_absent(self):
+        env = self._run(["aws:prod"])
+        self.assertIn("GH_CONFIG_DIR", env)
+        self.assertEqual(env["GH_TOKEN"], "")
+        self.assertEqual(env["GITHUB_TOKEN"], "")
+
+    def test_no_fence_env_when_gh_granted(self):
+        env = self._run(["gh"])
+        self.assertNotIn("GH_CONFIG_DIR", env)
+
+
+if __name__ == "__main__":
+    unittest.main()

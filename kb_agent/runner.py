@@ -69,6 +69,24 @@ BRIDGE_NOTE_PREFIX = "[bridge]"
 ACCESS_CMD_RE = re.compile(r"^(approve|deny)\b", re.I)
 RUN_TRIGGER_MAX = 160
 
+_TLDR_LABEL_RE = re.compile(r"^\**\s*TL;DR\s*:?\s*\**$", re.I)
+
+
+def _access_reason(reply: str) -> str:
+    """First real paragraph of the reply, skipping headings and a bare ``TL;DR``.
+
+    Used as the human "why" for an ACCESS_REQUEST footer; returns ``""`` when the
+    reply has no suitable paragraph.
+    """
+    for block in re.split(r"\n\s*\n", reply or ""):
+        para = block.strip()
+        if not para or para.startswith("#") or _TLDR_LABEL_RE.match(para):
+            continue
+        cleaned = re.sub(r"[`*_#>]", "", para).strip()
+        if cleaned:
+            return cleaned[:400]
+    return ""
+
 
 def _pending_without_bridge(pending: list[str]) -> list[str]:
     """User notes only: bridge-generated notes are internal context, not triggers."""
@@ -263,7 +281,7 @@ def handle(task_id: str) -> None:
 
     granted = task_model.granted_access(task)
     try:
-        placeholder = jobs.acquire_slot(task_id, runtime.PH_WORKING, "run")
+        placeholder = jobs.acquire_slot(task_id, runtime.PH_WORKING, "plan" if plan_only else "run")
     except runtime.ShuttingDown:
         log.info("task %s: not started, bridge is shutting down", task_id)
         return
@@ -357,14 +375,16 @@ def run_task(
             log.warning("task %s: starting run journal failed", task_id, exc_info=True)
 
     try:
-        # Show the card as Doing immediately once the run slot is held: the
+        # Show the card in Doing immediately once the run slot is held: the
         # workspace/skills/attachment setup below can be slow, and a card that
-        # sits in To-Do while it is actually running looks parked. This is a
-        # visibility nicety only — a board/network error must not abort the run.
+        # sits in To-Do while it is actually running looks parked. Plan-only
+        # runs surface in Planning instead, since they make no changes yet.
+        # This is a visibility nicety only — a board/network error must not
+        # abort the run.
         try:
-            kanban.move_to(task, runtime.BUCKET_DOING)
+            kanban.move_to(task, runtime.BUCKET_PLANNING if plan_only else runtime.BUCKET_DOING)
         except Exception:  # noqa: BLE001 - board hiccups must never break a run
-            log.warning("task %s: early Doing move failed", task_id, exc_info=True)
+            log.warning("task %s: early active move failed", task_id, exc_info=True)
 
         def progress(elapsed: int, steps: int, last_step: str):
             runtime.BOARD.edit_comment(
@@ -447,7 +467,7 @@ def run_task(
             try:
                 with tempfile.TemporaryDirectory() as tmp:
                     creds_env, cred_errors = approvals.credentials_for(granted, tmp)
-                    extra_env = dict(creds_env)
+                    extra_env = {**creds_env, **approvals.gh_fence_env(granted, tmp)}
                     if repo_ctx and runtime.SHARE_CARGO_TARGET and (cwd / "Cargo.toml").exists():
                         extra_env.setdefault("CARGO_TARGET_DIR", str(repo_ctx["repo_path"] / "target"))
                     orch = is_orchestrator(task)
@@ -594,18 +614,18 @@ def run_task(
 
     requested: list[str] = []
     access_footer = ""
+    access_reason = ""
+    errors: list[str] = []
     m = ACCESS_REQUEST_RE.search(reply)
     if m:
-        items, errors = [], []
-        for raw in m.group(1).split(","):
-            item, err = approvals.normalize_access_item(raw)
-            (errors.append(err) if err else items.append(item))
+        items, errors = approvals.parse_access_items(m.group(1))
         reply = ACCESS_REQUEST_RE.sub("", reply).rstrip()
+        access_reason = _access_reason(reply)
         if items:
             status = "NEEDS_INPUT"
             requested = items
             access_footer += approvals.access_request_block(
-                task_id, placeholder.id, items, reason=first_paragraph(reply)
+                task_id, placeholder.id, items, reason=access_reason
             )
         if errors:
             access_footer += "\n\n_Requests the bridge can't grant: " + "; ".join(errors) + "_"
@@ -668,23 +688,25 @@ def run_task(
     phase = "plan" if plan_only else ("implement" if plan_approved else "follow-up")
     report_url = ""
     try:
-        save_report(
-            runtime.REPORTS_DIR,
-            {
-                "task_id": task_id,
-                "comment_id": placeholder.id,
-                "title": task.title,
-                "status": status,
-                "mode": mode_label,
-                "phase": phase,
-                "agent_name": runtime.AGENT.name,
-                "model": getattr(result, "model", "") if "result" in locals() else "",
-                "git_footer": git_footer,
-                "raw_markdown": reply,
-                "questions": questions,
-                "attachments": uploaded_atts,
-            },
-        )
+        report_payload = {
+            "task_id": task_id,
+            "comment_id": placeholder.id,
+            "title": task.title,
+            "status": status,
+            "mode": mode_label,
+            "phase": phase,
+            "agent_name": runtime.AGENT.name,
+            "model": getattr(result, "model", "") if "result" in locals() else "",
+            "git_footer": git_footer,
+            "raw_markdown": reply,
+            "questions": questions,
+            "attachments": uploaded_atts,
+            "requested_access": requested,
+            "access_reason": access_reason,
+        }
+        if errors:
+            report_payload["access_errors"] = errors
+        save_report(runtime.REPORTS_DIR, report_payload)
         report_url = report_link(approvals.APPROVAL_BASE, runtime.SECRET, task_id, placeholder.id)
     except Exception:
         log.exception("task %s: saving report failed", task_id)
@@ -729,7 +751,7 @@ def run_task(
             listing = "\n".join(f"- [ ] {name}" for name in open_items)
             runtime.BOARD.post_comment(
                 task_id,
-                f"⏸️ Not moving to Pending: {len(open_items)} checklist item(s) still open:\n"
+                f"⏸️ Not moving to Done: {len(open_items)} checklist item(s) still open:\n"
                 f"{listing}\n\nFinish them (or check them off) and comment to resume.",
             )
             kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
@@ -739,10 +761,9 @@ def run_task(
                 notification_summary,
             )
         else:
-            # Never auto-move to Done: park in Pending for user review/deployment/manual close.
-            if not kanban.move_to(task, runtime.BUCKET_PENDING):
-                kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
-            notifications.notify(task, f"✅ {runtime.AGENT.name} ready in Pending", notification_summary)
+            # Never auto-move to Done: park in Need Action for user review/deployment/manual close.
+            kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+            notifications.notify(task, f"✅ {runtime.AGENT.name} ready in Need Action", notification_summary)
     else:
         kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
         if requested:
