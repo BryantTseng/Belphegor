@@ -96,6 +96,7 @@ SHARE_CARGO_TARGET = ENV.get("KB_SHARE_CARGO_TARGET", "1") == "1"
 
 # Placeholder comments start with ⏳ so a restarted bridge can find interrupted ones.
 PH_QUEUED = f"{PH} _Queued: waiting for a free slot ({MAX_CONCURRENT} runs at a time)…_"
+PH_QUEUED_AUDIT = f"{PH} _Queued for audit: waiting for a free slot ({MAX_CONCURRENT} runs at a time)…_"
 PH_WORKING = f"{PH} _Working on it…_"
 PH_AUDIT = f"{PH} **🔍 Audit**: _reviewing…_"
 

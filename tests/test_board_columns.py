@@ -132,6 +132,83 @@ class EnsureBoardListsTests(unittest.TestCase):
         self.assertNotIn("Planning", created)
         self.assertEqual(created["Queue"]["position"], 163840)
 
+    def test_pending_migration_then_queue_is_between_todo_and_planning(self):
+        api = _FakeApi()
+        lists = [
+            {"id": "l1", "name": "Backlog", "position": 65536},
+            {"id": "l2", "name": "To-Do", "position": 131072},
+            {"id": "l3", "name": "Pending", "position": 100},
+            {"id": "l4", "name": "Need Action", "position": 262144},
+            {"id": "l5", "name": "Doing", "position": 327680},
+            {"id": "l6", "name": "Auditing", "position": 393216},
+            {"id": "l7", "name": "Done", "type": "closed", "position": 458752},
+            {"id": "l8", "name": "Flagged", "position": 524288},
+        ]
+        self.assertTrue(
+            planka_stack._migrate_pending_list(api, "admin-key", lists, "General")
+        )
+        planning = next(l for l in lists if l["name"] == "Planning")
+        self.assertEqual(planning["position"], 196608)
+
+        planka_stack._ensure_board_lists(api, "admin-key", "board-1", "General", lists)
+        by_name = {l["name"]: l for l in lists}
+        created = {
+            body["name"]: body
+            for method, _, body, _ in api.calls
+            if method == "POST" and isinstance(body, dict) and body.get("name")
+        }
+        self.assertLess(by_name["To-Do"]["position"], created["Queue"]["position"])
+        self.assertLess(created["Queue"]["position"], by_name["Planning"]["position"])
+        self.assertEqual(by_name["Planning"]["position"], 196608)
+        self.assertEqual(created["Queue"]["position"], 163840)
+        self.assertEqual(by_name["Done"]["type"], "closed")
+
+    def test_degenerate_gap_shifts_successor_before_inserting_queue(self):
+        api = _FakeApi()
+        lists = [
+            {"id": "l1", "name": "To-Do", "position": 131072},
+            {"id": "l2", "name": "Planning", "position": 131073},
+            {"id": "l3", "name": "Need Action", "position": 262144},
+            {"id": "l4", "name": "Doing", "position": 327680},
+            {"id": "l5", "name": "Auditing", "position": 393216},
+            {"id": "l6", "name": "Done", "type": "closed", "position": 458752},
+            {"id": "l7", "name": "Flagged", "position": 524288},
+        ]
+        planka_stack._ensure_board_lists(api, "admin-key", "board-1", "General", lists)
+        by_name = {l["name"]: l for l in lists}
+        created = {
+            body["name"]: body
+            for method, _, body, _ in api.calls
+            if method == "POST" and isinstance(body, dict) and body.get("name")
+        }
+        self.assertLess(by_name["To-Do"]["position"], created["Queue"]["position"])
+        self.assertLess(created["Queue"]["position"], by_name["Planning"]["position"])
+        self.assertEqual(created["Queue"]["position"], 163840)
+        self.assertEqual(by_name["Planning"]["position"], 196608)
+        patches = [
+            (path, body)
+            for method, path, body, _ in api.calls
+            if method == "PATCH" and path == "/lists/l2"
+        ]
+        self.assertEqual(patches, [("/lists/l2", {"position": 196608})])
+
+    def test_ensure_board_lists_is_idempotent(self):
+        api = _FakeApi()
+        planka_stack._ensure_board_lists(api, "admin-key", "board-1", "General", [])
+        created = [
+            {"id": f"l{index}", **body}
+            for index, (method, _, body, _) in enumerate(api.calls, start=1)
+            if method == "POST"
+        ]
+        self.assertEqual(len(created), len(planka_stack.BOARD_LISTS))
+        calls_before = len(api.calls)
+
+        planka_stack._ensure_board_lists(api, "admin-key", "board-1", "General", created)
+
+        self.assertEqual(len(api.calls), calls_before)
+        self.assertEqual(len(created), len(planka_stack.BOARD_LISTS))
+        self.assertEqual(len({c["name"] for c in created}), len(planka_stack.BOARD_LISTS))
+
 
 class _ProvisionApi:
     """Minimal Planka API fake for exercising ``provision`` end to end."""

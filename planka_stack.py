@@ -63,6 +63,8 @@ BOARD_LISTS: list[tuple[str, str]] = [
 ]
 
 _LIST_POSITION_STEP = 65536
+_MAX_LIST_SHIFTS = 8
+_STANDARD_LIST_NAMES = [name.strip().lower() for name, _ in BOARD_LISTS]
 
 _LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 
@@ -374,6 +376,42 @@ def _find_or_create_board(api: PlankaApi, key: str, name: str) -> str:
     return str(board["id"])
 
 
+def _int_position(column: dict[str, Any] | None) -> int | None:
+    """Return a column's integer position, or ``None`` when it is unusable."""
+    if not isinstance(column, dict):
+        return None
+    try:
+        return int(column.get("position"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _standard_columns(columns: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Map lower-cased standard column names to their payloads."""
+    by_name: dict[str, dict[str, Any]] = {}
+    for column in columns or []:
+        name = (column.get("name") or "").strip().lower()
+        if name in _STANDARD_LIST_NAMES:
+            by_name[name] = column
+    return by_name
+
+
+def _nearest_standard(
+    by_name: dict[str, dict[str, Any]], index: int, *, before: bool
+) -> tuple[int | None, dict[str, Any] | None]:
+    """Return the nearest existing standard column before/after ``index``."""
+    indices = (
+        range(index - 1, -1, -1)
+        if before
+        else range(index + 1, len(_STANDARD_LIST_NAMES))
+    )
+    for i in indices:
+        column = by_name.get(_STANDARD_LIST_NAMES[i])
+        if column is not None:
+            return i, column
+    return None, None
+
+
 def _migrate_pending_list(
     api: PlankaApi, key: str, lists: list[dict[str, Any]], board_name: str = ""
 ) -> bool:
@@ -393,13 +431,26 @@ def _migrate_pending_list(
         )
         return False
     pending = lists_by_name["pending"]
-    todo = lists_by_name.get("to-do")
-    try:
-        position = int(todo.get("position")) + 1 if todo else 3 * 65536
-    except (TypeError, ValueError):
-        position = 3 * 65536
+    # Pending is excluded from the standard map, and its stale position is
+    # ignored when choosing a destination with room for the Queue column.
+    by_name = _standard_columns(lists)
+    todo = _int_position(by_name.get("to-do"))
+    planning_index = _STANDARD_LIST_NAMES.index("planning")
+    _, before_col = _nearest_standard(by_name, planning_index, before=True)
+    _, after_col = _nearest_standard(by_name, planning_index, before=False)
+    before = _int_position(before_col)
+    after = _int_position(after_col)
+    if todo is None:
+        position = 3 * _LIST_POSITION_STEP
+    else:
+        base = max(todo, before if before is not None else todo)
+        if after is not None and after - base > 1:
+            position = (base + after) // 2
+        else:
+            position = base + _LIST_POSITION_STEP
     api.call("PATCH", f"/lists/{pending['id']}", {"name": "Planning", "position": position}, key=key)
     pending["name"] = "Planning"
+    pending["position"] = position
     log.info(
         "renamed Planka list Pending -> Planning%s (position=%s)",
         f" on {board_name!r}" if board_name else "",
@@ -421,13 +472,17 @@ def _list_insert_position(columns: list[dict[str, Any]], index: int) -> int:
         name = (column.get("name") or "").strip().lower()
         if not name:
             continue
-        try:
-            positions[name] = int(column.get("position"))
-        except (TypeError, ValueError):
-            continue
-    names = [name.strip().lower() for name, _ in BOARD_LISTS]
-    before = next((positions[n] for n in reversed(names[:index]) if n in positions), None)
-    after = next((positions[n] for n in names[index + 1 :] if n in positions), None)
+        position = _int_position(column)
+        if position is not None:
+            positions[name] = position
+    before = next(
+        (positions[n] for n in reversed(_STANDARD_LIST_NAMES[:index]) if n in positions),
+        None,
+    )
+    after = next(
+        (positions[n] for n in _STANDARD_LIST_NAMES[index + 1 :] if n in positions),
+        None,
+    )
     if before is not None and after is not None and after > before:
         return (before + after) // 2
     if before is not None:
@@ -435,6 +490,84 @@ def _list_insert_position(columns: list[dict[str, Any]], index: int) -> int:
     if after is not None:
         return after - _LIST_POSITION_STEP
     return (index + 1) * _LIST_POSITION_STEP
+
+
+def _shift_successor_for_room(
+    api: PlankaApi,
+    key: str,
+    board_id: str,
+    board_name: str,
+    columns: list[dict[str, Any]],
+    index: int,
+    name: str,
+) -> bool:
+    """Shift the nearest successor standard list right to open an integer gap."""
+    by_name = _standard_columns(columns)
+    _, before_col = _nearest_standard(by_name, index, before=True)
+    after_index, after_col = _nearest_standard(by_name, index, before=False)
+    if after_col is None:
+        return False
+    next_pos: int | None = None
+    if after_index is not None:
+        _, next_col = _nearest_standard(by_name, after_index, before=False)
+        next_pos = _int_position(next_col)
+    before_pos = _int_position(before_col)
+    after_pos = _int_position(after_col)
+    if before_pos is not None and next_pos is not None and next_pos - before_pos > 1:
+        new_pos = (before_pos + next_pos) // 2
+    else:
+        new_pos = (before_pos if before_pos is not None else 0) + 2 * _LIST_POSITION_STEP
+    if after_pos is not None and new_pos <= after_pos:
+        new_pos = after_pos + _LIST_POSITION_STEP
+    list_id = str(after_col.get("id") or "")
+    if not list_id:
+        log.warning(
+            "cannot shift Planka list %s on board %s to make room for %s (missing id)",
+            after_col.get("name") or "?",
+            board_name or board_id,
+            name,
+        )
+        return False
+    api.call("PATCH", f"/lists/{list_id}", {"position": new_pos}, key=key)
+    after_col["position"] = new_pos
+    log.info(
+        "shifted Planka list %s on board %s to position=%s to make room for %s",
+        after_col.get("name") or "?",
+        board_name or board_id,
+        new_pos,
+        name,
+    )
+    return True
+
+
+def _insert_position_with_room(
+    api: PlankaApi,
+    key: str,
+    board_id: str,
+    board_name: str,
+    columns: list[dict[str, Any]],
+    index: int,
+    name: str,
+) -> int:
+    """Return a unique insert position, shifting successors when the gap is too tight."""
+    for _ in range(_MAX_LIST_SHIFTS):
+        position = _list_insert_position(columns, index)
+        existing = {p for p in (_int_position(c) for c in columns) if p is not None}
+        if position not in existing:
+            return position
+        if not _shift_successor_for_room(api, key, board_id, board_name, columns, index, name):
+            break
+    existing = {p for p in (_int_position(c) for c in columns) if p is not None}
+    position = (max(existing) if existing else 0) + _LIST_POSITION_STEP
+    while position in existing:
+        position += _LIST_POSITION_STEP
+    log.warning(
+        "board %s: no gap for list %s; using fallback position=%s",
+        board_name or board_id,
+        name,
+        position,
+    )
+    return position
 
 
 def _ensure_board_lists(
@@ -450,7 +583,9 @@ def _ensure_board_lists(
     for index, (name, list_type) in enumerate(BOARD_LISTS):
         if name.strip().lower() in existing:
             continue
-        position = _list_insert_position(columns, index)
+        position = _insert_position_with_room(
+            api, key, board_id, board_name, columns, index, name
+        )
         response = api.call(
             "POST",
             f"/boards/{board_id}/lists",

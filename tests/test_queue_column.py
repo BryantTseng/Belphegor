@@ -46,8 +46,9 @@ def _placeholder_board():
 
 
 class AcquireSlotQueueTests(unittest.TestCase):
-    def _acquire(self, slots, shutdown, on_queued=None):
+    def _acquire(self, slots, shutdown, on_queued=None, kind="run"):
         board = _placeholder_board()
+        text = runtime.PH_AUDIT if kind == "audit" else runtime.PH_WORKING
         with (
             mock.patch.object(runtime, "BOARD", board),
             mock.patch.object(runtime, "RUN_SLOTS", slots),
@@ -55,7 +56,7 @@ class AcquireSlotQueueTests(unittest.TestCase):
             mock.patch.object(runtime, "_active", {}),
         ):
             placeholder = jobs.acquire_slot(
-                "c1", runtime.PH_WORKING, "run", on_queued=on_queued
+                "c1", text, kind, on_queued=on_queued
             )
         return board, placeholder
 
@@ -91,7 +92,17 @@ class AcquireSlotQueueTests(unittest.TestCase):
         self.assertIs(placeholder, board.post_comment.return_value)
         board.edit_comment.assert_called_once_with("c1", "ph1", runtime.PH_WORKING)
 
-    def test_shutdown_skips_queue_move_and_still_deletes_placeholder(self):
+    def test_audit_queue_posts_audit_marker(self):
+        slots = _FakeSlots(False, True)
+        on_queued = mock.Mock()
+
+        board, _ = self._acquire(slots, threading.Event(), on_queued, kind="audit")
+
+        on_queued.assert_called_once_with()
+        board.post_comment.assert_any_call("c1", runtime.PH_QUEUED_AUDIT)
+        board.edit_comment.assert_called_once_with("c1", "ph1", runtime.PH_AUDIT)
+
+    def test_shutdown_skips_queue_move_and_retains_placeholder(self):
         slots = _FakeSlots(False)
         shutdown = threading.Event()
         shutdown.set()
@@ -110,7 +121,30 @@ class AcquireSlotQueueTests(unittest.TestCase):
                 )
 
         on_queued.assert_not_called()
-        board.delete_comment.assert_called_once_with("c1", "ph1")
+        board.post_comment.assert_called_once_with("c1", runtime.PH_QUEUED)
+        board.delete_comment.assert_not_called()
+
+    def test_mid_wait_shutdown_retains_marker_after_queue_move(self):
+        slots = _FakeSlots(False)
+        shutdown = threading.Event()
+        board = _placeholder_board()
+        on_queued = mock.Mock(side_effect=shutdown.set)
+
+        with (
+            mock.patch.object(runtime, "BOARD", board),
+            mock.patch.object(runtime, "RUN_SLOTS", slots),
+            mock.patch.object(runtime, "SHUTDOWN", shutdown),
+            mock.patch.object(runtime, "_active", {}),
+        ):
+            with self.assertRaises(runtime.ShuttingDown):
+                jobs.acquire_slot(
+                    "c1", runtime.PH_WORKING, "run", on_queued=on_queued
+                )
+
+        on_queued.assert_called_once_with()
+        board.post_comment.assert_called_once_with("c1", runtime.PH_QUEUED)
+        board.edit_comment.assert_not_called()
+        board.delete_comment.assert_not_called()
 
 
 class RunnerQueueTransitionTests(unittest.TestCase):
@@ -224,20 +258,22 @@ class AuditQueueTransitionTests(unittest.TestCase):
 
 
 class LifecycleQueueRecoveryTests(unittest.TestCase):
-    def _recover(self, move_to):
+    def _recover(self, move_to, *, body=runtime.PH_QUEUED, bucket=runtime.BUCKET_QUEUE):
         task = Task(
             id="c1",
             title="Card",
             labels=[Label(id="1", title=runtime.TRIGGER_LABEL)],
         )
-        queued = Comment(
-            id="m1", body_text=runtime.PH_QUEUED, body_raw=runtime.PH_QUEUED
+        comments = (
+            []
+            if body is None
+            else [Comment(id="m1", body_text=body, body_raw=body)]
         )
         board = SimpleNamespace(
             list_triggered_tasks=mock.Mock(return_value=[task]),
-            get_comments=mock.Mock(return_value=[queued]),
+            get_comments=mock.Mock(return_value=comments),
             is_from_bot=lambda c: True,
-            current_bucket=lambda t: runtime.BUCKET_QUEUE,
+            current_bucket=lambda t: bucket,
             delete_comment=mock.Mock(),
             edit_comment=mock.Mock(),
         )
@@ -260,6 +296,35 @@ class LifecycleQueueRecoveryTests(unittest.TestCase):
         task, board, notify = self._recover(move_to)
 
         move_to.assert_called_once_with(task, "to-do")
+        board.delete_comment.assert_called_once_with("c1", "m1")
+        notify.assert_not_called()
+
+    def test_recover_interrupted_returns_queued_audit_to_auditing(self):
+        move_to = mock.Mock(return_value=True)
+
+        task, board, notify = self._recover(move_to, body=runtime.PH_QUEUED_AUDIT)
+
+        move_to.assert_called_once_with(task, runtime.BUCKET_AUDITING)
+        board.delete_comment.assert_called_once_with("c1", "m1")
+        notify.assert_not_called()
+
+    def test_recover_interrupted_sends_unmarked_queue_card_to_needs_action(self):
+        move_to = mock.Mock(return_value=True)
+
+        task, board, notify = self._recover(move_to, body=None)
+
+        move_to.assert_called_once_with(task, runtime.BUCKET_NEEDS_ACTION)
+        notify.assert_called_once()
+        board.delete_comment.assert_not_called()
+
+    def test_recover_interrupted_deletes_marker_when_not_in_queue(self):
+        move_to = mock.Mock(return_value=True)
+
+        _task, board, notify = self._recover(
+            move_to, body=runtime.PH_QUEUED_AUDIT, bucket=runtime.BUCKET_AUDITING
+        )
+
+        move_to.assert_not_called()
         board.delete_comment.assert_called_once_with("c1", "m1")
         notify.assert_not_called()
 

@@ -114,6 +114,7 @@ from kb_agent.runtime import (
     ORCHESTRATOR_MODEL,
     PH_AUDIT,
     PH_QUEUED,
+    PH_QUEUED_AUDIT,
     PH_WORKING,
     PLAN_FIRST_LABEL,
     PORT,

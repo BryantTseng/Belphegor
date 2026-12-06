@@ -95,7 +95,7 @@ $KB delete <card_id>
 | :---: | :--- | :--- |
 | 1 | Backlog | **Parked / drafts** — ignored by the bridge even with the trigger label until moved out (`[board] backlog_bucket`) |
 | 2 | To-Do | Ready to run; moves to **Queue** when every run slot is busy |
-| 3 | Queue | **Waiting for a free run slot** (`[runtime] max_concurrent` / `KB_MAX_CONCURRENT`); auto-moved onward when a slot frees (`[board] queue_bucket` / `KB_QUEUE_BUCKET`) |
+| 3 | Queue | **Waiting for a free run slot** (`[runtime] max_concurrent` / `KB_MAX_CONCURRENT`); auto-moved onward when a slot frees (`[board] queue_bucket` / `KB_QUEUE_BUCKET`). On restart: queued audits return to Auditing, queued run/plan returns to To-Do, and an unmarked Queue card goes to Need Action for a re-drag. |
 | 4 | Planning | **Plan-first / orchestrator phase** — gather info, write the spec, ask clarifying questions; no production changes yet. Dragging a trigger-labeled card here enqueues a plan run (like Doing / Auditing / Need Action). |
 | 5 | Need Action | Question, approval, access request, `/setup`, or failure — **and** finished runs (`STATUS: DONE`) or clean audits awaiting user review |
 | 6 | Doing | Actively running the implementation (30s progress updates) |

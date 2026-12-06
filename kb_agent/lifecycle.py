@@ -52,12 +52,19 @@ def recover_interrupted() -> None:
     runtime.AGENT.force_cleanup()
     for t in runtime.BOARD.list_triggered_tasks(runtime.TRIGGER_LABEL):
         interrupted_run = False
+        queued_marker: Comment | None = None
+        queued_audit = False
         for c in runtime.BOARD.get_comments(t.id):
             if not (runtime.BOARD.is_from_bot(c) and is_placeholder(c)):
                 continue
-            if "Queued" in c.body_text:
-                runtime.BOARD.delete_comment(t.id, c.id)
-            elif "Audit" in c.body_text:
+            body = c.body_text or ""
+            if "Queued" in body:
+                # Keep the marker's intent: queued audits must return to
+                # Auditing, because audits are triggered positionally.
+                queued_marker = c
+                queued_audit = "audit" in body.lower()
+                continue
+            if "Audit" in body:
                 runtime.BOARD.edit_comment(t.id, c.id, "⚠️ _Audit interrupted (bridge restarted)._")
             else:
                 runtime.BOARD.edit_comment(
@@ -66,13 +73,48 @@ def recover_interrupted() -> None:
                     "⚠️ _Interrupted: the bridge restarted during this run. Comment to continue._",
                 )
                 interrupted_run = True
-        if runtime.BUCKET_QUEUE and runtime.BOARD.current_bucket(t) == runtime.BUCKET_QUEUE:
-            # Queue is transient: a queued card must be re-picked after a restart.
+
+        bucket = runtime.BOARD.current_bucket(t)
+        if queued_marker is not None and runtime.BUCKET_QUEUE and bucket == runtime.BUCKET_QUEUE:
+            target = runtime.BUCKET_AUDITING if queued_audit else "to-do"
+            kind = "audit" if queued_audit else "run/plan"
             try:
-                kanban.move_to(t, "to-do")
-                log.info("task %s: returned queued card to To-Do after restart", t.id)
+                kanban.move_to(t, target)
+                log.info("task %s: queued %s returned to %s after restart", t.id, kind, target)
             except Exception:  # noqa: BLE001 - recovery continues for other cards
-                log.warning("task %s: returning queued card to To-Do failed", t.id, exc_info=True)
+                log.warning(
+                    "task %s: returning queued card to %s failed", t.id, target, exc_info=True
+                )
+            try:
+                runtime.BOARD.delete_comment(t.id, queued_marker.id)
+            except Exception:  # noqa: BLE001 - recovery continues for other cards
+                log.warning("task %s: deleting queued marker failed", t.id, exc_info=True)
+        elif queued_marker is not None:
+            # Shutdown landed before the Queue move; the card never left its
+            # column, so just drop the marker and leave it in place.
+            try:
+                runtime.BOARD.delete_comment(t.id, queued_marker.id)
+            except Exception:  # noqa: BLE001 - recovery continues for other cards
+                log.warning("task %s: deleting queued marker failed", t.id, exc_info=True)
+        elif runtime.BUCKET_QUEUE and bucket == runtime.BUCKET_QUEUE:
+            # Queue is transient: without a marker the run type is unknown, so
+            # ask the user to re-drag instead of silently dropping the intent.
+            try:
+                kanban.move_to(t, runtime.BUCKET_NEEDS_ACTION)
+            except Exception:  # noqa: BLE001 - recovery continues for other cards
+                log.warning(
+                    "task %s: moving unmarked queued card to Need Action failed",
+                    t.id,
+                    exc_info=True,
+                )
+            notifications.notify(
+                t,
+                "⚠️ Queued card needs attention",
+                "This card was queued when the bridge restarted and its run type is unknown; "
+                "re-drag it to the column you want.",
+            )
+            log.info("task %s: unmarked queued card returned to Need Action", t.id)
+
         if interrupted_run and not t.done:
             kanban.move_to(t, runtime.BUCKET_NEEDS_ACTION)
             notifications.notify(
