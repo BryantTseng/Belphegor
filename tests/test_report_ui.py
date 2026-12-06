@@ -178,22 +178,29 @@ class ReportUiTests(unittest.TestCase):
 
     def test_format_planka_summary_short_vs_questions_vs_long(self):
         short = report_ui.format_planka_summary("All good.", [], "http://r/1", "DONE")
-        self.assertIn("All good.", short)
-        self.assertIn("[📊 Open Report](http://r/1)", short)
+        self.assertEqual(short, "All good.\n\n[📊 Open Report](http://r/1)")
 
         qs = [{"id": "q1", "prompt": "Proceed with A?", "options": [], "multi": False}]
         with_q = report_ui.format_planka_summary("## TL;DR\nPlan.", qs, "http://r/2", "NEEDS_INPUT")
-        self.assertIn("**Needs your input — 1 question**", with_q)
-        self.assertIn("Plan.", with_q)
-        self.assertIn("Proceed with A?", with_q)
+        lines = with_q.splitlines()
+        # Link-first header, then previews, then the explicit action link.
+        self.assertEqual(lines[0], "📊 **[Report ready — 1 question](http://r/2)**")
+        self.assertIn("- 1. Proceed with A?", with_q)
         self.assertIn("👉 **[📝 Answer 1 question](http://r/2)**", with_q)
+        # TL;DR prose (Plan. / Summary line.) is never inlined.
+        self.assertNotIn("Plan.", with_q)
+        self.assertNotIn("Summary line.", with_q)
         self.assertNotIn("TL;DR", with_q)
         self.assertNotEqual(with_q.strip(), "👉 **[📝 Answer 1 question](http://r/2)**")
 
         long_md = "Summary line.\n\n" + "\n".join(f"Line {i}" for i in range(40))
         long_sum = report_ui.format_planka_summary(long_md, [], "http://r/3", "DONE")
-        self.assertIn("Summary line.", long_sum)
-        self.assertIn("Open Full Report & Review Actions", long_sum)
+        self.assertEqual(
+            long_sum,
+            "✅ **DONE — full report ready for review**\n\n"
+            "👉 **[📊 Open Full Report & Review Actions](http://r/3)**",
+        )
+        self.assertNotIn("Summary line.", long_sum)
         self.assertNotIn("Line 0", long_sum)
         self.assertLess(len(long_sum), len(long_md))
 

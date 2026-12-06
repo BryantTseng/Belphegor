@@ -45,32 +45,12 @@ def ensure_balanced_fences(text: str) -> str:
     return text
 
 
-_TLDR_LINE_RE = re.compile(
-    r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*TL;DR\s*(?:\*\*|__)?\s*:?\s*(?P<inline>.*)$",
-    re.I,
-)
 _FALLBACK_TLDR = "See the full report for details."
 
 
 def _collapse_whitespace(text: str) -> str:
     """Collapse arbitrary whitespace (including newlines) into single spaces."""
     return re.sub(r"\s+", " ", text).strip()
-
-
-def _strip_markdown_wrappers(text: str) -> str:
-    """Strip leading blockquote/heading/emphasis wrappers from a summary line."""
-    s = text.strip()
-    while s.startswith(">"):
-        s = s[1:].lstrip()
-    s = re.sub(r"^#{1,6}\s*", "", s)
-    s = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", s)
-    for _ in range(4):
-        before = s
-        s = s.strip()
-        s = s.strip("*_`").strip()
-        if s == before:
-            break
-    return s
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -233,47 +213,6 @@ def _with_extras(body: str, link: str, extras: str) -> str:
     return ensure_balanced_fences("\n\n".join(part for part in parts if part))
 
 
-def _extract_tldr(reply: str, limit: int = 320) -> str:
-    """Return a compact TL;DR paragraph from an agent reply.
-
-    Prefers the paragraph after a ``## TL;DR`` line; otherwise the first
-    non-empty paragraph. Wrappers are stripped, whitespace collapsed, and the
-    result truncated with an ellipsis. Returns ``""`` when nothing is found.
-    """
-    lines = reply.splitlines()
-    for idx, line in enumerate(lines):
-        m = _TLDR_LINE_RE.match(line)
-        if not m:
-            continue
-        inline = _strip_markdown_wrappers(m.group("inline"))
-        if inline:
-            return _truncate(_collapse_whitespace(inline), limit)
-        para: list[str] = []
-        for following in lines[idx + 1 :]:
-            if not following.strip():
-                if para:
-                    break
-                continue
-            para.append(following.strip())
-        text = _collapse_whitespace(_strip_markdown_wrappers(" ".join(para)))
-        if text:
-            return _truncate(text, limit)
-        break
-
-    para = []
-    started = False
-    for line in lines:
-        stripped = line.strip()
-        if not stripped:
-            if started:
-                break
-            continue
-        para.append(stripped)
-        started = True
-    text = _collapse_whitespace(_strip_markdown_wrappers(" ".join(para)))
-    return _truncate(text, limit) if text else ""
-
-
 def format_planka_summary(
     reply: str,
     questions: list[dict[str, Any]],
@@ -284,18 +223,18 @@ def format_planka_summary(
     followups: Any = (),
     long_line_threshold: int = 24,
 ) -> str:
-    """Build a concise Planka comment that never reduces content to a bare link.
+    """Build a compact, link-first Planka action card that never becomes a bare link.
 
     Short replies without ``QUESTIONS:`` are kept inline with a compact report
-    link. Questions, or long reports, are summarized as a TL;DR plus an explicit
-    action link so the Planka modal stays scannable while the full text lives on
-    the report page.
+    link. Questions, or long reports, are reduced to a link-first action card —
+    a report link, up to three question previews, then an explicit action link —
+    while the full text lives on the report page.
 
     A single consolidated ``🔗 **Pull requests**`` block (one bullet per safe
     URL, never truncated) and an optional compact ``**Follow-ups**`` list are
-    always appended before the report link, so announced PRs survive both the
-    feed comment and the saved-report summary. Follow-ups keep their existing
-    routing semantics: they still mean the card needs action.
+    always appended immediately before the report/action link, so announced PRs
+    survive both the feed comment and the saved-report summary. Follow-ups keep
+    their existing routing semantics: they still mean the card needs action.
     """
     extras = _summary_extras(pr_links, followups)
     is_long = len(reply.splitlines()) > long_line_threshold or len(reply) > 1400
@@ -303,12 +242,10 @@ def format_planka_summary(
         body = reply.rstrip() if reply.strip() else _FALLBACK_TLDR
         return _with_extras(body, f"[📊 Open Report]({url})", extras)
 
-    tldr = _extract_tldr(reply) or _FALLBACK_TLDR
-
     if questions:
         count = len(questions)
         noun = "question" if count == 1 else "questions"
-        lines = [f"**Needs your input — {count} {noun}**", tldr]
+        lines = [f"📊 **[Report ready — {count} {noun}]({url})**", ""]
         for idx, q in enumerate(questions[:3], 1):
             prompt = _truncate(_collapse_whitespace(str(q.get("prompt") or "")), 140)
             lines.append(f"- {idx}. {prompt}")
@@ -322,9 +259,15 @@ def format_planka_summary(
 
     if status == "DONE":
         return _with_extras(
-            tldr, f"👉 **[📊 Open Full Report & Review Actions]({url})**", extras
+            "✅ **DONE — full report ready for review**",
+            f"👉 **[📊 Open Full Report & Review Actions]({url})**",
+            extras,
         )
-    return _with_extras(tldr, f"👉 **[📊 Open Full Report]({url})**", extras)
+    return _with_extras(
+        "📄 **Report ready**",
+        f"👉 **[📊 Open Full Report]({url})**",
+        extras,
+    )
 
 
 # ---------- lightweight, offline, XSS-safe Markdown -> HTML ----------

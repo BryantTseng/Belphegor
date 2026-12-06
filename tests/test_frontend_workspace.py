@@ -103,7 +103,7 @@ class TestDrawerReadsNormalizedWorkspace(unittest.TestCase):
 
     def test_details_tab_reads_card_workspace(self) -> None:
         details = _function_block(
-            self._drawer_source(), "function DetailsTab", "interface PendingUpload"
+            self._drawer_source(), "function DetailsTab", "function commentInitial"
         )
         self.assertRegex(
             details,

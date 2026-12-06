@@ -459,11 +459,15 @@ export function CardDrawer({
           {reportSummary ? (
             <button
               type="button"
-              className="kb-btn kb-btn-ghost kb-btn-sm"
+              className="kb-btn kb-btn-sm kb-report-btn"
               onClick={() => openReport(reportSummary.comment_id)}
-              title="Open the card's saved report"
+              title={`Open the card's saved report (status: ${reportSummary.status})`}
+              aria-label={`Open the card's saved report (status: ${reportSummary.status})`}
             >
-              📊 Report
+              <span>📊 Report</span>
+              <span className="kb-report-state" data-status={reportSummary.status}>
+                {reportSummary.status === "NEEDS_INPUT" ? "Needs input" : "Review"}
+              </span>
             </button>
           ) : null}
           <button
