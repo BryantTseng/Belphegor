@@ -5,7 +5,14 @@ const ACTIVE_RE = /run|start|active|work|progress|queue|pending/i;
 const DONE_RE = /done|complete|finish|success|fail|error|cancel|stop/i;
 
 export function isActiveHighLevel(active: ActiveRun): boolean {
-  return active === "run" || active === "audit";
+  return active === "run" || active === "plan" || active === "audit";
+}
+
+/** Human label + tooltip for a live run kind (spinner-only badges ignore `text`). */
+export function activeFlagLabel(active: ActiveRun): { title: string; text: string } {
+  if (active === "audit") return { title: "Auditing", text: "auditing" };
+  if (active === "plan") return { title: "Planning", text: "planning" };
+  return { title: "Running", text: "running" };
 }
 
 const NEEDS_ACTION_RE = /need[s]?\s*action|flagged|blocked/i;

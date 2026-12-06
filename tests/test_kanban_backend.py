@@ -394,6 +394,7 @@ class _FakeBoard:
         self.comments = []
         self.added_labels = []
         self.uploads = []
+        self.card_list_name = "Doing"
 
     def list_boards(self):
         self.list_count += 1
@@ -418,7 +419,10 @@ class _FakeBoard:
         self.added_labels.append((task_id, title, color))
 
     def card_detail(self, task_id):
-        return {"card": {"id": task_id, "title": "Card", "list_name": "Doing"}, "session_id": "s1"}
+        return {
+            "card": {"id": task_id, "title": "Card", "list_name": self.card_list_name},
+            "session_id": "s1",
+        }
 
     def move_card(self, task_id, list_id, position=None):
         self.moved.append((task_id, list_id, position))
@@ -514,6 +518,14 @@ class TestKanbanService(unittest.TestCase):
         self.enqueue.reset_mock()
         kanban.comment("c1", "please continue")
         self.assertEqual(self.fake.comments, [("c1", "please continue")])
+        self.enqueue.assert_called_once_with("c1")
+
+    def test_move_card_to_planning_list_enqueues_a_run(self):
+        self.fake.card_list_name = "Planning"
+
+        self.assertTrue(kanban.move_card("c1", "l4"))
+
+        self.assertEqual(self.fake.moved, [("c1", "l4", None)])
         self.enqueue.assert_called_once_with("c1")
 
     def test_move_to_invokes_provider_and_invalidates_task_board_cache(self):
@@ -648,7 +660,7 @@ class TestKanbanService(unittest.TestCase):
                 {"id": "l1", "name": "To-Do"},
                 {"id": "l2", "name": "Doing"},
                 {"id": "l3", "name": "Auditing"},
-                {"id": "l4", "name": "Pending"},
+                {"id": "l4", "name": "Planning"},
                 {"id": "l5", "name": "Done"},
             ],
             "cards": [{"id": "c1", "list_id": list_id, "list_name": list_name}],
@@ -686,17 +698,45 @@ class TestKanbanService(unittest.TestCase):
         self.assertEqual(card["list_id"], "l1")
         self.assertEqual(card["list_name"], "To-Do")
 
-    def test_apply_active_never_pulls_cards_out_of_pending_or_done(self):
-        for cached, list_id in (("Pending", "l4"), ("Done", "l5")):
-            with self.subTest(cached=cached):
-                snapshot = self._overlay_snapshot(cached, list_id)
+    def test_apply_active_never_pulls_cards_out_of_done(self):
+        snapshot = self._overlay_snapshot("Done", "l5")
 
-                with mock.patch.object(runtime, "active_jobs", return_value={"c1": "run"}):
-                    card = kanban._apply_active(snapshot)["cards"][0]
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "run"}):
+            card = kanban._apply_active(snapshot)["cards"][0]
 
-                self.assertEqual(card["active"], "run")
-                self.assertEqual(card["list_id"], list_id)
-                self.assertEqual(card["list_name"], cached)
+        self.assertEqual(card["active"], "run")
+        self.assertEqual(card["list_id"], "l5")
+        self.assertEqual(card["list_name"], "Done")
+
+    def test_apply_active_plan_card_cached_in_todo_renders_in_planning(self):
+        snapshot = self._overlay_snapshot("To-Do")
+
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "plan"}):
+            card = kanban._apply_active(snapshot)["cards"][0]
+
+        self.assertEqual(card["active"], "plan")
+        self.assertEqual(card["list_id"], "l4")
+        self.assertEqual(card["list_name"], "Planning")
+
+    def test_apply_active_plan_card_cached_in_planning_stays_planning(self):
+        snapshot = self._overlay_snapshot("Planning", "l4")
+
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "plan"}):
+            card = kanban._apply_active(snapshot)["cards"][0]
+
+        self.assertEqual(card["active"], "plan")
+        self.assertEqual(card["list_id"], "l4")
+        self.assertEqual(card["list_name"], "Planning")
+
+    def test_apply_active_run_card_cached_in_planning_moves_to_doing(self):
+        snapshot = self._overlay_snapshot("Planning", "l4")
+
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "run"}):
+            card = kanban._apply_active(snapshot)["cards"][0]
+
+        self.assertEqual(card["active"], "run")
+        self.assertEqual(card["list_id"], "l2")
+        self.assertEqual(card["list_name"], "Doing")
 
     def test_apply_active_leaves_column_when_target_is_missing(self):
         snapshot = {

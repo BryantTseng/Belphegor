@@ -321,7 +321,7 @@ fn column_color(name: &str) -> Style {
     let color = match name {
         "Need Action" => Color::Yellow,
         "Doing" => Color::Cyan,
-        "Pending" => Color::Green,
+        "Planning" => Color::Green,
         "Auditing" => Color::Magenta,
         "Flagged" => Color::Red,
         _ => Color::Reset,
