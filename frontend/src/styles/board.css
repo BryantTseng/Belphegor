@@ -672,6 +672,56 @@ body[data-page="kanban"] main {
   padding: 2px 5px;
   line-height: 1.5;
 }
+/* Queued reuses the live pill shape but not its green "running" color. */
+.kb-live-pill-queued {
+  color: var(--yellow);
+  border-color: rgba(210, 153, 34, 0.45);
+  background: rgba(210, 153, 34, 0.12);
+}
+
+/* Stale-bundle notice --------------------------------------------------- */
+.kb-update-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border: 1px solid rgba(210, 153, 34, 0.4);
+  background: rgba(210, 153, 34, 0.1);
+  border-radius: 8px;
+  font-size: 0.8rem;
+  color: var(--text);
+}
+.kb-update-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kb-update-banner-reload {
+  flex: 0 0 auto;
+  cursor: pointer;
+  border-radius: 6px;
+  border: 1px solid #388bfd;
+  background: #1f6feb;
+  color: #fff;
+  padding: 3px 10px;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+.kb-update-banner-reload:hover {
+  background: #388bfd;
+}
+.kb-update-banner-dismiss {
+  flex: 0 0 auto;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 4px;
+  font-size: 1rem;
+  line-height: 1;
+}
+.kb-update-banner-dismiss:hover {
+  color: var(--text);
+}
 
 /* Board columns --------------------------------------------------------- */
 .kb-columns {
@@ -767,6 +817,31 @@ body[data-page="kanban"] main {
 }
 .kb-card-active {
   border-color: rgba(63, 185, 80, 0.55);
+}
+/* A queued run is parked, not executing: amber reads as "waiting" and stays
+ * visually distinct from the green active/running treatment. */
+.kb-card-queued {
+  background: rgba(210, 153, 34, 0.04);
+  border-color: rgba(210, 153, 34, 0.5);
+}
+.kb-card-queued:hover {
+  border-color: rgba(210, 153, 34, 0.7);
+}
+.kb-card-queued-badge,
+.kb-list-queued-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.62rem;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--yellow);
+  border: 1px solid rgba(210, 153, 34, 0.45);
+  background: rgba(210, 153, 34, 0.12);
+  border-radius: 999px;
+  padding: 1px 5px;
+  white-space: nowrap;
 }
 .kb-card-dragging {
   opacity: 0.35;
@@ -959,6 +1034,13 @@ body[data-page="kanban"] main {
 }
 .kb-list-row-active {
   box-shadow: inset 2px 0 0 var(--kb-live);
+}
+.kb-list-row-queued {
+  background: rgba(210, 153, 34, 0.05);
+  box-shadow: inset 2px 0 0 var(--yellow);
+}
+.kb-list-row-queued:hover {
+  background: rgba(210, 153, 34, 0.09);
 }
 .kb-list-id {
   flex: 0 0 58px;
@@ -1172,6 +1254,10 @@ body[data-page="kanban"] main {
 .kb-dot-idle {
   background: var(--kb-idle);
 }
+/* Static: a queued dot must not pulse like a running one. */
+.kb-dot-queued {
+  background: var(--yellow);
+}
 .kb-spinner {
   width: 12px;
   height: 12px;
@@ -1360,6 +1446,9 @@ body[data-page="kanban"] main {
   color: var(--kb-idle);
 }
 .kb-prop-status-warn {
+  color: var(--yellow);
+}
+.kb-prop-status-queued {
   color: var(--yellow);
 }
 .kb-prop-status-good {
@@ -2847,6 +2936,13 @@ body[data-page="kanban"] main {
 .kb-card-active:hover {
   background: rgba(63, 185, 80, 0.035);
   border-color: rgba(63, 185, 80, 0.7);
+}
+.kb-card-queued {
+  background: rgba(210, 153, 34, 0.04);
+}
+.kb-card-queued:hover {
+  background: rgba(210, 153, 34, 0.04);
+  border-color: rgba(210, 153, 34, 0.7);
 }
 .kb-card-overlay {
   background: var(--card);

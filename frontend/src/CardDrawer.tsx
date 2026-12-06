@@ -48,8 +48,10 @@ import {
   fmtBytes,
   fmtRelative,
   isActiveHighLevel,
+  isCardLive,
   isImageAttachment,
   isNodeLive,
+  isQueued,
   isRunLive,
   parseTs,
   reportLinkTarget,
@@ -255,10 +257,11 @@ export function CardDrawer({
   const cardQuery = useQuery({
     queryKey: queryKeys.card(cardId),
     queryFn: ({ signal }) => getCard(cardId, signal),
-    refetchInterval: (query) => (isActiveHighLevel(query.state.data?.card.active ?? null) ? 2_000 : 30_000),
+    refetchInterval: (query) => (isCardLive(query.state.data?.card.active ?? null) ? 2_000 : 30_000),
   });
 
   const active = isActiveHighLevel(cardQuery.data?.card.active ?? null);
+  const queued = isQueued(cardQuery.data?.card.active ?? null);
 
   // Report availability drives the drawer's "📊 Report" action and comment links.
   const reportSummaryQuery = useQuery({
@@ -447,12 +450,18 @@ export function CardDrawer({
             <div className="kb-drawer-meta">
               <span className="kb-mono">#{card ? cardRef(card) : cardId}</span>
               {card ? <span>{card.list_name}</span> : null}
-              {active ? (
+              {active || queued ? (
                 <span
-                  className="kb-live-pill"
+                  className={`kb-live-pill${queued && !active ? " kb-live-pill-queued" : ""}`}
                   title={activeFlagLabel(card?.active ?? null).title}
                 >
-                  <Spinner label={activeFlagLabel(card?.active ?? null).title} />
+                  {active ? (
+                    <Spinner label={activeFlagLabel(card?.active ?? null).title} />
+                  ) : (
+                    <>
+                      <StatusDot tone="queued" /> queued
+                    </>
+                  )}
                 </span>
               ) : null}
             </div>
@@ -461,6 +470,7 @@ export function CardDrawer({
               <CardProperties
                 card={card}
                 active={active}
+                queued={queued}
                 columns={columns}
                 onMove={onMove}
                 movePending={movePending}
@@ -526,6 +536,7 @@ export function CardDrawer({
                   key={card.id}
                   card={card}
                   active={active}
+                  queued={queued}
                   onEdit={onEdit}
                   editPending={editPending}
                   onUpload={onUpload}
@@ -619,18 +630,26 @@ export function CardDrawer({
 function CardProperties({
   card,
   active,
+  queued,
   columns,
   onMove,
   movePending,
 }: {
   card: CardDetail;
   active: boolean;
+  queued: boolean;
   columns: BoardColumn[];
   onMove: (cardId: string, listId: string) => void;
   movePending: boolean;
 }) {
-  const status = active ? activeFlagLabel(card.active ?? null).title : card.done ? "Done" : "Idle";
-  const statusTone = active ? "live" : card.done ? "ok" : "idle";
+  const status = active
+    ? activeFlagLabel(card.active ?? null).title
+    : queued
+      ? "Queued"
+      : card.done
+        ? "Done"
+        : "Idle";
+  const statusTone = active ? "live" : queued ? "queued" : card.done ? "ok" : "idle";
   const workspace = card.workspace;
   const session = card.session_id ?? (card.has_session ? "attached" : null);
 
@@ -711,6 +730,7 @@ function CardProperties({
 function DetailsTab({
   card,
   active,
+  queued,
   onEdit,
   editPending,
   onUpload,
@@ -719,6 +739,7 @@ function DetailsTab({
 }: {
   card: CardDetail;
   active: boolean;
+  queued: boolean;
   onEdit: (
     cardId: string,
     patch: { title?: string; description?: string },
@@ -901,7 +922,13 @@ function DetailsTab({
         <div>
           <span className="kb-fact-label">Status</span>
           <div className="kb-fact-value">
-            {active ? activeFlagLabel(card.active ?? null).title : card.done ? "Done" : "Idle"}
+            {active
+              ? activeFlagLabel(card.active ?? null).title
+              : queued
+                ? "Queued"
+                : card.done
+                  ? "Done"
+                  : "Idle"}
           </div>
         </div>
       </section>

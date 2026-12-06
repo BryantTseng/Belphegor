@@ -8,10 +8,25 @@ export function isActiveHighLevel(active: ActiveRun): boolean {
   return active === "run" || active === "plan" || active === "audit";
 }
 
+/** A run is waiting for a free slot: visible, but not actually executing. */
+export function isQueued(active: ActiveRun): boolean {
+  return active === "queued";
+}
+
+/**
+ * UI-only liveness: a card is "live" when a run is executing or queued. Deliberately
+ * separate from `isActiveHighLevel`, which drives counts, the sidebar dot, the
+ * "Running" facet, spinners and poll cadence and must stay running-only.
+ */
+export function isCardLive(active: ActiveRun): boolean {
+  return isActiveHighLevel(active) || isQueued(active);
+}
+
 /** Human label + tooltip for a live run kind (spinner-only badges ignore `text`). */
 export function activeFlagLabel(active: ActiveRun): { title: string; text: string } {
   if (active === "audit") return { title: "Auditing", text: "auditing" };
   if (active === "plan") return { title: "Planning", text: "planning" };
+  if (active === "queued") return { title: "Queued", text: "queued" };
   return { title: "Running", text: "running" };
 }
 

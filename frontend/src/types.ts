@@ -1,7 +1,7 @@
 // API contract types for the /api/kanban/* endpoints.
 // The backend integrator exposes exactly this shape.
 
-export type ActiveRun = "run" | "plan" | "audit" | null;
+export type ActiveRun = "run" | "plan" | "audit" | "queued" | null;
 
 /** Board vs. grouped list presentation in the /kanban shell. */
 export type BoardViewMode = "board" | "list";
@@ -118,6 +118,8 @@ export interface BoardData {
   labels?: CardLabel[];
   /** Agent trigger label configured for this board, shown in the create picker. */
   trigger_label?: string | null;
+  /** Bundle identity of the JS this tab loaded; injected by the bridge on each response. */
+  build_id?: string;
 }
 
 export interface BoardsResponse {
