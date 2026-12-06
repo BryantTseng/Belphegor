@@ -10,7 +10,7 @@ import type {
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { Card, CardLabel } from "../types";
-import { activeFlagLabel, cardDescriptionText, cardRef, isActiveHighLevel } from "../utils";
+import { activeFlagLabel, cardDescriptionText, cardRef, isActiveHighLevel, isQueued } from "../utils";
 import { LabelChip } from "./Shared";
 
 const SYNTHETIC_LABEL_RE = /^(model|session|access):/i;
@@ -67,6 +67,7 @@ export function CardTileView({
   const checklistDone = card.checklist_done ?? null;
   const commentCount = card.comment_count ?? 0;
   const active = isActiveHighLevel(card.active ?? null);
+  const queued = isQueued(card.active ?? null);
   const activeFlag = activeFlagLabel(card.active ?? null);
   const ref = cardRef(card);
   const description = cardDescriptionText(card.description);
@@ -102,9 +103,9 @@ export function CardTileView({
     <article
       ref={nodeRef}
       style={style}
-      className={`kb-card${active ? " kb-card-active" : ""}${overlay ? " kb-card-overlay" : ""}${
-        dragging ? " kb-card-dragging" : ""
-      }`}
+      className={`kb-card${active ? " kb-card-active" : ""}${queued ? " kb-card-queued" : ""}${
+        overlay ? " kb-card-overlay" : ""
+      }${dragging ? " kb-card-dragging" : ""}`}
       role={overlay ? undefined : "button"}
       tabIndex={overlay ? undefined : 0}
       aria-roledescription={overlay ? undefined : "draggable card"}
@@ -120,6 +121,11 @@ export function CardTileView({
           ))}
         </div>
         <div className="kb-card-indicators">
+          {queued ? (
+            <span className="kb-card-queued-badge" title="Queued">
+              queued
+            </span>
+          ) : null}
           <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
             #{ref}
           </span>

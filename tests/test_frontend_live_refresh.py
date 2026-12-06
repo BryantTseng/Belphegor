@@ -24,11 +24,29 @@ from provider_test_helpers import ROOT  # noqa: E402  (sys.path bootstrap)
 
 MAIN = ROOT / "frontend" / "src" / "main.tsx"
 BUNDLE = ROOT / "console" / "static" / "kanban" / "app.js"
+UTILS = ROOT / "frontend" / "src" / "utils.ts"
 
 # Tolerate ``refetchOnWindowFocus: false`` and ``refetchOnWindowFocus:false``.
 _DISABLED_FOCUS_REFETCH = re.compile(r"refetchOnWindowFocus\s*:\s*false")
 
 _COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+
+# `isActiveHighLevel` is the "actually executing" predicate; planning runs must
+# count as live or a planning card looks parked. `queued` is deliberately NOT
+# part of it (see `isCardLive`).
+_ACTIVE_HIGH_LEVEL_RE = re.compile(
+    r"export function isActiveHighLevel\([^)]*\)[^{]*\{(?P<body>.*?)\n\}",
+    re.DOTALL,
+)
+
+# Minified bundle shape: `l==="run"||l==="plan"||l==="audit"` (order/name may
+# vary slightly between terser runs).
+_PLAN_LIVENESS_BUNDLE_RE = re.compile(
+    r'===\s*"run".{0,80}===\s*"plan".{0,80}===\s*"audit"'
+    r'|===\s*"run".{0,80}===\s*"audit".{0,80}===\s*"plan"',
+    re.DOTALL,
+)
+
 
 
 class TestFrontendLiveRefresh(unittest.TestCase):
@@ -51,6 +69,35 @@ class TestFrontendLiveRefresh(unittest.TestCase):
         self.assertTrue(
             any("focus" in comment.lower() for comment in comments),
             f"{MAIN.name} lost the comment explaining focus/visibility catch-up",
+        )
+
+    def test_source_treats_planning_runs_as_active_high_level(self) -> None:
+        source = UTILS.read_text(encoding="utf-8")
+        match = _ACTIVE_HIGH_LEVEL_RE.search(source)
+        self.assertIsNotNone(
+            match,
+            f"{UTILS.name} lost the isActiveHighLevel() declaration",
+        )
+        body = match.group("body")  # type: ignore[union-attr]
+        self.assertIn(
+            '"plan"',
+            body,
+            f"{UTILS.name} isActiveHighLevel() dropped plan runs, so a planning "
+            "card no longer renders as live",
+        )
+        self.assertNotIn(
+            '"queued"',
+            body,
+            f"{UTILS.name} isActiveHighLevel() must stay run|plan|audit only; "
+            "queued liveness belongs in isCardLive()",
+        )
+
+    def test_committed_bundle_is_rebuilt_for_plan_liveness(self) -> None:
+        bundle = BUNDLE.read_text(encoding="utf-8")
+        self.assertIsNotNone(
+            _PLAN_LIVENESS_BUNDLE_RE.search(bundle),
+            f"{BUNDLE.name} does not treat plan as active in the committed "
+            "bundle; rebuild the frontend bundle",
         )
 
     def test_committed_bundle_is_rebuilt_for_focus_refetch(self) -> None:
