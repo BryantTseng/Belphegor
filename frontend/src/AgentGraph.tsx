@@ -218,8 +218,18 @@ export function AgentGraph(props: {
   className?: string;
   previewId?: string | null;
   onHover?: GraphHover;
+  onExpandedChange?: (expanded: boolean) => void;
 }) {
-  const { nodes, selectedId, onSelect, now, className, previewId = null, onHover } = props;
+  const {
+    nodes,
+    selectedId,
+    onSelect,
+    now,
+    className,
+    previewId = null,
+    onHover,
+    onExpandedChange,
+  } = props;
 
   const signature = graphTopologySignature(nodes);
   // Layout depends only on topology; label-only polling rerenders below.
@@ -285,6 +295,12 @@ export function AgentGraph(props: {
   }, [expanded, layout.nodes.length]);
 
   useEscape(expanded, () => setExpanded(false));
+
+  // Report overlay state so the drawer can clamp previews to the viewport and
+  // allow previewing the pinned node while expanded.
+  useEffect(() => {
+    onExpandedChange?.(expanded);
+  }, [expanded, onExpandedChange]);
 
   // Cmd/Ctrl+K opens BoardPage's command palette; dismiss the overlay so it is
   // not opened invisibly beneath it. BoardPage must still receive the key.
@@ -404,8 +420,9 @@ export function AgentGraph(props: {
                   layout={layout}
                   latest={latest}
                   selectedId={selectedId}
-                  previewId={null}
+                  previewId={previewId}
                   onSelect={selectExpanded}
+                  onHover={onHover}
                   now={now}
                   scale={expandedScale}
                 />

@@ -21,6 +21,8 @@ interface Props {
   onPointerLeave?: () => void;
   /** Reports the popover's own rect so the drawer can keep it open across the gap. */
   onRectChange?: (rect: DOMRect | null) => void;
+  /** Render above the expanded graph overlay (z-index 1300). */
+  elevated?: boolean;
 }
 
 /**
@@ -36,6 +38,7 @@ export function TranscriptPopover({
   onPointerEnter,
   onPointerLeave,
   onRectChange,
+  elevated = false,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(0);
@@ -105,7 +108,7 @@ export function TranscriptPopover({
   return createPortal(
     <div
       ref={ref}
-      className="kb-transcript-popover"
+      className={`kb-transcript-popover${elevated ? " kb-transcript-popover-elevated" : ""}`}
       role="region"
       aria-label={`Live preview for ${label} (${node.id})`}
       data-side={placement.side}
