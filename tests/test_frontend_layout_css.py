@@ -26,19 +26,23 @@ _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 
 
 def _canonical_selector(selector: str) -> str:
-    """Drop whitespace and quotes so source and minified bundle agree."""
-    return re.sub(r"\s+", "", selector).replace('"', "").replace("'", "")
+    """Normalize whitespace and quotes so source and minified bundle agree."""
+    collapsed = re.sub(r"\s+", " ", selector).strip()
+    return collapsed.replace('"', "").replace("'", "")
 
 
 def _selector_matches(selector: str, wanted: str) -> bool:
     """Match a selector-list member, including a scoped form of the target.
 
-    ``body[data-page="kanban"] .kb-board-shell`` and the plain
-    ``.kb-board-shell`` should both resolve to the same element's rule, so the
-    canonical member may end with the canonical target.
+    The whole member may equal the target, or its final compound selector may
+    (``body[data-page="kanban"] .kb-board-shell`` matches ``.kb-board-shell``).
+    Comparing only the final compound avoids accidental suffix matches such as
+    ``.kb-column-body`` matching ``.kb-column``.
     """
     canonical = _canonical_selector(selector)
-    return canonical == wanted or canonical.endswith(wanted)
+    if canonical == wanted:
+        return True
+    return canonical.split(" ")[-1] == wanted
 
 
 def _rule_bodies(css: str, selector: str) -> list[str]:
@@ -106,6 +110,7 @@ class TestKanbanNonScrollingLayout(unittest.TestCase):
         for path in (BOARD_CSS, BUNDLE_CSS):
             with self.subTest(css=path.name):
                 body = _rule_body(path.read_text(encoding="utf-8"), 'body[data-page="kanban"] .wrap')
+                self.assertIn("display:grid", body, f"{path.name} .wrap must be a grid container")
                 self.assertTrue(
                     _has_decl(body, "height:100%"),
                     f"{path.name} .wrap must fill the locked body",
@@ -122,6 +127,7 @@ class TestKanbanNonScrollingLayout(unittest.TestCase):
         for path in (BOARD_CSS, BUNDLE_CSS):
             with self.subTest(css=path.name):
                 body = _rule_body(path.read_text(encoding="utf-8"), 'body[data-page="kanban"] main')
+                self.assertIn("display:grid", body, f"{path.name} main must be a grid container")
                 self.assertIn("min-height:0", body, f"{path.name} main must be shrinkable")
                 self.assertIn("overflow:hidden", body, f"{path.name} main must not scroll itself")
 
@@ -156,9 +162,9 @@ class TestKanbanNonScrollingLayout(unittest.TestCase):
         for path in (BOARD_CSS, BUNDLE_CSS):
             with self.subTest(css=path.name):
                 body = _rule_body(path.read_text(encoding="utf-8"), ".kb-shell-main")
+                self.assertIn("display:flex", body, f"{path.name} .kb-shell-main must be a flex container")
                 self.assertIn("min-height:0", body, f"{path.name} .kb-shell-main must be shrinkable")
                 self.assertIn("overflow:hidden", body, f"{path.name} .kb-shell-main must clip overflow")
-                self.assertIn("flex", body, f"{path.name} .kb-shell-main must be a flex container")
                 self.assertIn(
                     "flex-direction:column",
                     body,
@@ -170,8 +176,9 @@ class TestKanbanNonScrollingLayout(unittest.TestCase):
             css = path.read_text(encoding="utf-8")
             with self.subTest(css=path.name):
                 body = _rule_body(css, ".kb-columns")
-                self.assertTrue(
-                    "overflow:auto" in body or "overflow-y:auto" in body,
+                self.assertIn(
+                    "overflow:auto",
+                    body,
                     f"{path.name} .kb-columns must provide the single vertical scroll",
                 )
                 self.assertIn("min-height:0", body, f"{path.name} .kb-columns must be shrinkable")
@@ -188,22 +195,30 @@ class TestKanbanNonScrollingLayout(unittest.TestCase):
             with self.subTest(css=path.name):
                 body = _all_rule_bodies(path.read_text(encoding="utf-8"), ".kb-column")
                 self.assertNotIn("max-height", body, f"{path.name} .kb-column still caps its height")
+                for declaration in ("overflow-y:auto", "overflow-y:scroll", "overflow:auto"):
+                    self.assertNotIn(
+                        declaration,
+                        body,
+                        f"{path.name} .kb-column must not scroll on its own ({declaration})",
+                    )
 
     def test_kb_column_body_does_not_scroll_on_its_own(self) -> None:
         for path in (BOARD_CSS, BUNDLE_CSS):
             with self.subTest(css=path.name):
                 body = _all_rule_bodies(path.read_text(encoding="utf-8"), ".kb-column-body")
-                self.assertNotIn(
-                    "overflow-y:auto",
-                    body,
-                    f"{path.name} .kb-column-body still scrolls per column",
-                )
+                for declaration in ("overflow-y:auto", "overflow-y:scroll"):
+                    self.assertNotIn(
+                        declaration,
+                        body,
+                        f"{path.name} .kb-column-body still scrolls per column ({declaration})",
+                    )
 
     def test_kb_list_scrolls_within_the_board(self) -> None:
         for path in (BOARD_CSS, BUNDLE_CSS):
             with self.subTest(css=path.name):
                 body = _rule_body(path.read_text(encoding="utf-8"), ".kb-list")
                 self.assertIn("overflow-y:auto", body, f"{path.name} .kb-list must scroll")
+                self.assertIn("flex:11auto", body, f"{path.name} .kb-list must flex to fill its row")
                 self.assertIn("min-height:0", body, f"{path.name} .kb-list must be shrinkable")
 
     def test_kb_sidebar_has_no_viewport_calc(self) -> None:

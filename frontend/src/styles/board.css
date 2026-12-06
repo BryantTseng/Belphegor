@@ -12,12 +12,14 @@ body[data-page="kanban"] {
   overflow: hidden;
 }
 body[data-page="kanban"] .wrap {
+  display: grid;
   max-width: none;
   height: 100%;
   min-height: 0;
   grid-template-rows: auto minmax(0, 1fr);
 }
 body[data-page="kanban"] main {
+  display: grid;
   gap: 14px;
   min-height: 0;
   overflow: hidden;
@@ -64,6 +66,16 @@ body[data-page="kanban"] #board-root {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+/* Auto-height edge states (error/empty) are direct children of the flex column,
+ * below `overflow: hidden`; let them shrink and scroll instead of clipping.
+ * Scoped to direct children so drawer/modal `.kb-error` and per-column
+ * `.kb-empty` keep their own layout. */
+.kb-shell-main > .kb-error,
+.kb-shell-main > .kb-empty {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 .kb-mono {
   font-family: var(--mono);
