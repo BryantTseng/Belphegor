@@ -107,6 +107,15 @@ def _worker(task_id: str, q: queue.Queue) -> None:
             handler(task_id)
         except Exception:
             log.exception("task %s: handling failed", task_id)
+        finally:
+            # Close the ~5s idle-poll window: a drained queue means the worker
+            # is about to exit, so drop the entry now instead of after another
+            # timeout. A follow-up enqueue either reuses this queue (between
+            # `handler()` returning and this check) or starts a fresh worker.
+            with _qlock:
+                if q.empty():
+                    del _queues[task_id]
+                    return
 
 
 def enqueue(task_id: str) -> None:
@@ -124,3 +133,10 @@ def enqueue(task_id: str) -> None:
 def is_busy(task_id: str) -> bool:
     with _qlock:
         return task_id in _queues
+
+
+def queued_ids() -> set[str]:
+    """Return task ids waiting in a queue (i.e. not yet running a slot)."""
+    active = runtime.active_jobs()
+    with _qlock:
+        return {task_id for task_id in _queues if task_id not in active}

@@ -850,7 +850,16 @@ class PlankaBoard(BoardProvider):
         parsed = urllib.parse.urlparse(raw_url or "")
         if not parsed.path:
             return ""
-        url = f"{self._internal_root}{parsed.path}"
+        # The public URL may be mounted under a path prefix (e.g. ``/board``), but the
+        # internal Planka origin serves attachments at the root. Strip that prefix so we
+        # do not request ``/board/attachments/...`` from the internal host (HTTP 404).
+        prefix = urllib.parse.urlparse(self.base_url).path.rstrip("/")
+        path = parsed.path
+        if prefix and (path == prefix or path.startswith(prefix + "/")):
+            path = path[len(prefix):]
+        if not path:
+            return ""
+        url = f"{self._internal_root}{path}"
         if parsed.query:
             url += f"?{parsed.query}"
         return url
