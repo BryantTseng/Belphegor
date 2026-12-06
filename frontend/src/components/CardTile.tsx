@@ -65,6 +65,7 @@ export function CardTileView({
   const labels = visibleLabels(card.labels);
   const checklistTotal = card.checklist_total ?? card.checklist_count ?? null;
   const checklistDone = card.checklist_done ?? null;
+  const commentCount = card.comment_count ?? 0;
   const active = isActiveHighLevel(card.active ?? null);
   const activeFlag = activeFlagLabel(card.active ?? null);
   const ref = cardRef(card);
@@ -141,6 +142,12 @@ export function CardTileView({
             {checklistTotal}
           </span>
         ) : null}
+        <span
+          className="kb-card-meta"
+          title={`${commentCount} comment${commentCount === 1 ? "" : "s"}`}
+        >
+          💬 {commentCount}
+        </span>
         {sessionTail ? (
           <span className="kb-card-meta kb-card-session kb-mono" title={card.session_id ?? undefined}>
             ⌁ {sessionTail}

@@ -50,6 +50,8 @@ export interface Card {
   checklist_total?: number;
   checklist_done?: number;
   checklist_count?: number;
+  /** Total comments on the card, including bot/agent replies. */
+  comment_count?: number;
   branch?: string | null;
 }
 

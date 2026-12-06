@@ -50,6 +50,7 @@ def _bundle() -> dict:
                     "description": "Body\n\n<!-- agy-session:sess-1 -->",
                     "listId": "l1",
                     "position": 65536,
+                    "commentsTotal": 3,
                 },
                 {"id": "c2", "name": "Gone", "description": "", "listId": "l9", "position": 1},
             ],
@@ -82,6 +83,7 @@ class TestPlankaBoardSnapshot(unittest.TestCase):
         self.assertFalse(card["done"])
         self.assertTrue(card["has_session"])
         self.assertEqual(card["session_id"], "sess-1")
+        self.assertEqual(card["comment_count"], 3)
         self.assertEqual(card["labels"], [{"id": "lb1", "title": "agy", "color": "lagoon-blue"}])
         self.assertEqual(snap["labels"], [{"id": "lb1", "title": "agy", "color": "lagoon-blue"}])
 
@@ -128,6 +130,7 @@ class TestPlankaCardDetail(unittest.TestCase):
                     "name": "Fix it",
                     "description": "Body\n\n<!-- agy-session:sess-1 -->",
                     "position": 65536,
+                    "commentsTotal": 3,
                 },
                 "included": {
                     "cardLabels": [{"cardId": "c1", "labelId": "lb1"}],
@@ -172,6 +175,7 @@ class TestPlankaCardDetail(unittest.TestCase):
         card = detail["card"]
         self.assertEqual(card["session_id"], "sess-1")
         self.assertEqual(card["list_name"], "To-Do")
+        self.assertEqual(card["comment_count"], 3)
         self.assertEqual(card["labels"][0]["title"], "agy")
         self.assertEqual(detail["session_id"], "sess-1")
         self.assertEqual(card["body_html"], "<p>Body</p>")

@@ -1022,6 +1022,7 @@ class PlankaBoard(BoardProvider):
             "id": card_id,
             "title": card.get("name") or "",
             "description": description,
+            "comment_count": int(card.get("commentsTotal") or 0),
             "list_id": str(card.get("listId") or ""),
             "list_name": list_name,
             "position": card.get("position"),
