@@ -927,6 +927,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, {"ok": True, "attachment": attachment})
         if path in (
             "/api/kanban/cards",
+            "/api/kanban/edit",
             "/api/kanban/move",
             "/api/kanban/comments",
             "/api/kanban/stop",
@@ -958,6 +959,26 @@ class Handler(BaseHTTPRequestHandler):
                         description=str(data.get("description") or ""),
                         labels=labels,
                     )
+                elif path == "/api/kanban/edit":
+                    card_id = str(data.get("card_id") or "").strip()
+                    if not card_id:
+                        raise ValueError("card_id is required")
+                    fields: dict[str, str] = {}
+                    for name in ("title", "description"):
+                        if name not in data:
+                            continue
+                        value = data[name]
+                        # ``bool`` is not a ``str``, so explicit ``isinstance``
+                        # rejects booleans (and numbers/null) with a clear error.
+                        if not isinstance(value, str):
+                            raise ValueError(f"{name} must be a string")
+                        fields[name] = value
+                    if not fields:
+                        raise ValueError("title or description is required")
+                    result = kanban.edit_card(card_id, **fields)
+                    if not isinstance(result, dict):
+                        result = {}
+                    return self._send_json(200, {"ok": True, **result})
                 elif path == "/api/kanban/move":
                     card_id = str(data.get("card_id") or "").strip()
                     list_id = str(data.get("list_id") or "").strip()

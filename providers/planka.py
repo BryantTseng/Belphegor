@@ -19,6 +19,7 @@ import json
 import logging
 import mimetypes
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -33,6 +34,10 @@ log = logging.getLogger("bridge.planka")
 
 PLANKA_EVENTS = ["cardCreate", "cardUpdate", "cardLabelCreate", "cardLabelDelete", "commentCreate"]
 SESSION_TAG_RE = re.compile(r"\n*<!--\s*(?:agy|claude|opencode|kanban)-session:([A-Za-z0-9._-]+)\s*-->\s*$")
+SESSION_TAG_ANYWHERE_RE = re.compile(r"<!--\s*(?:agy|claude|opencode|kanban)-session:[A-Za-z0-9._-]+\s*-->")
+# How long an edit's own cardUpdate webhook is ignored (covers delivery delay,
+# including the admin-key fallback where the doer is not the bot user).
+SUPPRESSED_UPDATE_TTL_SECONDS = 10.0
 
 # Map bridge hex colors to Planka v2 Label.COLORS
 HEX_TO_PLANKA_COLOR = {
@@ -189,6 +194,8 @@ class PlankaBoard(BoardProvider):
         self._bot_user_id: str | None = None
         self._self_username: str | None = None
         self._self_username_resolved = False
+        self._suppressed_updates: dict[str, list[float]] = {}
+        self._suppressed_updates_lock = threading.Lock()
 
     @classmethod
     def from_env(cls, env: dict[str, str]) -> "PlankaBoard":
@@ -228,6 +235,43 @@ class PlankaBoard(BoardProvider):
                 if e.code < 500 or attempt == 3:
                     raise
                 time.sleep(0.5 * 2**attempt)
+
+    def _mark_update_suppressed(self, task_id: str) -> None:
+        """Remember that the next cardUpdate webhook for this card is our own."""
+        now = time.monotonic()
+        tid = str(task_id)
+        with self._suppressed_updates_lock:
+            for key in list(self._suppressed_updates):
+                fresh = [
+                    ts
+                    for ts in self._suppressed_updates[key]
+                    if now - ts < SUPPRESSED_UPDATE_TTL_SECONDS
+                ]
+                if fresh:
+                    self._suppressed_updates[key] = fresh
+                else:
+                    del self._suppressed_updates[key]
+            self._suppressed_updates.setdefault(tid, []).append(now)
+
+    def _consume_suppressed_update(self, task_id: str) -> bool:
+        """Consume one pending self-edit webhook for this card, if any."""
+        now = time.monotonic()
+        tid = str(task_id)
+        with self._suppressed_updates_lock:
+            stamps = [
+                ts
+                for ts in self._suppressed_updates.get(tid, [])
+                if now - ts < SUPPRESSED_UPDATE_TTL_SECONDS
+            ]
+            if not stamps:
+                self._suppressed_updates.pop(tid, None)
+                return False
+            stamps.pop(0)
+            if stamps:
+                self._suppressed_updates[tid] = stamps
+            else:
+                self._suppressed_updates.pop(tid, None)
+            return True
 
     def _format_bot_text(self, md_text: str) -> str:
         if self.bot_api_key:
@@ -1246,6 +1290,61 @@ class PlankaBoard(BoardProvider):
             log.warning("card %s: moving to list %s failed: %s", tid, lid, e)
             return False
 
+    def edit_card(
+        self,
+        task_id: str,
+        *,
+        title: str | None = None,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        """Edit a card's title/description while preserving its session tag.
+
+        A description edit strips any session tag pasted into the new text and
+        re-appends the card's existing tag exactly once (tag-only when the new
+        body is empty).
+        """
+        tid = str(task_id or "").strip()
+        if not tid:
+            raise ValueError("task_id is required")
+        payload: dict[str, Any] = {}
+        if title is not None:
+            if not isinstance(title, str):
+                raise TypeError("card title must be a string")
+            name = title.strip()
+            if not name:
+                raise ValueError("card title cannot be empty")
+            payload["name"] = name
+        if description is not None:
+            if not isinstance(description, str):
+                raise TypeError("card description must be a string")
+            raw = (self._api("GET", f"/cards/{tid}") or {}).get("item") or {}
+            old = raw.get("description") or ""
+            match = SESSION_TAG_RE.search(old)
+            clean = SESSION_TAG_ANYWHERE_RE.sub("", description).rstrip()
+            if match:
+                tag = match.group(0).strip()
+                payload["description"] = f"{clean}\n\n{tag}" if clean else tag
+            else:
+                payload["description"] = clean
+        if not payload:
+            raise ValueError("title or description is required")
+        # Planka emits a cardUpdate webhook for this PATCH. When the bot key is
+        # set the doer check already filters it; only the admin-key fallback
+        # needs suppression, and marking it otherwise would risk eating a
+        # genuine same-card update inside the TTL if the webhook is lost.
+        if not self.bot_api_key:
+            self._mark_update_suppressed(tid)
+        try:
+            updated = self._api(
+                "PATCH", f"/cards/{tid}", payload, api_key=self.bot_api_key
+            ) or {}
+        except Exception:
+            if not self.bot_api_key:
+                with self._suppressed_updates_lock:
+                    self._suppressed_updates.pop(tid, None)
+            raise
+        return updated.get("item") or {}
+
     def attachment_bytes(
         self, attachment_id: str, max_bytes: int = MAX_ATTACHMENT_BYTES
     ) -> tuple[bytes, str, str] | None:
@@ -1328,8 +1427,10 @@ class PlankaBoard(BoardProvider):
             card_id = item.get("id")
             return WebhookEvent(event_type="task.created", task_id=str(card_id), doer_username=doer) if card_id else None
         if ev == "cardUpdate":
+            card_id = item.get("id")
+            if card_id and self._consume_suppressed_update(str(card_id)):
+                return None
             if self.bot_api_key and doer == self.bot_username:
                 return None
-            card_id = item.get("id")
             return WebhookEvent(event_type="task.updated", task_id=str(card_id), doer_username=doer) if card_id else None
         return None

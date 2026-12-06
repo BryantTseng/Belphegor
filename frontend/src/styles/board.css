@@ -1342,6 +1342,48 @@ body[data-page="kanban"] main {
   gap: 20px;
   max-width: 100%;
 }
+/* Description view/edit block at the top of the Details tab. */
+.kb-description-section {
+  display: grid;
+  gap: 8px;
+}
+.kb-description-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kb-description-body {
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: var(--text);
+  word-break: break-word;
+}
+.kb-description-body .kb-markdown p:last-child {
+  margin-bottom: 0;
+}
+.kb-description-editor {
+  display: grid;
+  gap: 8px;
+}
+.kb-description-editor textarea {
+  width: 100%;
+  max-width: none;
+  min-height: 140px;
+  resize: vertical;
+  font-family: var(--mono);
+  line-height: 1.45;
+}
+.kb-description-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.kb-description-actions .kb-muted {
+  margin-right: auto;
+}
 .kb-label-row {
   display: flex;
   flex-wrap: wrap;
