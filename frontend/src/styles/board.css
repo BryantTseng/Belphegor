@@ -908,6 +908,66 @@ body[data-page="kanban"] main {
   cursor: grabbing;
 }
 
+/* Collapsed card: compact single row (chevron, title, #ref, grip). --------- */
+.kb-card-collapsed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+}
+.kb-card-collapsed .kb-card-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: normal;
+}
+.kb-card-collapsed .kb-card-index {
+  flex: 0 0 auto;
+}
+.kb-card-collapsed .kb-drag-handle {
+  margin-left: 0;
+}
+.kb-card-collapse {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--muted);
+  padding: 1px 3px;
+  line-height: 1;
+  cursor: pointer;
+}
+.kb-card-collapse:hover {
+  color: var(--text);
+  background: var(--hover);
+  border-color: var(--border);
+}
+.kb-card-collapse:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* Column header collapse-all control; shared .kb-btn classes carry the rest. */
+.kb-column-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 6px;
+  line-height: 1;
+}
+/* Chevron points right when collapsed, down when expanded. */
+.kb-chevron {
+  transform: rotate(0deg);
+  transition: transform 120ms ease;
+}
+.kb-chevron-open {
+  transform: rotate(90deg);
+}
+
 /* List view ------------------------------------------------------------- */
 .kb-list {
   display: grid;
@@ -2975,6 +3035,7 @@ body[data-page="kanban"] main {
 @media (prefers-reduced-motion: reduce) {
   .kb-card,
   .kb-card-title,
+  .kb-chevron,
   .kb-column {
     transition: none;
   }

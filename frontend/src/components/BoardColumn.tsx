@@ -1,8 +1,9 @@
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { isCardCollapsed, isDoneColumn, type CollapseOverrides } from "../cardCollapse";
 import { stageKey } from "../stageTone";
 import type { BoardColumn as BoardColumnType, Card } from "../types";
-import { CardTile } from "./CardTile";
+import { CardTile, ChevronIcon } from "./CardTile";
 import { EmptyState } from "./Shared";
 
 interface Props {
@@ -11,6 +12,12 @@ interface Props {
   activeCardId: string | null;
   onOpenCard: (cardId: string) => void;
   onAddCard: (listId: string) => void;
+  /** Per-card collapse overrides keyed by card id (done columns default collapsed). */
+  overrides: CollapseOverrides;
+  /** Toggle one card; the Done flag selects the default state being overridden. */
+  onToggleCard: (cardId: string, doneColumn: boolean) => void;
+  /** Collapse/expand every card currently in the column. */
+  onSetColumn: (cardIds: string[], collapsed: boolean) => void;
   /** Live drop-target flag from the drag loop; falls back to dnd-kit's isOver. */
   isDropTarget?: boolean;
 }
@@ -21,15 +28,20 @@ export function BoardColumn({
   activeCardId,
   onOpenCard,
   onAddCard,
+  overrides,
+  onToggleCard,
+  onSetColumn,
   isDropTarget,
 }: Props) {
   const drop = useDroppable({
     id: `col:${column.id}`,
     data: { type: "column", listId: column.id },
   });
-  const isDone = column.type === "closed" || column.name.trim().toLowerCase() === "done";
+  const isDone = isDoneColumn(column);
   const isOver = isDropTarget ?? drop.isOver;
   const stage = stageKey(column.name, column.type);
+  const allCollapsed =
+    cards.length > 0 && cards.every((card) => isCardCollapsed(card.id, isDone, overrides));
 
   return (
     <section
@@ -43,6 +55,25 @@ export function BoardColumn({
         <span className="kb-count" title="Cards in this column">
           {cards.length}
         </span>
+        {cards.length > 0 ? (
+          <button
+            type="button"
+            className="kb-btn kb-btn-ghost kb-btn-sm kb-column-toggle"
+            onClick={() => onSetColumn(cards.map((card) => card.id), !allCollapsed)}
+            aria-label={
+              allCollapsed
+                ? `Expand cards in ${column.name}`
+                : `Collapse cards in ${column.name}`
+            }
+            title={
+              allCollapsed
+                ? `Expand cards in ${column.name}`
+                : `Collapse cards in ${column.name}`
+            }
+          >
+            <ChevronIcon collapsed={allCollapsed} />
+          </button>
+        ) : null}
         <button
           type="button"
           className="kb-btn kb-btn-ghost kb-btn-sm"
@@ -64,6 +95,8 @@ export function BoardColumn({
                 key={card.id}
                 card={card}
                 onOpen={onOpenCard}
+                collapsed={isCardCollapsed(card.id, isDone, overrides)}
+                onToggleCollapse={() => onToggleCard(card.id, isDone)}
                 dragging={activeCardId === card.id}
               />
             ))
