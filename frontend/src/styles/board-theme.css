@@ -1,0 +1,249 @@
+/* Native /kanban stage theme.
+ *
+ * Loaded after board.css. Visual-only: each pipeline column carries a stable
+ * hue via `data-stage` (see stageTone.ts), cards get a quiet elevation step and
+ * a thin stage rail, and the list view keeps the same stage identity.
+ *
+ * Palette rules: one hue per stage, tint washes at 6-10% alpha, AA-contrast
+ * text, no neon. Interaction states from board.css (live/active indicators,
+ * drop targets, run flags) stay authoritative; where a more specific stage
+ * selector could win, this file restores the existing treatment explicitly.
+ */
+
+/* Stage tokens ----------------------------------------------------------- */
+.kb-board {
+  --kb-stage-backlog: #8b949e;
+  --kb-stage-todo: #79c0ff;
+  --kb-stage-queue: #a78bfa;
+  --kb-stage-planning: #39c5cf;
+  --kb-stage-needs: #d29922;
+  --kb-stage-doing: #3fb950;
+  --kb-stage-auditing: #bc8cff;
+  --kb-stage-done: var(--kb-done);
+  --kb-stage-flagged: #f85149;
+
+  --kb-stage-backlog-soft: rgba(139, 148, 158, 0.08);
+  --kb-stage-todo-soft: rgba(121, 192, 255, 0.08);
+  --kb-stage-queue-soft: rgba(167, 139, 250, 0.09);
+  --kb-stage-planning-soft: rgba(57, 197, 207, 0.08);
+  --kb-stage-needs-soft: rgba(210, 153, 34, 0.08);
+  --kb-stage-doing-soft: rgba(63, 185, 80, 0.08);
+  --kb-stage-auditing-soft: rgba(188, 140, 255, 0.09);
+  --kb-stage-done-soft: rgba(88, 166, 255, 0.08);
+  --kb-stage-flagged-soft: rgba(248, 81, 73, 0.08);
+}
+
+/* Stage resolver: columns, list groups, and list rows inherit the pair. */
+.kb-board [data-stage="backlog"] {
+  --kb-stage: var(--kb-stage-backlog);
+  --kb-stage-soft: var(--kb-stage-backlog-soft);
+}
+.kb-board [data-stage="todo"] {
+  --kb-stage: var(--kb-stage-todo);
+  --kb-stage-soft: var(--kb-stage-todo-soft);
+}
+.kb-board [data-stage="queue"] {
+  --kb-stage: var(--kb-stage-queue);
+  --kb-stage-soft: var(--kb-stage-queue-soft);
+}
+.kb-board [data-stage="planning"] {
+  --kb-stage: var(--kb-stage-planning);
+  --kb-stage-soft: var(--kb-stage-planning-soft);
+}
+.kb-board [data-stage="needs"] {
+  --kb-stage: var(--kb-stage-needs);
+  --kb-stage-soft: var(--kb-stage-needs-soft);
+}
+.kb-board [data-stage="doing"] {
+  --kb-stage: var(--kb-stage-doing);
+  --kb-stage-soft: var(--kb-stage-doing-soft);
+}
+.kb-board [data-stage="auditing"] {
+  --kb-stage: var(--kb-stage-auditing);
+  --kb-stage-soft: var(--kb-stage-auditing-soft);
+}
+.kb-board [data-stage="done"] {
+  --kb-stage: var(--kb-stage-done);
+  --kb-stage-soft: var(--kb-stage-done-soft);
+}
+.kb-board [data-stage="flagged"] {
+  --kb-stage: var(--kb-stage-flagged);
+  --kb-stage-soft: var(--kb-stage-flagged-soft);
+}
+
+/* Columns ---------------------------------------------------------------- */
+.kb-board .kb-column[data-stage] {
+  position: relative;
+  border-color: color-mix(in srgb, var(--kb-stage) 26%, var(--border));
+}
+/* 2px stage rail across the top; drawn above the sticky header. */
+.kb-board .kb-column[data-stage]::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 3;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--kb-stage);
+  pointer-events: none;
+}
+.kb-board .kb-column[data-stage] .kb-column-head {
+  background:
+    linear-gradient(0deg, var(--kb-stage-soft), var(--kb-stage-soft)),
+    var(--card);
+  border-bottom-color: color-mix(in srgb, var(--kb-stage) 30%, var(--border));
+}
+.kb-board .kb-column[data-stage] .kb-column-head h2 {
+  color: color-mix(in srgb, var(--kb-stage) 55%, var(--muted));
+}
+.kb-board .kb-column[data-stage] .kb-count {
+  color: var(--kb-stage);
+  border-color: color-mix(in srgb, var(--kb-stage) 38%, transparent);
+  background: var(--kb-stage-soft);
+}
+/* Drop target stays the loudest state: existing accent frame wins. */
+.kb-board .kb-column[data-stage].kb-column-over {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.kb-board .kb-column[data-stage].kb-column-over .kb-column-head {
+  border-bottom-color: var(--accent);
+}
+
+/* Cards ------------------------------------------------------------------ */
+/* Tint is a background *image* so an active card keeps its green background
+ * color underneath; only the surface gradient and stage rail are added. */
+.kb-board .kb-column[data-stage] .kb-card {
+  background-image:
+    linear-gradient(0deg, var(--kb-stage-soft), var(--kb-stage-soft)),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.022), rgba(0, 0, 0, 0.06));
+  border-color: color-mix(in srgb, var(--kb-stage) 22%, #2a313a);
+  box-shadow:
+    inset 2px 0 0 var(--kb-stage),
+    0 1px 2px rgba(0, 0, 0, 0.28);
+  transition:
+    transform 140ms ease,
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+/* Hover lift skips the active card so its green frame/shadow is untouched. */
+.kb-board .kb-column[data-stage] .kb-card:hover:not([class~="kb-card-active"]) {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--kb-stage) 48%, #3d444d);
+  box-shadow:
+    inset 2px 0 0 var(--kb-stage),
+    0 8px 20px rgba(0, 0, 0, 0.42),
+    0 0 0 1px var(--kb-stage-soft);
+}
+.kb-board .kb-column[data-stage] .kb-card-title {
+  color: #e9f0f7;
+}
+.kb-board .kb-column[data-stage] .kb-card-meta,
+.kb-board .kb-column[data-stage] .kb-card-branch {
+  color: #8d99a6;
+}
+
+/* Top bar ---------------------------------------------------------------- */
+.kb-board .kb-topbar {
+  background:
+    linear-gradient(180deg, rgba(88, 166, 255, 0.055), transparent 62%),
+    var(--card);
+  border-color: #2a313a;
+}
+.kb-board .kb-topbar-name {
+  padding-bottom: 2px;
+  background-image: linear-gradient(90deg, rgba(88, 166, 255, 0.55), rgba(88, 166, 255, 0));
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+  background-size: 100% 1px;
+}
+.kb-board .kb-topbar .kb-board-count {
+  color: var(--accent);
+  border-color: rgba(88, 166, 255, 0.35);
+  background: rgba(88, 166, 255, 0.08);
+}
+.kb-board .kb-new-card {
+  background: linear-gradient(135deg, #1f6feb, #388bfd);
+  border-color: #58a6ff;
+  box-shadow: 0 2px 10px rgba(31, 111, 235, 0.3);
+}
+.kb-board .kb-new-card:hover:not(:disabled) {
+  background: linear-gradient(135deg, #2f81f7, #58a6ff);
+  border-color: #79c0ff;
+  box-shadow: 0 4px 16px rgba(47, 129, 247, 0.4);
+}
+
+/* Sidebar ---------------------------------------------------------------- */
+.kb-board .kb-board-row:hover {
+  background: linear-gradient(90deg, rgba(88, 166, 255, 0.08), rgba(88, 166, 255, 0.02));
+}
+.kb-board .kb-board-row-active {
+  background: linear-gradient(90deg, rgba(88, 166, 255, 0.16), rgba(88, 166, 255, 0.04));
+  border-color: rgba(88, 166, 255, 0.28);
+}
+.kb-board .kb-view-row:hover {
+  background: rgba(88, 166, 255, 0.07);
+  color: var(--text);
+}
+
+/* List view -------------------------------------------------------------- */
+.kb-board .kb-list-group[data-stage] {
+  border-color: color-mix(in srgb, var(--kb-stage) 24%, var(--border));
+}
+.kb-board .kb-list-group[data-stage] .kb-list-group-head {
+  background:
+    linear-gradient(0deg, var(--kb-stage-soft), var(--kb-stage-soft)),
+    var(--card);
+  border-bottom-color: color-mix(in srgb, var(--kb-stage) 30%, var(--border));
+}
+.kb-board .kb-list-group[data-stage] .kb-list-group-head h2::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--kb-stage);
+  box-shadow: 0 0 0 2px var(--kb-stage-soft);
+  vertical-align: 1px;
+}
+.kb-board .kb-list-group[data-stage] .kb-list-group-head .kb-count {
+  color: var(--kb-stage);
+  border-color: color-mix(in srgb, var(--kb-stage) 38%, transparent);
+  background: var(--kb-stage-soft);
+}
+/* Row hover picks up the group hue; an active row keeps its live rail. */
+.kb-board .kb-list-group[data-stage] .kb-list-row:hover:not([class~="kb-list-row-active"]) {
+  background: var(--kb-stage-soft);
+}
+.kb-board .kb-list-group[data-stage] .kb-list-empty {
+  border-left: 2px solid var(--kb-stage-soft);
+}
+
+/* Empty states ----------------------------------------------------------- */
+.kb-board .kb-column[data-stage] .kb-empty {
+  border-color: color-mix(in srgb, var(--kb-stage) 30%, var(--border));
+  background: var(--kb-stage-soft);
+  color: color-mix(in srgb, var(--kb-stage) 35%, var(--muted));
+}
+
+/* Motion ----------------------------------------------------------------- */
+.kb-board .kb-column[data-stage],
+.kb-board .kb-column[data-stage] .kb-column-head,
+.kb-board .kb-list-group[data-stage],
+.kb-board .kb-list-group[data-stage] .kb-list-group-head {
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-board .kb-column[data-stage] .kb-card {
+    transition: none;
+  }
+  .kb-board .kb-column[data-stage] .kb-card:hover:not([class~="kb-card-active"]) {
+    transform: none;
+  }
+}

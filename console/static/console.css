@@ -239,3 +239,323 @@ textarea {
   resize: vertical;
 }
 textarea:focus { outline: none; border-color: var(--accent); }
+
+/* ==========================================================================
+   Per-page accent layer.
+
+   The :root palette above stays the shared base (and is mirrored by
+   page_theme.py for the standalone report/access pages). Everything below is
+   additive: each console page inherits one restrained hue through
+   --page-accent / --page-accent-soft / --page-glow, which then feeds the
+   header edge, active nav, focus rings, cards, tables and state helpers.
+   ========================================================================== */
+
+/* Fallback accent (the shared blue) for documents without data-page. */
+body {
+  --page-accent: var(--accent);
+  --page-accent-soft: rgba(88, 166, 255, 0.10);
+  --page-glow: rgba(88, 166, 255, 0.07);
+}
+
+body[data-page="overview"] {
+  --page-accent: #58a6ff;
+  --page-accent-soft: rgba(88, 166, 255, 0.10);
+  --page-glow: rgba(88, 166, 255, 0.07);
+}
+body[data-page="kanban"] {
+  --page-accent: #39c5cf;
+  --page-accent-soft: rgba(57, 197, 207, 0.10);
+  --page-glow: rgba(57, 197, 207, 0.07);
+}
+body[data-page="boards"] {
+  --page-accent: #a78bfa;
+  --page-accent-soft: rgba(167, 139, 250, 0.10);
+  --page-glow: rgba(167, 139, 250, 0.07);
+}
+body[data-page="tools"] {
+  --page-accent: #2dd4bf;
+  --page-accent-soft: rgba(45, 212, 191, 0.10);
+  --page-glow: rgba(45, 212, 191, 0.06);
+}
+body[data-page="tasks"] {
+  --page-accent: #d29922;
+  --page-accent-soft: rgba(210, 153, 34, 0.10);
+  --page-glow: rgba(210, 153, 34, 0.06);
+}
+body[data-page="settings"] {
+  --page-accent: #3fb950;
+  --page-accent-soft: rgba(63, 185, 80, 0.10);
+  --page-glow: rgba(63, 185, 80, 0.06);
+}
+body[data-page="logs"] {
+  --page-accent: #8b949e;
+  --page-accent-soft: rgba(139, 148, 158, 0.10);
+  --page-glow: rgba(139, 148, 158, 0.05);
+}
+body[data-page="prompts"] {
+  --page-accent: #bc8cff;
+  --page-accent-soft: rgba(188, 140, 255, 0.10);
+  --page-glow: rgba(188, 140, 255, 0.07);
+}
+
+/* Soft accent wash behind the content; intentionally below notice level. */
+body {
+  background:
+    radial-gradient(1000px 480px at 12% -8%, var(--page-glow), transparent 70%),
+    radial-gradient(820px 420px at 100% -12%, var(--page-accent-soft), transparent 66%),
+    var(--bg);
+  background-attachment: fixed;
+}
+
+/* Header: accent edge on top plus a whisper of tinted surface. */
+header {
+  position: relative;
+  background: linear-gradient(180deg, var(--page-accent-soft), transparent 68%), var(--card);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
+}
+header::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  border-radius: 12px 12px 0 0;
+  background: linear-gradient(90deg, var(--page-accent), transparent 72%);
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+/* H1: a small accent bar instead of a second text element. */
+h1 { letter-spacing: -0.01em; }
+h1::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 4px;
+  height: 1.1em;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--page-accent), transparent);
+  box-shadow: 0 0 8px var(--page-glow);
+}
+
+/* Navigation: active page owns the accent; hover stays neutral and calm. */
+.nav a {
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+.nav a:hover {
+  color: var(--text);
+  border-color: var(--page-accent);
+  background: rgba(255, 255, 255, 0.03);
+}
+.nav a.active {
+  color: var(--page-accent);
+  background: var(--page-accent-soft);
+  border-color: var(--page-accent);
+  box-shadow: inset 0 0 0 1px var(--page-accent-soft);
+}
+
+/* Cards: faint surface gradient, accent hairline, restrained hover lift. */
+.card {
+  position: relative;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.022), transparent 42%), var(--card);
+  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+.card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: linear-gradient(90deg, var(--page-accent), transparent 55%);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.card:hover {
+  border-color: rgba(139, 148, 158, 0.55);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+}
+.grid .card:hover {
+  transform: translateY(-2px);
+  border-color: var(--page-accent);
+}
+
+/* Stat values carry the page hue; labels stay quiet. */
+.stat-val {
+  color: var(--page-accent);
+  letter-spacing: -0.01em;
+}
+
+/* Buttons: gradient primary with a soft hover glow; danger stays red. */
+button {
+  transition: border-color 140ms ease, background-color 140ms ease,
+    box-shadow 140ms ease, transform 120ms ease;
+}
+button:hover {
+  border-color: var(--page-accent);
+  box-shadow: 0 0 0 1px var(--page-accent-soft);
+}
+button.primary {
+  background: linear-gradient(180deg, #1f6feb 0%, #58a6ff 100%);
+  border-color: #388bfd;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+button.primary:hover {
+  border-color: #58a6ff;
+  box-shadow: 0 0 0 1px rgba(88, 166, 255, 0.45),
+    0 6px 16px rgba(31, 111, 235, 0.30);
+  filter: brightness(1.05);
+}
+button.primary:active { transform: translateY(1px); }
+button.danger {
+  background: rgba(248, 81, 73, 0.12);
+  border-color: rgba(248, 81, 73, 0.45);
+  color: #ff7b72;
+}
+button.danger:hover {
+  background: rgba(248, 81, 73, 0.20);
+  border-color: rgba(248, 81, 73, 0.70);
+  box-shadow: 0 0 0 1px rgba(248, 81, 73, 0.18);
+}
+button.danger:active { transform: translateY(1px); }
+
+/* Inputs/selects: slight lift on hover, accent ring on focus. */
+input, select, textarea {
+  transition: border-color 140ms ease, box-shadow 140ms ease,
+    background-color 140ms ease;
+}
+input:hover, select:hover, textarea:hover { border-color: #3d444d; }
+input:focus, select:focus, textarea:focus {
+  border-color: var(--page-accent);
+  box-shadow: 0 0 0 3px var(--page-accent-soft);
+}
+input[type="checkbox"] { accent-color: var(--page-accent); }
+.readonly-input:disabled:hover { border-color: var(--border); }
+button:focus-visible,
+.nav a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--page-accent);
+  outline-offset: 2px;
+}
+
+/* Tables: tinted header band, accent row hover, scroll behaviour untouched. */
+.board-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: linear-gradient(var(--page-accent-soft), var(--page-accent-soft)), var(--card);
+}
+.board-table tbody tr { transition: background-color 120ms ease; }
+.board-table tbody tr:hover { background: var(--page-accent-soft); }
+.board-table tbody tr:hover a { color: var(--page-accent); }
+.col-ok, .col-warn { font-weight: 500; }
+
+/* Pills: keep ok/warn meanings, add bad + info for new states. */
+.pill.ok { background: rgba(63, 185, 80, 0.10); }
+.pill.warn { background: rgba(210, 153, 34, 0.10); }
+.pill.bad {
+  color: var(--red);
+  border-color: rgba(248, 81, 73, 0.45);
+  background: rgba(248, 81, 73, 0.10);
+}
+.pill.info {
+  color: var(--page-accent);
+  border-color: var(--page-accent);
+  background: var(--page-accent-soft);
+}
+
+/* Logs: hover and selection get the accent spine. */
+.log-item {
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+.log-item:hover {
+  background: var(--page-accent-soft);
+  box-shadow: inset 2px 0 0 var(--page-accent);
+}
+.log-item.active {
+  background: var(--page-accent-soft);
+  box-shadow: inset 3px 0 0 var(--page-accent);
+}
+.log-item.active .log-meta { color: var(--text); }
+
+/* Prompts: selection mirrors the log list; previews get a quiet accent edge. */
+.prompt-item {
+  transition: background-color 120ms ease, border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+.prompt-item:hover {
+  border-color: var(--border);
+  box-shadow: inset 2px 0 0 var(--page-accent-soft);
+}
+.prompt-item.active {
+  background: var(--page-accent-soft);
+  border-color: var(--page-accent);
+  box-shadow: inset 2px 0 0 var(--page-accent);
+}
+.prompt-preview {
+  border-left: 2px solid var(--page-accent-soft);
+  padding-left: 10px;
+  border-radius: 0 8px 8px 0;
+}
+button.prompt-chip:hover {
+  color: var(--text);
+  border-color: var(--page-accent);
+  background: var(--page-accent-soft);
+}
+
+/* Settings helpers: restrained hierarchy, accents only where they mean state. */
+.settings-note {
+  border-left: 2px solid var(--page-accent-soft);
+  padding-left: 10px;
+}
+.field-help { line-height: 1.45; }
+.restart-badge { background: rgba(210, 153, 34, 0.10); }
+.dirty {
+  border-radius: 4px;
+  box-shadow: inset 2px 0 0 rgba(210, 153, 34, 0.55);
+}
+.dirty .restart-badge { background: rgba(210, 153, 34, 0.18); }
+.secret-badge { background: var(--input); }
+.secret-badge.set { background: rgba(63, 185, 80, 0.10); }
+.secret-row { transition: border-color 140ms ease, background-color 140ms ease; }
+.secret-row:hover { border-color: var(--page-accent); background: var(--page-accent-soft); }
+details.advanced { transition: border-color 140ms ease, background-color 140ms ease; }
+details.advanced[open] {
+  border-color: var(--page-accent);
+  background: rgba(0, 0, 0, 0.18);
+}
+details.advanced summary:hover { color: var(--text); }
+
+/* Inline state: readable text with a colour-coded edge. */
+.hint.err {
+  border-left: 2px solid rgba(248, 81, 73, 0.55);
+  padding-left: 8px;
+}
+.error {
+  background: rgba(248, 81, 73, 0.08);
+  border-left: 2px solid rgba(248, 81, 73, 0.50);
+  border-radius: 4px;
+  padding: 4px 8px;
+}
+
+/* Toasts: state edge + elevation, still just text inside. */
+#toast-float {
+  border-left: 3px solid var(--green);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+#toast-float.err { border-left-color: var(--red); }
+
+/* Motion is decorative here; honour reduced-motion preferences. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  .grid .card:hover { transform: none; }
+  button.primary:active,
+  button.danger:active { transform: none; }
+}

@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BoardPage } from "./BoardPage";
 import { BoardErrorBoundary } from "./components/BoardErrorBoundary";
 import "./styles/board.css";
+import "./styles/board-theme.css";
 
 const queryClient = new QueryClient({
   defaultOptions: {
