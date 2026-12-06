@@ -62,15 +62,14 @@ export function BoardColumn({
             onClick={() => onSetColumn(cards.map((card) => card.id), !allCollapsed)}
             aria-label={
               allCollapsed
-                ? `Expand all cards in ${column.name}`
-                : `Collapse all cards in ${column.name}`
+                ? `Expand cards in ${column.name}`
+                : `Collapse cards in ${column.name}`
             }
             title={
               allCollapsed
-                ? `Expand all cards in ${column.name}`
-                : `Collapse all cards in ${column.name}`
+                ? `Expand cards in ${column.name}`
+                : `Collapse cards in ${column.name}`
             }
-            aria-expanded={!allCollapsed}
           >
             <ChevronIcon collapsed={allCollapsed} />
           </button>

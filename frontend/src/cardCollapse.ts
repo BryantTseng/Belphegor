@@ -76,6 +76,18 @@ export function setColumnOverrides(
   return next;
 }
 
+/** Drop entries that merely restate each card's column default. Returns a NEW map. */
+export function normalizeOverrides(
+  overrides: CollapseOverrides,
+  cards: ReadonlyArray<{ id: string; doneColumn: boolean }>,
+): CollapseOverrides {
+  const next = { ...(overrides ?? {}) };
+  for (const card of cards) {
+    if (next[card.id] === card.doneColumn) delete next[card.id];
+  }
+  return next;
+}
+
 /** Drop entries for ids not in cardIds. Returns a NEW map. */
 export function pruneOverrides(
   overrides: CollapseOverrides,

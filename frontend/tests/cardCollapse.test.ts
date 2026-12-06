@@ -6,6 +6,7 @@ import {
   collapsePrefKey,
   isCardCollapsed,
   isDoneColumn,
+  normalizeOverrides,
   parseOverrides,
   pruneOverrides,
   readOverrides,
@@ -262,4 +263,85 @@ test("moving a card between columns re-applies each column's default", () => {
   const pinned = toggleCardOverride({}, "card-1", false); // explicitly collapsed
   assert.equal(isCardCollapsed("card-1", isDoneColumn(doing), pinned), true);
   assert.equal(isCardCollapsed("card-1", isDoneColumn(done), pinned), true);
+});
+
+test("normalizeOverrides drops values that restate the column default", () => {
+  const cards = [
+    { id: "done-card", doneColumn: true },
+    { id: "doing-card", doneColumn: false },
+  ];
+
+  // true means collapsed, so it is redundant in Done and false is redundant in
+  // any other column: neither is a real disagreement.
+  assert.deepEqual(
+    normalizeOverrides({ "done-card": true, "doing-card": false }, cards),
+    {},
+  );
+  assert.equal(isCardCollapsed("done-card", true, {}), true);
+  assert.equal(isCardCollapsed("doing-card", false, {}), false);
+});
+
+test("normalizeOverrides keeps genuine disagreements with the default", () => {
+  const cards = [
+    { id: "done-card", doneColumn: true },
+    { id: "doing-card", doneColumn: false },
+  ];
+
+  const kept = normalizeOverrides({ "done-card": false, "doing-card": true }, cards);
+
+  assert.deepEqual(kept, { "done-card": false, "doing-card": true });
+  assert.equal(isCardCollapsed("done-card", true, kept), false);
+  assert.equal(isCardCollapsed("doing-card", false, kept), true);
+});
+
+test("normalizeOverrides leaves unknown ids for pruneOverrides to drop", () => {
+  const cards = [{ id: "known", doneColumn: false }];
+
+  const normalized = normalizeOverrides({ known: true, stale: true }, cards);
+
+  // No column context for "stale", so normalization cannot judge it: it stays.
+  assert.deepEqual(normalized, { known: true, stale: true });
+  // Pruning is the step that removes ids the board no longer has.
+  assert.deepEqual(
+    pruneOverrides(
+      normalized,
+      cards.map((card) => card.id),
+    ),
+    { known: true },
+  );
+});
+
+test("normalizeOverrides returns a new map and never mutates the input", () => {
+  const cards = [{ id: "done-card", doneColumn: true }];
+  const overrides = { "done-card": true, orphan: true };
+  Object.freeze(overrides);
+
+  const normalized = normalizeOverrides(overrides, cards);
+
+  assert.notEqual(normalized, overrides);
+  assert.deepEqual(normalized, { orphan: true });
+  assert.deepEqual(overrides, { "done-card": true, orphan: true });
+  // Nothing to remove still yields a fresh object.
+  const untouched = normalizeOverrides({}, cards);
+  assert.deepEqual(untouched, {});
+});
+
+test("expand-all then collapse-all on a Done column stores no overrides", () => {
+  const done = column("Done");
+  const cards = [
+    { id: "card-1", doneColumn: isDoneColumn(done) },
+    { id: "card-2", doneColumn: isDoneColumn(done) },
+  ];
+  const cardIds = cards.map((card) => card.id);
+
+  // "Expand all" disagrees with the Done default, so it is persisted...
+  const expanded = normalizeOverrides(setColumnOverrides({}, cardIds, false), cards);
+  assert.deepEqual(expanded, { "card-1": false, "card-2": false });
+
+  // ...but "Collapse all" only restates the default and stores nothing.
+  const recollapsed = normalizeOverrides(setColumnOverrides(expanded, cardIds, true), cards);
+  assert.deepEqual(recollapsed, {});
+
+  // So a card moved to Doing auto-expands instead of staying pinned collapsed.
+  assert.equal(isCardCollapsed("card-1", false, recollapsed), false);
 });

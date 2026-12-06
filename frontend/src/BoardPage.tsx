@@ -38,6 +38,8 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { CardDrawer } from "./CardDrawer";
 import { nextBuildState } from "./buildWatch";
 import {
+  isDoneColumn,
+  normalizeOverrides,
   pruneOverrides,
   readOverrides,
   setColumnOverrides,
@@ -286,9 +288,23 @@ export function BoardPage() {
    * then persist the pruned map for the active board.
    */
   const commitCollapse = (next: CollapseOverrides) => {
-    const pruned = pruneOverrides(
+    const cards = board?.cards ?? [];
+    const doneByList = new Map(
+      (board?.columns ?? []).map((column) => [column.id, isDoneColumn(column)] as const),
+    );
+    // Column-wide actions would otherwise pin the current default on every card
+    // (collapsing a Done column stores true×N), leaving a moved card stuck. Keep
+    // only genuine disagreements, then drop ids the board no longer has.
+    const normalized = normalizeOverrides(
       next,
-      (board?.cards ?? []).map((card) => card.id),
+      cards.map((card) => ({
+        id: card.id,
+        doneColumn: doneByList.get(card.list_id) ?? false,
+      })),
+    );
+    const pruned = pruneOverrides(
+      normalized,
+      cards.map((card) => card.id),
     );
     setCollapseOverrides(pruned);
     if (effectiveBoardId) writeOverrides(effectiveBoardId, pruned);
