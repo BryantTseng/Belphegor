@@ -86,56 +86,57 @@ export function dropInsertionIndex(
   return Math.max(0, Math.min(raw, Math.max(0, targetLength)));
 }
 
-/**
- * Derive the insertion index from the *live* cache rather than the drag-start
- * snapshot.
- *
- * Cross-column drags leave the card exactly where dnd-kit's sortable preview
- * put it (see `onDragOver`), so the active card already sits in the target
- * list when the drop resolves. Using the snapshot here would treat the move as
- * cross-list and drop one slot above that preview. Reading the live list keeps
- * the same `arrayMove` adjustment as a normal in-place reorder.
- */
-export function liveInsertionIndex(
-  target: DropTarget,
-  cards: Card[],
-  activeId: string,
-  targetLength: number,
-): number {
-  const live = cards.find((card) => card.id === activeId);
-  if (!live) {
-    // Active card missing from the cache: fall back to the resolved target,
-    // which already accounts for the active card's absence.
-    return Math.max(0, Math.min(target.index, Math.max(0, targetLength)));
-  }
-  const liveIndex = cardsInList(cards, live.list_id).findIndex(
-    (card) => card.id === activeId,
-  );
-  return dropInsertionIndex(target, live.list_id, liveIndex, targetLength);
-}
-
-export interface CurrentInsertion {
+export interface PlannedDrop {
   listId: string;
-  /** Number of cards before the active card within its live list. */
+  /** Insertion index among the target list's cards, excluding the active card. */
   index: number;
+  /** Sort key for the final slot, between the neighbouring cards. */
+  position: number;
+  /** True when the drop resolves to the card's existing list + slot. */
+  unchanged: boolean;
 }
 
 /**
- * Report where the active card currently sits in the live cache. The `index`
- * counts the cards before it, which is also the slot it would occupy among the
- * same list with the active card removed — i.e. its "self-over" insertion
- * point.
+ * Resolve a drop to its final placement using the drag-start snapshot.
+ *
+ * Called once on drop (never on hover): `onDragOver` must not re-parent the
+ * active card in the cache, because dnd-kit's `useDerivedTransform` measures the
+ * overlay against the live tree and an oscillating `over` target near a boundary
+ * would setState in a loop until React throws error #185.
+ *
+ * The input array is never mutated. `overId` may be a card id or a
+ * `col:<listId>` column surface; self/unknown ids resolve to `null`.
  */
-export function currentInsertionIndex(
+export function planDrop(
   cards: Card[],
+  overId: string | null | undefined,
   activeId: string,
-): CurrentInsertion | null {
-  const live = cards.find((card) => card.id === activeId);
-  if (!live) return null;
-  const index = cardsInList(cards, live.list_id).findIndex(
+): PlannedDrop | null {
+  const target = resolveDropTarget(overId, cards, activeId);
+  if (!target) return null;
+
+  const active = cards.find((card) => card.id === activeId);
+  if (!active) return null;
+
+  const originalIndex = cardsInList(cards, active.list_id).findIndex(
     (card) => card.id === activeId,
   );
-  return index >= 0 ? { listId: live.list_id, index } : null;
+  const targetCards = cardsInList(cards, target.listId).filter(
+    (card) => card.id !== activeId,
+  );
+  const index = dropInsertionIndex(
+    target,
+    active.list_id,
+    originalIndex,
+    targetCards.length,
+  );
+  const unchanged = active.list_id === target.listId && originalIndex === index;
+  const position = positionBetween(
+    targetCards[index - 1]?.position ?? null,
+    targetCards[index]?.position ?? null,
+  );
+
+  return { listId: target.listId, index, position, unchanged };
 }
 
 /**
