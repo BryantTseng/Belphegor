@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ClipboardEvent, DragEvent, MouseEvent } from "react";
+import type { MouseEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getActivity, getCard, getReportSummary, queryKeys, submitAccess, submitReport } from "./api";
 import type { ActivityNode, BoardColumn, CardComment, CardDetail, Run, UploadResponse } from "./types";
@@ -7,6 +7,8 @@ import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
 import { AgentGraph } from "./AgentGraph";
 import { ReportPanel } from "./components/ReportPanel";
+import { UploadChips } from "./components/UploadChips";
+import { useAttachmentComposer } from "./useAttachmentComposer";
 import { Transcript } from "./Transcript";
 import { TranscriptPopover } from "./TranscriptPopover";
 import { PREVIEW_CLOSE_DELAY_MS, isPointerNearPreview } from "./hoverIntent";
@@ -522,6 +524,8 @@ export function CardDrawer({
                   active={active}
                   onEdit={onEdit}
                   editPending={editPending}
+                  onUpload={onUpload}
+                  uploadPending={uploadPending}
                   notify={notify}
                 />
               ) : null}
@@ -705,6 +709,8 @@ function DetailsTab({
   active,
   onEdit,
   editPending,
+  onUpload,
+  uploadPending,
   notify,
 }: {
   card: CardDetail;
@@ -714,11 +720,34 @@ function DetailsTab({
     patch: { title?: string; description?: string },
   ) => Promise<unknown>;
   editPending: boolean;
+  onUpload: (cardId: string, file: File) => Promise<UploadResponse>;
+  uploadPending: boolean;
   notify: (text: string, error?: boolean) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(card.description ?? "");
   const [editError, setEditError] = useState<string | null>(null);
+  const {
+    textareaRef,
+    fileInputRef,
+    uploads,
+    dragging,
+    busy,
+    onSelect,
+    onPaste,
+    onDragOver,
+    onDragLeave,
+    onDrop,
+    openFilePicker,
+    onFileInputChange,
+  } = useAttachmentComposer({
+    cardId: card.id,
+    value: draft,
+    setValue: setDraft,
+    onUpload,
+    uploadPending,
+    notify,
+  });
 
   // A drawer switch should not carry an in-flight draft onto the next card.
   useEffect(() => {
@@ -742,7 +771,7 @@ function DetailsTab({
   };
 
   const saveDescription = async () => {
-    if (editPending) return;
+    if (editPending || busy) return;
     setEditError(null);
     try {
       await onEdit(card.id, { description: draft.trim() });
@@ -773,12 +802,20 @@ function DetailsTab({
           ) : null}
         </div>
         {editing ? (
-          <div className="kb-description-editor">
+          <div
+            className={`kb-description-editor${dragging ? " kb-description-dragging" : ""}`}
+            onDragOver={onDragOver}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
+          >
             <textarea
+              ref={textareaRef}
               rows={8}
               maxLength={20000}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
+              onSelect={onSelect}
+              onPaste={onPaste}
               onKeyDown={(event) => {
                 if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
                   event.preventDefault();
@@ -788,18 +825,37 @@ function DetailsTab({
               placeholder="Describe the task (Markdown supported)…"
               aria-label="Card description"
             />
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              onChange={onFileInputChange}
+            />
+            <UploadChips uploads={uploads} label="Attachments uploading" />
             {editError ? (
               <div className="kb-field-error" role="alert">
                 {editError}
               </div>
             ) : null}
             <div className="kb-description-actions">
-              <span className="kb-muted kb-small">Ctrl/Cmd+Enter to save</span>
+              <span className="kb-description-tools">
+                <button
+                  type="button"
+                  className="kb-btn kb-btn-ghost kb-btn-sm"
+                  onClick={openFilePicker}
+                  disabled={busy}
+                  title="Attach files (paste or drop also works)"
+                >
+                  Attach
+                </button>
+                <span className="kb-muted kb-small">Ctrl/Cmd+Enter to save</span>
+              </span>
               <button
                 type="button"
                 className="kb-btn kb-btn-ghost kb-btn-sm"
                 onClick={cancelEdit}
-                disabled={editPending}
+                disabled={editPending || busy}
               >
                 Cancel
               </button>
@@ -807,7 +863,7 @@ function DetailsTab({
                 type="button"
                 className="kb-btn kb-btn-primary kb-btn-sm"
                 onClick={() => void saveDescription()}
-                disabled={editPending}
+                disabled={editPending || busy}
               >
                 {editPending ? "Saving…" : "Save"}
               </button>
@@ -869,22 +925,6 @@ function DetailsTab({
   );
 }
 
-interface PendingUpload {
-  key: string;
-  name: string;
-  previewUrl?: string;
-}
-
-/** Markdown that links a freshly uploaded attachment, inserting images inline. */
-function uploadMarkdown(attachment: UploadResponse["attachment"]): string {
-  // Markdown labels can't escape brackets reliably; flatten them instead.
-  const name = attachment.name.replace(/[[\]]/g, "_").trim() || "attachment";
-  const id = encodeURIComponent(attachment.id);
-  return attachment.is_image
-    ? `![${name}](/api/kanban/attachment?id=${id}&inline=1)`
-    : `[${name}](/api/kanban/attachment?id=${id})`;
-}
-
 /** Author initial shown in a comment avatar, or "?" when the name is missing. */
 function commentInitial(author: string | null | undefined): string {
   const name = (author ?? "").trim();
@@ -920,96 +960,27 @@ function CommentsTab({
 }) {
   // Backend keeps comments oldest → newest; the drawer reads newest first.
   const ordered = useMemo(() => [...comments].reverse(), [comments]);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const textRef = useRef(text);
-  const selectionRef = useRef<{ start: number; end: number } | null>(null);
-  const [caret, setCaret] = useState<number | null>(null);
-  const [uploads, setUploads] = useState<PendingUpload[]>([]);
-  const [dragging, setDragging] = useState(false);
-
-  useEffect(() => {
-    textRef.current = text;
-    selectionRef.current = null;
-  }, [text]);
-
-  // Restore the caret after an upload inserts Markdown into the controlled textarea.
-  useEffect(() => {
-    if (caret == null) return;
-    const el = textareaRef.current;
-    if (el) {
-      el.focus();
-      el.setSelectionRange(caret, caret);
-    }
-    setCaret(null);
-  }, [caret, text]);
-
-  const busy = uploadPending || uploads.length > 0;
-
-  const insertMarkdown = (markdown: string) => {
-    const el = textareaRef.current;
-    const current = textRef.current;
-    const selection = selectionRef.current;
-    const focused = el != null && document.activeElement === el;
-    const start = selection?.start ?? (focused && el ? el.selectionStart : current.length);
-    const end = selection?.end ?? (focused && el ? el.selectionEnd : current.length);
-    const before = current.slice(0, start);
-    const after = current.slice(end);
-    const lead = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
-    const trail = after.length > 0 && !after.startsWith("\n") ? "\n" : "";
-    const insert = `${lead}${markdown}${trail}`;
-    const next = `${before}${insert}${after}`;
-    textRef.current = next;
-    selectionRef.current = null;
-    setText(next);
-    setCaret(before.length + insert.length);
-  };
-
-  const handleFiles = async (incoming: FileList | File[] | null) => {
-    const files = incoming ? Array.from(incoming) : [];
-    if (files.length === 0) return;
-    const entries: PendingUpload[] = files.map((file) => ({
-      key: `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`,
-      name: file.name,
-      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-    }));
-    setUploads((prev) => [...prev, ...entries]);
-    // Upload sequentially so each Markdown insertion sees the previous one.
-    for (let index = 0; index < files.length; index += 1) {
-      const entry = entries[index];
-      try {
-        const response = await onUpload(cardId, files[index]);
-        insertMarkdown(uploadMarkdown(response.attachment));
-      } catch (error) {
-        notify(error instanceof Error ? error.message : `Upload failed: ${files[index].name}`, true);
-      } finally {
-        setUploads((prev) => prev.filter((upload) => upload.key !== entry.key));
-        if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
-      }
-    }
-  };
-
-  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const clipboard = event.clipboardData;
-    if (!clipboard) return;
-    const files = Array.from(clipboard.files);
-    if (files.length === 0) {
-      for (const item of Array.from(clipboard.items)) {
-        if (item.kind !== "file") continue;
-        const file = item.getAsFile();
-        if (file) files.push(file);
-      }
-    }
-    if (files.length === 0) return;
-    event.preventDefault();
-    // A mixed clipboard (e.g. a copied caption plus a screenshot) still has text.
-    const pastedText = clipboard.getData("text/plain");
-    if (pastedText) insertMarkdown(pastedText);
-    void handleFiles(files);
-  };
-
-  const isFileDrag = (event: DragEvent<HTMLFormElement>) =>
-    Array.from(event.dataTransfer?.types ?? []).includes("Files");
+  const {
+    textareaRef,
+    fileInputRef,
+    uploads,
+    dragging,
+    busy,
+    onSelect,
+    onPaste,
+    onDragOver,
+    onDragLeave,
+    onDrop,
+    openFilePicker,
+    onFileInputChange,
+  } = useAttachmentComposer({
+    cardId,
+    value: text,
+    setValue: setText,
+    onUpload,
+    uploadPending,
+    notify,
+  });
 
   // Report links open the native panel; access/proceed links act in place.
   const handleBodyClick = (event: MouseEvent<HTMLDivElement>) => {
@@ -1046,21 +1017,9 @@ function CommentsTab({
           if (busy) return;
           onSubmit();
         }}
-        onDragOver={(event) => {
-          if (!isFileDrag(event)) return;
-          event.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={(event) => {
-          if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-          setDragging(false);
-        }}
-        onDrop={(event) => {
-          if (!isFileDrag(event)) return;
-          event.preventDefault();
-          setDragging(false);
-          void handleFiles(event.dataTransfer.files);
-        }}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
       >
         <textarea
           ref={textareaRef}
@@ -1069,12 +1028,7 @@ function CommentsTab({
           maxLength={20000}
           onChange={(e) => setText(e.target.value)}
           onPaste={onPaste}
-          onSelect={(e) => {
-            selectionRef.current = {
-              start: e.currentTarget.selectionStart,
-              end: e.currentTarget.selectionEnd,
-            };
-          }}
+          onSelect={onSelect}
           placeholder="Post a comment as you — this can trigger a run…"
           aria-label="New comment"
         />
@@ -1083,33 +1037,15 @@ function CommentsTab({
           type="file"
           multiple
           hidden
-          onChange={(event) => {
-            const files = event.target.files;
-            if (files && files.length > 0) void handleFiles(files);
-            event.target.value = "";
-          }}
+          onChange={onFileInputChange}
         />
-        {uploads.length > 0 ? (
-          <ul className="kb-upload-list" aria-label="Attachments uploading">
-            {uploads.map((upload) => (
-              <li key={upload.key} className="kb-upload-chip">
-                {upload.previewUrl ? (
-                  <img className="kb-upload-thumb" src={upload.previewUrl} alt="" />
-                ) : (
-                  <span className="kb-upload-icon" aria-hidden="true">📎</span>
-                )}
-                <span className="kb-upload-name" title={upload.name}>{upload.name}</span>
-                <span className="kb-upload-status">uploading…</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
+        <UploadChips uploads={uploads} label="Attachments uploading" />
         <div className="kb-composer-actions">
           <span className="kb-composer-tools">
             <button
               type="button"
               className="kb-btn kb-btn-ghost kb-btn-sm"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={openFilePicker}
               disabled={busy}
               title="Attach files (paste or drop also works)"
             >
