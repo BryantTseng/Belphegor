@@ -1,9 +1,24 @@
 import { useEffect, useRef, useState } from "react";
+import type { ClipboardEvent, DragEvent } from "react";
 import type { BoardColumn, CardLabel } from "../types";
 import { useEscape } from "../hooks";
-import { labelStyle } from "../utils";
+import { collectClipboardFiles, insertMarkdownAt, isFileDrag, labelStyle } from "../utils";
 import { pickableLabels, selectedLabelPayload } from "../labels";
 import type { SelectedLabelPayload } from "../labels";
+import { UploadChips } from "./UploadChips";
+
+interface QueuedFile {
+  key: string;
+  file: File;
+  name: string;
+  previewUrl?: string;
+}
+
+function revokePreviews(files: readonly QueuedFile[]): void {
+  for (const entry of files) {
+    if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+  }
+}
 
 interface Props {
   open: boolean;
@@ -21,6 +36,8 @@ interface Props {
     description: string;
     listId: string;
     labels: SelectedLabelPayload[];
+    /** Images/files queued in the modal; uploaded after the card exists. */
+    files: File[];
   }) => void;
 }
 
@@ -40,11 +57,39 @@ export function NewCardModal({
   const [listId, setListId] = useState(initialListId ?? columns[0]?.id ?? "");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [touched, setTouched] = useState(false);
+  const [files, setFiles] = useState<QueuedFile[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [caret, setCaret] = useState<number | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const filesRef = useRef<QueuedFile[]>(files);
+
+  useEffect(() => {
+    filesRef.current = files;
+  }, [files]);
+
+  // Revoke every preview URL still alive when the modal unmounts.
+  useEffect(() => () => revokePreviews(filesRef.current), []);
 
   useEscape(open, onClose);
 
+  // Restore the caret after a mixed paste inserts text into the controlled textarea.
   useEffect(() => {
+    if (caret == null) return;
+    const el = textareaRef.current;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(caret, caret);
+    }
+    setCaret(null);
+  }, [caret, description]);
+
+  useEffect(() => {
+    // Closing (and reopening) always discards the queued files and previews.
+    revokePreviews(filesRef.current);
+    setFiles((previous) => (previous.length > 0 ? [] : previous));
+    setDragging(false);
     if (!open) return;
     setTitle("");
     setDescription("");
@@ -58,6 +103,45 @@ export function NewCardModal({
   }, [open, initialListId]);
 
   if (!open) return null;
+
+  const addFiles = (incoming: File[]) => {
+    if (incoming.length === 0) return;
+    const queued = incoming.map((file) => ({
+      key: `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`,
+      file,
+      name: file.name,
+      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+    }));
+    setFiles((previous) => [...previous, ...queued]);
+  };
+
+  const removeFile = (key: string) => {
+    const target = files.find((entry) => entry.key === key);
+    if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+    setFiles((previous) => previous.filter((entry) => entry.key !== key));
+  };
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const clipboard = event.clipboardData;
+    if (!clipboard) return;
+    const pastedFiles = collectClipboardFiles(clipboard);
+    if (pastedFiles.length === 0) return;
+    event.preventDefault();
+    // A mixed clipboard (e.g. a copied caption plus a screenshot) still has text.
+    const pastedText = clipboard.getData("text/plain");
+    if (pastedText) {
+      const el = event.currentTarget;
+      const inserted = insertMarkdownAt(
+        description,
+        pastedText,
+        el.selectionStart,
+        el.selectionEnd,
+      );
+      setDescription(inserted.value);
+      setCaret(inserted.caret);
+    }
+    addFiles(pastedFiles);
+  };
 
   const trimmed = title.trim();
   const invalid = touched && !trimmed;
@@ -80,6 +164,7 @@ export function NewCardModal({
       <div className="kb-modal" role="dialog" aria-modal="true" aria-labelledby="kb-new-card-title">
         <h2 id="kb-new-card-title">New card</h2>
         <form
+          className={dragging ? "kb-composer-dragging" : undefined}
           onSubmit={(event) => {
             event.preventDefault();
             setTouched(true);
@@ -89,7 +174,23 @@ export function NewCardModal({
               description: description.trim(),
               listId,
               labels: selectedLabelPayload(labels, selected),
+              files: files.map((entry) => entry.file),
             });
+          }}
+          onDragOver={(event: DragEvent<HTMLFormElement>) => {
+            if (!isFileDrag(event.dataTransfer?.types)) return;
+            event.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={(event) => {
+            if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+            setDragging(false);
+          }}
+          onDrop={(event) => {
+            if (!isFileDrag(event.dataTransfer?.types)) return;
+            event.preventDefault();
+            setDragging(false);
+            addFiles(Array.from(event.dataTransfer.files));
           }}
         >
           <label className="kb-field">
@@ -109,13 +210,51 @@ export function NewCardModal({
           <label className="kb-field">
             <span>Description</span>
             <textarea
+              ref={textareaRef}
               value={description}
               rows={5}
               maxLength={20000}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Optional context for the agent…"
+              onPaste={onPaste}
+              placeholder="Optional context for the agent… (paste or drop images)"
             />
           </label>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(event) => {
+              const chosen = event.target.files;
+              if (chosen && chosen.length > 0) addFiles(Array.from(chosen));
+              event.target.value = "";
+            }}
+          />
+          {files.length > 0 ? (
+            <UploadChips
+              uploads={files.map((entry) => ({
+                key: entry.key,
+                name: entry.name,
+                previewUrl: entry.previewUrl,
+                status: "uploads on create",
+              }))}
+              label="Queued attachments"
+              onRemove={pending ? undefined : removeFile}
+            />
+          ) : null}
+          <div className="kb-composer-tools">
+            <button
+              type="button"
+              className="kb-btn kb-btn-ghost kb-btn-sm"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={pending}
+              title="Attach files (paste or drop also works)"
+            >
+              Attach
+            </button>
+            <span className="kb-muted">Images are uploaded after the card is created.</span>
+          </div>
 
           <label className="kb-field">
             <span>Column</span>
