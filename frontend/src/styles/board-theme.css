@@ -152,6 +152,15 @@
     0 8px 20px rgba(0, 0, 0, 0.42),
     0 0 0 1px rgba(63, 185, 80, 0.25);
 }
+/* Queued run: amber "waiting" tone from board.css outranks the stage border,
+ * so a parked card is not misread as an ordinary one. Active and queued are
+ * mutually exclusive, so the green rules above are unaffected. */
+.kb-board .kb-column[data-stage] .kb-card[class~="kb-card-queued"] {
+  border-color: rgba(210, 153, 34, 0.5);
+}
+.kb-board .kb-column[data-stage] .kb-card[class~="kb-card-queued"]:hover {
+  border-color: rgba(210, 153, 34, 0.7);
+}
 .kb-board .kb-column[data-stage] .kb-card-title {
   color: #e9f0f7;
 }
@@ -232,6 +241,10 @@
 /* Row hover picks up the group hue; an active row keeps its live rail. */
 .kb-board .kb-list-group[data-stage] .kb-list-row:hover:not([class~="kb-list-row-active"]) {
   background: var(--kb-stage-soft);
+}
+/* Queued row: keep board.css's amber hover wash above the stage tint. */
+.kb-board .kb-list-group[data-stage] .kb-list-row[class~="kb-list-row-queued"]:hover {
+  background: rgba(210, 153, 34, 0.09);
 }
 .kb-board .kb-list-group[data-stage] .kb-list-empty {
   border-left: 2px solid var(--kb-stage-soft);

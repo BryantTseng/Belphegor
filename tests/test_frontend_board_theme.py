@@ -246,6 +246,18 @@ class TestBoardThemeStylesheet(unittest.TestCase):
             css,
             "Done keeps the approved --kb-done title token",
         )
+        self.assertIn(
+            '.kb-board .kb-column[data-stage] .kb-card[class~="kb-card-queued"] {\n'
+            "  border-color: rgba(210, 153, 34, 0.5);",
+            css,
+            "queued cards must keep the amber border above the stage theme",
+        )
+        self.assertIn(
+            ".kb-board .kb-list-group[data-stage] "
+            '.kb-list-row[class~="kb-list-row-queued"]:hover',
+            css,
+            "queued list rows must keep the amber hover wash",
+        )
 
     def test_motion_is_guarded(self) -> None:
         css = _read(BOARD_THEME)
