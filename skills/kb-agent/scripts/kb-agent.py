@@ -73,9 +73,18 @@ def _load_legacy_env(path: Path) -> dict[str, str]:
     return out
 
 
+def _canonicalize_keys(values: dict[str, str]) -> dict[str, str]:
+    """Alias legacy ``KB_*`` keys to ``BELPHEGOR_*`` when the canonical key is absent."""
+    for key, value in list(values.items()):
+        if key.startswith("KB_"):
+            values.setdefault("BELPHEGOR_" + key[len("KB_"):], value)
+    return values
+
+
 def load_env() -> dict[str, str]:
     out = _load_legacy_env(LEGACY_ENV_PATH)
     out.update(_load_toml(CONFIG_PATH))
+    out = _canonicalize_keys(out)
     if not out:
         raise SystemExit(
             f"Config file not found: {CONFIG_PATH} (legacy fallback: {LEGACY_ENV_PATH})"

@@ -521,6 +521,28 @@ class TestUpdateConfig(unittest.TestCase):
         self.assertNotIn('PLANKA_URL =', text)
         self.assertEqual(file_mode, 0o600)
 
+    def test_seed_legacy_alias_canonical_wins_regardless_of_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_file = root / "env"
+            config_file = root / "config.toml"
+            env_file.write_text(
+                # Canonical first, then legacy.
+                "BELPHEGOR_PORT=9999\n"
+                "KB_PORT=8888\n"
+                # Legacy first, then canonical.
+                "KB_MAX_CONCURRENT=2\n"
+                "BELPHEGOR_MAX_CONCURRENT=5\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"BELPHEGOR_ENV_FILE": str(env_file)}):
+                config.update_config(config_file, {"BELPHEGOR_RUN_TIMEOUT": "90"})
+            parsed = tomllib.loads(config_file.read_text(encoding="utf-8"))
+
+        self.assertEqual(parsed["runtime"]["port"], 9999)
+        self.assertEqual(parsed["runtime"]["max_concurrent"], 5)
+        self.assertEqual(parsed["runtime"]["run_timeout"], 90)
+
     def test_rejects_secret_derived_and_unknown(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.toml"

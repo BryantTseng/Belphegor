@@ -81,7 +81,12 @@ def upstream_target(target: str) -> str:
 
 
 def read_env(path: Path) -> dict[str, str]:
-    """Parse a KEY=VALUE env file (planka.env and legacy files)."""
+    """Parse a KEY=VALUE env file (planka.env and legacy files).
+
+    Legacy ``KB_*`` (and older ``BRIDGE_*``) keys are aliased to their canonical
+    ``BELPHEGOR_*`` form when that key is absent, so env-only installs that
+    predate the rename still resolve. A canonical key always wins.
+    """
     out: dict[str, str] = {}
     if not path.is_file():
         return out
@@ -89,6 +94,10 @@ def read_env(path: Path) -> dict[str, str]:
         m = _LINE_RE.match(line)
         if m:
             out[m.group(1)] = _unquote(m.group(2))
+    for key in list(out):
+        canonical = config_mod.canonical_env_key(key)
+        if canonical != key:
+            out.setdefault(canonical, out[key])
     return out
 
 

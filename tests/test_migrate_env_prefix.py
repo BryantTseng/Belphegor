@@ -96,6 +96,35 @@ class TestRewriteEnvText(unittest.TestCase):
         self.assertEqual(changed, 0)
         self.assertEqual(out, text)
 
+    def test_legacy_duplicate_is_dropped_when_canonical_present(self):
+        for text, expected in (
+            (
+                "BELPHEGOR_PORT=9999\nKB_PORT=8888\n",
+                "BELPHEGOR_PORT=9999\n",
+            ),
+            (
+                "KB_PORT=8888\nBELPHEGOR_PORT=9999\n",
+                "BELPHEGOR_PORT=9999\n",
+            ),
+        ):
+            with self.subTest(order=text.splitlines()[0]):
+                out, changed = rewrite_env_text(text)
+                self.assertEqual(out, expected)
+                self.assertEqual(changed, 1)
+
+    def test_comments_are_not_dropped_as_duplicates(self):
+        text = (
+            "# KB_PORT is the console port\n"
+            "BELPHEGOR_PORT=9999\n"
+            "KB_PORT=8888\n"
+        )
+        out, changed = rewrite_env_text(text)
+
+        self.assertEqual(changed, 2)
+        self.assertEqual(
+            out, "# BELPHEGOR_PORT is the console port\nBELPHEGOR_PORT=9999\n"
+        )
+
 
 class TestRewriteEnvFile(unittest.TestCase):
     def test_backup_and_permissions(self):

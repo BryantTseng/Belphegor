@@ -64,11 +64,32 @@ def _rewrite_line(line: str) -> str:
 
 
 def rewrite_env_text(text: str) -> tuple[str, int]:
-    """Return ``(new_text, changed_line_count)`` for a legacy env file body."""
+    """Return ``(new_text, changed_line_count)`` for a legacy env file body.
+
+    Lines that would duplicate a canonical key already present in the file are
+    dropped (canonical wins), so a file holding both ``BELPHEGOR_X`` and
+    ``KB_X`` ends up with a single ``BELPHEGOR_X`` line.
+    """
     lines = text.splitlines(keepends=True)
+    canonical_keys = set()
+    for line in lines:
+        if line.lstrip().startswith("#"):
+            continue
+        match = KEY_LINE_RE.match(line)
+        if match and match.group("key").startswith(NEW_KEY_PREFIX):
+            canonical_keys.add(match.group("key"))
     changed = 0
     out: list[str] = []
     for line in lines:
+        if not line.lstrip().startswith("#"):
+            match = KEY_LINE_RE.match(line)
+            if match:
+                key = match.group("key")
+                if key.startswith(OLD_KEY_PREFIX):
+                    canonical = NEW_KEY_PREFIX + key[len(OLD_KEY_PREFIX):]
+                    if canonical in canonical_keys:
+                        changed += 1
+                        continue
         new_line = _rewrite_line(line)
         if new_line != line:
             changed += 1

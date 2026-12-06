@@ -470,10 +470,27 @@ def _default_config_data() -> dict[str, object]:
 
 
 def _seed_from_legacy_env(data: dict[str, object], env_path: Path) -> None:
-    """Merge a legacy env file into freshly created TOML config data."""
+    """Merge a legacy env file into freshly created TOML config data.
+
+    Legacy ``KB_*`` keys are aliased to ``BELPHEGOR_*``; a canonical key always
+    wins over its legacy alias regardless of the order the two appear in.
+    """
     if not env_path.is_file():
         return
-    for raw_key, raw in load_env_file(env_path).items():
+    values = load_env_file(env_path)
+    # Process legacy aliases first, then canonical keys, so canonical wins even
+    # when the legacy line comes later in the file.
+    ordered: dict[str, str] = {
+        key: value
+        for key, value in values.items()
+        if canonical_env_key(key) != key
+    }
+    ordered.update(
+        (key, value)
+        for key, value in values.items()
+        if canonical_env_key(key) == key
+    )
+    for raw_key, raw in ordered.items():
         key = canonical_env_key(raw_key)
         setting = SETTINGS_BY_KEY.get(key)
         if setting is None:

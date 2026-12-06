@@ -35,6 +35,20 @@ class SetEnvTests(unittest.TestCase):
         self.assertNotIn("GONE", text)
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 
+    def test_read_env_aliases_legacy_kb_keys_and_prefers_canonical(self):
+        self.path.write_text(
+            "KB_PORT=8888\n"
+            "KB_PUBLIC_URL=http://legacy.example:8888\n"
+            "BELPHEGOR_PORT=9999\n"
+            "PLANKA_URL=http://legacy.example:9999/board\n",
+            encoding="utf-8",
+        )
+        out = planka_stack.read_env(self.path)
+
+        self.assertEqual(out["BELPHEGOR_PORT"], "9999")
+        self.assertEqual(out["BELPHEGOR_PUBLIC_URL"], "http://legacy.example:8888")
+        self.assertEqual(out["PLANKA_URL"], "http://legacy.example:9999/board")
+
 
 class EnsureConfigTests(unittest.TestCase):
     def setUp(self):
@@ -175,6 +189,25 @@ class EnsureConfigTests(unittest.TestCase):
             planka_stack.read_env(self.planka_env)["BASE_URL"],
             "http://legacy.example:9999/board",
         )
+
+    def test_legacy_env_only_kb_keys_are_canonicalized(self):
+        self.legacy_env.write_text(
+            "KB_PUBLIC_URL=http://legacy.example:9999\n"
+            "KB_PORT=9999\n"
+            "KB_TRIGGER_LABEL=claude\n"
+            "PLANKA_API_KEY=existing-admin-key\n",
+            encoding="utf-8",
+        )
+
+        env = self._ensure()
+
+        self.assertFalse(self.config.exists())
+        self.assertEqual(env["BELPHEGOR_PUBLIC_URL"], "http://legacy.example:9999")
+        self.assertEqual(env["PLANKA_URL"], "http://legacy.example:9999/board")
+        self.assertEqual(env["BELPHEGOR_PORT"], "9999")
+        self.assertEqual(env["BELPHEGOR_TRIGGER_LABEL"], "claude")
+        raw = planka_stack.read_env(self.legacy_env)
+        self.assertEqual(raw["BELPHEGOR_PORT"], "9999")
 
     def test_bring_up_persists_minted_keys_to_toml(self):
         self._ensure()

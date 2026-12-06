@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-shot, user-run migration from the legacy kanban-bridge install to kb-agent.
+# One-shot, user-run migration from the legacy kanban-bridge install to Belphegor.
 #
 # This script is intentionally NOT executed by the packaging step. It preserves
 # secrets/state, installs the new service, and keeps compatibility symlinks so
@@ -28,7 +28,7 @@ usage() {
   cat <<'EOF'
 Usage: ./migrate.sh [--dry-run] [--no-start] [--build-image]
 
-Upgrade an existing kanban-bridge install to kb-agent and start the new unit.
+Upgrade an existing kanban-bridge install to Belphegor and start the new unit.
 
 Options:
   --dry-run       print what would happen, change nothing
@@ -116,7 +116,7 @@ env_get() {
 }
 
 # --- Preflight ---------------------------------------------------------------
-[ "$(uname -s)" = "Linux" ] || die "kb-agent migration supports Linux/systemd only (found $(uname -s))."
+[ "$(uname -s)" = "Linux" ] || die "Belphegor migration supports Linux/systemd only (found $(uname -s))."
 command -v systemctl >/dev/null 2>&1 || die "systemctl not found; a systemd user session is required."
 command -v python3 >/dev/null 2>&1 || die "python3 not found; install Python 3.11+ and re-run."
 python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' \
@@ -133,7 +133,7 @@ if [ "$BUILD_IMAGE" = 1 ]; then
   command -v "$CONTAINER_CLI" >/dev/null 2>&1 || die "$CONTAINER_CLI not found but --build-image was requested (set BELPHEGOR_CONTAINER_CLI)."
 fi
 for f in install.sh planka_stack.py migrate_env.py migrate_env_prefix.py migrate_to_toml.py config.example.toml; do
-  [ -f "$SRC_DIR/$f" ] || die "missing $SRC_DIR/$f; run this script from the kb-agent repo root."
+  [ -f "$SRC_DIR/$f" ] || die "missing $SRC_DIR/$f; run this script from the Belphegor repo root."
 done
 
 if systemctl --user is-active --quiet "$UNIT_NEW"; then
@@ -148,7 +148,7 @@ if port_in_use "$PREFLIGHT_PORT"; then
   fi
 fi
 
-say "kb-agent migration (dry-run=$DRY_RUN, no-start=$NO_START)"
+say "Belphegor migration (dry-run=$DRY_RUN, no-start=$NO_START)"
 say "repo: $SRC_REAL"
 
 # --- 1. Stop the old service before touching config -------------------------
@@ -343,7 +343,7 @@ else
     sleep 1
   done
   if [ "$healthy" = 1 ]; then
-    say "kb-agent is healthy at http://${HEALTH_BIND}:${HEALTH_PORT}"
+    say "Belphegor is healthy at http://${HEALTH_BIND}:${HEALTH_PORT}"
   else
     say "warning: health check did not pass within 60s; check: journalctl --user -u $UNIT_NEW -f"
   fi

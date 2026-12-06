@@ -287,7 +287,7 @@ def to_env(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Migrate kb-agent config from env to TOML (values are never printed)."
+        description="Migrate Belphegor config from env to TOML (values are never printed)."
     )
     parser.add_argument("--path", default=DEFAULT_ENV_PATH, help="legacy env file")
     parser.add_argument("--output", default=DEFAULT_CONFIG_PATH, help="TOML config file")

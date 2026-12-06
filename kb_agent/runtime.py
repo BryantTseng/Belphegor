@@ -134,11 +134,11 @@ def request_service_action(action: str) -> str:
     if action == "restart":
         SHUTDOWN_STATE["reason"] = "reload"
         SHUTDOWN.set()
-        return "Restarting kb-agent after active runs finish..."
+        return "Restarting Belphegor after active runs finish..."
     if action == "stop":
         SHUTDOWN_STATE["reason"] = "stop"
         SHUTDOWN.set()
-        return "Stopping kb-agent after active runs finish..."
+        return "Stopping Belphegor after active runs finish..."
     raise ValueError(f"Unsupported service action: {action!r}")
 
 
