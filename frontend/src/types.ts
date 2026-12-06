@@ -271,6 +271,13 @@ export interface ReportAttachment {
   is_image?: boolean;
 }
 
+/** Open access request surfaced inside the report panel. */
+export interface ReportAccess {
+  items: string[];
+  reason?: string | null;
+  still_open: boolean;
+}
+
 /** Full report payload rendered inside the card drawer's slide-over panel. */
 export interface ReportDetail {
   task_id: string;
@@ -278,6 +285,7 @@ export interface ReportDetail {
   title: string;
   status: string;
   mode?: string | null;
+  phase?: string | null;
   agent_name?: string | null;
   model?: string | null;
   git_footer?: string | null;
@@ -285,6 +293,7 @@ export interface ReportDetail {
   body_html?: string | null;
   attachments?: ReportAttachment[];
   questions?: ReportQuestion[];
+  access?: ReportAccess | null;
   still_open: boolean;
 }
 
@@ -317,6 +326,19 @@ export interface ReportActionInput {
 }
 
 export interface ReportActionResponse {
+  ok: boolean;
+  flash?: string | null;
+}
+
+/** In-place approval of an access request comment. */
+export interface AccessActionInput {
+  card_id: string;
+  comment_id: string;
+  action: "approve" | "deny";
+  items?: string[];
+}
+
+export interface AccessActionResponse {
   ok: boolean;
   flash?: string | null;
 }

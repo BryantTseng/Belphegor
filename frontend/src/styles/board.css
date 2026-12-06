@@ -3189,6 +3189,32 @@ body[data-page="kanban"] main {
   gap: 8px;
   margin-top: 2px;
 }
+.kb-report-access {
+  border-color: rgba(249, 196, 35, 0.55);
+  box-shadow: inset 0 0 0 1px rgba(249, 196, 35, 0.16);
+  margin-bottom: 12px;
+}
+.kb-report-access-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.kb-report-access-items code {
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 0.78rem;
+  word-break: break-word;
+}
+.kb-report-access-reason {
+  margin: 0;
+}
+.kb-report-access-tip {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
 
 @media (max-width: 1000px) {
   .kb-report-panel {

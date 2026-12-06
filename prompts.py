@@ -199,7 +199,9 @@ _UNITS: tuple[PromptUnit, ...] = (
         group="agent",
         title="Granted access line",
         description="One-line summary of the access items granted to this run.",
-        default="Access currently granted for this run: {{granted}}.",
+        default=(
+            "Access currently granted for this run: {{granted}}. Only these items may be used."
+        ),
         placeholders=("granted",),
     ),
     PromptUnit(
@@ -208,13 +210,23 @@ _UNITS: tuple[PromptUnit, ...] = (
         title="Access request instructions",
         description="Used when access tools are enabled: how to ask for credentials via ACCESS_REQUEST.",
         default=(
-            "If you need access you don't have, explain why in your message and add a line\n"
-            "ACCESS_REQUEST: <comma-separated items>\n"
-            "before the status line. Use the exact item names in the `Items:` list, request each only when "
-            "needed, and never ask the user to paste secrets in comments. Items: {{access_items}}. "
-            "The user approves in a comment and the next run gets the credentials as environment "
-            "variables / CLI config. Always include a one-line reason for the request. Tool-permission "
-            "prompts (e.g. Web Search) are not `access:*` items and must be enabled in config or skipped."
+            "Access is gated: ask for it BEFORE the first privileged action in the run, not after the "
+            "work is done.\n"
+            "- If an item you need is not in the granted list above (`access:<item>`), do NOT run "
+            "`git push`, `gh`, `aws`, `az`, or any deploy/credentialed command. Instead request it and "
+            "end this turn with `STATUS: NEEDS_INPUT`.\n"
+            "- To request access, emit a line `ACCESS_REQUEST: <comma-separated items>` with the item "
+            "names ONLY on that line (no reason, no prose), then put the one-line reason on the next "
+            "line.\n"
+            "- Local edits, commits, tests, and builds are allowed without access. Only credentialed or "
+            "deploy commands are gated.\n"
+            "- Never rely on ambient host credentials; they are not guaranteed and may be fenced off.\n"
+            "- Use the exact item names from the `Items:` list and never ask the user to paste secrets in "
+            "comments. Items: {{access_items}}.\n"
+            "- The user approves in a comment and the next run gets the credentials as environment "
+            "variables / CLI config.\n"
+            "- Headless tool-permission prompts (e.g. Web Search) are not `access:*` items and must be "
+            "enabled in config or skipped."
         ),
         placeholders=("access_items",),
     ),

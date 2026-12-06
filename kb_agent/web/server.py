@@ -886,6 +886,35 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 log.exception("kanban report action failed")
                 return self._send_json(500, {"error": str(e)})
+        if path == "/api/kanban/access":
+            if self._cross_origin_write():
+                return self._send_json(403, {"error": "cross-origin writes are not allowed"})
+            try:
+                data = self._read_json_body()
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            if not isinstance(data, dict):
+                return self._send_json(400, {"error": "Expected JSON object"})
+            try:
+                card_id = reports.validate_id(data.get("card_id") or "", "card_id")
+                comment_id = reports.validate_id(
+                    data.get("comment_id") or "", "comment_id"
+                )
+                action = str(data.get("action") or "").strip()
+                items = data.get("items")
+                if items is not None and not isinstance(items, list):
+                    raise ValueError("items must be a list")
+                status, message = approvals.decide_access(
+                    card_id, comment_id, action, items
+                )
+                if status == 200:
+                    return self._send_json(200, {"ok": True, "flash": message})
+                return self._send_json(status, {"error": message})
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            except Exception as e:
+                log.exception("kanban access action failed")
+                return self._send_json(500, {"error": str(e)})
         if path == "/api/kanban/attachments":
             if self._cross_origin_write():
                 return self._send_json(403, {"error": "cross-origin writes are not allowed"})
