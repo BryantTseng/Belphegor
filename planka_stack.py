@@ -53,6 +53,7 @@ DEFAULT_BOARD_NAME = "General"
 BOARD_LISTS: list[tuple[str, str]] = [
     ("Backlog", "active"),
     ("To-Do", "active"),
+    ("Queue", "active"),
     ("Planning", "active"),
     ("Need Action", "active"),
     ("Doing", "active"),
@@ -60,6 +61,8 @@ BOARD_LISTS: list[tuple[str, str]] = [
     ("Done", "closed"),
     ("Flagged", "active"),
 ]
+
+_LIST_POSITION_STEP = 65536
 
 _LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 
@@ -405,6 +408,69 @@ def _migrate_pending_list(
     return True
 
 
+def _list_insert_position(columns: list[dict[str, Any]], index: int) -> int:
+    """Return a position that sorts ``BOARD_LISTS[index]`` between its neighbours.
+
+    Existing columns keep their positions; the missing column is placed after
+    its nearest existing predecessor and before its nearest existing successor
+    (a midpoint when both exist). Otherwise it falls back to one step past the
+    predecessor, one step before the successor, or ``idx * 65536``.
+    """
+    positions: dict[str, int] = {}
+    for column in columns or []:
+        name = (column.get("name") or "").strip().lower()
+        if not name:
+            continue
+        try:
+            positions[name] = int(column.get("position"))
+        except (TypeError, ValueError):
+            continue
+    names = [name.strip().lower() for name, _ in BOARD_LISTS]
+    before = next((positions[n] for n in reversed(names[:index]) if n in positions), None)
+    after = next((positions[n] for n in names[index + 1 :] if n in positions), None)
+    if before is not None and after is not None and after > before:
+        return (before + after) // 2
+    if before is not None:
+        return before + _LIST_POSITION_STEP
+    if after is not None:
+        return after - _LIST_POSITION_STEP
+    return (index + 1) * _LIST_POSITION_STEP
+
+
+def _ensure_board_lists(
+    api: PlankaApi,
+    key: str,
+    board_id: str,
+    board_name: str,
+    lists: list[dict[str, Any]],
+) -> None:
+    """Create any missing standard column on one board, preserving existing order."""
+    columns = list(lists or [])
+    existing = {(l.get("name") or "").strip().lower() for l in columns if l.get("name")}
+    for index, (name, list_type) in enumerate(BOARD_LISTS):
+        if name.strip().lower() in existing:
+            continue
+        position = _list_insert_position(columns, index)
+        response = api.call(
+            "POST",
+            f"/boards/{board_id}/lists",
+            {"name": name, "type": list_type, "position": position},
+            key=key,
+        )
+        created = response.get("item") if isinstance(response, dict) else None
+        if isinstance(created, dict) and created.get("name"):
+            columns.append(created)
+        else:
+            columns.append({"name": name, "position": position})
+        existing.add(name.strip().lower())
+        log.info(
+            "created Planka list %s on board %s (position=%s)",
+            name,
+            board_name or board_id,
+            position,
+        )
+
+
 def provision(env: dict[str, str]) -> dict[str, str]:
     """Idempotently create the admin key, bot user, board, memberships, lists, and labels."""
     api = PlankaApi(PLANKA_INTERNAL_URL)
@@ -450,24 +516,28 @@ def provision(env: dict[str, str]) -> dict[str, str]:
         elif m.get("role") != "editor":
             api.call("PATCH", f"/board-memberships/{m['id']}", {"role": "editor"}, key=admin_key)
 
-    # Migrate the legacy Pending column to Planning in place on every board,
-    # preserving cards and order (the configured board first, then the rest).
+    # Migrate legacy Pending columns to Planning in place on every board
+    # (the configured board first, then the rest), preserving cards and order.
     primary_lists = inc.get("lists") or []
-    _migrate_pending_list(api, admin_key, primary_lists, board_name)
-
+    board_lists: dict[str, tuple[str, list[dict[str, Any]]]] = {
+        bid: (board_name, primary_lists)
+    }
     projects = api.call("GET", "/projects", key=admin_key) or {}
     for other in (projects.get("included") or {}).get("boards") or []:
         other_id = str(other.get("id") or "")
-        if not other_id or other_id == bid:
+        if not other_id or other_id in board_lists:
             continue
         other_bundle = api.call("GET", f"/boards/{other_id}", key=admin_key) or {}
         other_lists = (other_bundle.get("included") or {}).get("lists") or []
-        _migrate_pending_list(api, admin_key, other_lists, str(other.get("name") or ""))
+        board_lists[other_id] = (str(other.get("name") or ""), other_lists)
 
-    existing_lists = {(l.get("name") or "").strip().lower() for l in primary_lists if l.get("name")}
-    for idx, (name, ltype) in enumerate(BOARD_LISTS, start=1):
-        if name.lower() not in existing_lists:
-            api.call("POST", f"/boards/{bid}/lists", {"name": name, "type": ltype, "position": idx * 65536}, key=admin_key)
+    for other_id, (other_name, other_lists) in board_lists.items():
+        _migrate_pending_list(api, admin_key, other_lists, other_name)
+
+    # Create any missing standard column on every board (primary included,
+    # exactly once) before the primary board's labels are ensured.
+    for other_id, (other_name, other_lists) in board_lists.items():
+        _ensure_board_lists(api, admin_key, other_id, other_name, other_lists)
 
     default_labels = [
         (trigger, "lagoon-blue"),

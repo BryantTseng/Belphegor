@@ -220,6 +220,11 @@ SETTINGS: tuple[Setting, ...] = (
         help="Cards here stay parked; edit config.toml and restart.",
     ),
     Setting(
+        "KB_QUEUE_BUCKET", "Queue Column", "board", "text",
+        default="queue", read_only=True,
+        help="Column shown while a run waits for a free slot; edit config.toml and restart.",
+    ),
+    Setting(
         "KB_PLANNING_BUCKET", "Planning Column", "board", "text",
         default="planning", read_only=True,
         help="Plan-first runs park here while the orchestrator gathers info and plans.",

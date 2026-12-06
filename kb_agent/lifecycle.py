@@ -66,6 +66,13 @@ def recover_interrupted() -> None:
                     "⚠️ _Interrupted: the bridge restarted during this run. Comment to continue._",
                 )
                 interrupted_run = True
+        if runtime.BUCKET_QUEUE and runtime.BOARD.current_bucket(t) == runtime.BUCKET_QUEUE:
+            # Queue is transient: a queued card must be re-picked after a restart.
+            try:
+                kanban.move_to(t, "to-do")
+                log.info("task %s: returned queued card to To-Do after restart", t.id)
+            except Exception:  # noqa: BLE001 - recovery continues for other cards
+                log.warning("task %s: returning queued card to To-Do failed", t.id, exc_info=True)
         if interrupted_run and not t.done:
             kanban.move_to(t, runtime.BUCKET_NEEDS_ACTION)
             notifications.notify(

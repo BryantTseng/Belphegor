@@ -94,13 +94,14 @@ $KB delete <card_id>
 | Order | List | Role |
 | :---: | :--- | :--- |
 | 1 | Backlog | **Parked / drafts** — ignored by the bridge even with the trigger label until moved out (`[board] backlog_bucket`) |
-| 2 | To-Do | Ready / queued (`⏳ Queued` if 2 slots busy) |
-| 3 | Planning | **Plan-first / orchestrator phase** — gather info, write the spec, ask clarifying questions; no production changes yet. Dragging a trigger-labeled card here enqueues a plan run (like Doing / Auditing / Need Action). |
-| 4 | Need Action | Question, approval, access request, `/setup`, or failure — **and** finished runs (`STATUS: DONE`) or clean audits awaiting user review |
-| 5 | Doing | Actively running the implementation (30s progress updates) |
-| 6 | Auditing | **Manual audit trigger** — move card here for read-only audit (covers parent + spawned subagents; clean → Need Action, problems → Flagged) |
-| 7 | Done | Planka **closed** list — cards here count as completed; **user-only** (drag manually or comment `done` / `mark done`). The bridge creates it as `closed` and repairs existing `Done` lists that are still `active` at startup. |
-| 8 | Flagged | Auditor found problems (`audit:<flag>` labels) |
+| 2 | To-Do | Ready to run; moves to **Queue** when every run slot is busy |
+| 3 | Queue | **Waiting for a free run slot** (`[runtime] max_concurrent` / `KB_MAX_CONCURRENT`); auto-moved onward when a slot frees (`[board] queue_bucket` / `KB_QUEUE_BUCKET`) |
+| 4 | Planning | **Plan-first / orchestrator phase** — gather info, write the spec, ask clarifying questions; no production changes yet. Dragging a trigger-labeled card here enqueues a plan run (like Doing / Auditing / Need Action). |
+| 5 | Need Action | Question, approval, access request, `/setup`, or failure — **and** finished runs (`STATUS: DONE`) or clean audits awaiting user review |
+| 6 | Doing | Actively running the implementation (30s progress updates) |
+| 7 | Auditing | **Manual audit trigger** — move card here for read-only audit (covers parent + spawned subagents; clean → Need Action, problems → Flagged) |
+| 8 | Done | Planka **closed** list — cards here count as completed; **user-only** (drag manually or comment `done` / `mark done`). The bridge creates it as `closed` and repairs existing `Done` lists that are still `active` at startup. |
+| 9 | Flagged | Auditor found problems (`audit:<flag>` labels) |
 
 ## Paths, Repo Worktrees, Service Management & Backups
 

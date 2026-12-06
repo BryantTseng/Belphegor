@@ -101,6 +101,7 @@ PH_AUDIT = f"{PH} **🔍 Audit**: _reviewing…_"
 
 # Board column names (lower-cased)
 BUCKET_BACKLOG = ENV.get("KB_BACKLOG_BUCKET", "backlog").strip().lower()
+BUCKET_QUEUE = ENV.get("KB_QUEUE_BUCKET", "queue").strip().lower()
 BUCKET_PLANNING = ENV.get("KB_PLANNING_BUCKET", "planning").strip().lower()
 BUCKET_DOING = "doing"
 BUCKET_NEEDS_ACTION = "need action"

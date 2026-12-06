@@ -156,10 +156,20 @@ def maybe_audit(task: Task, session_id: str) -> None:
         return
     cwd, repo_ctx = workspace.ensure_task_workspace(task)
     try:
-        placeholder = jobs.acquire_slot(task.id, runtime.PH_AUDIT, "audit")
+        placeholder = jobs.acquire_slot(
+            task.id,
+            runtime.PH_AUDIT,
+            "audit",
+            on_queued=lambda: kanban.move_to(task, runtime.BUCKET_QUEUE),
+        )
     except runtime.ShuttingDown:
         log.info("task %s: audit not started, bridge is shutting down", task.id)
         return
+    try:
+        # A queued audit left Auditing for Queue; restore it now the slot is held.
+        kanban.move_to(task, runtime.BUCKET_AUDITING)
+    except Exception:  # noqa: BLE001 - board hiccups must never break an audit
+        log.warning("task %s: restoring auditing column failed", task.id, exc_info=True)
     try:
         audit_task(task, session_id, cwd, placeholder, repo_ctx=repo_ctx)
     finally:

@@ -1,0 +1,313 @@
+"""Tests for the Queue column runtime transitions.
+
+A card whose run has to wait for a free slot is parked in the Queue column and
+pulled back out when the slot is acquired (or when the bridge restarts).
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
+
+from kb_agent import audit, jobs, kanban, lifecycle, runner, runtime  # noqa: E402
+from providers import Comment, Label, Task  # noqa: E402
+
+
+class _FakeSlots:
+    """Scripted semaphore: ``acquire`` returns each queued result in turn."""
+
+    def __init__(self, *results):
+        self._results = list(results)
+        self.release = mock.Mock()
+
+    def acquire(self, blocking=True, timeout=None):
+        if not self._results:
+            raise AssertionError("unexpected extra acquire()")
+        return self._results.pop(0)
+
+
+def _placeholder_board():
+    return SimpleNamespace(
+        post_comment=mock.Mock(return_value=SimpleNamespace(id="ph1")),
+        edit_comment=mock.Mock(),
+        delete_comment=mock.Mock(),
+    )
+
+
+class AcquireSlotQueueTests(unittest.TestCase):
+    def _acquire(self, slots, shutdown, on_queued=None):
+        board = _placeholder_board()
+        with (
+            mock.patch.object(runtime, "BOARD", board),
+            mock.patch.object(runtime, "RUN_SLOTS", slots),
+            mock.patch.object(runtime, "SHUTDOWN", shutdown),
+            mock.patch.object(runtime, "_active", {}),
+        ):
+            placeholder = jobs.acquire_slot(
+                "c1", runtime.PH_WORKING, "run", on_queued=on_queued
+            )
+        return board, placeholder
+
+    def test_on_queued_called_once_when_slot_is_busy(self):
+        slots = _FakeSlots(False, False, True)
+        on_queued = mock.Mock()
+
+        board, placeholder = self._acquire(slots, threading.Event(), on_queued)
+
+        on_queued.assert_called_once_with()
+        self.assertIs(placeholder, board.post_comment.return_value)
+        board.post_comment.assert_any_call("c1", runtime.PH_QUEUED)
+        board.edit_comment.assert_called_once_with("c1", "ph1", runtime.PH_WORKING)
+
+    def test_on_queued_not_called_when_slot_is_acquired_immediately(self):
+        slots = _FakeSlots(True)
+        on_queued = mock.Mock()
+
+        board, _ = self._acquire(slots, threading.Event(), on_queued)
+
+        on_queued.assert_not_called()
+        board.post_comment.assert_called_once_with("c1", runtime.PH_WORKING)
+        board.edit_comment.assert_not_called()
+
+    def test_on_queued_exception_is_swallowed(self):
+        slots = _FakeSlots(False, True)
+        on_queued = mock.Mock(side_effect=RuntimeError("board down"))
+
+        with self.assertLogs("bridge", level="WARNING"):
+            board, placeholder = self._acquire(slots, threading.Event(), on_queued)
+
+        on_queued.assert_called_once_with()
+        self.assertIs(placeholder, board.post_comment.return_value)
+        board.edit_comment.assert_called_once_with("c1", "ph1", runtime.PH_WORKING)
+
+    def test_shutdown_skips_queue_move_and_still_deletes_placeholder(self):
+        slots = _FakeSlots(False)
+        shutdown = threading.Event()
+        shutdown.set()
+        board = _placeholder_board()
+        on_queued = mock.Mock()
+
+        with (
+            mock.patch.object(runtime, "BOARD", board),
+            mock.patch.object(runtime, "RUN_SLOTS", slots),
+            mock.patch.object(runtime, "SHUTDOWN", shutdown),
+            mock.patch.object(runtime, "_active", {}),
+        ):
+            with self.assertRaises(runtime.ShuttingDown):
+                jobs.acquire_slot(
+                    "c1", runtime.PH_WORKING, "run", on_queued=on_queued
+                )
+
+        on_queued.assert_not_called()
+        board.delete_comment.assert_called_once_with("c1", "ph1")
+
+
+class RunnerQueueTransitionTests(unittest.TestCase):
+    def test_handle_forwards_on_queued_that_moves_card_to_queue(self):
+        task = Task(
+            id="c1",
+            title="Card",
+            labels=[Label(id="1", title=runtime.TRIGGER_LABEL)],
+        )
+        board = SimpleNamespace(
+            get_task=mock.Mock(return_value=task),
+            get_comments=mock.Mock(return_value=[]),
+            current_bucket=lambda t: "to-do",
+            is_from_bot=lambda c: False,
+        )
+        placeholder = SimpleNamespace(id="ph1")
+        with (
+            mock.patch.object(runtime, "BOARD", board),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy")),
+            mock.patch.object(runner, "needs_intake", return_value=False),
+            mock.patch.object(runner, "is_plan_first", return_value=False),
+            mock.patch.object(
+                runner.intake, "reconcile_default_labels", return_value=task
+            ),
+            mock.patch.object(
+                runner.prompt_build, "build_task_prompt", return_value="prompt"
+            ),
+            mock.patch.object(
+                runner.jobs, "acquire_slot", return_value=placeholder
+            ) as acquire,
+            mock.patch.object(runner.jobs, "finish_job"),
+            mock.patch.object(runner, "run_task"),
+            mock.patch.object(runner.kanban, "move_to") as move_to,
+        ):
+            runner.handle("c1")
+            acquire.call_args.kwargs["on_queued"]()
+
+        kwargs = acquire.call_args.kwargs
+        self.assertIn("on_queued", kwargs)
+        self.assertEqual(acquire.call_args.args[:3], ("c1", runtime.PH_WORKING, "run"))
+        move_to.assert_called_once_with(task, runtime.BUCKET_QUEUE)
+
+
+class AuditQueueTransitionTests(unittest.TestCase):
+    def test_maybe_audit_restores_auditing_after_acquiring_a_slot(self):
+        task = Task(
+            id="c1",
+            title="Card",
+            labels=[Label(id="1", title=runtime.TRIGGER_LABEL)],
+        )
+        placeholder = SimpleNamespace(id="ph1")
+        events: list[tuple[str, str | None]] = []
+
+        def move_to(_task, bucket):
+            events.append(("move", bucket))
+            return True
+
+        def run_audit(*_args, **_kwargs):
+            events.append(("audit", None))
+
+        with (
+            mock.patch.object(
+                audit.workspace,
+                "ensure_task_workspace",
+                return_value=(Path("/tmp/queue-audit"), None),
+            ),
+            mock.patch.object(
+                audit.jobs, "acquire_slot", return_value=placeholder
+            ) as acquire,
+            mock.patch.object(audit.jobs, "finish_job"),
+            mock.patch.object(audit, "audit_task", side_effect=run_audit),
+            mock.patch.object(audit.kanban, "move_to", side_effect=move_to),
+        ):
+            audit.maybe_audit(task, "sess-1")
+            acquire.call_args.kwargs["on_queued"]()
+
+        kwargs = acquire.call_args.kwargs
+        self.assertIn("on_queued", kwargs)
+        self.assertEqual(
+            events[:2],
+            [("move", runtime.BUCKET_AUDITING), ("audit", None)],
+        )
+        self.assertIn(("move", runtime.BUCKET_QUEUE), events)
+
+    def test_maybe_audit_survives_auditing_move_failure(self):
+        task = Task(
+            id="c1",
+            title="Card",
+            labels=[Label(id="1", title=runtime.TRIGGER_LABEL)],
+        )
+        placeholder = SimpleNamespace(id="ph1")
+        with (
+            mock.patch.object(
+                audit.workspace,
+                "ensure_task_workspace",
+                return_value=(Path("/tmp/queue-audit"), None),
+            ),
+            mock.patch.object(
+                audit.jobs, "acquire_slot", return_value=placeholder
+            ),
+            mock.patch.object(audit.jobs, "finish_job"),
+            mock.patch.object(audit, "audit_task") as audit_task,
+            mock.patch.object(
+                audit.kanban, "move_to", side_effect=RuntimeError("board down")
+            ),
+        ):
+            with self.assertLogs("bridge", level="WARNING"):
+                audit.maybe_audit(task, "sess-1")
+
+        audit_task.assert_called_once()
+
+
+class LifecycleQueueRecoveryTests(unittest.TestCase):
+    def _recover(self, move_to):
+        task = Task(
+            id="c1",
+            title="Card",
+            labels=[Label(id="1", title=runtime.TRIGGER_LABEL)],
+        )
+        queued = Comment(
+            id="m1", body_text=runtime.PH_QUEUED, body_raw=runtime.PH_QUEUED
+        )
+        board = SimpleNamespace(
+            list_triggered_tasks=mock.Mock(return_value=[task]),
+            get_comments=mock.Mock(return_value=[queued]),
+            is_from_bot=lambda c: True,
+            current_bucket=lambda t: runtime.BUCKET_QUEUE,
+            delete_comment=mock.Mock(),
+            edit_comment=mock.Mock(),
+        )
+        with (
+            mock.patch.object(runtime, "BOARD", board),
+            mock.patch.object(
+                runtime,
+                "AGENT",
+                SimpleNamespace(name="agy", force_cleanup=mock.Mock()),
+            ),
+            mock.patch.object(lifecycle.kanban, "move_to", move_to),
+            mock.patch.object(lifecycle.notifications, "notify") as notify,
+        ):
+            lifecycle.recover_interrupted()
+        return task, board, notify
+
+    def test_recover_interrupted_returns_queued_card_to_todo(self):
+        move_to = mock.Mock(return_value=True)
+
+        task, board, notify = self._recover(move_to)
+
+        move_to.assert_called_once_with(task, "to-do")
+        board.delete_comment.assert_called_once_with("c1", "m1")
+        notify.assert_not_called()
+
+    def test_recover_interrupted_survives_queue_move_failure(self):
+        move_to = mock.Mock(side_effect=RuntimeError("board down"))
+
+        with self.assertLogs("bridge", level="WARNING"):
+            _task, board, _notify = self._recover(move_to)
+
+        board.delete_comment.assert_called_once_with("c1", "m1")
+
+
+class KanbanQueueOverlayTests(unittest.TestCase):
+    @staticmethod
+    def _snapshot(list_name="Queue", list_id="l6"):
+        return {
+            "columns": [
+                {"id": "l1", "name": "To-Do"},
+                {"id": "l2", "name": "Doing"},
+                {"id": "l3", "name": "Auditing"},
+                {"id": "l4", "name": "Planning"},
+                {"id": "l6", "name": "Queue"},
+            ],
+            "cards": [{"id": "c1", "list_id": list_id, "list_name": list_name}],
+        }
+
+    def test_active_jobs_pull_cached_queue_cards_to_their_target_column(self):
+        cases = (
+            ("run", "l2", "Doing"),
+            ("plan", "l4", "Planning"),
+            ("audit", "l3", "Auditing"),
+        )
+        for kind, target_id, target_name in cases:
+            with self.subTest(kind=kind):
+                snapshot = self._snapshot()
+
+                with mock.patch.object(
+                    runtime, "active_jobs", return_value={"c1": kind}
+                ):
+                    card = kanban._apply_active(snapshot)["cards"][0]
+
+                self.assertEqual(card["active"], kind)
+                self.assertEqual(card["list_id"], target_id)
+                self.assertEqual(card["list_name"], target_name)
+
+    def test_queue_is_not_an_enqueue_column(self):
+        self.assertNotIn(runtime.BUCKET_QUEUE, kanban._ENQUEUE_LISTS)
+
+
+if __name__ == "__main__":
+    unittest.main()
