@@ -164,10 +164,18 @@ class TestStatusToneColors(unittest.TestCase):
             self.assert_tint(body, path, GREEN, f"{path.name} live pill lost the green rgba tint")
             self.assert_no_tint(body, path, YELLOW, f"{path.name} live pill still uses the yellow tint")
 
-    def test_card_flag_uses_live_tone(self) -> None:
+    def test_active_card_border_pulses(self) -> None:
         for path, css in _css_sources():
-            body = _require_body(css, ".kb-card-flag", path)
-            self.assertIn("color:var(--kb-live)", body, f"{path.name} card flag is not green")
+            bodies = [_normalized(body) for body in _rule_bodies(css, ".kb-card-active")]
+            self.assertTrue(
+                any("animation:kb-card-blink" in body for body in bodies),
+                f"{path.name} active card border stopped pulsing",
+            )
+            self.assertIn(
+                "@keyframeskb-card-blink",
+                _normalized(css),
+                f"{path.name} lost the kb-card-blink keyframes",
+            )
 
     def test_active_card_uses_live_tone(self) -> None:
         for path, css in _css_sources():
@@ -191,6 +199,16 @@ class TestStatusToneColors(unittest.TestCase):
         for path, css in _css_sources():
             body = _require_body(css, ".kb-list-row-active", path)
             self.assertIn("var(--kb-live)", body, f"{path.name} active list row is not green")
+            self.assertIn(
+                "animation:kb-list-row-blink",
+                body,
+                f"{path.name} active list row stopped pulsing",
+            )
+            self.assertIn(
+                "@keyframeskb-list-row-blink",
+                _normalized(css),
+                f"{path.name} lost the kb-list-row-blink keyframes",
+            )
 
     def test_graph_live_node_uses_live_tone(self) -> None:
         for path, css in _css_sources():
