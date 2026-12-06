@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { BoardSummary, CardStatusFilter } from "../types";
+import type { BoardSummary } from "../types";
 import { useEscape } from "../hooks";
 import { Spinner } from "./Shared";
 
@@ -9,21 +9,10 @@ interface Props {
   activeBoardCardCount?: number;
   liveBoardIds: ReadonlySet<string>;
   needsByBoard: ReadonlyMap<string, number>;
-  statusFilter: CardStatusFilter;
-  totalCount: number;
-  activeCount: number;
-  needsCount: number;
   loading: boolean;
   open: boolean;
   onSelectBoard: (boardId: string) => void;
-  onStatusFilterChange: (filter: CardStatusFilter) => void;
   onClose: () => void;
-}
-
-interface ViewItem {
-  filter: CardStatusFilter;
-  label: string;
-  count: number;
 }
 
 export function Sidebar({
@@ -32,14 +21,9 @@ export function Sidebar({
   activeBoardCardCount,
   liveBoardIds,
   needsByBoard,
-  statusFilter,
-  totalCount,
-  activeCount,
-  needsCount,
   loading,
   open,
   onSelectBoard,
-  onStatusFilterChange,
   onClose,
 }: Props) {
   const [boardFilter, setBoardFilter] = useState("");
@@ -52,17 +36,6 @@ export function Sidebar({
     [boards, query],
   );
 
-  const views: ViewItem[] = [
-    { filter: "all", label: "All cards", count: totalCount },
-    { filter: "active", label: "Running", count: activeCount },
-    { filter: "needs", label: "Needs action", count: needsCount },
-  ];
-
-  const selectView = (filter: CardStatusFilter) => {
-    onStatusFilterChange(filter);
-    onClose();
-  };
-
   const selectBoard = (boardId: string) => {
     onSelectBoard(boardId);
     onClose();
@@ -71,7 +44,7 @@ export function Sidebar({
   return (
     <>
       {open ? <div className="kb-sidebar-backdrop" onMouseDown={onClose} aria-hidden="true" /> : null}
-      <aside className={`kb-sidebar${open ? " kb-sidebar-open" : ""}`} aria-label="Boards and views">
+      <aside className={`kb-sidebar${open ? " kb-sidebar-open" : ""}`} aria-label="Boards">
         <div className="kb-sidebar-head">
           <button
             type="button"
@@ -150,29 +123,6 @@ export function Sidebar({
           <a className="kb-sidebar-link" href="/boards">
             <span aria-hidden="true">＋</span> New board
           </a>
-        </section>
-
-        <section className="kb-sidebar-section" aria-labelledby="kb-sidebar-views">
-          <div className="kb-sidebar-title" id="kb-sidebar-views">
-            <span>Views</span>
-          </div>
-          <div className="kb-view-list">
-            {views.map((view) => {
-              const active = statusFilter === view.filter;
-              return (
-                <button
-                  key={view.filter}
-                  type="button"
-                  className={`kb-view-row${active ? " kb-view-row-active" : ""}`}
-                  onClick={() => selectView(view.filter)}
-                  aria-pressed={active}
-                >
-                  <span className="kb-view-name">{view.label}</span>
-                  <span className="kb-view-count">{view.count}</span>
-                </button>
-              );
-            })}
-          </div>
         </section>
       </aside>
     </>
