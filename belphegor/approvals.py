@@ -22,6 +22,7 @@ log = logging.getLogger("bridge")
 
 ACCESS_COLOR = "7e57c2"
 ACCESS_REQUEST_HEAD = "🔐 Access requested:"
+PR_ACCESS_ITEM = "gh"
 APPROVE_RE = re.compile(r"^\s*(approve|deny)\b(.*)$", re.I | re.S)
 
 # An access item token: optional backticks around `<kind>` or `<kind>:<variant>`.
@@ -113,6 +114,76 @@ def parse_access_items(raw: str) -> tuple[list[str], list[str]]:
             (errors.append(err) if err else items.append(item))
         return items, errors
     return _scan_known_access_items(raw or "")
+
+
+def _has_item(granted: list[str] | tuple[str, ...] | None, item: str) -> bool:
+    """True when ``item`` (or a variant like ``gh:<profile>``) is granted."""
+    for raw in granted or []:
+        value = str(raw).strip().strip("`").lower()
+        if value == item or value.startswith(item + ":"):
+            return True
+    return False
+
+
+def auto_pr_access_reason(
+    *,
+    status: str | None,
+    plan_only: bool,
+    has_repo: bool,
+    commits_ahead: int | None,
+    pr_present: bool,
+    granted: list[str] | tuple[str, ...] | None,
+    available: bool,
+    prior_request: bool,
+    branch: str | None,
+) -> str | None:
+    """Reason to auto-request ``gh`` for an unpushed DONE implementation run.
+
+    Returns ``None`` unless every gate passes: a clean ``DONE`` implementation
+    run (not plan-only) on a repo, with commits ahead of the base branch, no PR
+    yet, no ``gh`` grant, ``gh`` available on this machine, and no earlier
+    automatic access request on the card.
+    """
+    if (status or "").strip().upper() != "DONE":
+        return None
+    if plan_only or not has_repo:
+        return None
+    if commits_ahead is None or commits_ahead <= 0:
+        return None
+    if pr_present:
+        return None
+    if _has_item(granted, PR_ACCESS_ITEM):
+        return None
+    if not available or prior_request:
+        return None
+    label = (branch or "").strip().strip("`") or "HEAD"
+    noun = "commit" if commits_ahead == 1 else "commits"
+    return f"Push `{label}` and open the PR for {commits_ahead} {noun}."
+
+
+def has_prior_access_request(comments, item: str, *, is_from_bot) -> bool:
+    """True if any bot access-request comment on the card already asked for ``item``.
+
+    Scans every past request, not just the latest, so one automatic request per
+    card cannot be duplicated by later runs.
+    """
+    target = str(item or "").strip().strip("`").lower()
+    if not target:
+        return False
+    for comment in comments or []:
+        try:
+            if not is_from_bot(comment):
+                continue
+        except Exception:  # noqa: BLE001 - a bad predicate must not crash routing
+            continue
+        body = getattr(comment, "body_text", "") or ""
+        if ACCESS_REQUEST_HEAD not in body:
+            continue
+        for remainder in body.split(ACCESS_REQUEST_HEAD)[1:]:
+            items, _errors = parse_access_items(remainder)
+            if any(str(i).strip().strip("`").lower() == target for i in items):
+                return True
+    return False
 
 
 def apply_access_decisions(task: Task, comments: list[Comment], pending: list[str]) -> list[str]:

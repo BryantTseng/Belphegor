@@ -21,6 +21,7 @@ import skills_pack
 import prompts
 from providers import Comment, Task
 from report.markdown import contains_mermaid_fence, format_extras_block
+from tools import load_access_tools
 from report import (
     ensure_balanced_fences,
     extract_questions,
@@ -812,6 +813,80 @@ def run_task(
     except Exception:
         log.warning("task %s: persisting PR links failed", task_id, exc_info=True)
         pr_sync = {"last_error": "; ".join(pr_errors) or "failed to persist PR link state"}
+
+    # Auto-request `gh` when a finished implementation run has unpushed commits
+    # and no PR, so the user does not have to ask for the access block. Bounded
+    # to one automatic request per card; this never grants anything.
+    if not access_requested and not plan_only and status == "DONE" and repo_ctx:
+        commits_total: int | None
+        try:
+            if repo_ctx.get("multi_repo"):
+                known_ahead = [
+                    count
+                    for r in repo_ctx.get("repos") or []
+                    if (count := workspace.commits_ahead(r.get("worktree"), r.get("base_ref")))
+                    is not None
+                ]
+                commits_total = sum(known_ahead) if known_ahead else None
+            else:
+                commits_total = workspace.commits_ahead(cwd, repo_ctx.get("base_ref"))
+        except Exception:
+            commits_total = None
+            log.warning("task %s: counting commits ahead failed", task_id, exc_info=True)
+
+        pr_present = bool(links)
+        if not pr_present:
+            try:
+                pr_present = bool(pr_links.merge_links(links, pr_links.load_pr_links(task_id)))
+            except Exception:
+                log.warning(
+                    "task %s: reading persisted PR links failed", task_id, exc_info=True
+                )
+
+        try:
+            gh_available = approvals.PR_ACCESS_ITEM in load_access_tools(runtime.ENV)
+        except Exception:
+            gh_available = False
+
+        prior_known = True
+        prior_request = False
+        try:
+            prior_request = approvals.has_prior_access_request(
+                runtime.BOARD.get_comments(task_id),
+                approvals.PR_ACCESS_ITEM,
+                is_from_bot=runtime.BOARD.is_from_bot,
+            )
+        except Exception:
+            # Without the comment history we cannot promise "once per card", so
+            # skip rather than risk a duplicate request.
+            prior_known = False
+            log.warning(
+                "task %s: reading comments for prior access requests failed",
+                task_id,
+                exc_info=True,
+            )
+
+        if prior_known:
+            auto_reason = approvals.auto_pr_access_reason(
+                status=status,
+                plan_only=plan_only,
+                has_repo=True,
+                commits_ahead=commits_total,
+                pr_present=pr_present,
+                granted=granted,
+                available=gh_available,
+                prior_request=prior_request,
+                branch=repo_ctx.get("branch"),
+            )
+            if auto_reason:
+                status = "NEEDS_INPUT"
+                requested = ["gh"]
+                access_requested = True
+                access_reason = auto_reason
+                access_footer += approvals.access_request_block(
+                    task_id, placeholder.id, [approvals.PR_ACCESS_ITEM], reason=auto_reason
+                )
+                log.info("task %s: auto-requested gh access (%s)", task_id, auto_reason)
 
     decision = routing.decide_target_column(
         routing.RunSignals(

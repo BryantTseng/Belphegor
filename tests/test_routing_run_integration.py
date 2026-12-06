@@ -53,6 +53,7 @@ class FakeBoard:
         non_followup_items: tuple[str, ...] | None = None,
         non_subtask_items: tuple[str, ...] | None = None,
         checklist_error: Exception | None = None,
+        bot_comments: tuple[Comment, ...] = (),
     ) -> None:
         self.open_items = list(open_items)
         self.non_followup_items = (
@@ -65,6 +66,15 @@ class FakeBoard:
         self.published: list[tuple[str, str, str]] = []
         self.comments: list[str] = []
         self.completed: list[set[str]] = []
+        self.bot_comments = list(bot_comments)
+        self.bot_comment_ids = {c.id for c in self.bot_comments}
+        self.labels: list[str] = []
+
+    def get_comments(self, task_id: str) -> list[Comment]:
+        return list(self.bot_comments)
+
+    def is_from_bot(self, comment: Comment) -> bool:
+        return getattr(comment, "id", None) in self.bot_comment_ids
 
     def open_checklist_items(self, task_id: str, exclude_lists: set[str] | None = None) -> list[str]:
         if self.checklist_error is not None:
@@ -90,7 +100,7 @@ class FakeBoard:
         return None
 
     def add_label(self, task_id: str, title: str, color: str = "") -> None:
-        return None
+        self.labels.append(title)
 
     def attach_session_label(self, *args, **kwargs) -> None:
         return None
@@ -144,6 +154,11 @@ class Harness:
         checklist_error: Exception | None = None,
         journal_id: str | None = None,
         append_error: Exception | None = None,
+        repo_ctx: dict | None = None,
+        granted: tuple[str, ...] = (),
+        bot_comments: tuple[Comment, ...] = (),
+        commits_ahead: int | None = 1,
+        gh_available: bool = True,
     ) -> None:
         self.text = text
         self.journal_id = journal_id
@@ -154,11 +169,16 @@ class Harness:
         self.errors = list(errors)
         self.is_error = is_error
         self.save_report_error = save_report_error
+        self.repo_ctx = repo_ctx
+        self.granted = list(granted)
+        self.commits_ahead = commits_ahead
+        self.gh_available = gh_available
         self.board = FakeBoard(
             open_items=open_items,
             non_followup_items=non_followup_items,
             non_subtask_items=non_subtask_items,
             checklist_error=checklist_error,
+            bot_comments=bot_comments,
         )
         self.agent = FakeAgent(text, is_error=is_error)
         self.move = mock.Mock(return_value=True)
@@ -184,7 +204,17 @@ class Harness:
             mock.patch.object(
                 runner.workspace,
                 "ensure_task_workspace",
-                return_value=(workspace_dir, None),
+                return_value=(workspace_dir, self.repo_ctx),
+            )
+        )
+        stack.enter_context(
+            mock.patch.object(runner.workspace, "commits_ahead", return_value=self.commits_ahead)
+        )
+        stack.enter_context(
+            mock.patch.object(
+                runner,
+                "load_access_tools",
+                return_value={"gh": object()} if self.gh_available else {},
             )
         )
         stack.enter_context(mock.patch.object(runner.workspace, "_ensure_git_exclude", lambda *a: None))
@@ -234,7 +264,7 @@ class Harness:
                 mock.patch.object(runner, "save_report", side_effect=self.save_report_error)
             )
 
-    def run(self) -> "Harness":
+    def run(self, *, plan_only: bool = False) -> "Harness":
         tmp = tempfile.TemporaryDirectory()
         self._tmpdir = tmp
         root = Path(tmp.name)
@@ -251,8 +281,9 @@ class Harness:
                 True,
                 "test prompt",
                 False,
-                [],
+                self.granted,
                 Comment(id="c1", body_text=""),
+                plan_only=plan_only,
             )
         return self
 
