@@ -308,14 +308,16 @@ def _reviewer_markdown() -> str:
     )
 
 
-def materialize_agy(
-    pack: SkillSet | None, cwd: Path, phase: str | None = None
-) -> Path:
+def materialize_agy(pack: SkillSet | None, cwd: Path) -> Path:
     """Write ``cwd/.agents/{skills,agents}`` for the agy harness.
 
     Skill directories are symlinked (copied on ``OSError``) so edits land in
     the repo. Only bridge-owned children are refreshed; foreign entries in
     ``.agents/`` are left untouched.
+
+    Every resolved core skill is materialised regardless of the run phase: agy
+    needs the files on disk to load a skill, and the phase pre-load only decides
+    which skill is already inlined in the prompt (so it is not advertised twice).
     """
     agents_root = Path(cwd) / ".agents"
     skills_root = agents_root / "skills"

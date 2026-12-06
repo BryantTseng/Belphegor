@@ -653,7 +653,12 @@ class TestOrchestratorMode(unittest.TestCase):
                 # Diagram policy: diagrams are a first-class, always-preferred
                 # report tool, with each supported inline format offered.
                 p_plan = bridge.system_prompt(plain, [], cwd, plan_only=True)
-                for token in ("diagram-design", "```svg", "```mermaid", "```diagram-design"):
+                for token in (
+                    "kb-diagram",
+                    "```svg",
+                    "```mermaid",
+                    "```diagram-design",
+                ):
                     self.assertIn(token, p_plan)
                 self.assertIn("first-class", p_plan)
                 for token in ("diagram-design", "```svg", "```mermaid", "```diagram-design"):

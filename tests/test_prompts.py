@@ -109,6 +109,8 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("```svg", text)
         self.assertIn("```mermaid", text)
         self.assertIn("```diagram-design", text)
+        self.assertIn("`kb-diagram` skill", text)
+        self.assertNotIn("`diagram-design` skill", text)
         self.assertIn("Limitations / not verified", text)
         self.assertIn("Attachment vs fenced block", text)
 

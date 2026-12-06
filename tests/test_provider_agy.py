@@ -226,13 +226,15 @@ class TestAgyFinalResponseAndBridgeParsers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp) / "task"
             cwd.mkdir()
-            root = skills_pack.materialize_agy(pack, cwd, "implement")
+            root = skills_pack.materialize_agy(pack, cwd)
 
             self.assertEqual(Path(root), cwd / ".agents")
             skills_dir = cwd / ".agents" / "skills"
             self.assertTrue(skills_dir.is_dir())
             skills = sorted(p.name for p in skills_dir.iterdir())
-            self.assertTrue(skills, "core skills pack must materialise at least one skill")
+            # agy loads skills from disk, so every core skill (including the
+            # prompt-preloaded one) must be materialised.
+            self.assertEqual(set(skills), set(skills_pack.CORE_SKILLS))
             self.assertTrue(all((skills_dir / name).is_dir() for name in skills))
             self.assertTrue(
                 (cwd / ".agents" / "agents" / "reviewer.md").is_file(),

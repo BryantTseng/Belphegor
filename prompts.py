@@ -279,7 +279,7 @@ _UNITS: tuple[PromptUnit, ...] = (
             "- **Diagrams are a first-class report tool, not optional.** ALWAYS consider a diagram when it "
             "makes architecture, flow, sequence, or data clearer, and prefer emitting one. Choose the best "
             "format for the material: a self-contained fenced ```svg block, a fenced ```mermaid block, or a "
-            "```diagram-design block (use the `diagram-design` skill to pick the type). Skip a diagram only "
+            "```diagram-design block (use the `kb-diagram` skill to pick the fence and layout). Skip a diagram only "
             "when it would add no information. Don't pad with verbose prose.\n"
             "- **Attachment vs fenced block:** use a fenced ```svg / ```mermaid / ```diagram-design block for "
             "small, inline diagrams that render in the card comment; use `ATTACH:` for large generated "

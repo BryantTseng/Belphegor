@@ -414,9 +414,7 @@ def run_task(
                 pack = skills_pack.resolve(runtime.ENV)
                 if pack is not None:
                     try:
-                        skills_pack.materialize_agy(
-                            pack, cwd, "plan" if plan_only else "implement"
-                        )
+                        skills_pack.materialize_agy(pack, cwd)
                         workspace._ensure_git_exclude(cwd, ".agents/")
                     except Exception:
                         log.warning("task %s: skills materialisation failed", task_id, exc_info=True)
@@ -478,6 +476,7 @@ def run_task(
                         procs=runtime._procs,
                         on_subtask=on_subtask,
                         model_override=runtime.ORCHESTRATOR_MODEL if orch else None,
+                        phase=phase,
                     )
             finally:
                 subtask_q.put(None)

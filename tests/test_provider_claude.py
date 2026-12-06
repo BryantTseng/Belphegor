@@ -309,6 +309,22 @@ class TestClaudeSkillsProjection(unittest.TestCase):
         self.assertIsNotNone(mount)
         self.assertEqual(mount.resolve(), skills.resolve())
 
+    def test_docker_cmd_kb_skills_off_ignores_kb_skills_dir_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            skills = tmp_path / "my-skills"
+            skills.mkdir()
+            agent = ClaudeAgent(
+                claude_bin="/usr/local/bin/claude",
+                mode="docker",
+                state_root=tmp_path / "state-root",
+                docker_net="host",
+                base_env={"KB_SKILLS_DIR": str(skills), "KB_SKILLS": "off"},
+            )
+            cmd = self._docker_cmd(agent, tmp_path, "10")
+
+        self.assertIsNone(self._skills_mount(cmd))
+
     def test_docker_cmd_omits_skills_mount_when_pack_disabled(self):
         from unittest import mock
 

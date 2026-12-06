@@ -166,6 +166,64 @@ class TestOpenCodeAgent(unittest.TestCase):
             self.assertTrue(resolved.is_dir(), path)
             self.assertIn(core_dir, resolved.parents)
 
+    def test_opencode_config_phase_excludes_preloaded_skill(self):
+        import skills_pack
+        from providers.opencode import TASK_PERMISSION_CONFIG, OpenCodeAgent
+
+        pack = skills_pack.resolve({})
+        self.assertIsNotNone(pack)
+        root = skills_pack.skills_dir(pack).resolve()
+        agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+
+        for phase, preloaded, advertised in (
+            ("plan", "kb-investigation", "kb-verification"),
+            ("implement", "kb-verification", "kb-investigation"),
+        ):
+            with self.subTest(phase=phase):
+                cfg = json.loads(agent._config_content(TASK_PERMISSION_CONFIG, phase))
+                paths = {Path(p).resolve() for p in cfg["skills"]["paths"]}
+                self.assertNotIn(root / preloaded, paths)
+                self.assertIn(root / advertised, paths)
+
+    def test_opencode_run_task_forwards_phase_to_skill_paths(self):
+        import skills_pack
+        from unittest import mock
+        from providers import AgentResult
+        from providers.opencode import OpenCodeAgent
+
+        pack = skills_pack.resolve({})
+        self.assertIsNotNone(pack)
+        root = skills_pack.skills_dir(pack).resolve()
+        agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+        captured: dict = {}
+
+        def fake_streaming(**kwargs):
+            captured["env"] = kwargs["env"]
+            return AgentResult(text="done", session_id="ses_phase", is_error=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            task = Task(id="c-phase", title="Phase skills")
+            with mock.patch.object(agent, "_run_streaming", side_effect=fake_streaming):
+                agent.run_task(
+                    task=task,
+                    session_id=None,
+                    prompt="hi",
+                    system_instructions="sys",
+                    resume=False,
+                    cwd=Path(tmp),
+                    env_extra={},
+                    on_progress=None,
+                    on_session_id=None,
+                    log_dir=Path(tmp),
+                    timeout=30,
+                    procs=set(),
+                    phase="plan",
+                )
+        cfg = json.loads(captured["env"]["OPENCODE_CONFIG_CONTENT"])
+        paths = {Path(p).resolve() for p in cfg["skills"]["paths"]}
+        self.assertNotIn(root / "kb-investigation", paths)
+        self.assertIn(root / "kb-verification", paths)
+
     def test_opencode_with_skills_false_omits_pack(self):
         from providers.opencode import AUDIT_PERMISSION_CONFIG, OpenCodeAgent
 

@@ -444,17 +444,19 @@ class ClaudeAgent(AgentProvider):
         # first-party core pack is a single read-only bind; `KB_SKILLS_DIR` is an
         # explicit override only (host skills are otherwise out of scope).
         skills_mounts: list[str] = []
-        skills_dir = _skills_override({**self.base_env, **env_extra})
-        if skills_dir is None:
-            try:
-                pack = skills_pack.resolve(self.config_env)
-                if pack is not None:
-                    skills_dir = skills_pack.skills_dir(pack)
-            except Exception:  # noqa: BLE001 - the skill pack must never break a task
-                log.warning(
-                    "Claude: failed to resolve skills pack; continuing without it",
-                    exc_info=True,
-                )
+        skills_dir = None
+        if skills_pack.enabled(self.config_env):
+            skills_dir = _skills_override({**self.base_env, **env_extra})
+            if skills_dir is None:
+                try:
+                    pack = skills_pack.resolve(self.config_env)
+                    if pack is not None:
+                        skills_dir = skills_pack.skills_dir(pack)
+                except Exception:  # noqa: BLE001 - the skill pack must never break a task
+                    log.warning(
+                        "Claude: failed to resolve skills pack; continuing without it",
+                        exc_info=True,
+                    )
         if skills_dir is not None:
             skills_mounts = ["-v", f"{skills_dir}:/home/agent/.claude/skills:ro"]
 
@@ -534,7 +536,9 @@ class ClaudeAgent(AgentProvider):
         procs: set,
         on_subtask: Callable[[str, str, bool], None] | None = None,
         model_override: str | None = None,
+        phase: str | None = None,
     ) -> AgentResult:
+        # `phase` only affects prompt pre-loading; the skills mount is static.
         sid = session_id or str(uuid.uuid4())
         if not resume and on_session_id:
             on_session_id(sid)

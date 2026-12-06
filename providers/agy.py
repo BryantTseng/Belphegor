@@ -442,7 +442,10 @@ class AgyAgent(AgentProvider):
         procs: set,
         on_subtask: Callable[[str, str, bool], None] | None = None,
         model_override: str | None = None,
+        phase: str | None = None,
     ) -> AgentResult:
+        # `phase` only affects prompt pre-loading; `.agents/skills` always holds
+        # every core skill because agy loads them from disk.
         if resume:
             full_prompt = (
                 f"<bridge_context>\n{system_instructions}\n</bridge_context>\n\n"

@@ -182,6 +182,50 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
         self.assertIn("plan-phase routing", text)
         prompt_block.assert_called_once_with(pack, "opencode", "plan")
 
+    def test_system_prompt_skills_off_has_no_skill_block_or_paths(self):
+        task = Task(id="33", title="T", labels=[Label(id="l1", title="direct")])
+        with (
+            mock.patch.dict(runtime.ENV, {"KB_SKILLS": "off"}),
+            mock.patch.object(
+                runtime, "AGENT", SimpleNamespace(name="opencode"), create=True
+            ),
+        ):
+            text = bridge.system_prompt(
+                task, [], self.root, orchestrator=False, phase="plan"
+            )
+        self.assertTrue(text)
+        self.assertNotIn("## Skills", text)
+        self.assertNotIn("kb-investigation", text)
+        self.assertNotIn("skills/kb-", text)
+        self.assertIn("STATUS: NEEDS_INPUT", text)
+
+    def test_phase_preload_is_inlined_once_per_system_prompt(self):
+        task = Task(id="34", title="T", labels=[Label(id="l1", title="direct")])
+        with mock.patch.object(
+            runtime, "AGENT", SimpleNamespace(name="opencode"), create=True
+        ):
+            fresh = bridge.system_prompt(
+                task, [], self.root, orchestrator=False, phase="plan"
+            )
+            # A resume run rebuilds the system prompt; the preloaded skill body
+            # must still be inlined exactly once, not appended again.
+            resume = bridge.system_prompt(
+                task, [], self.root, orchestrator=False, phase="plan"
+            )
+        for text in (fresh, resume):
+            self.assertEqual(text.count("### Already loaded: kb-investigation"), 1)
+            self.assertEqual(
+                text.count("Use this skill before proposing a plan"), 1
+            )
+            self.assertNotIn("Planning, unfamiliar repo, tracing code", text)
+        # Resume sends only new comments; it must not re-append the skill body.
+        combined = resume + "\n\n" + bridge.build_task_prompt(
+            task, ["new comment"], resume=True
+        )
+        self.assertEqual(
+            combined.count("### Already loaded: kb-investigation"), 1
+        )
+
     def test_system_prompt_defaults_skill_phase_to_implement(self):
         task = Task(id="32", title="T", labels=[Label(id="l1", title="direct")])
         pack = SimpleNamespace(version="9.9.9", skills=[])

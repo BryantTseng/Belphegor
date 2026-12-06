@@ -593,6 +593,7 @@ class OpenCodeAgent(AgentProvider):
         procs: set,
         on_subtask: Callable[[str, str, bool], None] | None = None,
         model_override: str | None = None,
+        phase: str | None = None,
     ) -> AgentResult:
         if resume:
             full_prompt = (
@@ -606,7 +607,7 @@ class OpenCodeAgent(AgentProvider):
             )
 
         env = {**self.base_env, "GIT_TERMINAL_PROMPT": "0", **env_extra}
-        content = self._task_config_content(env.get("OPENCODE_CONFIG_CONTENT"))
+        content = self._task_config_content(env.get("OPENCODE_CONFIG_CONTENT"), phase)
         # Always pass config through the environment (never a per-session file) so
         # nothing is written inside the worktree or the log directory.
         env["OPENCODE_CONFIG_CONTENT"] = content

@@ -57,11 +57,22 @@ class TestSkillsResolution(unittest.TestCase):
         self.assertIn("# KB Investigation", body)
 
     def test_missing_skill_dir_is_skipped(self):
-        pack = skills_pack.resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            skills_root = repo / "skills"
+            (skills_root).mkdir(parents=True)
+            (skills_root / "VERSION").write_text("9\n", encoding="utf-8")
+            present = [n for n in skills_pack.CORE_SKILLS if n != "kb-verification"]
+            for name in present:
+                _write(
+                    skills_root / name / "SKILL.md",
+                    f"---\nname: {name}\ndescription: test fixture\n---\n# {name}\n",
+                )
+            with mock.patch.object(skills_pack, "_REPO_ROOT", repo):
+                pack = skills_pack.resolve({})
         assert pack is not None
-        # kb-agent is always resolved from the repo in these tests.
-        self.assertIsNotNone(pack.get("kb-agent"))
-        self.assertIsNone(pack.get("does-not-exist"))
+        self.assertEqual(pack.names(), tuple(present))
+        self.assertIsNone(pack.get("kb-verification"))
 
     def test_preload_and_advertised(self):
         pack = skills_pack.resolve()
