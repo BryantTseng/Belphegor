@@ -85,7 +85,12 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                     </span>
 
                     <span className="kb-list-meta">
-                      {active ? <span className="kb-sr-only">{activeFlag.title}</span> : null}
+                      {active ? (
+                        <span className="kb-live-pill" title={activeFlag.title}>
+                          <span className="kb-spinner" aria-hidden="true" />
+                          {activeFlag.text}
+                        </span>
+                      ) : null}
                       {queued ? (
                         <span className="kb-list-queued-badge" title="Queued">
                           queued
