@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { getReport, queryKeys, submitReport } from "../api";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { getReport, queryKeys, refreshPrLinks, submitReport } from "../api";
 import type {
+  PrLink,
   ReportAction,
   ReportActionInput,
   ReportAnswer,
@@ -24,6 +25,17 @@ type ReportMutationInput = Pick<ReportActionInput, "action" | "answers" | "reply
 
 const MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
 
+/** Display label for a saved PR link; falls back to repo/number, then the URL. */
+function prLinkLabel(link: PrLink): string {
+  if (link.label) return link.label;
+  if (link.repo && link.number != null && link.number !== "") {
+    return `${link.repo} #${link.number}`;
+  }
+  if (link.repo) return link.repo;
+  if (link.title) return link.title;
+  return link.url;
+}
+
 /** Recommended option for a single-choice question, falling back to the first. */
 function defaultSelection(question: ReportQuestion): string[] {
   if (question.multi) return [];
@@ -40,6 +52,7 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
   const closeRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const initialisedRef = useRef<string | null>(null);
+  const queryClient = useQueryClient();
   const [selections, setSelections] = useState<Record<string, string[]>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [replyText, setReplyText] = useState("");
@@ -103,6 +116,23 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
     },
     onError: (error) => {
       const message = error instanceof Error ? error.message : "Report action failed";
+      notify(message, true);
+    },
+  });
+
+  const prSync = useMutation({
+    mutationFn: () => refreshPrLinks(cardId),
+    onSuccess: (data) => {
+      const count = data.links?.length ?? 0;
+      const message =
+        count > 0 ? `Found ${count} pull request link(s).` : "No pull request links found yet.";
+      setFlash(message);
+      notify(message);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.report(cardId, commentId) });
+      onChanged();
+    },
+    onError: (error) => {
+      const message = error instanceof Error ? error.message : "PR link refresh failed";
       notify(message, true);
     },
   });
@@ -251,6 +281,54 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                       );
                     })}
                   </div>
+                </section>
+              ) : null}
+              <section className="kb-report-attachments" aria-label="Pull requests">
+                <div className="kb-report-section-head">
+                  <h3>🔗 Pull requests</h3>
+                  <button
+                    type="button"
+                    className="kb-btn kb-btn-ghost"
+                    disabled={prSync.isPending}
+                    onClick={() => {
+                      setFlash(null);
+                      prSync.mutate();
+                    }}
+                    title="Re-check the workspace branches for pull requests"
+                  >
+                    {prSync.isPending ? "Refreshing…" : "Refresh PR links"}
+                  </button>
+                </div>
+                {(report.pr_links ?? []).length > 0 ? (
+                  <ul className="kb-report-link-list">
+                    {(report.pr_links ?? []).map((link) => {
+                      const href = safeUrl(link.url);
+                      const label = prLinkLabel(link);
+                      return (
+                        <li key={link.url}>
+                          {href ? (
+                            <a href={href} target="_blank" rel="noopener noreferrer">
+                              {label}
+                            </a>
+                          ) : (
+                            <span>{label}</span>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className="kb-muted">No pull requests found yet.</p>
+                )}
+              </section>
+              {(report.followups ?? []).length > 0 ? (
+                <section className="kb-report-attachments" aria-label="Follow-ups">
+                  <h3>Follow-ups</h3>
+                  <ul className="kb-report-link-list">
+                    {(report.followups ?? []).map((item, index) => (
+                      <li key={`${index}-${item}`}>{item}</li>
+                    ))}
+                  </ul>
                 </section>
               ) : null}
             </div>

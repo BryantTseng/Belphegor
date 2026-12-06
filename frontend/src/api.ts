@@ -5,6 +5,7 @@ import type {
   CardComment,
   CardResponse,
   NewCardInput,
+  PrSyncResponse,
   ReportActionInput,
   ReportActionResponse,
   ReportResponse,
@@ -187,6 +188,14 @@ export function submitReport(input: ReportActionInput): Promise<ReportActionResp
   return request<ReportActionResponse>("/api/kanban/report", {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+/** Force a PR-link refresh for a card (late/manual PR discovery). */
+export function refreshPrLinks(cardId: string): Promise<PrSyncResponse> {
+  return request<PrSyncResponse>("/api/kanban/pr-sync", {
+    method: "POST",
+    body: JSON.stringify({ card_id: cardId }),
   });
 }
 

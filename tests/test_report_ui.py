@@ -695,6 +695,63 @@ class ReportUiTests(unittest.TestCase):
         # Existing mermaid + close behaviour preserved.
         self.assertIn("mermaid.initialize", page)
 
+    def test_report_page_renders_pull_requests_and_followups(self):
+        url = "https://github.enterprise.example.com/org/repo/pull/7"
+        page = report_ui.render_report_page(
+            {
+                "task_id": "t-pr",
+                "title": "PR card",
+                "status": "DONE",
+                "raw_markdown": "## TL;DR\nDone.",
+                "questions": [],
+                "pr_links": [{"url": url, "repo": "org/repo", "number": 7}],
+                "followups": ["Rotate the deploy key"],
+            },
+            card_url="http://localhost:3000/cards/t-pr",
+            still_open=True,
+        )
+        self.assertIn("🔗 Pull requests", page)
+        self.assertIn(f'href="{url}"', page)
+        self.assertIn('target="_blank"', page)
+        self.assertIn('rel="noopener noreferrer"', page)
+        self.assertIn("org/repo #7", page)
+        self.assertIn("Follow-ups", page)
+        self.assertIn("Rotate the deploy key", page)
+
+    def test_report_page_rejects_unsafe_pr_links(self):
+        good = "https://github.com/o/r/pull/8"
+        page = report_ui.render_report_page(
+            {
+                "task_id": "t-pr2",
+                "title": "Unsafe PR",
+                "status": "DONE",
+                "raw_markdown": "Done.",
+                "questions": [],
+                "pr_links": ["javascript:alert(1)", good],
+            },
+            card_url="http://localhost:3000/cards/t-pr2",
+            still_open=True,
+        )
+        self.assertNotIn("javascript:alert(1)", page)
+        self.assertIn(f'href="{good}"', page)
+
+    def test_report_page_does_not_duplicate_inline_pr_links(self):
+        url = "https://github.com/o/r/pull/9"
+        page = report_ui.render_report_page(
+            {
+                "task_id": "t-pr3",
+                "title": "Inline PR",
+                "status": "DONE",
+                "raw_markdown": f"See {url} for details.",
+                "questions": [],
+                "pr_links": [url],
+            },
+            card_url="http://localhost:3000/cards/t-pr3",
+            still_open=True,
+        )
+        self.assertEqual(page.count(f'href="{url}"'), 1)
+        self.assertNotIn("🔗 Pull requests", page)
+
     def test_report_page_renders_diagram_design_block_as_img(self):
         md = (
             "Here is a diagram:\n\n"

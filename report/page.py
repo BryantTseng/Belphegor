@@ -7,7 +7,13 @@ import re
 from typing import Any
 
 from page_theme import BODY_FONT, CONTROL_BG, PRIMARY_BG, PRIMARY_BORDER, theme_css
-from report.markdown import _render_inline, markdown_to_html
+from report.markdown import (
+    _render_inline,
+    markdown_to_html,
+    normalize_followups,
+    normalize_pr_links,
+    pr_link_label,
+)
 
 
 def render_report_page(
@@ -45,6 +51,35 @@ def render_report_page(
         else ""
     )
     body_html = markdown_to_html(raw_md)
+
+    # Pull requests / follow-ups saved with the report. Links already visible in
+    # the body are skipped so the standalone page never repeats them.
+    pr_items = []
+    for link in normalize_pr_links(report.get("pr_links")):
+        url = link["url"]
+        if url in raw_md:
+            continue
+        label = pr_link_label(link)
+        pr_items.append(
+            f'<li><a href="{html.escape(url, quote=True)}" target="_blank" '
+            f'rel="noopener noreferrer">{html.escape(label)}</a></li>'
+        )
+    pr_html = ""
+    if pr_items:
+        pr_html = (
+            '<div class="pr-section"><h3>🔗 Pull requests</h3>'
+            f'<ul class="pr-list">{"".join(pr_items)}</ul></div>'
+        )
+
+    followups = normalize_followups(report.get("followups"))
+    followup_html = ""
+    if followups:
+        items = "".join(f"<li>{html.escape(item)}</li>" for item in followups)
+        followup_html = (
+            '<div class="followup-section"><h3>Follow-ups</h3>'
+            f'<ul class="followup-list">{items}</ul></div>'
+        )
+
     attachments = report.get("attachments") or []
     att_html = ""
     if attachments:
@@ -219,7 +254,11 @@ def render_report_page(
   .mermaid-wrap pre.mermaid {{ background: none; border: 0; margin: 0; padding: 0; }}
   .diagram-wrap {{ background: var(--input); border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin: .85rem 0; overflow-x: auto; }}
   .diagram-wrap img {{ max-width: 100%; height: auto; display: block; }}
-  .att-section {{ margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }}
+  .att-section, .pr-section, .followup-section {{ margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }}
+  .pr-section h3, .followup-section h3 {{ font-size: .95rem; margin: 0 0 .5rem; }}
+  .pr-list, .followup-list {{ margin: 0; padding-left: 1.3rem; }}
+  .pr-list li, .followup-list li {{ margin: .25rem 0; word-break: break-word; }}
+  .pr-list a {{ color: var(--accent); }}
   .att-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin-top: .6rem; }}
   .att-card {{ margin: 0; background: var(--input); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }}
   .att-card img {{ width: 100%; height: auto; border-radius: 6px; display: block; }}
@@ -254,7 +293,7 @@ def render_report_page(
   </header>
   {flash_html}
   <div class="grid">
-    <section class="report-body">{body_html}{att_html}</section>
+    <section class="report-body">{body_html}{pr_html}{followup_html}{att_html}</section>
     <aside>{panel_html}</aside>
   </div>
 </div>

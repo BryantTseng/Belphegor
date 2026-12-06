@@ -803,6 +803,46 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._kanban_error(e)
             return self._send_json(200, {"ok": True, "attachment": attachment})
+        if path == "/api/kanban/pr-sync":
+            if self._cross_origin_write():
+                return self._send_json(403, {"error": "cross-origin writes are not allowed"})
+            try:
+                data = self._read_json_body()
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            if not isinstance(data, dict):
+                return self._send_json(400, {"error": "Expected JSON object"})
+            card_id = str(data.get("card_id") or data.get("task_id") or "").strip()
+            if not card_id:
+                return self._send_json(400, {"error": "card_id is required"})
+            try:
+                from kb_agent import pr_links
+
+                task = runtime.BOARD.get_task(card_id)
+                if task is None:
+                    return self._send_json(404, {"error": "card not found"})
+                cwd, repo_ctx, _warning = workspace.preview_workspace(task)
+                links = pr_links.sync_pr_links(
+                    card_id, repo_ctx=repo_ctx, cwd=cwd, force=True
+                )
+                state = pr_links.load_pr_link_state(card_id)
+                # Only non-secret metadata is returned; tokens never leave the
+                # process and gh errors are already redacted by pr_links.
+                return self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "card_id": card_id,
+                        "links": links,
+                        "pr_sync": {
+                            "last_checked_at": state.get("last_checked_at"),
+                            "last_error": state.get("last_error"),
+                        },
+                    },
+                )
+            except Exception:
+                log.exception("kanban PR sync failed")
+                return self._send_json(500, {"error": "PR sync failed"})
         if path in (
             "/api/kanban/cards",
             "/api/kanban/move",

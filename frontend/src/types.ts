@@ -247,6 +247,30 @@ export interface ReportAttachment {
   is_image?: boolean;
 }
 
+/** One pull request announced during a run and saved with its report. */
+export interface PrLink {
+  url: string;
+  /** Optional display label; falls back to repo/number, then the URL. */
+  label?: string | null;
+  repo?: string | null;
+  branch?: string | null;
+  title?: string | null;
+  number?: number | string | null;
+  /** PR state from `gh` (open/merged/closed), when known. */
+  state?: string | null;
+  source?: string | null;
+  first_seen_at?: string | null;
+  announced?: boolean | null;
+}
+
+/** Result of an explicit PR-link refresh (`POST /api/kanban/pr-sync`). */
+export interface PrSyncResponse {
+  ok: boolean;
+  card_id: string;
+  links: PrLink[];
+  pr_sync?: Record<string, unknown> | null;
+}
+
 /** Full report payload rendered inside the card drawer's slide-over panel. */
 export interface ReportDetail {
   task_id: string;
@@ -261,6 +285,12 @@ export interface ReportDetail {
   body_html?: string | null;
   attachments?: ReportAttachment[];
   questions?: ReportQuestion[];
+  /** Pull requests announced during the run (normalized, safe URLs). */
+  pr_links?: PrLink[];
+  /** PR-sync metadata saved with the report; `{}` on older reports. */
+  pr_sync?: Record<string, unknown> | null;
+  /** Manual follow-up items; these still route the card to Need Action. */
+  followups?: string[];
   still_open: boolean;
 }
 

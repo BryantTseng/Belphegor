@@ -90,7 +90,10 @@ _UNITS: tuple[PromptUnit, ...] = (
         description="Closing bullet telling the agent what to include in its implementation comment.",
         default=(
             "- If you implemented changes, include in your final comment: **Branch**, "
-            "**Tests** (exact commands + pass/fail counts), **PR URL** (if opened), and **Key Files / Spec**."
+            "**Tests** (exact commands + pass/fail counts), **PR URL** (if opened), and **Key Files / Spec**. "
+            "When you open a pull request, also emit one `PR_URL: <url>` line per PR (one line each) so the "
+            "bridge can link it. Never merge, deploy, restart services, or configure secrets yourself — list "
+            "those human-only steps under `CHECKLIST: Follow-ups`."
         ),
     ),
     PromptUnit(
@@ -137,11 +140,14 @@ _UNITS: tuple[PromptUnit, ...] = (
             "- End this turn with `STATUS: NEEDS_INPUT`.\n"
             "- If there is nothing to plan or implement (the request is already satisfied or needs no change), "
             "end this turn with `STATUS: DONE` instead. Before reporting DONE, review every open item on the "
-            "card's checklist (subtasks): verify each one yourself (e.g. merged PR, deployed stack, passing "
-            "tests) and, if it is complete, re-send it as a `CHECKLIST:` block with `- [x]`, keeping the "
-            "item text byte-identical (only the checkbox state may change — renaming or rewording creates a "
-            "duplicate item and orphans the old one). Only items that genuinely need a human decision or a "
-            "manual step you cannot do should stay open; if any do, report NEEDS_INPUT and list just those."
+            "card's checklist (subtasks): check off only the items you actually completed and verified "
+            "(e.g. passing tests, pushed branch) by re-sending them as a `CHECKLIST:` block with `- [x]`, "
+            "keeping the item text byte-identical (only the checkbox state may change — renaming or rewording "
+            "creates a duplicate item and orphans the old one). Human-only steps (merge the PR, deploy, restart "
+            "a service, configure secrets) are NOT yours to perform: put them in `CHECKLIST: Follow-ups`, leave "
+            "them unchecked, and do not claim they are done. If only such human-only steps remain, you may still "
+            "report `STATUS: DONE`; the bridge keeps the card in Need Action while any checklist item is open. "
+            "If you need a user decision, report NEEDS_INPUT and list the open questions."
         ),
     ),
     PromptUnit(
@@ -238,12 +244,15 @@ _UNITS: tuple[PromptUnit, ...] = (
             "`CHECKLIST:` blocks before the status line:\n"
             "CHECKLIST: <Checklist Name>\n"
             "- [x] Completed step\n"
-            "- [ ] Remaining or manual step for the user (e.g. build/run container, configure secrets)\n"
+            "- [ ] Human-only step for the user (e.g. merge the PR, deploy, restart a service, configure secrets)\n"
             "Item text must stay exactly identical across updates; only the checkbox state may change — "
             "renaming or rewording an item creates a duplicate item and orphans the old one.\n"
             "Use this whenever there are multi-step milestones or remaining manual steps so the user sees "
-            "progress right on the card face. The bridge reserves `Subagents & Tasks` for live subagent "
-            "tracking; don't use that name for your own checklist."
+            "progress right on the card face. Put human-only work (merge the PR, deploy, restart a service, "
+            "configure secrets) in `CHECKLIST: Follow-ups` and leave it unchecked; an open `Follow-ups` item "
+            "keeps the card in Need Action rather than Pending. The bridge reserves `Subagents & Tasks` for "
+            "live subagent tracking (append-only) and `Follow-ups` for human-only steps; don't use those names "
+            "for ordinary progress items."
         ),
     ),
     PromptUnit(
@@ -298,7 +307,7 @@ _UNITS: tuple[PromptUnit, ...] = (
             "text (not inside backticks or a code block) and with nothing after it. It must be the last "
             "non-empty line with no text after it (trailing blank lines are fine):\n"
             "STATUS: NEEDS_INPUT  (you asked a question, proposed a plan awaiting sign-off, requested access, or are blocked)\n"
-            "STATUS: DONE         (your work for this run is finished; the bridge moves the card to Pending for user review — never Done)"
+            "STATUS: DONE         (your work for this run is finished; the bridge moves the card to Pending for user review, or keeps it in Need Action while Follow-ups/checklist items remain open — never Done)"
         ),
         structural=True,
     ),

@@ -7,6 +7,7 @@ import re
 import urllib.parse
 from typing import Any
 
+from report.markdown import normalize_followups, normalize_pr_links
 from report_ui import (
     format_qa_reply,
     load_report,
@@ -16,7 +17,7 @@ from report_ui import (
     verify_report_sig,
 )
 
-from kb_agent import approvals, jobs, kanban, runtime
+from kb_agent import approvals, jobs, kanban, pr_links, runtime
 from kb_agent.agent_output import _report_still_open
 
 # Board ids (cards and comments) share one conservative grammar.
@@ -97,6 +98,11 @@ def _report_attachments(raw: Any) -> list[dict[str, Any]]:
     return attachments
 
 
+def _report_pr_sync(raw: Any) -> dict[str, Any]:
+    """Return saved PR-sync metadata as a dict (``{}`` for old reports)."""
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
 def report_summary(task_id: str) -> dict[str, str] | None:
     """Return headline metadata for a card's most recent saved report."""
     task_id = validate_id(task_id, "task_id")
@@ -120,6 +126,27 @@ def report_detail(task_id: str, comment_id: str) -> dict[str, Any]:
         raise LookupError("report not found")
     stored_comment_id = str(report.get("comment_id") or comment_id)
     comments = runtime.BOARD.get_comments(task_id)
+    # The sidecar is the shared source of truth for late/manual PR syncs; merge
+    # it in (saved report fields win on duplicates) so a console refetch shows
+    # PRs discovered after the report was written.
+    saved_pr_links = normalize_pr_links(report.get("pr_links"))
+    pr_sync = _report_pr_sync(report.get("pr_sync"))
+    try:
+        sidecar = pr_links.load_pr_link_state(task_id)
+    except Exception:
+        sidecar = {"links": [], "last_checked_at": None, "last_error": None}
+    merged_links: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for link in (*saved_pr_links, *normalize_pr_links(sidecar.get("links"))):
+        if link["url"] in seen_urls:
+            continue
+        seen_urls.add(link["url"])
+        merged_links.append(link)
+    if sidecar.get("last_checked_at"):
+        pr_sync = {
+            "last_checked_at": sidecar.get("last_checked_at"),
+            "last_error": sidecar.get("last_error"),
+        }
     return {
         "task_id": str(report.get("task_id") or task_id),
         "comment_id": stored_comment_id,
@@ -134,6 +161,9 @@ def report_detail(task_id: str, comment_id: str) -> dict[str, Any]:
         "body_html": markdown_to_html(str(report.get("raw_markdown") or "")),
         "attachments": _report_attachments(report.get("attachments")),
         "questions": _report_questions(report.get("questions")),
+        "pr_links": merged_links,
+        "pr_sync": pr_sync,
+        "followups": normalize_followups(report.get("followups")),
         "still_open": _report_still_open(comments, stored_comment_id),
     }
 
