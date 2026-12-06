@@ -4,7 +4,7 @@
 # container image. Keeps compatibility symlinks so old paths keep working.
 #
 # The script preserves secrets/state, installs the new unit, and never prints
-# config values. It never stops or restarts Planka.
+# config values. It never touches the board database.
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -40,7 +40,7 @@ Options:
   --build-image   build the belphegor:latest Docker image after installing
   -h, --help      show this help
 
-The script never prints config values and never stops or restarts Planka.
+The script never prints config values and never touches the board database.
 EOF
 }
 
@@ -209,7 +209,7 @@ command -v python3 >/dev/null 2>&1 || die "python3 not found; install Python 3.1
 python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' \
   || die "Python 3.11+ is required (TOML config uses stdlib tomllib); found $(python3 -V 2>&1)."
 command -v curl >/dev/null 2>&1 || die "curl not found; install it and re-run."
-for f in install.sh planka_stack.py migrate_env_prefix.py migrate_to_toml.py config.example.toml; do
+for f in install.sh config_bootstrap.py migrate_env_prefix.py migrate_to_toml.py config.example.toml; do
   [ -f "$SRC_DIR/$f" ] || die "missing $SRC_DIR/$f; run this script from the Belphegor repo root."
 done
 
@@ -312,7 +312,7 @@ REWRITE_DIR="$CFG_NEW"
 if [ "$DRY_RUN" = 1 ] && [ ! -d "$CFG_NEW" ] && [ -d "$CFG_OLD" ]; then
   REWRITE_DIR="$CFG_OLD"
 fi
-for cfg_file in "$REWRITE_DIR/config.toml" "$REWRITE_DIR/env" "$REWRITE_DIR/planka.env"; do
+for cfg_file in "$REWRITE_DIR/config.toml" "$REWRITE_DIR/env"; do
   rewrite_config_file "$cfg_file" "$STAMP"
 done
 

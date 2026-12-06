@@ -18,7 +18,7 @@ from providers import (
 )
 from providers.agy import AgyAgent
 from providers.claude import ClaudeAgent
-from providers.planka import SESSION_TAG_RE
+from providers.common import SESSION_TAG_RE
 
 
 class TestOpenCodeAgent(unittest.TestCase):

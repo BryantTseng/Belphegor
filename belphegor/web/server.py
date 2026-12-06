@@ -1,7 +1,4 @@
-"""HTTP server: web console, webhooks, approval pages, and Planka reverse proxy.
-
-Extracted from ``bridge.py``; routing and response behaviour are unchanged.
-"""
+"""HTTP server: web console, webhooks, approval pages, and native kanban API."""
 
 from __future__ import annotations
 
@@ -10,7 +7,6 @@ import json
 import logging
 import math
 import queue
-import socket
 import threading
 import time
 import urllib.parse
@@ -20,7 +16,6 @@ import prompts
 import skills_pack
 from console import render as render_console
 from console.assets import resolve_static
-from planka_stack import PLANKA_HOST, PLANKA_PORT, is_planka_path, upstream_target
 from providers import BoardProvider
 from settings_schema import RESTART_REQUIRED_KEYS
 from tools import describe_access_tools
@@ -42,7 +37,6 @@ from ui import (
 from version import VERSION
 
 from belphegor import approvals, intake, jobs, overview, prompt_build, reports, runtime, workspace
-from belphegor.web.proxy import HOP_BY_HOP_HEADERS
 
 log = logging.getLogger("bridge")
 
@@ -314,100 +308,41 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError(f"Invalid JSON body: {e}")
         return data
 
-    def _proxy_planka(self):
-        if self.headers.get("Transfer-Encoding"):
-            return self._send_json(501, {"error": "chunked request bodies are not proxied"})
-        upgrade = "upgrade" in self.headers.get("Connection", "").lower()
-        length = int(self.headers.get("Content-Length", 0) or 0)
-        body = self.rfile.read(length) if length else b""
-        try:
-            upstream = socket.create_connection((PLANKA_HOST, PLANKA_PORT), timeout=10)
-        except OSError:
-            return self._send_json(502, {"error": "Planka is not reachable"})
-        upstream.settimeout(None)
-        head = [f"{self.command} {upstream_target(self.path)} HTTP/1.1"]
-        for k, v in self.headers.items():
-            if k.lower() in HOP_BY_HOP_HEADERS:
-                continue
-            head.append(f"{k}: {v}")
-        if upgrade:
-            head += ["Connection: Upgrade", f"Upgrade: {self.headers.get('Upgrade', '')}"]
-        else:
-            head.append("Connection: close")
-        try:
-            upstream.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + body)
-        except OSError:
-            upstream.close()
-            return self._send_json(502, {"error": "Planka is not reachable"})
-        if upgrade:
-            return self._tunnel(upstream)
-        try:
-            while True:
-                chunk = upstream.recv(65536)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-        except OSError:
-            log.warning("Planka proxy connection dropped")
-        finally:
-            upstream.close()
-        self.close_connection = True
+    def _legacy_board_redirect(self) -> bool:
+        """Send old `/board` URLs to the native kanban UI; return True when handled."""
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/board" or path.startswith("/board/"):
+            self.send_response(302)
+            self.send_header("Location", "/kanban")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+        return False
 
-    def _tunnel(self, upstream):
-        def pump_up():
-            try:
-                while True:
-                    data = self.rfile.read1(65536)
-                    if not data:
-                        break
-                    upstream.sendall(data)
-            except OSError:
-                pass
-            finally:
-                try:
-                    upstream.shutdown(socket.SHUT_WR)
-                except OSError:
-                    pass
-
-        threading.Thread(target=pump_up, daemon=True).start()
-        try:
-            while True:
-                data = upstream.recv(65536)
-                if not data:
-                    break
-                self.wfile.write(data)
-        except OSError:
-            pass
-        finally:
-            upstream.close()
-            self.close_connection = True
-
-    def _planka_or_404(self):
-        if is_planka_path(urllib.parse.urlsplit(self.path).path):
-            return self._proxy_planka()
+    def _not_found(self):
         self.send_response(404)
         self.end_headers()
 
     def do_PUT(self):
-        return self._planka_or_404()
+        return self._not_found()
 
     def do_PATCH(self):
-        return self._planka_or_404()
+        return self._not_found()
 
     def do_DELETE(self):
-        return self._planka_or_404()
+        return self._not_found()
 
     def do_HEAD(self):
-        return self._planka_or_404()
+        return self._not_found()
 
     def do_OPTIONS(self):
-        return self._planka_or_404()
+        return self._not_found()
 
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
-        if is_planka_path(path):
-            return self._proxy_planka()
+        if self._legacy_board_redirect():
+            return
         if path.startswith("/static/"):
             status, content_type, content = resolve_static(path)
             return self._send_bytes(status, content, content_type, cache_control="no-cache")
@@ -458,7 +393,6 @@ class Handler(BaseHTTPRequestHandler):
                     "uptime_sec": max(0, int(time.time() - runtime.START_TIME)),
                     "active_jobs": runtime.active_jobs(),
                     "repos": sorted(workspace.discover_repos()),
-                    "planka_url": runtime.ENV.get("PLANKA_URL", "http://localhost:8787/board"),
                     "board_url": "/kanban",
                     "config_path": str(runtime.CONFIG_FILE_PATH),
                     "env_path": str(runtime.ENV_FILE_PATH),
@@ -704,8 +638,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
-        if is_planka_path(path):
-            return self._proxy_planka()
+        if self._legacy_board_redirect():
+            return
         if self.path.startswith("/access?"):
             return self._access("POST")
         if self.path.startswith("/proceed?"):

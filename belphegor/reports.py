@@ -22,7 +22,7 @@ from belphegor.agent_output import _report_still_open
 
 # Board ids (cards and comments) share one conservative grammar.
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
-# Native Planka attachment URLs look like ``.../attachments/<id>/download/<name>``.
+# Legacy imported attachment URLs look like ``.../attachments/<id>/download/<name>``.
 _ATTACHMENT_ID_RE = re.compile(r"/attachments/([^/]+)(?:/|$)")
 _IMAGE_NAME_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|svg)$", re.I)
 _REPORT_ACTIONS = frozenset(
@@ -68,7 +68,7 @@ def _report_questions(raw: Any) -> list[dict[str, Any]]:
 
 
 def _attachment_api_url(url: str, is_image: bool) -> str:
-    """Rewrite a native Planka attachment URL onto the bridge attachment route."""
+    """Rewrite a legacy imported attachment URL onto the bridge attachment route."""
     parsed = urllib.parse.urlsplit(url or "")
     match = _ATTACHMENT_ID_RE.search(parsed.path)
     if not match:
@@ -306,7 +306,7 @@ def apply_report_action(
     reply_text = format_qa_reply(report.get("questions") or [], form)
     runtime.BOARD.post_user_comment(task_id, reply_text)
     jobs.enqueue(task_id)
-    return 200, "Reply posted to Planka — agent will resume shortly."
+    return 200, "Reply posted to the board — agent will resume shortly."
 
 
 def handle_report_click(

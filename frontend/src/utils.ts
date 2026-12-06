@@ -449,7 +449,7 @@ export function fmtTime(ts: string | null | undefined): string {
   });
 }
 
-// Mirrors providers/planka.py's SESSION_TAG_RE: a provider session footer is
+// Mirrors the board provider's SESSION_TAG_RE: a provider session footer is
 // only metadata when it sits at the very end of the description.
 const SESSION_TAG_RE =
   /\n*<!--\s*(?:agy|claude|opencode|kanban)-session:[A-Za-z0-9._-]+\s*-->\s*$/;
@@ -719,11 +719,12 @@ export function approvalLinkTarget(rawHref: string | null | undefined): Approval
 }
 
 /**
- * Canonical Planka v2 label palette (all 42 server-defined colors).
+ * Canonical board label palette (all 42 named colors; originally imported from
+ * Planka v2 so existing labels keep rendering).
  * Keys are matched case-insensitively; values are lowercase `#rrggbb`.
- * `silver-glint` and `pirate-gold` are solid stand-ins for Planka's gradients.
+ * `silver-glint` and `pirate-gold` are solid stand-ins for the original gradients.
  */
-const PLANKA_LABEL_COLORS: Record<string, string> = {
+const BOARD_LABEL_COLORS: Record<string, string> = {
   "muddy-grey": "#69655a",
   "autumn-leafs": "#c9b037",
   "morning-sky": "#52b9d5",
@@ -790,13 +791,13 @@ function normalizeHex(value: string): string | null {
   return `#${raw}`;
 }
 
-/** Resolve a Planka label color name or hex string to a safe lowercase `#rrggbb`. */
+/** Resolve a board label color name or hex string to a safe lowercase `#rrggbb`. */
 export function labelColorHex(color: string | null | undefined): string | null {
   const value = (color ?? "").trim();
   if (!value) return null;
   const hex = normalizeHex(value);
   if (hex) return hex;
-  return PLANKA_LABEL_COLORS[value.toLowerCase()] ?? null;
+  return BOARD_LABEL_COLORS[value.toLowerCase()] ?? null;
 }
 
 function hexToRgb(hex: string): [number, number, number] {

@@ -45,9 +45,8 @@ def read_editable_settings(config_path: Path, env: dict[str, str]) -> dict[str, 
 def read_settings_values(config_path: Path, env: dict[str, str]) -> dict[str, str]:
     """Read every non-secret setting (editable + read-only) from config.toml over env.
 
-    Secret values are never included. ``BELPHEGOR_CONFIG_FILE``, ``BELPHEGOR_ENV_FILE``, and
-    ``PLANKA_URL`` are special-cased because they are derived rather than literal
-    config entries.
+    Secret values are never included. ``BELPHEGOR_CONFIG_FILE``, ``BELPHEGOR_ENV_FILE``,
+    and ``BELPHEGOR_VERSION`` are derived rather than literal config entries.
     """
     out = {
         s.key: str(env.get(s.key, "") or "").strip()
@@ -60,14 +59,6 @@ def read_settings_values(config_path: Path, env: dict[str, str]) -> dict[str, st
     out["BELPHEGOR_CONFIG_FILE"] = str(config_path)
     out["BELPHEGOR_VERSION"] = APP_VERSION
     out["BELPHEGOR_ENV_FILE"] = str(config_mod.legacy_env_path())
-    planka_url = out.get("PLANKA_URL", "").strip()
-    if not planka_url:
-        base_url = (
-            out.get("BELPHEGOR_PUBLIC_URL", "").strip()
-            or out.get("BELPHEGOR_APPROVAL_BASE", "").strip()
-        ).rstrip("/")
-        planka_url = f"{base_url}/board" if base_url else ""
-    out["PLANKA_URL"] = planka_url
     return out
 
 

@@ -1,33 +1,34 @@
-# Belphegor (Planka v2 ↔ Headless `agy` / `claude`)
+# Belphegor (Local Board ↔ Headless `agy` / `claude`)
 
 **Belphegor** — formerly **kb-agent** (and `kanban-bridge`) — is a standalone repository
-([BryantTseng/Belphegor](https://github.com/BryantTseng/Belphegor)) that bridges a
-self-hosted **Planka v2** kanban board to headless **`agy --sandbox`**, **Claude Code
-(`claude`)**, or **OpenCode** sessions, with pluggable `BoardProvider` and `AgentProvider`
-interfaces so you can swap boards (e.g. Trello, Linear) or agent runtimes without touching the
-orchestrator. The package used to live in `dotfiles/kanban-bridge`; `migrate.sh` upgrades such an
-install to the intermediate `kb-agent` names and then hands off to
+([BryantTseng/Belphegor](https://github.com/BryantTseng/Belphegor)) that connects a built-in
+**SQLite** kanban board to headless **`agy --sandbox`**, **Claude Code (`claude`)**, or
+**OpenCode** sessions, with pluggable `BoardProvider` and `AgentProvider` interfaces so you can
+swap boards (e.g. Trello, Linear) or agent runtimes without touching the orchestrator. The board
+and its attachments live in local files; there is no external board service, database server, or
+Docker requirement for the board. The package used to live in `dotfiles/kanban-bridge`;
+`migrate.sh` upgrades such an install to the intermediate `kb-agent` names and then hands off to
 `migrate_to_belphegor.sh`, which finishes the Belphegor rename.
 
 > **Rename status:** Phase 2 is complete: the `belphegor/` package, the `~/.config/belphegor`,
 > `~/.local/share/belphegor`, and `~/workspace/belphegor` paths, the `belphegor.service` unit,
 > the `belphegor:latest` image, and the `belphegor` core skill all use the new name. The
 > compatibility surface keeps `bridge.py`, the `[bridge]` config section/logger, the `kanban/`
-> branch prefix, `PLANKA_*` keys, `KB_*` env fallbacks, and legacy config-file fallbacks.
+> branch prefix, `KB_*` env fallbacks, and legacy config-file fallbacks.
 > Upgrading from the old `kb-agent` names? Run `./migrate_to_belphegor.sh` (see below).
 
 ---
 
 ## Architecture & Workflow
 
-- **Live Board UI:** Self-hosted Planka v2 at `BELPHEGOR_PUBLIC_URL/board` (default `http://localhost:8787/board`), proxied by the bridge from the same host and port as the console, backed by PostgreSQL 16 with real-time WebSocket auto-refresh (no manual page reloads).
-- **Multi-Page Console:** A stdlib-only web console served from the same host/port as Planka, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Overview** (`/` — status + stat cards), **Board** (`/kanban` — native React kanban board), **Workspaces** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — all non-secret settings), **Prompts** (`/prompts` — hot-editable agent prompts + per-card extras), and **Logs** (`/logs`). The legacy `/ui` route still serves the Overview page, and pages read slimmer per-page JSON endpoints (`/api/status`, `/api/kanban/*`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/settings/meta`, `/api/prompts`, `/api/logs`) instead of one over-fetching `/api/status`. Console pages need no build step or third-party deps; the native board ships prebuilt.
+- **Live Board UI:** The native **`/kanban`** React board (default `http://localhost:8787/kanban`) served by the same local bridge, backed by a built-in SQLite store with polling auto-refresh (no manual page reloads). `/board` redirects to `/kanban`.
+- **Multi-Page Console:** A stdlib-only web console served from the same host/port as the board, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Overview** (`/` — status + stat cards), **Board** (`/kanban` — native React kanban board), **Workspaces** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — all non-secret settings), **Prompts** (`/prompts` — hot-editable agent prompts + per-card extras), and **Logs** (`/logs`). The legacy `/ui` route still serves the Overview page, and pages read slimmer per-page JSON endpoints (`/api/status`, `/api/kanban/*`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/settings/meta`, `/api/prompts`, `/api/logs`) instead of one over-fetching `/api/status`. Console pages need no build step or third-party deps; the native board ships prebuilt.
 - **Console Task Monitoring:** The **Tasks** page (`/tasks`) lists the tasks root (`BELPHEGOR_TASKS_ROOT`) with per-directory and total sizes plus modified times, and provides **Delete** / **Delete All Task Directories** buttons (directories owned by an active run are protected; deletion is permanent).
 - **Console Settings (`/settings`):** The Settings page is schema-driven and covers every non-secret Belphegor setting: runtime limits/notifications, provider/model fallback stacks, access tools, paths, containers/proxy, core skills, and pricing/catalog overrides. Per-field **restart required** badges plus **Save Settings** / **Save & Restart Bridge** make it clear what needs a restart. Secrets are status-only (**Set** / **Not set**): they are never displayed or written by the console; only their presence is checked. Lockout-risk values (port/bind/public URL) and board/label/column names are read-only; edit `~/.config/belphegor/config.toml` and restart to change them.
 
 ### Native Board (`/kanban`)
 
-The **Board** page (`/kanban`) is a **React + Vite** app under `frontend/` that drives the bridge's own `/api/kanban/*` endpoints (boards, cards, moves, comments, attachments, run activity, and subagent transcripts) instead of Planka. Card tiles show each card's description as plain text beneath their labels and session/branch metadata. The drawer's **Details** tab shows the full description rendered as Markdown with an **Edit** button that swaps in a textarea (**Save** or Ctrl/Cmd+Enter to commit, **Cancel** to discard), so descriptions can be edited without leaving the board; edits go through `POST /api/kanban/edit`, and the hidden `<!-- <provider>-session:<uuid> -->` session tag at the bottom of the description is preserved automatically. The card drawer opens on the **Comments** tab first, and switching cards while it is open returns to **Comments**. The card drawer's **Agents** tab shows the spawn graph with a **Graph / Tree** toggle; click a node to open its live transcript, or browse a finished node's history with **Load more** — hover a node to preview its live transcript, move onto the preview to scroll it, and it closes when you move away. A **Run** selector (All runs or one run) scopes the tab to the subagents that run spawned and shows per-run subagent counts. The board chimes when a card enters **Need Action** or **Blocked** on any polled board, with a persisted mute toggle and background polling so unfocused tabs still alert. Built assets are committed under `console/static/kanban/`, so the bridge serves them straight from the static handler — **no Node.js at runtime**. `/board` still proxies the Planka v2 UI. Rebuild the board after changing the frontend:
+The **Board** page (`/kanban`) is a **React + Vite** app under `frontend/` that drives the bridge's own `/api/kanban/*` endpoints (boards, cards, moves, comments, attachments, run activity, and subagent transcripts) backed by the built-in SQLite provider. Card tiles show each card's description as plain text beneath their labels and session/branch metadata. The drawer's **Details** tab shows the full description rendered as Markdown with an **Edit** button that swaps in a textarea (**Save** or Ctrl/Cmd+Enter to commit, **Cancel** to discard), so descriptions can be edited without leaving the board; edits go through `POST /api/kanban/edit`, and the hidden `<!-- <provider>-session:<uuid> -->` session tag at the bottom of the description is preserved automatically. The card drawer opens on the **Comments** tab first, and switching cards while it is open returns to **Comments**. The card drawer's **Agents** tab shows the spawn graph with a **Graph / Tree** toggle; click a node to open its live transcript, or browse a finished node's history with **Load more** — hover a node to preview its live transcript, move onto the preview to scroll it, and it closes when you move away. A **Run** selector (All runs or one run) scopes the tab to the subagents that run spawned and shows per-run subagent counts. The board chimes when a card enters **Need Action** or **Blocked** on any polled board, with a persisted mute toggle and background polling so unfocused tabs still alert. Built assets are committed under `console/static/kanban/`, so the bridge serves them straight from the static handler — **no Node.js at runtime**. `/board` redirects to `/kanban`. Rebuild the board after changing the frontend:
 
 ```bash
 cd frontend && npm ci && npm run build
@@ -41,8 +42,8 @@ The **Prompts** page (`/prompts`) lists every prompt unit the bridge sends to an
 
 Overrides live in `prompt-overrides.json` in the state directory (`BELPHEGOR_STATE_ROOT`, default `~/.local/share/belphegor/`), written atomically with `0600` permissions; override the path with `BELPHEGOR_PROMPTS_FILE`. A corrupt or missing file falls back to the built-in defaults. The fixed `### ⚙️ Configure this run` intake heading and the `STATUS:` parsing contract remain structural and cannot be removed (the status unit is editable but must keep the lines the bridge parses).
 - **Trigger:** Applying the configured trigger label (`BELPHEGOR_TRIGGER_LABEL`, default `agy` — or `claude`) to any open card outside **Backlog** starts a headless `agy --sandbox` or `claude` session in `~/workspace/kanban-tasks/task-<id>-<slug>/`.
-- **Session Persistence:** The session/conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->` (`agy-session` or `claude-session`), keeping Planka's label picker clean. Every human comment on the card resumes that exact session.
-- **Bot User:** Card moves, live checklist updates, labels, attachments, and replies are performed as a dedicated Planka `boardUser` (`BOT_USERNAME`, board `editor` role) so Planka's **Actions** feed cleanly separates bot updates from your manual drags/edits.
+- **Session Persistence:** The session/conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->` (`agy-session` or `claude-session`), keeping the card's label list clean. Every human comment on the card resumes that exact session.
+- **Bot vs. human comments:** Card moves, live checklist updates, labels, attachments, and replies are attributed to the bridge/agent so the comment stream cleanly separates bot updates from your manual drags/edits.
 - **Columns (7):**
   1. **Backlog** — **parked / drafts**; ignored by the bridge even if carrying the trigger label (configurable via `BELPHEGOR_BACKLOG_BUCKET=backlog`) until moved out
   2. **To-Do** — ready to run; the bridge moves the card to **Queue** when every run slot is busy
@@ -55,12 +56,12 @@ Overrides live in `prompt-overrides.json` in the state directory (`BELPHEGOR_STA
 - **Column Migration:** On bridge startup, cards left in a retired `Auditing` / `Flagged` list are moved to **Need Action** and both lists are then deleted, so upgraded boards converge on the 7-column pipeline above.
 - **Model Labels (`model:<name>`):** The bridge automatically attaches the model used by the run (e.g. `model:gemini-4-hydrogen-medium`, `model:claude-sonnet-4-6`) as a sky-blue label on the card.
 - **Notifications:** Linux uses `notify-send` when `BELPHEGOR_NOTIFY=auto` (default); set `BELPHEGOR_NOTIFY=off` to disable desktop popups (for example on macOS where `notify-send` is unavailable).
-- **Native Planka Checklists (`CHECKLIST:` + Live `Subagents & Tasks`):**
-  - **Live automatic tracking:** Whenever an agent spawns a subagent, swarm worker, workflow, or background command (`agy`: `invoke_subagent`, `swarm`, `run_workflow`, backgrounded `run_command`; `claude`: `Agent`/`Task`, `TodoWrite`), the bridge syncs each one live into a **`Subagents & Tasks`** Task List on the card (`showOnFrontOfCard: true`) and checks items off as they finish (or on clean turn completion). On `opencode` and `claude`, subagent items render as `[subagent] <role> · <description>`, where `<role>` is the agent type (for example `general`, `explore`, or `reviewer`) so you can tell which kind of child is running; `agy` already emits role-first labels such as `[subagent] API Auditor (self)`.
+- **Native Checklists (`CHECKLIST:` + Live `Subagents & Tasks`):**
+  - **Live automatic tracking:** Whenever an agent spawns a subagent, swarm worker, workflow, or background command (`agy`: `invoke_subagent`, `swarm`, `run_workflow`, backgrounded `run_command`; `claude`: `Agent`/`Task`, `TodoWrite`), the bridge syncs each one live into a **`Subagents & Tasks`** checklist on the card and checks items off as they finish (or on clean turn completion). On `opencode` and `claude`, subagent items render as `[subagent] <role> · <description>`, where `<role>` is the agent type (for example `general`, `explore`, or `reviewer`) so you can tell which kind of child is running; `agy` already emits role-first labels such as `[subagent] API Auditor (self)`.
   - **Explicit `CHECKLIST:` blocks:** Agents can also include `CHECKLIST: <Title>` blocks with `- [x]` / `- [ ]` items before `STATUS:` to sync deliverables/follow-ups onto the card face.
-- **Two-Way Planka Attachments (Images & Files):**
-  - **Inbound (Planka → Agent):** Before every run, any files/images attached to the card are downloaded into `<task-dir>/.kanban-attachments/` (excluded from git via `.git/info/exclude`) and listed in the prompt so the agent can inspect screenshots, PDFs, or logs directly.
-  - **Outbound (Agent → Planka):** When you ask the agent to generate an image, diagram, or file, it emits `ATTACH: <path>` (or `ATTACH: <path> | <title>`) before `STATUS:`, and the bridge uploads the file directly onto the card as **`Agy`** (validating workspace/session boundaries and blocking sensitive files like `.env` / `*.pem`).
+- **Two-Way Card Attachments (Images & Files):**
+  - **Inbound (Board → Agent):** Before every run, any files/images attached to the card are copied into `<task-dir>/.kanban-attachments/` (excluded from git via `.git/info/exclude`) and listed in the prompt so the agent can inspect screenshots, PDFs, or logs directly.
+  - **Outbound (Agent → Board):** When you ask the agent to generate an image, diagram, or file, it emits `ATTACH: <path>` (or `ATTACH: <path> | <title>`) before `STATUS:`, and the bridge uploads the file directly onto the card (validating workspace/session boundaries and blocking sensitive files like `.env` / `*.pem`).
 - **Pre-Run Intake (`⚙️ Configure this run` — 0 tokens):** Every card is **`plan-first` + `orchestrator`** — both labels are attached to every card and cannot be turned off (the old `direct` / `just-do-it` fast paths are deprecated and ignored). The workspace is inferred from the board (a repo board → isolated `worktree`; a general board → standalone `scratch`), so most cards start immediately. The bridge posts a signed 1-click setup form link (`http://localhost:8787/setup?...`) on the card and parks it in **Need Action** only when the workspace is truly unknowable; the setup form only changes the repo/workspace and never changes the mode. The bridge (not the agent) enforces the mode before every run.
 - **Git Tracking & Isolated Repos (`~/workspace/belphegor/repos/`):**
   - **Standalone scratch cards (`scratch`):** Each card gets its own git repo in `~/workspace/kanban-tasks/task-<id>-<slug>/` (one commit per run).
@@ -101,13 +102,13 @@ belphegor/
 │   ├── lifecycle.py          # Recovery, reconcile loop, force stop
 │   ├── main.py               # uv entrypoint: providers, servers, signals, reload
 │   └── web/                  # HTTP layer
-│       ├── server.py         # Console/webhooks/approval routes + Planka proxy
+│       ├── server.py         # Console/approval routes + legacy route redirects
 │       └── proxy.py          # Auth proxy for containerized providers
 ├── ui.py                     # Thin compatibility facade over ui_backend (settings, pricing, logs, tasks)
 ├── report_ui.py              # Thin compatibility facade over report (rendering, Q&A, signed links)
 ├── report/                   # Report implementation package
 │   ├── __init__.py           # Public surface + __all__
-│   ├── markdown.py           # Markdown/SVG hardening + Planka/Q&A formatting
+│   ├── markdown.py           # Markdown/SVG hardening + board/Q&A formatting
 │   ├── questions.py          # Q&A marker/option parsing
 │   ├── page.py               # HTML report page rendering
 │   └── store.py              # Report persistence + signed links
@@ -132,7 +133,7 @@ belphegor/
 │   ├── transcripts.py        # JSONL reading + tool-call formatting
 │   ├── streaming.py          # Spawn/stream harness shared by agent providers
 │   ├── pricing.py            # OpenRouter pricing + cost estimation
-│   ├── planka.py             # Planka v2 provider (WebSockets, X-Api-Key, webhooks)
+│   ├── sqlite.py             # Built-in SQLite board provider (default)
 │   ├── agy.py                # Host `agy --sandbox` provider + read-only auditor
 │   ├── claude.py             # Claude Code provider (Docker+auth-proxy or host mode) + auditor
 │   └── opencode.py           # OpenCode provider + read-only auditor
@@ -140,9 +141,8 @@ belphegor/
 │   └── Dockerfile            # Isolated container image for Claude Code (`belphegor:latest`, optional `ca-bundle.pem`)
 ├── skills/
 │   └── belphegor/            # Agent skill: SKILL.md + scripts/belphegor.py board CLI
-├── planka_stack.py           # Single source of Planka config; starts Planka & provisions board, bot, lists, labels
-├── planka/
-│   └── docker-compose.yml    # Planka v2 + PostgreSQL 16 (127.0.0.1 only, --net=host)
+├── scripts/
+│   └── import_planka.py      # One-time read-only importer for an existing Planka install
 ├── tests/                    # Fast isolated unit tests (providers, console, tools, migrate_env)
 ├── belphegor.service         # systemd user service unit
 ├── run.sh                    # Standalone runner (alternative to systemd)
@@ -154,8 +154,7 @@ belphegor/
 ├── migrate_to_toml.py        # Explicit env -> config.toml converter (install/migrate)
 ├── config.py                 # TOML config loader/writer (secrets, flat env view)
 ├── config.example.toml       # Sectioned template for ~/.config/belphegor/config.toml
-├── planka.env                # Generated runtime env for Docker Compose (not edited)
-└── .gitignore                # venv, bytecode, cloned repos, image CA bundle, Planka .env
+└── .gitignore                # venv, bytecode, cloned repos, image CA bundle, board store
 ```
 
 ---
@@ -164,20 +163,16 @@ belphegor/
 
 ### Prerequisites
 - Linux (tested on EndeavourOS / Arch with COSMIC desktop)
-- `docker` + `docker compose`, `uv`, `agy` (authenticated), `git`, `python3 (3.11+)`, `openssl`, `notify-send`
+- `uv`, `agy` (authenticated), `git`, `python3 (3.11+)`, `openssl`, `notify-send`
+- Optional: `docker` + `docker compose` only if you use containerized Claude Code (the board itself needs no Docker).
 - Optional CLIs for approved access grants: `gh`, `aws`, `az`. Each access tool lives in `tools/<name>.py`; set `BELPHEGOR_TOOLS` in `~/.config/belphegor/config.toml` to limit which ones this machine offers (unset = all available).
 
-### Step 1 — Rootless Docker Host Loopback (if using Rootless Docker)
-On rootless Docker (`rootlesskit`), `planka` runs with `network_mode: host` (bound strictly to `HOST=127.0.0.1` and `PORT=3000`) so it can POST webhooks to `http://127.0.0.1:8787/planka` reliably even offline or across Wi-Fi changes.
+### Step 1 — Built-in board storage (no services)
+The board lives in a local SQLite file, created automatically on first start:
+- **Database:** `~/.local/share/belphegor/board/board.sqlite3` (override with `[paths] board_db` or `BELPHEGOR_BOARD_DB`)
+- **Attachments:** `~/.local/share/belphegor/board/attachments/` (override with `[paths] board_attachments` or `BELPHEGOR_BOARD_ATTACHMENTS`)
 
-If your rootless Docker runs with `--disable-host-loopback`, add a systemd drop-in:
-```bash
-mkdir -p ~/.config/systemd/user/docker.service.d
-printf '[Service]\nEnvironment="DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=false"\n' \
-  > ~/.config/systemd/user/docker.service.d/override.conf
-systemctl --user daemon-reload
-systemctl --user restart docker.service
-```
+There is no board server, PostgreSQL, or Docker Compose stack to start, and no second port.
 
 ### Step 2 — Bootstrap (one config file)
 ```bash
@@ -197,28 +192,21 @@ native types; the legacy `env` file is only a fallback):
 [runtime]
 public_url = "http://localhost:8787"   # the address you open in a browser
 port = 8787                            # must match public_url
+board_provider = "builtin"
 
 [board]
-planka_board_name = "General"
-bot_username = "agy"
+default_board_name = "General"
 trigger_label = "agy"
-planka_admin_email = "you@example.com"   # first Planka database init only
-planka_admin_name = "Admin"
-planka_admin_username = "admin"
-
-[secrets]
-planka_admin_password = "..."            # first Planka database init only
 ```
-The console is served at `/` and Planka at `/board` on this host and port, so the Planka URL
-(`…/board`) is derived from `[runtime] public_url`. Leave the admin values empty if Planka
-already exists.
-
-Planka itself listens only on `127.0.0.1:3000`. The bridge proxies `/board` (HTTP and WebSockets) to it, so you never need a second port.
+The console is served at `/` and the native board at `/kanban` on this host and port. The built-in
+SQLite store and attachments live under `~/.local/share/belphegor/board/` by default; set
+`[paths] board_db` / `board_attachments` (or `BELPHEGOR_BOARD_DB` / `BELPHEGOR_BOARD_ATTACHMENTS`)
+only if you want another location. There is no separate board port or server process.
 
 ### Step 3b — Skill (agent board CLI)
 The agent-facing skill ships in this repo at `skills/belphegor/`: `SKILL.md` (board semantics and
-safety guardrails) plus `scripts/belphegor.py` (the board CLI that reads `PLANKA_*` from
-`config.toml`, falling back to the legacy env file, and never prints secrets). `install.sh` links it into `~/.config/opencode/skills/belphegor`,
+safety guardrails) plus `scripts/belphegor.py` (the board CLI that reads `config.toml`, opens the
+built-in SQLite provider directly, and never prints secrets). `install.sh` links it into `~/.config/opencode/skills/belphegor`,
 `~/.claude/skills/belphegor`, and the workspace skill dirs when present, removing stale
 `kanban-bridge` and previous `kb-agent` links.
 
@@ -233,16 +221,17 @@ ln -sfn ~/workspace/belphegor/skills/belphegor ~/workspace/belphegor/skills-merg
 # BELPHEGOR_SKILLS_DIR=~/workspace/belphegor/skills-merged
 ```
 
-### Step 4 — Start the Bridge (starts & provisions Planka)
+### Step 4 — Start the Bridge
 ```bash
 systemctl --user start belphegor.service
 systemctl --user status belphegor.service
 curl -sf http://127.0.0.1:8787/health
 ```
-On startup the bridge runs `planka_stack.py`: it starts the `planka` + `planka-postgres` containers, waits for health, and idempotently creates the admin key, bot user, board, lists, and labels. The minted `PLANKA_API_KEY` and `PLANKA_BOT_API_KEY` are written back into `[secrets]` in `config.toml` (or to the legacy env file while it is the active fallback). To run only the Planka step: `python3 ~/workspace/belphegor/planka_stack.py up`.
+On startup the bridge opens (and seeds, when empty) the built-in SQLite board with the default
+**General** board, standard columns, and labels. No external board service is started.
 
 
-Open **`[runtime] public_url` + `/board`** (default **http://localhost:8787/board**), open the board, create a card in **To-Do**, and attach the trigger label (`[board] trigger_label`).
+Open **`[runtime] public_url` + `/kanban`** (default **http://localhost:8787/kanban**), create a card in **To-Do**, and attach the trigger label (`[board] trigger_label`). The legacy `/board` URL redirects here.
 
 ---
 
@@ -287,7 +276,7 @@ current `belphegor.service`. Run `./migrate_to_belphegor.sh` afterwards to finis
 (next section): it stops the intermediate `belphegor.service`, moves the config/state/workspace,
 and restarts it.
 
-It never prints env values and never stops or restarts Planka.
+It never prints env values and never starts, stops, or restarts the board store.
 
 **Rollback:** restore the legacy env backup and stop using the TOML config:
 ```bash
@@ -323,7 +312,7 @@ What it does, in order:
   timestamp when both exist), then leaves `~/.config/kb-agent` as a compatibility symlink;
 - atomically rewrites `~/.local/share/kb-agent` → `~/.local/share/belphegor`,
   `~/workspace/kb-agent` → `~/workspace/belphegor`, and `kb-agent:latest` → `belphegor:latest`
-  inside `config.toml`, the legacy `env`, and `planka.env` (mode-`600` timestamped backups;
+  inside `config.toml` and the legacy `env` (mode-`600` timestamped backups;
   values are never printed), then runs `migrate_env_prefix.py` on an existing env file
   (`KB_*` → `BELPHEGOR_*`);
 - moves `~/.local/share/kb-agent` → `~/.local/share/belphegor` (leaves the old directory in
@@ -334,7 +323,7 @@ What it does, in order:
   `belphegor:latest` when the old image exists (or builds it with `--build-image`), starts
   `belphegor.service` unless `--no-start`, and polls `/health` for up to 60 s.
 
-It never prints config values and never stops or restarts Planka.
+It never prints config values and never starts, stops, or restarts the board store.
 
 **Rollback:** stop `belphegor.service`, reinstall the old unit from your previous checkout, and
 restore any `.bak.<timestamp>` files next to the migrated config. State and repos were **moved**
@@ -383,20 +372,52 @@ Because `VERSION` is watched, bumping it triggers the same graceful auto-reload 
 
 ### Backup & Restore
 State lives in four places:
-1. **Planka PostgreSQL DB:**
+1. **Board SQLite DB:** `~/.local/share/belphegor/board/board.sqlite3` (plus its `-wal`/`-shm`
+   siblings while the bridge runs). Take a consistent copy with SQLite's backup command rather
+   than copying a live file:
    ```bash
-   docker exec planka-postgres pg_dump -U postgres planka | gzip > planka-$(date +%F).sql.gz
+   mkdir -p ~/backups/belphegor
+   python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d)' \
+     "$HOME/.local/share/belphegor/board/board.sqlite3" \
+     "$HOME/backups/belphegor/board-$(date +%F).sqlite3"
    ```
-   Restore: `gunzip -c planka-YYYY-MM-DD.sql.gz | docker exec -i planka-postgres psql -U postgres -d planka`
-2. **Planka uploaded files:** Docker volumes `planka_attachments`, `planka_avatars`, `planka_backgrounds`, `planka_favicons`.
-3. **Task git repos & host audit logs:** `~/workspace/kanban-tasks/` and `~/.local/share/belphegor/logs/`.
+   Restore (stop the bridge first so it reopens the restored file):
+   ```bash
+   systemctl --user stop belphegor
+   cp ~/backups/belphegor/board-YYYY-MM-DD.sqlite3 ~/.local/share/belphegor/board/board.sqlite3
+   systemctl --user start belphegor
+   ```
+2. **Board attachments:** `~/.local/share/belphegor/board/attachments/` (archive it with the DB so
+   comment links keep resolving).
+3. **Task git repos & host audit logs:** `~/workspace/kanban-tasks/`, `~/.local/share/belphegor/logs/`,
+   and `~/.local/share/belphegor/reports/`.
 4. **Secrets (back up encrypted only, e.g. `restic`/`borg`):** `~/.config/belphegor/`.
+
+---
+
+## Migrating from Planka
+
+If this machine still has the old Planka-backed install, import its boards, cards, comments,
+checklists, attachments, and timestamps into the built-in store with the one-time read-only
+importer:
+
+```bash
+python3 scripts/import_planka.py --dry-run   # report counts, write nothing
+python3 scripts/import_planka.py             # import into the built-in SQLite store
+```
+
+Run the importer while Planka is still reachable, verify the counts and a few cards (including a
+session footer and an attachment), then stop the bridge, set `[runtime] board_provider = "builtin"`,
+remove the old board-service `PLANKA_*` keys and generated secrets, and restart. Keep the Planka database/volume backup
+until you have confirmed the import; rollback is restoring that backup and the previous config.
+The importer preserves existing board/list/card/comment/attachment IDs so task directories, branch
+names, and report links keep working.
 
 ---
 
 ## Using Claude Code (`BELPHEGOR_AGENT_PROVIDER=claude`)
 
-You can run the exact same Planka board, `/setup` intake, `plan-first` gate, git worktrees, and manual auditing with **Claude Code** instead of `agy`:
+You can run the exact same local board, `/setup` intake, `plan-first` gate, git worktrees, and manual auditing with **Claude Code** instead of `agy`:
 
 ### Option A — Isolated Docker Containers + Auth Proxy *(default)*
 Containers never see your real `CLAUDE_OAUTH_TOKEN`; each run receives a per-run secret valid only at the bridge's local proxy (`:8788`), which swaps in the real token upstream.
@@ -428,7 +449,7 @@ Containers never see your real `CLAUDE_OAUTH_TOKEN`; each run receives a per-run
 3. **Restart the bridge:**
    ```bash
    systemctl --user restart belphegor.service
-   curl -sf http://127.0.0.1:8787/health   # -> {"ok": true, "board": "planka", "agent": "claude"}
+   curl -sf http://127.0.0.1:8787/health   # -> {"ok": true, "board": "builtin", "agent": "claude"}
    ```
 
 ### Option B — Host Claude CLI (`BELPHEGOR_CLAUDE_MODE=host`)
@@ -472,7 +493,7 @@ bash -n install.sh migrate.sh migrate_to_belphegor.sh run.sh
 python3 -m compileall -q .
 ```
 
-The suite is offline-safe (no network, no live Planka/Docker calls).
+The suite is offline-safe (no network or live board-service calls).
 
 ---
 

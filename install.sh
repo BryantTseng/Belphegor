@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Idempotent bootstrap for the standalone Belphegor repo:
 #   1. Links ~/workspace/belphegor -> this repository (unless already present)
-#   2. Creates ~/.config/belphegor/config.toml (planka_stack.py init; migrates a
-#      legacy env file and the legacy planka.env / planka/.env if present)
+#   2. Creates ~/.config/belphegor/config.toml (config_bootstrap.py init; migrates
+#      a legacy env file if present)
 #   3. Installs & enables ~/.config/systemd/user/belphegor.service (does NOT start it)
 #   4. Links every skill (skills/<skill>/SKILL.md) into the workspace skill dirs
 #      (~/workspace/.agents & ~/workspace/.claude, when present) and into the
@@ -11,7 +11,8 @@
 #   Upgrading from kanban-bridge? Run `migrate.sh` from this repo first.
 #   Upgrading from the old kb-agent install? Run `migrate_to_belphegor.sh`
 #   instead of install.sh; it moves the old config/state and then calls this script.
-# Planka itself is started and provisioned by the bridge on first start.
+# The built-in SQLite board needs no external service and is provisioned by the
+# bridge on first start.
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -22,7 +23,7 @@ LEGACY_KB_AGENT_CFG_DIR="${HOME}/.config/kb-agent"
 SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
 WORKSPACE_LINK="${HOME}/workspace/belphegor"
 
-for f in config.example.toml planka_stack.py migrate_to_toml.py; do
+for f in config.example.toml config_bootstrap.py migrate_to_toml.py; do
   [ -f "$SRC_DIR/$f" ] || { echo "missing $SRC_DIR/$f; run this script from the Belphegor repo root." >&2; exit 1; }
 done
 
@@ -97,7 +98,7 @@ if [ -f "$CFG_DIR/env" ] && [ ! -f "$CFG_DIR/config.toml" ]; then
   echo "Migrating legacy env file -> $CFG_DIR/config.toml"
   python3 "$SRC_DIR/migrate_to_toml.py" --path "$CFG_DIR/env" --output "$CFG_DIR/config.toml"
 fi
-python3 "$SRC_DIR/planka_stack.py" init
+python3 "$SRC_DIR/config_bootstrap.py" init
 
 # 3. Install systemd user service (enabled but not started)
 if ! command -v uv >/dev/null 2>&1; then
@@ -144,10 +145,10 @@ echo ""
 echo "Bootstrap complete. Next steps:"
 echo "  1. Edit $CFG_DIR/config.toml (the only config file):"
 echo "       [runtime] public_url               the address you open in a browser (default http://localhost:8787)"
-echo "       [board] planka_admin_email         first install only, for the Planka admin"
-echo "       [secrets] planka_admin_password    first install only, for the Planka admin"
-echo "  2. Start Belphegor (it starts Planka and provisions the board):"
+echo "       [paths] board_db                  built-in board database (default ~/.local/share/belphegor/board/board.sqlite3)"
+echo "       [board] default_board_name        board created on first start (default General)"
+echo "  2. Start Belphegor (it creates and provisions the built-in board):"
 echo "       systemctl --user start belphegor.service"
 echo "  3. Check it:"
 echo "       curl -sf http://127.0.0.1:8787/health"
-echo "       open the console at [runtime] public_url and Planka at <public_url>/board"
+echo "       open the console at [runtime] public_url and the board at <public_url>/kanban"

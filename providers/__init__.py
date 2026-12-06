@@ -5,6 +5,8 @@ Adding a new board (e.g. Trello, Linear, GitHub Projects):
   2. Register it in `load_board_provider()` below.
   3. Set `[runtime] board_provider = "<name>"` in `~/.config/belphegor/config.toml`.
 
+The built-in SQLite board (`providers/sqlite.py`) is the default backend.
+
 Adding a new agent runtime (e.g. Claude Code, Codex):
   1. Create `providers/<name>.py` implementing `AgentProvider`.
   2. Register it in `load_agent_provider()` below.
@@ -467,13 +469,30 @@ class AgentProvider(ABC):
         return None
 
 
-def load_board_provider(name: str, env: dict[str, str]) -> BoardProvider:
-    key = (name or "planka").strip().lower()
-    if key == "planka":
-        from providers.planka import PlankaBoard
+def _builtin_board_class():
+    """Return the built-in SQLite board class without hardcoding one spelling."""
+    from providers import sqlite as sqlite_provider
 
-        return PlankaBoard.from_env(env)
-    raise ValueError(f"Unknown board provider {name!r}. Supported: planka")
+    for attr in ("SQLiteBoard", "SqliteBoard", "BuiltinBoard"):
+        candidate = getattr(sqlite_provider, attr, None)
+        if candidate is not None:
+            return candidate
+    raise ImportError("providers.sqlite does not expose a SQLite board class")
+
+
+def load_board_provider(name: str, env: dict[str, str]) -> BoardProvider:
+    key = (name or "builtin").strip().lower()
+    if key == "planka":
+        # One-release compatibility alias: existing configs keep starting on
+        # the built-in board instead of failing after Planka was removed.
+        log.warning(
+            "board_provider = 'planka' is deprecated and now maps to the built-in "
+            "SQLite board; update [runtime] board_provider = 'builtin'"
+        )
+        key = "builtin"
+    if key == "builtin":
+        return _builtin_board_class().from_env(env)
+    raise ValueError(f"Unknown board provider {name!r}. Supported: builtin")
 
 
 def find_missing_executables(names: list[str]) -> list[str]:

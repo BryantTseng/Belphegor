@@ -193,6 +193,8 @@ class TestSettingsSchema(unittest.TestCase):
             "BELPHEGOR_REPOS_ROOT": "~/workspace/belphegor/repos",
             "BELPHEGOR_AGENT_IMAGE": "belphegor:latest",
             "BELPHEGOR_PROMPTS_FILE": "~/.local/share/belphegor/prompt-overrides.json",
+            "BELPHEGOR_BOARD_DB": "~/.local/share/belphegor/board/board.sqlite3",
+            "BELPHEGOR_BOARD_ATTACHMENTS": "~/.local/share/belphegor/board/attachments",
             "BELPHEGOR_OPENCODE_BIN": "opencode",
             "BELPHEGOR_PRICING_URL": "https://openrouter.ai/api/v1/models",
         }
@@ -206,12 +208,6 @@ class TestSettingsSchema(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(validate_settings_updates({key: ""})[key], "")
         # Fields whose schema default is empty stay empty (dynamic fallbacks).
-        self.assertEqual(
-            validate_settings_updates({"PLANKA_WEBHOOK_URL": ""})[
-                "PLANKA_WEBHOOK_URL"
-            ],
-            "",
-        )
         self.assertEqual(
             validate_settings_updates({"BELPHEGOR_DOCKER_USER": ""})["BELPHEGOR_DOCKER_USER"], ""
         )
@@ -288,20 +284,11 @@ class TestSettingsSchema(unittest.TestCase):
         self.assertEqual(values["BELPHEGOR_VERSION"], version.VERSION)
         self.assertNotIn("BELPHEGOR_VERSION", EDITABLE_SETTINGS_KEYS)
         self.assertEqual(values["BELPHEGOR_ENV_FILE"], str(config.legacy_env_path()))
-        self.assertEqual(values["PLANKA_URL"], "http://host:1234/board")
+        self.assertNotIn("PLANKA_URL", values)
         self.assertNotIn("OPENROUTER_API_KEY", values)
         self.assertNotIn("OPENCODE_CONFIG_CONTENT", values)
         self.assertNotIn("super-secret", str(values))
         self.assertNotIn("config-secret", str(values))
-
-    def test_planka_url_falls_back_to_approval_base(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            config_path = Path(tmp) / "config.toml"
-            values = read_settings_values(
-                config_path, {"BELPHEGOR_APPROVAL_BASE": "http://approval:5678"}
-            )
-
-        self.assertEqual(values["PLANKA_URL"], "http://approval:5678/board")
 
     def test_toml_uses_native_types_and_lists(self):
         with tempfile.TemporaryDirectory() as tmp:

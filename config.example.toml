@@ -7,17 +7,18 @@
 # list settings are arrays, and JSON settings stay quoted strings. Secret
 # values live in [secrets] and are never printed by the console or tools.
 #
-# PLANKA_URL is derived at load time from [runtime] public_url (plus /board);
-# it is intentionally not stored in this file. Unknown keys can be kept under
-# [extra] and are passed through unchanged for backward compatibility.
+# The built-in SQLite board is the default backend; no external board service
+# is required. Unknown keys can be kept under [extra] and are passed through
+# unchanged for backward compatibility.
 
 config_version = 1
 
 [runtime]
 # 'agy', 'claude', or 'opencode'.
 agent_provider = "agy"
-# Board integration backend.
-board_provider = "planka"
+# Board backend: "builtin" (bundled SQLite board). "planka" is a deprecated
+# alias that maps to "builtin" for one release.
+board_provider = "builtin"
 # Maximum number of task directories running at once (1-16).
 max_concurrent = 2
 # Per-run wall-clock timeout (30-86400 seconds).
@@ -72,7 +73,7 @@ opencode_config = ""
 [board]
 # Label that starts a run.
 trigger_label = "agy"
-# Planka board bot user.
+# Author name used for bot comments.
 bot_username = "agy"
 # Prefix used on bot comments.
 bot_marker = ""
@@ -90,15 +91,8 @@ orchestrator_label = "orchestrator"
 # (every card is plan-first + orchestrated); it may still imply `worktree` when
 # resolving the workspace.
 just_do_it_label = "just-do-it"
-# Initial Planka board name.
-planka_board_name = "General"
-# First-time Planka setup values, read once when the database is created.
-# May stay blank if the Planka database already exists.
-planka_admin_email = ""
-planka_admin_name = "Admin"
-planka_admin_username = "admin"
-# URL Planka calls for card webhooks; blank uses http://127.0.0.1:<port>/planka.
-planka_webhook_url = ""
+# Board created by the built-in backend on first start.
+default_board_name = "General"
 
 [tools]
 # Access tools to expose: "gh", "azure", "aws", "aws-elevated".
@@ -122,6 +116,10 @@ extra_repos = []
 share_cargo_target = true
 # Where console prompt overrides are stored.
 prompts_file = "~/.local/share/belphegor/prompt-overrides.json"
+# SQLite database used by the built-in board.
+board_db = "~/.local/share/belphegor/board/board.sqlite3"
+# Directory for files attached to built-in board cards.
+board_attachments = "~/.local/share/belphegor/board/attachments"
 
 [containers]
 # Container CLI: "docker" or "nerdctl".
@@ -157,12 +155,8 @@ model_pricing = ""
 
 [secrets]
 # Values here are private. Leave a value empty to disable it.
+# Signs report/approval links and verifies inbound webhooks.
 webhook_secret = ""
-planka_db_password = ""
-planka_secret_key = ""
-planka_api_key = ""
-planka_bot_api_key = ""
-planka_admin_password = ""
 claude_oauth_token = ""
 openrouter_api_key = ""
 # Inline JSON merged into opencode's headless config (may contain API keys).

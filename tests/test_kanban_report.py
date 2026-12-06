@@ -291,7 +291,7 @@ class TestReportApi(unittest.TestCase):
         status, flash = reports.apply_report_action(raw, "submit", form)
 
         self.assertEqual(status, 200)
-        self.assertEqual(flash, "Reply posted to Planka — agent will resume shortly.")
+        self.assertEqual(flash, "Reply posted to the board — agent will resume shortly.")
         self.assertEqual(
             self.board.user_comments, [("t1", "[bridge:answers]\n1. Beta — custom")]
         )
@@ -391,7 +391,7 @@ class TestReportApi(unittest.TestCase):
         )
 
         self.assertEqual(status, 200)
-        self.assertIn("Reply posted to Planka", page)
+        self.assertIn("Reply posted to the board", page)
         self.assertEqual(self.board.user_comments, [("t1", "[bridge:answers]\n1. Beta")])
         self.enqueue.assert_called_once_with("t1")
 

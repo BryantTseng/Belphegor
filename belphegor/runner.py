@@ -24,7 +24,7 @@ from report.markdown import contains_mermaid_fence, format_extras_block
 from report_ui import (
     ensure_balanced_fences,
     extract_questions,
-    format_planka_summary,
+    format_board_summary,
     report_link,
     save_report,
 )
@@ -856,7 +856,7 @@ def run_task(
         log.exception("task %s: saving report failed", task_id)
 
     if report_url:
-        planka_reply = format_planka_summary(
+        board_reply = format_board_summary(
             reply,
             questions,
             report_url,
@@ -866,24 +866,24 @@ def run_task(
         )
     else:
         # No report link: the fallback comment still carries the canonical block.
-        planka_reply = reply
+        board_reply = reply
         extras = format_extras_block(links, followups)
         if extras:
-            planka_reply = (
-                f"{planka_reply.rstrip()}\n\n{extras}"
-                if planka_reply.strip()
+            board_reply = (
+                f"{board_reply.rstrip()}\n\n{extras}"
+                if board_reply.strip()
                 else extras
             )
     if access_footer:
-        planka_reply += access_footer
+        board_reply += access_footer
     if plan_only and status != "DONE" and not reply.startswith("⚠️"):
-        planka_reply += approvals.proceed_block(task_id, placeholder.id)
+        board_reply += approvals.proceed_block(task_id, placeholder.id)
     if attach_footer:
-        planka_reply += attach_footer
+        board_reply += attach_footer
     if git_footer:
-        planka_reply += f"\n\n*{git_footer}*"
+        board_reply += f"\n\n*{git_footer}*"
     # Keep fences balanced so appended footers aren't swallowed into an open code block.
-    planka_reply = ensure_balanced_fences(planka_reply)
+    board_reply = ensure_balanced_fences(board_reply)
 
     # Fold checklist notices into the canonical comment. Posting them as a new
     # comment would make the just-published report link look superseded
@@ -908,11 +908,11 @@ def run_task(
         # Balance first, then append: ensure_balanced_fences only closes a
         # dangling fence at the very end, so appending afterwards keeps the
         # notice outside any code block.
-        planka_reply = ensure_balanced_fences(
-            planka_reply.rstrip() + "\n\n" + "\n\n".join(notices)
+        board_reply = ensure_balanced_fences(
+            board_reply.rstrip() + "\n\n" + "\n\n".join(notices)
         )
-    runtime.BOARD.publish(task_id, placeholder.id, planka_reply)
-    reply = planka_reply
+    runtime.BOARD.publish(task_id, placeholder.id, board_reply)
+    reply = board_reply
 
     if links:
         try:

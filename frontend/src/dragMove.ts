@@ -2,7 +2,7 @@
  * Pure drag/drop ordering helpers for the native board. Kept free of React
  * imports so the node:test suite can import this module directly.
  *
- * Positions are sparse Planka-style sort keys: cards inside a list are ordered
+ * Positions are sparse sort keys: cards inside a list are ordered
  * by `position`, with midpoint insertion keeping neighbours stable. A computed
  * position is what lets the drag survive the post-drop board refetch without
  * the card jumping.
@@ -13,7 +13,7 @@ import type { Card } from "./types";
 /** Droppable column ids use this prefix (`col:<listId>`). */
 export const COLUMN_DROP_PREFIX = "col:";
 
-/** Gap used when appending after a card (matches Planka's default steps). */
+/** Gap used when appending after a card (matches the board's default steps). */
 export const POSITION_STEP = 65536;
 
 export interface DropTarget {

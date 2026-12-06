@@ -21,7 +21,6 @@ import bridge  # noqa: E402
 from belphegor import run_events, runtime, task_model, workspace
 from providers import Label, Task  # noqa: E402
 from providers.claude import _worktree_git_mount  # noqa: E402
-from providers.planka import PlankaBoard  # noqa: E402
 
 
 def _init_git_repo(path: Path) -> None:
@@ -482,7 +481,7 @@ class TestMultiBoardRouting(unittest.TestCase):
         self.assertNotIn("direct", titles)
 
 
-class TestBoardsOverviewAndPlankaListBoards(unittest.TestCase):
+class TestBoardsOverview(unittest.TestCase):
     def test_boards_overview_maps_worktree_scratch_missing_cols_and_unlinked(self):
         workdirs = {
             "clerk": [("clerk", Path("/tmp/repos/clerk"))],
@@ -538,48 +537,6 @@ class TestBoardsOverviewAndPlankaListBoards(unittest.TestCase):
             ov = bridge.boards_overview(force=True)
         self.assertEqual(ov["boards"], [])
         self.assertIn("planka down", ov["error"])
-
-    def test_planka_list_boards(self):
-        pb = PlankaBoard(
-            base_url="http://localhost:3000",
-            api_key="k",
-            webhook_secret="s",
-            webhook_url="http://127.0.0.1:8787/planka",
-        )
-
-        def fake_api(method, path, body=None, api_key=None):
-            if path == "/projects":
-                return {"included": {"boards": [{"id": "10", "name": "General"}, {"id": "20", "name": "clerk"}]}}
-            if path == "/boards/10":
-                return {
-                    "item": {"id": "10", "name": "General"},
-                    "included": {
-                        "lists": [
-                            {"id": "l2", "name": "To-Do", "type": "active", "position": 200},
-                            {"id": "l1", "name": "Backlog", "type": "active", "position": 100},
-                            {"id": "l3", "name": "Trash", "type": "trash", "position": 300},
-                        ],
-                        "cards": [
-                            {"id": "c1", "listId": "l1"},
-                            {"id": "c2", "listId": "l3"},
-                        ],
-                    },
-                }
-            if path == "/boards/20":
-                return {
-                    "item": {"id": "20", "name": "clerk"},
-                    "included": {"lists": [], "cards": []},
-                }
-            return {}
-
-        with mock.patch.object(pb, "_api", side_effect=fake_api):
-            boards = pb.list_boards()
-        self.assertEqual(len(boards), 2)
-        self.assertEqual(boards[0]["name"], "General")
-        self.assertEqual(boards[0]["columns"], ["Backlog", "To-Do"])
-        self.assertEqual(boards[0]["card_count"], 1)
-        self.assertEqual(boards[1]["name"], "clerk")
-
 
 class TestMultiRepoWorkdirWorktrees(unittest.TestCase):
     def test_discover_workdirs_and_create_umbrella_worktrees(self):

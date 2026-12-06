@@ -40,7 +40,6 @@ SAMPLE_ENV = (
     "BELPHEGOR_TOOLS=gh, azure\n"
     "OPENROUTER_API_KEY=sk-test-secret\n"
     "BELPHEGOR_PUBLIC_URL=http://example:8787\n"
-    "PLANKA_URL=http://example:8787/board\n"
     "BELPHEGOR_ENV_FILE=~/.config/belphegor/env\n"
     "NOT_A_SETTING=legacy value\n"
 )
@@ -74,8 +73,8 @@ class TestMigrate(unittest.TestCase):
             )
             self.assertEqual(data["runtime"]["public_url"], "http://example:8787")
             self.assertEqual(data["extra"]["NOT_A_SETTING"], "legacy value")
-            self.assertEqual(flat["PLANKA_URL"], "http://example:8787/board")
-            self.assertNotIn('PLANKA_URL =', text)
+            self.assertNotIn("PLANKA_URL", flat)
+            self.assertNotIn("PLANKA_URL", text)
             self.assertNotIn('BELPHEGOR_ENV_FILE =', text)
             self.assertNotIn("BELPHEGOR_ENV_FILE", data.get("extra", {}))
 
@@ -240,40 +239,43 @@ class TestMigrate(unittest.TestCase):
             self.assertEqual(result["shim"], str(env))
             self.assertIsNotNone(result["env_backup"])
 
-    def test_build_config_data_includes_planka_admin_setup_keys(self):
+    def test_build_config_data_keeps_legacy_planka_secrets_private(self):
         data = build_config_data(
             {
-                "PLANKA_ADMIN_EMAIL": "admin@example.com",
-                "PLANKA_ADMIN_NAME": "Admin Person",
-                "PLANKA_ADMIN_USERNAME": "adminuser",
+                "PLANKA_API_KEY": "api-key",
                 "PLANKA_ADMIN_PASSWORD": "admin-password",
                 "PLANKA_URL": "http://example:8787/board",
+                "BELPHEGOR_BOARD_DB": "~/.local/share/belphegor/board/board.sqlite3",
+                "BELPHEGOR_DEFAULT_BOARD_NAME": "General",
                 "BELPHEGOR_ENV_FILE": "~/.config/belphegor/env",
             }
         )
-        self.assertEqual(data["board"]["planka_admin_email"], "admin@example.com")
-        self.assertEqual(data["board"]["planka_admin_name"], "Admin Person")
-        self.assertEqual(data["board"]["planka_admin_username"], "adminuser")
+        self.assertEqual(data["secrets"]["planka_api_key"], "api-key")
         self.assertEqual(
             data["secrets"]["planka_admin_password"], "admin-password"
         )
+        self.assertEqual(
+            data["paths"]["board_db"],
+            "~/.local/share/belphegor/board/board.sqlite3",
+        )
+        self.assertEqual(data["board"]["default_board_name"], "General")
         self.assertNotIn("PLANKA_URL", data.get("board", {}))
         self.assertNotIn("BELPHEGOR_ENV_FILE", data.get("extra", {}))
-        self.assertNotIn("planka_admin_email", data.get("secrets", {}))
+        extra = data.get("extra", {})
+        self.assertNotIn("planka_api_key", extra)
+        self.assertNotIn("planka_admin_password", extra)
 
-    def test_planka_admin_setup_keys_migrate_and_round_trip(self):
+    def test_legacy_planka_secrets_migrate_and_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = root / "env"
             output = root / "config.toml"
             write_env(
                 env,
-                "PLANKA_ADMIN_EMAIL=admin@example.com\n"
-                "PLANKA_ADMIN_NAME=Admin Person\n"
-                "PLANKA_ADMIN_USERNAME=adminuser\n"
+                "PLANKA_API_KEY=api-key\n"
                 "PLANKA_ADMIN_PASSWORD=admin-password\n"
                 "BELPHEGOR_PUBLIC_URL=http://example:8787\n"
-                "PLANKA_URL=http://example:8787/board\n",
+                "BELPHEGOR_DEFAULT_BOARD_NAME=General\n",
             )
 
             result = migrate(env, output)
@@ -281,25 +283,16 @@ class TestMigrate(unittest.TestCase):
             self.assertTrue(result["changed"])
             data = tomllib.loads(output.read_text(encoding="utf-8"))
             flat = config.flatten_config(data)
-            self.assertEqual(
-                data["board"]["planka_admin_email"], "admin@example.com"
-            )
-            self.assertEqual(
-                data["board"]["planka_admin_name"], "Admin Person"
-            )
-            self.assertEqual(
-                data["board"]["planka_admin_username"], "adminuser"
-            )
+            self.assertEqual(data["secrets"]["planka_api_key"], "api-key")
             self.assertEqual(
                 data["secrets"]["planka_admin_password"], "admin-password"
             )
-            self.assertNotIn("planka_admin_email", data["secrets"])
-            self.assertNotIn("planka_admin_password", data["board"])
-            self.assertEqual(flat["PLANKA_ADMIN_EMAIL"], "admin@example.com")
-            self.assertEqual(flat["PLANKA_ADMIN_NAME"], "Admin Person")
-            self.assertEqual(flat["PLANKA_ADMIN_USERNAME"], "adminuser")
-            self.assertEqual(flat["PLANKA_ADMIN_PASSWORD"], "admin-password")
-            self.assertEqual(flat["PLANKA_URL"], "http://example:8787/board")
+            self.assertEqual(data["board"]["default_board_name"], "General")
+            self.assertNotIn("planka_api_key", data.get("extra", {}))
+            self.assertNotIn("planka_admin_password", data.get("extra", {}))
+            self.assertNotIn("planka_admin_password", data.get("board", {}))
+            self.assertNotIn("PLANKA_URL", flat)
+            self.assertNotIn("PLANKA_URL", output.read_text(encoding="utf-8"))
 
             second = migrate(env, output)
             self.assertFalse(second["changed"])

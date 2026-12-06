@@ -1,8 +1,8 @@
 /**
  * Pipeline stage identity for the native /kanban board.
  *
- * Columns are named by the operator (and the Planka backend only knows
- * `open`/`closed`), so the visual stage is derived from the column name.
+ * Columns are named by the operator (the board only knows `active`/`closed`),
+ * so the visual stage is derived from the column name.
  * This module is intentionally React-free: `stageTone.ts` feeds the
  * `data-stage` attributes that `styles/board-theme.css` colors.
  */

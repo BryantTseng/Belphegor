@@ -1,5 +1,5 @@
 [Unit]
-Description=Belphegor (Planka <-> headless agent sessions)
+Description=Belphegor (built-in board <-> headless agent sessions)
 After=network-online.target docker.service
 Wants=docker.service
 

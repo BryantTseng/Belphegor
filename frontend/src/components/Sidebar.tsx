@@ -186,9 +186,6 @@ export function Sidebar({
           <a className="kb-sidebar-link" href="/">
             <span aria-hidden="true">⌂</span> Console home
           </a>
-          <a className="kb-sidebar-link" href="/board" target="_blank" rel="noopener noreferrer">
-            <span aria-hidden="true">↗</span> Planka (legacy)
-          </a>
         </div>
       </aside>
     </>

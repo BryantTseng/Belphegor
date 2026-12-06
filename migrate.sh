@@ -5,7 +5,7 @@
 # on the intermediate kb-agent paths, installs the current belphegor.service, and
 # then hands off to migrate_to_belphegor.sh to finish the rename. It preserves
 # secrets/state and keeps compatibility symlinks so old paths keep working. It
-# never prints env values and never touches Planka.
+# never prints env values and never touches the board database.
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -41,7 +41,7 @@ Options:
   --build-image   build the kb-agent:latest Docker image after installing
   -h, --help      show this help
 
-The script never prints env values and never stops or restarts Planka.
+The script never prints env values and never touches the board database.
 EOF
 }
 
@@ -137,7 +137,7 @@ CONTAINER_CLI="$(env_get BELPHEGOR_CONTAINER_CLI "$PREFLIGHT_ENV" docker)"
 if [ "$BUILD_IMAGE" = 1 ]; then
   command -v "$CONTAINER_CLI" >/dev/null 2>&1 || die "$CONTAINER_CLI not found but --build-image was requested (set BELPHEGOR_CONTAINER_CLI)."
 fi
-for f in install.sh planka_stack.py migrate_env.py migrate_env_prefix.py migrate_to_toml.py config.example.toml; do
+for f in install.sh config_bootstrap.py migrate_env.py migrate_env_prefix.py migrate_to_toml.py config.example.toml; do
   [ -f "$SRC_DIR/$f" ] || die "missing $SRC_DIR/$f; run this script from the Belphegor repo root."
 done
 

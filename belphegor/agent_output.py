@@ -359,9 +359,8 @@ _PR_LINK_COMMENT_RE = re.compile(
 def _is_pr_link_comment(comment: Comment) -> bool:
     """True only for the bridge's exact ``🔗 Pull request: <url>`` announcement.
 
-    Without ``PLANKA_BOT_API_KEY`` the Planka provider prefixes bot comments
-    with a ``**<marker>**`` line, so strip at most one such marker line before
-    matching the announcement itself.
+    Some board providers prefix bot comments with a ``**<marker>**`` line, so
+    strip at most one such marker line before matching the announcement itself.
     """
     body = getattr(comment, "body_raw", "") or getattr(comment, "body_text", "") or ""
     body = re.sub(r"^\s*\*\*[^*\n]{1,80}\*\*\s*\n+", "", body, count=1)
