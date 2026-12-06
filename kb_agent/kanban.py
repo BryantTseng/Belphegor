@@ -22,7 +22,7 @@ from typing import Any, Iterable
 
 from providers import Label, Task
 
-from kb_agent import jobs, runtime, workspace
+from kb_agent import jobs, liveness, runtime, workspace
 
 log = logging.getLogger("bridge.kanban")
 
@@ -146,7 +146,7 @@ def _apply_active(snapshot: dict[str, Any]) -> dict[str, Any]:
     """
     cards = snapshot.get("cards") if isinstance(snapshot, dict) else None
     if isinstance(cards, list):
-        active = runtime.active_jobs()
+        active = liveness.active_kinds()
         queued = jobs.queued_ids()
         columns = snapshot.get("columns") if isinstance(snapshot, dict) else None
         for card in cards:
@@ -253,12 +253,11 @@ def _workspace_for(card: dict[str, Any], card_id: str) -> dict[str, Any] | None:
 
 
 def _runs_for(card_id: str, session_id: str | None) -> list[dict[str, Any]]:
-    active = runtime.active_jobs()
-    kind = active.get(card_id)
+    kind = liveness.active_kind(card_id)
     runs: list[dict[str, Any]] = []
     if kind:
         runs.append({"id": card_id, "kind": kind, "status": "active", "active": True})
-    elif jobs.is_busy(card_id):
+    elif card_id in jobs.queued_ids():
         runs.append({"id": card_id, "kind": "queued", "status": "queued", "active": True})
     if session_id:
         runs.append(
@@ -283,7 +282,7 @@ def card(card_id: str) -> dict[str, Any]:
         raise ValueError("board provider returned an invalid card detail")
     card_out = copy.deepcopy(detail["card"])
     session_id = detail.get("session_id") or card_out.get("session_id")
-    card_out["active"] = runtime.active_jobs().get(cid) or (
+    card_out["active"] = liveness.active_kind(cid) or (
         "queued" if cid in jobs.queued_ids() else None
     )
     return {

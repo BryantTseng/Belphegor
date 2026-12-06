@@ -21,7 +21,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Task  # noqa: E402
 from providers.planka import PlankaBoard  # noqa: E402
-from kb_agent import activity, jobs, kanban, runtime  # noqa: E402
+from kb_agent import activity, jobs, kanban, liveness, runtime  # noqa: E402
 from kb_agent.web import server as web_server  # noqa: E402
 
 
@@ -461,9 +461,13 @@ class TestKanbanService(unittest.TestCase):
         self.patches = [
             mock.patch.object(runtime, "BOARD", self.fake),
             mock.patch.object(jobs, "enqueue"),
+            # Hermetic liveness: never scan the real runs tree; tests drive the
+            # process-local map via runtime.active_jobs patches.
+            mock.patch.object(liveness, "_journal_kinds", return_value={}),
         ]
         self.enqueue = self.patches[1].start()
         self.patches[0].start()
+        self.patches[2].start()
         kanban.invalidate()
 
     def tearDown(self):
@@ -791,7 +795,7 @@ class TestKanbanService(unittest.TestCase):
 
         with mock.patch.object(runtime, "active_jobs", return_value={}), mock.patch.object(
             jobs, "queued_ids", return_value={"c1"}
-        ), mock.patch.object(jobs, "is_busy", return_value=True):
+        ):
             out = kanban.card("c1")
 
         # card() mirrors _apply_active: queued flag, column untouched.
@@ -804,8 +808,10 @@ class TestKanbanService(unittest.TestCase):
         self.assertTrue(out["runs"][0]["active"])
 
     def test_runs_for_reports_queued_from_a_busy_state(self):
+        # `_runs_for` reads the precise queue set (not the coarser is_busy,
+        # which also stays true while a task is running).
         with mock.patch.object(runtime, "active_jobs", return_value={}), mock.patch.object(
-            jobs, "is_busy", return_value=True
+            jobs, "queued_ids", return_value={"c1"}
         ):
             runs = kanban._runs_for("c1", None)
 

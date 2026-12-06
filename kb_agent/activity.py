@@ -161,12 +161,19 @@ def _logs_dir() -> Path:
 
 
 def _active_jobs() -> dict[str, str]:
+    # Journal-aware liveness: a card with an unfinished run entry still counts
+    # as active even when the process-local map lost the entry (restart/race).
     try:
-        from kb_agent import runtime
+        from kb_agent import liveness
 
-        return runtime.active_jobs()
-    except Exception:  # noqa: BLE001
-        return {}
+        return liveness.active_kinds()
+    except Exception:  # noqa: BLE001 - fall back to the raw map
+        try:
+            from kb_agent import runtime
+
+            return runtime.active_jobs()
+        except Exception:  # noqa: BLE001
+            return {}
 
 
 def _safe_node_id(node_id: str | None) -> str | None:

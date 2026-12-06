@@ -1,4 +1,4 @@
-import type { ActiveRun, ActivityNode, Card, TranscriptEntry } from "./types";
+import type { ActiveRun, ActivityNode, Card, Run, TranscriptEntry } from "./types";
 import type { CSSProperties } from "react";
 
 const ACTIVE_RE = /run|start|active|work|progress|queue|pending/i;
@@ -102,6 +102,126 @@ export function isNodeLive(node: ActivityNode): boolean {
   const state = node.state ?? "";
   if (!state) return false;
   return ACTIVE_RE.test(state) && !DONE_RE.test(state);
+}
+
+/** One resolved drawer status shared by the header pill, properties row and Details tab. */
+export type CardStatusKind = "run" | "plan" | "audit" | "queued" | null;
+export type CardStatusTone = "live" | "queued" | "ok" | "idle";
+
+export interface CardStatus {
+  kind: CardStatusKind;
+  title: string;
+  tone: CardStatusTone;
+}
+
+/** Fields of a run that decide live vs. queued. */
+type StatusRun = Pick<Run, "kind" | "status" | "ended_at">;
+
+function normalized(value: string | null | undefined): string {
+  return (value ?? "").trim().toLowerCase();
+}
+
+/**
+ * A run waiting for a slot. `isRunLive` alone would call "queued" live (the
+ * ACTIVE_RE matches `queue`), so queued runs must be excluded from the live
+ * fallback and reported separately.
+ */
+export function isQueuedRun(run: Pick<StatusRun, "kind" | "status">): boolean {
+  return normalized(run.kind) === "queued" || normalized(run.status) === "queued";
+}
+
+function liveKind(active: ActiveRun | null | undefined): "run" | "plan" | "audit" | null {
+  if (active === "plan" || active === "audit" || active === "run") return active;
+  return null;
+}
+
+/** Run kind → status kind. Unknown/implementation kinds count as a plain run. */
+function kindFromRun(run: Pick<StatusRun, "kind">): "run" | "plan" | "audit" {
+  const kind = normalized(run.kind);
+  if (kind === "plan" || kind === "planning") return "plan";
+  if (kind === "audit" || kind === "auditing") return "audit";
+  return "run";
+}
+
+function liveStatus(kind: "run" | "plan" | "audit"): CardStatus {
+  // activeFlagLabel is only safe for real live kinds: it maps null to "Running".
+  return { kind, title: activeFlagLabel(kind).title, tone: "live" };
+}
+
+export interface CardStatusInput {
+  card?: Pick<Card, "active" | "done"> | null;
+  /** The open card's flag from the faster board poll. */
+  boardActive?: ActiveRun | null;
+  /** Card-query runs (queued marker) plus activity runs, when available. */
+  runs?: ReadonlyArray<StatusRun>;
+  nodes?: ReadonlyArray<ActivityNode>;
+}
+
+/** Activity data the drawer may use for the status. */
+export interface StatusActivityInput {
+  runs: ReadonlyArray<StatusRun>;
+  nodes: ReadonlyArray<ActivityNode>;
+}
+
+/**
+ * Gate cached activity data behind the Agents tab. The activity query is only
+ * enabled there, but TanStack keeps its cache for ~5 minutes; after a run ends,
+ * reopening the drawer on another tab must not resurrect a live badge from that
+ * cache. Card-query runs are passed to the resolver separately and stay
+ * authoritative.
+ */
+export function statusActivityInput(
+  tab: string | null | undefined,
+  runs: ReadonlyArray<StatusRun> | null | undefined,
+  nodes: ReadonlyArray<ActivityNode> | null | undefined,
+): StatusActivityInput {
+  if (tab !== "agents") return { runs: [], nodes: [] };
+  return { runs: runs ?? [], nodes: nodes ?? [] };
+}
+
+/**
+ * Resolve the one status every drawer surface displays.
+ *
+ * Priority: the card's own live `active` flag (which intentionally outranks
+ * `done`, so a live run on a Done card still reads live), then a finished card,
+ * then the fresh board flag, then live runs, then queued (the card/board flag or
+ * a queued run), then live nodes. With nothing live, a queued card wins over
+ * plain idle. `card.done` deliberately beats the board and activity fallbacks so
+ * a finished card never inherits a stale live flag.
+ */
+export function resolveCardStatus({
+  card,
+  boardActive,
+  runs,
+  nodes,
+}: CardStatusInput): CardStatus {
+  // A run still going on a card already in Done must keep showing live.
+  const direct = liveKind(card?.active ?? null);
+  if (direct) return liveStatus(direct);
+
+  if (card?.done) return { kind: null, title: "Done", tone: "ok" };
+
+  const fromBoard = liveKind(boardActive ?? null);
+  if (fromBoard) return liveStatus(fromBoard);
+
+  const liveRun = (runs ?? []).find(
+    (run) => !isQueuedRun(run) && isRunLive(run.status, run.ended_at),
+  );
+  if (liveRun) return liveStatus(kindFromRun(liveRun));
+
+  // Queued cards never coexist with a real live node, so a stale live node must
+  // not mask a waiting card. The backend stamps `active:"queued"` from
+  // `jobs.queued_ids()`; the card-query runs carry the same marker.
+  if (
+    card?.active === "queued" ||
+    boardActive === "queued" ||
+    (runs ?? []).some(isQueuedRun)
+  ) {
+    return { kind: "queued", title: "Queued", tone: "queued" };
+  }
+  if ((nodes ?? []).some(isNodeLive)) return liveStatus("run");
+
+  return { kind: null, title: "Idle", tone: "idle" };
 }
 
 export function isNodeSuccess(node: ActivityNode): boolean {

@@ -2,7 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getActivity, getCard, getReportSummary, queryKeys, submitAccess, submitReport } from "./api";
-import type { ActivityNode, BoardColumn, CardComment, CardDetail, Run, UploadResponse } from "./types";
+import type {
+  ActiveRun,
+  ActivityNode,
+  BoardColumn,
+  CardComment,
+  CardDetail,
+  Run,
+  UploadResponse,
+} from "./types";
 import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
 import { AgentGraph } from "./AgentGraph";
@@ -40,7 +48,6 @@ import {
   StatusDot,
 } from "./components/Shared";
 import {
-  activeFlagLabel,
   attachmentThumbUrl,
   approvalLinkTarget,
   cardRef,
@@ -51,13 +58,15 @@ import {
   isCardLive,
   isImageAttachment,
   isNodeLive,
-  isQueued,
+  isQueuedRun,
   isRunLive,
   parseTs,
   reportLinkTarget,
+  resolveCardStatus,
   safeUrl,
+  statusActivityInput,
 } from "./utils";
-import type { ApprovalLink } from "./utils";
+import type { ApprovalLink, CardStatus } from "./utils";
 
 type Tab = "details" | "comments" | "checks" | "files" | "agents";
 
@@ -93,6 +102,8 @@ interface Props {
   cardId: string;
   boardId: string | null;
   columns: BoardColumn[];
+  /** The open card's live flag from the faster board poll. */
+  boardActive?: ActiveRun;
   onClose: () => void;
   onMove: (cardId: string, listId: string) => void;
   movePending: boolean;
@@ -112,6 +123,7 @@ export function CardDrawer({
   cardId,
   boardId,
   columns,
+  boardActive,
   onClose,
   onMove,
   movePending,
@@ -257,11 +269,18 @@ export function CardDrawer({
   const cardQuery = useQuery({
     queryKey: queryKeys.card(cardId),
     queryFn: ({ signal }) => getCard(cardId, signal),
-    refetchInterval: (query) => (isCardLive(query.state.data?.card.active ?? null) ? 2_000 : 30_000),
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      // `isCardLive` covers executing kinds and the backend's queued flag; a
+      // card-query run can also carry the queued marker before `active` flips.
+      const live = isCardLive(data?.card.active ?? null);
+      const queuedRun = (data?.runs ?? []).some(isQueuedRun);
+      return live || queuedRun ? 2_000 : 15_000;
+    },
+    refetchIntervalInBackground: true,
   });
 
   const active = isActiveHighLevel(cardQuery.data?.card.active ?? null);
-  const queued = isQueued(cardQuery.data?.card.active ?? null);
 
   // Report availability drives the drawer's "📊 Report" action and comment links.
   const reportSummaryQuery = useQuery({
@@ -432,6 +451,18 @@ export function CardDrawer({
   }, [tab, cardId]);
 
   const card = cardQuery.data?.card;
+  // One resolved status for every drawer surface: the card's own flag, the
+  // faster board poll, then live activity. The card query's runs carry the
+  // "queued" marker before a run starts (card.active is still null then).
+  // Activity runs/nodes only count while the Agents tab is open: its query is
+  // disabled elsewhere, but TanStack keeps the last poll cached for minutes.
+  const activity = statusActivityInput(tab, runs, nodes);
+  const status = resolveCardStatus({
+    card: card ?? null,
+    boardActive,
+    runs: [...(cardQuery.data?.runs ?? []), ...activity.runs],
+    nodes: activity.nodes,
+  });
   const selectedNode = visibleNodes.find((node) => node.id === selectedNodeId) ?? null;
   const wide = tab === "agents" && agentView === "graph";
 
@@ -450,18 +481,13 @@ export function CardDrawer({
             <div className="kb-drawer-meta">
               <span className="kb-mono">#{card ? cardRef(card) : cardId}</span>
               {card ? <span>{card.list_name}</span> : null}
-              {active || queued ? (
-                <span
-                  className={`kb-live-pill${queued && !active ? " kb-live-pill-queued" : ""}`}
-                  title={activeFlagLabel(card?.active ?? null).title}
-                >
-                  {active ? (
-                    <Spinner label={activeFlagLabel(card?.active ?? null).title} />
-                  ) : (
-                    <>
-                      <StatusDot tone="queued" /> queued
-                    </>
-                  )}
+              {status.kind === "queued" ? (
+                <span className="kb-live-pill kb-live-pill-queued" title={status.title}>
+                  <StatusDot tone="queued" /> queued
+                </span>
+              ) : status.tone === "live" ? (
+                <span className="kb-live-pill" title={status.title}>
+                  <Spinner label={status.title} />
                 </span>
               ) : null}
             </div>
@@ -469,8 +495,7 @@ export function CardDrawer({
             {card ? (
               <CardProperties
                 card={card}
-                active={active}
-                queued={queued}
+                status={status}
                 columns={columns}
                 onMove={onMove}
                 movePending={movePending}
@@ -535,8 +560,7 @@ export function CardDrawer({
                 <DetailsTab
                   key={card.id}
                   card={card}
-                  active={active}
-                  queued={queued}
+                  status={status}
                   onEdit={onEdit}
                   editPending={editPending}
                   onUpload={onUpload}
@@ -629,27 +653,17 @@ export function CardDrawer({
 
 function CardProperties({
   card,
-  active,
-  queued,
+  status,
   columns,
   onMove,
   movePending,
 }: {
   card: CardDetail;
-  active: boolean;
-  queued: boolean;
+  status: CardStatus;
   columns: BoardColumn[];
   onMove: (cardId: string, listId: string) => void;
   movePending: boolean;
 }) {
-  const status = active
-    ? activeFlagLabel(card.active ?? null).title
-    : queued
-      ? "Queued"
-      : card.done
-        ? "Done"
-        : "Idle";
-  const statusTone = active ? "live" : queued ? "queued" : card.done ? "ok" : "idle";
   const workspace = card.workspace;
   const session = card.session_id ?? (card.has_session ? "attached" : null);
 
@@ -674,8 +688,8 @@ function CardProperties({
 
       <span className="kb-prop">
         <span className="kb-prop-label">Status</span>
-        <span className={`kb-prop-status kb-prop-status-${statusTone}`}>
-          <StatusDot tone={statusTone} /> {status}
+        <span className={`kb-prop-status kb-prop-status-${status.tone}`}>
+          <StatusDot tone={status.tone} /> {status.title}
         </span>
       </span>
 
@@ -729,8 +743,7 @@ function CardProperties({
 
 function DetailsTab({
   card,
-  active,
-  queued,
+  status,
   onEdit,
   editPending,
   onUpload,
@@ -738,8 +751,7 @@ function DetailsTab({
   notify,
 }: {
   card: CardDetail;
-  active: boolean;
-  queued: boolean;
+  status: CardStatus;
   onEdit: (
     cardId: string,
     patch: { title?: string; description?: string },
@@ -921,15 +933,7 @@ function DetailsTab({
         </div>
         <div>
           <span className="kb-fact-label">Status</span>
-          <div className="kb-fact-value">
-            {active
-              ? activeFlagLabel(card.active ?? null).title
-              : queued
-                ? "Queued"
-                : card.done
-                  ? "Done"
-                  : "Idle"}
-          </div>
+          <div className="kb-fact-value">{status.title}</div>
         </div>
       </section>
 
