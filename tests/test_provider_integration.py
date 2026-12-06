@@ -650,15 +650,48 @@ class TestOrchestratorMode(unittest.TestCase):
                 self.assertIn("`Agent` tool", p_orch)
                 self.assertIn("`swarm` or `invoke_subagent`", p_orch_agy)
 
-                # The prompt should steer to the `diagram-design` skill (fenced ```diagram-design
-                # block) rather than a Mermaid/other code-diagram DSL.
+                # Diagram policy: diagrams are a first-class, always-preferred
+                # report tool, with each supported inline format offered.
                 p_plan = bridge.system_prompt(plain, [], cwd, plan_only=True)
-                self.assertIn("diagram-design", p_plan)
-                self.assertIn("```diagram-design", p_plan)
-                self.assertNotIn("mermaid", p_plan.lower())
-                self.assertIn("diagram-design", p_plain)
-                self.assertIn("```diagram-design", p_plain)
-                self.assertNotIn("mermaid", p_plain.lower())
+                for token in ("diagram-design", "```svg", "```mermaid", "```diagram-design"):
+                    self.assertIn(token, p_plan)
+                self.assertIn("first-class", p_plan)
+                for token in ("diagram-design", "```svg", "```mermaid", "```diagram-design"):
+                    self.assertIn(token, p_plain)
+
+    def test_system_prompt_passes_derived_phase_to_skills_pack(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from providers import Label
+
+        import bridge
+        from kb_agent import prompt_build, runtime
+
+        task = Task(id="9", title="T", labels=[Label(id="l1", title="direct")])
+        pack = SimpleNamespace(version="9.9.9")
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.dict(
+                    bridge.ENV,
+                    {"KB_PROMPTS_FILE": str(Path(tmp) / "prompt-overrides.json")},
+                ),
+                mock.patch.object(prompt_build.skills_pack, "enabled", return_value=True),
+                mock.patch.object(prompt_build.skills_pack, "resolve", return_value=pack),
+                mock.patch.object(
+                    prompt_build.skills_pack, "prompt_block", return_value="SKILLS"
+                ) as prompt_block,
+                mock.patch.object(
+                    runtime, "AGENT", SimpleNamespace(name="opencode"), create=True
+                ),
+            ):
+                bridge.system_prompt(task, [], Path(tmp), plan_only=True, orchestrator=False)
+                prompt_block.assert_called_once_with(pack, "opencode", "plan")
+                prompt_block.reset_mock()
+                bridge.system_prompt(
+                    task, [], Path(tmp), phase="review", orchestrator=False
+                )
+                prompt_block.assert_called_once_with(pack, "opencode", "review")
 
     def test_model_override_for_claude_and_agy(self):
         from unittest import mock

@@ -15,7 +15,7 @@ from provider_test_helpers import ROOT  # noqa: F401  (sys.path bootstrap)
 from providers import (
     Task,
 )
-from providers.claude import ClaudeAgent, _worktree_git_mount, resolve_skills_dir
+from providers.claude import ClaudeAgent, _worktree_git_mount
 
 
 class TestClaudeAgent(unittest.TestCase):
@@ -237,117 +237,43 @@ class TestClaudeAgent(unittest.TestCase):
             )
 
 
-class TestClaudeSharedSkillsDiscovery(unittest.TestCase):
-    def test_resolve_skills_dir_env_override_honored(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            skills = Path(tmp) / "my-skills"
-            skills.mkdir()
-            self.assertEqual(resolve_skills_dir({"KB_SKILLS_DIR": str(skills)}), skills)
-            # Tilde expansion is applied to the override.
-            self.assertEqual(resolve_skills_dir({"KB_SKILLS_DIR": "~"}), Path("~").expanduser())
+class TestClaudeSkillsProjection(unittest.TestCase):
+    def _docker_cmd(self, agent: ClaudeAgent, tmp_path: Path, task_id: str) -> list[str]:
+        cwd = tmp_path / "work"
+        cwd.mkdir(exist_ok=True)
+        return agent._build_docker_cmd(
+            task=Task(id=task_id, title="Skills card"),
+            session_id="11111111-2222-3333-4444-555555555555",
+            prompt="Do the thing",
+            system_instructions="Be concise.",
+            resume=False,
+            cwd=cwd,
+            env_extra={},
+            run_token="tok",
+            tmp_dir=tmp_path,
+            container_name=f"kanban-task-{task_id}-abcd",
+        )
 
-    def test_resolve_skills_dir_prefers_repo_skills(self):
-        from unittest import mock
+    @staticmethod
+    def _skills_mount(cmd: list[str]) -> Path | None:
+        mounts = [
+            cmd[i + 1]
+            for i, arg in enumerate(cmd[:-1])
+            if arg == "-v" and cmd[i + 1].endswith(":/home/agent/.claude/skills:ro")
+        ]
+        if not mounts:
+            return None
+        return Path(mounts[0].split(":", 1)[0])
 
-        repo_skills = Path(__file__).resolve().parents[1] / "skills"
-        self.assertTrue(repo_skills.is_dir())
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            with mock.patch("providers.claude.Path.home", return_value=home):
-                self.assertEqual(resolve_skills_dir({}), repo_skills)
-                # A stale override that is not a directory falls through.
-                self.assertEqual(
-                    resolve_skills_dir({"KB_SKILLS_DIR": "/no/such/skills"}), repo_skills
-                )
+    def test_docker_cmd_mounts_skills_pack_after_state_dir(self):
+        import skills_pack
 
-    def test_resolve_skills_dir_falls_back_to_dotfiles_shared(self):
-        from unittest import mock
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            home = root / "home"
-            dotfiles_shared = home / "workspace" / "dotfiles" / "skills" / "shared"
-            dotfiles_shared.mkdir(parents=True)
-            # Fake a repo checkout with no skills/ directory of its own.
-            fake_file = root / "repo" / "providers" / "claude.py"
-            fake_file.parent.mkdir(parents=True)
-            with mock.patch("providers.claude.Path.home", return_value=home), mock.patch(
-                "providers.claude.__file__", str(fake_file)
-            ):
-                self.assertEqual(resolve_skills_dir({}), dotfiles_shared)
-                self.assertEqual(
-                    resolve_skills_dir({"KB_SKILLS_DIR": "/no/such/skills"}), dotfiles_shared
-                )
-
-    def test_resolve_skills_dir_env_override_wins(self):
-        from unittest import mock
-
-        repo_skills = Path(__file__).resolve().parents[1] / "skills"
-        with tempfile.TemporaryDirectory() as tmp:
-            merged = Path(tmp) / "merged-skills"
-            merged.mkdir()
-            home = Path(tmp) / "home"
-            dotfiles_shared = home / "workspace" / "dotfiles" / "skills" / "shared"
-            dotfiles_shared.mkdir(parents=True)
-            with mock.patch("providers.claude.Path.home", return_value=home):
-                self.assertEqual(
-                    resolve_skills_dir({"KB_SKILLS_DIR": str(merged)}), merged
-                )
-            self.assertNotEqual(merged, repo_skills)
-
-    def test_resolve_skills_dir_none_when_neither_exists(self):
-        from unittest import mock
-
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            fake_file = home / "a" / "b" / "claude.py"
-            with mock.patch("providers.claude.Path.home", return_value=home), mock.patch(
-                "providers.claude.__file__", str(fake_file)
-            ):
-                self.assertIsNone(resolve_skills_dir({}))
-                self.assertIsNone(resolve_skills_dir({"KB_SKILLS_DIR": "/no/such/skills"}))
-
-    def test_docker_cmd_mounts_shared_skills_after_state_dir(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            cwd = tmp_path / "work"
-            cwd.mkdir()
-            skills = tmp_path / "skills"
-            skills.mkdir()
-
-            agent = ClaudeAgent(
-                claude_bin="/usr/local/bin/claude",
-                mode="docker",
-                state_root=tmp_path / "state-root",
-                docker_net="host",
-                base_env={"KB_SKILLS_DIR": str(skills)},
-            )
-            cmd = agent._build_docker_cmd(
-                task=Task(id="7", title="Skills card"),
-                session_id="11111111-2222-3333-4444-555555555555",
-                prompt="Do the thing",
-                system_instructions="Be concise.",
-                resume=False,
-                cwd=cwd,
-                env_extra={},
-                run_token="tok",
-                tmp_dir=tmp_path,
-                container_name="kanban-task-7-abcd",
-            )
-            mount = f"{skills}:/home/agent/.claude/skills:ro"
-            self.assertIn(mount, cmd)
-            # Nested mount order: skills must come after the state_dir mount.
-            state_idx = next(i for i, a in enumerate(cmd) if a.endswith(":/home/agent/.claude"))
-            self.assertLess(state_idx, cmd.index(mount))
-
-    def test_docker_cmd_omits_skills_mount_when_unavailable(self):
-        from unittest import mock
+        pack = skills_pack.resolve({})
+        self.assertIsNotNone(pack)
+        expected = skills_pack.skills_dir(pack).resolve()
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            cwd = tmp_path / "work"
-            cwd.mkdir()
-
             agent = ClaudeAgent(
                 claude_bin="/usr/local/bin/claude",
                 mode="docker",
@@ -355,20 +281,62 @@ class TestClaudeSharedSkillsDiscovery(unittest.TestCase):
                 docker_net="host",
                 base_env={},
             )
-            with mock.patch("providers.claude.resolve_skills_dir", return_value=None):
-                cmd = agent._build_docker_cmd(
-                    task=Task(id="8", title="No skills"),
-                    session_id="11111111-2222-3333-4444-555555555555",
-                    prompt="Do the thing",
-                    system_instructions="Be concise.",
-                    resume=False,
-                    cwd=cwd,
-                    env_extra={},
-                    run_token="tok",
-                    tmp_dir=tmp_path,
-                    container_name="kanban-task-8-abcd",
-                )
-            self.assertFalse(any(":/home/agent/.claude/skills" in a for a in cmd))
+            cmd = self._docker_cmd(agent, tmp_path, "7")
+
+        mount = self._skills_mount(cmd)
+        self.assertIsNotNone(mount)
+        self.assertEqual(mount.resolve(), expected)
+        # Nested mount order: skills must come after the state_dir mount.
+        state_idx = next(i for i, a in enumerate(cmd) if a.endswith(":/home/agent/.claude"))
+        skills_idx = next(i for i, a in enumerate(cmd) if a == f"{mount}:/home/agent/.claude/skills:ro")
+        self.assertLess(state_idx, skills_idx)
+
+    def test_docker_cmd_kb_skills_dir_override_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            skills = tmp_path / "my-skills"
+            skills.mkdir()
+            agent = ClaudeAgent(
+                claude_bin="/usr/local/bin/claude",
+                mode="docker",
+                state_root=tmp_path / "state-root",
+                docker_net="host",
+                base_env={"KB_SKILLS_DIR": str(skills)},
+            )
+            cmd = self._docker_cmd(agent, tmp_path, "9")
+
+        mount = self._skills_mount(cmd)
+        self.assertIsNotNone(mount)
+        self.assertEqual(mount.resolve(), skills.resolve())
+
+    def test_docker_cmd_omits_skills_mount_when_pack_disabled(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            agent = ClaudeAgent(
+                claude_bin="/usr/local/bin/claude",
+                mode="docker",
+                state_root=tmp_path / "state-root",
+                docker_net="host",
+                base_env={},
+            )
+            with mock.patch("providers.claude.skills_pack.resolve", return_value=None):
+                cmd = self._docker_cmd(agent, tmp_path, "8")
+
+        self.assertIsNone(self._skills_mount(cmd))
+
+    def test_agents_json_only_bridge_owned_reviewer(self):
+        import skills_pack
+        from unittest import mock
+
+        agent = ClaudeAgent(
+            claude_bin="claude", mode="host", reviewer_model="sonnet", base_env={}
+        )
+        with mock.patch.object(skills_pack, "resolve", return_value=object()):
+            spec = json.loads(agent._agents_json())
+        self.assertEqual(list(spec), ["reviewer"])
+        self.assertEqual(spec["reviewer"]["model"], "sonnet")
 
 
 if __name__ == "__main__":

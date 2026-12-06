@@ -16,7 +16,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-import ecc
+import skills_pack
 import prompts
 from providers import Comment, Task
 from report_ui import (
@@ -47,11 +47,11 @@ from kb_agent.agent_output import (
     DONE_CMD_RE,
     SUBTASK_LIST_NAME,
     _is_reserved_checklist,
-    ecc_skills_footer,
     extract_attachments,
     extract_checklists,
-    filter_ecc_skills_used,
+    filter_skills_used,
     first_paragraph,
+    skills_footer,
     split_status,
 )
 from kb_agent.task_model import PH, SESSION_PREFIX
@@ -358,7 +358,7 @@ def run_task(
 
     try:
         # Show the card as Doing immediately once the run slot is held: the
-        # workspace/ECC/attachment setup below can be slow, and a card that
+        # workspace/skills/attachment setup below can be slow, and a card that
         # sits in To-Do while it is actually running looks parked. This is a
         # visibility nicety only — a board/network error must not abort the run.
         try:
@@ -410,14 +410,16 @@ def run_task(
             cwd, repo_ctx = workspace.ensure_task_workspace(task)
             agent_cwd = runtime.AGENT.agent_workdir(cwd)
             workspace._ensure_git_exclude(cwd, f"{ATTACHMENTS_DIR_NAME}/")
-            if runtime.AGENT.name == "agy" and ecc.enabled(runtime.ENV):
-                pack = ecc.resolve(runtime.ENV)
+            if runtime.AGENT.name == "agy" and skills_pack.enabled(runtime.ENV):
+                pack = skills_pack.resolve(runtime.ENV)
                 if pack is not None:
                     try:
-                        ecc.materialize_agy(pack, cwd)
+                        skills_pack.materialize_agy(
+                            pack, cwd, "plan" if plan_only else "implement"
+                        )
                         workspace._ensure_git_exclude(cwd, ".agents/")
                     except Exception:
-                        log.warning("task %s: ECC materialisation failed", task_id, exc_info=True)
+                        log.warning("task %s: skills materialisation failed", task_id, exc_info=True)
             try:
                 inbound_atts = runtime.BOARD.sync_attachments_in(
                     task_id, cwd / ATTACHMENTS_DIR_NAME, max_bytes=runtime.MAX_ATTACHMENT_BYTES
@@ -451,6 +453,7 @@ def run_task(
                     if repo_ctx and runtime.SHARE_CARGO_TARGET and (cwd / "Cargo.toml").exists():
                         extra_env.setdefault("CARGO_TARGET_DIR", str(repo_ctx["repo_path"] / "target"))
                     orch = is_orchestrator(task)
+                    phase = "plan" if plan_only else "implement"
                     result = runtime.AGENT.run_task(
                         task=task,
                         session_id=session_id,
@@ -463,6 +466,7 @@ def run_task(
                             plan_only=plan_only,
                             agent_cwd=agent_cwd,
                             orchestrator=orch,
+                            phase=phase,
                         ),
                         resume=resume,
                         cwd=cwd,
@@ -493,7 +497,7 @@ def run_task(
                         )
 
             reply, status = split_status(result.text)
-            if ecc.enabled(runtime.ENV):
+            if skills_pack.enabled(runtime.ENV):
                 used: list[str] = []
                 sid = result.session_id or attached_session_id or session_id or ""
                 if sid:
@@ -501,8 +505,8 @@ def run_task(
                         used = runtime.AGENT.extract_skills_used(sid, runtime.LOGS_DIR, task_id=task.id)
                     except Exception:
                         used = []
-                used = filter_ecc_skills_used(used, ecc.resolve(runtime.ENV))
-                reply += ecc_skills_footer(used)
+                used = filter_skills_used(used, skills_pack.resolve(runtime.ENV))
+                reply += skills_footer(used)
             if plan_only and status != "DONE":
                 status = "NEEDS_INPUT"
             if result.is_error:

@@ -15,7 +15,7 @@ existing install in place.
 - **Live Board UI:** Self-hosted Planka v2 at `KB_PUBLIC_URL/board` (default `http://localhost:8787/board`), proxied by the bridge from the same host and port as the console, backed by PostgreSQL 16 with real-time WebSocket auto-refresh (no manual page reloads).
 - **Multi-Page Console:** A stdlib-only web console served from the same host/port as Planka, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Overview** (`/` — status + stat cards), **Board** (`/kanban` — native React kanban board), **Workspaces** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — all non-secret settings), **Prompts** (`/prompts` — hot-editable agent prompts + per-card extras), and **Logs** (`/logs`). The legacy `/ui` route still serves the Overview page, and pages read slimmer per-page JSON endpoints (`/api/status`, `/api/kanban/*`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/settings/meta`, `/api/prompts`, `/api/logs`) instead of one over-fetching `/api/status`. Console pages need no build step or third-party deps; the native board ships prebuilt.
 - **Console Task Monitoring:** The **Tasks** page (`/tasks`) lists the tasks root (`KB_TASKS_ROOT`) with per-directory and total sizes plus modified times, and provides **Delete** / **Delete All Task Directories** buttons (directories owned by an active run are protected; deletion is permanent).
-- **Console Settings (`/settings`):** The Settings page is schema-driven and covers every non-secret kanban-agent setting: runtime limits/notifications, provider/model fallback stacks, access tools, paths, containers/proxy, ECC, and pricing/catalog overrides. Per-field **restart required** badges plus **Save Settings** / **Save & Restart Bridge** make it clear what needs a restart. Secrets are status-only (**Set** / **Not set**): they are never displayed or written by the console; only their presence is checked. Lockout-risk values (port/bind/public URL) and board/label/column names are read-only; edit `~/.config/kb-agent/config.toml` and restart to change them.
+- **Console Settings (`/settings`):** The Settings page is schema-driven and covers every non-secret kanban-agent setting: runtime limits/notifications, provider/model fallback stacks, access tools, paths, containers/proxy, core skills, and pricing/catalog overrides. Per-field **restart required** badges plus **Save Settings** / **Save & Restart Bridge** make it clear what needs a restart. Secrets are status-only (**Set** / **Not set**): they are never displayed or written by the console; only their presence is checked. Lockout-risk values (port/bind/public URL) and board/label/column names are read-only; edit `~/.config/kb-agent/config.toml` and restart to change them.
 
 ### Native Board (`/kanban`)
 
@@ -214,19 +214,14 @@ safety guardrails) plus `scripts/kb-agent.py` (the board CLI that reads `PLANKA_
 `~/.claude/skills/kb-agent`, and the workspace skill dirs when present, removing stale
 `kanban-bridge` links.
 
-Containerized Claude resolves skills in this order:
-
-1. `KB_SKILLS_DIR`, if it points at a directory;
-2. this repo's `skills/` directory;
-3. `~/workspace/dotfiles/skills/shared`.
-
-Set `KB_SKILLS_DIR` to a merged directory if you want the dotfiles shared skills (e.g.
-`diagram-design`) **and** the bundled `kb-agent.py` board CLI inside the container:
+Containerized Claude mounts this repo's `skills/` directory as a single read-only bind.
+`KB_SKILLS_DIR` is an explicit override: point it at another skills directory (for example
+a merged directory that adds project-specific skills next to `kb-agent`) and that directory
+is mounted instead:
 
 ```bash
 mkdir -p ~/workspace/kb-agent/skills-merged
 ln -sfn ~/workspace/kb-agent/skills/kb-agent ~/workspace/kb-agent/skills-merged/kb-agent
-ln -sfn ~/workspace/dotfiles/skills/shared/diagram-design ~/workspace/kb-agent/skills-merged/diagram-design
 # KB_SKILLS_DIR=~/workspace/kb-agent/skills-merged
 ```
 
@@ -384,24 +379,23 @@ Uses your local `claude` CLI login directly in `cwd` (stripping all bridge secre
 
 ---
 
-## ECC Harness Pack (optional, default off)
+## Core skills (default on)
 
-`KB_ECC` is a single switch for the [ECC](https://www.npmjs.com/package/ecc-universal) skills + specialist subagents package:
+The core skill pack ships in-tree under `skills/` (`kb-agent`, `kb-investigation`,
+`kb-verification`, `kb-diagram`). `KB_SKILLS` is the single switch:
 
-```bash
-python3 ecc.py install            # latest pinned version (2.2.3); or: ./install.sh --with-ecc
-# [ecc] pack = "curated"          # 33 curated skills (lower token + context cost)
-# [ecc] pack = "all"              # every skill in the package (high context)
-# [ecc] version = "2.2.3"         # install/select another version
-# [ecc] root = "~/path/to/package"  # use an already unpacked package (offline)
-# [ecc] sha256 = "..."            # override the pinned tarball digest
+```toml
+[skills]
+skills = "on"    # "off" disables core-skill projection for a bare run
 ```
 
-`./install.sh --with-ecc` runs the pinned install (2.2.3 is verified against
-`KB_ECC_SHA256` / the built-in digest; downloads are capped at 50 MB and only
-replace an installed version after the new tarball validates).
-
-When off (the default) prompts and provider config are unchanged. When on, `opencode` merges skill paths, instructions and subagents into its task config; `claude` passes `--agents` in **both** Docker and host modes, and Docker mode additionally mounts a merged skills copy. Host Claude mode therefore gets the ECC agents/rules but **not** ECC skills. `agy` gets a materialised `.agents/` directory in the task worktree. Check `GET /api/ecc/status` or run `python3 ecc.py status`. Curated mode keeps context cost low; `all` loads the full package and is deliberately high-context.
+With `on` (the default) the bridge pre-loads skills by phase: planning pulls in
+`kb-investigation`, while implement/review pulls in `kb-verification`. The pack
+is projected per provider — OpenCode gets skill paths in its task config, Claude
+Docker mode mounts the skills, and `agy` gets `.agents` symlinks in the task
+worktree. Prompts carry a provenance footer naming the skills used, and diagrams
+are always preferred for architecture/flow work. Project repos own their own
+skills (out of scope here). Check `GET /api/skills/status` for the active state.
 
 ---
 

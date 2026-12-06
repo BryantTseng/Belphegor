@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import ecc
 import prompts
+import skills_pack
 from providers import Task, parse_model_list
 from tools import load_access_tools
 
@@ -18,19 +18,12 @@ from kb_agent import run_events, runtime, task_model, workspace
 from kb_agent.agent_output import ATTACHMENTS_DIR_NAME
 
 
-def subagent_tool_hint(
-    agent_name: str | None, reviewer_model: str | None = None, ecc_enabled: bool = False
-) -> str:
+def subagent_tool_hint(agent_name: str | None, reviewer_model: str | None = None) -> str:
     name = (agent_name or "").strip().lower()
-    ecc_note = (
-        "; delegate review/planning/TDD work to the ECC specialist subagents"
-        if ecc_enabled
-        else ""
-    )
     if name == "claude":
         return (
             "the `Agent` tool (issue independent `Agent` calls together to run children "
-            f"in parallel; use the read-only `reviewer` subagent for review{ecc_note})"
+            "in parallel; use the read-only `reviewer` subagent for review)"
         )
     if name == "agy":
         hint = (
@@ -41,14 +34,12 @@ def subagent_tool_hint(
         if models:
             hint += f"; for the reviewer subagent, pass `model: {models[0]}`"
         hint += ")"
-        if ecc_enabled:
-            hint += "; ECC specialist subagents are available for review/planning/TDD"
         return hint
     if name == "opencode":
         return (
             "the `subagent` tool (issue multiple `subagent` calls in one message to run "
             "children in parallel; use the read-only `reviewer` subagent for review; "
-            f"`general` / `explore` for implementation and research{ecc_note})"
+            "`general` / `explore` for implementation and research)"
         )
     return "your provider's subagent/task tool"
 
@@ -77,6 +68,7 @@ def system_prompt(
     plan_only: bool = False,
     agent_cwd: Path | None = None,
     orchestrator: bool = False,
+    phase: str | None = None,
 ) -> str:
     view_cwd = agent_cwd or cwd
     tools = load_access_tools(runtime.ENV)
@@ -129,14 +121,15 @@ def system_prompt(
 
     agent = runtime.AGENT
     agent_name = getattr(agent, "name", None) or runtime.AGENT_NAME
-    pack = ecc.resolve(runtime.ENV) if ecc.enabled(runtime.ENV) else None
+    phase = phase or ("plan" if plan_only else "implement")
+    pack = skills_pack.resolve(runtime.ENV) if skills_pack.enabled(runtime.ENV) else None
     if orchestrator:
         parts.append(
             prompts.render(
                 "system.orchestrator",
                 {
                     "subagent_hint": subagent_tool_hint(
-                        agent_name, runtime.ENV.get("KB_REVIEWER_MODEL"), pack is not None
+                        agent_name, runtime.ENV.get("KB_REVIEWER_MODEL")
                     )
                 },
                 env=runtime.ENV,
@@ -144,7 +137,7 @@ def system_prompt(
         )
 
     if pack is not None:
-        parts.append(ecc.prompt_block(pack, agent_name))
+        parts.append(skills_pack.prompt_block(pack, agent_name, phase))
 
     if tools:
         access_text = prompts.render(
@@ -228,6 +221,7 @@ def preview_prompts(card_id: str | None = None) -> dict:
         "comments. Inbound attachments and container workdir mapping are not included."
     )
 
+    phase = "plan" if plan_only else "implement"
     system_prompt_text = system_prompt(
         task,
         task_model.granted_access(task),
@@ -235,6 +229,7 @@ def preview_prompts(card_id: str | None = None) -> dict:
         repo_ctx=repo_ctx,
         plan_only=plan_only,
         orchestrator=orchestrator,
+        phase=phase,
     )
 
     if runtime.AGENT.name in ("opencode", "agy"):

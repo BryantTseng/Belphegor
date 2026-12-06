@@ -143,15 +143,9 @@ docker_net = "host"
 # Optional container user/group mapping.
 docker_user = ""
 
-[ecc]
-# ECC pack: "off", "curated", or "all".
-ecc = "off"
-# ECC package version to install.
-ecc_version = "2.2.3"
-# Optional unpacked ECC package root.
-ecc_root = ""
-# Optional expected sha256 of the ECC tarball.
-ecc_sha256 = ""
+[skills]
+# Core skills ship in skills/; "off" disables core-skill projection for a bare run.
+skills = "on"
 
 [pricing]
 # Catalog refresh timeout when the Settings page loads (1-60s).

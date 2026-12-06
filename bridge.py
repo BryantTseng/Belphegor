@@ -27,8 +27,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-import ecc
 import prompts
+import skills_pack
 from providers import Comment, Task
 from version import VERSION
 
@@ -54,10 +54,10 @@ from kb_agent.agent_output import (
     _is_pr_link_comment,
     _is_reserved_checklist,
     _report_still_open,
-    ecc_skills_footer,
     extract_attachments,
     extract_checklists,
-    filter_ecc_skills_used,
+    filter_skills_used,
+    skills_footer,
 )
 from kb_agent.lifecycle import (
     describe_jobs,

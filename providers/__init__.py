@@ -442,7 +442,7 @@ class AgentProvider(ABC):
     def extract_skills_used(
         self, session_id: str, log_dir: Path, task_id: str | None = None
     ) -> list[str]:
-        """Return ECC skill ids loaded during the session (best effort, never raises)."""
+        """Return core-skill ids loaded during the session (best effort, never raises)."""
         return []
 
     def extract_subagent_audits(

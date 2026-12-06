@@ -48,7 +48,7 @@ SETTINGS_GROUPS: tuple[tuple[str, str, str], ...] = (
     ("tools", "Access Tools", "Optional credential/access tools offered to agents."),
     ("paths", "Paths & Storage", "Workspace, task, state, and repository locations."),
     ("containers", "Containers & Proxy", "Docker/nerdctl execution and auth proxy settings."),
-    ("ecc", "ECC", "Optional ECC harness pack selection and integrity settings."),
+    ("skills", "Skills", "Core-skill projection and phase pre-load settings."),
     ("pricing", "Pricing & Catalog", "Model catalog refresh and pricing overrides."),
     ("secrets", "Secrets", "Secret values are never displayed; edit them in config.toml."),
     ("derived", "Derived & Setup", "Values derived from the config or setup wizard."),
@@ -354,26 +354,12 @@ SETTINGS: tuple[Setting, ...] = (
         help="Optional container user/group mapping.",
     ),
 
-    # --- ECC -------------------------------------------------------------
+    # --- Skills ----------------------------------------------------------
     Setting(
-        "KB_ECC", "ECC Pack", "ecc", "select",
-        default="off", choices=("", "off", "curated", "all"),
-        help="off, curated (selected skills), or all (full package).",
-    ),
-    Setting(
-        "KB_ECC_VERSION", "ECC Version", "ecc", "text",
-        default="2.2.3", placeholder="2.2.3",
-        help="ECC package version to install.",
-    ),
-    Setting(
-        "KB_ECC_ROOT", "ECC Root", "ecc", "path",
-        default="", advanced=True,
-        help="Optional unpacked ECC package root.",
-    ),
-    Setting(
-        "KB_ECC_SHA256", "ECC SHA256", "ecc", "text",
-        default="", advanced=True,
-        help="Optional expected sha256 of the ECC tarball (64 hex chars).",
+        "KB_SKILLS", "Core Skills", "skills", "select",
+        default="on", choices=("on", "off"),
+        help="Project the in-tree core skills into prompts/providers; "
+        "off runs bare with no core-skill projection.",
     ),
 
     # --- Pricing & Catalog ----------------------------------------------

@@ -178,8 +178,8 @@ def audit_task(
     usage_summary = runtime.AGENT.extract_usage_summary(session_id, runtime.LOGS_DIR, task_id=task.id)
     usage_md = format_usage_summary(usage_summary)
     if getattr(runtime.AGENT, "name", None) == "agy":
-        # ECC materialises agents/skills into cwd/.agents for the task run; the
-        # auditor must not see them (read-only isolation, no ECC prompt surface).
+        # skills_pack materialises agents/skills into cwd/.agents for the task run;
+        # the auditor must not see them (read-only isolation, no skills prompt surface).
         shutil.rmtree(Path(cwd) / ".agents", ignore_errors=True)
     try:
         body = runtime.AGENT.run_audit(

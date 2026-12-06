@@ -11,10 +11,11 @@ Runs `opencode run --format json` in headless mode on the host:
     `KB_REVIEWER_MODEL` pin the coordinator, auditor, built-in subagent and
     read-only reviewer models independently (`KB_REVIEWER_MODEL` falls back to
     `KB_WORKER_MODEL`).
-  - Uses `OPENCODE_CONFIG_CONTENT` to auto-allow tool execution headlessly in `run_task` and
-    enforce strict read-only permissions (`edit`/`write`/`bash` denied) in `run_audit`.
-    Those env files only take effect under `--standalone` (a private server), because the
-    shared background service ignores `OPENCODE_CONFIG`/`OPENCODE_CONFIG_CONTENT`.
+  - Uses `OPENCODE_CONFIG_CONTENT` to auto-allow tool execution headlessly in `run_task`,
+    enforce strict read-only permissions (`edit`/`write`/`bash` denied) in `run_audit`, and
+    merge the first-party core skills pack (`skills_pack`).  That env content only takes
+    effect under `--standalone` (a private server), because the shared background service
+    ignores `OPENCODE_CONFIG`/`OPENCODE_CONFIG_CONTENT`.
   - Runs agent subprocesses in their own session (`start_new_session=True`) so Ctrl-C drains
     cleanly and forced stop kills the process group.
 """
@@ -29,10 +30,10 @@ import shutil
 import subprocess
 import threading
 import time
-import uuid
 from pathlib import Path
 from typing import Callable
 
+import skills_pack
 from providers import (
     AgentProvider,
     AgentResult,
@@ -277,19 +278,24 @@ class OpenCodeAgent(AgentProvider):
         agent.config_env = dict(env)
         return agent
 
-    def _config_content(self, base: str | dict, *, with_ecc: bool = True) -> str:
-        """Build OPENCODE_CONFIG_CONTENT, merging model pins into any existing agents."""
+    def _config_content(
+        self,
+        base: str | dict,
+        phase: str | None = None,
+        *,
+        with_skills: bool = True,
+    ) -> str:
+        """Build OPENCODE_CONFIG_CONTENT, merging skills and model pins into any agents."""
         cfg = json.loads(base) if isinstance(base, str) else dict(base)
-        if with_ecc:
+        if with_skills:
             try:
-                import ecc
-
-                pack = ecc.resolve(self.config_env)
-                if pack is not None:
-                    cfg = ecc.opencode_config(pack, cfg)
-            except Exception:  # noqa: BLE001 - ECC must never break a task
+                if skills_pack.enabled(self.config_env):
+                    pack = skills_pack.resolve(self.config_env)
+                    if pack is not None:
+                        cfg = skills_pack.opencode_config(pack, cfg, phase)
+            except Exception:  # noqa: BLE001 - the skill pack must never break a task
                 log.warning(
-                    "OpenCode: failed to apply ECC pack; continuing without it",
+                    "OpenCode: failed to apply skills pack; continuing without it",
                     exc_info=True,
                 )
         raw_agents = cfg.get("agents")
@@ -331,7 +337,7 @@ class OpenCodeAgent(AgentProvider):
     ) -> list[str]:
         # OpenCode v2 only honours OPENCODE_CONFIG / OPENCODE_CONFIG_CONTENT in a
         # private server. Attached to the shared background service those vars are
-        # ignored, silently dropping the ECC pack, the reviewer subagent and the
+        # ignored, silently dropping the skills pack, the reviewer subagent and the
         # agent model pins — so always run standalone.
         cmd = [self.opencode_bin, "run", "--standalone", "--format", "json"]
         if resume and session_id:
@@ -541,7 +547,7 @@ class OpenCodeAgent(AgentProvider):
                 model=model_label,
             )
 
-    def _task_config_content(self, existing: str | None = None) -> str:
+    def _task_config_content(self, existing: str | None = None, phase: str | None = None) -> str:
         """Merge task permissions + agent pins into a user config, falling back safely."""
         if existing:
             try:
@@ -565,11 +571,11 @@ class OpenCodeAgent(AgentProvider):
                         if permission.get("*") != "deny":
                             for tool in DEFAULT_TASK_PERMISSION:
                                 permission.setdefault(tool, "allow")
-                    return self._config_content(cfg)
+                    return self._config_content(cfg, phase)
                 log.warning(
                     "ignoring non-object OPENCODE_CONFIG_CONTENT; using default task config"
                 )
-        return self._config_content(TASK_PERMISSION_CONFIG)
+        return self._config_content(TASK_PERMISSION_CONFIG, phase)
 
     def run_task(
         self,
@@ -601,33 +607,9 @@ class OpenCodeAgent(AgentProvider):
 
         env = {**self.base_env, "GIT_TERMINAL_PROMPT": "0", **env_extra}
         content = self._task_config_content(env.get("OPENCODE_CONFIG_CONTENT"))
-        pack = None
-        try:
-            import ecc
-
-            if ecc.enabled(self.config_env):
-                pack = ecc.resolve(self.config_env)
-        except Exception:  # noqa: BLE001 - ECC must never break a task
-            log.warning("OpenCode: ECC resolution failed; continuing without it", exc_info=True)
-        if pack is not None:
-            # An ECC pack inlines every agent prompt; on ``KB_ECC=all`` that can
-            # exceed the kernel's per-variable env limit (E2BIG).  Pass a config
-            # file instead (written outside the worktree).  ``--standalone`` makes
-            # the CLI read it, since the shared service ignores OPENCODE_CONFIG.
-            try:
-                log_dir.mkdir(parents=True, exist_ok=True)
-                cfg_path = log_dir / f"{session_id or uuid.uuid4().hex}.ecc-opencode.json"
-                cfg_path.write_text(content, encoding="utf-8")
-                env["OPENCODE_CONFIG"] = str(cfg_path.resolve())
-                env.pop("OPENCODE_CONFIG_CONTENT", None)
-            except OSError:
-                log.warning(
-                    "OpenCode: could not write ECC config file; falling back to env content",
-                    exc_info=True,
-                )
-                env["OPENCODE_CONFIG_CONTENT"] = content
-        else:
-            env["OPENCODE_CONFIG_CONTENT"] = content
+        # Always pass config through the environment (never a per-session file) so
+        # nothing is written inside the worktree or the log directory.
+        env["OPENCODE_CONFIG_CONTENT"] = content
         candidates = resolve_model_candidates(model_override, self.models)
         attempt_session_id = session_id
         attempt_resume = resume
@@ -698,7 +680,7 @@ class OpenCodeAgent(AgentProvider):
             **self.base_env,
             "GIT_TERMINAL_PROMPT": "0",
             "OPENCODE_CONFIG_CONTENT": self._config_content(
-                AUDIT_PERMISSION_CONFIG, with_ecc=False
+                AUDIT_PERMISSION_CONFIG, with_skills=False
             ),
         }
         candidates: list[str | None] = list(self.auditor_models) or [None]
@@ -927,7 +909,7 @@ class OpenCodeAgent(AgentProvider):
     def extract_skills_used(
         self, session_id: str, log_dir: Path, task_id: str | None = None
     ) -> list[str]:
-        """Return ECC skill ids loaded via the `skill` tool (OpenCode v2 JSONL).
+        """Return skill ids loaded via the `skill` tool (OpenCode v2 JSONL).
 
         Includes skills loaded by one level of child/subagent sessions, which are
         resolved from the parent log and either a local `<child>.jsonl` file or

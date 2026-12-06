@@ -149,6 +149,36 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertEqual(cfg["agents"]["general"]["description"], "existing general")
         self.assertEqual(cfg["agents"]["general"]["model"], "openrouter/worker")
 
+    def test_opencode_config_projects_skills_pack(self):
+        import skills_pack
+        from providers.opencode import TASK_PERMISSION_CONFIG, OpenCodeAgent
+
+        agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+        cfg = json.loads(agent._config_content(TASK_PERMISSION_CONFIG))
+        pack = skills_pack.resolve({})
+        self.assertIsNotNone(pack)
+        skills = cfg.get("skills")
+        paths = skills.get("paths") if isinstance(skills, dict) else skills
+        self.assertTrue(paths, "core skills pack must advertise at least one skill")
+        core_dir = skills_pack.skills_dir(pack).resolve()
+        for path in paths:
+            resolved = Path(path).resolve()
+            self.assertTrue(resolved.is_dir(), path)
+            self.assertIn(core_dir, resolved.parents)
+
+    def test_opencode_with_skills_false_omits_pack(self):
+        from providers.opencode import AUDIT_PERMISSION_CONFIG, OpenCodeAgent
+
+        agent = OpenCodeAgent(
+            opencode_bin="opencode", base_env={}, worker_model="openrouter/worker"
+        )
+        cfg = json.loads(
+            agent._config_content(AUDIT_PERMISSION_CONFIG, with_skills=False)
+        )
+        self.assertNotIn("skills", cfg)
+        self.assertEqual(cfg["permission"]["*"], "deny")
+        self.assertEqual(cfg["agents"]["general"]["model"], "openrouter/worker")
+
     def test_opencode_run_task_merges_existing_config_content(self):
         from unittest import mock
         from providers import AgentResult
