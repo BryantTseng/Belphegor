@@ -1,4 +1,4 @@
-"""Model catalog discovery and caching for the kb-agent Web UI."""
+"""Model catalog discovery and caching for the Belphegor Web UI."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ MODEL_CATALOG_FAILURE_BACKOFF = 30.0
 
 def _model_catalog_timeout(env: dict[str, str]) -> float:
     """Bounded synchronous catalog-refresh timeout (seconds)."""
-    raw = env.get("KB_MODEL_CATALOG_TIMEOUT")
+    raw = env.get("BELPHEGOR_MODEL_CATALOG_TIMEOUT")
     try:
         value = float(raw) if raw not in (None, "") else MODEL_CATALOG_TIMEOUT_DEFAULT
     except (TypeError, ValueError):
@@ -206,7 +206,7 @@ def list_opencode_models(env: dict[str, str]) -> list[dict[str, str]]:
         cache = _opencode_models_cache
         if cache and (now - cache[0]) < MODEL_CATALOG_TTL:
             return list(cache[1])
-        opencode_bin = env.get("KB_OPENCODE_BIN") or shutil.which("opencode")
+        opencode_bin = env.get("BELPHEGOR_OPENCODE_BIN") or shutil.which("opencode")
         if not opencode_bin or _opencode_models_refreshing or now < _opencode_models_retry_after:
             return list(cache[1]) if cache else list(DEFAULT_OPENCODE_MODELS)
         _opencode_models_refreshing = True
@@ -264,7 +264,7 @@ def model_catalog_info(env: dict[str, str]) -> dict[str, dict[str, Any]]:
     """Describe catalog provenance without triggering a refresh."""
     now = time.time()
     agy_available = bool(env.get("AGY_BIN") or shutil.which("agy"))
-    opencode_available = bool(env.get("KB_OPENCODE_BIN") or shutil.which("opencode"))
+    opencode_available = bool(env.get("BELPHEGOR_OPENCODE_BIN") or shutil.which("opencode"))
     with _agy_models_lock:
         agy_cache = _agy_models_cache
         agy_refreshing = _agy_models_refreshing

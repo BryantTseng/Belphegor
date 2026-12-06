@@ -37,17 +37,17 @@ class StandardColumnsTests(unittest.TestCase):
 
 class QueueSettingTests(unittest.TestCase):
     def test_queue_bucket_maps_to_board_toml_key(self):
-        setting = settings_schema.SETTINGS_BY_KEY["KB_QUEUE_BUCKET"]
+        setting = settings_schema.SETTINGS_BY_KEY["BELPHEGOR_QUEUE_BUCKET"]
         self.assertEqual(setting.default, "queue")
         self.assertTrue(setting.read_only)
         self.assertEqual(setting.group, "board")
-        self.assertEqual(settings_schema.toml_section_for("KB_QUEUE_BUCKET"), "board")
-        self.assertEqual(settings_schema.toml_key_for("KB_QUEUE_BUCKET"), "queue_bucket")
+        self.assertEqual(settings_schema.toml_section_for("BELPHEGOR_QUEUE_BUCKET"), "board")
+        self.assertEqual(settings_schema.toml_key_for("BELPHEGOR_QUEUE_BUCKET"), "queue_bucket")
         self.assertIs(
             settings_schema.SETTINGS_BY_TOML[("board", "queue_bucket")], setting
         )
         self.assertEqual(
-            settings_schema.env_key_for_toml("board", "queue_bucket"), "KB_QUEUE_BUCKET"
+            settings_schema.env_key_for_toml("board", "queue_bucket"), "BELPHEGOR_QUEUE_BUCKET"
         )
 
 

@@ -1,10 +1,10 @@
 """Claude Code (`claude`) agent provider.
 
-Supports two execution modes configured via `KB_CLAUDE_MODE`:
+Supports two execution modes configured via `BELPHEGOR_CLAUDE_MODE`:
   - `docker` (default): Runs each turn in a fresh `kb-agent:latest` container with only
     the task directory (`/work`) and per-task Claude state mounted. The real `CLAUDE_OAUTH_TOKEN`
     never enters the container—each run gets an ephemeral per-run secret valid only at the
-    bridge's local auth proxy (`KB_PROXY_PORT`, default 8788).
+    bridge's local auth proxy (`BELPHEGOR_PROXY_PORT`, default 8788).
   - `host`: Runs the host `claude` CLI directly in `cwd` (no Docker container or auth proxy;
     uses your local Claude login with bridge secrets stripped from the environment).
 
@@ -317,8 +317,8 @@ def _claude_project_slug(path_str: str) -> str:
 
 
 def _skills_override(env: dict[str, str]) -> Path | None:
-    """Return an explicit `KB_SKILLS_DIR` override, when it points at a real directory."""
-    cand = env.get("KB_SKILLS_DIR")
+    """Return an explicit `BELPHEGOR_SKILLS_DIR` override, when it points at a real directory."""
+    cand = env.get("BELPHEGOR_SKILLS_DIR")
     if not cand:
         return None
     path = Path(cand).expanduser()
@@ -347,7 +347,7 @@ class ClaudeAgent(AgentProvider):
         self.claude_bin = claude_bin
         self.mode = (mode or "docker").strip().lower()
         if self.mode not in ("docker", "host"):
-            raise ValueError(f"Invalid KB_CLAUDE_MODE {mode!r}; expected 'docker' or 'host'")
+            raise ValueError(f"Invalid BELPHEGOR_CLAUDE_MODE {mode!r}; expected 'docker' or 'host'")
         self.needs_auth_proxy = self.mode == "docker"
         self.agent_image = agent_image
         self.state_root = state_root or Path("~/.local/share/kb-agent").expanduser()
@@ -388,17 +388,17 @@ class ClaudeAgent(AgentProvider):
         )
         return cls(
             claude_bin=claude_bin,
-            mode=env.get("KB_CLAUDE_MODE", "docker"),
-            agent_image=env.get("KB_AGENT_IMAGE", "kb-agent:latest"),
-            state_root=Path(env.get("KB_STATE_ROOT", "~/.local/share/kb-agent")).expanduser(),
-            max_turns=int(env.get("KB_MAX_TURNS", "100")),
-            proxy_port=int(env.get("KB_PROXY_PORT", "8788")),
-            proxy_url=env.get("KB_PROXY_URL"),
-            docker_net=env.get("KB_DOCKER_NET"),
-            docker_user=env.get("KB_DOCKER_USER"),
-            model=env.get("KB_CLAUDE_MODEL"),
-            auditor_model=env.get("KB_AUDITOR_MODEL"),
-            reviewer_model=env.get("KB_REVIEWER_MODEL"),
+            mode=env.get("BELPHEGOR_CLAUDE_MODE", "docker"),
+            agent_image=env.get("BELPHEGOR_AGENT_IMAGE", "kb-agent:latest"),
+            state_root=Path(env.get("BELPHEGOR_STATE_ROOT", "~/.local/share/kb-agent")).expanduser(),
+            max_turns=int(env.get("BELPHEGOR_MAX_TURNS", "100")),
+            proxy_port=int(env.get("BELPHEGOR_PROXY_PORT", "8788")),
+            proxy_url=env.get("BELPHEGOR_PROXY_URL"),
+            docker_net=env.get("BELPHEGOR_DOCKER_NET"),
+            docker_user=env.get("BELPHEGOR_DOCKER_USER"),
+            model=env.get("BELPHEGOR_CLAUDE_MODEL"),
+            auditor_model=env.get("BELPHEGOR_AUDITOR_MODEL"),
+            reviewer_model=env.get("BELPHEGOR_REVIEWER_MODEL"),
             base_env=env,
         )
 
@@ -655,7 +655,7 @@ class ClaudeAgent(AgentProvider):
         # Shared skills must be mounted *after* the state_dir mount so the nested
         # bind (state_dir:/home/agent/.claude then skills:/home/agent/.claude/skills)
         # lands inside the mounted config dir instead of being shadowed. The
-        # first-party core pack is a single read-only bind; `KB_SKILLS_DIR` is an
+        # first-party core pack is a single read-only bind; `BELPHEGOR_SKILLS_DIR` is an
         # explicit override only (host skills are otherwise out of scope).
         skills_mounts: list[str] = []
         skills_dir = None

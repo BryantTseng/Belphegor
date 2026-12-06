@@ -95,7 +95,7 @@ class PromptRegistryTests(unittest.TestCase):
 class PromptRenderingTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.env = {"KB_PROMPTS_FILE": str(Path(self.tmp.name) / "prompt-overrides.json")}
+        self.env = {"BELPHEGOR_PROMPTS_FILE": str(Path(self.tmp.name) / "prompt-overrides.json")}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -183,7 +183,7 @@ class PromptStoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / "state" / "prompt-overrides.json"
-        self.env = {"KB_PROMPTS_FILE": str(self.path)}
+        self.env = {"BELPHEGOR_PROMPTS_FILE": str(self.path)}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -278,7 +278,7 @@ class PromptStoreTests(unittest.TestCase):
         self.assertEqual(prompts.store_path(self.env), self.path)
 
     def test_state_root_fallback_path(self):
-        env = {"KB_STATE_ROOT": self.tmp.name}
+        env = {"BELPHEGOR_STATE_ROOT": self.tmp.name}
         self.assertEqual(
             prompts.store_path(env),
             Path(self.tmp.name) / "prompt-overrides.json",

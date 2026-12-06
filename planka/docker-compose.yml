@@ -1,4 +1,4 @@
-# Generated settings live in ~/.config/kb-agent/planka.env (written by planka_stack.py).
+# Belphegor settings live in ~/.config/kb-agent/planka.env (written by planka_stack.py).
 # Edit ~/.config/kb-agent/config.toml instead; planka.env is generated from it.
 services:
   planka-postgres:

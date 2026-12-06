@@ -74,9 +74,9 @@ export function Sidebar({
       <aside className={`kb-sidebar${open ? " kb-sidebar-open" : ""}`} aria-label="Boards and views">
         <div className="kb-sidebar-head">
           <div className="kb-brand">
-            <span className="kb-brand-mark" aria-hidden="true">kb</span>
+            <span className="kb-brand-mark" aria-hidden="true">B</span>
             <span className="kb-brand-text">
-              <strong>kb-agent</strong>
+              <strong>belphegor</strong>
               <span>Boards</span>
             </span>
           </div>

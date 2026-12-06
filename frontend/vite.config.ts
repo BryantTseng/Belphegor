@@ -25,7 +25,7 @@ export default defineConfig({
   },
   server: {
     // Dev-only convenience: `npm run dev` proxies the contract endpoints to a
-    // locally running kb-agent (http://127.0.0.1:8787).
+    // locally running Belphegor (http://127.0.0.1:8787).
     proxy: {
       "/api": "http://127.0.0.1:8787",
     },

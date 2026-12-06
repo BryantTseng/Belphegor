@@ -1,4 +1,4 @@
-"""Built-in Web Management UI and JSON API for kb-agent.
+"""Built-in Web Management UI and JSON API for Belphegor.
 
 This module is a compatibility facade: the implementation moved to the
 ``ui_backend`` package (settings, pricing, catalog, tasks, logs). Import from

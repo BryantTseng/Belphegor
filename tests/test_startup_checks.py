@@ -29,15 +29,15 @@ class FindMissingExecutablesTests(unittest.TestCase):
 
 class ProviderExecutableTests(unittest.TestCase):
     def test_opencode_reports_configured_binary(self):
-        agent = OpenCodeAgent.from_env({"KB_OPENCODE_BIN": "/opt/opencode/bin/opencode"})
+        agent = OpenCodeAgent.from_env({"BELPHEGOR_OPENCODE_BIN": "/opt/opencode/bin/opencode"})
         self.assertEqual(agent.executables(), ["/opt/opencode/bin/opencode"])
 
     def test_claude_docker_mode_also_needs_docker(self):
-        agent = ClaudeAgent.from_env({"CLAUDE_BIN": "/usr/bin/claude", "KB_CLAUDE_MODE": "docker"})
+        agent = ClaudeAgent.from_env({"CLAUDE_BIN": "/usr/bin/claude", "BELPHEGOR_CLAUDE_MODE": "docker"})
         self.assertEqual(agent.executables(), ["/usr/bin/claude", "docker"])
 
     def test_claude_host_mode_only_needs_claude(self):
-        agent = ClaudeAgent.from_env({"CLAUDE_BIN": "/usr/bin/claude", "KB_CLAUDE_MODE": "host"})
+        agent = ClaudeAgent.from_env({"CLAUDE_BIN": "/usr/bin/claude", "BELPHEGOR_CLAUDE_MODE": "host"})
         self.assertEqual(agent.executables(), ["/usr/bin/claude"])
 
 

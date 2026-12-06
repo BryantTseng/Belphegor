@@ -1,4 +1,4 @@
-"""Settings read/validate/write helpers for the kb-agent Web UI."""
+"""Settings read/validate/write helpers for the Belphegor Web UI."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def read_editable_settings(config_path: Path, env: dict[str, str]) -> dict[str, 
 def read_settings_values(config_path: Path, env: dict[str, str]) -> dict[str, str]:
     """Read every non-secret setting (editable + read-only) from config.toml over env.
 
-    Secret values are never included. ``KB_CONFIG_FILE``, ``KB_ENV_FILE``, and
+    Secret values are never included. ``BELPHEGOR_CONFIG_FILE``, ``BELPHEGOR_ENV_FILE``, and
     ``PLANKA_URL`` are special-cased because they are derived rather than literal
     config entries.
     """
@@ -57,14 +57,14 @@ def read_settings_values(config_path: Path, env: dict[str, str]) -> dict[str, st
     for key, val in _read_config_values(config_path).items():
         if key in out:
             out[key] = val
-    out["KB_CONFIG_FILE"] = str(config_path)
-    out["KB_VERSION"] = APP_VERSION
-    out["KB_ENV_FILE"] = str(config_mod.legacy_env_path())
+    out["BELPHEGOR_CONFIG_FILE"] = str(config_path)
+    out["BELPHEGOR_VERSION"] = APP_VERSION
+    out["BELPHEGOR_ENV_FILE"] = str(config_mod.legacy_env_path())
     planka_url = out.get("PLANKA_URL", "").strip()
     if not planka_url:
         base_url = (
-            out.get("KB_PUBLIC_URL", "").strip()
-            or out.get("KB_APPROVAL_BASE", "").strip()
+            out.get("BELPHEGOR_PUBLIC_URL", "").strip()
+            or out.get("BELPHEGOR_APPROVAL_BASE", "").strip()
         ).rstrip("/")
         planka_url = f"{base_url}/board" if base_url else ""
     out["PLANKA_URL"] = planka_url
@@ -147,7 +147,7 @@ def _validate_setting_value(setting: Setting, sval: str) -> str:
         return str(number)
 
     if kind == "url":
-        if key == "KB_PRICING_URL" and sval.lower() in ("off", "none", "disabled"):
+        if key == "BELPHEGOR_PRICING_URL" and sval.lower() in ("off", "none", "disabled"):
             return "off"
         if not sval:
             return ""
@@ -162,22 +162,22 @@ def _validate_setting_value(setting: Setting, sval: str) -> str:
         return sval
 
     if kind == "list":
-        if key == "KB_TOOLS":
+        if key == "BELPHEGOR_TOOLS":
             items = [item.strip().lower() for item in sval.split(",") if item.strip()]
             invalid = [item for item in items if item not in _ALLOWED_ACCESS_TOOLS]
             if invalid:
                 raise ValueError(
-                    f"KB_TOOLS may only contain {sorted(_ALLOWED_ACCESS_TOOLS)}"
+                    f"BELPHEGOR_TOOLS may only contain {sorted(_ALLOWED_ACCESS_TOOLS)}"
                 )
             return ",".join(items)
-        if key == "KB_REPOS":
+        if key == "BELPHEGOR_REPOS":
             entries = [entry.strip() for entry in sval.split(",") if entry.strip()]
             for entry in entries:
                 if "=" not in entry:
-                    raise ValueError("KB_REPOS entries must be name=path")
+                    raise ValueError("BELPHEGOR_REPOS entries must be name=path")
                 name, path = entry.split("=", 1)
                 if not name.strip() or not path.strip():
-                    raise ValueError("KB_REPOS entries must be name=path")
+                    raise ValueError("BELPHEGOR_REPOS entries must be name=path")
             return ",".join(entries)
         return sval
 
@@ -188,22 +188,22 @@ def _validate_setting_value(setting: Setting, sval: str) -> str:
             parsed = json.loads(sval)
         except ValueError as e:
             raise ValueError(f"{key} must be valid JSON") from e
-        if key == "KB_MODEL_PRICING":
+        if key == "BELPHEGOR_MODEL_PRICING":
             if not isinstance(parsed, dict):
-                raise ValueError("KB_MODEL_PRICING must be a JSON object")
+                raise ValueError("BELPHEGOR_MODEL_PRICING must be a JSON object")
             for model, rates in parsed.items():
                 if not isinstance(model, str) or not isinstance(rates, list):
                     raise ValueError(
-                        "KB_MODEL_PRICING values must be lists of 2-4 numbers"
+                        "BELPHEGOR_MODEL_PRICING values must be lists of 2-4 numbers"
                     )
                 if not 2 <= len(rates) <= 4:
                     raise ValueError(
-                        "KB_MODEL_PRICING values must be lists of 2-4 numbers"
+                        "BELPHEGOR_MODEL_PRICING values must be lists of 2-4 numbers"
                     )
                 for rate in rates:
                     if isinstance(rate, bool) or not isinstance(rate, (int, float)):
                         raise ValueError(
-                            "KB_MODEL_PRICING values must be lists of 2-4 numbers"
+                            "BELPHEGOR_MODEL_PRICING values must be lists of 2-4 numbers"
                         )
         return sval
 

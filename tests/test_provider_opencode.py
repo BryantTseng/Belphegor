@@ -45,8 +45,8 @@ class TestOpenCodeAgent(unittest.TestCase):
                     "PLANKA_DB_PASSWORD": "secret-db-env",
                     "PLANKA_SECRET_KEY": "secret-key-env",
                     "PLANKA_ADMIN_PASSWORD": "secret-admin-env",
-                    "KB_OPENCODE_MODEL": "openrouter/anthropic/claude-sonnet-4.6",
-                    "KB_OPENCODE_BIN": "/usr/local/bin/opencode",
+                    "BELPHEGOR_OPENCODE_MODEL": "openrouter/anthropic/claude-sonnet-4.6",
+                    "BELPHEGOR_OPENCODE_BIN": "/usr/local/bin/opencode",
                 },
             )
         self.assertIsInstance(agent, OpenCodeAgent)
@@ -68,7 +68,7 @@ class TestOpenCodeAgent(unittest.TestCase):
         from providers.opencode import OpenCodeAgent
 
         agent = load_agent_provider(
-            "opencode", {"KB_WORKER_MODEL": "openrouter/mistralai/devstral-2512"}
+            "opencode", {"BELPHEGOR_WORKER_MODEL": "openrouter/mistralai/devstral-2512"}
         )
         self.assertIsInstance(agent, OpenCodeAgent)
         self.assertEqual(agent.worker_model, "openrouter/mistralai/devstral-2512")

@@ -70,14 +70,14 @@ class EnsureConfigTests(unittest.TestCase):
 
         self.assertEqual(env["PLANKA_DB_PASSWORD"], "legacypw")
         self.assertEqual(env["PLANKA_SECRET_KEY"], "legacysk")
-        self.assertEqual(env["KB_PUBLIC_URL"], "http://wsl.local:8787")
+        self.assertEqual(env["BELPHEGOR_PUBLIC_URL"], "http://wsl.local:8787")
         self.assertEqual(env["PLANKA_URL"], "http://wsl.local:8787/board")
-        self.assertNotIn("KB_APPROVAL_BASE", env)
+        self.assertNotIn("BELPHEGOR_APPROVAL_BASE", env)
 
         values = config.read_config_values(self.config)
         self.assertEqual(values["PLANKA_DB_PASSWORD"], "legacypw")
         self.assertEqual(values["PLANKA_SECRET_KEY"], "legacysk")
-        self.assertEqual(values["KB_PUBLIC_URL"], "http://wsl.local:8787")
+        self.assertEqual(values["BELPHEGOR_PUBLIC_URL"], "http://wsl.local:8787")
 
         derived = planka_stack.read_env(self.planka_env)
         self.assertEqual(derived["POSTGRES_PASSWORD"], "legacypw")
@@ -99,12 +99,14 @@ class EnsureConfigTests(unittest.TestCase):
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
         raw = self.config.read_text(encoding="utf-8")
         # The template header/comments survive ensure_config (line-preserving update).
-        self.assertTrue(raw.startswith("# kb-agent configuration (the only file you edit)."))
+        self.assertTrue(
+            raw.startswith("# Belphegor configuration (formerly kb-agent; the only file you edit).")
+        )
         self.assertIn("config_version = 1", raw)
         self.assertIn("[secrets]", raw)
         self.assertIn("[runtime]", raw)
         values = config.read_config_values(self.config)
-        self.assertEqual(values["KB_PUBLIC_URL"], "http://localhost:8787")
+        self.assertEqual(values["BELPHEGOR_PUBLIC_URL"], "http://localhost:8787")
         self.assertEqual(values["PLANKA_URL"], "http://localhost:8787/board")
         self.assertTrue(values["WEBHOOK_SECRET"])
 
@@ -142,8 +144,8 @@ class EnsureConfigTests(unittest.TestCase):
 
     def test_legacy_env_only_mode_keeps_env_and_does_not_create_toml(self):
         self.legacy_env.write_text(
-            "KB_PUBLIC_URL=http://legacy.example:9999\n"
-            "KB_NOTIFY=off\n"
+            "BELPHEGOR_PUBLIC_URL=http://legacy.example:9999\n"
+            "BELPHEGOR_NOTIFY=off\n"
             "PLANKA_API_KEY=existing-admin-key\n"
             "WEBHOOK_SECRET=\n"
             "PLANKA_DB_PASSWORD=\n"
@@ -155,19 +157,19 @@ class EnsureConfigTests(unittest.TestCase):
         second = self._ensure()
 
         self.assertFalse(self.config.exists())
-        self.assertEqual(first["KB_PUBLIC_URL"], "http://legacy.example:9999")
+        self.assertEqual(first["BELPHEGOR_PUBLIC_URL"], "http://legacy.example:9999")
         self.assertEqual(first["PLANKA_URL"], "http://legacy.example:9999/board")
-        self.assertEqual(first["KB_NOTIFY"], "off")
+        self.assertEqual(first["BELPHEGOR_NOTIFY"], "off")
         self.assertEqual(first["PLANKA_API_KEY"], "existing-admin-key")
         for key in ("WEBHOOK_SECRET", "PLANKA_DB_PASSWORD", "PLANKA_SECRET_KEY"):
             self.assertTrue(first[key])
             self.assertEqual(first[key], second[key])
 
         raw = planka_stack.read_env(self.legacy_env)
-        self.assertEqual(raw["KB_NOTIFY"], "off")
+        self.assertEqual(raw["BELPHEGOR_NOTIFY"], "off")
         self.assertEqual(raw["PLANKA_API_KEY"], "existing-admin-key")
         self.assertEqual(raw["PLANKA_URL"], "http://legacy.example:9999/board")
-        self.assertNotIn("KB_APPROVAL_BASE", raw)
+        self.assertNotIn("BELPHEGOR_APPROVAL_BASE", raw)
         self.assertTrue(self.planka_env.is_file())
         self.assertEqual(
             planka_stack.read_env(self.planka_env)["BASE_URL"],
@@ -187,7 +189,7 @@ class EnsureConfigTests(unittest.TestCase):
         self.assertEqual(values["PLANKA_BOT_API_KEY"], "minted-bot-key")
 
     def test_bring_up_persists_minted_keys_to_legacy_env(self):
-        self.legacy_env.write_text("KB_PUBLIC_URL=http://legacy.example:9999\n")
+        self.legacy_env.write_text("BELPHEGOR_PUBLIC_URL=http://legacy.example:9999\n")
         keys = {"PLANKA_API_KEY": "minted-admin-key", "PLANKA_BOT_API_KEY": "minted-bot-key"}
         with mock.patch.object(planka_stack, "start_stack"), \
                 mock.patch.object(planka_stack, "provision", return_value=dict(keys)):

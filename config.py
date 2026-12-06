@@ -1,10 +1,13 @@
-"""TOML configuration for kb-agent (Python 3.11+, standard library only).
+"""TOML configuration for Belphegor (formerly kb-agent; Python 3.11+, stdlib only).
 
 The bridge reads ``~/.config/kb-agent/config.toml`` when it exists. The file is
 private (``0600`` inside a ``0700`` directory) and holds every setting the old
 env file used to hold, including a dedicated ``[secrets]`` table. Process
 environment values still fill gaps so tests and one-off overrides keep working,
 but the TOML file is authoritative.
+
+``BELPHEGOR_*`` environment keys are canonical; legacy ``KB_*`` keys keep
+working as an input fallback (see :func:`load_config_env`).
 
 This module deliberately has no third-party dependencies: :mod:`tomllib` is used
 for reading and a small hand-written writer emits stable, readable TOML.
@@ -67,15 +70,49 @@ def _source(env: Mapping[str, str] | None) -> Mapping[str, str]:
     return os.environ if env is None else env
 
 
+CANONICAL_ENV_PREFIX = "BELPHEGOR_"
+_LEGACY_ENV_PREFIXES: tuple[str, ...] = ("KB_", "BRIDGE_")
+
+
+def canonical_env_key(key: str) -> str:
+    """Return the canonical ``BELPHEGOR_*`` form of a legacy env key.
+
+    ``BELPHEGOR_*`` keys pass through unchanged; ``KB_*`` and ``BRIDGE_*``
+    prefixes are rewritten to ``BELPHEGOR_*``. Any other key is returned as-is.
+    """
+    if key.startswith(CANONICAL_ENV_PREFIX):
+        return key
+    for prefix in _LEGACY_ENV_PREFIXES:
+        if key.startswith(prefix):
+            return CANONICAL_ENV_PREFIX + key[len(prefix):]
+    return key
+
+
+def _alias_legacy_env(values: Mapping[str, str]) -> dict[str, str]:
+    """Alias every legacy ``KB_*`` key to ``BELPHEGOR_*`` (new keys win)."""
+    result = dict(values)
+    for key, value in values.items():
+        canonical = canonical_env_key(key)
+        if key.startswith("KB_") and canonical != key:
+            result.setdefault(canonical, value)
+    return result
+
+
 def config_path(env: Mapping[str, str] | None = None) -> Path:
-    """Return the active TOML path (``KB_CONFIG_FILE`` override or default)."""
-    raw = str(_source(env).get("KB_CONFIG_FILE", "") or "").strip()
+    """Return the active TOML path (``BELPHEGOR_CONFIG_FILE`` or legacy override)."""
+    source = _source(env)
+    raw = str(source.get("BELPHEGOR_CONFIG_FILE", "") or "").strip()
+    if not raw:
+        raw = str(source.get("KB_CONFIG_FILE", "") or "").strip()
     return Path(os.path.expanduser(raw or str(DEFAULT_CONFIG_PATH)))
 
 
 def legacy_env_path(env: Mapping[str, str] | None = None) -> Path:
-    """Return the legacy env path (``KB_ENV_FILE`` override or default)."""
-    raw = str(_source(env).get("KB_ENV_FILE", "") or "").strip()
+    """Return the legacy env path (``BELPHEGOR_ENV_FILE`` or legacy override)."""
+    source = _source(env)
+    raw = str(source.get("BELPHEGOR_ENV_FILE", "") or "").strip()
+    if not raw:
+        raw = str(source.get("KB_ENV_FILE", "") or "").strip()
     return Path(os.path.expanduser(raw or str(DEFAULT_ENV_PATH)))
 
 
@@ -187,7 +224,10 @@ def flatten_config(data: dict) -> dict[str, str]:
                     f"invalid value for [{section}] {key} in config"
                 ) from None
     if not flat.get("PLANKA_URL", "").strip():
-        public_url = flat.get("KB_PUBLIC_URL", "").strip()
+        public_url = (
+            flat.get("BELPHEGOR_PUBLIC_URL", "").strip()
+            or flat.get("KB_PUBLIC_URL", "").strip()
+        )
         if public_url:
             flat["PLANKA_URL"] = public_url.rstrip("/") + "/board"
     return flat
@@ -209,11 +249,13 @@ def load_config_env(
       keys the file does not define.
     * Otherwise the legacy env file is read first and process env overlays it,
       preserving the pre-TOML behavior (and test injection).
+    * Legacy ``KB_*`` process keys are aliased to ``BELPHEGOR_*`` before the
+      TOML flat map is merged; an explicitly set ``BELPHEGOR_*`` key always wins.
 
-    ``KB_CONFIG_FILE`` and ``KB_ENV_FILE`` are always included. A missing config
-    is not an error; malformed TOML raises :class:`ConfigError`.
+    ``BELPHEGOR_CONFIG_FILE`` and ``BELPHEGOR_ENV_FILE`` are always included. A
+    missing config is not an error; malformed TOML raises :class:`ConfigError`.
     """
-    source = dict(_source(env))
+    source = _alias_legacy_env(_source(env))
     config_file = Path(path) if path is not None else config_path(source)
     env_file = legacy_env_path(source)
 
@@ -221,15 +263,18 @@ def load_config_env(
         result = source
         result.update(flatten_config(load_config_file(config_file)))
     else:
-        result = load_env_file(env_file)
+        result = _alias_legacy_env(load_env_file(env_file))
         result.update(source)
 
     if not result.get("PLANKA_URL", "").strip():
-        public_url = result.get("KB_PUBLIC_URL", "").strip()
+        public_url = (
+            result.get("BELPHEGOR_PUBLIC_URL", "").strip()
+            or result.get("KB_PUBLIC_URL", "").strip()
+        )
         if public_url:
             result["PLANKA_URL"] = public_url.rstrip("/") + "/board"
-    result["KB_CONFIG_FILE"] = str(config_file)
-    result["KB_ENV_FILE"] = str(env_file)
+    result["BELPHEGOR_CONFIG_FILE"] = str(config_file)
+    result["BELPHEGOR_ENV_FILE"] = str(env_file)
     return result
 
 
@@ -428,10 +473,11 @@ def _seed_from_legacy_env(data: dict[str, object], env_path: Path) -> None:
     """Merge a legacy env file into freshly created TOML config data."""
     if not env_path.is_file():
         return
-    for key, raw in load_env_file(env_path).items():
+    for raw_key, raw in load_env_file(env_path).items():
+        key = canonical_env_key(raw_key)
         setting = SETTINGS_BY_KEY.get(key)
         if setting is None:
-            data.setdefault("extra", {})[key] = raw
+            data.setdefault("extra", {})[raw_key] = raw
             continue
         section = toml_section_for(key)
         toml_key = toml_key_for(key)
@@ -646,6 +692,7 @@ __all__ = [
     "DEFAULT_ENV_PATH",
     "ConfigError",
     "backup_file",
+    "canonical_env_key",
     "config_path",
     "config_version_of",
     "export_env",

@@ -31,30 +31,30 @@ ENV_FILE_PATH = legacy_env_path(ENV)
 os.environ.update(ENV)
 START_TIME = time.time()
 
-BOARD_NAME = ENV.get("KB_BOARD_PROVIDER", "planka")
-AGENT_NAME = ENV.get("KB_AGENT_PROVIDER", "agy")
+BOARD_NAME = ENV.get("BELPHEGOR_BOARD_PROVIDER", "planka")
+AGENT_NAME = ENV.get("BELPHEGOR_AGENT_PROVIDER", "agy")
 SECRET = ENV["WEBHOOK_SECRET"]
-PORT = int(ENV.get("KB_PORT", "8787"))
-BIND = ENV.get("KB_BIND", "127.0.0.1")
+PORT = int(ENV.get("BELPHEGOR_PORT", "8787"))
+BIND = ENV.get("BELPHEGOR_BIND", "127.0.0.1")
 
-TASKS_ROOT = Path(ENV.get("KB_TASKS_ROOT", "~/workspace/kanban-tasks")).expanduser()
-STATE_ROOT = Path(ENV.get("KB_STATE_ROOT", "~/.local/share/kb-agent")).expanduser()
+TASKS_ROOT = Path(ENV.get("BELPHEGOR_TASKS_ROOT", "~/workspace/kanban-tasks")).expanduser()
+STATE_ROOT = Path(ENV.get("BELPHEGOR_STATE_ROOT", "~/.local/share/kb-agent")).expanduser()
 LOGS_DIR = STATE_ROOT / "logs"
 REPORTS_DIR = STATE_ROOT / "reports"
 
-RUN_TIMEOUT = int(ENV.get("KB_RUN_TIMEOUT", "3600"))
-MAX_CONCURRENT = int(ENV.get("KB_MAX_CONCURRENT", "2"))
+RUN_TIMEOUT = int(ENV.get("BELPHEGOR_RUN_TIMEOUT", "3600"))
+MAX_CONCURRENT = int(ENV.get("BELPHEGOR_MAX_CONCURRENT", "2"))
 
-TRIGGER_LABEL = ENV.get("KB_TRIGGER_LABEL", "agy")
-PLAN_FIRST_LABEL = ENV.get("KB_PLAN_FIRST_LABEL", "plan-first")
+TRIGGER_LABEL = ENV.get("BELPHEGOR_TRIGGER_LABEL", "agy")
+PLAN_FIRST_LABEL = ENV.get("BELPHEGOR_PLAN_FIRST_LABEL", "plan-first")
 DIRECT_LABEL = "direct"
-ORCHESTRATOR_LABEL = ENV.get("KB_ORCHESTRATOR_LABEL", "orchestrator")
-JUST_DO_IT_LABEL = ENV.get("KB_JUST_DO_IT_LABEL", "just-do-it")
+ORCHESTRATOR_LABEL = ENV.get("BELPHEGOR_ORCHESTRATOR_LABEL", "orchestrator")
+JUST_DO_IT_LABEL = ENV.get("BELPHEGOR_JUST_DO_IT_LABEL", "just-do-it")
 DEFAULT_AGY_ORCHESTRATOR_MODEL = "gemini-pro-orchestrator-neon"
 
 
 def _default_orchestrator_model(agent_name: str, env: dict[str, str]) -> str | None:
-    configured = (env.get("KB_ORCHESTRATOR_MODEL") or "").strip()
+    configured = (env.get("BELPHEGOR_ORCHESTRATOR_MODEL") or "").strip()
     if configured:
         return configured
     if (agent_name or "").strip().lower() == "agy":
@@ -71,11 +71,11 @@ SESSION_COLOR = "9e9e9e"
 MODEL_LABEL_PREFIX = "model:"
 MODEL_LABEL_COLOR = "00acc1"
 INTAKE_HEAD = "⚙️ Configure this run"
-REQUIRE_INTAKE = ENV.get("KB_REQUIRE_INTAKE", "1") == "1"
+REQUIRE_INTAKE = ENV.get("BELPHEGOR_REQUIRE_INTAKE", "1") == "1"
 
-# Dynamic repo discovery: scans KB_REPOS_ROOT/*/.git (isolated from ~/workspace)
-# plus optional KB_REPOS overrides.
-REPOS_ROOT = Path(ENV.get("KB_REPOS_ROOT", "~/workspace/kb-agent/repos")).expanduser()
+# Dynamic repo discovery: scans BELPHEGOR_REPOS_ROOT/*/.git (isolated from ~/workspace)
+# plus optional BELPHEGOR_REPOS overrides.
+REPOS_ROOT = Path(ENV.get("BELPHEGOR_REPOS_ROOT", "~/workspace/kb-agent/repos")).expanduser()
 
 
 def _parse_repos(raw: str) -> dict[str, Path]:
@@ -91,8 +91,8 @@ def _parse_repos(raw: str) -> dict[str, Path]:
     return out
 
 
-EXPLICIT_REPOS: dict[str, Path] = _parse_repos(ENV.get("KB_REPOS", ""))
-SHARE_CARGO_TARGET = ENV.get("KB_SHARE_CARGO_TARGET", "1") == "1"
+EXPLICIT_REPOS: dict[str, Path] = _parse_repos(ENV.get("BELPHEGOR_REPOS", ""))
+SHARE_CARGO_TARGET = ENV.get("BELPHEGOR_SHARE_CARGO_TARGET", "1") == "1"
 
 # Placeholder comments start with ⏳ so a restarted bridge can find interrupted ones.
 PH_QUEUED = f"{PH} _Queued: waiting for a free slot ({MAX_CONCURRENT} runs at a time)…_"
@@ -101,20 +101,20 @@ PH_WORKING = f"{PH} _Working on it…_"
 PH_AUDIT = f"{PH} **🔍 Audit**: _reviewing…_"
 
 # Board column names (lower-cased)
-BUCKET_BACKLOG = ENV.get("KB_BACKLOG_BUCKET", "backlog").strip().lower()
-BUCKET_QUEUE = ENV.get("KB_QUEUE_BUCKET", "queue").strip().lower()
-BUCKET_PLANNING = ENV.get("KB_PLANNING_BUCKET", "planning").strip().lower()
+BUCKET_BACKLOG = ENV.get("BELPHEGOR_BACKLOG_BUCKET", "backlog").strip().lower()
+BUCKET_QUEUE = ENV.get("BELPHEGOR_QUEUE_BUCKET", "queue").strip().lower()
+BUCKET_PLANNING = ENV.get("BELPHEGOR_PLANNING_BUCKET", "planning").strip().lower()
 BUCKET_DOING = "doing"
 BUCKET_NEEDS_ACTION = "need action"
 # Main replaced the standalone Pending column with the review-in-Need-Action
 # flow. Keep the historical name as an alias so routing/callers never hardcode
 # a literal column name.
 BUCKET_PENDING = BUCKET_NEEDS_ACTION
-BUCKET_AUDITING = ENV.get("KB_AUDIT_BUCKET", "auditing").strip().lower()
+BUCKET_AUDITING = ENV.get("BELPHEGOR_AUDIT_BUCKET", "auditing").strip().lower()
 BUCKET_FLAGGED = "flagged"
 
 # Optional auth proxy (used only by containerized providers that set needs_auth_proxy=True)
-PROXY_PORT = int(ENV.get("KB_PROXY_PORT", "8788"))
+PROXY_PORT = int(ENV.get("BELPHEGOR_PROXY_PORT", "8788"))
 CLAUDE_OAUTH_TOKEN = ENV.get("CLAUDE_OAUTH_TOKEN")
 UPSTREAM = "api.anthropic.com"
 
@@ -162,4 +162,4 @@ def active_jobs() -> dict[str, str]:
         return dict(_active)
 
 
-MAX_ATTACHMENT_BYTES = int(ENV.get("KB_MAX_ATTACHMENT_MB", "100")) * 1024 * 1024
+MAX_ATTACHMENT_BYTES = int(ENV.get("BELPHEGOR_MAX_ATTACHMENT_MB", "100")) * 1024 * 1024

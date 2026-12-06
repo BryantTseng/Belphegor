@@ -1,4 +1,4 @@
-"""Task-directory inspection and cleanup helpers for the kb-agent Web UI."""
+"""Task-directory inspection and cleanup helpers for the Belphegor Web UI."""
 
 from __future__ import annotations
 

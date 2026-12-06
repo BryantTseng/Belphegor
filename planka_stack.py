@@ -1,9 +1,9 @@
-"""Planka stack for kb-agent.
+"""Planka stack for Belphegor.
 
 The only file a user edits is ~/.config/kb-agent/config.toml. Everything Planka
 needs (compose env, board, bot user, lists, labels) is derived from it.
 
-The bridge serves the console at KB_PUBLIC_URL and Planka under /board on the
+The bridge serves the console at BELPHEGOR_PUBLIC_URL and Planka under /board on the
 same host and port. Planka itself listens only on 127.0.0.1.
 
 CLI:
@@ -46,8 +46,8 @@ PLANKA_PORT = 3000
 PLANKA_PATH = "/board"
 PLANKA_INTERNAL_URL = f"http://{PLANKA_HOST}:{PLANKA_PORT}"
 DB_PORT = 5433
-DEFAULT_KB_PORT = 8787
-DEFAULT_PUBLIC_URL = f"http://localhost:{DEFAULT_KB_PORT}"
+DEFAULT_BELPHEGOR_PORT = 8787
+DEFAULT_PUBLIC_URL = f"http://localhost:{DEFAULT_BELPHEGOR_PORT}"
 DEFAULT_BOARD_NAME = "General"
 
 BOARD_LISTS: list[tuple[str, str]] = [
@@ -119,7 +119,7 @@ def _config_set_values(
         if value is None:
             continue
         if toml_section_for(env_key) is None or toml_key_for(env_key) is None:
-            # Derived values (PLANKA_URL, KB_APPROVAL_BASE, ...) are computed.
+            # Derived values (PLANKA_URL, BELPHEGOR_APPROVAL_BASE, ...) are computed.
             continue
         persistable[env_key] = value
     if not persistable:
@@ -209,19 +209,19 @@ def _derive_updates(
     if not env.get("PLANKA_SECRET_KEY"):
         updates["PLANKA_SECRET_KEY"] = legacy_planka.get("SECRET_KEY") or secrets.token_hex(32)
 
-    if env.get("KB_PUBLIC_URL"):
-        public = env["KB_PUBLIC_URL"]
-    elif env.get("KB_APPROVAL_BASE"):
-        public = env["KB_APPROVAL_BASE"]
+    if env.get("BELPHEGOR_PUBLIC_URL"):
+        public = env["BELPHEGOR_PUBLIC_URL"]
+    elif env.get("BELPHEGOR_APPROVAL_BASE"):
+        public = env["BELPHEGOR_APPROVAL_BASE"]
     elif legacy_host.get("KANBAN_HOST"):
-        port = env.get("KB_PORT") or str(DEFAULT_KB_PORT)
+        port = env.get("BELPHEGOR_PORT") or str(DEFAULT_BELPHEGOR_PORT)
         public = f"http://{legacy_host['KANBAN_HOST']}:{port}"
     else:
         public = DEFAULT_PUBLIC_URL
     public = public.rstrip("/")
-    updates["KB_PUBLIC_URL"] = public
+    updates["BELPHEGOR_PUBLIC_URL"] = public
     updates["PLANKA_URL"] = public + PLANKA_PATH
-    updates["KB_APPROVAL_BASE"] = None
+    updates["BELPHEGOR_APPROVAL_BASE"] = None
     return updates
 
 
@@ -720,7 +720,7 @@ def provision(env: dict[str, str]) -> dict[str, str]:
 
     board_name = env.get("PLANKA_BOARD_NAME") or DEFAULT_BOARD_NAME
     bot_name = env.get("BOT_USERNAME") or "agy"
-    trigger = env.get("KB_TRIGGER_LABEL") or bot_name
+    trigger = env.get("BELPHEGOR_TRIGGER_LABEL") or bot_name
 
     users = (api.call("GET", "/users", key=admin_key) or {}).get("items") or []
     bot = next((u for u in users if u.get("username") == bot_name), None)
@@ -804,7 +804,7 @@ def bring_up(
     """Used by the bridge on startup and by `up`. Returns the full env after provisioning."""
     legacy_env = Path(legacy_env_path) if legacy_env_path is not None else ENV_PATH
     env = ensure_config(config_path, legacy_env_path=legacy_env)
-    start_stack(env.get("KB_CONTAINER_CLI") or "docker")
+    start_stack(env.get("BELPHEGOR_CONTAINER_CLI") or "docker")
     keys = provision(env)
     if Path(config_path).is_file():
         _config_set_values(config_path, keys)
@@ -821,7 +821,7 @@ def main(argv: list[str]) -> int:
         env = ensure_config()
         active = CONFIG_PATH if CONFIG_PATH.is_file() else ENV_PATH
         print(f"Config ready: {active}")
-        print(f"Console: {env['KB_PUBLIC_URL']}   Planka: {env['PLANKA_URL']}")
+        print(f"Console: {env['BELPHEGOR_PUBLIC_URL']}   Planka: {env['PLANKA_URL']}")
         return 0
     if cmd == "up":
         env = bring_up()

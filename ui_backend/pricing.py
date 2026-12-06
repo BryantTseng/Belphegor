@@ -1,4 +1,4 @@
-"""OpenRouter pricing helpers for the kb-agent Web UI."""
+"""OpenRouter pricing helpers for the Belphegor Web UI."""
 
 from __future__ import annotations
 
@@ -44,13 +44,13 @@ def get_pricing_overview(env: dict[str, str], settings: dict[str, str]) -> dict[
     cache_stale = cache_age_sec is not None and cache_age_sec >= ttl
 
     model_fields = (
-        "KB_OPENCODE_MODEL",
-        "KB_WORKER_MODEL",
-        "KB_REVIEWER_MODEL",
-        "KB_ORCHESTRATOR_MODEL",
-        "KB_AUDITOR_MODEL",
-        "KB_AGY_MODEL",
-        "KB_CLAUDE_MODEL",
+        "BELPHEGOR_OPENCODE_MODEL",
+        "BELPHEGOR_WORKER_MODEL",
+        "BELPHEGOR_REVIEWER_MODEL",
+        "BELPHEGOR_ORCHESTRATOR_MODEL",
+        "BELPHEGOR_AUDITOR_MODEL",
+        "BELPHEGOR_AGY_MODEL",
+        "BELPHEGOR_CLAUDE_MODEL",
     )
     configured: dict[str, list[dict[str, Any]]] = {}
     for field in model_fields:

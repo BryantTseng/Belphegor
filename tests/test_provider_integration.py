@@ -354,9 +354,9 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
             agent = AgyAgent(
                 agy_bin=sys.executable,
                 base_env={
-                    "KB_STATE_ROOT": str(root),
-                    "KB_PRICING_URL": "off",
-                    "KB_MODEL_PRICING": json.dumps(
+                    "BELPHEGOR_STATE_ROOT": str(root),
+                    "BELPHEGOR_PRICING_URL": "off",
+                    "BELPHEGOR_MODEL_PRICING": json.dumps(
                         {
                             "gemini-4-hydrogen": [1.50, 7.50, 0.075, 0.0],
                             "gemini-3.5-flash-lite": [0.30, 2.50, 0.03, 0.0],
@@ -382,7 +382,7 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
     def test_openrouter_pricing_6hr_cache_and_slug_matching(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_root = Path(tmp)
-            env = {"KB_STATE_ROOT": str(state_root)}
+            env = {"BELPHEGOR_STATE_ROOT": str(state_root)}
             fetch_count = 0
             sample_payload = {
                 "data": [
@@ -474,14 +474,14 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
 
             with mock.patch("providers.pricing._pricing_mem_cache", None):
                 _load_openrouter_pricing(
-                    {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": ""}, fetcher=fetch
+                    {"BELPHEGOR_STATE_ROOT": tmp, "BELPHEGOR_PRICING_URL": ""}, fetcher=fetch
                 )
             self.assertEqual(calls, ["https://openrouter.ai/api/v1/models"])
 
             calls.clear()
             with mock.patch("providers.pricing._pricing_mem_cache", None):
                 _load_openrouter_pricing(
-                    {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": "off"}, fetcher=fetch
+                    {"BELPHEGOR_STATE_ROOT": tmp, "BELPHEGOR_PRICING_URL": "off"}, fetcher=fetch
                 )
             self.assertEqual(calls, [])
 
@@ -491,9 +491,9 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             env = {
-                "KB_STATE_ROOT": tmp,
-                "KB_PRICING_URL": "off",
-                "KB_PRICING_CACHE_TTL": "not-a-number",
+                "BELPHEGOR_STATE_ROOT": tmp,
+                "BELPHEGOR_PRICING_URL": "off",
+                "BELPHEGOR_PRICING_CACHE_TTL": "not-a-number",
             }
             with mock.patch("providers.pricing._pricing_mem_cache", None):
                 self.assertEqual(_load_openrouter_pricing(env), {})
@@ -504,11 +504,11 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
         for invalid in ("", "abc", "-5"):
             with self.subTest(value=invalid):
                 self.assertEqual(
-                    _pricing_cache_ttl({"KB_PRICING_CACHE_TTL": invalid}),
+                    _pricing_cache_ttl({"BELPHEGOR_PRICING_CACHE_TTL": invalid}),
                     PRICING_CACHE_TTL,
                 )
-        self.assertEqual(_pricing_cache_ttl({"KB_PRICING_CACHE_TTL": "0"}), 0)
-        self.assertEqual(_pricing_cache_ttl({"KB_PRICING_CACHE_TTL": "123"}), 123)
+        self.assertEqual(_pricing_cache_ttl({"BELPHEGOR_PRICING_CACHE_TTL": "0"}), 0)
+        self.assertEqual(_pricing_cache_ttl({"BELPHEGOR_PRICING_CACHE_TTL": "123"}), 123)
         self.assertEqual(_pricing_cache_ttl({}), PRICING_CACHE_TTL)
 
     def test_count_pricing_models_dedupes_slug_aliases(self):
@@ -568,9 +568,9 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
             agent = AgyAgent(
                 agy_bin=sys.executable,
                 base_env={
-                    "KB_STATE_ROOT": str(root),
-                    "KB_PRICING_URL": "off",
-                    "KB_MODEL_PRICING": json.dumps(
+                    "BELPHEGOR_STATE_ROOT": str(root),
+                    "BELPHEGOR_PRICING_URL": "off",
+                    "BELPHEGOR_MODEL_PRICING": json.dumps(
                         {
                             "gemini-4-neon": [3.0, 15.0, 0.15, 0.0],
                             "gemini-4-hydrogen": [1.5, 7.5, 0.075, 0.0],
@@ -617,16 +617,16 @@ class TestOrchestratorMode(unittest.TestCase):
         self.assertEqual(bridge._default_orchestrator_model("agy", {}), "gemini-pro-orchestrator-neon")
         self.assertIsNone(bridge._default_orchestrator_model("claude", {}))
         self.assertEqual(
-            bridge._default_orchestrator_model("agy", {"KB_ORCHESTRATOR_MODEL": "gemini-pro-orchestrator-argon"}),
+            bridge._default_orchestrator_model("agy", {"BELPHEGOR_ORCHESTRATOR_MODEL": "gemini-pro-orchestrator-argon"}),
             "gemini-pro-orchestrator-argon",
         )
         self.assertEqual(
-            bridge._default_orchestrator_model("agy", {"KB_ORCHESTRATOR_MODEL": ""}),
+            bridge._default_orchestrator_model("agy", {"BELPHEGOR_ORCHESTRATOR_MODEL": ""}),
             "gemini-pro-orchestrator-neon",
         )
-        self.assertIsNone(bridge._default_orchestrator_model("claude", {"KB_ORCHESTRATOR_MODEL": "   "}))
+        self.assertIsNone(bridge._default_orchestrator_model("claude", {"BELPHEGOR_ORCHESTRATOR_MODEL": "   "}))
         self.assertEqual(
-            bridge._default_orchestrator_model("claude", {"KB_ORCHESTRATOR_MODEL": "opus"}),
+            bridge._default_orchestrator_model("claude", {"BELPHEGOR_ORCHESTRATOR_MODEL": "opus"}),
             "opus",
         )
 
@@ -634,7 +634,7 @@ class TestOrchestratorMode(unittest.TestCase):
             cwd = Path(tmp)
             with mock.patch.dict(
                 bridge.ENV,
-                {"KB_PROMPTS_FILE": str(cwd / "prompt-overrides.json")},
+                {"BELPHEGOR_PROMPTS_FILE": str(cwd / "prompt-overrides.json")},
             ):
                 p_plain = bridge.system_prompt(plain, [], cwd, orchestrator=False)
                 with mock.patch.object(
@@ -679,7 +679,7 @@ class TestOrchestratorMode(unittest.TestCase):
             with (
                 mock.patch.dict(
                     bridge.ENV,
-                    {"KB_PROMPTS_FILE": str(Path(tmp) / "prompt-overrides.json")},
+                    {"BELPHEGOR_PROMPTS_FILE": str(Path(tmp) / "prompt-overrides.json")},
                 ),
                 mock.patch.object(prompt_build.skills_pack, "enabled", return_value=True),
                 mock.patch.object(prompt_build.skills_pack, "resolve", return_value=pack),

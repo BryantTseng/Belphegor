@@ -98,9 +98,12 @@ env_get() {
   local key="$1" file="$2" default="${3:-}" line val legacy
   [ -f "$file" ] || { printf '%s' "$default"; return 0; }
   line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$file" | tail -n 1 || true)"
-  if [ -z "$line" ] && [ "${key#KB_}" != "$key" ]; then
-    legacy="BRIDGE_${key#KB_}"
-    line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${legacy}[[:space:]]*=" "$file" | tail -n 1 || true)"
+  if [ -z "$line" ] && [ "${key#BELPHEGOR_}" != "$key" ]; then
+    local suffix="${key#BELPHEGOR_}"
+    for legacy in "KB_${suffix}" "BRIDGE_${suffix}"; do
+      line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${legacy}[[:space:]]*=" "$file" | tail -n 1 || true)"
+      [ -n "$line" ] && break
+    done
   fi
   [ -n "$line" ] || { printf '%s' "$default"; return 0; }
   val="${line#*=}"
@@ -119,17 +122,17 @@ command -v python3 >/dev/null 2>&1 || die "python3 not found; install Python 3.1
 python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' \
   || die "Python 3.11+ is required (TOML config uses stdlib tomllib); found $(python3 -V 2>&1)."
 command -v curl >/dev/null 2>&1 || die "curl not found; install it and re-run."
-# N8b: resolve the container CLI now (KB_CONTAINER_CLI, else legacy
-# BRIDGE_CONTAINER_CLI, else docker) and check the binary actually requested.
+# N8b: resolve the container CLI now (BELPHEGOR_CONTAINER_CLI, else legacy
+# KB_CONTAINER_CLI/BRIDGE_CONTAINER_CLI, else docker) and check the binary requested.
 PREFLIGHT_ENV="$CFG_NEW/env"
 if [ ! -f "$PREFLIGHT_ENV" ] && [ -f "$CFG_OLD/env" ]; then
   PREFLIGHT_ENV="$CFG_OLD/env"
 fi
-CONTAINER_CLI="$(env_get KB_CONTAINER_CLI "$PREFLIGHT_ENV" docker)"
+CONTAINER_CLI="$(env_get BELPHEGOR_CONTAINER_CLI "$PREFLIGHT_ENV" docker)"
 if [ "$BUILD_IMAGE" = 1 ]; then
-  command -v "$CONTAINER_CLI" >/dev/null 2>&1 || die "$CONTAINER_CLI not found but --build-image was requested (set KB_CONTAINER_CLI)."
+  command -v "$CONTAINER_CLI" >/dev/null 2>&1 || die "$CONTAINER_CLI not found but --build-image was requested (set BELPHEGOR_CONTAINER_CLI)."
 fi
-for f in install.sh planka_stack.py migrate_env.py migrate_to_toml.py config.example.toml; do
+for f in install.sh planka_stack.py migrate_env.py migrate_env_prefix.py migrate_to_toml.py config.example.toml; do
   [ -f "$SRC_DIR/$f" ] || die "missing $SRC_DIR/$f; run this script from the kb-agent repo root."
 done
 
@@ -197,8 +200,11 @@ fi
 say "Rewriting env keys/paths in $ENV_FILE (values are never printed)"
 if [ "$DRY_RUN" = 1 ]; then
   python3 "$SRC_DIR/migrate_env.py" --path "$ENV_FILE" --dry-run
+  python3 "$SRC_DIR/migrate_env_prefix.py" --path "$ENV_FILE" --dry-run
 else
   python3 "$SRC_DIR/migrate_env.py" --path "$ENV_FILE"
+  # Canonicalize KB_* keys to BELPHEGOR_* in the retained fallback env file.
+  python3 "$SRC_DIR/migrate_env_prefix.py" --path "$ENV_FILE"
 fi
 
 # Convert the rewritten legacy env file into the new sectioned TOML config.
@@ -313,8 +319,8 @@ else
 fi
 
 # --- 6. Start + health check ------------------------------------------------
-HEALTH_BIND="$(config_get KB_BIND 127.0.0.1)"
-HEALTH_PORT="$(config_get KB_PORT 8787)"
+HEALTH_BIND="$(config_get BELPHEGOR_BIND 127.0.0.1)"
+HEALTH_PORT="$(config_get BELPHEGOR_PORT 8787)"
 if [ "$HEALTH_BIND" = "0.0.0.0" ] || [ "$HEALTH_BIND" = "*" ]; then
   HEALTH_BIND="127.0.0.1"
 fi
@@ -345,7 +351,7 @@ fi
 
 # --- 7. Optional image build ------------------------------------------------
 # Re-resolve from the migrated config; fall back to the preflight value.
-CONTAINER_CLI="$(config_get KB_CONTAINER_CLI "$CONTAINER_CLI")"
+CONTAINER_CLI="$(config_get BELPHEGOR_CONTAINER_CLI "$CONTAINER_CLI")"
 if [ "$BUILD_IMAGE" = 1 ]; then
   say "Building kb-agent:latest with $CONTAINER_CLI"
   do_cmd "$CONTAINER_CLI" build -t kb-agent:latest "$SRC_DIR/agent/"

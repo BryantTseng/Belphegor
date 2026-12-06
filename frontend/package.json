@@ -1,9 +1,9 @@
 {
-  "name": "kb-agent-kanban",
+  "name": "belphegor-kanban",
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "React kanban board for the kb-agent console (/kanban).",
+  "description": "React kanban board for the Belphegor console (/kanban).",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

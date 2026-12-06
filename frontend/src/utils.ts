@@ -545,7 +545,7 @@ export type ApprovalLink =
  * Recognize a standalone `/access?...` or `/proceed?...` link so the drawer can
  * approve access or resume a plan without opening a new tab. Mirrors
  * `reportLinkTarget`: relative or absolute http(s) links are accepted on any
- * host (the bridge may sign against `KB_PUBLIC_URL`); anything else is rejected.
+ * host (the bridge may sign against `BELPHEGOR_PUBLIC_URL`); anything else is rejected.
  *
  * Query params come from the backend's signed links:
  * - `/access?t=<card>&c=<comment>&a=approve|deny&i=<item,item>&s=<sig>`

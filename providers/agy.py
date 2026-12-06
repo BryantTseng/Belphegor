@@ -262,10 +262,10 @@ class AgyAgent(AgentProvider):
         agy_bin = env.get("AGY_BIN") or shutil.which("agy") or "/usr/bin/agy"
         return cls(
             agy_bin=agy_bin,
-            model=env.get("KB_AGY_MODEL"),
-            effort=env.get("KB_AGY_EFFORT"),
-            auditor_model=env.get("KB_AUDITOR_MODEL"),
-            disable_slash_commands=env.get("KB_AGY_DISABLE_SLASH_COMMANDS", "0") == "1",
+            model=env.get("BELPHEGOR_AGY_MODEL"),
+            effort=env.get("BELPHEGOR_AGY_EFFORT"),
+            auditor_model=env.get("BELPHEGOR_AUDITOR_MODEL"),
+            disable_slash_commands=env.get("BELPHEGOR_AGY_DISABLE_SLASH_COMMANDS", "0") == "1",
             base_env=env,
         )
 

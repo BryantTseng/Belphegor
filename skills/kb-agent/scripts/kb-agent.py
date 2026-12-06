@@ -3,11 +3,11 @@
 
 Reads PLANKA_URL and PLANKA_API_KEY directly from ~/.config/kb-agent/config.toml
 (never prints secrets), falling back to the legacy ~/.config/kb-agent/env file.
-Enforces the kb-agent safety guardrails in code:
+Enforces the Belphegor safety guardrails in code:
   - Refuses to add/remove `access:*` or `session:*` labels.
   - Refuses to post `approve` / `deny` comments.
   - Preserves `<!-- <provider>-session:... -->` footers when editing card descriptions.
-  - Never attaches the trigger label (`KB_TRIGGER_LABEL`) unless `--trigger` / `--confirm-trigger` is passed.
+  - Never attaches the trigger label (`BELPHEGOR_TRIGGER_LABEL`) unless `--trigger` / `--confirm-trigger` is passed.
 """
 
 from __future__ import annotations
@@ -23,7 +23,8 @@ import urllib.request
 from pathlib import Path
 
 CONFIG_PATH = Path(
-    os.environ.get("KB_CONFIG_FILE", "~/.config/kb-agent/config.toml")
+    os.environ.get("BELPHEGOR_CONFIG_FILE")
+    or os.environ.get("KB_CONFIG_FILE", "~/.config/kb-agent/config.toml")
 ).expanduser()
 LEGACY_ENV_PATH = Path.home() / ".config/kb-agent/env"
 SESSION_TAG_RE = re.compile(r"\n*<!--\s*(?:agy|claude|opencode|kanban)-session:([A-Za-z0-9._-]+)\s*-->\s*$")
@@ -31,7 +32,7 @@ APPROVE_RE = re.compile(r"^\s*(approve|deny)\b", re.I)
 
 
 def _load_toml(path: Path) -> dict[str, str]:
-    """Flatten the sectioned kb-agent config into the KEY=value view."""
+    """Flatten the sectioned Belphegor config into the KEY=value view."""
     if not path.exists():
         return {}
     try:
@@ -45,16 +46,16 @@ def _load_toml(path: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     for key, value in (
         ("PLANKA_URL", derived.get("planka_url") or runtime.get("planka_url")),
-        ("KB_PUBLIC_URL", runtime.get("public_url")),
-        ("KB_PORT", runtime.get("port")),
+        ("BELPHEGOR_PUBLIC_URL", runtime.get("public_url")),
+        ("BELPHEGOR_PORT", runtime.get("port")),
         ("PLANKA_API_KEY", secrets.get("planka_api_key")),
-        ("KB_TRIGGER_LABEL", board.get("trigger_label")),
-        ("KB_PLANNING_BUCKET", board.get("planning_bucket")),
-        ("KB_AUDIT_BUCKET", board.get("audit_bucket")),
+        ("BELPHEGOR_TRIGGER_LABEL", board.get("trigger_label")),
+        ("BELPHEGOR_PLANNING_BUCKET", board.get("planning_bucket")),
+        ("BELPHEGOR_AUDIT_BUCKET", board.get("audit_bucket")),
     ):
         if value not in (None, ""):
             out[key] = str(value)
-    public = out.get("KB_PUBLIC_URL", "").rstrip("/")
+    public = out.get("BELPHEGOR_PUBLIC_URL", "").rstrip("/")
     if public and "PLANKA_URL" not in out:
         out["PLANKA_URL"] = public + "/board"
     return out
@@ -87,8 +88,8 @@ class PlankaClient:
         self.base_url = env.get("PLANKA_URL", "http://localhost:3000").rstrip("/")
         self.api_url = self.base_url + "/api"
         self.api_key = env.get("PLANKA_API_KEY", "")
-        self.trigger_label = env.get("KB_TRIGGER_LABEL", "agy")
-        self.bridge_port = int(env.get("KB_PORT", "8787"))
+        self.trigger_label = env.get("BELPHEGOR_TRIGGER_LABEL", "agy")
+        self.bridge_port = int(env.get("BELPHEGOR_PORT", "8787"))
         if not self.api_key:
             raise SystemExit(f"PLANKA_API_KEY is missing in {CONFIG_PATH}")
 

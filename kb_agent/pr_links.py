@@ -60,7 +60,7 @@ _TOKEN_KEYS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN")
 GH_TIMEOUT_SECONDS = 30
 GH_LIMIT = 100
 RETRY_DELAY_SECONDS = 0.5
-PR_SYNC_INTERVAL = int(runtime.ENV.get("KB_PR_SYNC_INTERVAL", "900"))
+PR_SYNC_INTERVAL = int(runtime.ENV.get("BELPHEGOR_PR_SYNC_INTERVAL", "900"))
 
 
 def parse_pr_url(url: str) -> dict[str, str] | None:
@@ -802,7 +802,7 @@ def sync_pr_links(
 ) -> list[dict[str, Any]]:
     """Pick up late/manual PRs for ``task_id`` and persist them.
 
-    Throttled by ``PR_SYNC_INTERVAL`` (``KB_PR_SYNC_INTERVAL``); pass
+    Throttled by ``PR_SYNC_INTERVAL`` (``BELPHEGOR_PR_SYNC_INTERVAL``); pass
     ``force=True`` to bypass.  Never raises: failures are recorded in the
     sidecar's ``last_error`` and the existing links are returned.
     """

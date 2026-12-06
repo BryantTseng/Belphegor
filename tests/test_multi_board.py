@@ -145,7 +145,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
             mock.patch.object(runtime, "BOARD", self.mock_board, create=True),
             mock.patch.object(runtime, "AGENT", self.mock_agent, create=True),
-            mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(Path(prompt_dir) / "prompts.json")}),
+            mock.patch.dict(bridge.ENV, {"BELPHEGOR_PROMPTS_FILE": str(Path(prompt_dir) / "prompts.json")}),
         ):
             # Execution mode now defaults to plan-first, so a repo board needs no intake.
             self.assertFalse(bridge.needs_intake(task))

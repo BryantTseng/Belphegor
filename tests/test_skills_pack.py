@@ -39,10 +39,10 @@ class TestSkillsResolution(unittest.TestCase):
     def test_enabled_values(self):
         self.assertTrue(skills_pack.enabled({}))
         for on in ("1", "on", "true", "yes", "ON"):
-            self.assertTrue(skills_pack.enabled({"KB_SKILLS": on}), on)
+            self.assertTrue(skills_pack.enabled({"BELPHEGOR_SKILLS": on}), on)
         for off in ("0", "false", "off", "no", "", "  ", "OFF"):
-            self.assertFalse(skills_pack.enabled({"KB_SKILLS": off}), off)
-        self.assertIsNone(skills_pack.resolve({"KB_SKILLS": "off"}))
+            self.assertFalse(skills_pack.enabled({"BELPHEGOR_SKILLS": off}), off)
+        self.assertIsNone(skills_pack.resolve({"BELPHEGOR_SKILLS": "off"}))
 
     def test_skill_frontmatter_and_body(self):
         pack = skills_pack.resolve()
@@ -255,7 +255,7 @@ class TestStatus(unittest.TestCase):
         self.assertEqual(stats["root"], str(ROOT / "skills"))
 
     def test_status_disabled(self):
-        stats = skills_pack.status({"KB_SKILLS": "off"})
+        stats = skills_pack.status({"BELPHEGOR_SKILLS": "off"})
         self.assertFalse(stats["enabled"])
         self.assertEqual(stats["skills"], [])
         self.assertEqual(stats["version"], "")

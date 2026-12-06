@@ -15,7 +15,7 @@ function renderTools(toolsList) {
   const states = {
     enabled: '<span class="col-ok">Enabled</span>',
     unavailable: '<span class="col-warn">Not available on this machine</span>',
-    disabled: '<span class="hint">Disabled by KB_TOOLS</span>',
+    disabled: '<span class="hint">Disabled by BELPHEGOR_TOOLS</span>',
   };
   const body = document.getElementById("tools-body");
   const list = toolsList || [];

@@ -28,7 +28,7 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.prompts_file = self.root / "prompt-overrides.json"
         self.env_patch = mock.patch.dict(
-            bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}
+            bridge.ENV, {"BELPHEGOR_PROMPTS_FILE": str(self.prompts_file)}
         )
         self.env_patch.start()
         self.no_tools = mock.patch.object(prompt_build, "load_access_tools", return_value={})
@@ -103,7 +103,7 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.prompts_file = self.root / "prompt-overrides.json"
         self.env_patch = mock.patch.dict(
-            bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}
+            bridge.ENV, {"BELPHEGOR_PROMPTS_FILE": str(self.prompts_file)}
         )
         self.env_patch.start()
         self.no_tools = mock.patch.object(prompt_build, "load_access_tools", return_value={})
@@ -185,7 +185,7 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
     def test_system_prompt_skills_off_has_no_skill_block_or_paths(self):
         task = Task(id="33", title="T", labels=[Label(id="l1", title="direct")])
         with (
-            mock.patch.dict(runtime.ENV, {"KB_SKILLS": "off"}),
+            mock.patch.dict(runtime.ENV, {"BELPHEGOR_SKILLS": "off"}),
             mock.patch.object(
                 runtime, "AGENT", SimpleNamespace(name="opencode"), create=True
             ),
@@ -255,7 +255,7 @@ class TaskPromptTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.prompts_file = Path(self.tmp.name) / "prompt-overrides.json"
         self.env_patch = mock.patch.dict(
-            bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}
+            bridge.ENV, {"BELPHEGOR_PROMPTS_FILE": str(self.prompts_file)}
         )
         self.env_patch.start()
 
@@ -309,7 +309,7 @@ class PreviewTests(unittest.TestCase):
         board.is_from_bot.side_effect = lambda c: c.author_username == "bot"
         board.current_bucket.return_value = "doing"
         with (
-            mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}),
+            mock.patch.dict(bridge.ENV, {"BELPHEGOR_PROMPTS_FILE": str(self.prompts_file)}),
             mock.patch.object(runtime, "BOARD", board, create=True),
             mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
             mock.patch.object(runtime, "TASKS_ROOT", self.root),
@@ -352,7 +352,7 @@ class PreviewTests(unittest.TestCase):
         board.get_comments.return_value = []
         board.current_bucket.return_value = "doing"
         with (
-            mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}),
+            mock.patch.dict(bridge.ENV, {"BELPHEGOR_PROMPTS_FILE": str(self.prompts_file)}),
             mock.patch.object(runtime, "BOARD", board, create=True),
             mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
             mock.patch.object(runtime, "TASKS_ROOT", self.root),
@@ -372,7 +372,7 @@ class PreviewTests(unittest.TestCase):
         board = mock.Mock()
         board.current_bucket.side_effect = AssertionError("synthetic preview must not query the board")
         with (
-            mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(self.prompts_file)}),
+            mock.patch.dict(bridge.ENV, {"BELPHEGOR_PROMPTS_FILE": str(self.prompts_file)}),
             mock.patch.object(runtime, "BOARD", board, create=True),
             mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
             mock.patch.object(runtime, "TASKS_ROOT", self.root),

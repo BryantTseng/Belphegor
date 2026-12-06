@@ -341,7 +341,7 @@ class TestClaudeSkillsProjection(unittest.TestCase):
                 mode="docker",
                 state_root=tmp_path / "state-root",
                 docker_net="host",
-                base_env={"KB_SKILLS_DIR": str(skills)},
+                base_env={"BELPHEGOR_SKILLS_DIR": str(skills)},
             )
             cmd = self._docker_cmd(agent, tmp_path, "9")
 
@@ -359,7 +359,7 @@ class TestClaudeSkillsProjection(unittest.TestCase):
                 mode="docker",
                 state_root=tmp_path / "state-root",
                 docker_net="host",
-                base_env={"KB_SKILLS_DIR": str(skills), "KB_SKILLS": "off"},
+                base_env={"BELPHEGOR_SKILLS_DIR": str(skills), "BELPHEGOR_SKILLS": "off"},
             )
             cmd = self._docker_cmd(agent, tmp_path, "10")
 

@@ -1,4 +1,4 @@
-"""Editable prompt registry for kb-agent.
+"""Editable prompt registry for Belphegor.
 
 Every block of prose the bridge sends to an agent (system instructions, task
 header, auditor prompt, intake invite) is described here as a :class:`PromptUnit`
@@ -446,12 +446,17 @@ def _env(env: dict | None) -> dict:
 
 
 def store_path(env: dict | None = None) -> Path:
-    """Resolve the overrides JSON path from ``KB_PROMPTS_FILE`` / ``KB_STATE_ROOT``."""
+    """Resolve the overrides JSON path from ``BELPHEGOR_PROMPTS_FILE`` / ``BELPHEGOR_STATE_ROOT``."""
     env = _env(env)
-    raw = env.get("KB_PROMPTS_FILE")
+    raw = env.get("BELPHEGOR_PROMPTS_FILE")
+    if not raw and env is os.environ:
+        raw = os.environ.get("KB_PROMPTS_FILE")
     if raw:
         return Path(str(raw)).expanduser()
-    return Path(str(env.get("KB_STATE_ROOT") or DEFAULT_STATE_ROOT)).expanduser() / DEFAULT_FILENAME
+    state_root = env.get("BELPHEGOR_STATE_ROOT")
+    if not state_root and env is os.environ:
+        state_root = os.environ.get("KB_STATE_ROOT")
+    return Path(str(state_root or DEFAULT_STATE_ROOT)).expanduser() / DEFAULT_FILENAME
 
 
 def _empty_store() -> dict:

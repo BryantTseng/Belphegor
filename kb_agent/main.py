@@ -95,7 +95,7 @@ def main() -> None:
     runtime.AGENT = load_agent_provider(runtime.AGENT_NAME, runtime.ENV)
     required = runtime.AGENT.executables()
     if runtime.BOARD_NAME == "planka":
-        required.append(runtime.ENV.get("KB_CONTAINER_CLI") or "docker")
+        required.append(runtime.ENV.get("BELPHEGOR_CONTAINER_CLI") or "docker")
     for exe in find_missing_executables(required):
         log.error(
             "required executable not found: %s (cards will fail until it is installed or its path is set in ~/.config/kb-agent/config.toml)",

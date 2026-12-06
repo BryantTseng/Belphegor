@@ -17,15 +17,15 @@ const CATALOG_RETRY_WINDOW_MS = 90000;
 const CATALOG_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000];
 
 const MODEL_FIELDS = [
-  "KB_OPENCODE_MODEL",
-  "KB_WORKER_MODEL",
-  "KB_REVIEWER_MODEL",
-  "KB_ORCHESTRATOR_MODEL",
-  "KB_AUDITOR_MODEL",
-  "KB_AGY_MODEL",
-  "KB_CLAUDE_MODEL",
+  "BELPHEGOR_OPENCODE_MODEL",
+  "BELPHEGOR_WORKER_MODEL",
+  "BELPHEGOR_REVIEWER_MODEL",
+  "BELPHEGOR_ORCHESTRATOR_MODEL",
+  "BELPHEGOR_AUDITOR_MODEL",
+  "BELPHEGOR_AGY_MODEL",
+  "BELPHEGOR_CLAUDE_MODEL",
 ];
-const SINGLE_MODEL_FIELDS = new Set(["KB_WORKER_MODEL", "KB_REVIEWER_MODEL"]);
+const SINGLE_MODEL_FIELDS = new Set(["BELPHEGOR_WORKER_MODEL", "BELPHEGOR_REVIEWER_MODEL"]);
 
 const STATIC_CATALOGS = {
   opencode: [
@@ -72,10 +72,10 @@ const STATIC_CATALOGS = {
 };
 
 function getFieldProvider(field) {
-  if (field === "KB_AGY_MODEL") return "agy";
-  if (field === "KB_CLAUDE_MODEL") return "claude";
-  if (field === "KB_OPENCODE_MODEL" || field === "KB_WORKER_MODEL") return "opencode";
-  return document.getElementById("KB_AGENT_PROVIDER").value || "opencode";
+  if (field === "BELPHEGOR_AGY_MODEL") return "agy";
+  if (field === "BELPHEGOR_CLAUDE_MODEL") return "claude";
+  if (field === "BELPHEGOR_OPENCODE_MODEL" || field === "BELPHEGOR_WORKER_MODEL") return "opencode";
+  return document.getElementById("BELPHEGOR_AGENT_PROVIDER").value || "opencode";
 }
 
 function valueMatchesProvider(val, prov) {
@@ -422,7 +422,7 @@ function updateLivePrices(field) {
 }
 
 function updateProviderVisibility() {
-  const prov = document.getElementById("KB_AGENT_PROVIDER").value || "opencode";
+  const prov = document.getElementById("BELPHEGOR_AGENT_PROVIDER").value || "opencode";
   for (const el of document.querySelectorAll("[data-providers]")) {
     const allowed = el.getAttribute("data-providers").split(",");
     el.classList.toggle("hidden", !allowed.includes("all") && !allowed.includes(prov));
@@ -432,9 +432,9 @@ function updateProviderVisibility() {
 function onProviderChange() {
   formDirty = true;
   updateProviderVisibility();
-  renderModelField("KB_ORCHESTRATOR_MODEL", readModelFieldValues("KB_ORCHESTRATOR_MODEL"));
-  renderModelField("KB_REVIEWER_MODEL", readModelFieldValues("KB_REVIEWER_MODEL"));
-  renderModelField("KB_AUDITOR_MODEL", readModelFieldValues("KB_AUDITOR_MODEL"));
+  renderModelField("BELPHEGOR_ORCHESTRATOR_MODEL", readModelFieldValues("BELPHEGOR_ORCHESTRATOR_MODEL"));
+  renderModelField("BELPHEGOR_REVIEWER_MODEL", readModelFieldValues("BELPHEGOR_REVIEWER_MODEL"));
+  renderModelField("BELPHEGOR_AUDITOR_MODEL", readModelFieldValues("BELPHEGOR_AUDITOR_MODEL"));
 }
 
 function effectiveModelValues(field) {

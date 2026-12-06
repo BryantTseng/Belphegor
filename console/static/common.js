@@ -147,7 +147,7 @@
   }
 
   async function serviceAction(action) {
-    if (action === "stop" && !confirm("Stop kb-agent cleanly after active runs finish?")) return;
+    if (action === "stop" && !confirm("Stop Belphegor cleanly after active runs finish?")) return;
     try {
       const data = await fetchJSON("/api/service", {
         method: "POST",

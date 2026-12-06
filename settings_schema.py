@@ -1,4 +1,4 @@
-"""Schema for every non-secret kb-agent config setting.
+"""Schema for every non-secret Belphegor config setting.
 
 This module is intentionally dependency-free (stdlib only, no project imports) so
 both the bridge/UI layer and the server-rendered console page can import it
@@ -58,42 +58,42 @@ SETTINGS_GROUPS: tuple[tuple[str, str, str], ...] = (
 SETTINGS: tuple[Setting, ...] = (
     # --- Runtime ---------------------------------------------------------
     Setting(
-        "KB_AGENT_PROVIDER", "Agent Provider", "runtime", "select",
+        "BELPHEGOR_AGENT_PROVIDER", "Agent Provider", "runtime", "select",
         default="agy", choices=("opencode", "agy", "claude"),
         help="Headless agent runtime used to run cards.",
     ),
     Setting(
-        "KB_BOARD_PROVIDER", "Board Provider", "runtime", "select",
+        "BELPHEGOR_BOARD_PROVIDER", "Board Provider", "runtime", "select",
         default="planka", choices=("planka",),
         help="Board integration backend.",
     ),
     Setting(
-        "KB_MAX_CONCURRENT", "Max Concurrent Runs", "runtime", "int",
+        "BELPHEGOR_MAX_CONCURRENT", "Max Concurrent Runs", "runtime", "int",
         default="2", minimum=1, maximum=16,
         help="Maximum number of task directories running at once (1-16).",
     ),
     Setting(
-        "KB_RUN_TIMEOUT", "Run Timeout (seconds)", "runtime", "int",
+        "BELPHEGOR_RUN_TIMEOUT", "Run Timeout (seconds)", "runtime", "int",
         default="3600", minimum=30, maximum=86400,
         help="Per-run wall-clock timeout (30-86400 seconds).",
     ),
     Setting(
-        "KB_REQUIRE_INTAKE", "Require Intake Setup", "runtime", "bool",
+        "BELPHEGOR_REQUIRE_INTAKE", "Require Intake Setup", "runtime", "bool",
         default="1",
         help="Park cards in Need Action when a run's workspace cannot be inferred.",
     ),
     Setting(
-        "KB_NOTIFY", "Desktop Notifications", "runtime", "select",
+        "BELPHEGOR_NOTIFY", "Desktop Notifications", "runtime", "select",
         default="auto", choices=("auto", "off"),
         help="auto uses notify-send when available; off disables desktop popups.",
     ),
     Setting(
-        "KB_MAX_ATTACHMENT_MB", "Max Attachment Size (MB)", "runtime", "int",
+        "BELPHEGOR_MAX_ATTACHMENT_MB", "Max Attachment Size (MB)", "runtime", "int",
         default="100", minimum=1, maximum=1024,
         help="Largest inbound/outbound card attachment accepted (1-1024 MB).",
     ),
     Setting(
-        "KB_RECONCILE_EVERY", "Reconcile Interval (seconds)", "runtime", "int",
+        "BELPHEGOR_RECONCILE_EVERY", "Reconcile Interval (seconds)", "runtime", "int",
         default="60", minimum=5, maximum=3600,
         help="How often the bridge reconciles board cards (5-3600 seconds).",
     ),
@@ -103,71 +103,71 @@ SETTINGS: tuple[Setting, ...] = (
         help="Optional CA bundle path used for outbound TLS requests.",
     ),
     Setting(
-        "KB_PORT", "Console Port", "runtime", "int",
+        "BELPHEGOR_PORT", "Console Port", "runtime", "int",
         default="8787", minimum=1, maximum=65535, read_only=True,
         help="Lockout-risk: edit config.toml and restart the bridge.",
     ),
     Setting(
-        "KB_BIND", "Bind Address", "runtime", "text",
+        "BELPHEGOR_BIND", "Bind Address", "runtime", "text",
         default="127.0.0.1", read_only=True,
         help="Lockout-risk: edit config.toml and restart the bridge.",
     ),
     Setting(
-        "KB_PUBLIC_URL", "Public URL", "runtime", "url",
+        "BELPHEGOR_PUBLIC_URL", "Public URL", "runtime", "url",
         default="http://localhost:8787", read_only=True,
         help="Lockout-risk: edit config.toml and restart the bridge.",
     ),
 
     # --- Provider & Models ----------------------------------------------
     Setting(
-        "KB_OPENCODE_MODEL", "OpenCode Primary Model(s)", "models", "models",
+        "BELPHEGOR_OPENCODE_MODEL", "OpenCode Primary Model(s)", "models", "models",
         default="openrouter/anthropic/claude-haiku-5.5", provider="opencode",
         help="Comma-separated fallback list, tried in order.",
     ),
     Setting(
-        "KB_OPENCODE_AGENT", "OpenCode Agent Name", "models", "text",
+        "BELPHEGOR_OPENCODE_AGENT", "OpenCode Agent Name", "models", "text",
         default="", provider="opencode", placeholder="build",
         help="Optional --agent name passed to opencode.",
     ),
     Setting(
-        "KB_OPENCODE_BIN", "OpenCode Binary", "models", "path",
+        "BELPHEGOR_OPENCODE_BIN", "OpenCode Binary", "models", "path",
         default="opencode", provider="opencode", advanced=True,
         help="Path or command name for the opencode binary.",
     ),
     Setting(
-        "KB_WORKER_MODEL", "OpenCode Worker Subagent Model", "models", "model",
+        "BELPHEGOR_WORKER_MODEL", "OpenCode Worker Subagent Model", "models", "model",
         default="openrouter/mistralai/devstral-2512", provider="opencode", single=True,
         help="Model used by built-in general/explore subagents.",
     ),
     Setting(
-        "KB_REVIEWER_MODEL", "Reviewer Subagent Model (read-only)", "models", "model",
+        "BELPHEGOR_REVIEWER_MODEL", "Reviewer Subagent Model (read-only)", "models", "model",
         default="", provider=None, single=True,
         help="Read-only reviewer subagent; falls back to the worker/parent model.",
     ),
     Setting(
-        "KB_ORCHESTRATOR_MODEL", "Orchestrator Model(s)", "models", "models",
+        "BELPHEGOR_ORCHESTRATOR_MODEL", "Orchestrator Model(s)", "models", "models",
         default="", provider=None,
         help="Model used by the orchestrator/coordinator; blank uses the "
         "provider default (agy: gemini-pro-orchestrator-neon).",
     ),
     Setting(
-        "KB_AUDITOR_MODEL", "Auditor Model(s)", "models", "models",
+        "BELPHEGOR_AUDITOR_MODEL", "Auditor Model(s)", "models", "models",
         default="", provider=None,
         help="Model used by the read-only auditor; comma-separated fallbacks.",
     ),
     Setting(
-        "KB_AGY_MODEL", "Agy Model(s)", "models", "models",
+        "BELPHEGOR_AGY_MODEL", "Agy Model(s)", "models", "models",
         default="", provider="agy",
         help="Comma-separated fallback list for agy runs.",
     ),
     Setting(
-        "KB_AGY_EFFORT", "Agy Effort", "models", "select",
+        "BELPHEGOR_AGY_EFFORT", "Agy Effort", "models", "select",
         default="", choices=("", "minimal", "low", "medium", "high", "max"),
         provider="agy",
         help="Reasoning effort hint for agy (blank uses the provider default).",
     ),
     Setting(
-        "KB_AGY_DISABLE_SLASH_COMMANDS", "Disable Agy Slash Commands", "models", "bool",
+        "BELPHEGOR_AGY_DISABLE_SLASH_COMMANDS", "Disable Agy Slash Commands", "models", "bool",
         default="0", provider="agy", advanced=True,
         help="Disable slash commands/skills in agy runs.",
     ),
@@ -177,7 +177,7 @@ SETTINGS: tuple[Setting, ...] = (
         help="Path or command name for the agy binary.",
     ),
     Setting(
-        "KB_CLAUDE_MODEL", "Claude Model(s)", "models", "models",
+        "BELPHEGOR_CLAUDE_MODEL", "Claude Model(s)", "models", "models",
         default="", provider="claude",
         help="Comma-separated fallback list for Claude Code runs.",
     ),
@@ -188,7 +188,7 @@ SETTINGS: tuple[Setting, ...] = (
         help="Blank auto-detects claude on PATH or ~/.local/bin/claude.",
     ),
     Setting(
-        "KB_SKILLS_DIR", "Skills Directory", "models", "path",
+        "BELPHEGOR_SKILLS_DIR", "Skills Directory", "models", "path",
         default="", provider="claude", advanced=True,
         help="Directory mounted into the Claude container as skills.",
     ),
@@ -200,7 +200,7 @@ SETTINGS: tuple[Setting, ...] = (
 
     # --- Board & Workflow (read-only) -----------------------------------
     Setting(
-        "KB_TRIGGER_LABEL", "Trigger Label", "board", "text",
+        "BELPHEGOR_TRIGGER_LABEL", "Trigger Label", "board", "text",
         default="agy", read_only=True,
         help="Label that starts a run; edit config.toml and restart.",
     ),
@@ -215,37 +215,37 @@ SETTINGS: tuple[Setting, ...] = (
         help="Prefix used on bot comments; edit config.toml and restart.",
     ),
     Setting(
-        "KB_BACKLOG_BUCKET", "Backlog Column", "board", "text",
+        "BELPHEGOR_BACKLOG_BUCKET", "Backlog Column", "board", "text",
         default="backlog", read_only=True,
         help="Cards here stay parked; edit config.toml and restart.",
     ),
     Setting(
-        "KB_QUEUE_BUCKET", "Queue Column", "board", "text",
+        "BELPHEGOR_QUEUE_BUCKET", "Queue Column", "board", "text",
         default="queue", read_only=True,
         help="Column shown while a run waits for a free slot; edit config.toml and restart.",
     ),
     Setting(
-        "KB_PLANNING_BUCKET", "Planning Column", "board", "text",
+        "BELPHEGOR_PLANNING_BUCKET", "Planning Column", "board", "text",
         default="planning", read_only=True,
         help="Plan-first runs park here while the orchestrator gathers info and plans.",
     ),
     Setting(
-        "KB_AUDIT_BUCKET", "Auditing Column", "board", "text",
+        "BELPHEGOR_AUDIT_BUCKET", "Auditing Column", "board", "text",
         default="auditing", read_only=True,
         help="Manual audit trigger column; edit config.toml and restart.",
     ),
     Setting(
-        "KB_PLAN_FIRST_LABEL", "Plan-First Label", "board", "text",
+        "BELPHEGOR_PLAN_FIRST_LABEL", "Plan-First Label", "board", "text",
         default="plan-first", read_only=True,
         help="Plan-first gate label; edit config.toml and restart.",
     ),
     Setting(
-        "KB_ORCHESTRATOR_LABEL", "Orchestrator Label", "board", "text",
+        "BELPHEGOR_ORCHESTRATOR_LABEL", "Orchestrator Label", "board", "text",
         default="orchestrator", read_only=True,
         help="Orchestrator mode label; edit config.toml and restart.",
     ),
     Setting(
-        "KB_JUST_DO_IT_LABEL", "Just-Do-It Label", "board", "text",
+        "BELPHEGOR_JUST_DO_IT_LABEL", "Just-Do-It Label", "board", "text",
         default="just-do-it", read_only=True,
         help="Retired label, ignored for mode/orchestration (all cards are "
         "plan-first + orchestrated); edit config.toml and restart.",
@@ -259,17 +259,17 @@ SETTINGS: tuple[Setting, ...] = (
         "PLANKA_WEBHOOK_URL", "Planka Webhook URL", "board", "url",
         default="", advanced=True,
         help="URL Planka calls for card webhooks; blank uses "
-        "http://127.0.0.1:<KB_PORT>/planka.",
+        "http://127.0.0.1:<BELPHEGOR_PORT>/planka.",
     ),
 
     # --- Access Tools ----------------------------------------------------
     Setting(
-        "KB_TOOLS", "Enabled Access Tools", "tools", "list",
+        "BELPHEGOR_TOOLS", "Enabled Access Tools", "tools", "list",
         default="", restart=False,
         help="Comma list of gh,azure,aws,aws-elevated; blank = all available.",
     ),
     Setting(
-        "KB_AWS_READONLY_PROFILES", "AWS Read-Only Profiles", "tools", "list",
+        "BELPHEGOR_AWS_READONLY_PROFILES", "AWS Read-Only Profiles", "tools", "list",
         default="", restart=False,
         help="Comma-separated AWS profiles exposed by the aws access tool.",
     ),
@@ -282,81 +282,81 @@ SETTINGS: tuple[Setting, ...] = (
 
     # --- Paths & Storage -------------------------------------------------
     Setting(
-        "KB_TASKS_ROOT", "Tasks Root", "paths", "path",
+        "BELPHEGOR_TASKS_ROOT", "Tasks Root", "paths", "path",
         default="~/workspace/kanban-tasks",
         help="Root directory for per-card task directories.",
     ),
     Setting(
-        "KB_STATE_ROOT", "State Root", "paths", "path",
+        "BELPHEGOR_STATE_ROOT", "State Root", "paths", "path",
         default="~/.local/share/kb-agent",
         help="Directory for logs, reports, and runtime state.",
     ),
     Setting(
-        "KB_REPOS_ROOT", "Repos Root", "paths", "path",
+        "BELPHEGOR_REPOS_ROOT", "Repos Root", "paths", "path",
         default="~/workspace/kb-agent/repos",
-        help="Directory scanned for repos (KB_REPOS_ROOT/*/.git).",
+        help="Directory scanned for repos (BELPHEGOR_REPOS_ROOT/*/.git).",
     ),
     Setting(
-        "KB_REPOS", "Extra Repos", "paths", "list",
+        "BELPHEGOR_REPOS", "Extra Repos", "paths", "list",
         default="",
         help="Comma-separated name=path entries for extra repositories.",
     ),
     Setting(
-        "KB_SHARE_CARGO_TARGET", "Share Cargo Target", "paths", "bool",
+        "BELPHEGOR_SHARE_CARGO_TARGET", "Share Cargo Target", "paths", "bool",
         default="1",
         help="Share CARGO_TARGET_DIR across worktrees to speed up Rust builds.",
     ),
     Setting(
-        "KB_PROMPTS_FILE", "Prompt Overrides File", "paths", "path",
+        "BELPHEGOR_PROMPTS_FILE", "Prompt Overrides File", "paths", "path",
         default="~/.local/share/kb-agent/prompt-overrides.json", advanced=True,
         help="Where console prompt overrides are stored.",
     ),
 
     # --- Containers & Proxy ----------------------------------------------
     Setting(
-        "KB_CONTAINER_CLI", "Container CLI", "containers", "select",
+        "BELPHEGOR_CONTAINER_CLI", "Container CLI", "containers", "select",
         default="docker", choices=("docker", "nerdctl"),
         help="CLI used to run Planka and optional agent containers.",
     ),
     Setting(
-        "KB_CLAUDE_MODE", "Claude Mode", "containers", "select",
+        "BELPHEGOR_CLAUDE_MODE", "Claude Mode", "containers", "select",
         default="docker", choices=("docker", "host"),
         help="Run Claude Code in an isolated container or directly on the host.",
     ),
     Setting(
-        "KB_AGENT_IMAGE", "Agent Image", "containers", "text",
+        "BELPHEGOR_AGENT_IMAGE", "Agent Image", "containers", "text",
         default="kb-agent:latest",
         help="Container image used for Claude Code runs.",
     ),
     Setting(
-        "KB_MAX_TURNS", "Max Agent Turns", "containers", "int",
+        "BELPHEGOR_MAX_TURNS", "Max Agent Turns", "containers", "int",
         default="100", minimum=1, maximum=10000,
         help="Maximum agent turns per Claude Code run (1-10000).",
     ),
     Setting(
-        "KB_PROXY_PORT", "Auth Proxy Port", "containers", "int",
+        "BELPHEGOR_PROXY_PORT", "Auth Proxy Port", "containers", "int",
         default="8788", minimum=1, maximum=65535,
         help="Local OAuth proxy port used by containerized Claude runs.",
     ),
     Setting(
-        "KB_PROXY_URL", "Auth Proxy URL", "containers", "url",
+        "BELPHEGOR_PROXY_URL", "Auth Proxy URL", "containers", "url",
         default="", advanced=True,
         help="Optional externally reachable auth proxy URL.",
     ),
     Setting(
-        "KB_DOCKER_NET", "Docker Network Mode", "containers", "select",
+        "BELPHEGOR_DOCKER_NET", "Docker Network Mode", "containers", "select",
         default="host", choices=("", "host", "bridge"),
         help="host on Linux/rootless; bridge on macOS/Docker Desktop.",
     ),
     Setting(
-        "KB_DOCKER_USER", "Docker User", "containers", "text",
+        "BELPHEGOR_DOCKER_USER", "Docker User", "containers", "text",
         default="", advanced=True,
         help="Optional container user/group mapping.",
     ),
 
     # --- Skills ----------------------------------------------------------
     Setting(
-        "KB_SKILLS", "Core Skills", "skills", "select",
+        "BELPHEGOR_SKILLS", "Core Skills", "skills", "select",
         default="on", choices=("on", "off"),
         help="Project the in-tree core skills into prompts/providers; "
         "off runs bare with no core-skill projection.",
@@ -364,23 +364,23 @@ SETTINGS: tuple[Setting, ...] = (
 
     # --- Pricing & Catalog ----------------------------------------------
     Setting(
-        "KB_MODEL_CATALOG_TIMEOUT", "Model Catalog Timeout (seconds)", "pricing", "float",
+        "BELPHEGOR_MODEL_CATALOG_TIMEOUT", "Model Catalog Timeout (seconds)", "pricing", "float",
         default="10", minimum=1, maximum=60, restart=False,
         help="Catalog refresh timeout when the Settings page loads (1-60s).",
     ),
     Setting(
-        "KB_PRICING_URL", "Pricing URL", "pricing", "url",
+        "BELPHEGOR_PRICING_URL", "Pricing URL", "pricing", "url",
         default="https://openrouter.ai/api/v1/models", restart=False,
         help="Blank uses the OpenRouter catalog URL. Set to off in config.toml "
         "to disable pricing fetches.",
     ),
     Setting(
-        "KB_PRICING_CACHE_TTL", "Pricing Cache TTL (seconds)", "pricing", "int",
+        "BELPHEGOR_PRICING_CACHE_TTL", "Pricing Cache TTL (seconds)", "pricing", "int",
         default="21600", minimum=0, maximum=2592000, restart=False,
         help="How long cached pricing is considered fresh (0-2592000s).",
     ),
     Setting(
-        "KB_MODEL_PRICING", "Model Pricing Overrides JSON", "pricing", "json",
+        "BELPHEGOR_MODEL_PRICING", "Model Pricing Overrides JSON", "pricing", "json",
         default="", restart=False,
         help='JSON object: {"model-name": [input, output, cache_read, cache_write]}.',
     ),
@@ -407,27 +407,27 @@ SETTINGS: tuple[Setting, ...] = (
 
     # --- Derived & Setup (read-only) ------------------------------------
     Setting(
-        "KB_CONFIG_FILE", "Config File", "derived", "path",
+        "BELPHEGOR_CONFIG_FILE", "Config File", "derived", "path",
         default="~/.config/kb-agent/config.toml", read_only=True,
         help="Active TOML configuration file.",
     ),
     Setting(
-        "KB_VERSION", "App Version", "derived", "text",
+        "BELPHEGOR_VERSION", "App Version", "derived", "text",
         default="", read_only=True,
-        help="kb-agent application version: VERSION base plus git build metadata.",
+        help="Belphegor application version: VERSION base plus git build metadata.",
     ),
     Setting(
-        "KB_ENV_FILE", "Legacy Env File", "derived", "path",
+        "BELPHEGOR_ENV_FILE", "Legacy Env File", "derived", "path",
         default="~/.config/kb-agent/env", read_only=True,
         help="Legacy env fallback; only read when config.toml is absent.",
     ),
     Setting(
         "PLANKA_URL", "Planka URL", "derived", "url",
         default="http://localhost:8787/board", read_only=True,
-        help="Derived from KB_PUBLIC_URL by planka_stack.py.",
+        help="Derived from BELPHEGOR_PUBLIC_URL by planka_stack.py.",
     ),
     Setting(
-        "KB_APPROVAL_BASE", "Approval Base URL", "derived", "url",
+        "BELPHEGOR_APPROVAL_BASE", "Approval Base URL", "derived", "url",
         default="", read_only=True,
         help="Optional base URL used for access/approval links.",
     ),
@@ -507,31 +507,31 @@ def settings_meta() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 # A handful of settings read better under a shorter/native TOML key. Everything
-# else maps mechanically: ``KB_MAX_CONCURRENT`` -> ``[runtime] max_concurrent``.
+# else maps mechanically: ``BELPHEGOR_MAX_CONCURRENT`` -> ``[runtime] max_concurrent``.
 TOML_KEY_OVERRIDES: dict[str, tuple[str, str]] = {
-    "KB_TOOLS": ("tools", "enabled"),
-    "KB_REPOS": ("paths", "extra_repos"),
-    "KB_PUBLIC_URL": ("runtime", "public_url"),
-    "KB_BIND": ("runtime", "bind"),
-    "KB_AGENT_PROVIDER": ("runtime", "agent_provider"),
-    "KB_BOARD_PROVIDER": ("runtime", "board_provider"),
-    "KB_OPENCODE_MODEL": ("models", "opencode"),
-    "KB_AGY_MODEL": ("models", "agy"),
-    "KB_CLAUDE_MODEL": ("models", "claude"),
-    "KB_WORKER_MODEL": ("models", "worker"),
-    "KB_REVIEWER_MODEL": ("models", "reviewer"),
-    "KB_ORCHESTRATOR_MODEL": ("models", "orchestrator"),
-    "KB_AUDITOR_MODEL": ("models", "auditor"),
-    "KB_OPENCODE_AGENT": ("models", "opencode_agent"),
-    "KB_OPENCODE_BIN": ("models", "opencode_bin"),
-    "KB_CONTAINER_CLI": ("containers", "cli"),
-    "KB_CLAUDE_MODE": ("containers", "claude_mode"),
-    "KB_AGENT_IMAGE": ("containers", "agent_image"),
-    "KB_PRICING_URL": ("pricing", "url"),
-    "KB_PRICING_CACHE_TTL": ("pricing", "cache_ttl"),
-    "KB_MODEL_CATALOG_TIMEOUT": ("pricing", "catalog_timeout"),
-    "KB_MODEL_PRICING": ("pricing", "model_pricing"),
-    "KB_AWS_READONLY_PROFILES": ("tools", "aws_readonly_profiles"),
+    "BELPHEGOR_TOOLS": ("tools", "enabled"),
+    "BELPHEGOR_REPOS": ("paths", "extra_repos"),
+    "BELPHEGOR_PUBLIC_URL": ("runtime", "public_url"),
+    "BELPHEGOR_BIND": ("runtime", "bind"),
+    "BELPHEGOR_AGENT_PROVIDER": ("runtime", "agent_provider"),
+    "BELPHEGOR_BOARD_PROVIDER": ("runtime", "board_provider"),
+    "BELPHEGOR_OPENCODE_MODEL": ("models", "opencode"),
+    "BELPHEGOR_AGY_MODEL": ("models", "agy"),
+    "BELPHEGOR_CLAUDE_MODEL": ("models", "claude"),
+    "BELPHEGOR_WORKER_MODEL": ("models", "worker"),
+    "BELPHEGOR_REVIEWER_MODEL": ("models", "reviewer"),
+    "BELPHEGOR_ORCHESTRATOR_MODEL": ("models", "orchestrator"),
+    "BELPHEGOR_AUDITOR_MODEL": ("models", "auditor"),
+    "BELPHEGOR_OPENCODE_AGENT": ("models", "opencode_agent"),
+    "BELPHEGOR_OPENCODE_BIN": ("models", "opencode_bin"),
+    "BELPHEGOR_CONTAINER_CLI": ("containers", "cli"),
+    "BELPHEGOR_CLAUDE_MODE": ("containers", "claude_mode"),
+    "BELPHEGOR_AGENT_IMAGE": ("containers", "agent_image"),
+    "BELPHEGOR_PRICING_URL": ("pricing", "url"),
+    "BELPHEGOR_PRICING_CACHE_TTL": ("pricing", "cache_ttl"),
+    "BELPHEGOR_MODEL_CATALOG_TIMEOUT": ("pricing", "catalog_timeout"),
+    "BELPHEGOR_MODEL_PRICING": ("pricing", "model_pricing"),
+    "BELPHEGOR_AWS_READONLY_PROFILES": ("tools", "aws_readonly_profiles"),
     # First-time Planka setup inputs. They live in the ``derived`` group for
     # console grouping/read-only status, but must still be persisted.
     "PLANKA_ADMIN_EMAIL": ("board", "planka_admin_email"),
@@ -573,8 +573,8 @@ def toml_key_for(key: str) -> str | None:
     if setting.group == "derived":
         return None
     lowered = key.lower()
-    if lowered.startswith("kb_"):
-        lowered = lowered[3:]
+    if lowered.startswith("belphegor_"):
+        lowered = lowered[len("belphegor_"):]
     return lowered
 
 

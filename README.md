@@ -1,6 +1,6 @@
-# kb-agent (Planka v2 ↔ Headless `agy` / `claude`)
+# Belphegor (Planka v2 ↔ Headless `agy` / `claude`)
 
-**kb-agent** — formerly `kanban-bridge` — is a standalone repository
+**Belphegor** — formerly **kb-agent** (and `kanban-bridge`) — is a standalone repository
 ([BryantTseng/kanban-agent](https://github.com/BryantTseng/kanban-agent)) that bridges a
 self-hosted **Planka v2** kanban board to headless **`agy --sandbox`**, **Claude Code
 (`claude`)**, or **OpenCode** sessions, with pluggable `BoardProvider` and `AgentProvider`
@@ -8,14 +8,21 @@ interfaces so you can swap boards (e.g. Trello, Linear) or agent runtimes withou
 orchestrator. The package used to live in `dotfiles/kanban-bridge`; `migrate.sh` upgrades an
 existing install in place.
 
+> **Rename status:** Phase 1 renames the user-visible brand and the `BELPHEGOR_*`
+> environment/settings keys (legacy `KB_*` keys are still read as a fallback). Technical
+> identifiers keep their current names until Phase 2: the `kb_agent/` package, the
+> `~/.config/kb-agent`, `~/.local/share/kb-agent`, and `~/workspace/kb-agent` paths, the
+> `kb-agent.service` unit, the `kb-agent:latest` image, the `kb-agent` skill id, `bridge.py`,
+> and the `kanban/` branch prefix.
+
 ---
 
 ## Architecture & Workflow
 
-- **Live Board UI:** Self-hosted Planka v2 at `KB_PUBLIC_URL/board` (default `http://localhost:8787/board`), proxied by the bridge from the same host and port as the console, backed by PostgreSQL 16 with real-time WebSocket auto-refresh (no manual page reloads).
+- **Live Board UI:** Self-hosted Planka v2 at `BELPHEGOR_PUBLIC_URL/board` (default `http://localhost:8787/board`), proxied by the bridge from the same host and port as the console, backed by PostgreSQL 16 with real-time WebSocket auto-refresh (no manual page reloads).
 - **Multi-Page Console:** A stdlib-only web console served from the same host/port as Planka, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Overview** (`/` — status + stat cards), **Board** (`/kanban` — native React kanban board), **Workspaces** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — all non-secret settings), **Prompts** (`/prompts` — hot-editable agent prompts + per-card extras), and **Logs** (`/logs`). The legacy `/ui` route still serves the Overview page, and pages read slimmer per-page JSON endpoints (`/api/status`, `/api/kanban/*`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/settings/meta`, `/api/prompts`, `/api/logs`) instead of one over-fetching `/api/status`. Console pages need no build step or third-party deps; the native board ships prebuilt.
-- **Console Task Monitoring:** The **Tasks** page (`/tasks`) lists the tasks root (`KB_TASKS_ROOT`) with per-directory and total sizes plus modified times, and provides **Delete** / **Delete All Task Directories** buttons (directories owned by an active run are protected; deletion is permanent).
-- **Console Settings (`/settings`):** The Settings page is schema-driven and covers every non-secret kanban-agent setting: runtime limits/notifications, provider/model fallback stacks, access tools, paths, containers/proxy, core skills, and pricing/catalog overrides. Per-field **restart required** badges plus **Save Settings** / **Save & Restart Bridge** make it clear what needs a restart. Secrets are status-only (**Set** / **Not set**): they are never displayed or written by the console; only their presence is checked. Lockout-risk values (port/bind/public URL) and board/label/column names are read-only; edit `~/.config/kb-agent/config.toml` and restart to change them.
+- **Console Task Monitoring:** The **Tasks** page (`/tasks`) lists the tasks root (`BELPHEGOR_TASKS_ROOT`) with per-directory and total sizes plus modified times, and provides **Delete** / **Delete All Task Directories** buttons (directories owned by an active run are protected; deletion is permanent).
+- **Console Settings (`/settings`):** The Settings page is schema-driven and covers every non-secret Belphegor setting: runtime limits/notifications, provider/model fallback stacks, access tools, paths, containers/proxy, core skills, and pricing/catalog overrides. Per-field **restart required** badges plus **Save Settings** / **Save & Restart Bridge** make it clear what needs a restart. Secrets are status-only (**Set** / **Not set**): they are never displayed or written by the console; only their presence is checked. Lockout-risk values (port/bind/public URL) and board/label/column names are read-only; edit `~/.config/kb-agent/config.toml` and restart to change them.
 
 ### Native Board (`/kanban`)
 
@@ -31,14 +38,14 @@ Comments render **newest first** (the API still stores them oldest → newest), 
 
 The **Prompts** page (`/prompts`) lists every prompt unit the bridge sends to an agent, grouped as **Agent** system instructions (identity, workspace, limits, plan-first, orchestrator, access, checklist, attachments, report, status), the **Task** prompt (header + comments intro), and **Roles** (auditor instructions + new-card intake). Each unit can be edited in place: saved edits are re-read on every run, so they apply to future sessions immediately — no bridge restart. Overrides apply to resume comments too, because resume runs render the editable `task.comments` intro. Use the `{{placeholder}}` chips shown for a unit; unknown placeholders are rejected. **Reset to default** restores one unit and **Reset all overrides** restores every unit. A read-only preview assembles the new-session system + task + provider-wrapped prompt for a card id (or a synthetic example when left blank) without posting or creating anything; resume runs contain only new comments, and inbound attachments / container workdir mapping are not previewed. **Per-card instructions** add extra text to one card's system prompt (blank text deletes the entry).
 
-Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT`, default `~/.local/share/kb-agent/`), written atomically with `0600` permissions; override the path with `KB_PROMPTS_FILE`. A corrupt or missing file falls back to the built-in defaults. The fixed `### ⚙️ Configure this run` intake heading and the `STATUS:` parsing contract remain structural and cannot be removed (the status unit is editable but must keep the lines the bridge parses).
-- **Trigger:** Applying the configured trigger label (`KB_TRIGGER_LABEL`, default `agy` — or `claude`) to any open card outside **Backlog** starts a headless `agy --sandbox` or `claude` session in `~/workspace/kanban-tasks/task-<id>-<slug>/`.
+Overrides live in `prompt-overrides.json` in the state directory (`BELPHEGOR_STATE_ROOT`, default `~/.local/share/kb-agent/`), written atomically with `0600` permissions; override the path with `BELPHEGOR_PROMPTS_FILE`. A corrupt or missing file falls back to the built-in defaults. The fixed `### ⚙️ Configure this run` intake heading and the `STATUS:` parsing contract remain structural and cannot be removed (the status unit is editable but must keep the lines the bridge parses).
+- **Trigger:** Applying the configured trigger label (`BELPHEGOR_TRIGGER_LABEL`, default `agy` — or `claude`) to any open card outside **Backlog** starts a headless `agy --sandbox` or `claude` session in `~/workspace/kanban-tasks/task-<id>-<slug>/`.
 - **Session Persistence:** The session/conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->` (`agy-session` or `claude-session`), keeping Planka's label picker clean. Every human comment on the card resumes that exact session.
 - **Bot User:** Card moves, live checklist updates, labels, attachments, and replies are performed as a dedicated Planka `boardUser` (`BOT_USERNAME`, board `editor` role) so Planka's **Actions** feed cleanly separates bot updates from your manual drags/edits.
 - **Columns:**
-  1. **Backlog** — **parked / drafts**; ignored by the bridge even if carrying the trigger label (configurable via `KB_BACKLOG_BUCKET=backlog`) until moved out
+  1. **Backlog** — **parked / drafts**; ignored by the bridge even if carrying the trigger label (configurable via `BELPHEGOR_BACKLOG_BUCKET=backlog`) until moved out
   2. **To-Do** — ready to run; the bridge moves the card to **Queue** when every run slot is busy
-  3. **Queue** — **waiting for a free run slot** (`[runtime] max_concurrent`, `KB_MAX_CONCURRENT`); the bridge moves the card onward automatically as soon as a slot frees. Column name configurable via `[board] queue_bucket` / `KB_QUEUE_BUCKET` (default `queue`). On restart, a queued audit returns to **Auditing**, a queued run/plan returns to **To-Do**, and an unmarked **Queue** card goes to **Need Action** for a re-drag
+  3. **Queue** — **waiting for a free run slot** (`[runtime] max_concurrent`, `BELPHEGOR_MAX_CONCURRENT`); the bridge moves the card onward automatically as soon as a slot frees. Column name configurable via `[board] queue_bucket` / `BELPHEGOR_QUEUE_BUCKET` (default `queue`). On restart, a queued audit returns to **Auditing**, a queued run/plan returns to **To-Do**, and an unmarked **Queue** card goes to **Need Action** for a re-drag
   4. **Planning** — **plan-first / orchestrator phase**; the agent gathers codebase info, writes the spec, and asks clarifying questions **without touching production code**. Dragging a trigger-labeled card here enqueues a plan run (same as **Doing** / **Auditing** / **Need Action**); a ready plan awaiting sign-off ends in **Need Action**, and an explicit approval (`do it`) moves it to **Doing**
   5. **Need Action** — agent asked a question, needs approval, requested access, needs `/setup` config, or failed — **and** finished runs (`STATUS: DONE`) or a clean **Auditing** pass, waiting for **your** review / live test / deployment
   6. **Doing** — actively running the implementation (30-second live progress updates on placeholder comment; an approved `do it` run moves here)
@@ -46,7 +53,7 @@ Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT
   8. **Done** *(closed list)* — **never entered automatically**; only moved here when you drag the card manually or comment `done` / `mark done` / `move to done` / `close` (0 tokens)
   9. **Flagged** — auditor found issues (`audit:<flag>` red labels)
 - **Model Labels (`model:<name>`):** The bridge automatically attaches the model used by the run (e.g. `model:gemini-4-hydrogen-medium`, `model:claude-sonnet-4-6`) as a sky-blue label on the card.
-- **Notifications:** Linux uses `notify-send` when `KB_NOTIFY=auto` (default); set `KB_NOTIFY=off` to disable desktop popups (for example on macOS where `notify-send` is unavailable).
+- **Notifications:** Linux uses `notify-send` when `BELPHEGOR_NOTIFY=auto` (default); set `BELPHEGOR_NOTIFY=off` to disable desktop popups (for example on macOS where `notify-send` is unavailable).
 - **Native Planka Checklists (`CHECKLIST:` + Live `Subagents & Tasks`):**
   - **Live automatic tracking:** Whenever an agent spawns a subagent, swarm worker, workflow, or background command (`agy`: `invoke_subagent`, `swarm`, `run_workflow`, backgrounded `run_command`; `claude`: `Agent`/`Task`, `TodoWrite`), the bridge syncs each one live into a **`Subagents & Tasks`** Task List on the card (`showOnFrontOfCard: true`) and checks items off as they finish (or on clean turn completion). On `opencode` and `claude`, subagent items render as `[subagent] <role> · <description>`, where `<role>` is the agent type (for example `general`, `explore`, or `reviewer`) so you can tell which kind of child is running; `agy` already emits role-first labels such as `[subagent] API Auditor (self)`.
   - **Explicit `CHECKLIST:` blocks:** Agents can also include `CHECKLIST: <Title>` blocks with `- [x]` / `- [ ]` items before `STATUS:` to sync deliverables/follow-ups onto the card face.
@@ -60,9 +67,9 @@ Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT
   - **Legacy in-place cards (`repo:<name>` + `in-place`):** No longer offered by intake or the CLI, but existing cards labeled `in-place` still resolve and run directly inside `~/workspace/kb-agent/repos/<name>`.
   - Both repo modes defer to the repo's `AGENTS.md` (e.g., Dev Worker + Mandatory Reviewer Gate swarm), let the agent make clean PR commits, share `CARGO_TARGET_DIR` for fast Rust builds, and diff against `merge-base origin/main HEAD` during manual **Auditing**.
 - **Plan-First Spec Gate (mandatory):** Every card runs **`plan-first`** — the **bridge** enforces it before each run, and the orchestrator agent never chooses plan vs implement. While plan-first is active the agent explores the codebase, writes a design spec, and asks numbered clarifying questions on the card without touching production code. Only an explicit approval unlocks implementation: `do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement` (the Q&A **Do it** button posts `do it`). Approval is recorded in the run journal and does **not** swap any label — `plan-first` + `orchestrator` stay attached. Bare answers like `ok`, `yes`, `sounds good`, `ship it`, or `approved` are Q&A answers, **not** approval, and never unlock implementation; the gate only reads the latest genuine user comment, so an older `do it` cannot override a newer comment. `direct` and `just-do-it` are deprecated and ignored.
-- **Orchestrator Mode (mandatory):** Every card runs its agent as a **Coordinator** that delegates coding, debugging, and review to subagents (`Agent` in Claude Code; `swarm` / `invoke_subagent` in Agy; the `subagent` tool with its `general` / `explore` subagents in OpenCode) instead of editing production code directly. The orchestrator **never edits files itself — no production code, tests, docs, config, or commits.** It fans out adaptively: 2-4 parallel implementation children when the task spans 3+ files or 2+ modules and has at least two independent workstreams, but a single child for small (1-2 file) or tightly coupled tasks. It partitions work with one writer per file, reserves shared/hot files for a dedicated integrator child that also makes the commit (the orchestrator stays non-editing), and gates the result through one aggregated read-only reviewer pass (per-workstream verdicts plus one aggregate verdict, max two fix rounds). If subagents are unavailable or fail to start, the orchestrator stops and reports the task as blocked (`NEEDS_INPUT`) with the exact gap; it never edits directly as a fallback. This helps wall-clock time on independent modules but not on small or tightly coupled changes. `direct` / `just-do-it` are deprecated and ignored — they no longer change the mode or turn the orchestrator off. On `agy`, orchestrator mode automatically switches to `gemini-pro-orchestrator-neon` by default (override or set for `claude` via `KB_ORCHESTRATOR_MODEL` in `~/.config/kb-agent/config.toml`).
-- **Reviewer Subagent Model (`KB_REVIEWER_MODEL`):** The **Settings** page exposes a read-only reviewer picker (all providers). OpenCode pins a dedicated `reviewer` subagent and falls back to `KB_WORKER_MODEL` when unset. Claude Code defines the reviewer natively via its `--agents` CLI flag; Agy passes the reviewer model as a prompt hint only (no dedicated subagent definition). The reviewer verifies diffs and test results inside normal task turns — unlike the **Auditor**, which is a separate, manually triggered whole-run audit from the **Auditing** column.
-- **Long Runs & Skills:** Default `KB_RUN_TIMEOUT=3600` (60 min) with slash-commands/skills enabled by default so heavy Rust builds, ephemeral Docker Postgres integration tests, and multi-agent swarm reviews finish cleanly.
+- **Orchestrator Mode (mandatory):** Every card runs its agent as a **Coordinator** that delegates coding, debugging, and review to subagents (`Agent` in Claude Code; `swarm` / `invoke_subagent` in Agy; the `subagent` tool with its `general` / `explore` subagents in OpenCode) instead of editing production code directly. The orchestrator **never edits files itself — no production code, tests, docs, config, or commits.** It fans out adaptively: 2-4 parallel implementation children when the task spans 3+ files or 2+ modules and has at least two independent workstreams, but a single child for small (1-2 file) or tightly coupled tasks. It partitions work with one writer per file, reserves shared/hot files for a dedicated integrator child that also makes the commit (the orchestrator stays non-editing), and gates the result through one aggregated read-only reviewer pass (per-workstream verdicts plus one aggregate verdict, max two fix rounds). If subagents are unavailable or fail to start, the orchestrator stops and reports the task as blocked (`NEEDS_INPUT`) with the exact gap; it never edits directly as a fallback. This helps wall-clock time on independent modules but not on small or tightly coupled changes. `direct` / `just-do-it` are deprecated and ignored — they no longer change the mode or turn the orchestrator off. On `agy`, orchestrator mode automatically switches to `gemini-pro-orchestrator-neon` by default (override or set for `claude` via `BELPHEGOR_ORCHESTRATOR_MODEL` in `~/.config/kb-agent/config.toml`).
+- **Reviewer Subagent Model (`BELPHEGOR_REVIEWER_MODEL`):** The **Settings** page exposes a read-only reviewer picker (all providers). OpenCode pins a dedicated `reviewer` subagent and falls back to `BELPHEGOR_WORKER_MODEL` when unset. Claude Code defines the reviewer natively via its `--agents` CLI flag; Agy passes the reviewer model as a prompt hint only (no dedicated subagent definition). The reviewer verifies diffs and test results inside normal task turns — unlike the **Auditor**, which is a separate, manually triggered whole-run audit from the **Auditing** column.
+- **Long Runs & Skills:** Default `BELPHEGOR_RUN_TIMEOUT=3600` (60 min) with slash-commands/skills enabled by default so heavy Rust builds, ephemeral Docker Postgres integration tests, and multi-agent swarm reviews finish cleanly.
 - **Explicit Access Grants:** The agent never gets `gh`, AWS, or Azure credentials by default. It requests them with `ACCESS_REQUEST: <items>`, and the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served on `http://localhost:8787/access?...`. Approving attaches `access:<item>` and injects credentials for the run (`aws-elevated:*` is removed after one run).
 - **Board as Source of Truth:** On startup and every 60 seconds, the bridge reconciles all `agy`-labelled cards, recovers interrupted placeholders, and catches any comments posted while offline.
 - **Auto-Reload & Graceful Stop:** Editing `VERSION`, `bridge.py`, `ui.py`, `report_ui.py`, `settings_schema.py`, `version.py`, `kb_agent/**/*.py`, `providers/*.py`, `tools/*.py`, `console/**/*.py`, `report/*.py`, or `ui_backend/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
@@ -140,7 +147,8 @@ kb-agent/
 ├── run.sh                    # Standalone runner (alternative to systemd)
 ├── install.sh                # Idempotent fresh-install bootstrap
 ├── migrate.sh                # Upgrade an existing kanban-bridge install
-├── migrate_env.py            # Env-file rewriter used by migrate.sh
+├── migrate_env.py            # Env-file rewriter used by migrate.sh (BRIDGE_* -> KB_*)
+├── migrate_env_prefix.py     # Env-file rewriter used by migrate.sh (KB_* -> BELPHEGOR_*)
 ├── migrate_to_toml.py        # Explicit env -> config.toml converter (install/migrate)
 ├── config.py                 # TOML config loader/writer (secrets, flat env view)
 ├── config.example.toml       # Sectioned template for ~/.config/kb-agent/config.toml
@@ -155,7 +163,7 @@ kb-agent/
 ### Prerequisites
 - Linux (tested on EndeavourOS / Arch with COSMIC desktop)
 - `docker` + `docker compose`, `uv`, `agy` (authenticated), `git`, `python3 (3.11+)`, `openssl`, `notify-send`
-- Optional CLIs for approved access grants: `gh`, `aws`, `az`. Each access tool lives in `tools/<name>.py`; set `KB_TOOLS` in `~/.config/kb-agent/config.toml` to limit which ones this machine offers (unset = all available).
+- Optional CLIs for approved access grants: `gh`, `aws`, `az`. Each access tool lives in `tools/<name>.py`; set `BELPHEGOR_TOOLS` in `~/.config/kb-agent/config.toml` to limit which ones this machine offers (unset = all available).
 
 ### Step 1 — Rootless Docker Host Loopback (if using Rootless Docker)
 On rootless Docker (`rootlesskit`), `planka` runs with `network_mode: host` (bound strictly to `HOST=127.0.0.1` and `PORT=3000`) so it can POST webhooks to `http://127.0.0.1:8787/planka` reliably even offline or across Wi-Fi changes.
@@ -213,14 +221,14 @@ safety guardrails) plus `scripts/kb-agent.py` (the board CLI that reads `PLANKA_
 `kanban-bridge` links.
 
 Containerized Claude mounts this repo's `skills/` directory as a single read-only bind.
-`KB_SKILLS_DIR` is an explicit override: point it at another skills directory (for example
+`BELPHEGOR_SKILLS_DIR` is an explicit override: point it at another skills directory (for example
 a merged directory that adds project-specific skills next to `kb-agent`) and that directory
 is mounted instead:
 
 ```bash
 mkdir -p ~/workspace/kb-agent/skills-merged
 ln -sfn ~/workspace/kb-agent/skills/kb-agent ~/workspace/kb-agent/skills-merged/kb-agent
-# KB_SKILLS_DIR=~/workspace/kb-agent/skills-merged
+# BELPHEGOR_SKILLS_DIR=~/workspace/kb-agent/skills-merged
 ```
 
 ### Step 4 — Start the Bridge (starts & provisions Planka)
@@ -245,7 +253,7 @@ cd ~/workspace/kb-agent
 ```
 
 Flags: `--dry-run` (preview), `--no-start` (install/enable but don't start), `--build-image`
-(also build the `kb-agent:latest` image with `KB_CONTAINER_CLI`).
+(also build the `kb-agent:latest` image with `BELPHEGOR_CONTAINER_CLI`).
 
 What it does, in order:
 
@@ -255,8 +263,9 @@ What it does, in order:
   config files mid-migration;
 - moves `~/.config/kanban-bridge` to `~/.config/kb-agent` (or backs the old dir up with a
   timestamp when both exist, then links the old path for compatibility);
-- rewrites `~/.config/kb-agent/env` with `migrate_env.py` (`BRIDGE_*` → `KB_*`, legacy paths,
-  legacy image name → `kb-agent:latest`). This creates a mode-`600` timestamped backup next to
+- rewrites `~/.config/kb-agent/env` with `migrate_env.py` (legacy `BRIDGE_*` keys, legacy paths,
+  legacy image name → `kb-agent:latest`) and then `migrate_env_prefix.py` (`KB_*` →
+  `BELPHEGOR_*`). This creates a mode-`600` timestamped backup next to
   it whenever the rewrite changes anything (always for a legacy file):
   `~/.config/kb-agent/env.bak.<timestamp>`;
 - converts the rewritten env file into `~/.config/kb-agent/config.toml` with
@@ -310,7 +319,7 @@ migration; `migrate.sh` rewrites the legacy env file and converts it to `config.
   Behind corporate TLS inspection (e.g. Netskope/Zscaler), place your PEM CA bundle at `~/workspace/kb-agent/agent/ca-bundle.pem` (gitignored) before building `kb-agent:latest`.
 
 ### Versioning
-The root `VERSION` file is the intentional semver base and the only version file you edit. At runtime `version.py` appends git-derived build metadata — `0.1.0+build.<commit-count>.<short-sha>`, plus `.dirty` when tracked files have uncommitted changes — so the displayed version advances with every commit without rewriting `VERSION`. The value is exposed at `/health` and `/api/status`, shown in the console header, and surfaced as the read-only `KB_VERSION` setting. Set the `KB_VERSION_BUILD` **process environment variable** to `off` (also `0`/`false`/`no`) to display the plain base version; it is not a `config.toml` key because `version.py` is imported before the runtime copies config into the environment. A checkout without git (or with no commits) also falls back to the plain base. Bump the base through the CLI instead of editing by hand:
+The root `VERSION` file is the intentional semver base and the only version file you edit. At runtime `version.py` appends git-derived build metadata — `0.1.0+build.<commit-count>.<short-sha>`, plus `.dirty` when tracked files have uncommitted changes — so the displayed version advances with every commit without rewriting `VERSION`. The value is exposed at `/health` and `/api/status`, shown in the console header, and surfaced as the read-only `BELPHEGOR_VERSION` setting. Set the `BELPHEGOR_VERSION_BUILD` **process environment variable** to `off` (also `0`/`false`/`no`) to display the plain base version; it is not a `config.toml` key because `version.py` is imported before the runtime copies config into the environment. A checkout without git (or with no commits) also falls back to the plain base. Bump the base through the CLI instead of editing by hand:
 
 ```bash
 python3 bump_version.py patch|minor|major   # 0.1.0 -> 0.1.1 / 0.2.0 / 1.0.0
@@ -333,7 +342,7 @@ State lives in four places:
 
 ---
 
-## Using Claude Code (`KB_AGENT_PROVIDER=claude`)
+## Using Claude Code (`BELPHEGOR_AGENT_PROVIDER=claude`)
 
 You can run the exact same Planka board, `/setup` intake, `plan-first` gate, git worktrees, and manual auditing with **Claude Code** instead of `agy`:
 
@@ -370,7 +379,7 @@ Containers never see your real `CLAUDE_OAUTH_TOKEN`; each run receives a per-run
    curl -sf http://127.0.0.1:8787/health   # -> {"ok": true, "board": "planka", "agent": "claude"}
    ```
 
-### Option B — Host Claude CLI (`KB_CLAUDE_MODE=host`)
+### Option B — Host Claude CLI (`BELPHEGOR_CLAUDE_MODE=host`)
 Skip Docker and the auth proxy when cards need local toolchains (e.g. Rust/Cargo or rootless Docker integration tests):
 ```toml
 [runtime]
@@ -386,7 +395,7 @@ Uses your local `claude` CLI login directly in `cwd` (stripping all bridge secre
 ## Core skills (default on)
 
 The core skill pack ships in-tree under `skills/` (`kb-agent`, `kb-investigation`,
-`kb-verification`, `kb-diagram`). `KB_SKILLS` is the single switch:
+`kb-verification`, `kb-diagram`). `BELPHEGOR_SKILLS` is the single switch:
 
 ```toml
 [skills]
