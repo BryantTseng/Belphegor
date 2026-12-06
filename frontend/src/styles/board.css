@@ -239,6 +239,20 @@ body[data-page="kanban"] main {
   color: var(--accent);
   border-color: rgba(88, 166, 255, 0.35);
 }
+.kb-board-dot-needs {
+  background: var(--kb-idle);
+}
+.kb-board-count-needs {
+  color: var(--kb-idle);
+  border-color: rgba(210, 153, 34, 0.35);
+}
+.kb-board-row-active .kb-board-dot-needs {
+  background: var(--kb-idle);
+}
+.kb-board-row-active .kb-board-count-needs {
+  color: var(--kb-idle);
+  border-color: rgba(210, 153, 34, 0.35);
+}
 .kb-sidebar-link {
   display: flex;
   align-items: center;
@@ -454,6 +468,12 @@ body[data-page="kanban"] main {
   justify-content: center;
   padding: 7px 9px;
 }
+.kb-sound-toggle {
+  color: var(--muted);
+}
+.kb-sound-toggle.kb-sound-on {
+  color: var(--accent);
+}
 .kb-new-card {
   display: inline-flex;
   align-items: center;
@@ -549,6 +569,51 @@ body[data-page="kanban"] main {
 .kb-btn-sm {
   padding: 4px 8px;
   font-size: 0.76rem;
+}
+/* Drawer "📊 Report" action: intentionally louder than the ghost controls so a
+ * saved report is obvious without hijacking the default Comments tab. */
+.kb-report-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: #1f6feb;
+  border: 1px solid #58a6ff;
+  color: #fff;
+  font-weight: 700;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.kb-report-btn:hover:not(:disabled) {
+  background: #2f81f7;
+  border-color: #79c0ff;
+  color: #fff;
+}
+.kb-report-btn:focus-visible {
+  outline: 2px solid #79c0ff;
+  outline-offset: 2px;
+}
+.kb-report-state {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  background: rgba(0, 0, 0, 0.22);
+  color: #fff;
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+.kb-report-state[data-status="NEEDS_INPUT"] {
+  background: rgba(240, 180, 60, 0.24);
+  border-color: rgba(255, 205, 120, 0.75);
+  color: #ffe3ac;
+}
+.kb-report-state[data-status="DONE"] {
+  background: rgba(63, 185, 80, 0.28);
+  border-color: rgba(126, 231, 143, 0.75);
+  color: #c7f8cf;
 }
 .kb-board input,
 .kb-board select,
@@ -1365,6 +1430,9 @@ body[data-page="kanban"] main {
 .kb-description-editor {
   display: grid;
   gap: 8px;
+  /* Reserve the drag affordance border so highlighting never shifts layout. */
+  border: 1px solid transparent;
+  border-radius: 10px;
 }
 .kb-description-editor textarea {
   width: 100%;
@@ -1380,6 +1448,17 @@ body[data-page="kanban"] main {
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
+}
+.kb-description-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-right: auto;
+}
+.kb-description-dragging {
+  border-color: var(--accent);
+  background: rgba(56, 139, 253, 0.08);
 }
 .kb-description-actions .kb-muted {
   margin-right: auto;
@@ -1526,6 +1605,21 @@ body[data-page="kanban"] main {
 }
 .kb-upload-status {
   color: var(--muted);
+}
+.kb-upload-remove {
+  flex: 0 0 auto;
+  padding: 2px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.kb-upload-remove:hover {
+  background: var(--border);
+  color: var(--text);
 }
 .kb-comment-list {
   list-style: none;
@@ -3060,6 +3154,30 @@ body[data-page="kanban"] main {
 .kb-report-attachments h3 {
   font-size: 0.9rem;
   margin: 0 0 8px;
+}
+.kb-report-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.kb-report-section-head h3 {
+  margin: 0;
+}
+.kb-report-section-head .kb-btn {
+  padding: 2px 8px;
+  font-size: 0.74rem;
+}
+.kb-report-link-list {
+  margin: 8px 0 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+  word-break: break-word;
+}
+.kb-report-link-list a {
+  color: var(--accent);
 }
 .kb-report-attachment-grid {
   display: grid;

@@ -34,14 +34,21 @@ import { EmptyState, ErrorNotice, Skeleton } from "./components/Shared";
 import { CardDrawer } from "./CardDrawer";
 import { moveCardInList, planDrop, resolveDropTarget } from "./dragMove";
 import { isSyntheticLabel, selectableLabels } from "./labels";
-import { useBoardPan, useHashCardId } from "./hooks";
+import type { SelectedLabelPayload } from "./labels";
+import { useBoardPan, useHashCardId, useNeedActionAlert } from "./hooks";
+import { playNeedActionChime } from "./sound";
 import {
+  buildNeedsByBoard,
   cardRef,
+  insertMarkdownAt,
   isActiveHighLevel,
   isNeedsActionColumn,
   readBoardPref,
+  readSoundPref,
   setCardHash,
+  uploadMarkdown,
   writeBoardPref,
+  writeSoundPref,
 } from "./utils";
 
 function boardHasActive(board: BoardData | undefined): boolean {
@@ -86,11 +93,20 @@ export function BoardPage() {
   const dragSnapshotRef: MutableRefObject<BoardData | null> = useRef<BoardData | null>(null);
   const [newCard, setNewCard] = useState<{ open: boolean; listId?: string }>({ open: false });
   const [newCardError, setNewCardError] = useState<unknown>(null);
+  const [createUploading, setCreateUploading] = useState(false);
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
+  const [soundOn, setSoundOn] = useState(readSoundPref);
 
   const notify = (text: string, error = false) => {
     setToast({ text, error });
     window.setTimeout(() => setToast(null), 3200);
+  };
+
+  const toggleSound = () => {
+    const next = !soundOn;
+    setSoundOn(next);
+    writeSoundPref(next);
+    if (next) playNeedActionChime();
   };
 
   const boardsQuery = useQuery({
@@ -126,6 +142,7 @@ export function BoardPage() {
       if (dragBusy) return false;
       return boardHasActive(query.state.data) ? 2_000 : 15_000;
     },
+    refetchIntervalInBackground: true,
   });
 
   // Sidebar liveness: each non-active board gets a light poll so its live dot
@@ -138,10 +155,28 @@ export function BoardPage() {
         queryFn: ({ signal }: { signal: AbortSignal }) => getBoard(summary.id, signal),
         staleTime: 30_000,
         refetchInterval: 30_000,
+        refetchIntervalInBackground: true,
       })),
   });
 
   const board = boardQuery.data;
+
+  // Snapshot the current board plus every sidebar board already loaded so a
+  // needs-action arrival on any of them can ring.
+  const alertBoards = useMemo(() => {
+    const list: Array<{ id: string; cards: ReadonlyArray<Card> }> = [];
+    if (board) list.push({ id: board.id, cards: board.cards });
+    for (const query of livenessQueries) {
+      if (query.data) list.push({ id: query.data.id, cards: query.data.cards });
+    }
+    return list;
+  }, [board, livenessQueries]);
+
+  const { suppress } = useNeedActionAlert({
+    boards: alertBoards,
+    enabled: soundOn,
+    pausedBoardId: dragBusy ? effectiveBoardId : null,
+  });
 
   const liveBoardIds = useMemo(() => {
     const ids = new Set<string>();
@@ -151,6 +186,11 @@ export function BoardPage() {
     }
     return ids;
   }, [board, effectiveBoardId, livenessQueries]);
+
+  const needsByBoard = useMemo(
+    () => buildNeedsByBoard([board, ...livenessQueries.map((query) => query.data)]),
+    [board, livenessQueries],
+  );
 
   const selectBoard = (id: string) => {
     if (id !== effectiveBoardId) setCardHash(null);
@@ -226,6 +266,7 @@ export function BoardPage() {
     onSuccess: (response) => {
       setNewCard({ open: false });
       setNewCardError(null);
+      if (isNeedsActionColumn(response.card.list_name)) suppress(response.card.id);
       if (effectiveBoardId) void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
       notify("Card created");
       setCardHash(response.card.id);
@@ -281,6 +322,106 @@ export function BoardPage() {
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
+
+  /**
+   * Create the card first, then upload any queued files sequentially and
+   * persist their Markdown in one description update. A failed upload keeps
+   * the new card and reports via the toast (the card-created toast already
+   * fired from the mutation's `onSuccess`).
+   */
+  const submitNewCard = async (input: {
+    title: string;
+    description: string;
+    listId: string;
+    labels: SelectedLabelPayload[];
+    files: File[];
+  }) => {
+    if (!effectiveBoardId) return;
+    setNewCardError(null);
+
+    let created: CardResponse;
+    try {
+      created = await createMutation.mutateAsync({
+        board_id: effectiveBoardId,
+        list_id: input.listId,
+        title: input.title,
+        description: input.description,
+        labels: input.labels,
+      });
+    } catch {
+      // createMutation.onError feeds `newCardError`; swallow the rejection here.
+      return;
+    }
+
+    const cardId = created.card.id;
+    if (input.files.length === 0) return;
+
+    // Seed the open drawer so the appended image Markdown shows immediately.
+    const seedCard = (updated: CardResponse) => {
+      queryClient.setQueryData<CardResponse>(queryKeys.card(cardId), (previous) => {
+        const card = {
+          ...(previous?.card ?? updated.card),
+          ...updated.card,
+          workspace: previous?.card.workspace ?? updated.workspace ?? null,
+        };
+        return {
+          ...(previous ?? {}),
+          card,
+          runs: updated.runs ?? previous?.runs,
+          workspace: updated.workspace ?? previous?.workspace ?? null,
+        };
+      });
+    };
+
+    setCreateUploading(true);
+    // Kept outside the try so a partial failure can still persist the
+    // attachments that already uploaded.
+    let nextDescription = input.description;
+    let uploadedAny = false;
+    try {
+      for (const file of input.files) {
+        const response = await uploadAttachment(cardId, file);
+        nextDescription = insertMarkdownAt(
+          nextDescription,
+          uploadMarkdown({
+            ...response.attachment,
+            is_image: response.attachment.is_image ?? false,
+          }),
+          nextDescription.length,
+        ).value;
+        uploadedAny = true;
+      }
+      const updated = await updateCard({ card_id: cardId, description: nextDescription });
+      seedCard(updated);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.card(cardId) });
+      if (effectiveBoardId) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+      }
+    } catch (error) {
+      // A later upload or the final persist failed after earlier uploads
+      // succeeded. Best-effort persist the accumulated description so those
+      // attachments stay linked, wrapped so it never masks the original error.
+      if (uploadedAny) {
+        try {
+          const updated = await updateCard({ card_id: cardId, description: nextDescription });
+          seedCard(updated);
+        } catch {
+          // Ignore: the card is already created; report the original failure.
+        }
+      }
+      // Uploaded attachments still belong to the card even if the description
+      // update failed, so refresh the drawer before stopping.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.card(cardId) });
+      notify(
+        `Card created, but image upload failed: ${
+          error instanceof Error ? error.message : "unknown error"
+        }`,
+        true,
+      );
+    } finally {
+      setCreateUploading(false);
+    }
+  };
 
   const cardMap = useMemo(() => {
     const map = new Map<string, Card>();
@@ -513,6 +654,7 @@ export function BoardPage() {
         activeBoardId={effectiveBoardId}
         activeBoardCardCount={board ? counts.total : undefined}
         liveBoardIds={liveBoardIds}
+        needsByBoard={needsByBoard}
         statusFilter={statusFilter}
         totalCount={counts.total}
         activeCount={counts.active}
@@ -540,6 +682,8 @@ export function BoardPage() {
           onStatusFilterChange={setStatusFilter}
           canCreate={!!effectiveBoardId}
           refreshing={boardsQuery.isFetching || boardQuery.isFetching}
+          soundOn={soundOn}
+          onToggleSound={toggleSound}
           onNewCard={() => setNewCard({ open: true, listId: columns[0]?.id })}
           onRefresh={() => {
             void boardsQuery.refetch();
@@ -596,7 +740,11 @@ export function BoardPage() {
             cards={filteredCards}
             movePending={moveMutation.isPending}
             onOpenCard={setCardHash}
-            onMove={(cardId, listId) => moveMutation.mutate({ cardId, listId })}
+            onMove={(cardId, listId) => {
+              const name = columns.find((column) => column.id === listId)?.name;
+              if (isNeedsActionColumn(name)) suppress(cardId);
+              moveMutation.mutate({ cardId, listId });
+            }}
           />
         )}
       </div>
@@ -607,22 +755,13 @@ export function BoardPage() {
         initialListId={newCard.listId}
         labels={labels}
         triggerLabel={board?.trigger_label}
-        pending={createMutation.isPending}
+        pending={createMutation.isPending || createUploading}
         error={newCardError}
         onClose={() => {
           setNewCard({ open: false });
           setNewCardError(null);
         }}
-        onCreate={({ title, description, listId, labels: selectedLabels }) => {
-          if (!effectiveBoardId) return;
-          createMutation.mutate({
-            board_id: effectiveBoardId,
-            list_id: listId,
-            title,
-            description,
-            labels: selectedLabels,
-          });
-        }}
+        onCreate={submitNewCard}
       />
 
       {hashCardId ? (
@@ -631,7 +770,11 @@ export function BoardPage() {
           columns={columns}
           boardId={effectiveBoardId}
           onClose={() => setCardHash(null)}
-          onMove={(cardId, listId) => moveMutation.mutate({ cardId, listId })}
+          onMove={(cardId, listId) => {
+            const name = columns.find((column) => column.id === listId)?.name;
+            if (isNeedsActionColumn(name)) suppress(cardId);
+            moveMutation.mutate({ cardId, listId });
+          }}
           movePending={moveMutation.isPending}
           onComment={(cardId, text) => commentMutation.mutateAsync({ cardId, text })}
           commentPending={commentMutation.isPending}

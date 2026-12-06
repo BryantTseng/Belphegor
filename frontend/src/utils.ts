@@ -22,6 +22,34 @@ export function isNeedsActionColumn(columnName: string | null | undefined): bool
   return NEEDS_ACTION_RE.test(columnName ?? "");
 }
 
+/** Minimal board shape the sidebar needs to count cards awaiting action. */
+export interface BoardNeedsSource {
+  id: string;
+  cards: ReadonlyArray<Pick<Card, "list_name">>;
+}
+
+/** Count cards sitting in a "needs action" column. */
+export function needsActionCount(cards: ReadonlyArray<Pick<Card, "list_name">>): number {
+  let total = 0;
+  for (const card of cards) {
+    if (isNeedsActionColumn(card.list_name)) total += 1;
+  }
+  return total;
+}
+
+/** Per-board needs-action counts; boards with none are omitted. */
+export function buildNeedsByBoard(
+  boards: ReadonlyArray<BoardNeedsSource | null | undefined>,
+): Map<string, number> {
+  const needs = new Map<string, number>();
+  for (const board of boards) {
+    if (!board) continue;
+    const count = needsActionCount(board.cards);
+    if (count > 0) needs.set(board.id, count);
+  }
+  return needs;
+}
+
 function numericIndex(index: Card["index"]): number | null {
   if (typeof index === "number") return Number.isFinite(index) ? index : null;
   if (typeof index === "string" && index.trim()) {
@@ -397,6 +425,67 @@ export function attachmentThumbUrl(raw: string | null | undefined): string | nul
   return `${base}${separator}inline=1${hash}`;
 }
 
+/** The attachment fields needed to build Markdown for an upload. */
+export interface AttachmentMarkdownInput {
+  id: string;
+  name: string;
+  is_image: boolean;
+}
+
+/**
+ * Markdown that links a freshly uploaded attachment. Images render inline via
+ * `inline=1`; everything else links to the download endpoint.
+ */
+export function uploadMarkdown(attachment: AttachmentMarkdownInput): string {
+  // Markdown labels can't escape brackets reliably; flatten them instead.
+  const name = attachment.name.replace(/[[\]]/g, "_").trim() || "attachment";
+  const id = encodeURIComponent(attachment.id);
+  return attachment.is_image
+    ? `![${name}](/api/kanban/attachment?id=${id}&inline=1)`
+    : `[${name}](/api/kanban/attachment?id=${id})`;
+}
+
+/**
+ * Files offered by a paste or drop. `files` is the fast path; some browsers
+ * only populate `items` (e.g. a screenshot copied from an app), so fall back
+ * to file-kind items when the list is empty.
+ */
+export function collectClipboardFiles(clipboard: DataTransfer | null): File[] {
+  if (!clipboard) return [];
+  const files = Array.from(clipboard.files ?? []);
+  if (files.length > 0) return files;
+  for (const item of Array.from(clipboard.items ?? [])) {
+    if (item.kind !== "file") continue;
+    const file = item.getAsFile();
+    if (file) files.push(file);
+  }
+  return files;
+}
+
+/** Drag events only carry the `Files` type when the OS is dragging files. */
+export function isFileDrag(types: readonly string[] | undefined): boolean {
+  return Array.from(types ?? []).includes("Files");
+}
+
+/**
+ * Insert `markdown` over `[start, end)`, padding with newlines when the
+ * adjoining text lacks one so uploaded blocks stay on their own lines. Returns
+ * the new value plus the caret position just after the inserted text.
+ */
+export function insertMarkdownAt(
+  value: string,
+  markdown: string,
+  start: number,
+  end: number = start,
+): { value: string; caret: number } {
+  const before = value.slice(0, start);
+  const after = value.slice(end);
+  const lead = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
+  const trail = after.length > 0 && !after.startsWith("\n") ? "\n" : "";
+  const insert = `${lead}${markdown}${trail}`;
+  return { value: `${before}${insert}${after}`, caret: before.length + insert.length };
+}
+
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif)$/i;
 
 /**
@@ -682,6 +771,24 @@ export function readBoardPref(): string | null {
 export function writeBoardPref(boardId: string): void {
   try {
     window.localStorage.setItem("kb.kanban.board", boardId);
+  } catch {
+    // ignore storage failures (private mode)
+  }
+}
+
+const SOUND_PREF_KEY = "kb.kanban.sound";
+
+export function readSoundPref(): boolean {
+  try {
+    return window.localStorage.getItem(SOUND_PREF_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function writeSoundPref(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(SOUND_PREF_KEY, enabled ? "on" : "off");
   } catch {
     // ignore storage failures (private mode)
   }

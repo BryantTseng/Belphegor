@@ -9,7 +9,7 @@ import time
 
 from providers import Comment, Task
 
-from kb_agent import audit, jobs, kanban, notifications, runner, runtime, task_model, workspace
+from kb_agent import audit, jobs, kanban, notifications, pr_links, runner, runtime, task_model, workspace
 from kb_agent.task_model import is_placeholder
 
 log = logging.getLogger("bridge")
@@ -52,12 +52,20 @@ def recover_interrupted() -> None:
     runtime.AGENT.force_cleanup()
     for t in runtime.BOARD.list_triggered_tasks(runtime.TRIGGER_LABEL):
         interrupted_run = False
+        queued_markers: list[Comment] = []
+        queued_audit = False
         for c in runtime.BOARD.get_comments(t.id):
             if not (runtime.BOARD.is_from_bot(c) and is_placeholder(c)):
                 continue
-            if "Queued" in c.body_text:
-                runtime.BOARD.delete_comment(t.id, c.id)
-            elif "Audit" in c.body_text:
+            body = c.body_text or ""
+            if "Queued" in body:
+                # Keep the marker's intent: queued audits must return to
+                # Auditing, because audits are triggered positionally.
+                queued_markers.append(c)
+                if "audit" in body.lower():
+                    queued_audit = True
+                continue
+            if "Audit" in body:
                 runtime.BOARD.edit_comment(t.id, c.id, "⚠️ _Audit interrupted (bridge restarted)._")
             else:
                 runtime.BOARD.edit_comment(
@@ -66,6 +74,65 @@ def recover_interrupted() -> None:
                     "⚠️ _Interrupted: the bridge restarted during this run. Comment to continue._",
                 )
                 interrupted_run = True
+
+        def _delete_queued_markers() -> None:
+            for marker in queued_markers:
+                try:
+                    runtime.BOARD.delete_comment(t.id, marker.id)
+                except Exception:  # noqa: BLE001 - recovery continues for other cards
+                    log.warning("task %s: deleting queued marker failed", t.id, exc_info=True)
+
+        bucket = runtime.BOARD.current_bucket(t)
+        if queued_markers and runtime.BUCKET_QUEUE and bucket == runtime.BUCKET_QUEUE:
+            target = runtime.BUCKET_AUDITING if queued_audit else "to-do"
+            kind = "audit" if queued_audit else "run/plan"
+            routed = False
+            try:
+                routed = bool(kanban.move_to(t, target))
+            except Exception:  # noqa: BLE001 - recovery continues for other cards
+                log.warning(
+                    "task %s: returning queued card to %s failed", t.id, target, exc_info=True
+                )
+            if routed:
+                log.info("task %s: queued %s returned to %s after restart", t.id, kind, target)
+                _delete_queued_markers()
+            else:
+                # Keep the markers so the next restart can retry the route.
+                log.warning(
+                    "task %s: could not route queued %s to %s; retaining marker",
+                    t.id,
+                    kind,
+                    target,
+                )
+                notifications.notify(
+                    t,
+                    "⚠️ Queued card could not be routed",
+                    f"This card was queued when the bridge restarted and could not be moved to "
+                    f"{target}; it will be retried on the next restart.",
+                )
+        elif queued_markers:
+            # Shutdown landed before the Queue move; the card never left its
+            # column, so just drop the markers and leave it in place.
+            _delete_queued_markers()
+        elif runtime.BUCKET_QUEUE and bucket == runtime.BUCKET_QUEUE:
+            # Queue is transient: without a marker the run type is unknown, so
+            # ask the user to re-drag instead of silently dropping the intent.
+            try:
+                kanban.move_to(t, runtime.BUCKET_NEEDS_ACTION)
+            except Exception:  # noqa: BLE001 - recovery continues for other cards
+                log.warning(
+                    "task %s: moving unmarked queued card to Need Action failed",
+                    t.id,
+                    exc_info=True,
+                )
+            notifications.notify(
+                t,
+                "⚠️ Queued card needs attention",
+                "This card was queued when the bridge restarted and its run type is unknown; "
+                "re-drag it to the column you want.",
+            )
+            log.info("task %s: unmarked queued card returned to Need Action", t.id)
+
         if interrupted_run and not t.done:
             kanban.move_to(t, runtime.BUCKET_NEEDS_ACTION)
             notifications.notify(
@@ -94,6 +161,23 @@ def needs_work(task: Task) -> bool:
     return _wants_audit(task)
 
 
+def sync_late_pr_links(tasks: list[Task], *, interval: int | None = None) -> dict:
+    """Throttled pickup of late/manual PRs for active cards (never raises).
+
+    ``interval`` overrides ``pr_links.PR_SYNC_INTERVAL`` /
+    ``KB_PR_SYNC_INTERVAL`` when an integrator needs to tune cadence.
+    """
+    try:
+        return pr_links.sync_stale_pr_links(
+            tasks,
+            interval=interval,
+            bucket_of=runtime.BOARD.current_bucket,
+        )
+    except Exception:
+        log.warning("late PR link sync failed", exc_info=True)
+        return {}
+
+
 def reconcile_loop() -> None:
     try:
         recover_interrupted()
@@ -103,10 +187,12 @@ def reconcile_loop() -> None:
     while not runtime.SHUTDOWN.is_set():
         try:
             runtime.BOARD.ensure_setup()
-            for t in runtime.BOARD.list_triggered_tasks(runtime.TRIGGER_LABEL):
+            tasks = runtime.BOARD.list_triggered_tasks(runtime.TRIGGER_LABEL)
+            for t in tasks:
                 if not jobs.is_busy(t.id) and needs_work(t):
                     log.info("task %s: picked up by reconcile", t.id)
                     jobs.enqueue(t.id)
+            sync_late_pr_links(tasks)
         except Exception:
             log.exception("reconcile failed")
         runtime.SHUTDOWN.wait(runtime.BOARD.reconcile_interval)

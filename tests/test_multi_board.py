@@ -519,7 +519,7 @@ class TestBoardsOverviewAndPlankaListBoards(unittest.TestCase):
         self.assertEqual(ov["boards"][1]["repos"], ["clerk"])
         self.assertEqual(
             ov["boards"][1]["missing_columns"],
-            ["Planning", "Need Action", "Auditing", "Flagged"],
+            ["Queue", "Planning", "Need Action", "Auditing", "Flagged"],
         )
         self.assertEqual(
             ov["unlinked_repos"],

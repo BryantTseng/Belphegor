@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEventHandler } from "react";
+import { diffNeedsActionBoards } from "./needActionAlert";
 import { canStartBoardPan, exceedsPanThreshold } from "./pan";
+import { installAudioUnlock, playNeedActionChime } from "./sound";
+import type { Card } from "./types";
 import { readCardHash } from "./utils";
 
 /** Deep link <-> drawer state. Listens to both pushState-ish changes and hashchange. */
@@ -183,4 +186,78 @@ export function useBoardPan(): {
   }, []);
 
   return { onPointerDown, panning };
+}
+
+/** Ignore arrivals caused by the user's own list/drawer move or card create. */
+const SELF_MOVE_SUPPRESS_MS = 15_000;
+/** Coalesce a burst of arrivals into a single chime. */
+const MIN_CHIME_GAP_MS = 3_000;
+
+export interface NeedActionAlertParams {
+  boards: ReadonlyArray<{ id: string; cards: ReadonlyArray<Card> }>;
+  enabled: boolean;
+  pausedBoardId?: string | null;
+}
+
+/**
+ * Chime once when a card enters a needs-action column on any polled board.
+ *
+ * The baseline advances on every pass (including cold starts, muted spells and
+ * paused boards), so resuming never replays arrivals that happened while the
+ * alert was off. `suppress` marks a card the user just moved/created themselves
+ * so the next poll for it stays silent.
+ */
+export function useNeedActionAlert(
+  params: NeedActionAlertParams,
+): { suppress: (cardId: string) => void } {
+  const baselineRef = useRef<Map<string, Set<string>>>(new Map());
+  const suppressedRef = useRef<Map<string, number>>(new Map());
+  const lastChimeRef = useRef(0);
+
+  const suppress = useCallback((cardId: string) => {
+    suppressedRef.current.set(cardId, Date.now() + SELF_MOVE_SUPPRESS_MS);
+  }, []);
+
+  // Arm WebAudio on the first user gesture; the chime itself is deferred until
+  // a poll observes a real arrival.
+  useEffect(() => installAudioUnlock(), []);
+
+  useEffect(() => {
+    if (params.boards.length === 0) return;
+
+    const { entered, next } = diffNeedsActionBoards(baselineRef.current, params.boards);
+    // Advance before any early return: a cold start, a muted pass or a paused
+    // board records current membership instead of replaying it later.
+    baselineRef.current = next;
+
+    const now = Date.now();
+
+    // Drop expired self-move windows exactly once; still-active ones are only
+    // consumed when their card actually arrives.
+    for (const [cardId, expiry] of suppressedRef.current) {
+      if (expiry <= now) suppressedRef.current.delete(cardId);
+    }
+
+    const candidates: string[] = [];
+    for (const board of entered) {
+      if (board.boardId === params.pausedBoardId) continue;
+      for (const cardId of board.cardIds) {
+        const expiry = suppressedRef.current.get(cardId);
+        if (expiry !== undefined) {
+          suppressedRef.current.delete(cardId);
+          if (expiry > now) continue;
+        }
+        candidates.push(cardId);
+      }
+    }
+
+    if (candidates.length === 0) return;
+    if (!params.enabled) return;
+    if (now - lastChimeRef.current < MIN_CHIME_GAP_MS) return;
+
+    lastChimeRef.current = now;
+    playNeedActionChime();
+  }, [params.boards, params.enabled, params.pausedBoardId]);
+
+  return { suppress };
 }

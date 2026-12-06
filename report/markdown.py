@@ -45,32 +45,12 @@ def ensure_balanced_fences(text: str) -> str:
     return text
 
 
-_TLDR_LINE_RE = re.compile(
-    r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*TL;DR\s*(?:\*\*|__)?\s*:?\s*(?P<inline>.*)$",
-    re.I,
-)
 _FALLBACK_TLDR = "See the full report for details."
 
 
 def _collapse_whitespace(text: str) -> str:
     """Collapse arbitrary whitespace (including newlines) into single spaces."""
     return re.sub(r"\s+", " ", text).strip()
-
-
-def _strip_markdown_wrappers(text: str) -> str:
-    """Strip leading blockquote/heading/emphasis wrappers from a summary line."""
-    s = text.strip()
-    while s.startswith(">"):
-        s = s[1:].lstrip()
-    s = re.sub(r"^#{1,6}\s*", "", s)
-    s = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", s)
-    for _ in range(4):
-        before = s
-        s = s.strip()
-        s = s.strip("*_`").strip()
-        if s == before:
-            break
-    return s
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -81,45 +61,156 @@ def _truncate(text: str, limit: int) -> str:
     return text[: limit - 1].rstrip() + "…"
 
 
-def _extract_tldr(reply: str, limit: int = 320) -> str:
-    """Return a compact TL;DR paragraph from an agent reply.
+# ---------- pull requests / follow-ups (report metadata extras) ----------
 
-    Prefers the paragraph after a ``## TL;DR`` line; otherwise the first
-    non-empty paragraph. Wrappers are stripped, whitespace collapsed, and the
-    result truncated with an ellipsis. Returns ``""`` when nothing is found.
+_SAFE_HTTP_URL_RE = re.compile(r"^https?://[^/\s?#]+", re.I)
+_UNSAFE_URL_CHARS = "\x00\t\r\n"
+
+
+def safe_http_url(raw: Any) -> str | None:
+    """Return a normalized absolute ``http(s)://`` URL, or ``None``.
+
+    Report extras (PR links) are only ever rendered as anchors, so anything
+    that is not an absolute http(s) URL — ``javascript:``, ``data:``,
+    ``file:``, protocol-relative ``//host`` references, and whitespace /
+    control-character smuggled variants — is rejected outright.
     """
-    lines = reply.splitlines()
-    for idx, line in enumerate(lines):
-        m = _TLDR_LINE_RE.match(line)
-        if not m:
-            continue
-        inline = _strip_markdown_wrappers(m.group("inline"))
-        if inline:
-            return _truncate(_collapse_whitespace(inline), limit)
-        para: list[str] = []
-        for following in lines[idx + 1 :]:
-            if not following.strip():
-                if para:
-                    break
-                continue
-            para.append(following.strip())
-        text = _collapse_whitespace(_strip_markdown_wrappers(" ".join(para)))
-        if text:
-            return _truncate(text, limit)
-        break
+    candidate = str(raw or "").strip()
+    if not candidate or any(ch in candidate for ch in _UNSAFE_URL_CHARS):
+        return None
+    if not _SAFE_HTTP_URL_RE.match(candidate):
+        return None
+    return candidate
 
-    para = []
-    started = False
-    for line in lines:
-        stripped = line.strip()
-        if not stripped:
-            if started:
-                break
+
+def _link_url(item: Any) -> str | None:
+    """Extract a safe URL from a string or a ``{url|href: …}`` mapping."""
+    if isinstance(item, str):
+        return safe_http_url(item)
+    if isinstance(item, dict):
+        for key in ("url", "href"):
+            url = safe_http_url(item.get(key))
+            if url:
+                return url
+    return None
+
+
+def normalize_pr_links(raw: Any) -> list[dict[str, Any]]:
+    """Normalize stored/announced PR links into safe, de-duplicated dicts.
+
+    Accepts either bare URL strings or mappings, tolerates old reports without
+    the field, and drops every unsafe URL. Each returned dict always carries a
+    safe ``url``; optional ``label`` / ``repo`` / ``branch`` / ``title`` /
+    ``number`` / ``state`` / ``source`` / ``first_seen_at`` / ``announced``
+    fields are preserved when present.
+    """
+    if isinstance(raw, dict):
+        nested = raw.get("links")
+        raw = nested if isinstance(nested, list) else [raw]
+    elif isinstance(raw, str):
+        raw = [raw]
+    links: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw or ():
+        if isinstance(item, str):
+            item = {"url": item}
+        if not isinstance(item, dict):
             continue
-        para.append(stripped)
-        started = True
-    text = _collapse_whitespace(_strip_markdown_wrappers(" ".join(para)))
-    return _truncate(text, limit) if text else ""
+        url = _link_url(item)
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        link: dict[str, Any] = {"url": url}
+        for key in ("label", "repo", "branch", "title", "state", "source", "first_seen_at"):
+            value = item.get(key)
+            if value is None:
+                continue
+            text = str(value).strip()
+            if text:
+                link[key] = text
+        number = item.get("number")
+        if isinstance(number, int):
+            link["number"] = number
+        elif isinstance(number, str) and number.strip():
+            link["number"] = number.strip()
+        announced = item.get("announced")
+        if isinstance(announced, bool):
+            link["announced"] = announced
+        links.append(link)
+    return links
+
+
+def _followup_text(item: Any) -> str:
+    if isinstance(item, str):
+        text = item
+    elif isinstance(item, dict):
+        text = str(item.get("text") or item.get("title") or item.get("label") or "")
+    else:
+        text = str(item or "")
+    return _truncate(_collapse_whitespace(text), 160)
+
+
+def normalize_followups(raw: Any) -> list[str]:
+    """Normalize follow-up items (strings or mappings) into compact strings."""
+    if isinstance(raw, (str, dict)):
+        raw = [raw]
+    items: list[str] = []
+    for item in raw or ():
+        text = _followup_text(item)
+        if text:
+            items.append(text)
+    return items
+
+
+def pr_link_label(link: dict[str, Any]) -> str:
+    """Return a human label for a normalized PR link, falling back to its URL."""
+    label = str(link.get("label") or "").strip()
+    if label:
+        return label
+    repo = str(link.get("repo") or "").strip()
+    number = link.get("number")
+    if repo and number not in (None, ""):
+        return f"{repo} #{number}"
+    if repo:
+        return repo
+    title = str(link.get("title") or "").strip()
+    return title or str(link.get("url") or "")
+
+
+def _summary_extras(pr_links: Any, followups: Any) -> str:
+    """Build the consolidated PR / follow-up block appended to a summary."""
+    blocks: list[str] = []
+    urls = [link["url"] for link in normalize_pr_links(pr_links)]
+    if urls:
+        blocks.append(
+            "🔗 **Pull requests**\n" + "\n".join(f"- {url}" for url in urls)
+        )
+    items = normalize_followups(followups)
+    if items:
+        lines = ["**Follow-ups**"] + [f"- {item}" for item in items[:5]]
+        remaining = len(items) - 5
+        if remaining > 0:
+            lines.append(f"- … and {remaining} more")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def format_extras_block(pr_links: Any = (), followups: Any = ()) -> str:
+    """Public formatter for the consolidated PR / follow-up block.
+
+    The runner reuses this when a report cannot be saved (so the fallback card
+    comment still carries the same canonical PR block as the summary).
+    """
+    return _summary_extras(pr_links, followups)
+
+
+def _with_extras(body: str, link: str, extras: str) -> str:
+    """Join a summary body, its PR/follow-up block, and the report link."""
+    parts = [body.rstrip()]
+    if extras:
+        parts.append(extras)
+    parts.append(link)
+    return ensure_balanced_fences("\n\n".join(part for part in parts if part))
 
 
 def format_planka_summary(
@@ -128,40 +219,55 @@ def format_planka_summary(
     url: str,
     status: str,
     *,
+    pr_links: Any = (),
+    followups: Any = (),
     long_line_threshold: int = 24,
 ) -> str:
-    """Build a concise Planka comment that never reduces content to a bare link.
+    """Build a compact, link-first Planka action card that never becomes a bare link.
 
     Short replies without ``QUESTIONS:`` are kept inline with a compact report
-    link. Questions, or long reports, are summarized as a TL;DR plus an explicit
-    action link so the Planka modal stays scannable while the full text lives on
-    the report page.
+    link. Questions, or long reports, are reduced to a link-first action card —
+    a report link, up to three question previews, then an explicit action link —
+    while the full text lives on the report page.
+
+    A single consolidated ``🔗 **Pull requests**`` block (one bullet per safe
+    URL, never truncated) and an optional compact ``**Follow-ups**`` list are
+    always appended immediately before the report/action link, so announced PRs
+    survive both the feed comment and the saved-report summary. Follow-ups keep
+    their existing routing semantics: they still mean the card needs action.
     """
+    extras = _summary_extras(pr_links, followups)
     is_long = len(reply.splitlines()) > long_line_threshold or len(reply) > 1400
     if not questions and not is_long:
-        if not reply.strip():
-            return ensure_balanced_fences(f"{_FALLBACK_TLDR}\n\n[📊 Open Report]({url})")
-        return ensure_balanced_fences(f"{reply.rstrip()}\n\n[📊 Open Report]({url})")
-
-    tldr = _extract_tldr(reply) or _FALLBACK_TLDR
+        body = reply.rstrip() if reply.strip() else _FALLBACK_TLDR
+        return _with_extras(body, f"[📊 Open Report]({url})", extras)
 
     if questions:
         count = len(questions)
         noun = "question" if count == 1 else "questions"
-        lines = [f"**Needs your input — {count} {noun}**", tldr]
+        lines = [f"📊 **[Report ready — {count} {noun}]({url})**", ""]
         for idx, q in enumerate(questions[:3], 1):
             prompt = _truncate(_collapse_whitespace(str(q.get("prompt") or "")), 140)
             lines.append(f"- {idx}. {prompt}")
         if count > 3:
             lines.append(f"- … and {count - 3} more")
-        lines.append(f"👉 **[📝 Answer {count} {noun}]({url})**")
-        return ensure_balanced_fences("\n".join(lines))
+        return _with_extras(
+            "\n".join(lines),
+            f"👉 **[📝 Answer {count} {noun}]({url})**",
+            extras,
+        )
 
     if status == "DONE":
-        return ensure_balanced_fences(
-            f"{tldr}\n\n👉 **[📊 Open Full Report & Review Actions]({url})**"
+        return _with_extras(
+            "✅ **DONE — full report ready for review**",
+            f"👉 **[📊 Open Full Report & Review Actions]({url})**",
+            extras,
         )
-    return ensure_balanced_fences(f"{tldr}\n\n👉 **[📊 Open Full Report]({url})**")
+    return _with_extras(
+        "📄 **Report ready**",
+        f"👉 **[📊 Open Full Report]({url})**",
+        extras,
+    )
 
 
 # ---------- lightweight, offline, XSS-safe Markdown -> HTML ----------

@@ -22,6 +22,7 @@ REPORT_PANEL = ROOT / "frontend" / "src" / "components" / "ReportPanel.tsx"
 CARD_DRAWER = ROOT / "frontend" / "src" / "CardDrawer.tsx"
 UTILS = ROOT / "frontend" / "src" / "utils.ts"
 API = ROOT / "frontend" / "src" / "api.ts"
+TYPES = ROOT / "frontend" / "src" / "types.ts"
 
 
 def _normalized(body: str) -> str:
@@ -83,6 +84,55 @@ class TestReportPanelSource(unittest.TestCase):
         source = API.read_text(encoding="utf-8")
         for symbol in ("getReportSummary", "getReport", "submitReport", "reportSummary"):
             self.assertIn(symbol, source, f"api.ts is missing {symbol}")
+
+    def test_panel_renders_pr_links_and_followups(self) -> None:
+        source = REPORT_PANEL.read_text(encoding="utf-8")
+        self.assertIn("pr_links", source)
+        self.assertIn("followups", source)
+        self.assertIn("Pull requests", source)
+        self.assertIn("Follow-ups", source)
+        # Existing safe-href helper, no dangerouslySetInnerHTML for links.
+        self.assertIn("safeUrl", source)
+        self.assertNotIn("dangerouslySetInnerHTML", source)
+
+    def test_panel_surfaces_pr_sync_errors(self) -> None:
+        source = REPORT_PANEL.read_text(encoding="utf-8")
+        self.assertIn("pr_sync", source)
+        self.assertIn("last_error", source)
+
+    def test_types_expose_pr_link_and_report_fields(self) -> None:
+        source = TYPES.read_text(encoding="utf-8")
+        self.assertIn("interface PrLink", source)
+        for field in ("pr_links?", "pr_sync?", "followups?"):
+            self.assertIn(field, source, f"types.ts is missing {field}")
+
+
+class TestDrawerReportButton(unittest.TestCase):
+    """The header Report action must stand out while Comments stays default."""
+
+    def test_drawer_renders_prominent_report_button(self) -> None:
+        source = CARD_DRAWER.read_text(encoding="utf-8")
+        self.assertIn("kb-btn kb-btn-sm kb-report-btn", source)
+        self.assertIn("<span>📊 Report</span>", source)
+
+    def test_drawer_render_status_pill_from_report_summary(self) -> None:
+        source = _normalized(CARD_DRAWER.read_text(encoding="utf-8"))
+        self.assertIn('className="kb-report-state"', source)
+        self.assertIn("data-status={reportSummary.status}", source)
+        self.assertIn('reportSummary.status==="NEEDS_INPUT"', source)
+        self.assertIn('"Needsinput"', source)
+        self.assertIn('"Review"', source)
+
+    def test_report_button_keeps_opening_the_saved_report(self) -> None:
+        source = CARD_DRAWER.read_text(encoding="utf-8")
+        self.assertIn("onClick={() => openReport(reportSummary.comment_id)}", source)
+
+    def test_board_css_styles_report_button_and_pill(self) -> None:
+        css = _normalized(BOARD_CSS.read_text(encoding="utf-8"))
+        self.assertIn(".kb-report-btn{", css)
+        self.assertIn(".kb-report-state{", css)
+        self.assertIn('.kb-report-state[data-status="NEEDS_INPUT"]', css)
+        self.assertIn('.kb-report-state[data-status="DONE"]', css)
 
 
 if __name__ == "__main__":
