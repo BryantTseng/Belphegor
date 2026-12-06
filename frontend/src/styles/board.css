@@ -468,6 +468,12 @@ body[data-page="kanban"] main {
   justify-content: center;
   padding: 7px 9px;
 }
+.kb-sound-toggle {
+  color: var(--muted);
+}
+.kb-sound-toggle.kb-sound-on {
+  color: var(--accent);
+}
 .kb-new-card {
   display: inline-flex;
   align-items: center;

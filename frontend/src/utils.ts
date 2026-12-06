@@ -714,3 +714,21 @@ export function writeBoardPref(boardId: string): void {
     // ignore storage failures (private mode)
   }
 }
+
+const SOUND_PREF_KEY = "kb.kanban.sound";
+
+export function readSoundPref(): boolean {
+  try {
+    return window.localStorage.getItem(SOUND_PREF_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function writeSoundPref(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(SOUND_PREF_KEY, enabled ? "on" : "off");
+  } catch {
+    // ignore storage failures (private mode)
+  }
+}
