@@ -38,6 +38,11 @@ def page(*, title: str, active: str, body: str, scripts: tuple[str, ...]) -> str
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Belphegor Console · {title}</title>
 <link rel="stylesheet" href="/static/console.css">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="manifest" href="/static/site.webmanifest">
+<meta name="theme-color" content="#0d1117">
 </head>
 <body data-page="{active}">
 <div class="wrap">

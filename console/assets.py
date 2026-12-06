@@ -19,6 +19,7 @@ _CONTENT_TYPES = {
     ".svg": "image/svg+xml",
     ".ico": "image/x-icon",
     ".json": "application/json; charset=utf-8",
+    ".webmanifest": "application/manifest+json",
     ".map": "application/json; charset=utf-8",
     ".woff2": "font/woff2",
     ".woff": "font/woff",

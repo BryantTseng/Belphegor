@@ -385,6 +385,11 @@ def access_page(
             "}, 350);</script>"
         )
     return f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="manifest" href="/static/site.webmanifest">
+<meta name="theme-color" content="#0d1117">
 <title>{html.escape(title)}</title>
 <style>{_access_page_css()}</style>
 <main><h2>{html.escape(title)}</h2>{body}{form}</main>{script}"""
