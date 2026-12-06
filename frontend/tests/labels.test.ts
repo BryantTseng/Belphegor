@@ -124,13 +124,42 @@ test("an empty selection produces an empty payload", () => {
 });
 
 test("audit-status titles are matched case-insensitively", () => {
-  for (const title of ["audited", "Audited", "AUDITED", "audit:security", "Audit:Secrets"]) {
+  for (const title of [
+    "audited",
+    "Audited",
+    "AUDITED",
+    "audit:security",
+    "Audit:Secrets",
+    "audit-request",
+    "Audit-Request",
+  ]) {
     assert.ok(AUDITED_LABEL_RE.test(title), `${title} should match the audit pattern`);
     assert.equal(isAuditLabel(title), true, `${title} should be an audit label`);
   }
-  for (const title of ["audit", "auditing", "audited-by", "needs audit", "audits"]) {
+  for (const title of [
+    "audit",
+    "auditing",
+    "audited-by",
+    "needs audit",
+    "audits",
+    "audit-requested",
+  ]) {
     assert.equal(isAuditLabel(title), false, `${title} should not be an audit label`);
   }
+});
+
+test("the audit-request marker is filterable but never pickable", () => {
+  const marker = label("request", "audit-request", "f85149");
+
+  assert.equal(isSelectableLabel(marker), true);
+  assert.equal(isPickableLabel(marker), false);
+  assert.deepEqual(
+    pickableLabels([label("agy", "agy"), marker]).map((item) => item.title),
+    ["agy"],
+  );
+  assert.deepEqual(selectedLabelPayload([marker, label("a", "Alpha")], new Set(["request", "a"])), [
+    { title: "Alpha" },
+  ]);
 });
 
 test("pickableLabels keeps ordinary labels but drops audit status", () => {

@@ -36,10 +36,10 @@ class CreateBoardDoneListTests(unittest.TestCase):
             return {}
 
         with mock.patch.object(PlankaBoard, "_api", side_effect=fake_api):
-            _board().create_board("Work", ["To-Do", "Done", "Flagged"])
+            _board().create_board("Work", ["To-Do", "Done", "Review"])
 
         list_posts = {body["name"]: body["type"] for m, p, body in calls if m == "POST" and p == "/boards/b9/lists"}
-        self.assertEqual(list_posts, {"To-Do": "active", "Done": "closed", "Flagged": "active"})
+        self.assertEqual(list_posts, {"To-Do": "active", "Done": "closed", "Review": "active"})
 
 
 class CloseDoneListsTests(unittest.TestCase):
@@ -47,7 +47,7 @@ class CloseDoneListsTests(unittest.TestCase):
         lists = [
             {"id": "l1", "name": "To-Do", "type": "active"},
             {"id": "l2", "name": "Done", "type": "active"},
-            {"id": "l3", "name": "Flagged", "type": "active"},
+            {"id": "l3", "name": "Review", "type": "active"},
         ]
         patches: list[tuple[str, dict]] = []
 

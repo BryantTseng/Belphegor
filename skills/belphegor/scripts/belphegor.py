@@ -52,7 +52,6 @@ def _load_toml(path: Path) -> dict[str, str]:
         ("PLANKA_API_KEY", secrets.get("planka_api_key")),
         ("BELPHEGOR_TRIGGER_LABEL", board.get("trigger_label")),
         ("BELPHEGOR_PLANNING_BUCKET", board.get("planning_bucket")),
-        ("BELPHEGOR_AUDIT_BUCKET", board.get("audit_bucket")),
     ):
         if value not in (None, ""):
             out[key] = str(value)

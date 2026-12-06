@@ -60,8 +60,12 @@ $BELPHEGOR create "Multi-module refactor" --desc "Details..." --list "To-Do" --r
 # Create AND immediately start an agent run (ONLY when user explicitly asks!)
 $BELPHEGOR create "Task title" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --trigger
 
-# Move a card between columns (e.g. drag to Auditing to trigger read-only audit)
-$BELPHEGOR move <card_id> "Auditing"
+# Move a card between columns (e.g. back to To-Do for a re-run)
+$BELPHEGOR move <card_id> "To-Do"
+
+# Audit is NOT a CLI command: open the card detail drawer in the native board (/kanban) and
+# click "🔍 Audit" in the drawer header or Details tab, or "🔍 Run Audit" in the report panel.
+# This CLI has no audit command - never simulate an audit by moving a card between columns.
 
 # Edit title/description (automatically preserves <!-- agy-session:... -->)
 $BELPHEGOR edit <card_id> --desc "Updated details"
@@ -95,13 +99,13 @@ $BELPHEGOR delete <card_id>
 | :---: | :--- | :--- |
 | 1 | Backlog | **Parked / drafts** — ignored by the bridge even with the trigger label until moved out (`[board] backlog_bucket`) |
 | 2 | To-Do | Ready to run; moves to **Queue** when every run slot is busy |
-| 3 | Queue | **Waiting for a free run slot** (`[runtime] max_concurrent` / `BELPHEGOR_MAX_CONCURRENT`); auto-moved onward when a slot frees (`[board] queue_bucket` / `BELPHEGOR_QUEUE_BUCKET`). On restart: queued audits return to Auditing, queued run/plan returns to To-Do, and an unmarked Queue card goes to Need Action for a re-drag. |
-| 4 | Planning | **Plan-first / orchestrator phase** — gather info, write the spec, ask clarifying questions; no production changes yet. Dragging a trigger-labeled card here enqueues a plan run (like Doing / Auditing / Need Action). |
-| 5 | Need Action | Question, approval, access request, `/setup`, or failure — **and** finished runs (`STATUS: DONE`) or clean audits awaiting user review |
+| 3 | Queue | **Waiting for a free run slot** (`[runtime] max_concurrent` / `BELPHEGOR_MAX_CONCURRENT`); auto-moved onward when a slot frees (`[board] queue_bucket` / `BELPHEGOR_QUEUE_BUCKET`). On restart: a queued audit returns to Need Action, a queued run/plan returns to To-Do, and an unmarked Queue card goes to Need Action for a re-drag. |
+| 4 | Planning | **Plan-first / orchestrator phase** — gather info, write the spec, ask clarifying questions; no production changes yet. Dragging a trigger-labeled card here enqueues a plan run (like Doing / Need Action). |
+| 5 | Need Action | Question, approval, access request, `/setup`, or failure — **and** finished runs (`STATUS: DONE`) plus every audit result (clean or flagged) awaiting user review |
 | 6 | Doing | Actively running the implementation (30s progress updates) |
-| 7 | Auditing | **Manual audit trigger** — move card here for read-only audit (covers parent + spawned subagents; clean → Need Action, problems → Flagged) |
-| 8 | Done | Planka **closed** list — cards here count as completed; **user-only** (drag manually or comment `done` / `mark done`). The bridge creates it as `closed` and repairs existing `Done` lists that are still `active` at startup. |
-| 9 | Flagged | Auditor found problems (`audit:<flag>` labels) |
+| 7 | Done | Planka **closed** list — cards here count as completed; **user-only** (drag manually or comment `done` / `mark done`). The bridge creates it as `closed` and repairs existing `Done` lists that are still `active` at startup. |
+
+**Audits are on demand, not a column.** Open the card detail drawer and click **🔍 Audit** (drawer header or **Details** tab), or **🔍 Run Audit** in the report panel. The audit is read-only, covers the parent run **and** every spawned subagent, and appends a **💰 Estimated Cost** breakdown to the audit comment. It **always returns the card to Need Action**: a clean pass attaches the `audited` label, while findings show as red `audit:<flag>` labels plus the audit comment — there is no **Flagged** column. Re-audit any time from the same button. The old `Auditing` / `Flagged` lists are retired: on bridge startup their cards are moved to **Need Action** and both lists are deleted (automatic migration, no user action needed). Cards never move to **Done** automatically, and merge/deploy steps stay human.
 
 ## Paths, Repo Worktrees, Service Management & Backups
 

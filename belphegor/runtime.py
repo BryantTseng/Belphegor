@@ -110,8 +110,6 @@ BUCKET_NEEDS_ACTION = "need action"
 # flow. Keep the historical name as an alias so routing/callers never hardcode
 # a literal column name.
 BUCKET_PENDING = BUCKET_NEEDS_ACTION
-BUCKET_AUDITING = ENV.get("BELPHEGOR_AUDIT_BUCKET", "auditing").strip().lower()
-BUCKET_FLAGGED = "flagged"
 
 # Optional auth proxy (used only by containerized providers that set needs_auth_proxy=True)
 PROXY_PORT = int(ENV.get("BELPHEGOR_PROXY_PORT", "8788"))

@@ -18,9 +18,7 @@
   --kb-stage-planning: #39c5cf;
   --kb-stage-needs: #d29922;
   --kb-stage-doing: #3fb950;
-  --kb-stage-auditing: #bc8cff;
   --kb-stage-done: var(--kb-done);
-  --kb-stage-flagged: #f85149;
 
   --kb-stage-backlog-soft: rgba(139, 148, 158, 0.08);
   --kb-stage-todo-soft: rgba(121, 192, 255, 0.08);
@@ -28,9 +26,7 @@
   --kb-stage-planning-soft: rgba(57, 197, 207, 0.08);
   --kb-stage-needs-soft: rgba(210, 153, 34, 0.08);
   --kb-stage-doing-soft: rgba(63, 185, 80, 0.08);
-  --kb-stage-auditing-soft: rgba(188, 140, 255, 0.09);
   --kb-stage-done-soft: rgba(88, 166, 255, 0.08);
-  --kb-stage-flagged-soft: rgba(248, 81, 73, 0.08);
 }
 
 /* Stage resolver: columns, list groups, and list rows inherit the pair. */
@@ -58,17 +54,9 @@
   --kb-stage: var(--kb-stage-doing);
   --kb-stage-soft: var(--kb-stage-doing-soft);
 }
-.kb-board [data-stage="auditing"] {
-  --kb-stage: var(--kb-stage-auditing);
-  --kb-stage-soft: var(--kb-stage-auditing-soft);
-}
 .kb-board [data-stage="done"] {
   --kb-stage: var(--kb-stage-done);
   --kb-stage-soft: var(--kb-stage-done-soft);
-}
-.kb-board [data-stage="flagged"] {
-  --kb-stage: var(--kb-stage-flagged);
-  --kb-stage-soft: var(--kb-stage-flagged-soft);
 }
 
 /* Columns ---------------------------------------------------------------- */

@@ -195,7 +195,7 @@ def render_report_page(
             '<textarea name="free_reply_text" rows="3" placeholder="Optional feedback or follow-up instructions..."></textarea>'
             '<div class="actions">'
             '<button type="submit" name="action" value="free_reply" class="btn-primary">Post Follow-up</button>'
-            '<button type="submit" name="action" value="audit" class="btn-secondary">🔍 Send to Auditing</button>'
+            '<button type="submit" name="action" value="audit" class="btn-secondary">🔍 Run Audit</button>'
             '<button type="submit" name="action" value="mark_done" class="btn-success">✅ Mark Done</button>'
             "</div></form>"
         )

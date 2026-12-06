@@ -32,10 +32,16 @@ STAGES = (
     "planning",
     "needs",
     "doing",
-    "auditing",
     "done",
-    "flagged",
 )
+
+# Retired pipeline columns. Audits are requested from the card drawer now, and
+# audit results land in Need Action, so these names must resolve to the neutral
+# backlog stage instead of their own identity.
+RETIRED_STAGES = ("auditing", "flagged")
+
+# Column-name aliases that used to map to the retired stages.
+RETIRED_ALIASES = ("auditing", "audit", "flagged", "flag", "blocked")
 
 # Style rules owned by board.css and the status-tone tests; the theme layer must
 # not add a competing rule body (active cards are counted exactly, for example).
@@ -111,21 +117,40 @@ class TestStageToneModel(unittest.TestCase):
             "needs": "needs",
             "doing": "doing",
             "in progress": "doing",
-            "auditing": "auditing",
-            "audit": "auditing",
             "done": "done",
             "closed": "done",
             "complete": "done",
             "completed": "done",
-            "flagged": "flagged",
-            "flag": "flagged",
-            "blocked": "flagged",
         }
         for alias, stage in expected.items():
             self.assertEqual(
                 stage,
                 aliases.get(alias),
                 f"alias {alias!r} should map to {stage!r}",
+            )
+
+    def test_retired_auditing_and_flagged_stages_are_gone(self) -> None:
+        source = _read(STAGE_TONE)
+        union = re.search(r"export type StageKey\s*=(?P<body>.*?);", source, re.S)
+        self.assertIsNotNone(union, "stageTone.ts lost the StageKey union")
+        assert union is not None
+        for stage in RETIRED_STAGES:
+            self.assertNotIn(
+                f'"{stage}"',
+                union.group("body"),
+                f"StageKey must not keep the retired {stage!r} member",
+            )
+            self.assertNotIn(
+                f"--kb-stage-{stage}:",
+                _read(BOARD_THEME),
+                f"board-theme.css must not keep --kb-stage-{stage}",
+            )
+        aliases = _alias_map(source)
+        for alias in RETIRED_ALIASES:
+            self.assertNotIn(
+                alias,
+                aliases,
+                f"retired column alias {alias!r} must fall back to backlog",
             )
 
     def test_closed_type_resolves_to_done(self) -> None:

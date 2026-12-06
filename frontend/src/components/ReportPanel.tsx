@@ -546,7 +546,7 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                       disabled={mutation.isPending}
                       onClick={() => runAction("audit")}
                     >
-                      🔍 Send to Auditing
+                      🔍 Run Audit
                     </button>
                     <button
                       type="button"

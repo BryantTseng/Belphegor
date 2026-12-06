@@ -358,7 +358,9 @@ class ReportPageTests(unittest.TestCase):
         self.assertIn("Review Actions", page)
         self.assertIn('value="audit"', page)
         self.assertIn('value="mark_done"', page)
-        self.assertIn("Send to Auditing", page)
+        # Audits are requested on demand; there is no Auditing column to send to.
+        self.assertIn("🔍 Run Audit", page)
+        self.assertNotIn("Send to Auditing", page)
         self.assertIn("Mark Done", page)
 
 

@@ -14,9 +14,7 @@ export type StageKey =
   | "planning"
   | "needs"
   | "doing"
-  | "auditing"
-  | "done"
-  | "flagged";
+  | "done";
 
 /** Human labels for the stage identity (kept short; used for a11y/tooltips). */
 export const STAGE_LABELS: Record<StageKey, string> = {
@@ -26,14 +24,16 @@ export const STAGE_LABELS: Record<StageKey, string> = {
   planning: "Planning",
   needs: "Need action",
   doing: "Doing",
-  auditing: "Auditing",
   done: "Done",
-  flagged: "Flagged",
 };
 
 /**
  * Normalized column-name aliases. Keys are already lowercased, trimmed and
  * whitespace-collapsed; see `normalizeStageName`.
+ *
+ * `Auditing` and `Flagged` are retired columns: audits are requested from the
+ * card drawer, and audit results (labels + comment) land in `Need Action`, so
+ * those names fall through to the neutral `backlog` stage.
  */
 const STAGE_BY_NAME: Record<string, StageKey> = {
   backlog: "backlog",
@@ -47,15 +47,10 @@ const STAGE_BY_NAME: Record<string, StageKey> = {
   needs: "needs",
   doing: "doing",
   "in progress": "doing",
-  auditing: "auditing",
-  audit: "auditing",
   done: "done",
   closed: "done",
   complete: "done",
   completed: "done",
-  flagged: "flagged",
-  flag: "flagged",
-  blocked: "flagged",
 };
 
 /** Lowercase, trim, and collapse runs of whitespace (including tabs/newlines). */

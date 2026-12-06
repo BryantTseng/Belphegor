@@ -19,6 +19,7 @@ import {
   getBoards,
   moveCard,
   queryKeys,
+  requestAudit,
   updateCard,
   uploadAttachment,
 } from "./api";
@@ -401,6 +402,23 @@ export function BoardPage() {
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.card(vars.card_id) });
       if (effectiveBoardId) void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+    },
+  });
+
+  // Audits are requested from the card drawer, not by dropping the card into a
+  // column: refresh both the drawer and the board so the live "Auditing" status
+  // and any new audit labels/comments appear as soon as the run starts.
+  const auditMutation = useMutation({
+    mutationFn: (cardId: string) => requestAudit(cardId),
+    onSuccess: (_data, cardId) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.card(cardId) });
+      if (effectiveBoardId) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+      }
+      notify("Audit requested");
+    },
+    onError: (error) => {
+      notify(error instanceof Error ? error.message : "Audit request failed", true);
     },
   });
 
@@ -884,6 +902,8 @@ export function BoardPage() {
           uploadPending={uploadMutation.isPending}
           onEdit={(cardId, patch) => editMutation.mutateAsync({ card_id: cardId, ...patch })}
           editPending={editMutation.isPending}
+          onAudit={(cardId) => auditMutation.mutateAsync(cardId)}
+          auditPending={auditMutation.isPending}
           notify={notify}
         />
       ) : null}
