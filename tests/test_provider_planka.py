@@ -435,13 +435,13 @@ class TestPlankaChecklistReplace(unittest.TestCase):
 class TestPlankaEditCard(unittest.TestCase):
     """`edit_card` edits title/description while preserving the session tag."""
 
-    def _board_with(self, current_description: str = ""):
+    def _board_with(self, current_description: str = "", *, bot_api_key="bot-key"):
         board = PlankaBoard(
             base_url="http://127.0.0.1:3000",
             api_key="admin-key",
             webhook_url="http://127.0.0.1:8787/planka",
             webhook_secret="sec",
-            bot_api_key="bot-key",
+            bot_api_key=bot_api_key,
             bot_username="agy",
         )
         calls: list[tuple[str, str, dict | None, str | None]] = []
@@ -521,7 +521,9 @@ class TestPlankaEditCard(unittest.TestCase):
         self.assertEqual(payload["description"].count("<!--"), 1)
 
     def test_self_edit_card_update_webhook_is_suppressed_once(self):
-        board, _ = self._board_with("Old body")
+        # Admin-key fallback: the PATCH doer is not the bot, so the edit's own
+        # cardUpdate must be suppressed explicitly.
+        board, _ = self._board_with("Old body", bot_api_key=None)
         board.edit_card("c1", description="New body")
         payload = json.dumps(
             {
@@ -552,6 +554,26 @@ class TestPlankaEditCard(unittest.TestCase):
         self.assertIsNotNone(other)
         self.assertEqual(other.event_type, "task.updated")
         self.assertEqual(other.task_id, "c2")
+
+    def test_bot_key_edit_does_not_suppress_non_bot_update(self):
+        # With a bot key the doer check handles the bot's own webhook, so the
+        # edit must not arm suppression and eat a genuine same-card update.
+        board, _ = self._board_with("Old body", bot_api_key="bot-key")
+        board.edit_card("c1", description="New body")
+
+        event = board.parse_webhook(
+            {"authorization": "Bearer sec"},
+            json.dumps(
+                {
+                    "event": "cardUpdate",
+                    "data": {"item": {"id": "c1"}},
+                    "user": {"username": "admin"},
+                }
+            ).encode(),
+        )
+        self.assertIsNotNone(event)
+        self.assertEqual(event.event_type, "task.updated")
+        self.assertEqual(event.task_id, "c1")
 
     def test_title_only_does_not_touch_description(self):
         board, calls = self._board_with("Old body\n\n<!-- agy-session:sess-1 -->")

@@ -1327,18 +1327,20 @@ class PlankaBoard(BoardProvider):
                 payload["description"] = clean
         if not payload:
             raise ValueError("title or description is required")
-        # Planka emits a cardUpdate webhook for this PATCH; when the bot key is
-        # unset the admin key performs it, so the doer check would not filter it
-        # and the bridge would enqueue a spurious run. Suppress just this card's
-        # next update instead of changing webhook semantics for real edits.
-        self._mark_update_suppressed(tid)
+        # Planka emits a cardUpdate webhook for this PATCH. When the bot key is
+        # set the doer check already filters it; only the admin-key fallback
+        # needs suppression, and marking it otherwise would risk eating a
+        # genuine same-card update inside the TTL if the webhook is lost.
+        if not self.bot_api_key:
+            self._mark_update_suppressed(tid)
         try:
             updated = self._api(
                 "PATCH", f"/cards/{tid}", payload, api_key=self.bot_api_key
             ) or {}
         except Exception:
-            with self._suppressed_updates_lock:
-                self._suppressed_updates.pop(tid, None)
+            if not self.bot_api_key:
+                with self._suppressed_updates_lock:
+                    self._suppressed_updates.pop(tid, None)
             raise
         return updated.get("item") or {}
 
