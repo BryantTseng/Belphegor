@@ -101,6 +101,18 @@ class RoutingMatrixTests(unittest.TestCase):
         self.assertEqual(decision.column, COLUMN_NEED_ACTION)
         self.assertIn("malformed STATUS", decision.reason)
 
+    def test_unreadable_checklist_goes_to_need_action(self):
+        decision = decide_target_column(signals(checklist_unreadable=True))
+        self.assertEqual(decision.column, COLUMN_NEED_ACTION)
+        self.assertIn("checklist", decision.reason)
+
+    def test_unreadable_checklist_is_not_hidden_by_a_pr(self):
+        decision = decide_target_column(
+            signals(checklist_unreadable=True, pr_present=True)
+        )
+        self.assertEqual(decision.column, COLUMN_NEED_ACTION)
+        self.assertIn("checklist", decision.reason)
+
     def test_access_request_goes_to_need_action(self):
         decision = decide_target_column(
             signals(

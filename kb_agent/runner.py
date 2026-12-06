@@ -349,6 +349,7 @@ def run_task(
     provider_error = False
     timed_out = False
     access_requested = False
+    checklist_unreadable = False
 
     def _journal_start(sid: str | None) -> None:
         """Start the append-only run journal once per run (telemetry only)."""
@@ -687,10 +688,14 @@ def run_task(
     report_url = ""
 
     # Retire live subagent tracking before routing: a DONE card whose only open
-    # rows are stale `Subagents & Tasks` entries should still reach Pending.
+    # non-reserved rows are gone should still reach Pending, even when manual
+    # Follow-ups remain open (those keep it in Need Action, but must not leave
+    # stale subagent rows behind).
     if status == "DONE":
         try:
-            if not runtime.BOARD.open_checklist_items(task_id, exclude_lists={SUBTASK_LIST_NAME}):
+            if not runtime.BOARD.open_checklist_items(
+                task_id, exclude_lists={SUBTASK_LIST_NAME, FOLLOWUPS_LIST_NAME}
+            ):
                 runtime.BOARD.complete_checklists(task_id, {SUBTASK_LIST_NAME})
         except Exception:
             log.warning("task %s: completing Subagents & Tasks checklist failed", task_id, exc_info=True)
@@ -700,6 +705,7 @@ def run_task(
     try:
         open_items = list(runtime.BOARD.open_checklist_items(task_id))
     except Exception:
+        checklist_unreadable = True
         log.warning("task %s: reading checklist items failed", task_id, exc_info=True)
     if open_items:
         try:
@@ -757,6 +763,7 @@ def run_task(
             forced_stop=runtime.FORCE.is_set(),
             access_requested=access_requested,
             questions_parsed=questions_parsed,
+            checklist_unreadable=checklist_unreadable,
             open_checklist_items=tuple(open_items),
             followup_items=tuple(followups),
             pr_present=bool(links),
@@ -817,6 +824,33 @@ def run_task(
         planka_reply += f"\n\n*{git_footer}*"
     # Keep fences balanced so appended footers aren't swallowed into an open code block.
     planka_reply = ensure_balanced_fences(planka_reply)
+
+    # Fold checklist notices into the canonical comment. Posting them as a new
+    # comment would make the just-published report link look superseded
+    # (link_still_open treats any newer non-PR comment as closing it).
+    followup_set = set(followups)
+    notices: list[str] = []
+    if decision.column != routing.COLUMN_PENDING and status == "DONE" and open_items:
+        listing = "\n".join(
+            f"- [ ] {name}" + (" _(Follow-ups)_" if name in followup_set else "")
+            for name in open_items
+        )
+        notices.append(
+            f"⏸️ Not moving to Pending: {len(open_items)} checklist item(s) still open:\n"
+            f"{listing}\n\nFinish them (or check them off) and comment to resume."
+        )
+    if decision.column != routing.COLUMN_PENDING and checklist_unreadable:
+        notices.append(
+            "⚠️ Checklist items could not be read; keeping this card in Need Action "
+            "so Follow-ups are not missed."
+        )
+    if notices:
+        # Balance first, then append: ensure_balanced_fences only closes a
+        # dangling fence at the very end, so appending afterwards keeps the
+        # notice outside any code block.
+        planka_reply = ensure_balanced_fences(
+            planka_reply.rstrip() + "\n\n" + "\n\n".join(notices)
+        )
     runtime.BOARD.publish(task_id, placeholder.id, planka_reply)
     reply = planka_reply
 
@@ -828,7 +862,6 @@ def run_task(
         except Exception:
             log.warning("task %s: marking PR links announced failed", task_id, exc_info=True)
 
-    followup_set = set(followups)
     if decision.column == routing.COLUMN_PENDING:
         # Never auto-move to Done: park in Pending for user review/deployment/manual close.
         if not kanban.move_to(task, runtime.BUCKET_PENDING):
@@ -836,15 +869,6 @@ def run_task(
         notifications.notify(task, f"✅ {runtime.AGENT.name} ready in Pending", notification_summary)
     else:
         if status == "DONE" and open_items:
-            listing = "\n".join(
-                f"- [ ] {name}" + (" _(Follow-ups)_" if name in followup_set else "")
-                for name in open_items
-            )
-            runtime.BOARD.post_comment(
-                task_id,
-                f"⏸️ Not moving to Pending: {len(open_items)} checklist item(s) still open:\n"
-                f"{listing}\n\nFinish them (or check them off) and comment to resume.",
-            )
             kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
             notifications.notify(
                 task,

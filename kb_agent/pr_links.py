@@ -143,7 +143,7 @@ def _new_link(
     first_seen_at: datetime | None = None,
     announced: bool = False,
 ) -> dict[str, Any]:
-    return {
+    link: dict[str, Any] = {
         "url": url,
         "repo": repo,
         "branch": branch,
@@ -152,6 +152,10 @@ def _new_link(
         "first_seen_at": _iso(first_seen_at),
         "announced": announced,
     }
+    parsed = parse_pr_url(url)
+    if parsed:
+        link["number"] = int(parsed["number"])
+    return link
 
 
 def _earliest(left: str | None, right: str | None) -> str | None:
@@ -184,6 +188,12 @@ def merge_links(*groups: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 "first_seen_at": str(link.get("first_seen_at") or _iso()),
                 "announced": bool(link.get("announced", False)),
             }
+            number = link.get("number")
+            if number not in (None, ""):
+                try:
+                    base["number"] = int(number)
+                except (TypeError, ValueError):
+                    base["number"] = number
             current = merged.get(url)
             if current is None:
                 merged[url] = base
@@ -191,6 +201,8 @@ def merge_links(*groups: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
             for key in ("repo", "branch", "state", "source"):
                 if base.get(key):
                     current[key] = base[key]
+            if "number" in base:
+                current["number"] = base["number"]
             current["first_seen_at"] = _earliest(
                 current.get("first_seen_at"), base.get("first_seen_at")
             ) or _iso()

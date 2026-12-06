@@ -26,6 +26,7 @@ from providers import AgentResult, Comment, Task  # noqa: E402
 
 from kb_agent import runner, runtime  # noqa: E402
 from kb_agent.agent_output import FOLLOWUPS_LIST_NAME, SUBTASK_LIST_NAME  # noqa: E402
+from kb_agent.agent_output import link_still_open  # noqa: E402
 
 PR_URL = "https://github.com/acme/widget/pull/42"
 
@@ -51,6 +52,7 @@ class FakeBoard:
         open_items: tuple[str, ...] = (),
         non_followup_items: tuple[str, ...] | None = None,
         non_subtask_items: tuple[str, ...] | None = None,
+        checklist_error: Exception | None = None,
     ) -> None:
         self.open_items = list(open_items)
         self.non_followup_items = (
@@ -59,11 +61,14 @@ class FakeBoard:
         self.non_subtask_items = (
             list(open_items) if non_subtask_items is None else list(non_subtask_items)
         )
+        self.checklist_error = checklist_error
         self.published: list[tuple[str, str, str]] = []
         self.comments: list[str] = []
         self.completed: list[set[str]] = []
 
     def open_checklist_items(self, task_id: str, exclude_lists: set[str] | None = None) -> list[str]:
+        if self.checklist_error is not None:
+            raise self.checklist_error
         skip = {name.strip().lower() for name in (exclude_lists or ())}
         if FOLLOWUPS_LIST_NAME.lower() in skip:
             return list(self.non_followup_items)
@@ -136,6 +141,7 @@ class Harness:
         errors: tuple[str, ...] = (),
         is_error: bool = False,
         save_report_error: Exception | None = None,
+        checklist_error: Exception | None = None,
     ) -> None:
         self.text = text
         self.links = list(links)
@@ -146,6 +152,7 @@ class Harness:
             open_items=open_items,
             non_followup_items=non_followup_items,
             non_subtask_items=non_subtask_items,
+            checklist_error=checklist_error,
         )
         self.agent = FakeAgent(text, is_error=is_error)
         self.move = mock.Mock(return_value=True)
@@ -243,11 +250,53 @@ class RoutingIntegrationTests(unittest.TestCase):
         ).run()
 
         self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
-        self.assertTrue(any("⏸️ Not moving to Pending" in c for c in result.board.comments))
-        self.assertTrue(any("_(Follow-ups)_" in c for c in result.board.comments))
+        self.assertIn("⏸️ Not moving to Pending", result.published)
+        self.assertIn("_(Follow-ups)_", result.published)
         self.assertIn("**Follow-ups**", result.published)
         self.assertIn("- Merge the PR", result.published)
         self.assertEqual(result.latest_report()["followups"], ["Merge the PR"])
+
+    def test_done_with_open_followups_keeps_the_report_comment_actionable(self):
+        result = Harness(
+            text="All work is done.\n\nSTATUS: DONE",
+            open_items=("Merge the PR",),
+            non_followup_items=(),
+            non_subtask_items=("Merge the PR",),
+        ).run()
+
+        # Exactly one canonical comment: the notice is folded into it instead of
+        # being posted as a newer comment that would close the report link.
+        self.assertEqual(len(result.board.published), 1)
+        self.assertEqual(result.board.comments, [])
+        self.assertIn("⏸️ Not moving to Pending", result.published)
+
+        comments = [Comment(id="c1", body_text=result.published)]
+        self.assertTrue(link_still_open(comments, "c1"))
+        self.assertTrue(
+            link_still_open(
+                [*comments, Comment(id="pr", body_text=f"🔗 Pull request: {PR_URL}")],
+                "c1",
+            )
+        )
+        from kb_agent import reports as reports_module
+
+        with mock.patch.object(runtime, "REPORTS_DIR", result.reports_dir), mock.patch.object(
+            runtime,
+            "BOARD",
+            SimpleNamespace(get_comments=lambda _task_id: comments),
+        ):
+            detail = reports_module.report_detail("t1", "c1")
+        self.assertTrue(detail["still_open"])
+
+    def test_unreadable_checklist_goes_to_need_action(self):
+        result = Harness(
+            text="All done.\n\nSTATUS: DONE",
+            checklist_error=RuntimeError("board read failed"),
+        ).run()
+
+        self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+        self.assertIn("could not be read", result.published)
+        self.assertEqual(result.latest_report()["status"], "DONE")
 
     def test_done_with_any_open_non_followup_item_goes_to_need_action(self):
         result = Harness(
@@ -256,7 +305,8 @@ class RoutingIntegrationTests(unittest.TestCase):
         ).run()
 
         self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
-        self.assertIn("Write integration tests", result.board.comments[-1])
+        self.assertIn("Write integration tests", result.published)
+        self.assertEqual(result.board.comments, [])
 
     def test_clean_done_goes_to_pending(self):
         result = Harness(text="All clean.\n\nSTATUS: DONE").run()
@@ -371,6 +421,38 @@ class ReportSidecarMergeTests(unittest.TestCase):
         self.assertEqual([link["url"] for link in detail["pr_links"]], [PR_URL, late_url])
         self.assertEqual(detail["pr_links"][0]["number"], 42)
         self.assertEqual(detail["pr_sync"]["last_checked_at"], "2026-02-02T00:00:00+00:00")
+
+    def test_report_page_merges_late_sidecar_links(self):
+        import report_ui
+        from kb_agent import pr_links
+
+        late_url = "https://github.com/acme/widget/pull/99"
+        with tempfile.TemporaryDirectory() as tmp:
+            reports_dir = Path(tmp)
+            with mock.patch.object(runtime, "REPORTS_DIR", reports_dir):
+                pr_links.save_pr_link_state(
+                    "t1",
+                    [{"url": late_url, "repo": "acme/widget", "number": 99}],
+                    last_checked_at="2026-02-02T00:00:00+00:00",
+                    last_error=None,
+                )
+                page = report_ui.render_report_page(
+                    {
+                        "task_id": "t1",
+                        "title": "Test card",
+                        "status": "DONE",
+                        "raw_markdown": "Done.",
+                        "questions": [],
+                        "pr_links": [{"url": PR_URL, "repo": "acme/widget", "number": 42}],
+                        "pr_sync": {"last_checked_at": "2026-01-01T00:00:00+00:00"},
+                    },
+                    card_url="http://localhost:3000/cards/t1",
+                    still_open=True,
+                )
+
+        self.assertIn(PR_URL, page)
+        self.assertIn(late_url, page)
+        self.assertIn("acme/widget #99", page)
 
 
 if __name__ == "__main__":

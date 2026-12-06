@@ -812,13 +812,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(400, {"error": str(e)})
             if not isinstance(data, dict):
                 return self._send_json(400, {"error": "Expected JSON object"})
-            card_id = str(data.get("card_id") or data.get("task_id") or "").strip()
-            if not card_id:
-                return self._send_json(400, {"error": "card_id is required"})
+            try:
+                card_id = reports.validate_id(
+                    str(data.get("card_id") or data.get("task_id") or ""), "card_id"
+                )
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
             try:
                 from kb_agent import pr_links
 
-                task = runtime.BOARD.get_task(card_id)
+                try:
+                    task = runtime.BOARD.get_task(card_id)
+                except Exception:
+                    task = None
                 if task is None:
                     return self._send_json(404, {"error": "card not found"})
                 cwd, repo_ctx, _warning = workspace.preview_workspace(task)

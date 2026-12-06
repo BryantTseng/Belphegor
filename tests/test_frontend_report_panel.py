@@ -95,6 +95,11 @@ class TestReportPanelSource(unittest.TestCase):
         self.assertIn("safeUrl", source)
         self.assertNotIn("dangerouslySetInnerHTML", source)
 
+    def test_panel_surfaces_pr_sync_errors(self) -> None:
+        source = REPORT_PANEL.read_text(encoding="utf-8")
+        self.assertIn("pr_sync", source)
+        self.assertIn("last_error", source)
+
     def test_types_expose_pr_link_and_report_fields(self) -> None:
         source = TYPES.read_text(encoding="utf-8")
         self.assertIn("interface PrLink", source)

@@ -7,12 +7,14 @@ mutable state, so the policy can be unit-tested in isolation.
 
 Policy summary
 --------------
-* Provider error, timeout, forced stop, access request, parsed questions, and a
-  missing/malformed ``STATUS:`` line all require the user -> Need Action.
+* Provider error, timeout, forced stop, access request, parsed questions, an
+  unreadable checklist, and a missing/malformed ``STATUS:`` line all require the
+  user -> Need Action.
 * Any status other than a clean ``DONE`` -> Need Action.
 * Any open checklist item (including ``Follow-ups``) -> Need Action. Open
   ``Follow-ups`` items are attached to the decision for messaging.
-* Only a clean ``DONE`` with no open items goes to Pending.
+* Only a clean ``DONE`` with a readable, fully checked-off checklist goes to
+  Pending.
 * A pull request existing never changes the destination.
 """
 
@@ -45,6 +47,7 @@ class RunSignals:
     forced_stop: bool = False
     access_requested: bool = False
     questions_parsed: bool = False
+    checklist_unreadable: bool = False
     open_checklist_items: tuple[str, ...] = ()
     followup_items: tuple[str, ...] = ()
     pr_present: bool = False
@@ -101,6 +104,8 @@ def decide_target_column(signals: RunSignals) -> RoutingDecision:
         return need_action("run timed out")
     if signals.provider_error:
         return need_action("provider error")
+    if signals.checklist_unreadable:
+        return need_action("checklist items could not be read")
     if quality is StatusQuality.MISSING:
         return need_action("missing STATUS line")
     if quality is StatusQuality.MALFORMED:

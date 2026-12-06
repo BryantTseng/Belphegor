@@ -180,6 +180,13 @@ class TestExactUrlDedupe(unittest.TestCase):
         self.assertEqual([item["url"] for item in merged], ["https://github.com/o/r/pull/5"])
         self.assertEqual(merged[0]["first_seen_at"], "2026-01-01T00:00:00+00:00")
 
+    def test_merge_preserves_pr_number(self):
+        merged = pr_links.merge_links(
+            [pr("https://github.com/o/r/pull/5", number=5)],
+            [pr("https://github.com/o/r/pull/5")],
+        )
+        self.assertEqual(merged[0]["number"], 5)
+
 
 class TestCollectCandidates(TempState):
     def _collect(self, fake, repo_ctx, reply=""):
@@ -235,6 +242,7 @@ class TestCollectCandidates(TempState):
         )
         self.assertEqual([item["source"] for item in links], ["reply"])
         self.assertEqual(links[0]["url"], "https://github.com/o/r/pull/9")
+        self.assertEqual(links[0]["number"], 9)
         self.assertTrue(errors)
 
 

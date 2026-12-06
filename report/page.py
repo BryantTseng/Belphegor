@@ -15,6 +15,40 @@ from report.markdown import (
     pr_link_label,
 )
 
+# Board/card ids are conservative; reject path-like ids before using them as a
+# sidecar filename.
+_SAFE_SIDECAR_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _merged_pr_links(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """Merge saved report PR links with the per-task sidecar (late syncs).
+
+    Kept lazy so the ``report`` package does not import ``kb_agent`` at module
+    load time. A missing/unreadable sidecar simply leaves the saved links.
+    """
+    saved = normalize_pr_links(report.get("pr_links"))
+    # Only reports written by the current runner carry pr_sync; older reports
+    # stay pure and never touch the sidecar directory.
+    if "pr_sync" not in report:
+        return saved
+    task_id = str(report.get("task_id") or "").strip()
+    if not _SAFE_SIDECAR_ID_RE.fullmatch(task_id):
+        return saved
+    try:
+        from kb_agent import pr_links
+
+        sidecar = pr_links.load_pr_link_state(task_id)
+    except Exception:
+        return saved
+    merged = list(saved)
+    seen = {link["url"] for link in saved}
+    for link in normalize_pr_links(sidecar.get("links")):
+        if link["url"] in seen:
+            continue
+        seen.add(link["url"])
+        merged.append(link)
+    return merged
+
 
 def render_report_page(
     report: dict[str, Any],
@@ -55,7 +89,7 @@ def render_report_page(
     # Pull requests / follow-ups saved with the report. Links already visible in
     # the body are skipped so the standalone page never repeats them.
     pr_items = []
-    for link in normalize_pr_links(report.get("pr_links")):
+    for link in _merged_pr_links(report):
         url = link["url"]
         if url in raw_md:
             continue

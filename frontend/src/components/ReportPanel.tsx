@@ -124,8 +124,14 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
     mutationFn: () => refreshPrLinks(cardId),
     onSuccess: (data) => {
       const count = data.links?.length ?? 0;
+      const rawError = data.pr_sync?.last_error;
+      const syncError = typeof rawError === "string" ? rawError.trim() : "";
       const message =
-        count > 0 ? `Found ${count} pull request link(s).` : "No pull request links found yet.";
+        count > 0
+          ? `Found ${count} pull request link(s).`
+          : syncError
+            ? `No pull request links found: ${syncError}`
+            : "No pull request links found yet.";
       setFlash(message);
       notify(message);
       void queryClient.invalidateQueries({ queryKey: queryKeys.report(cardId, commentId) });
