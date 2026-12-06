@@ -224,6 +224,25 @@ export function getTranscript(
   return request<TranscriptResponse>(`/api/kanban/transcript?${qs.toString()}`, { signal });
 }
 
+/**
+ * Server-sent events URL for a live transcript. The page opens an EventSource
+ * against it and closes it as soon as the backend reports `done`.
+ */
+export function transcriptStreamUrl(
+  cardId: string,
+  nodeId: string,
+  after = 0,
+  limit = 200,
+): string {
+  const qs = new URLSearchParams({
+    card_id: cardId,
+    node_id: nodeId,
+    after: String(after),
+    limit: String(limit),
+  });
+  return `/api/kanban/transcript/stream?${qs.toString()}`;
+}
+
 export const queryKeys = {
   boards: ["kanban", "boards"] as const,
   board: (boardId: string) => ["kanban", "board", boardId] as const,

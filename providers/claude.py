@@ -50,7 +50,203 @@ from providers.common import CLAUDE_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVER
 from providers.streaming import stream_process
 from providers.transcripts import format_tool_call, iter_jsonl, parse_json_line
 
+try:  # The live store is shared with the web transcript UI.
+    from kb_agent.live_transcript import STORE
+except Exception:  # pragma: no cover - module arrives with the streaming feature
+    STORE = None
+
 log = logging.getLogger("bridge.claude")
+
+
+def _live_store():
+    """Return the shared live-transcript store, retrying the import lazily."""
+    global STORE
+    if STORE is None:
+        try:
+            from kb_agent.live_transcript import STORE as _store
+
+            STORE = _store
+        except Exception:
+            return None
+    return STORE
+
+
+class _ClaudeStreamTracker:
+    """Map Claude Code `stream_event` partial deltas onto the shared live store.
+
+    Kept independent of the subprocess plumbing so the delta mapping is unit-testable.
+    Entries are buffered until the Claude session id is known, then flushed in order.
+    """
+
+    _DELTA_KINDS = {
+        "thinking_delta": ("reasoning", "thinking"),
+        "text_delta": ("text", "text"),
+        "input_json_delta": ("tool", "partial_json"),
+    }
+
+    def __init__(
+        self,
+        store,
+        *,
+        session_id: str | None = None,
+        card_id: str | None = None,
+        agent: str = "claude",
+    ):
+        self.store = store
+        self.agent = agent
+        self.card_id = str(card_id) if card_id is not None else None
+        self.session_id: str | None = None
+        self.message_id: str | None = None
+        self._pending: list[dict] = []
+        self._blocks: dict[object, tuple[str, str, str | None]] = {}
+        self._fallback_keys: dict[object, str] = {}
+        self._fallback_counter = 0
+        if session_id:
+            self.begin(session_id)
+
+    def begin(self, session_id: str | None) -> None:
+        if not session_id:
+            return
+        sid = str(session_id)
+        if self.session_id == sid:
+            return
+        self.session_id = sid
+        if self.store is None:
+            self._pending.clear()
+            return
+        try:
+            self.store.begin(sid, node_id=sid, card_id=self.card_id, agent=self.agent)
+        except Exception:
+            log.warning("live transcript begin failed", exc_info=True)
+        pending, self._pending = self._pending, []
+        for args in pending:
+            self._append(args)
+
+    def handle(self, ev: dict) -> None:
+        if self.store is None:
+            return
+        event = ev.get("event")
+        if not isinstance(event, dict):
+            return
+        cid = ev.get("session_id")
+        if cid and not self.session_id:
+            self.begin(str(cid))
+        etype = event.get("type")
+        if etype == "message_start":
+            message = event.get("message")
+            mid = str((message or {}).get("id") or "") if isinstance(message, dict) else ""
+            self.message_id = mid or None
+            self._fallback_keys.clear()
+        elif etype == "content_block_start":
+            self._on_start(event)
+        elif etype == "content_block_delta":
+            self._on_delta(event)
+        elif etype == "content_block_stop":
+            self._on_stop(event)
+
+    def close(self) -> None:
+        for index in list(self._blocks):
+            self._on_stop({"index": index})
+
+    def _block_key(self, index) -> str:
+        if self.message_id:
+            return f"{self.message_id}:{index}"
+        return self._fallback_key(index)
+
+    def _fallback_key(self, index) -> str:
+        key = self._fallback_keys.get(index)
+        if key is None:
+            self._fallback_counter += 1
+            key = f"{self.agent}:{self._fallback_counter}"
+            self._fallback_keys[index] = key
+        return key
+
+    def _on_start(self, event: dict) -> None:
+        index = event.get("index")
+        block = event.get("content_block")
+        if not isinstance(block, dict):
+            return
+        btype = str(block.get("type") or "")
+        tool: str | None = None
+        if btype == "tool_use":
+            tid = str(block.get("id") or "").strip()
+            key = f"tool:{tid}" if tid else self._fallback_key(index)
+            kind = "tool"
+            tool = str(block.get("name") or "").strip() or None
+        elif btype == "thinking":
+            key, kind = self._block_key(index), "reasoning"
+        elif btype == "text":
+            key, kind = self._block_key(index), "text"
+        else:
+            return
+        self._blocks[index] = (key, kind, tool)
+        self._emit(key, kind, tool=tool, status="streaming")
+
+    def _on_delta(self, event: dict) -> None:
+        index = event.get("index")
+        delta = event.get("delta")
+        if not isinstance(delta, dict):
+            return
+        mapping = self._DELTA_KINDS.get(str(delta.get("type") or ""))
+        if mapping is None:
+            return
+        kind, field = mapping
+        piece = delta.get(field)
+        if not isinstance(piece, str) or not piece:
+            return
+        block = self._blocks.get(index)
+        if block is None:
+            # Tolerate a delta that arrives without a preceding start event.
+            key = self._block_key(index)
+            block = (key, kind, None)
+            self._blocks[index] = block
+            self._emit(key, kind, status="streaming")
+        key, block_kind, tool = block
+        self._emit(key, block_kind, delta=piece, tool=tool)
+
+    def _on_stop(self, event: dict) -> None:
+        block = self._blocks.pop(event.get("index"), None)
+        if block is None:
+            return
+        key, kind, tool = block
+        self._emit(key, kind, tool=tool, done=True)
+
+    def _emit(
+        self,
+        key: str,
+        kind: str,
+        *,
+        delta: str = "",
+        text: str | None = None,
+        tool: str | None = None,
+        status: str | None = None,
+        done: bool | None = None,
+        replace: bool = False,
+    ) -> None:
+        if self.store is None:
+            return
+        args = {
+            "key": key,
+            "kind": kind,
+            "delta": delta,
+            "text": text,
+            "tool": tool,
+            "status": status,
+            "done": done,
+            "replace": replace,
+        }
+        if self.session_id:
+            self._append(args)
+        else:
+            self._pending.append(args)
+
+    def _append(self, args: dict) -> None:
+        if self.store is None or not self.session_id:
+            return
+        try:
+            self.store.append(self.session_id, **args)
+        except Exception:
+            log.warning("live transcript append failed", exc_info=True)
 
 
 def _describe_tool(item: dict) -> str:
@@ -274,7 +470,16 @@ class ClaudeAgent(AgentProvider):
         container: str | None = None,
         session_id: str | None = None,
         default_model: str | None = None,
+        card_id: str | None = None,
     ) -> AgentResult:
+        # Only normal task turns carry a session id; audits intentionally stay off the
+        # live transcript so they never mix with the card's streaming output.
+        _store = _live_store()
+        tracker = (
+            _ClaudeStreamTracker(_store, session_id=session_id, card_id=card_id)
+            if _store is not None and session_id
+            else None
+        )
         log_file = None
         if log_path:
             log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -362,11 +567,20 @@ class ClaudeAgent(AgentProvider):
                                 tid = str(item.get("tool_use_id") or "")
                                 if tid in subagent_by_id and not item.get("is_error"):
                                     track_subtask(subagent_by_id.pop(tid), True)
+                    elif ev_type == "stream_event":
+                        if tracker is not None and not ev.get("parent_tool_use_id"):
+                            tracker.handle(ev)
+                    elif ev_type == "system":
+                        cid = str(ev.get("session_id") or "")
+                        if tracker is not None and cid:
+                            tracker.begin(cid)
                     elif ev_type == "result":
                         result_ev = ev
                 p.wait()
             finally:
                 stop_ticker.set()
+                if tracker is not None:
+                    tracker.close()
                 if log_file:
                     log_file.close()
 
@@ -490,6 +704,7 @@ class ClaudeAgent(AgentProvider):
             "--output-format",
             "stream-json",
             "--verbose",
+            "--include-partial-messages",
             "--max-turns",
             str(self.max_turns),
             "--permission-mode",
@@ -520,6 +735,7 @@ class ClaudeAgent(AgentProvider):
             "--output-format",
             "stream-json",
             "--verbose",
+            "--include-partial-messages",
             "--max-turns",
             str(self.max_turns),
             "--permission-mode",
@@ -560,81 +776,91 @@ class ClaudeAgent(AgentProvider):
         candidates = resolve_model_candidates(model_override, self.models)
         last_res: AgentResult | None = None
 
-        for idx, effective_model in enumerate(candidates):
-            if self.mode == "host":
-                cmd = self._build_host_cmd(sid, prompt, system_instructions, resume, model_override=effective_model)
-                env = {**self.base_env, "GIT_TERMINAL_PROMPT": "0", **env_extra}
-                log.info("task %s: running claude (host, %s) in %s", task.id, "resume" if resume else "new", cwd)
-                res = self._run_streaming(
-                    cmd=cmd,
-                    cwd=cwd,
-                    env=env,
-                    timeout=timeout,
-                    procs=procs,
-                    on_progress=on_progress,
-                    on_subtask=on_subtask,
-                    log_path=log_path,
-                    session_id=sid,
-                    default_model=effective_model,
-                )
-            else:
-                run_token = secrets.token_urlsafe(32)
-                container = f"kanban-task-{task.id}-{run_token[:8].lower()}"
-                with tempfile.TemporaryDirectory() as tmp:
-                    cmd = self._build_docker_cmd(
-                        task=task,
-                        session_id=sid,
-                        prompt=prompt,
-                        system_instructions=system_instructions,
-                        resume=resume,
+        try:
+            for idx, effective_model in enumerate(candidates):
+                if self.mode == "host":
+                    cmd = self._build_host_cmd(sid, prompt, system_instructions, resume, model_override=effective_model)
+                    env = {**self.base_env, "GIT_TERMINAL_PROMPT": "0", **env_extra}
+                    log.info("task %s: running claude (host, %s) in %s", task.id, "resume" if resume else "new", cwd)
+                    res = self._run_streaming(
+                        cmd=cmd,
                         cwd=cwd,
-                        env_extra=env_extra,
-                        run_token=run_token,
-                        tmp_dir=Path(tmp),
-                        container_name=container,
-                        model_override=effective_model,
+                        env=env,
+                        timeout=timeout,
+                        procs=procs,
+                        on_progress=on_progress,
+                        on_subtask=on_subtask,
+                        log_path=log_path,
+                        session_id=sid,
+                        default_model=effective_model,
+                        card_id=task.id,
                     )
-                    log.info(
-                        "task %s: running claude (docker:%s, %s) in %s",
-                        task.id,
-                        container,
-                        "resume" if resume else "new",
-                        cwd,
-                    )
-                    register_proxy_token(run_token, task.id)
-                    try:
-                        res = self._run_streaming(
-                            cmd=cmd,
-                            cwd=cwd,
-                            env=self.base_env,
-                            timeout=timeout,
-                            procs=procs,
-                            on_progress=on_progress,
-                            on_subtask=on_subtask,
-                            log_path=log_path,
-                            container=container,
+                else:
+                    run_token = secrets.token_urlsafe(32)
+                    container = f"kanban-task-{task.id}-{run_token[:8].lower()}"
+                    with tempfile.TemporaryDirectory() as tmp:
+                        cmd = self._build_docker_cmd(
+                            task=task,
                             session_id=sid,
-                            default_model=effective_model,
+                            prompt=prompt,
+                            system_instructions=system_instructions,
+                            resume=resume,
+                            cwd=cwd,
+                            env_extra=env_extra,
+                            run_token=run_token,
+                            tmp_dir=Path(tmp),
+                            container_name=container,
+                            model_override=effective_model,
                         )
-                    finally:
-                        unregister_proxy_token(run_token)
-            last_res = res
-            if (
-                res.is_error
-                and idx + 1 < len(candidates)
-                and is_model_fallback_error(res.text)
-            ):
-                next_model = candidates[idx + 1]
-                log.warning(
-                    "task %s: claude model %r failed; retrying with %r",
-                    task.id,
-                    effective_model or "default",
-                    next_model or "default",
-                )
-                continue
-            return res
-        assert last_res is not None
-        return last_res
+                        log.info(
+                            "task %s: running claude (docker:%s, %s) in %s",
+                            task.id,
+                            container,
+                            "resume" if resume else "new",
+                            cwd,
+                        )
+                        register_proxy_token(run_token, task.id)
+                        try:
+                            res = self._run_streaming(
+                                cmd=cmd,
+                                cwd=cwd,
+                                env=self.base_env,
+                                timeout=timeout,
+                                procs=procs,
+                                on_progress=on_progress,
+                                on_subtask=on_subtask,
+                                log_path=log_path,
+                                container=container,
+                                session_id=sid,
+                                default_model=effective_model,
+                                card_id=task.id,
+                            )
+                        finally:
+                            unregister_proxy_token(run_token)
+                last_res = res
+                if (
+                    res.is_error
+                    and idx + 1 < len(candidates)
+                    and is_model_fallback_error(res.text)
+                ):
+                    next_model = candidates[idx + 1]
+                    log.warning(
+                        "task %s: claude model %r failed; retrying with %r",
+                        task.id,
+                        effective_model or "default",
+                        next_model or "default",
+                    )
+                    continue
+                return res
+            assert last_res is not None
+            return last_res
+        finally:
+            store = _live_store()
+            if store is not None:
+                try:
+                    store.end(sid)
+                except Exception:
+                    log.warning("live transcript end failed", exc_info=True)
 
     def run_audit(
         self,
