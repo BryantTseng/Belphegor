@@ -19,6 +19,7 @@ from provider_test_helpers import ROOT  # noqa: E402  (sys.path bootstrap)
 
 BOARD_CSS = ROOT / "frontend" / "src" / "styles" / "board.css"
 REPORT_PANEL = ROOT / "frontend" / "src" / "components" / "ReportPanel.tsx"
+IMAGE_LIGHTBOX = ROOT / "frontend" / "src" / "components" / "ImageLightbox.tsx"
 CARD_DRAWER = ROOT / "frontend" / "src" / "CardDrawer.tsx"
 REPORT_BADGE = ROOT / "frontend" / "src" / "reportBadge.ts"
 UTILS = ROOT / "frontend" / "src" / "utils.ts"
@@ -172,6 +173,42 @@ class TestDrawerReportButton(unittest.TestCase):
         self.assertIn('.kb-report-state[data-status="NEEDS_INPUT"]', css)
         self.assertIn('.kb-report-state[data-status="LIVE"]', css)
         self.assertIn('.kb-report-state[data-status="DONE"]', css)
+
+
+class TestReportPanelImageZoom(unittest.TestCase):
+    """Body images in the native report panel are zoomable (workstream B)."""
+
+    def test_panel_wires_the_shared_lightbox(self) -> None:
+        source = _normalized(REPORT_PANEL.read_text(encoding="utf-8"))
+        self.assertIn("ImageLightbox", source)
+        # The component itself owns the portal; ReportPanel only renders it.
+        selector = _normalized(
+            ".kb-markdown img, .kb-report-attachment img, .mermaid-wrap svg, .diagram-img"
+        )
+        self.assertIn(selector, source)
+        # Modifier-clicks (open in new tab) must pass through to the link.
+        self.assertIn("metaKey", source)
+        self.assertIn("ctrlKey", source)
+        self.assertIn("useEscape", source)
+
+    def test_board_css_styles_the_lightbox(self) -> None:
+        css = _normalized(BOARD_CSS.read_text(encoding="utf-8"))
+        self.assertIn(".kb-lightbox{", css)
+        self.assertIn("z-index:1500", css)
+        self.assertIn("cursor:zoom-in", css)
+
+    def test_image_lightbox_component_exists_and_portals(self) -> None:
+        self.assertTrue(IMAGE_LIGHTBOX.is_file(), "ImageLightbox.tsx is missing")
+        source = IMAGE_LIGHTBOX.read_text(encoding="utf-8")
+        self.assertIn("createPortal", source)
+        self.assertIn("useEscape", source)
+        # TSX references the CSS class as a className token (no leading dot).
+        self.assertIn("kb-lightbox-stage", _normalized(source))
+        self.assertIn("Scroll to zoom", source)
+
+    def test_standalone_report_page_lightbox_covers_body_images(self) -> None:
+        source = REPORT_PAGE.read_text(encoding="utf-8")
+        self.assertIn(".report-body img", source)
 
 
 if __name__ == "__main__":

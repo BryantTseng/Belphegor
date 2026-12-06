@@ -297,9 +297,10 @@ def render_report_page(
   .att-card {{ margin: 0; background: var(--input); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }}
   .att-card img {{ width: 100%; height: auto; border-radius: 6px; display: block; }}
   .att-card figcaption {{ font-size: .74rem; color: var(--muted); margin-top: 5px; word-break: break-word; }}
-  /* Click-to-zoom lightbox for embedded diagrams / mermaid / attachment images. */
-  .diagram-img, .mermaid-wrap svg, .att-card img {{ cursor: zoom-in; }}
-  .diagram-img:hover, .mermaid-wrap svg:hover, .att-card img:hover {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+  /* Click-to-zoom lightbox for body images, diagrams, mermaid and attachments.
+     .report-body img also covers .diagram-wrap img (a descendant of the body). */
+  .report-body img, .diagram-img, .mermaid-wrap svg, .att-card img {{ cursor: zoom-in; }}
+  .report-body img:hover, .diagram-img:hover, .mermaid-wrap svg:hover, .att-card img:hover {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
   #lightbox {{ position: fixed; inset: 0; z-index: 1000; display: none; overflow: hidden;
                background: rgba(5, 7, 12, .9); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); touch-action: none; }}
   #lightbox.open {{ display: block; }}
@@ -340,12 +341,12 @@ def render_report_page(
     }} catch (_) {{ /* offline fallback: raw <pre class="mermaid"> stays visible */ }}
   }}
 
-  // ---- click-to-zoom lightbox for diagrams & attachment images ----
+  // ---- click-to-zoom lightbox for body images, diagrams & attachments ----
   (() => {{
     const overlay = document.getElementById('lightbox');
     const stage = document.getElementById('lightbox-stage');
     if (!overlay || !stage) return;
-    const hitSelector = '.diagram-img, .mermaid-wrap svg, .att-card img';
+    const hitSelector = '.report-body img, .diagram-img, .mermaid-wrap svg, .att-card img';
     let scale = 1, tx = 0, ty = 0, dragging = false, moved = false, startX = 0, startY = 0;
 
     const apply = () => {{
@@ -384,7 +385,20 @@ def render_report_page(
     }}, true);
 
     document.addEventListener('keydown', (e) => {{
-      if (e.key === 'Escape' && overlay.classList.contains('open')) close();
+      if (!overlay.classList.contains('open')) return;
+      if (e.key === 'Escape') {{ close(); return; }}
+      const tag = (e.target && e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' ||
+          (e.target && e.target.isContentEditable)) return;
+      if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') {{
+        e.preventDefault();
+        const zoomIn = e.key === '+' || e.key === '=';
+        scale = Math.min(8, Math.max(.2, scale * (zoomIn ? 1.15 : 1 / 1.15)));
+        apply();
+      }} else if (e.key === '0') {{
+        e.preventDefault();
+        scale = 1; tx = 0; ty = 0; apply();
+      }}
     }});
 
     overlay.addEventListener('click', (e) => {{
@@ -426,7 +440,7 @@ def render_report_page(
 <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Diagram viewer">
   <button id="lightbox-close" type="button" aria-label="Close">&times;</button>
   <div id="lightbox-stage"></div>
-  <div id="lightbox-hint">Scroll to zoom · drag to pan · Esc to close</div>
+  <div id="lightbox-hint">Scroll or +/- to zoom · drag to pan · Esc to close</div>
 </div>
 {close_script}
 </body>

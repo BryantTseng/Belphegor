@@ -688,7 +688,7 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn('id="lightbox-stage"', page)
         self.assertIn('id="lightbox-close"', page)
         self.assertIn('id="lightbox-hint"', page)
-        self.assertIn("Scroll to zoom", page)
+        self.assertIn("Scroll or +/- to zoom", page)
         self.assertIn("Esc to close", page)
         # CSS block wiring.
         self.assertIn("#lightbox {", page)
@@ -696,12 +696,45 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn("#lightbox-stage img", page)
         self.assertIn("cursor: zoom-in", page)
         # Delegated JS wiring, selector and Escape/close handlers.
-        self.assertIn(".diagram-img, .mermaid-wrap svg, .att-card img", page)
+        self.assertIn(".report-body img, .diagram-img, .mermaid-wrap svg, .att-card img", page)
         self.assertIn("addEventListener('keydown'", page)
         self.assertIn("=== 'Escape'", page)
         self.assertIn("wheel", page)
         # Existing mermaid + close behaviour preserved.
         self.assertIn("mermaid.initialize", page)
+
+    def test_report_body_images_are_zoomable_but_stay_classless(self):
+        md = "Inline shot: ![arch](/api/kanban/attachment?id=att9&inline=1)"
+        rendered = report.markdown_to_html(md)
+        # report/markdown.py stays unchanged: plain body images carry no class.
+        img_tag = rendered.split("<img", 1)[1].split(">", 1)[0]
+        self.assertNotIn("class=", img_tag)
+        page = report.render_report_page(
+            {
+                "task_id": "t9-img",
+                "title": "Zoom body image",
+                "status": "DONE",
+                "raw_markdown": md,
+                "questions": [],
+            },
+            card_url="http://localhost:3000/cards/t9-img",
+            still_open=True,
+        )
+        # The page's lightbox covers plain body images (and diagrams inside it).
+        self.assertIn(".report-body img", page)
+        self.assertIn(".report-body img, .diagram-img, .mermaid-wrap svg, .att-card img", page)
+        self.assertIn("/api/kanban/attachment?id=att9&amp;inline=1", page)
+        # Keyboard zoom (+/-/0) alongside scroll and Esc.
+        for needle in (
+            "e.key === '+'",
+            "e.key === '='",
+            "e.key === '-'",
+            "e.key === '_'",
+            "e.key === '0'",
+            "Math.min(8, Math.max(.2,",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, page)
 
     def test_report_page_renders_pull_requests_and_followups(self):
         url = "https://github.enterprise.example.com/org/repo/pull/7"
