@@ -2,8 +2,8 @@
 """Generate Belphegor's raster icon set from the canonical horned-demon geometry.
 
 Belphegor (Baal-Peor), demon of ingenuity and sloth, is drawn as a white horned
-demon head on a rounded blue tile: shield-shaped face, pointed chin, temple
-horns, slanted eyes, and a dark mouth with two fangs.
+demon head on a rounded dark blood-red tile: shield-shaped face, pointed chin,
+temple horns, slanted eyes, and a near-black mouth with two fangs.
 
 Run from anywhere (paths resolve against the repository root):
 
@@ -33,12 +33,12 @@ from PIL import Image, ImageDraw
 # --- Canonical geometry (SVG user units, viewBox 0 0 64 64) ----------------
 CANVAS = 64.0
 TILE_RADIUS = 14.0
-COLOR_START = (0x1F, 0x6F, 0xEB)  # #1f6feb
-COLOR_END = (0x58, 0xA6, 0xFF)  # #58a6ff
+COLOR_START = (0x1A, 0x06, 0x06)  # #1a0606
+COLOR_END = (0x7F, 0x1D, 0x1D)  # #7f1d1d
 
 HORN_WIDTH = 5.0
 WHITE = (255, 255, 255, 255)
-DARK = (0x0B, 0x25, 0x45, 255)  # #0b2545 mouth
+DARK = (0x2A, 0x08, 0x08, 255)  # #2a0808 mouth
 
 # Shield-like face with a pointed chin; mirrors console/static/favicon.svg.
 HEAD_PATH = (
@@ -162,7 +162,7 @@ MARK_CY = (MARK_BBOX[1] + MARK_BBOX[3]) / 2.0
 
 @functools.cache
 def _gradient(size: int) -> Image.Image:
-    """Diagonal #1f6feb -> #58a6ff gradient (top-left to bottom-right)."""
+    """Diagonal #1a0606 -> #7f1d1d gradient (top-left to bottom-right)."""
     img = Image.new("RGB", (size, size))
     draw = ImageDraw.Draw(img)
     span = 2 * size - 2

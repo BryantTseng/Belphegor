@@ -69,6 +69,29 @@ def _ico_sizes(data: bytes) -> list[tuple[int, int]]:
     return sizes
 
 
+def _relative_luminance(hex_color: str) -> float:
+    """Return WCAG relative luminance (0.0 black .. 1.0 white) for ``#rrggbb``."""
+    value = hex_color.lstrip("#")
+    if len(value) != 6:
+        raise AssertionError(f"expected a #rrggbb color, got {hex_color!r}")
+
+    def linearize(channel: float) -> float:
+        # sRGB transfer function, per WCAG 2.x relative luminance.
+        if channel <= 0.04045:
+            return channel / 12.92
+        return ((channel + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (
+        linearize(int(value[index : index + 2], 16) / 255.0) for index in (0, 2, 4)
+    )
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _gradient_stop_colors(svg: str) -> list[str]:
+    """Return the ``#rrggbb`` gradient stop colors of an SVG, in document order."""
+    return re.findall(r'stop-color="(#[0-9a-fA-F]{6})"', svg)
+
+
 class TestDocumentIconLinks(unittest.TestCase):
     """Every rendered HTML document links the full icon set and theme color."""
 
@@ -155,10 +178,36 @@ class TestIconAssets(unittest.TestCase):
         self.assertNotIn("http", without_xmlns)
 
         # Branding details the icon generator keeps in sync with the raster sizes.
+        # The tile is a dark demon-red gradient behind a white horned demon head.
         self.assertIn("<title>Belphegor</title>", svg)
-        self.assertIn('stop-color="#1f6feb"', svg)
-        self.assertIn('stop-color="#58a6ff"', svg)
+        self.assertIn('stop-color="#1a0606"', svg)
+        self.assertIn('stop-color="#7f1d1d"', svg)
         self.assertIn('stroke="#ffffff"', svg)
+
+        # The retired blue tile and navy mouth must be gone for good.
+        for retired in ("#1f6feb", "#58a6ff", "#0b2545"):
+            with self.subTest(retired=retired):
+                self.assertNotIn(retired, lower)
+
+    def test_tile_gradient_is_visibly_dark(self):
+        status, _content_type, svg = resolve_static("/static/favicon.svg")
+        self.assertEqual(status, 200)
+        self.assertIsInstance(svg, str)
+
+        stops = _gradient_stop_colors(svg)
+        self.assertEqual(len(stops), 2, f"expected two gradient stops, got {stops}")
+        start = _relative_luminance(stops[0])
+        end = _relative_luminance(stops[1])
+
+        # WCAG relative luminance runs 0.0 (black) to 1.0 (white). A dark demon-red
+        # tile has to stay under 0.12 at its start and 0.06 at its end so the white
+        # horned glyph keeps strong contrast at both gradient extremes.
+        self.assertLess(
+            start, 0.12, f"start stop {stops[0]} is not dark enough: {start:.4f}"
+        )
+        self.assertLess(
+            end, 0.06, f"end stop {stops[1]} is not dark enough: {end:.4f}"
+        )
 
     def test_ico_contains_three_square_sizes(self):
         status, _content_type, ico = resolve_static("/static/favicon.ico")
