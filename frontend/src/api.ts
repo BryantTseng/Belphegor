@@ -203,6 +203,26 @@ export function submitReport(input: ReportActionInput): Promise<ReportActionResp
   });
 }
 
+/** Shape of POST /api/kanban/audit; the backend may add extra fields. */
+export interface AuditRequestResponse {
+  ok: boolean;
+  [key: string]: unknown;
+}
+
+/**
+ * Ask the bridge to run an on-demand, read-only audit for a card.
+ *
+ * Audits are no longer triggered by a column move, so the drawer's Audit
+ * button and the report panel call this directly. Re-auditing is always
+ * allowed; the backend decides whether a run is already in flight.
+ */
+export function requestAudit(cardId: string): Promise<AuditRequestResponse> {
+  return request<AuditRequestResponse>("/api/kanban/audit", {
+    method: "POST",
+    body: JSON.stringify({ card_id: cardId }),
+  });
+}
+
 /** Force a PR-link refresh for a card (late/manual PR discovery). */
 export function refreshPrLinks(cardId: string): Promise<PrSyncResponse> {
   return request<PrSyncResponse>("/api/kanban/pr-sync", {

@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import report_ui
+from report.markdown import contains_mermaid_fence
 
 
 class ReportUiTests(unittest.TestCase):
@@ -781,6 +782,50 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn('<div class="diagram-wrap">', page)
         self.assertIn('class="diagram-img"', page)
         self.assertIn("data:image/svg+xml;base64,", page)
+
+
+class ContainsMermaidFenceTests(unittest.TestCase):
+    """The runner warns on new mermaid fences without changing rendering."""
+
+    def test_backtick_fence(self):
+        self.assertTrue(
+            contains_mermaid_fence("```mermaid\nflowchart LR\n  A --> B\n```\n")
+        )
+
+    def test_tilde_fence(self):
+        self.assertTrue(contains_mermaid_fence("~~~mermaid\nflowchart LR\n~~~\n"))
+
+    def test_uppercase_language_tag(self):
+        self.assertTrue(contains_mermaid_fence("```MERMAID\nsequenceDiagram\n```\n"))
+
+    def test_indented_fence_with_trailing_info(self):
+        self.assertTrue(
+            contains_mermaid_fence('  ```Mermaid title="diagram"\nflowchart LR\n```\n')
+        )
+
+    def test_longer_fence_runs(self):
+        self.assertTrue(contains_mermaid_fence("````mermaid\nflowchart LR\n````\n"))
+
+    def test_prose_mention_is_not_a_fence(self):
+        self.assertFalse(
+            contains_mermaid_fence(
+                "The mermaid diagram below was replaced by an inline SVG render.\n"
+                "See the mermaid section for history."
+            )
+        )
+
+    def test_other_languages_are_not_flagged(self):
+        self.assertFalse(contains_mermaid_fence("```svg\n<svg><rect/></svg>\n```\n"))
+        self.assertFalse(
+            contains_mermaid_fence("```diagram-design\n<svg><rect/></svg>\n```\n")
+        )
+
+    def test_mermaid_prefixed_language_is_not_flagged(self):
+        self.assertFalse(contains_mermaid_fence("```mermaidjs\nflowchart LR\n```\n"))
+
+    def test_existing_rendering_still_converts_mermaid(self):
+        out = report_ui.markdown_to_html("```mermaid\nflowchart LR\n A-->B\n```\n")
+        self.assertIn('<pre class="mermaid">', out)
 
 
 if __name__ == "__main__":

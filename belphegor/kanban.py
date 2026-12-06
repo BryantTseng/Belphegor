@@ -104,22 +104,15 @@ _PRE_ACTIVE_COLUMNS = {
         runtime.BUCKET_NEEDS_ACTION,
         runtime.BUCKET_DOING,
     },
-    "audit": {
-        runtime.BUCKET_BACKLOG,
-        "to-do",
-        "todo",
-        runtime.BUCKET_QUEUE,
-        runtime.BUCKET_PLANNING,
-        runtime.BUCKET_NEEDS_ACTION,
-        runtime.BUCKET_AUDITING,
-    },
 }
 
 # Live-job kind -> column the card should appear in while it runs.
+# Audits are deliberately absent: an audit is read-only and leaves the card in
+# whatever column it was requested from (its ``active="audit"`` flag still
+# drives the header spinner).
 _ACTIVE_TARGETS = {
     "run": runtime.BUCKET_DOING,
     "plan": runtime.BUCKET_PLANNING,
-    "audit": runtime.BUCKET_AUDITING,
 }
 
 
@@ -140,9 +133,10 @@ def _apply_active(snapshot: dict[str, Any]) -> dict[str, Any]:
     Applied after cache reads so a cached snapshot never carries a stale flag.
     For a live job the column is also made authoritative: a card cached in a
     pre-active column is returned in the job's target column
-    (Doing/Planning/Auditing), so a slow runner move cannot leave it looking
-    parked in To-Do. Queued cards (waiting for a slot) keep whatever column
-    they are currently in; only their ``active`` flag is set.
+    (Doing/Planning), so a slow runner move cannot leave it looking parked in
+    To-Do. Audits have no target column: they run read-only in place and only
+    carry the ``active`` flag. Queued cards (waiting for a slot) keep whatever
+    column they are currently in; only their ``active`` flag is set.
     """
     cards = snapshot.get("cards") if isinstance(snapshot, dict) else None
     if isinstance(cards, list):
@@ -378,8 +372,15 @@ def edit_card(
 _ENQUEUE_LISTS = {
     runtime.BUCKET_PLANNING,
     runtime.BUCKET_DOING,
-    runtime.BUCKET_AUDITING,
     runtime.BUCKET_NEEDS_ACTION,
+    # To-Do is an action column too. Native board drags are performed by the
+    # Planka bot user, and the provider's cardUpdate webhook path deliberately
+    # ignores bot-doer events (self-filtering), so a move into To-Do would
+    # otherwise wait for the 60s reconcile loop before the card starts.
+    # These are the two spellings used by the default board; localized or
+    # custom column names still rely on the reconcile fallback.
+    "to-do",
+    "todo",
 }
 
 
@@ -413,6 +414,51 @@ def move_to(task, bucket: str) -> bool:
         # Clear the cache even if the provider raised (e.g. a network error),
         # so the next read reflects the provider's real state.
         invalidate(getattr(task, "project_id", None) or None)
+
+
+def _card_has_label(card_id: str, title: str) -> bool:
+    """Best-effort check whether a card already carries ``title``."""
+    try:
+        detail = _require("card_detail")(card_id)
+    except Exception:
+        return False
+    card = (detail or {}).get("card") if isinstance(detail, dict) else None
+    if not isinstance(card, dict):
+        return False
+    wanted = title.strip().lower()
+    for raw in card.get("labels") or []:
+        if isinstance(raw, dict) and str(raw.get("title") or "").strip().lower() == wanted:
+            return True
+    return False
+
+
+def request_audit(card_id: str) -> dict[str, Any]:
+    """Request a read-only audit from any column by attaching ``audit-request``.
+
+    The persistent label is the audit trigger (the reconcile loop and restart
+    recovery both read it), so the card is deliberately **not** moved: a live
+    audit keeps whatever column it was requested from. The worker queue runs the
+    existing auditor through the normal ``handle()`` dispatch.
+    """
+    cid = str(card_id or "").strip()
+    if not _ID_RE.fullmatch(cid):
+        raise ValueError("invalid card_id")
+
+    # Imported lazily: belphegor.audit imports this module (jobs/kanban helpers),
+    # so a module-level import here would be circular.
+    from belphegor.audit import AUDIT_REQUEST_COLOR, AUDIT_REQUEST_LABEL
+
+    try:
+        _require("add_label")(cid, AUDIT_REQUEST_LABEL, AUDIT_REQUEST_COLOR)
+    except Exception:
+        # Providers treat a duplicate attach as an idempotent no-op (Planka
+        # answers 409); only a genuine board failure should surface.
+        if not _card_has_label(cid, AUDIT_REQUEST_LABEL):
+            raise
+        log.info("card %s: %s label already attached", cid, AUDIT_REQUEST_LABEL)
+    invalidate()
+    jobs.enqueue(cid)
+    return {"card_id": cid, "queued": True}
 
 
 def comment(card_id: str, text: str) -> None:
@@ -534,5 +580,6 @@ __all__ = [
     "invalidate",
     "move_card",
     "move_to",
+    "request_audit",
     "upload_attachment",
 ]

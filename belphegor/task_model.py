@@ -123,17 +123,17 @@ def describe_run_intent(
     return "follow-up", clean_run_label(text, max_len)
 
 
-def wants_audit(
-    task: Task,
-    *,
-    current_bucket: Callable[[], str | None],
-    audited_label: str,
-    auditing_bucket: str,
-) -> bool:
-    """Audit only when the task has been explicitly moved into the Auditing column."""
-    if audited_label in task.label_titles:
-        return False
-    return current_bucket() == auditing_bucket
+def wants_audit(task: Task) -> bool:
+    """Audit on demand: the persistent ``audit-request`` label is the trigger.
+
+    Column position and the ``audited`` label are deliberately ignored, so a
+    card can be re-audited from any column at any time.
+    """
+    # Imported lazily: belphegor.audit imports this module (is_placeholder), so a
+    # module-level import here would be circular.
+    from belphegor.audit import AUDIT_REQUEST_LABEL
+
+    return AUDIT_REQUEST_LABEL in task.label_titles
 
 
 def _slug(title: str) -> str:

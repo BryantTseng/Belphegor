@@ -91,10 +91,12 @@ BOARD_LISTS: list[tuple[str, str]] = [
     ("Planning", "active"),
     ("Need Action", "active"),
     ("Doing", "active"),
-    ("Auditing", "active"),
     ("Done", "closed"),
-    ("Flagged", "active"),
 ]
+
+# Columns retired from the standard board. Existing boards are migrated lazily:
+# their cards are moved to Need Action before the now-empty lists are deleted.
+RETIRED_LIST_NAMES = frozenset({"auditing", "flagged"})
 
 _LIST_POSITION_STEP = 65536
 _MAX_LIST_SHIFTS = 8
@@ -727,8 +729,12 @@ def _ensure_board_lists(
     board_id: str,
     board_name: str,
     lists: list[dict[str, Any]],
-) -> None:
-    """Create any missing standard column on one board, preserving existing order."""
+) -> list[dict[str, Any]]:
+    """Create any missing standard column on one board, preserving existing order.
+
+    Returns the board's column payloads including any column created here, so
+    callers (e.g. retirement) see the lists this call just added.
+    """
     columns = list(lists or [])
     existing = {(l.get("name") or "").strip().lower() for l in columns if l.get("name")}
     for index, (name, list_type) in enumerate(BOARD_LISTS):
@@ -754,6 +760,117 @@ def _ensure_board_lists(
             name,
             board_name or board_id,
             position,
+        )
+    return columns
+
+
+def _retire_lists(
+    api: PlankaApi,
+    key: str,
+    board_id: str,
+    board_name: str,
+    lists: list[dict[str, Any]],
+    cards: list[dict[str, Any]] | None,
+) -> None:
+    """Migrate away from the retired Auditing/Flagged columns, then delete them.
+
+    Every card in a retired list is moved to Need Action first; a list is only
+    deleted once all of its cards moved successfully, so a failed PATCH keeps
+    the list (and its cards) for the next run. Deleting is tolerated with a 404
+    and re-running is a no-op once the lists are gone. ``cards`` may be ``None``
+    when the board bundle did not include them, in which case they are fetched.
+    """
+    retired = {
+        str(column.get("id") or ""): column
+        for column in lists or []
+        if (column.get("name") or "").strip().lower() in RETIRED_LIST_NAMES
+    }
+    if not retired:
+        return
+
+    need_action = next(
+        (
+            column
+            for column in lists or []
+            if (column.get("name") or "").strip().lower() == "need action"
+        ),
+        None,
+    )
+    need_action_id = str((need_action or {}).get("id") or "")
+    if not need_action_id:
+        log.warning(
+            "board %s: no Need Action list, skipping Auditing/Flagged retirement",
+            board_name or board_id,
+        )
+        return
+
+    if cards is None:
+        try:
+            bundle = api.call("GET", f"/boards/{board_id}", key=key) or {}
+        except Exception:
+            log.warning(
+                "board %s: could not load cards, leaving Auditing/Flagged lists in place",
+                board_name or board_id,
+                exc_info=True,
+            )
+            return
+        cards = (bundle.get("included") or {}).get("cards") if isinstance(bundle, dict) else []
+    card_list = list(cards or [])
+
+    for list_id, column in retired.items():
+        if not list_id:
+            continue
+        name = str(column.get("name") or "?")
+        moved = True
+        for card in card_list:
+            if str(card.get("listId") or "") != list_id:
+                continue
+            card_id = str(card.get("id") or "")
+            if not card_id:
+                moved = False
+                continue
+            try:
+                api.call(
+                    "PATCH",
+                    f"/cards/{card_id}",
+                    {"listId": need_action_id, "position": _LIST_POSITION_STEP},
+                    key=key,
+                )
+            except Exception:
+                log.warning(
+                    "board %s: moving card %s out of retired list %s failed; keeping the list",
+                    board_name or board_id,
+                    card_id,
+                    name,
+                    exc_info=True,
+                )
+                moved = False
+                break
+        if not moved:
+            continue
+        try:
+            api.call("DELETE", f"/lists/{list_id}", key=key)
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                log.warning(
+                    "board %s: deleting retired list %s failed: %s",
+                    board_name or board_id,
+                    name,
+                    e,
+                )
+            continue
+        except Exception:
+            log.warning(
+                "board %s: deleting retired list %s failed",
+                board_name or board_id,
+                name,
+                exc_info=True,
+            )
+            continue
+        log.info(
+            "deleted retired Planka list %s on board %s",
+            name,
+            board_name or board_id,
         )
 
 
@@ -808,22 +925,48 @@ def provision(env: dict[str, str]) -> dict[str, str]:
     board_lists: dict[str, tuple[str, list[dict[str, Any]]]] = {
         bid: (board_name, primary_lists)
     }
+    board_cards: dict[str, list[dict[str, Any]] | None] = {bid: inc.get("cards")}
     projects = api.call("GET", "/projects", key=admin_key) or {}
     for other in (projects.get("included") or {}).get("boards") or []:
         other_id = str(other.get("id") or "")
         if not other_id or other_id in board_lists:
             continue
         other_bundle = api.call("GET", f"/boards/{other_id}", key=admin_key) or {}
-        other_lists = (other_bundle.get("included") or {}).get("lists") or []
-        board_lists[other_id] = (str(other.get("name") or ""), other_lists)
+        other_inc = other_bundle.get("included") or {}
+        board_lists[other_id] = (str(other.get("name") or ""), other_inc.get("lists") or [])
+        board_cards[other_id] = other_inc.get("cards")
 
     for other_id, (other_name, other_lists) in board_lists.items():
         _migrate_pending_list(api, admin_key, other_lists, other_name)
 
     # Create any missing standard column on every board (primary included,
-    # exactly once) before the primary board's labels are ensured.
+    # exactly once) before retirement (Need Action must exist first) and the
+    # primary board's labels.
+    ensured_lists: dict[str, list[dict[str, Any]]] = {}
     for other_id, (other_name, other_lists) in board_lists.items():
-        _ensure_board_lists(api, admin_key, other_id, other_name, other_lists)
+        ensured_lists[other_id] = _ensure_board_lists(
+            api, admin_key, other_id, other_name, other_lists
+        )
+
+    # Retire the old Auditing/Flagged columns: move their cards to Need Action,
+    # then delete the now-empty lists. Idempotent; a failure is logged and never
+    # aborts provisioning.
+    for other_id, (other_name, _other_lists) in board_lists.items():
+        try:
+            _retire_lists(
+                api,
+                admin_key,
+                other_id,
+                other_name,
+                ensured_lists.get(other_id) or [],
+                board_cards.get(other_id),
+            )
+        except Exception:
+            log.warning(
+                "board %s: retiring Auditing/Flagged lists failed",
+                other_name or other_id,
+                exc_info=True,
+            )
 
     default_labels = [
         (trigger, "lagoon-blue"),

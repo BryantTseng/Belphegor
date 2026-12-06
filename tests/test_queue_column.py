@@ -190,21 +190,13 @@ class RunnerQueueTransitionTests(unittest.TestCase):
 
 
 class AuditQueueTransitionTests(unittest.TestCase):
-    def test_maybe_audit_restores_auditing_after_acquiring_a_slot(self):
+    def test_maybe_audit_acquires_a_slot_without_moving_the_card(self):
         task = Task(
             id="c1",
             title="Card",
             labels=[Label(id="1", title=runtime.TRIGGER_LABEL)],
         )
         placeholder = SimpleNamespace(id="ph1")
-        events: list[tuple[str, str | None]] = []
-
-        def move_to(_task, bucket):
-            events.append(("move", bucket))
-            return True
-
-        def run_audit(*_args, **_kwargs):
-            events.append(("audit", None))
 
         with (
             mock.patch.object(
@@ -216,21 +208,18 @@ class AuditQueueTransitionTests(unittest.TestCase):
                 audit.jobs, "acquire_slot", return_value=placeholder
             ) as acquire,
             mock.patch.object(audit.jobs, "finish_job"),
-            mock.patch.object(audit, "audit_task", side_effect=run_audit),
-            mock.patch.object(audit.kanban, "move_to", side_effect=move_to),
+            mock.patch.object(audit, "audit_task") as audit_task,
+            mock.patch.object(audit.kanban, "move_to") as move_to,
         ):
             audit.maybe_audit(task, "sess-1")
-            acquire.call_args.kwargs["on_queued"]()
 
-        kwargs = acquire.call_args.kwargs
-        self.assertIn("on_queued", kwargs)
-        self.assertEqual(
-            events[:2],
-            [("move", runtime.BUCKET_AUDITING), ("audit", None)],
-        )
-        self.assertIn(("move", runtime.BUCKET_QUEUE), events)
+        # An audit is read-only: no on_queued move, no column change at all.
+        self.assertEqual(acquire.call_args.args, ("c1", runtime.PH_AUDIT, "audit"))
+        self.assertNotIn("on_queued", acquire.call_args.kwargs)
+        move_to.assert_not_called()
+        audit_task.assert_called_once()
 
-    def test_maybe_audit_survives_auditing_move_failure(self):
+    def test_maybe_audit_never_moves_the_card_even_if_the_board_fails(self):
         task = Task(
             id="c1",
             title="Card",
@@ -250,11 +239,11 @@ class AuditQueueTransitionTests(unittest.TestCase):
             mock.patch.object(audit, "audit_task") as audit_task,
             mock.patch.object(
                 audit.kanban, "move_to", side_effect=RuntimeError("board down")
-            ),
+            ) as move_to,
         ):
-            with self.assertLogs("bridge", level="WARNING"):
-                audit.maybe_audit(task, "sess-1")
+            audit.maybe_audit(task, "sess-1")
 
+        move_to.assert_not_called()
         audit_task.assert_called_once()
 
 
@@ -285,6 +274,7 @@ class LifecycleQueueRecoveryTests(unittest.TestCase):
             current_bucket=lambda t: bucket,
             delete_comment=mock.Mock(),
             edit_comment=mock.Mock(),
+            add_label=mock.Mock(),
         )
         with (
             mock.patch.object(runtime, "BOARD", board),
@@ -295,64 +285,85 @@ class LifecycleQueueRecoveryTests(unittest.TestCase):
             ),
             mock.patch.object(lifecycle.kanban, "move_to", move_to),
             mock.patch.object(lifecycle.notifications, "notify") as notify,
+            mock.patch.object(lifecycle.jobs, "is_busy", return_value=False),
+            mock.patch.object(lifecycle.jobs, "enqueue") as enqueue,
         ):
             lifecycle.recover_interrupted()
-        return task, board, notify
+        return task, board, notify, enqueue
 
     def test_recover_interrupted_returns_queued_card_to_todo(self):
         move_to = mock.Mock(return_value=True)
 
-        task, board, notify = self._recover(move_to)
+        task, board, notify, enqueue = self._recover(move_to)
 
         move_to.assert_called_once_with(task, "to-do")
         board.delete_comment.assert_called_once_with("c1", "m1")
+        board.add_label.assert_not_called()
+        enqueue.assert_not_called()
         notify.assert_not_called()
 
-    def test_recover_interrupted_returns_queued_audit_to_auditing(self):
+    def test_recover_interrupted_returns_queued_audit_to_needs_action(self):
         move_to = mock.Mock(return_value=True)
 
-        task, board, notify = self._recover(move_to, body=runtime.PH_QUEUED_AUDIT)
+        task, board, notify, enqueue = self._recover(
+            move_to, body=runtime.PH_QUEUED_AUDIT
+        )
 
-        move_to.assert_called_once_with(task, runtime.BUCKET_AUDITING)
+        # There is no Auditing column anymore: a queued audit returns to Need
+        # Action and regains the audit-request label so it runs again.
+        move_to.assert_called_once_with(task, runtime.BUCKET_NEEDS_ACTION)
         board.delete_comment.assert_called_once_with("c1", "m1")
+        board.add_label.assert_called_once_with(
+            "c1", audit.AUDIT_REQUEST_LABEL, audit.AUDIT_REQUEST_COLOR
+        )
+        enqueue.assert_called_once_with("c1")
         notify.assert_not_called()
 
     def test_recover_interrupted_sends_unmarked_queue_card_to_needs_action(self):
         move_to = mock.Mock(return_value=True)
 
-        task, board, notify = self._recover(move_to, body=None)
+        task, board, notify, enqueue = self._recover(move_to, body=None)
 
         move_to.assert_called_once_with(task, runtime.BUCKET_NEEDS_ACTION)
         notify.assert_called_once()
         board.delete_comment.assert_not_called()
+        board.add_label.assert_not_called()
+        enqueue.assert_not_called()
 
     def test_recover_interrupted_deletes_marker_when_not_in_queue(self):
         move_to = mock.Mock(return_value=True)
 
-        _task, board, notify = self._recover(
-            move_to, body=runtime.PH_QUEUED_AUDIT, bucket=runtime.BUCKET_AUDITING
+        _task, board, notify, enqueue = self._recover(
+            move_to, body=runtime.PH_QUEUED_AUDIT, bucket=runtime.BUCKET_NEEDS_ACTION
         )
 
+        # The card never left its column, so only the marker is dropped; the
+        # audit is still replayed on startup via the label + worker queue.
         move_to.assert_not_called()
         board.delete_comment.assert_called_once_with("c1", "m1")
+        board.add_label.assert_called_once_with(
+            "c1", audit.AUDIT_REQUEST_LABEL, audit.AUDIT_REQUEST_COLOR
+        )
+        enqueue.assert_called_once_with("c1")
         notify.assert_not_called()
 
     def test_recover_interrupted_retains_markers_when_move_raises(self):
         move_to = mock.Mock(side_effect=RuntimeError("board down"))
 
         with self.assertLogs("bridge", level="WARNING"):
-            _task, board, notify = self._recover(
+            _task, board, notify, enqueue = self._recover(
                 move_to, bodies=[runtime.PH_QUEUED, runtime.PH_QUEUED_AUDIT]
             )
 
         move_to.assert_called_once()
         board.delete_comment.assert_not_called()
         notify.assert_called_once()
+        enqueue.assert_called_once_with("c1")
 
     def test_recover_interrupted_retains_markers_when_move_returns_false(self):
         move_to = mock.Mock(return_value=False)
 
-        _task, board, notify = self._recover(move_to)
+        _task, board, notify, enqueue = self._recover(move_to)
 
         move_to.assert_called_once()
         board.delete_comment.assert_not_called()
@@ -361,15 +372,19 @@ class LifecycleQueueRecoveryTests(unittest.TestCase):
     def test_recover_interrupted_deletes_all_markers_on_success(self):
         move_to = mock.Mock(return_value=True)
 
-        task, board, notify = self._recover(
+        task, board, notify, enqueue = self._recover(
             move_to, bodies=[runtime.PH_QUEUED, runtime.PH_QUEUED_AUDIT]
         )
 
-        move_to.assert_called_once_with(task, runtime.BUCKET_AUDITING)
+        move_to.assert_called_once_with(task, runtime.BUCKET_NEEDS_ACTION)
         self.assertEqual(
             [call.args for call in board.delete_comment.call_args_list],
             [("c1", "m1"), ("c1", "m2")],
         )
+        board.add_label.assert_called_once_with(
+            "c1", audit.AUDIT_REQUEST_LABEL, audit.AUDIT_REQUEST_COLOR
+        )
+        enqueue.assert_called_once_with("c1")
         notify.assert_not_called()
 
 
@@ -440,7 +455,6 @@ class KanbanQueueOverlayTests(unittest.TestCase):
         cases = (
             ("run", "l2", "Doing"),
             ("plan", "l4", "Planning"),
-            ("audit", "l3", "Auditing"),
         )
         for kind, target_id, target_name in cases:
             with self.subTest(kind=kind):
@@ -455,7 +469,21 @@ class KanbanQueueOverlayTests(unittest.TestCase):
                 self.assertEqual(card["list_id"], target_id)
                 self.assertEqual(card["list_name"], target_name)
 
+    def test_active_audit_keeps_the_card_in_its_current_column(self):
+        # Audits are read-only and have no target column: only the ``active``
+        # flag is set so the drawer can show the spinner.
+        snapshot = self._snapshot(list_name="Need Action", list_id="l5")
+
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "audit"}):
+            card = kanban._apply_active(snapshot)["cards"][0]
+
+        self.assertEqual(card["active"], "audit")
+        self.assertEqual(card["list_id"], "l5")
+        self.assertEqual(card["list_name"], "Need Action")
+
     def test_queue_is_not_an_enqueue_column(self):
+        self.assertIn("to-do", kanban._ENQUEUE_LISTS)
+        self.assertIn("todo", kanban._ENQUEUE_LISTS)
         self.assertNotIn(runtime.BUCKET_QUEUE, kanban._ENQUEUE_LISTS)
 
 

@@ -21,7 +21,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Task  # noqa: E402
 from providers.planka import PlankaBoard  # noqa: E402
-from belphegor import activity, jobs, kanban, liveness, runtime  # noqa: E402
+from belphegor import activity, audit, jobs, kanban, liveness, runtime  # noqa: E402
 from belphegor.web import server as web_server  # noqa: E402
 
 
@@ -580,6 +580,83 @@ class TestKanbanService(unittest.TestCase):
         self.assertEqual(self.fake.moved, [("c1", "l4", None)])
         self.enqueue.assert_called_once_with("c1")
 
+    def test_request_audit_attaches_label_enqueues_and_does_not_move(self):
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 1)
+
+        out = kanban.request_audit("c1")
+
+        self.assertEqual(out, {"card_id": "c1", "queued": True})
+        self.assertEqual(
+            self.fake.added_labels,
+            [("c1", audit.AUDIT_REQUEST_LABEL, audit.AUDIT_REQUEST_COLOR)],
+        )
+        self.enqueue.assert_called_once_with("c1")
+        self.assertEqual(self.fake.moved, [])
+        self.assertEqual(self.fake.bucket_moves, [])
+
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 2)
+
+    def test_request_audit_is_idempotent_when_label_already_attached(self):
+        with mock.patch.object(self.fake, "add_label", side_effect=RuntimeError("409")):
+            with mock.patch.object(
+                self.fake,
+                "card_detail",
+                return_value={
+                    "card": {
+                        "id": "c1",
+                        "labels": [{"id": "lb9", "title": audit.AUDIT_REQUEST_LABEL}],
+                    }
+                },
+            ):
+                out = kanban.request_audit("c1")
+
+        self.assertEqual(out, {"card_id": "c1", "queued": True})
+        self.enqueue.assert_called_once_with("c1")
+        self.assertEqual(self.fake.moved, [])
+
+    def test_request_audit_surfaces_a_real_label_failure(self):
+        with mock.patch.object(self.fake, "add_label", side_effect=RuntimeError("offline")):
+            with mock.patch.object(
+                self.fake, "card_detail", return_value={"card": {"id": "c1", "labels": []}}
+            ):
+                with self.assertRaises(RuntimeError):
+                    kanban.request_audit("c1")
+        self.enqueue.assert_not_called()
+
+    def test_request_audit_rejects_invalid_card_id(self):
+        for bad in ("", "../x", "a/b", "x" * 129):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    kanban.request_audit(bad)
+        self.enqueue.assert_not_called()
+
+    def test_auditing_is_not_an_enqueue_column(self):
+        self.assertNotIn("auditing", kanban._ENQUEUE_LISTS)
+
+    def test_move_card_to_todo_list_enqueues_once(self):
+        # Native board drags use the Planka bot key, so the cardUpdate webhook
+        # is self-filtered. The move itself must still start the card.
+        for list_name in ("To-Do", "todo"):
+            with self.subTest(list_name=list_name):
+                self.fake.card_list_name = list_name
+                self.fake.moved.clear()
+                self.enqueue.reset_mock()
+
+                self.assertTrue(kanban.move_card("c1", "l1"))
+
+                self.assertEqual(self.fake.moved, [("c1", "l1", None)])
+                self.enqueue.assert_called_once_with("c1")
+
+    def test_move_card_to_backlog_does_not_enqueue(self):
+        self.fake.card_list_name = "Backlog"
+
+        self.assertTrue(kanban.move_card("c1", "l0"))
+
+        self.assertEqual(self.fake.moved, [("c1", "l0", None)])
+        self.enqueue.assert_not_called()
+
     def test_move_to_invokes_provider_and_invalidates_task_board_cache(self):
         task = Task(id="c1", title="Card", project_id="b1")
         kanban.board("b1")
@@ -728,8 +805,10 @@ class TestKanbanService(unittest.TestCase):
         self.assertEqual(card["list_id"], "l2")
         self.assertEqual(card["list_name"], "Doing")
 
-    def test_apply_active_audit_card_renders_in_auditing(self):
-        for cached, list_id in (("To-Do", "l1"), ("Auditing", "l3")):
+    def test_apply_active_audit_card_stays_in_its_current_column(self):
+        # Audits are read-only and have no target column: the active flag still
+        # drives the spinner, but the card must not jump anywhere.
+        for cached, list_id in (("To-Do", "l1"), ("Done", "l5")):
             with self.subTest(cached=cached):
                 snapshot = self._overlay_snapshot(cached, list_id)
 
@@ -737,8 +816,8 @@ class TestKanbanService(unittest.TestCase):
                     card = kanban._apply_active(snapshot)["cards"][0]
 
                 self.assertEqual(card["active"], "audit")
-                self.assertEqual(card["list_id"], "l3")
-                self.assertEqual(card["list_name"], "Auditing")
+                self.assertEqual(card["list_id"], list_id)
+                self.assertEqual(card["list_name"], cached)
 
     def test_apply_active_keeps_queued_card_in_todo(self):
         snapshot = self._overlay_snapshot("To-Do")

@@ -23,6 +23,25 @@ def _fence_marker(line: str) -> str | None:
     return None
 
 
+_MERMAID_FENCE_RE = re.compile(
+    r"^[ \t]*(?:`{3,}|~{3,})[ \t]*mermaid(?![A-Za-z0-9_-])", re.I | re.M
+)
+
+
+def contains_mermaid_fence(text: str) -> bool:
+    """Return ``True`` when ``text`` opens a fenced ``mermaid`` block.
+
+    Only fence lines are matched — an opening run of three or more backticks or
+    tildes, optional leading whitespace, the ``mermaid`` language tag in any
+    case, and optional trailing info text. Prose that merely mentions the word
+    "mermaid", and fences for other languages (``svg``, ``diagram-design``,
+    ``mermaidjs``), are not flagged. Rendering is unchanged: historical
+    reports still render ``mermaid`` fences as ``<pre class="mermaid">``; this
+    helper only backs the runner's non-destructive new-report warning.
+    """
+    return bool(_MERMAID_FENCE_RE.search(str(text or "")))
+
+
 def ensure_balanced_fences(text: str) -> str:
     """Append a matching closing fence when ``text`` ends inside an open block.
 

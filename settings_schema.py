@@ -230,11 +230,6 @@ SETTINGS: tuple[Setting, ...] = (
         help="Plan-first runs park here while the orchestrator gathers info and plans.",
     ),
     Setting(
-        "BELPHEGOR_AUDIT_BUCKET", "Auditing Column", "board", "text",
-        default="auditing", read_only=True,
-        help="Manual audit trigger column; edit config.toml and restart.",
-    ),
-    Setting(
         "BELPHEGOR_PLAN_FIRST_LABEL", "Plan-First Label", "board", "text",
         default="plan-first", read_only=True,
         help="Plan-first gate label; edit config.toml and restart.",

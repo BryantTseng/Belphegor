@@ -14,8 +14,9 @@ Architecture:
 - Columns: To-Do -> Queue while a run waits for a free slot
   (`[runtime] max_concurrent`) -> Planning during plan-only runs while the
   orchestrator gathers info and plans -> Doing (30s progress) -> Need Action
-  (finished runs land here for user review; never auto-Done). Dragging a card into Auditing
-  triggers the read-only auditor -> Need Action (clean) or Flagged (problems found).
+  (finished runs land here for user review; never auto-Done). Audits are requested on
+  demand from the card drawer/report (the ``audit-request`` label), run read-only in
+  place, and always return the card to Need Action -- there is no Auditing/Flagged column.
 - The board is the source of truth: every 60s and at startup the bridge re-derives what
   each card needs from labels, metadata, and comments, so restarts lose nothing.
 
@@ -88,10 +89,8 @@ from belphegor.runtime import (
     AGENT_NAME,
     BIND,
     BOARD_NAME,
-    BUCKET_AUDITING,
     BUCKET_BACKLOG,
     BUCKET_DOING,
-    BUCKET_FLAGGED,
     BUCKET_NEEDS_ACTION,
     BUCKET_PLANNING,
     BUCKET_QUEUE,
@@ -246,13 +245,8 @@ def pending_user_comments(comments: list[Comment]) -> list[str]:
 
 
 def wants_audit(task: Task) -> bool:
-    """Audit only when the task has been explicitly moved into the Auditing column."""
-    return task_model.wants_audit(
-        task,
-        current_bucket=lambda: runtime.BOARD.current_bucket(task),
-        audited_label=audit.AUDITED_LABEL,
-        auditing_bucket=runtime.BUCKET_AUDITING,
-    )
+    """Audit only while the card carries the on-demand ``audit-request`` label."""
+    return task_model.wants_audit(task)
 
 
 def _slug(title: str) -> str:

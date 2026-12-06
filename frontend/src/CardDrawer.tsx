@@ -117,6 +117,8 @@ interface Props {
     patch: { title?: string; description?: string },
   ) => Promise<unknown>;
   editPending: boolean;
+  onAudit: (cardId: string) => Promise<unknown>;
+  auditPending: boolean;
   notify: (text: string, error?: boolean) => void;
 }
 
@@ -134,6 +136,8 @@ export function CardDrawer({
   uploadPending,
   onEdit,
   editPending,
+  onAudit,
+  auditPending,
   notify,
 }: Props) {
   const [tab, setTab] = useState<Tab>(DEFAULT_TAB);
@@ -533,6 +537,14 @@ export function CardDrawer({
               </span>
             </button>
           ) : null}
+          {card ? (
+            <AuditButton
+              cardId={card.id}
+              status={status}
+              onAudit={onAudit}
+              auditPending={auditPending}
+            />
+          ) : null}
           <button
             type="button"
             ref={closeRef}
@@ -582,6 +594,8 @@ export function CardDrawer({
                   editPending={editPending}
                   onUpload={onUpload}
                   uploadPending={uploadPending}
+                  onAudit={onAudit}
+                  auditPending={auditPending}
                   notify={notify}
                 />
               ) : null}
@@ -665,6 +679,56 @@ export function CardDrawer({
         />
       ) : null}
     </>
+  );
+}
+
+/**
+ * On-demand audit trigger.
+ *
+ * Audits are no longer a column: the same button lives in the drawer header
+ * and on the Details tab, and re-auditing is always allowed. It is disabled
+ * only while the request is in flight or an audit run is already active on
+ * the card.
+ */
+function AuditButton({
+  cardId,
+  status,
+  onAudit,
+  auditPending,
+  className = "kb-btn kb-btn-sm kb-audit-btn",
+}: {
+  cardId: string;
+  status: CardStatus;
+  onAudit: (cardId: string) => Promise<unknown>;
+  auditPending: boolean;
+  className?: string;
+}) {
+  const running = status.kind === "audit";
+  const disabled = auditPending || running;
+  const title = auditPending
+    ? "Requesting an audit…"
+    : running
+      ? "An audit is already running"
+      : "Run a read-only audit of this card and its subagents";
+  return (
+    <button
+      type="button"
+      className={className}
+      onClick={() => void onAudit(cardId)}
+      disabled={disabled}
+      aria-label={title}
+      title={title}
+      data-audit-state={auditPending ? "pending" : running ? "running" : "idle"}
+    >
+      {auditPending ? (
+        <>
+          <Spinner label="Requesting audit" />
+          <span>Auditing…</span>
+        </>
+      ) : (
+        <span>🔍 Audit</span>
+      )}
+    </button>
   );
 }
 
@@ -765,6 +829,8 @@ function DetailsTab({
   editPending,
   onUpload,
   uploadPending,
+  onAudit,
+  auditPending,
   notify,
 }: {
   card: CardDetail;
@@ -776,6 +842,8 @@ function DetailsTab({
   editPending: boolean;
   onUpload: (cardId: string, file: File) => Promise<UploadResponse>;
   uploadPending: boolean;
+  onAudit: (cardId: string) => Promise<unknown>;
+  auditPending: boolean;
   notify: (text: string, error?: boolean) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -841,6 +909,14 @@ function DetailsTab({
 
   return (
     <div className="kb-details">
+      <div className="kb-details-actions" role="group" aria-label="Card actions">
+        <AuditButton
+          cardId={card.id}
+          status={status}
+          onAudit={onAudit}
+          auditPending={auditPending}
+        />
+      </div>
       <section className="kb-description-section">
         <div className="kb-description-head">
           <h3>Description</h3>

@@ -378,14 +378,14 @@ class TestLateSync(TempState):
             self.assertEqual(pr_links.sync_pr_links("t1", cwd=self.root, now=now), [])
         self.assertIn("boom", pr_links.load_pr_link_state("t1")["last_error"])
 
-    def test_stale_helper_skips_done_and_auditing(self):
+    def test_stale_helper_skips_done_and_backlog(self):
         now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
         tasks = [
             SimpleNamespace(id="done1", done=True),
+            SimpleNamespace(id="backlog1", done=False),
             SimpleNamespace(id="do1", done=False),
-            SimpleNamespace(id="audit1", done=False),
         ]
-        buckets = {"done1": "done", "do1": "doing", "audit1": "auditing"}
+        buckets = {"done1": "done", "backlog1": "backlog", "do1": "doing"}
         link = pr("https://github.com/o/r/pull/5")
         with mock.patch.object(pr_links, "collect_pr_links", return_value=([link], [])) as collect:
             result = pr_links.sync_stale_pr_links(

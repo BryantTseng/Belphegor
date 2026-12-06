@@ -10,8 +10,13 @@ import type { CardLabel } from "./types";
 /** Titles the bridge generates; never user-selectable. */
 export const SYNTHETIC_LABEL_RE = /^(model|session|access):/i;
 
-/** Audit-status titles the bridge manages; never selectable when creating. */
-export const AUDITED_LABEL_RE = /^(?:audited$|audit:)/i;
+/**
+ * Audit-status titles the bridge manages; never selectable when creating.
+ *
+ * `audit-request` is the bridge's transient "an audit was requested" marker, so
+ * it must never be offered in the create-card picker either.
+ */
+export const AUDITED_LABEL_RE = /^(?:audited$|audit:|audit-request$)/i;
 
 /** True when a label title is bridge-synthesized (case-insensitive prefix). */
 export function isSyntheticLabel(title: string): boolean {
@@ -19,12 +24,12 @@ export function isSyntheticLabel(title: string): boolean {
 }
 
 /**
- * True when a label title is a bridge-managed audit status (`audited` or an
- * `audit:<flag>` entry).
+ * True when a label title is a bridge-managed audit status (`audited`, an
+ * `audit:<flag>` entry, or the `audit-request` marker).
  *
- * These stay visible in the filter list (users filter flagged cards), but must
- * never be attachable at creation time: selecting `audited` would make the
- * runner skip auditing the new card.
+ * These stay visible in the filter list (users filter by audit status), but must
+ * never be attachable at creation time: they are bridge-managed audit state, not
+ * user-authored taxonomy, and picking one would misrepresent a brand-new card.
  */
 export function isAuditLabel(title: string): boolean {
   return AUDITED_LABEL_RE.test(title.trim());
