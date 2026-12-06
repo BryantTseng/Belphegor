@@ -10,9 +10,9 @@ from pathlib import Path
 import prompts
 from providers import Comment, Task, format_usage_summary
 
-from kb_agent import jobs, kanban, notifications, runtime, workspace
-from kb_agent.agent_output import ATTACHMENTS_DIR_NAME, first_paragraph
-from kb_agent.task_model import is_placeholder
+from belphegor import jobs, kanban, notifications, runtime, workspace
+from belphegor.agent_output import ATTACHMENTS_DIR_NAME, first_paragraph
+from belphegor.task_model import is_placeholder
 
 log = logging.getLogger("bridge")
 

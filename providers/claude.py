@@ -1,7 +1,7 @@
 """Claude Code (`claude`) agent provider.
 
 Supports two execution modes configured via `BELPHEGOR_CLAUDE_MODE`:
-  - `docker` (default): Runs each turn in a fresh `kb-agent:latest` container with only
+  - `docker` (default): Runs each turn in a fresh `belphegor:latest` container with only
     the task directory (`/work`) and per-task Claude state mounted. The real `CLAUDE_OAUTH_TOKEN`
     never enters the container—each run gets an ephemeral per-run secret valid only at the
     bridge's local auth proxy (`BELPHEGOR_PROXY_PORT`, default 8788).
@@ -9,7 +9,7 @@ Supports two execution modes configured via `BELPHEGOR_CLAUDE_MODE`:
     uses your local Claude login with bridge secrets stripped from the environment).
 
 In both modes:
-  - Streams Claude `stream-json` events into `~/.local/share/kb-agent/logs/<session>.jsonl`
+  - Streams Claude `stream-json` events into `~/.local/share/belphegor/logs/<session>.jsonl`
     for tamper-proof auditing.
   - Runs the read-only auditor on the host with `--allowedTools Read,Grep,Glob`.
   - Runs agent subprocesses in their own session (`start_new_session=True`) so first Ctrl-C
@@ -52,7 +52,7 @@ from providers.streaming import stream_process
 from providers.transcripts import format_tool_call, iter_jsonl, parse_json_line
 
 try:  # The live store is shared with the web transcript UI.
-    from kb_agent.live_transcript import STORE
+    from belphegor.live_transcript import STORE
 except Exception:  # pragma: no cover - module arrives with the streaming feature
     STORE = None
 
@@ -64,7 +64,7 @@ def _live_store():
     global STORE
     if STORE is None:
         try:
-            from kb_agent.live_transcript import STORE as _store
+            from belphegor.live_transcript import STORE as _store
 
             STORE = _store
         except Exception:
@@ -332,7 +332,7 @@ class ClaudeAgent(AgentProvider):
         self,
         claude_bin: str,
         mode: str = "docker",
-        agent_image: str = "kb-agent:latest",
+        agent_image: str = "belphegor:latest",
         state_root: Path | None = None,
         max_turns: int = 100,
         proxy_port: int = 8788,
@@ -350,7 +350,7 @@ class ClaudeAgent(AgentProvider):
             raise ValueError(f"Invalid BELPHEGOR_CLAUDE_MODE {mode!r}; expected 'docker' or 'host'")
         self.needs_auth_proxy = self.mode == "docker"
         self.agent_image = agent_image
-        self.state_root = state_root or Path("~/.local/share/kb-agent").expanduser()
+        self.state_root = state_root or Path("~/.local/share/belphegor").expanduser()
         self.max_turns = max_turns
         self.proxy_port = proxy_port
         # Default to host networking on Linux (works reliably with rootless Docker),
@@ -389,8 +389,8 @@ class ClaudeAgent(AgentProvider):
         return cls(
             claude_bin=claude_bin,
             mode=env.get("BELPHEGOR_CLAUDE_MODE", "docker"),
-            agent_image=env.get("BELPHEGOR_AGENT_IMAGE", "kb-agent:latest"),
-            state_root=Path(env.get("BELPHEGOR_STATE_ROOT", "~/.local/share/kb-agent")).expanduser(),
+            agent_image=env.get("BELPHEGOR_AGENT_IMAGE", "belphegor:latest"),
+            state_root=Path(env.get("BELPHEGOR_STATE_ROOT", "~/.local/share/belphegor")).expanduser(),
             max_turns=int(env.get("BELPHEGOR_MAX_TURNS", "100")),
             proxy_port=int(env.get("BELPHEGOR_PROXY_PORT", "8788")),
             proxy_url=env.get("BELPHEGOR_PROXY_URL"),

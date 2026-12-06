@@ -8,7 +8,7 @@ import sys
 
 from providers import Task
 
-from kb_agent import runtime
+from belphegor import runtime
 
 NOTIFY_MODE = runtime.ENV.get("BELPHEGOR_NOTIFY", "auto").strip().lower()
 

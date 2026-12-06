@@ -1,9 +1,9 @@
 ---
-name: kb-agent
+name: belphegor
 description: >-
   Operate, inspect, debug, modify, and back up the Planka v2 <-> headless agent
   kanban board (local or remote) and the local Belphegor service (default install
-  at `~/workspace/kb-agent/`; adjust if installed elsewhere). Supports Agy,
+  at `~/workspace/belphegor/`; adjust if installed elsewhere). Supports Agy,
   Claude Code, and OpenCode (`BELPHEGOR_AGENT_PROVIDER=agy|claude|opencode`). Trigger
   whenever listing/creating/moving/
   commenting on kanban cards, checking board or Belphegor status, managing the
@@ -11,7 +11,7 @@ description: >-
   new board, agent, or access-tool providers (e.g. Trello, Linear, Claude, kubectl).
 ---
 
-# Belphegor (default install at `~/workspace/kb-agent/`; adjust if installed elsewhere)
+# Belphegor (default install at `~/workspace/belphegor/`; adjust if installed elsewhere)
 
 **Planka v2** board (live WebSockets + PostgreSQL; may be hosted on this machine or remotely) bridged to headless **Agy (`agy --sandbox`)**, **Claude Code (`claude`)**, or **OpenCode** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`BELPHEGOR_AGENT_PROVIDER=agy|claude|opencode`).
 
@@ -22,74 +22,74 @@ description: >-
    - **Start now?** Attach **`--trigger`** (`agy`) immediately or leave unstarted in Backlog/To-Do?
    Every card is **`plan-first` + orchestrated** — the CLI always attaches both labels; explicit approval unlocks implementation without swapping labels. `direct` / `just-do-it` are retired: the flags are accepted only for compatibility and ignored (a warning is printed), so never present them as execution-mode choices.
 2. **Trigger label starts real runs:** Adding the configured trigger label (`BELPHEGOR_TRIGGER_LABEL`, e.g. `agy` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). Every card is `plan-first` + `orchestrator` and infers its workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
-3. **Never touch session metadata:** Cards persist their conversation ID as an invisible Markdown comment `<!-- <provider>-session:<conversation-id> -->` (`agy-session` or `claude-session`) at the bottom of the card description. Never add, edit, or delete it manually (`scripts/kb-agent.py edit` preserves whichever marker exists automatically).
+3. **Never touch session metadata:** Cards persist their conversation ID as an invisible Markdown comment `<!-- <provider>-session:<conversation-id> -->` (`agy-session` or `claude-session`) at the bottom of the card description. Never add, edit, or delete it manually (`scripts/belphegor.py edit` preserves whichever marker exists automatically).
 4. **Never grant access or click approvals:** `access:*` labels (e.g. `access:gh`, `access:azure`, `access:aws:<profile>`, `access:aws-elevated:<profile>`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access`. Which items exist depends on the machine: only tools listed in `[tools] enabled` (or all available when empty) are offered (see **Access Tools** below).
-5. **Never print secrets:** `~/.config/kb-agent/config.toml` (the `[secrets]` section) and `~/.config/kb-agent/planka.env` hold tokens/secrets (`chmod 600`). Never echo or log their contents. A legacy `~/.config/kb-agent/env` is only a fallback.
+5. **Never print secrets:** `~/.config/belphegor/config.toml` (the `[secrets]` section) and `~/.config/belphegor/planka.env` hold tokens/secrets (`chmod 600`). Never echo or log their contents. A legacy `~/.config/belphegor/env` is only a fallback.
 
-## Operating the Board (`scripts/kb-agent.py`)
+## Operating the Board (`scripts/belphegor.py`)
 
-Always prefer the bundled helper CLI (it loads `[secrets] planka_api_key` from `~/.config/kb-agent/config.toml` silently, falling back to the legacy env file, and enforces all safety guardrails in code):
+Always prefer the bundled helper CLI (it loads `[secrets] planka_api_key` from `~/.config/belphegor/config.toml` silently, falling back to the legacy env file, and enforces all safety guardrails in code):
 
 ```bash
-KB=~/workspace/kb-agent/skills/kb-agent/scripts/kb-agent.py  # adjust if installed elsewhere
+BELPHEGOR=~/workspace/belphegor/skills/belphegor/scripts/belphegor.py  # adjust if installed elsewhere
 
 # Check Planka API (at PLANKA_URL, may be remote) + bridge health
-$KB health
+$BELPHEGOR health
 
 # List all columns and cards (add --json for machine-readable output)
-$KB board
-$KB board --json
+$BELPHEGOR board
+$BELPHEGOR board --json
 
 # Inspect a card's details and full comment thread
-$KB show <card_id>
+$BELPHEGOR show <card_id>
 
 # Create a card (defaults to Backlog, does NOT start an agent run)
-$KB create "Task title" --desc "Details..." --list "To-Do"
+$BELPHEGOR create "Task title" --desc "Details..." --list "To-Do"
 
 # Create a repo-backed card (isolated git worktree of clerk; every card is plan-first + orchestrated)
-$KB create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree
+$BELPHEGOR create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree
 
 # Create a card with the defaults (plan-first + orchestrator; worktree inferred from the board)
-$KB create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk
+$BELPHEGOR create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk
 
 # Create a multi-module refactor card (the agent acts as orchestrator, delegating coding & review to subagents)
-$KB create "Multi-module refactor" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree
+$BELPHEGOR create "Multi-module refactor" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree
 
 # --direct / --just-do-it are retired; accepted for compatibility but ignored (a warning is printed).
 
 # Create AND immediately start an agent run (ONLY when user explicitly asks!)
-$KB create "Task title" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --trigger
+$BELPHEGOR create "Task title" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --trigger
 
 # Move a card between columns (e.g. drag to Auditing to trigger read-only audit)
-$KB move <card_id> "Auditing"
+$BELPHEGOR move <card_id> "Auditing"
 
 # Edit title/description (automatically preserves <!-- agy-session:... -->)
-$KB edit <card_id> --desc "Updated details"
+$BELPHEGOR edit <card_id> --desc "Updated details"
 
 # Post a comment (resumes the card's agent session if triggered)
-$KB comment <card_id> "Please also add unit tests."
+$BELPHEGOR comment <card_id> "Please also add unit tests."
 
 # Manage non-access labels (--confirm-trigger required for 'agy')
-$KB label <card_id> add <label>
-$KB label <card_id> remove <label>
+$BELPHEGOR label <card_id> add <label>
+$BELPHEGOR label <card_id> remove <label>
 
 # Manage native Planka checklists (Task Lists)
-$KB checklist <card_id> add-list "Implementation"
-$KB checklist <card_id> add "Build Docker image" --list "Implementation"
-$KB checklist <card_id> check "Build Docker image"
-$KB checklist <card_id> uncheck "Build Docker image"
+$BELPHEGOR checklist <card_id> add-list "Implementation"
+$BELPHEGOR checklist <card_id> add "Build Docker image" --list "Implementation"
+$BELPHEGOR checklist <card_id> check "Build Docker image"
+$BELPHEGOR checklist <card_id> uncheck "Build Docker image"
 
 # Delete a card
-$KB delete <card_id>
+$BELPHEGOR delete <card_id>
 ```
 
 ## Board & Columns (Planka v2)
 
-`scripts/kb-agent.py` resolves the board, lists, and labels dynamically from `~/.config/kb-agent/config.toml` (defaulting to the board matching `[board] trigger_label`, else `Agy`), so it works across Linux and macOS installations without hardcoded IDs.
+`scripts/belphegor.py` resolves the board, lists, and labels dynamically from `~/.config/belphegor/config.toml` (defaulting to the board matching `[board] trigger_label`, else `Agy`), so it works across Linux and macOS installations without hardcoded IDs.
 
 - **UI / API:** the Planka URL from `[runtime] public_url` + `/board` (API at `/api` via `X-Api-Key`). Never assume a host or port; the bridge derives it from `[runtime] public_url` (default `http://localhost:8787/board`) and it can point to a remote Planka.
 - **Bot user:** `BOT_USERNAME` (board `editor` role — handles moves, checklists, labels, attachments, and comments)
-- **Local hosting only:** `~/workspace/kb-agent/planka/docker-compose.yml` (`planka` + `planka-postgres` on `127.0.0.1:5433`). Only relevant when Planka runs on this machine; a remote board has no local compose stack to manage.
+- **Local hosting only:** `~/workspace/belphegor/planka/docker-compose.yml` (`planka` + `planka-postgres` on `127.0.0.1:5433`). Only relevant when Planka runs on this machine; a remote board has no local compose stack to manage.
 
 | Order | List | Role |
 | :---: | :--- | :--- |
@@ -105,27 +105,27 @@ $KB delete <card_id>
 
 ## Paths, Repo Worktrees, Service Management & Backups
 
-- **Source of truth:** this repository, checked out at `~/workspace/kb-agent/` by default (adjust if installed elsewhere; the old `kanban-bridge` package now lives here).
+- **Source of truth:** this repository, checked out at `~/workspace/belphegor/` by default (adjust if installed elsewhere; the old `kanban-bridge` package now lives here).
 - **Task repos & worktrees:**
-  - Dedicated bridge repos dir: `~/workspace/kb-agent/repos/<name>` (auto-discovered via `BELPHEGOR_REPOS_ROOT`; keeps the user's personal `~/workspace` untouched).
+  - Dedicated bridge repos dir: `~/workspace/belphegor/repos/<name>` (auto-discovered via `BELPHEGOR_REPOS_ROOT`; keeps the user's personal `~/workspace` untouched).
   - Scratch cards: `~/workspace/kanban-tasks/task-<id>-<slug>/`
-  - Repo-backed cards (`repo:<name>` + `worktree`): isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on branch `kanban/<id-tail>-<slug>` with shared `CARGO_TARGET_DIR` (clean up after PR merge with `git -C ~/workspace/kb-agent/repos/<repo> worktree remove <path>`). Legacy `in-place` cards still run directly inside the repo.
+  - Repo-backed cards (`repo:<name>` + `worktree`): isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on branch `kanban/<id-tail>-<slug>` with shared `CARGO_TARGET_DIR` (clean up after PR merge with `git -C ~/workspace/belphegor/repos/<repo> worktree remove <path>`). Legacy `in-place` cards still run directly inside the repo.
 - **Plan-first workflow:** Every card runs **`plan-first` + `orchestrator`**; the **bridge** enforces both before each run and the agent never chooses plan vs implement. The agent explores the codebase and writes the spec/Q&A without touching production code; only an explicit approval command (`do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`) unlocks implementation. Approval is recorded in the run journal and does **not** swap any label — `plan-first` + `orchestrator` stay attached. Bare `ok` / `yes` / `approved` are Q&A answers, not approval, and the gate reads only the latest genuine user comment. `direct` / `just-do-it` are retired and ignored. The orchestrator never edits code itself and reports the task blocked (`NEEDS_INPUT`) if subagents fail.
 - **Live Task Lists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands (`agy`), and `Agent`/`Task`/`TodoWrite` calls (`claude`) automatically stream live into a native `Subagents & Tasks` checklist on the card (`showOnFrontOfCard: true`) and check off when finished; on `opencode`/`claude`, subagent items appear as `[subagent] <role> · <description>` (role = agent type, e.g. `general` / `explore` / `reviewer`), while `agy` labels are already role-first, e.g. `[subagent] API Auditor (self)`.
 - **Two-Way Card Attachments:** Card attachments are auto-downloaded into `<task-dir>/.kanban-attachments/` (git-excluded) before each run so agents can inspect images/PDFs/files; agents can emit `ATTACH: <path>` to upload generated images/files directly onto the card as `Agy`.
-- **Host audit logs:** `~/.local/share/kb-agent/logs/<conversation-id>.jsonl`
+- **Host audit logs:** `~/.local/share/belphegor/logs/<conversation-id>.jsonl`
 - **Bridge service commands** (the bridge always runs on this machine, even when the board is remote):
   ```bash
   lsof -iTCP:8787 -sTCP:LISTEN
   curl -sf http://127.0.0.1:8787/health
   # Linux (systemd):
-  systemctl --user status|restart|stop kb-agent
-  journalctl --user -u kb-agent -f
+  systemctl --user status|restart|stop belphegor
+  journalctl --user -u belphegor -f
   # macOS (standalone runner):
-  ~/workspace/kb-agent/run.sh
+  ~/workspace/belphegor/run.sh
   ```
 - **Editing `bridge.py`, `providers/*.py`, or `tools/*.py`** triggers graceful drain + exit `3`, and systemd restarts automatically.
-- **Access Tools (`tools/`):** each external CLI or credential source is one module (`tools/gh.py`, `tools/azure.py`, `tools/aws.py` for `aws` and `aws-elevated`) built on `AccessTool`. Set `[tools] enabled = ["gh", "aws"]` in `~/.config/kb-agent/config.toml` to limit which tools this machine offers; unset/empty = every tool whose `available()` check passes (e.g. `gh` on PATH, `~/.azure` present, AWS profiles found). Tools only control what agents may request and what credentials a run receives. They don't install anything, and the agent image (`agent/Dockerfile`) ships all of its CLIs regardless. To add a tool: create `tools/<name>.py`, register it in `_tool_classes()` in `tools/__init__.py`, and add it to `[tools] enabled` if you restrict the list.
+- **Access Tools (`tools/`):** each external CLI or credential source is one module (`tools/gh.py`, `tools/azure.py`, `tools/aws.py` for `aws` and `aws-elevated`) built on `AccessTool`. Set `[tools] enabled = ["gh", "aws"]` in `~/.config/belphegor/config.toml` to limit which tools this machine offers; unset/empty = every tool whose `available()` check passes (e.g. `gh` on PATH, `~/.azure` present, AWS profiles found). Tools only control what agents may request and what credentials a run receives. They don't install anything, and the agent image (`agent/Dockerfile`) ships all of its CLIs regardless. To add a tool: create `tools/<name>.py`, register it in `_tool_classes()` in `tools/__init__.py`, and add it to `[tools] enabled` if you restrict the list.
 - **Backup Planka DB** (local hosting only; for a remote board, run the equivalent on the host that runs Planka, or ask the user):
   ```bash
   docker exec planka-postgres pg_dump -U postgres planka | gzip > planka-$(date +%F).sql.gz

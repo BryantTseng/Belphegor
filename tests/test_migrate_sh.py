@@ -30,8 +30,8 @@ def _write_stubs(bindir: Path) -> None:
         bindir / "systemctl",
         "#!/bin/sh\n"
         'case "$*" in\n'
+        '  *"is-active --quiet belphegor.service"*) exit 1 ;;\n'
         '  *"is-active --quiet kanban-bridge"*) exit 0 ;;\n'
-        '  *"is-active --quiet kb-agent"*) exit 1 ;;\n'
         "  *) exit 0 ;;\n"
         "esac\n",
     )

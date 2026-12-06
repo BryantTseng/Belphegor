@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-from kb_agent import agent_output, prompt_build, run_events, runtime, workspace
+from belphegor import agent_output, prompt_build, run_events, runtime, workspace
 import prompts  # noqa: E402
 from providers import Label, Task  # noqa: E402
 
@@ -404,7 +404,7 @@ class SkillsFooterTests(unittest.TestCase):
         pack = SimpleNamespace(names=lambda: ["a", "b"])
         self.assertEqual(
             agent_output.filter_skills_used(
-                ["a", "kb-agent", "b", "diagram-design", "a"], pack
+                ["a", "belphegor", "b", "diagram-design", "a"], pack
             ),
             ["a", "b"],
         )

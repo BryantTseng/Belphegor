@@ -13,7 +13,7 @@ from pathlib import Path
 import prompts
 from providers import Comment, Task
 
-from kb_agent import approvals, jobs, runtime, task_model, workspace
+from belphegor import approvals, jobs, runtime, task_model, workspace
 
 log = logging.getLogger("bridge")
 

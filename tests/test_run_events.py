@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb_agent import run_events  # noqa: E402
+from belphegor import run_events  # noqa: E402
 
 
 class TestRunEvents(unittest.TestCase):

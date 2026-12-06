@@ -24,9 +24,9 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 from providers import AgentResult, Comment, Task  # noqa: E402
 
-from kb_agent import runner, runtime  # noqa: E402
-from kb_agent.agent_output import FOLLOWUPS_LIST_NAME, SUBTASK_LIST_NAME  # noqa: E402
-from kb_agent.agent_output import link_still_open  # noqa: E402
+from belphegor import runner, runtime  # noqa: E402
+from belphegor.agent_output import FOLLOWUPS_LIST_NAME, SUBTASK_LIST_NAME  # noqa: E402
+from belphegor.agent_output import link_still_open  # noqa: E402
 
 PR_URL = "https://github.com/acme/widget/pull/42"
 
@@ -278,7 +278,7 @@ class RoutingIntegrationTests(unittest.TestCase):
                 "c1",
             )
         )
-        from kb_agent import reports as reports_module
+        from belphegor import reports as reports_module
 
         with mock.patch.object(runtime, "REPORTS_DIR", result.reports_dir), mock.patch.object(
             runtime,
@@ -389,7 +389,7 @@ class PrLinkIntegrationTests(unittest.TestCase):
 
 class ReportSidecarMergeTests(unittest.TestCase):
     def test_report_detail_merges_late_sidecar_links(self):
-        from kb_agent import pr_links, reports
+        from belphegor import pr_links, reports
 
         late_url = "https://github.com/acme/widget/pull/99"
         with tempfile.TemporaryDirectory() as tmp:
@@ -427,7 +427,7 @@ class ReportSidecarMergeTests(unittest.TestCase):
 
     def test_report_page_merges_late_sidecar_links(self):
         import report_ui
-        from kb_agent import pr_links
+        from belphegor import pr_links
 
         late_url = "https://github.com/acme/widget/pull/99"
         with tempfile.TemporaryDirectory() as tmp:

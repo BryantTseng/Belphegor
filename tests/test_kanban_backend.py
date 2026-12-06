@@ -21,8 +21,8 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Task  # noqa: E402
 from providers.planka import PlankaBoard  # noqa: E402
-from kb_agent import activity, jobs, kanban, liveness, runtime  # noqa: E402
-from kb_agent.web import server as web_server  # noqa: E402
+from belphegor import activity, jobs, kanban, liveness, runtime  # noqa: E402
+from belphegor.web import server as web_server  # noqa: E402
 
 
 def _board() -> PlankaBoard:

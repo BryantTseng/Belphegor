@@ -8,7 +8,7 @@ from typing import Callable
 
 from providers import Comment, Task
 
-from kb_agent.run_events import clean_run_label
+from belphegor.run_events import clean_run_label
 
 
 log = logging.getLogger("bridge")

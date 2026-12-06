@@ -1,4 +1,4 @@
-"""Unit tests for the multi-page kb-agent console package."""
+"""Unit tests for the multi-page belphegor console package."""
 
 from __future__ import annotations
 
@@ -272,7 +272,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
         self.assertIn('id="ro-BELPHEGOR_TRIGGER_LABEL"', html)
         self.assertIn('id="ro-BELPHEGOR_CONFIG_FILE"', html)
         self.assertIn('id="settings-config-path"', html)
-        self.assertIn("~/.config/kb-agent/config.toml", html)
+        self.assertIn("~/.config/belphegor/config.toml", html)
 
     def test_secrets_are_status_only(self):
         html = console.render("settings")
@@ -290,7 +290,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
 
     def test_settings_page_exposes_schema_defaults_for_fallbacks(self):
         html = console.render("settings")
-        self.assertIn('data-default="kb-agent:latest"', html)
+        self.assertIn('data-default="belphegor:latest"', html)
         self.assertIn(
             'id="stack-BELPHEGOR_OPENCODE_MODEL" '
             'data-default="openrouter/anthropic/claude-haiku-5.5"',

@@ -259,7 +259,7 @@ class PromptStoreTests(unittest.TestCase):
     def test_corrupt_json_falls_back_to_defaults(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text("{not json", encoding="utf-8")
-        with self.assertLogs("kb-agent.prompts", level="WARNING"):
+        with self.assertLogs("bridge.prompts", level="WARNING"):
             text = prompts.get_text("system.identity", {"task_id": "1"}, env=self.env)
         self.assertIn("kanban card #1 through", text)
 

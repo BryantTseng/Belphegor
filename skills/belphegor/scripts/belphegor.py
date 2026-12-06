@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Safe CLI for operating the local Planka v2 kanban board from agent sessions.
 
-Reads PLANKA_URL and PLANKA_API_KEY directly from ~/.config/kb-agent/config.toml
-(never prints secrets), falling back to the legacy ~/.config/kb-agent/env file.
+Reads PLANKA_URL and PLANKA_API_KEY directly from ~/.config/belphegor/config.toml
+(never prints secrets), falling back to the legacy ~/.config/belphegor/env file.
 Enforces the Belphegor safety guardrails in code:
   - Refuses to add/remove `access:*` or `session:*` labels.
   - Refuses to post `approve` / `deny` comments.
@@ -24,9 +24,10 @@ from pathlib import Path
 
 CONFIG_PATH = Path(
     os.environ.get("BELPHEGOR_CONFIG_FILE")
-    or os.environ.get("KB_CONFIG_FILE", "~/.config/kb-agent/config.toml")
+    or os.environ.get("KB_CONFIG_FILE", "~/.config/belphegor/config.toml")
 ).expanduser()
-LEGACY_ENV_PATH = Path.home() / ".config/kb-agent/env"
+LEGACY_ENV_PATH = Path.home() / ".config/belphegor/env"
+LEGACY_CONFIG_PATH = Path.home() / ".config/kb-agent/config.toml"
 SESSION_TAG_RE = re.compile(r"\n*<!--\s*(?:agy|claude|opencode|kanban)-session:([A-Za-z0-9._-]+)\s*-->\s*$")
 APPROVE_RE = re.compile(r"^\s*(approve|deny)\b", re.I)
 
@@ -84,6 +85,9 @@ def _canonicalize_keys(values: dict[str, str]) -> dict[str, str]:
 def load_env() -> dict[str, str]:
     out = _load_legacy_env(LEGACY_ENV_PATH)
     out.update(_load_toml(CONFIG_PATH))
+    if not out.get("PLANKA_API_KEY") and LEGACY_CONFIG_PATH.exists():
+        # Legacy installs keep config.toml under ~/.config/kb-agent.
+        out.update(_load_toml(LEGACY_CONFIG_PATH))
     out = _canonicalize_keys(out)
     if not out:
         raise SystemExit(

@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler
 
 from providers import is_valid_proxy_token
 
-from kb_agent import runtime
+from belphegor import runtime
 
 
 HOP_BY_HOP_HEADERS = {

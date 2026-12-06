@@ -8,8 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb_agent.run_events import clean_run_label  # noqa: E402
-from kb_agent.task_model import describe_run_intent  # noqa: E402
+from belphegor.run_events import clean_run_label  # noqa: E402
+from belphegor.task_model import describe_run_intent  # noqa: E402
 
 
 class TestCleanRunLabel(unittest.TestCase):

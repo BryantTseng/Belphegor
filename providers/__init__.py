@@ -3,12 +3,12 @@
 Adding a new board (e.g. Trello, Linear, GitHub Projects):
   1. Create `providers/<name>.py` implementing `BoardProvider`.
   2. Register it in `load_board_provider()` below.
-  3. Set `[runtime] board_provider = "<name>"` in `~/.config/kb-agent/config.toml`.
+  3. Set `[runtime] board_provider = "<name>"` in `~/.config/belphegor/config.toml`.
 
 Adding a new agent runtime (e.g. Claude Code, Codex):
   1. Create `providers/<name>.py` implementing `AgentProvider`.
   2. Register it in `load_agent_provider()` below.
-  3. Set `[runtime] agent_provider = "<name>"` in `~/.config/kb-agent/config.toml`.
+  3. Set `[runtime] agent_provider = "<name>"` in `~/.config/belphegor/config.toml`.
 """
 
 from __future__ import annotations

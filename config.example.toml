@@ -1,7 +1,7 @@
 # Belphegor configuration (formerly kb-agent; the only file you edit).
 #
-# Copy this file to ~/.config/kb-agent/config.toml, then keep it private:
-#   chmod 700 ~/.config/kb-agent && chmod 600 ~/.config/kb-agent/config.toml
+# Copy this file to ~/.config/belphegor/config.toml, then keep it private:
+#   chmod 700 ~/.config/belphegor && chmod 600 ~/.config/belphegor/config.toml
 #
 # Native TOML types are used: numbers are unquoted, booleans are true/false,
 # list settings are arrays, and JSON settings stay quoted strings. Secret
@@ -115,15 +115,15 @@ ap_bin = ""
 # Root directory for per-card task directories.
 tasks_root = "~/workspace/kanban-tasks"
 # Directory for logs, reports, and runtime state.
-state_root = "~/.local/share/kb-agent"
+state_root = "~/.local/share/belphegor"
 # Directory scanned for repos (repos_root/*/.git).
-repos_root = "~/workspace/kb-agent/repos"
+repos_root = "~/workspace/belphegor/repos"
 # Extra repositories as "name=path" entries.
 extra_repos = []
 # Share CARGO_TARGET_DIR across worktrees to speed up Rust builds.
 share_cargo_target = true
 # Where console prompt overrides are stored.
-prompts_file = "~/.local/share/kb-agent/prompt-overrides.json"
+prompts_file = "~/.local/share/belphegor/prompt-overrides.json"
 
 [containers]
 # Container CLI: "docker" or "nerdctl".
@@ -131,7 +131,7 @@ cli = "docker"
 # "docker" (isolated container + auth proxy) or "host".
 claude_mode = "docker"
 # Container image used for Claude Code runs.
-agent_image = "kb-agent:latest"
+agent_image = "belphegor:latest"
 # Maximum agent turns per Claude Code run (1-10000).
 max_turns = 100
 # Local OAuth proxy port used by containerized Claude runs.

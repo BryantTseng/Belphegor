@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-from kb_agent import runtime
+from belphegor import runtime
 from providers import Comment, Label, Task  # noqa: E402
 
 AGY_SID = "e4ccc07f-dd84-44dd-997a-9dd9436b935d"

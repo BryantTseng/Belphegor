@@ -21,8 +21,8 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Task  # noqa: E402
 
-from kb_agent import pr_links, runtime, workspace  # noqa: E402
-from kb_agent.web.server import Handler  # noqa: E402
+from belphegor import pr_links, runtime, workspace  # noqa: E402
+from belphegor.web.server import Handler  # noqa: E402
 
 
 class _Harness(Handler):

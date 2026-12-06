@@ -320,6 +320,54 @@ class MigratePendingListTests(unittest.TestCase):
         self.assertTrue(any("kanban-agent" in line for line in logs.output), logs.output)
 
 
+class ResolvePlankaEnvTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.new = self.home / ".config" / "belphegor" / "planka.env"
+        self.legacy = self.home / ".config" / "kb-agent" / "planka.env"
+        for path in (self.new, self.legacy):
+            path.parent.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _resolve(self, path=None, active_config=None):
+        if active_config is None:
+            active_config = self.home / "no-config.toml"
+        with mock.patch.object(planka_stack, "PLANKA_ENV_PATH", self.new), mock.patch.object(
+            planka_stack, "LEGACY_PLANKA_ENV_PATH", self.legacy
+        ), mock.patch.object(
+            planka_stack.config_mod, "config_path", return_value=active_config
+        ):
+            return planka_stack.resolve_planka_env(path)
+
+    def test_explicit_path_always_wins(self):
+        explicit = self.home / "custom.env"
+        self.new.write_text("X=1\n", encoding="utf-8")
+        self.assertEqual(self._resolve(explicit), explicit)
+
+    def test_new_path_wins_when_both_exist(self):
+        self.new.write_text("X=1\n", encoding="utf-8")
+        self.legacy.write_text("X=2\n", encoding="utf-8")
+        self.assertEqual(self._resolve(), self.new)
+
+    def test_legacy_fallback_when_new_is_absent(self):
+        self.legacy.write_text("X=2\n", encoding="utf-8")
+        self.assertEqual(self._resolve(), self.legacy)
+
+    def test_new_default_for_fresh_install(self):
+        self.assertEqual(self._resolve(), self.new)
+
+    def test_planka_env_follows_active_legacy_config(self):
+        # migrate.sh hand-off: config.toml is still under ~/.config/kb-agent and
+        # no planka.env exists yet; writing beside the config avoids creating a
+        # stray ~/.config/belphegor directory.
+        active = self.legacy.parent / "config.toml"
+        active.write_text("[runtime]\n", encoding="utf-8")
+        self.assertEqual(self._resolve(active_config=active), self.legacy)
+
+
 class PathTests(unittest.TestCase):
     def test_upstream_target_strips_prefix_and_keeps_query(self):
         self.assertEqual(planka_stack.upstream_target("/board/api/users/me?x=1"), "/api/users/me?x=1")

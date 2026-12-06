@@ -41,7 +41,7 @@ SAMPLE_ENV = (
     "OPENROUTER_API_KEY=sk-test-secret\n"
     "BELPHEGOR_PUBLIC_URL=http://example:8787\n"
     "PLANKA_URL=http://example:8787/board\n"
-    "BELPHEGOR_ENV_FILE=~/.config/kb-agent/env\n"
+    "BELPHEGOR_ENV_FILE=~/.config/belphegor/env\n"
     "NOT_A_SETTING=legacy value\n"
 )
 
@@ -248,7 +248,7 @@ class TestMigrate(unittest.TestCase):
                 "PLANKA_ADMIN_USERNAME": "adminuser",
                 "PLANKA_ADMIN_PASSWORD": "admin-password",
                 "PLANKA_URL": "http://example:8787/board",
-                "BELPHEGOR_ENV_FILE": "~/.config/kb-agent/env",
+                "BELPHEGOR_ENV_FILE": "~/.config/belphegor/env",
             }
         )
         self.assertEqual(data["board"]["planka_admin_email"], "admin@example.com")
@@ -392,6 +392,21 @@ class TestToEnv(unittest.TestCase):
             self.assertEqual(result["count"], 1)
             self.assertFalse(env.exists())
             self.assertEqual(backups_for(env), [])
+
+
+class TestDefaults(unittest.TestCase):
+    def test_default_output_is_the_belphegor_config_path(self):
+        self.assertEqual(
+            migrate_to_toml.DEFAULT_CONFIG_PATH,
+            "~/.config/belphegor/config.toml",
+        )
+
+    def test_default_input_stays_the_legacy_kb_agent_env(self):
+        # The env file is the migration source from pre-rename installs.
+        self.assertEqual(
+            migrate_to_toml.DEFAULT_ENV_PATH,
+            "~/.config/kb-agent/env",
+        )
 
 
 if __name__ == "__main__":
