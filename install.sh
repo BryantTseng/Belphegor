@@ -14,14 +14,6 @@
 # Planka itself is started and provisioned by the bridge on first start.
 set -euo pipefail
 
-WITH_ECC=0
-for arg in "$@"; do
-  case "$arg" in
-    --with-ecc) WITH_ECC=1 ;;
-    *) echo "Unknown argument: $arg (supported: --with-ecc)" >&2; exit 2 ;;
-  esac
-done
-
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 SRC_REAL="$(cd "$SRC_DIR" && pwd -P)"
 CFG_DIR="${HOME}/.config/kb-agent"
@@ -119,11 +111,6 @@ for target_root in "${HOME}/.config/opencode/skills" "${HOME}/.claude/skills"; d
     echo "Linked $target_root/$skill -> $skill_dir"
   done
 done
-
-# 5. Optional: install the ECC harness pack (requires network).
-if [ "$WITH_ECC" = "1" ]; then
-  python3 "$SRC_DIR/ecc.py" install
-fi
 
 echo ""
 echo "Bootstrap complete. Next steps:"

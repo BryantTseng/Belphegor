@@ -541,7 +541,7 @@ class RunTaskConsistencyTests(unittest.TestCase):
             mock.patch.object(runtime, "AGENT", agent, create=True),
             mock.patch.object(runtime, "FORCE", mock.Mock(is_set=lambda: False), create=True),
             mock.patch.object(runtime, "RUN_SLOTS", SimpleNamespace(release=mock.Mock()), create=True),
-            mock.patch.object(runner.ecc, "enabled", return_value=False),
+            mock.patch.object(runner.skills_pack, "enabled", return_value=False),
             ensure_workspace,
             mock.patch.object(runner.workspace, "_ensure_git_exclude"),
             mock.patch.object(runner.workspace, "commit_run", return_value=None),

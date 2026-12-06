@@ -6,7 +6,6 @@ import os
 import re
 from pathlib import Path
 
-import ecc
 from providers import Comment
 
 
@@ -152,13 +151,32 @@ def format_inbound_attachments(
     return intro + "\n" + "\n".join(lines)
 
 
-def filter_ecc_skills_used(
-    skills: list[str], pack: ecc.HarnessPack | None
-) -> list[str]:
-    """Keep only skills provided by the resolved ECC pack, preserving order."""
+def _pack_skill_names(pack) -> set[str]:
+    """Skill names advertised by a resolved skills pack (``SkillSet`` or compat pack)."""
+    if pack is None:
+        return set()
+    names = getattr(pack, "names", None)
+    if callable(names):
+        try:
+            return {str(name) for name in names()}
+        except Exception:  # pragma: no cover - defensive against exotic packs
+            pass
+    available: set[str] = set()
+    for skill in getattr(pack, "skills", ()) or ():
+        name = getattr(skill, "name", None)
+        if name is None:
+            name = getattr(skill, "path", None) or skill
+        name = Path(str(name)).name if name is not None else ""
+        if name:
+            available.add(name)
+    return available
+
+
+def filter_skills_used(skills: list[str], pack) -> list[str]:
+    """Keep only skills provided by the resolved pack, preserving order."""
     if pack is None:
         return []
-    available = {p.name for p in pack.skills}
+    available = _pack_skill_names(pack)
     kept: list[str] = []
     seen: set[str] = set()
     for skill in skills:
@@ -168,11 +186,11 @@ def filter_ecc_skills_used(
     return kept
 
 
-def ecc_skills_footer(skills: list[str]) -> str:
-    """Report which ECC skills the agent loaded (report-only, never gates status)."""
+def skills_footer(skills: list[str]) -> str:
+    """Report which skills the agent loaded (report-only, never gates status)."""
     if not skills:
-        return "\n\n*ECC skills used: none*"
-    return "\n\n*ECC skills used: " + ", ".join(skills) + "*"
+        return "\n\n*Skills used: none*"
+    return "\n\n*Skills used: " + ", ".join(skills) + "*"
 
 
 def split_status(text: str) -> tuple[str, str]:
