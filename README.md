@@ -132,7 +132,6 @@ kb-agent/
 │   └── Dockerfile            # Isolated container image for Claude Code (`kb-agent:latest`, optional `ca-bundle.pem`)
 ├── skills/
 │   └── kb-agent/             # Agent skill: SKILL.md + scripts/kb-agent.py board CLI
-├── tui/                      # Optional read-only Rust terminal UI (cargo run --release)
 ├── swiftbar/
 │   └── kb-agent.30s.py         # Optional macOS SwiftBar menu-bar status & quick-jump plugin
 ├── planka_stack.py           # Single source of Planka config; starts Planka & provisions board, bot, lists, labels
