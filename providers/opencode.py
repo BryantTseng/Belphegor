@@ -13,8 +13,12 @@ Runs `opencode run --format json` in headless mode on the host:
     `KB_WORKER_MODEL`).
   - Uses `OPENCODE_CONFIG_CONTENT` to auto-allow tool execution headlessly in `run_task` and
     enforce strict read-only permissions (`edit`/`write`/`bash` denied) in `run_audit`.
-    Those env files only take effect under `--standalone` (a private server), because the
-    shared background service ignores `OPENCODE_CONFIG`/`OPENCODE_CONFIG_CONTENT`.
+    Those env files only take effect under a private server (`--standalone` or the
+    bridge-managed `--server`), because the shared background service ignores
+    `OPENCODE_CONFIG`/`OPENCODE_CONFIG_CONTENT`.
+  - Starts one loopback `opencode serve` per task and streams its SSE reasoning/text/tool
+    events into the in-memory live transcript store (`--server <url>`); if the server
+    cannot start it falls back to `--standalone` with no live streaming.
   - Runs agent subprocesses in their own session (`start_new_session=True`) so Ctrl-C drains
     cleanly and forced stop kills the process group.
 """
@@ -46,6 +50,7 @@ from providers import (
     resolve_model_candidates,
 )
 from providers.common import OPENCODE_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool, subagent_label
+from providers.opencode_live import OpenCodeLiveServer, OpenCodeLiveStream, end_live_sessions
 from providers.streaming import stream_process
 from providers.transcripts import iter_jsonl, parse_json_line
 
@@ -328,12 +333,21 @@ class OpenCodeAgent(AgentProvider):
         resume: bool = False,
         model: str | None = None,
         agent_name: str | None = None,
+        server_url: str | None = None,
     ) -> list[str]:
         # OpenCode v2 only honours OPENCODE_CONFIG / OPENCODE_CONFIG_CONTENT in a
         # private server. Attached to the shared background service those vars are
         # ignored, silently dropping the ECC pack, the reviewer subagent and the
-        # agent model pins — so always run standalone.
-        cmd = [self.opencode_bin, "run", "--standalone", "--format", "json"]
+        # agent model pins — so always run against a private server.
+        #
+        # ``--standalone`` lets the CLI own a throwaway server. When the bridge
+        # started one itself (to stream live SSE events) it points the run at that
+        # server instead; config handling is identical because the server inherited
+        # the same env and workdir.
+        if server_url:
+            cmd = [self.opencode_bin, "run", "--server", server_url, "--format", "json"]
+        else:
+            cmd = [self.opencode_bin, "run", "--standalone", "--format", "json"]
         if resume and session_id:
             cmd += ["--session", session_id]
         if model:
@@ -632,54 +646,111 @@ class OpenCodeAgent(AgentProvider):
         attempt_session_id = session_id
         attempt_resume = resume
         last_res: AgentResult | None = None
-        for idx, effective_model in enumerate(candidates):
-            cmd = self._build_cmd(
-                full_prompt,
-                session_id=attempt_session_id,
-                resume=attempt_resume,
-                model=effective_model,
-                agent_name=self.agent_name,
-            )
-            log.info(
-                "task %s: running opencode (%s%s) in %s",
-                task.id,
-                f"resume {attempt_session_id[:12]}" if attempt_resume and attempt_session_id else "new",
-                f", model={effective_model}" if effective_model else "",
-                cwd,
-            )
-            res = self._run_streaming(
-                cmd=cmd,
-                cwd=cwd,
-                env=env,
-                timeout=timeout,
-                procs=procs,
-                on_progress=on_progress,
-                on_session_id=on_session_id,
-                on_subtask=on_subtask,
-                log_dir=log_dir,
-                known_session_id=attempt_session_id if attempt_resume else None,
-                default_model=effective_model,
-            )
-            last_res = res
-            if (
-                res.is_error
-                and idx + 1 < len(candidates)
-                and is_model_fallback_error(res.text)
-            ):
-                next_model = candidates[idx + 1]
-                log.warning(
-                    "task %s: opencode model %r failed; retrying with %r",
-                    task.id,
-                    effective_model or "default",
-                    next_model or "default",
+        live_server: OpenCodeLiveServer | None = None
+        live_stream: OpenCodeLiveStream | None = None
+        touched_sessions: set[str] = set()
+        run_env = env
+        server_url: str | None = None
+        try:
+            # Start one private server for the whole task so SSE events can feed
+            # the live transcript. Any failure falls back to the historical
+            # ``--standalone`` path with no live streaming.
+            try:
+                live_server = OpenCodeLiveServer(
+                    self.opencode_bin, cwd=cwd, env=env, log_dir=log_dir
                 )
-                if res.session_id and self.extract_tool_calls(res.session_id, log_dir):
-                    attempt_session_id = res.session_id
-                    attempt_resume = True
-                continue
-            return res
-        assert last_res is not None
-        return last_res
+                if live_server.start():
+                    server_url = live_server.url
+                    run_env = live_server.env
+                    if live_server.proc is not None:
+                        # Register the server too so a forced stop/cancel takes
+                        # down the private server along with the run process.
+                        procs.add(live_server.proc)
+                    live_stream = OpenCodeLiveStream(
+                        server_url, live_server.password, task_id=task.id
+                    )
+                    live_stream.start()
+                else:
+                    live_server = None
+            except Exception:  # noqa: BLE001 - live streaming must never fail a run
+                log.warning(
+                    "OpenCode: live transcript setup failed; continuing without it",
+                    exc_info=True,
+                )
+                if live_server is not None:
+                    live_server.stop()
+                live_server = None
+                live_stream = None
+                run_env = env
+                server_url = None
+
+            if attempt_session_id:
+                touched_sessions.add(attempt_session_id)
+                if live_stream is not None:
+                    live_stream.track(attempt_session_id)
+
+            for idx, effective_model in enumerate(candidates):
+                cmd = self._build_cmd(
+                    full_prompt,
+                    session_id=attempt_session_id,
+                    resume=attempt_resume,
+                    model=effective_model,
+                    agent_name=self.agent_name,
+                    server_url=server_url,
+                )
+                log.info(
+                    "task %s: running opencode (%s%s) in %s",
+                    task.id,
+                    f"resume {attempt_session_id[:12]}" if attempt_resume and attempt_session_id else "new",
+                    f", model={effective_model}" if effective_model else "",
+                    cwd,
+                )
+                res = self._run_streaming(
+                    cmd=cmd,
+                    cwd=cwd,
+                    env=run_env,
+                    timeout=timeout,
+                    procs=procs,
+                    on_progress=on_progress,
+                    on_session_id=on_session_id,
+                    on_subtask=on_subtask,
+                    log_dir=log_dir,
+                    known_session_id=attempt_session_id if attempt_resume else None,
+                    default_model=effective_model,
+                )
+                if res.session_id:
+                    touched_sessions.add(res.session_id)
+                    if live_stream is not None:
+                        live_stream.track(res.session_id)
+                last_res = res
+                if (
+                    res.is_error
+                    and idx + 1 < len(candidates)
+                    and is_model_fallback_error(res.text)
+                ):
+                    next_model = candidates[idx + 1]
+                    log.warning(
+                        "task %s: opencode model %r failed; retrying with %r",
+                        task.id,
+                        effective_model or "default",
+                        next_model or "default",
+                    )
+                    if res.session_id and self.extract_tool_calls(res.session_id, log_dir):
+                        attempt_session_id = res.session_id
+                        attempt_resume = True
+                    continue
+                return res
+            assert last_res is not None
+            return last_res
+        finally:
+            if live_stream is not None:
+                live_stream.stop()
+                touched_sessions.update(live_stream.sessions)
+            end_live_sessions(touched_sessions)
+            if live_server is not None:
+                if live_server.proc is not None:
+                    procs.discard(live_server.proc)
+                live_server.stop()
 
     def run_audit(
         self,

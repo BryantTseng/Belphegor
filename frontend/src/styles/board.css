@@ -604,7 +604,7 @@ body[data-page="kanban"] main {
   border: 1px solid rgba(63, 185, 80, 0.45);
   background: rgba(63, 185, 80, 0.12);
   border-radius: 999px;
-  padding: 1px 8px;
+  padding: 2px 5px;
   line-height: 1.5;
 }
 
@@ -751,10 +751,14 @@ body[data-page="kanban"] main {
 .kb-card-flag {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 0.62rem;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
   color: var(--kb-live);
-  white-space: nowrap;
+  background: rgba(63, 185, 80, 0.12);
+  border: 1px solid rgba(63, 185, 80, 0.35);
+  border-radius: 999px;
 }
 .kb-card-flag .kb-spinner {
   width: 10px;
@@ -1337,6 +1341,48 @@ body[data-page="kanban"] main {
   display: grid;
   gap: 20px;
   max-width: 100%;
+}
+/* Description view/edit block at the top of the Details tab. */
+.kb-description-section {
+  display: grid;
+  gap: 8px;
+}
+.kb-description-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kb-description-body {
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: var(--text);
+  word-break: break-word;
+}
+.kb-description-body .kb-markdown p:last-child {
+  margin-bottom: 0;
+}
+.kb-description-editor {
+  display: grid;
+  gap: 8px;
+}
+.kb-description-editor textarea {
+  width: 100%;
+  max-width: none;
+  min-height: 140px;
+  resize: vertical;
+  font-family: var(--mono);
+  line-height: 1.45;
+}
+.kb-description-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.kb-description-actions .kb-muted {
+  margin-right: auto;
 }
 .kb-label-row {
   display: flex;
@@ -2203,6 +2249,50 @@ body[data-page="kanban"] main {
   flex: 1;
 }
 
+/* Live streamed entries (SSE) ------------------------------------------ */
+.kb-entry-streaming {
+  box-shadow: inset 2px 0 0 rgba(56, 139, 253, 0.55);
+}
+.kb-stream-label {
+  font-style: normal;
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+/* The growing summary must not be clipped by the shared ellipsis rule. */
+.kb-entry-reasoning-live .kb-entry-summary {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+/* Live reasoning grows the row so follow-scroll reaches the newest text
+   instead of hiding it inside a nested scroll box. */
+.kb-entry-reasoning-live pre {
+  max-height: none;
+  overflow: visible;
+}
+.kb-cursor {
+  display: inline-block;
+  width: 0.55ch;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  border-radius: 1px;
+  background: var(--accent);
+  animation: kb-cursor-blink 1s steps(1, end) infinite;
+}
+@keyframes kb-cursor-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
 /* Follow toggle + hover preview (structural rules only; sizing overrides live above). */
 .kb-follow-btn[aria-pressed="true"] {
   color: #fff;
@@ -2491,9 +2581,6 @@ body[data-page="kanban"] main {
 .kb-list .kb-label {
   font-size: 0.75rem;
   padding: 2px 8px;
-}
-.kb-card-flag {
-  font-size: 0.76rem;
 }
 .kb-card-title {
   font-size: 0.92rem;
@@ -3126,6 +3213,32 @@ body[data-page="kanban"] main {
   gap: 8px;
   margin-top: 2px;
 }
+.kb-report-access {
+  border-color: rgba(249, 196, 35, 0.55);
+  box-shadow: inset 0 0 0 1px rgba(249, 196, 35, 0.16);
+  margin-bottom: 12px;
+}
+.kb-report-access-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.kb-report-access-items code {
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 0.78rem;
+  word-break: break-word;
+}
+.kb-report-access-reason {
+  margin: 0;
+}
+.kb-report-access-tip {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
 
 @media (max-width: 1000px) {
   .kb-report-panel {
@@ -3363,5 +3476,10 @@ body[data-page="kanban"] main {
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
+  }
+  /* A blinking caret is decorative motion; keep it steadily visible instead. */
+  .kb-cursor {
+    animation: none;
+    opacity: 1;
   }
 }

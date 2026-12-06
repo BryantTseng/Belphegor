@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, MouseEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getActivity, getCard, getReportSummary, queryKeys } from "./api";
+import { getActivity, getCard, getReportSummary, queryKeys, submitAccess, submitReport } from "./api";
 import type { ActivityNode, BoardColumn, CardComment, CardDetail, Run, UploadResponse } from "./types";
 import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
@@ -34,10 +34,13 @@ import {
   LabelChip,
   SafeHtml,
   Skeleton,
+  Spinner,
   StatusDot,
 } from "./components/Shared";
 import {
+  activeFlagLabel,
   attachmentThumbUrl,
+  approvalLinkTarget,
   cardRef,
   commentRole,
   fmtBytes,
@@ -50,6 +53,7 @@ import {
   reportLinkTarget,
   safeUrl,
 } from "./utils";
+import type { ApprovalLink } from "./utils";
 
 type Tab = "details" | "comments" | "checks" | "files" | "agents";
 
@@ -92,6 +96,11 @@ interface Props {
   commentPending: boolean;
   onUpload: (cardId: string, file: File) => Promise<UploadResponse>;
   uploadPending: boolean;
+  onEdit: (
+    cardId: string,
+    patch: { title?: string; description?: string },
+  ) => Promise<unknown>;
+  editPending: boolean;
   notify: (text: string, error?: boolean) => void;
 }
 
@@ -106,6 +115,8 @@ export function CardDrawer({
   commentPending,
   onUpload,
   uploadPending,
+  onEdit,
+  editPending,
   notify,
 }: Props) {
   const [tab, setTab] = useState<Tab>(DEFAULT_TAB);
@@ -268,6 +279,34 @@ export function CardDrawer({
     void queryClient.invalidateQueries({ queryKey: ["kanban", "board"] });
   };
 
+  // Approve/deny access or resume a plan straight from a comment link.
+  const handleApprovalLink = async (link: ApprovalLink) => {
+    try {
+      if (link.kind === "access") {
+        const data = await submitAccess({
+          card_id: link.cardId,
+          comment_id: link.commentId,
+          action: link.action,
+          items: link.items,
+        });
+        notify(
+          data.flash?.trim() ||
+            (link.action === "approve" ? "Access approved" : "Access denied"),
+        );
+      } else {
+        const data = await submitReport({
+          card_id: link.cardId,
+          comment_id: link.commentId,
+          action: "proceed",
+        });
+        notify(data.flash?.trim() || "Proceeding with implementation");
+      }
+      handleReportChanged();
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Approval failed", true);
+    }
+  };
+
   const activityQuery = useQuery({
     queryKey: queryKeys.activity(cardId),
     queryFn: ({ signal }) => getActivity(cardId, signal),
@@ -395,7 +434,14 @@ export function CardDrawer({
             <div className="kb-drawer-meta">
               <span className="kb-mono">#{card ? cardRef(card) : cardId}</span>
               {card ? <span>{card.list_name}</span> : null}
-              {active ? <span className="kb-live-pill"><StatusDot tone="live" /> {card?.active}</span> : null}
+              {active ? (
+                <span
+                  className="kb-live-pill"
+                  title={activeFlagLabel(card?.active ?? null).title}
+                >
+                  <Spinner label={activeFlagLabel(card?.active ?? null).title} />
+                </span>
+              ) : null}
             </div>
             <h2>{card?.title ?? "Loading card…"}</h2>
             {card ? (
@@ -431,18 +477,24 @@ export function CardDrawer({
         </header>
 
         <div className="kb-drawer-tabs" role="tablist" aria-label="Card sections">
-          {TABS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.id}
-              className={`kb-tab${tab === item.id ? " kb-tab-active" : ""}`}
-              onClick={() => selectTab(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
+          {TABS.map((item) => {
+            const label =
+              item.id === "comments"
+                ? `${item.label} (${card?.comment_count ?? card?.comments?.length ?? 0})`
+                : item.label;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                className={`kb-tab${tab === item.id ? " kb-tab-active" : ""}`}
+                onClick={() => selectTab(item.id)}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="kb-drawer-body" ref={bodyRef}>
@@ -453,7 +505,14 @@ export function CardDrawer({
           ) : (
             <>
               {tab === "details" ? (
-                <DetailsTab card={card} active={active} />
+                <DetailsTab
+                  key={card.id}
+                  card={card}
+                  active={active}
+                  onEdit={onEdit}
+                  editPending={editPending}
+                  notify={notify}
+                />
               ) : null}
               {tab === "comments" ? (
                 <CommentsTab
@@ -467,6 +526,7 @@ export function CardDrawer({
                   notify={notify}
                   summaryCommentId={reportSummary?.comment_id ?? null}
                   onOpenReport={openReport}
+                  onApproval={handleApprovalLink}
                   onSubmit={async () => {
                     const text = commentText.trim();
                     if (!text || commentPending) return;
@@ -548,7 +608,7 @@ function CardProperties({
   onMove: (cardId: string, listId: string) => void;
   movePending: boolean;
 }) {
-  const status = active ? (card.active === "audit" ? "Audit" : "Running") : card.done ? "Done" : "Idle";
+  const status = active ? activeFlagLabel(card.active ?? null).title : card.done ? "Done" : "Idle";
   const statusTone = active ? "live" : card.done ? "ok" : "idle";
   const workspace = card.workspace;
   const session = card.session_id ?? (card.has_session ? "attached" : null);
@@ -627,9 +687,128 @@ function CardProperties({
   );
 }
 
-function DetailsTab({ card, active }: { card: CardDetail; active: boolean }) {
+function DetailsTab({
+  card,
+  active,
+  onEdit,
+  editPending,
+  notify,
+}: {
+  card: CardDetail;
+  active: boolean;
+  onEdit: (
+    cardId: string,
+    patch: { title?: string; description?: string },
+  ) => Promise<unknown>;
+  editPending: boolean;
+  notify: (text: string, error?: boolean) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(card.description ?? "");
+  const [editError, setEditError] = useState<string | null>(null);
+
+  // A drawer switch should not carry an in-flight draft onto the next card.
+  useEffect(() => {
+    setEditing(false);
+    setDraft("");
+    setEditError(null);
+  }, [card.id]);
+
+  const beginEdit = () => {
+    // Seed from the loaded card only when entering; polling must not overwrite
+    // the user's draft while the textarea is open.
+    setDraft(card.description ?? "");
+    setEditError(null);
+    setEditing(true);
+  };
+
+  const cancelEdit = () => {
+    if (editPending) return;
+    setEditing(false);
+    setEditError(null);
+  };
+
+  const saveDescription = async () => {
+    if (editPending) return;
+    setEditError(null);
+    try {
+      await onEdit(card.id, { description: draft.trim() });
+      setEditing(false);
+      notify("Description saved");
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : "Could not save description");
+    }
+  };
+
+  const description = card.description ?? "";
+  const hasDescription = description.trim().length > 0;
+
   return (
     <div className="kb-details">
+      <section className="kb-description-section">
+        <div className="kb-description-head">
+          <h3>Description</h3>
+          {!editing ? (
+            <button
+              type="button"
+              className="kb-btn kb-btn-ghost kb-btn-sm"
+              onClick={beginEdit}
+              title="Edit the card description"
+            >
+              Edit
+            </button>
+          ) : null}
+        </div>
+        {editing ? (
+          <div className="kb-description-editor">
+            <textarea
+              rows={8}
+              maxLength={20000}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                  event.preventDefault();
+                  void saveDescription();
+                }
+              }}
+              placeholder="Describe the task (Markdown supported)…"
+              aria-label="Card description"
+            />
+            {editError ? (
+              <div className="kb-field-error" role="alert">
+                {editError}
+              </div>
+            ) : null}
+            <div className="kb-description-actions">
+              <span className="kb-muted kb-small">Ctrl/Cmd+Enter to save</span>
+              <button
+                type="button"
+                className="kb-btn kb-btn-ghost kb-btn-sm"
+                onClick={cancelEdit}
+                disabled={editPending}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="kb-btn kb-btn-primary kb-btn-sm"
+                onClick={() => void saveDescription()}
+                disabled={editPending}
+              >
+                {editPending ? "Saving…" : "Save"}
+              </button>
+            </div>
+          </div>
+        ) : hasDescription ? (
+          <div className="kb-description-body">
+            <SafeHtml html={card.body_html} text={description} />
+          </div>
+        ) : (
+          <div className="kb-muted">No description. Click Edit to add one.</div>
+        )}
+      </section>
+
       {(card.labels ?? []).length > 0 ? (
         <section>
           <h3>Labels</h3>
@@ -648,7 +827,9 @@ function DetailsTab({ card, active }: { card: CardDetail; active: boolean }) {
         </div>
         <div>
           <span className="kb-fact-label">Status</span>
-          <div className="kb-fact-value">{active ? `Agent ${card.active}` : card.done ? "Done" : "Idle"}</div>
+          <div className="kb-fact-value">
+            {active ? activeFlagLabel(card.active ?? null).title : card.done ? "Done" : "Idle"}
+          </div>
         </div>
       </section>
 
@@ -709,6 +890,7 @@ function CommentsTab({
   notify,
   summaryCommentId,
   onOpenReport,
+  onApproval,
 }: {
   cardId: string;
   comments: CardComment[];
@@ -721,6 +903,7 @@ function CommentsTab({
   notify: (text: string, error?: boolean) => void;
   summaryCommentId: string | null;
   onOpenReport: (commentId: string | null) => void;
+  onApproval: (link: ApprovalLink) => void | Promise<void>;
 }) {
   // Backend keeps comments oldest → newest; the drawer reads newest first.
   const ordered = useMemo(() => [...comments].reverse(), [comments]);
@@ -815,21 +998,30 @@ function CommentsTab({
   const isFileDrag = (event: DragEvent<HTMLFormElement>) =>
     Array.from(event.dataTransfer?.types ?? []).includes("Files");
 
-  // Report links inside comments open the native panel instead of a new page.
+  // Report links open the native panel; access/proceed links act in place.
   const handleBodyClick = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
     const anchor = target.closest("a");
     if (!anchor) return;
-    const link = reportLinkTarget(anchor.getAttribute("href"));
-    if (!link) return;
-    event.preventDefault();
-    const commentId = link.commentId ?? summaryCommentId;
-    if (!commentId) {
-      notify("No report available", true);
+    const href = anchor.getAttribute("href");
+
+    const reportLink = reportLinkTarget(href);
+    if (reportLink) {
+      event.preventDefault();
+      const commentId = reportLink.commentId ?? summaryCommentId;
+      if (!commentId) {
+        notify("No report available", true);
+        return;
+      }
+      onOpenReport(commentId);
       return;
     }
-    onOpenReport(commentId);
+
+    const approvalLink = approvalLinkTarget(href);
+    if (!approvalLink) return;
+    event.preventDefault();
+    void onApproval(approvalLink);
   };
 
   return (

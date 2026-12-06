@@ -15,9 +15,9 @@ from kb_agent import runtime, workspace
 STANDARD_COLUMNS = [
     "Backlog",
     "To-Do",
+    "Planning",
     "Need Action",
     "Doing",
-    "Pending",
     "Auditing",
     "Done",
     "Flagged",

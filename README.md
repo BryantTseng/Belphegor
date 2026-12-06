@@ -19,7 +19,7 @@ existing install in place.
 
 ### Native Board (`/kanban`)
 
-The **Board** page (`/kanban`) is a **React + Vite** app under `frontend/` that drives the bridge's own `/api/kanban/*` endpoints (boards, cards, moves, comments, attachments, run activity, and subagent transcripts) instead of Planka. Card tiles show each card's description as plain text beneath their labels and session/branch metadata, and the drawer's **Details** tab no longer duplicates it. The card drawer opens on the **Comments** tab first, and switching cards while it is open returns to **Comments**. The card drawer's **Agents** tab shows the spawn graph with a **Graph / Tree** toggle; click a node to open its live transcript, or browse a finished node's history with **Load more** — hover a node to preview its live transcript, move onto the preview to scroll it, and it closes when you move away. A **Run** selector (All runs or one run) scopes the tab to the subagents that run spawned and shows per-run subagent counts. Built assets are committed under `console/static/kanban/`, so the bridge serves them straight from the static handler — **no Node.js at runtime**. `/board` still proxies the Planka v2 UI. Rebuild the board after changing the frontend:
+The **Board** page (`/kanban`) is a **React + Vite** app under `frontend/` that drives the bridge's own `/api/kanban/*` endpoints (boards, cards, moves, comments, attachments, run activity, and subagent transcripts) instead of Planka. Card tiles show each card's description as plain text beneath their labels and session/branch metadata. The drawer's **Details** tab shows the full description rendered as Markdown with an **Edit** button that swaps in a textarea (**Save** or Ctrl/Cmd+Enter to commit, **Cancel** to discard), so descriptions can be edited without leaving the board; edits go through `POST /api/kanban/edit`, and the hidden `<!-- <provider>-session:<uuid> -->` session tag at the bottom of the description is preserved automatically. The card drawer opens on the **Comments** tab first, and switching cards while it is open returns to **Comments**. The card drawer's **Agents** tab shows the spawn graph with a **Graph / Tree** toggle; click a node to open its live transcript, or browse a finished node's history with **Load more** — hover a node to preview its live transcript, move onto the preview to scroll it, and it closes when you move away. A **Run** selector (All runs or one run) scopes the tab to the subagents that run spawned and shows per-run subagent counts. Built assets are committed under `console/static/kanban/`, so the bridge serves them straight from the static handler — **no Node.js at runtime**. `/board` still proxies the Planka v2 UI. Rebuild the board after changing the frontend:
 
 ```bash
 cd frontend && npm ci && npm run build
@@ -38,10 +38,10 @@ Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT
 - **Columns:**
   1. **Backlog** — **parked / drafts**; ignored by the bridge even if carrying the trigger label (configurable via `KB_BACKLOG_BUCKET=backlog`) until moved out
   2. **To-Do** — ready / waiting (`⏳ Queued` comment if 2 slots are busy)
-  3. **Need Action** — agent asked a question, requested access, needs `/setup` config, or failed
-  4. **Doing** — actively running (30-second live progress updates on placeholder comment)
-  5. **Pending** — agent finished its run (`STATUS: DONE`) or passed **Auditing**; ready for **your** review, live test, or deployment
-  6. **Auditing** — **manual audit trigger**; drag any card here to run the read-only auditor across the parent run **and** every spawned subagent, including a **💰 Estimated Cost** breakdown (exact USD when reported by Claude Code, or estimated via OpenRouter's `/api/v1/models` pricing with a 6-hour local cache; clean → **Pending**, problems → **Flagged**)
+  3. **Planning** — **plan-first / orchestrator phase**; the agent gathers codebase info, writes the spec, and asks clarifying questions **without touching production code**. Dragging a trigger-labeled card here enqueues a plan run (same as **Doing** / **Auditing** / **Need Action**); a ready plan awaiting sign-off ends in **Need Action**, and an explicit approval (`do it`) moves it to **Doing**
+  4. **Need Action** — agent asked a question, needs approval, requested access, needs `/setup` config, or failed — **and** finished runs (`STATUS: DONE`) or a clean **Auditing** pass, waiting for **your** review / live test / deployment
+  5. **Doing** — actively running the implementation (30-second live progress updates on placeholder comment; an approved `do it` run moves here)
+  6. **Auditing** — **manual audit trigger**; drag any card here to run the read-only auditor across the parent run **and** every spawned subagent, including a **💰 Estimated Cost** breakdown (exact USD when reported by Claude Code, or estimated via OpenRouter's `/api/v1/models` pricing with a 6-hour local cache; clean → **Need Action**, problems → **Flagged**)
   7. **Done** *(closed list)* — **never entered automatically**; only moved here when you drag the card manually or comment `done` / `mark done` / `move to done` / `close` (0 tokens)
   8. **Flagged** — auditor found issues (`audit:<flag>` red labels)
 - **Model Labels (`model:<name>`):** The bridge automatically attaches the model used by the run (e.g. `model:gemini-4-hydrogen-medium`, `model:claude-sonnet-4-6`) as a sky-blue label on the card.
@@ -64,7 +64,7 @@ Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT
 - **Long Runs & Skills:** Default `KB_RUN_TIMEOUT=3600` (60 min) with slash-commands/skills enabled by default so heavy Rust builds, ephemeral Docker Postgres integration tests, and multi-agent swarm reviews finish cleanly.
 - **Explicit Access Grants:** The agent never gets `gh`, AWS, or Azure credentials by default. It requests them with `ACCESS_REQUEST: <items>`, and the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served on `http://localhost:8787/access?...`. Approving attaches `access:<item>` and injects credentials for the run (`aws-elevated:*` is removed after one run).
 - **Board as Source of Truth:** On startup and every 60 seconds, the bridge reconciles all `agy`-labelled cards, recovers interrupted placeholders, and catches any comments posted while offline.
-- **Auto-Reload & Graceful Stop:** Editing `bridge.py`, `ui.py`, `report_ui.py`, `settings_schema.py`, `version.py`, `kb_agent/**/*.py`, `providers/*.py`, `tools/*.py`, `console/**/*.py`, `report/*.py`, or `ui_backend/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
+- **Auto-Reload & Graceful Stop:** Editing `VERSION`, `bridge.py`, `ui.py`, `report_ui.py`, `settings_schema.py`, `version.py`, `kb_agent/**/*.py`, `providers/*.py`, `tools/*.py`, `console/**/*.py`, `report/*.py`, or `ui_backend/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
 
 ---
 
@@ -319,7 +319,15 @@ migration; `migrate.sh` rewrites the legacy env file and converts it to `config.
   Behind corporate TLS inspection (e.g. Netskope/Zscaler), place your PEM CA bundle at `~/workspace/kb-agent/agent/ca-bundle.pem` (gitignored) before building `kb-agent:latest`.
 
 ### Versioning
-The application version lives in the root `VERSION` file. `version.py` reads and validates it against strict semver (falling back to `0.0.0` if missing or malformed). The value is exposed at `/health` and `/api/status`, shown in the console header, and surfaced as the read-only `KB_VERSION` setting. To bump the version, edit `VERSION` and restart the bridge.
+The root `VERSION` file is the intentional semver base and the only version file you edit. At runtime `version.py` appends git-derived build metadata — `0.1.0+build.<commit-count>.<short-sha>`, plus `.dirty` when tracked files have uncommitted changes — so the displayed version advances with every commit without rewriting `VERSION`. The value is exposed at `/health` and `/api/status`, shown in the console header, and surfaced as the read-only `KB_VERSION` setting. Set the `KB_VERSION_BUILD` **process environment variable** to `off` (also `0`/`false`/`no`) to display the plain base version; it is not a `config.toml` key because `version.py` is imported before the runtime copies config into the environment. A checkout without git (or with no commits) also falls back to the plain base. Bump the base through the CLI instead of editing by hand:
+
+```bash
+python3 bump_version.py patch|minor|major   # 0.1.0 -> 0.1.1 / 0.2.0 / 1.0.0
+python3 bump_version.py --set 1.2.3          # pin an exact version
+python3 bump_version.py patch --dry-run      # print the result without writing
+```
+
+Because `VERSION` is watched, bumping it triggers the same graceful auto-reload as a Python source change.
 
 ### Backup & Restore
 State lives in four places:

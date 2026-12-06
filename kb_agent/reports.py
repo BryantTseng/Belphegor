@@ -117,6 +117,45 @@ def report_summary(task_id: str) -> dict[str, str] | None:
     }
 
 
+def _access_reason_from_body(body: str) -> str:
+    """Return the reason rendered as ``_Why:_ ...`` in an access-request block."""
+    for line in (body or "").splitlines():
+        text = line.strip()
+        if text.startswith("_Why:_"):
+            return text[len("_Why:_") :].strip()
+    return ""
+
+
+def _report_access(
+    report: dict[str, Any], comments: list[Any], comment_id: str, still_open: bool
+) -> dict[str, Any] | None:
+    """Return the pending access request advertised by a report, if any.
+
+    Prefer metadata stored in the report; fall back to parsing the stored
+    comment body for legacy reports saved before ``requested_access`` existed.
+    """
+    items: list[str] = []
+    reason = ""
+
+    stored = report.get("requested_access")
+    if isinstance(stored, list):
+        items = [str(i).strip() for i in stored if str(i).strip()]
+    if items:
+        reason = str(report.get("access_reason") or "").strip()
+
+    if not items:
+        target = next((c for c in comments if c.id == comment_id), None)
+        body = (getattr(target, "body_text", "") or "") if target else ""
+        if approvals.ACCESS_REQUEST_HEAD in body:
+            raw = body.split(approvals.ACCESS_REQUEST_HEAD, 1)[1]
+            items, _errors = approvals.parse_access_items(raw)
+            reason = _access_reason_from_body(body)
+
+    if not items:
+        return None
+    return {"items": items, "reason": reason, "still_open": still_open}
+
+
 def report_detail(task_id: str, comment_id: str) -> dict[str, Any]:
     """Return the full saved report (rendered body, attachments, questions)."""
     task_id = validate_id(task_id, "task_id")
@@ -126,6 +165,7 @@ def report_detail(task_id: str, comment_id: str) -> dict[str, Any]:
         raise LookupError("report not found")
     stored_comment_id = str(report.get("comment_id") or comment_id)
     comments = runtime.BOARD.get_comments(task_id)
+    still_open = _report_still_open(comments, stored_comment_id)
     # The sidecar is the shared source of truth for late/manual PR syncs; merge
     # it in (saved report fields win on duplicates) so a console refetch shows
     # PRs discovered after the report was written.
@@ -164,7 +204,8 @@ def report_detail(task_id: str, comment_id: str) -> dict[str, Any]:
         "pr_links": merged_links,
         "pr_sync": pr_sync,
         "followups": normalize_followups(report.get("followups")),
-        "still_open": _report_still_open(comments, stored_comment_id),
+        "still_open": still_open,
+        "access": _report_access(report, comments, stored_comment_id, still_open),
     }
 
 

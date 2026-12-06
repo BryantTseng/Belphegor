@@ -250,7 +250,7 @@ class RoutingIntegrationTests(unittest.TestCase):
         ).run()
 
         self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
-        self.assertIn("⏸️ Not moving to Pending", result.published)
+        self.assertIn("⏸️ Not moving to Done", result.published)
         self.assertIn("_(Follow-ups)_", result.published)
         self.assertIn("**Follow-ups**", result.published)
         self.assertIn("- Merge the PR", result.published)
@@ -268,7 +268,7 @@ class RoutingIntegrationTests(unittest.TestCase):
         # being posted as a newer comment that would close the report link.
         self.assertEqual(len(result.board.published), 1)
         self.assertEqual(result.board.comments, [])
-        self.assertIn("⏸️ Not moving to Pending", result.published)
+        self.assertIn("⏸️ Not moving to Done", result.published)
 
         comments = [Comment(id="c1", body_text=result.published)]
         self.assertTrue(link_still_open(comments, "c1"))
@@ -311,6 +311,9 @@ class RoutingIntegrationTests(unittest.TestCase):
     def test_clean_done_goes_to_pending(self):
         result = Harness(text="All clean.\n\nSTATUS: DONE").run()
 
+        # Main replaced the Pending column with review-in-Need-Action; routing
+        # keeps speaking in Pending terms through the runtime alias.
+        self.assertEqual(runtime.BUCKET_PENDING, runtime.BUCKET_NEEDS_ACTION)
         self.assertEqual(result.final_bucket, runtime.BUCKET_PENDING)
         self.assertFalse(any("⏸️" in c for c in result.board.comments))
 

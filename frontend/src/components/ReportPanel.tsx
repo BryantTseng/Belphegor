@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getReport, queryKeys, refreshPrLinks, submitReport } from "../api";
+import { getReport, queryKeys, refreshPrLinks, submitAccess, submitReport } from "../api";
 import type {
   PrLink,
   ReportAction,
@@ -148,6 +148,41 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
     setFlash(null);
     mutation.mutate({ action, ...extra });
   };
+
+  const accessMutation = useMutation({
+    mutationFn: (input: { action: "approve" | "deny"; items: string[] }) =>
+      submitAccess({ card_id: cardId, comment_id: commentId, ...input }),
+    onSuccess: (data) => {
+      const message = data.flash?.trim() || "Access request updated.";
+      setFlash(message);
+      notify(message);
+      void reportQuery.refetch();
+      onChanged();
+    },
+    onError: (error) => {
+      const message = error instanceof Error ? error.message : "Access request failed";
+      notify(message, true);
+    },
+  });
+
+  const runAccess = (action: "approve" | "deny", items: string[]) => {
+    if (accessMutation.isPending) return;
+    setFlash(null);
+    accessMutation.mutate({ action, items });
+  };
+
+  const access = report?.access ?? null;
+  const accessPending = accessMutation.isPending;
+  const pendingItems = accessPending ? accessMutation.variables?.items ?? [] : [];
+  const accessAllPending =
+    accessPending &&
+    accessMutation.variables?.action === "approve" &&
+    !accessMutation.variables?.items.length;
+  const approveAllLabel = accessAllPending
+    ? access?.items.length === 1
+      ? `Approving ${access.items[0]}…`
+      : "Approving…"
+    : "Approve all";
 
   const buildAnswers = (): Record<string, ReportAnswer> => {
     const answers: Record<string, ReportAnswer> = {};
@@ -340,6 +375,58 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
             </div>
 
             <aside className="kb-report-actions" aria-label="Report actions">
+              {access?.still_open ? (
+                <div className="kb-report-action-card kb-report-access">
+                  <h3>🔐 Access requested</h3>
+                  <div className="kb-report-access-items">
+                    {access.items.map((item) => (
+                      <code key={item}>{item}</code>
+                    ))}
+                  </div>
+                  {access.reason ? (
+                    <p className="kb-muted kb-report-access-reason">Why: {access.reason}</p>
+                  ) : null}
+                  <p className="kb-report-access-tip">Approves in-place — no new tab.</p>
+                  {accessMutation.isError ? <ErrorNotice error={accessMutation.error} /> : null}
+                  <div className="kb-report-action-row">
+                    {access.items.length > 1
+                      ? access.items.map((item) => {
+                          const pendingThis = pendingItems.length === 1 && pendingItems[0] === item;
+                          return (
+                            <button
+                              key={item}
+                              type="button"
+                              className="kb-btn"
+                              disabled={accessPending}
+                              onClick={() => runAccess("approve", [item])}
+                            >
+                              {pendingThis ? `Approving ${item}…` : `Approve ${item}`}
+                            </button>
+                          );
+                        })
+                      : null}
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-primary"
+                      disabled={accessPending}
+                      onClick={() => runAccess("approve", access.items)}
+                    >
+                      {approveAllLabel}
+                    </button>
+                    <button
+                      type="button"
+                      className="kb-btn"
+                      disabled={accessPending}
+                      onClick={() => runAccess("deny", access.items)}
+                    >
+                      {accessPending && accessMutation.variables?.action === "deny"
+                        ? "Denying…"
+                        : "Deny"}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
               {!report.still_open ? (
                 <div className="kb-report-action-card">
                   <h3>Action status</h3>
@@ -478,6 +565,18 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                     No structured questions were found in this report, so reply below and the
                     agent will resume.
                   </p>
+                  {report.phase === "plan" ? (
+                    <div className="kb-report-action-row">
+                      <button
+                        type="button"
+                        className="kb-btn kb-btn-primary"
+                        disabled={mutation.isPending}
+                        onClick={() => runAction("proceed")}
+                      >
+                        {mutation.isPending ? "Starting…" : "🚀 Approve &amp; Implement"}
+                      </button>
+                    </div>
+                  ) : null}
                   <textarea
                     className="kb-report-textarea"
                     rows={4}
