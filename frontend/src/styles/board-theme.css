@@ -96,6 +96,10 @@
 .kb-board .kb-column[data-stage] .kb-column-head h2 {
   color: color-mix(in srgb, var(--kb-stage) 55%, var(--muted));
 }
+/* Done keeps the approved blue title token (board.css `.kb-column-done`). */
+.kb-board .kb-column[data-stage="done"] .kb-column-head h2 {
+  color: var(--kb-done);
+}
 .kb-board .kb-column[data-stage] .kb-count {
   color: var(--kb-stage);
   border-color: color-mix(in srgb, var(--kb-stage) 38%, transparent);
@@ -135,6 +139,18 @@
     inset 2px 0 0 var(--kb-stage),
     0 8px 20px rgba(0, 0, 0, 0.42),
     0 0 0 1px var(--kb-stage-soft);
+}
+/* Active card: board.css green frame wins over the stage border, and the
+ * inset stage rail stays so the column identity is not lost. */
+.kb-board .kb-column[data-stage] .kb-card[class~="kb-card-active"] {
+  border-color: rgba(63, 185, 80, 0.55);
+}
+.kb-board .kb-column[data-stage] .kb-card[class~="kb-card-active"]:hover {
+  border-color: rgba(63, 185, 80, 0.7);
+  box-shadow:
+    inset 2px 0 0 var(--kb-stage),
+    0 8px 20px rgba(0, 0, 0, 0.42),
+    0 0 0 1px rgba(63, 185, 80, 0.25);
 }
 .kb-board .kb-column[data-stage] .kb-card-title {
   color: #e9f0f7;

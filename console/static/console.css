@@ -307,13 +307,15 @@ body {
   background-attachment: fixed;
 }
 
-/* Header: accent edge on top plus a whisper of tinted surface. */
-header {
+/* Header: accent edge on top plus a whisper of tinted surface. Scoped to the
+   console shell (`.wrap > header`) so the React board's own `<header>`
+   elements keep their board.css treatment. */
+.wrap > header {
   position: relative;
   background: linear-gradient(180deg, var(--page-accent-soft), transparent 68%), var(--card);
   box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
 }
-header::before {
+.wrap > header::before {
   content: "";
   position: absolute;
   inset: 0 0 auto 0;
@@ -325,8 +327,8 @@ header::before {
 }
 
 /* H1: a small accent bar instead of a second text element. */
-h1 { letter-spacing: -0.01em; }
-h1::before {
+.wrap > header h1 { letter-spacing: -0.01em; }
+.wrap > header h1::before {
   content: "";
   flex: 0 0 auto;
   width: 4px;

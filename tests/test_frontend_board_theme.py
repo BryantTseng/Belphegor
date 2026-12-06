@@ -229,6 +229,24 @@ class TestBoardThemeStylesheet(unittest.TestCase):
         self.assertNotIn(".kb-card-labels", css, "do not resize the card label strip")
         self.assertNotIn(".kb-card-description", css, "do not clamp the card description")
 
+    def test_status_tones_survive_the_stage_layer(self) -> None:
+        css = _read(BOARD_THEME)
+        self.assertIn(
+            '[class~="kb-card-active"]',
+            css,
+            "active cards must keep the board.css green frame on stage columns",
+        )
+        self.assertRegex(
+            css,
+            r'\[class~="kb-card-active"\]\s*\{[^}]*border-color:\s*rgba\(63,\s*185,\s*80,\s*0\.55\)',
+            "non-hover active cards should restore the green border",
+        )
+        self.assertIn(
+            '.kb-board .kb-column[data-stage="done"] .kb-column-head h2',
+            css,
+            "Done keeps the approved --kb-done title token",
+        )
+
     def test_motion_is_guarded(self) -> None:
         css = _read(BOARD_THEME)
         self.assertIn("prefers-reduced-motion: reduce", css, "theme motion must be guarded")
