@@ -10,7 +10,9 @@ fallback. The migration is intentionally conservative:
 * comment-only lines get the same text prefix rewrite so documentation stays
   accurate;
 * values, quoting, inline comments, paths, line order, blank lines, and CRLF
-  line endings are left byte-for-byte untouched;
+  line endings are left byte-for-byte untouched, except that a legacy ``KB_X``
+  line is dropped when the canonical ``BELPHEGOR_X`` key already exists in the
+  file (canonical wins, duplicate removed);
 * writes are atomic, the file keeps mode ``600``, and a timestamped ``600``
   backup is created before the first change;
 * symlinked env files are migrated in place (the resolved target is rewritten;
