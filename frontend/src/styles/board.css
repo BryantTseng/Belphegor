@@ -272,48 +272,6 @@ body[data-page="kanban"] main {
   width: 13px;
   text-align: center;
 }
-.kb-view-list {
-  display: grid;
-  gap: 1px;
-}
-.kb-view-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 5px 8px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  color: var(--muted);
-  font-size: 0.78rem;
-  text-align: left;
-  cursor: pointer;
-}
-.kb-view-row:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.kb-view-row-active {
-  color: var(--text);
-  background: rgba(88, 166, 255, 0.12);
-  border-color: rgba(88, 166, 255, 0.26);
-}
-.kb-view-count {
-  font-family: var(--mono);
-  font-size: 0.64rem;
-  color: var(--muted);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0 6px;
-  background: var(--input);
-  line-height: 1.5;
-}
-.kb-view-row-active .kb-view-count {
-  color: var(--accent);
-  border-color: rgba(88, 166, 255, 0.35);
-}
 .kb-sidebar-note {
   padding: 6px 8px;
   font-size: 0.74rem;
@@ -2701,14 +2659,6 @@ body[data-page="kanban"] main {
   font-size: 0.84rem;
   padding: 6px 8px;
 }
-.kb-view-row {
-  font-size: 0.84rem;
-  padding: 6px 8px;
-}
-.kb-view-count {
-  font-size: 0.76rem;
-  padding: 1px 7px;
-}
 .kb-sidebar-note {
   font-size: 0.8rem;
 }
@@ -3013,7 +2963,6 @@ body[data-page="kanban"] main {
   transition: background-color 120ms ease;
 }
 .kb-board-row,
-.kb-view-row,
 .kb-sidebar-link {
   transition:
     background-color 120ms ease,
