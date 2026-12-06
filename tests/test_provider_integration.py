@@ -93,7 +93,7 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
 
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
-        from kb_agent import runtime
+        from belphegor import runtime
 
         t = Task(id="7", title="Draft", project_id="b1")
         fake_backlog = mock.Mock(current_bucket=mock.Mock(return_value="backlog"))
@@ -600,7 +600,7 @@ class TestOrchestratorMode(unittest.TestCase):
 
         os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
         import bridge
-        from kb_agent import runtime
+        from belphegor import runtime
 
         plain = Task(id="1", title="Normal task", labels=[Label(id="l1", title="direct")])
         jdi = Task(id="3", title="Quick job", labels=[Label(id="l1", title="direct"), Label(id="l3", title="just-do-it")])
@@ -668,7 +668,7 @@ class TestOrchestratorMode(unittest.TestCase):
         from providers import Label
 
         import bridge
-        from kb_agent import prompt_build, runtime
+        from belphegor import prompt_build, runtime
 
         task = Task(id="9", title="T", labels=[Label(id="l1", title="direct")])
         pack = SimpleNamespace(version="9.9.9")

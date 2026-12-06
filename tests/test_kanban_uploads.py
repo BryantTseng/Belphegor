@@ -19,8 +19,8 @@ for p in (str(ROOT), str(ROOT / "tests")):
 
 os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
-from kb_agent import jobs, kanban, runtime  # noqa: E402
-from kb_agent.web.server import Handler  # noqa: E402
+from belphegor import jobs, kanban, runtime  # noqa: E402
+from belphegor.web.server import Handler  # noqa: E402
 from providers import BoardProvider, WebhookEvent  # noqa: E402
 
 

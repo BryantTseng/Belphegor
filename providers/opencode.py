@@ -2,7 +2,7 @@
 
 Runs `opencode run --format json` in headless mode on the host:
   - Streams OpenCode JSONL events (`step_start`, `text`, `tool_use`, `step_finish`, `error`)
-    into `~/.local/share/kb-agent/logs/<session>.jsonl` for tamper-proof auditing.
+    into `~/.local/share/belphegor/logs/<session>.jsonl` for tamper-proof auditing.
   - Persists session IDs (`ses_...`) via `--session <id>` for multi-turn card conversations.
   - Supports any provider configured in OpenCode, e.g.
     `BELPHEGOR_OPENCODE_MODEL=openrouter/<vendor>/<model>`. Provider credentials live in

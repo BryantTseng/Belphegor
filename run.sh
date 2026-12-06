@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs kb-agent and keeps it running:
+# Runs Belphegor and keeps it running:
 #   - bridge.py / providers/*.py changed -> finishes running jobs, exits 3, restarts
 #   - bridge crashed                     -> restarts after 5 seconds
 #   - Ctrl-C once                        -> running jobs finish, then stops cleanly
@@ -15,9 +15,9 @@ while true; do
   uv run bridge.py
   code=$?
   case $code in
-    0) echo "kb-agent stopped."; exit 0 ;;
+    0) echo "Belphegor stopped."; exit 0 ;;
     3) echo "source changed: restarting…" ;;
-    *) echo "kb-agent exited with code $code; restarting in 5s (Ctrl-C to quit)…"
+    *) echo "Belphegor exited with code $code; restarting in 5s (Ctrl-C to quit)…"
        sleep 5 || exit 0 ;;
   esac
 done

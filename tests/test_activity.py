@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb_agent import activity  # noqa: E402
+from belphegor import activity  # noqa: E402
 from providers.opencode import OpenCodeAgent  # noqa: E402
 
 
@@ -984,7 +984,7 @@ class TestOpenCodeSubagentToolNormalization(unittest.TestCase):
 
 
 class _FakeLiveStore:
-    """Minimal stand-in for kb_agent.live_transcript.STORE."""
+    """Minimal stand-in for belphegor.live_transcript.STORE."""
 
     def __init__(self, snapshot=None, *, live=True):
         self._snapshot = snapshot or {}

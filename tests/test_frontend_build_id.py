@@ -20,9 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from provider_test_helpers import ROOT  # noqa: E402  (sys.path bootstrap)
 
-BUILD_INFO_PY = ROOT / "kb_agent" / "build_info.py"
-KANBAN_PY = ROOT / "kb_agent" / "kanban.py"
-SERVER_PY = ROOT / "kb_agent" / "web" / "server.py"
+BUILD_INFO_PY = ROOT / "belphegor" / "build_info.py"
+KANBAN_PY = ROOT / "belphegor" / "kanban.py"
+SERVER_PY = ROOT / "belphegor" / "web" / "server.py"
 SRC = ROOT / "frontend" / "src"
 BUILD_WATCH_TS = SRC / "buildWatch.ts"
 UPDATE_BANNER_TSX = SRC / "components" / "UpdateBanner.tsx"
@@ -59,7 +59,7 @@ class TestBuildIdSourceMarkers(unittest.TestCase):
         self.assertRegex(
             _read(KANBAN_PY) + _read(SERVER_PY),
             r"build_id",
-            "neither kb_agent/kanban.py nor the board route stamps build_id",
+            "neither belphegor/kanban.py nor the board route stamps build_id",
         )
 
     def test_frontend_adopts_and_compares_build_ids(self) -> None:

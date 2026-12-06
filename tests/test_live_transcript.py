@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb_agent.live_transcript import (  # noqa: E402
+from belphegor.live_transcript import (  # noqa: E402
     SEQ_BASE,
     STORE,
     SUBSCRIBER_QUEUE_MAX,

@@ -20,10 +20,10 @@ from planka_stack import bring_up as bring_up_planka
 from providers import find_missing_executables, load_agent_provider, load_board_provider
 from version import VERSION
 
-from kb_agent import jobs, runner, runtime, workspace
-from kb_agent.lifecycle import describe_jobs, force_stop, reconcile_loop
-from kb_agent.web.proxy import ProxyHandler
-from kb_agent.web.server import Handler
+from belphegor import jobs, runner, runtime, workspace
+from belphegor.lifecycle import describe_jobs, force_stop, reconcile_loop
+from belphegor.web.proxy import ProxyHandler
+from belphegor.web.server import Handler
 
 log = logging.getLogger("bridge")
 
@@ -39,9 +39,9 @@ def watched_sources() -> list[Path]:
         pkg_dir = root / pkg
         if pkg_dir.is_dir():
             files.extend(sorted(pkg_dir.glob("*.py")))
-    kb_agent_dir = root / "kb_agent"
-    if kb_agent_dir.is_dir():
-        files.extend(sorted(kb_agent_dir.rglob("*.py")))
+    belphegor_dir = root / "belphegor"
+    if belphegor_dir.is_dir():
+        files.extend(sorted(belphegor_dir.rglob("*.py")))
     console_dir = root / "console"
     if console_dir.is_dir():
         files.extend(sorted(console_dir.rglob("*.py")))
@@ -98,7 +98,7 @@ def main() -> None:
         required.append(runtime.ENV.get("BELPHEGOR_CONTAINER_CLI") or "docker")
     for exe in find_missing_executables(required):
         log.error(
-            "required executable not found: %s (cards will fail until it is installed or its path is set in ~/.config/kb-agent/config.toml)",
+            "required executable not found: %s (cards will fail until it is installed or its path is set in ~/.config/belphegor/config.toml)",
             exe,
         )
 

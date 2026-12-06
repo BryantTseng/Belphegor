@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 from providers import Comment
 
-from kb_agent import runtime
+from belphegor import runtime
 
 log = logging.getLogger("bridge")
 

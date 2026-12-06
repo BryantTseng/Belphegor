@@ -3,7 +3,7 @@
 The pack is repo-owned and ships inside ``skills/``::
 
     <repo>/skills/VERSION
-    <repo>/skills/kb-agent/SKILL.md
+    <repo>/skills/belphegor/SKILL.md
     <repo>/skills/kb-investigation/SKILL.md
     <repo>/skills/kb-verification/SKILL.md
     <repo>/skills/kb-diagram/SKILL.md
@@ -27,7 +27,7 @@ from pathlib import Path
 
 #: Core skills shipped by this repo, in display order.
 CORE_SKILLS: tuple[str, ...] = (
-    "kb-agent",
+    "belphegor",
     "kb-investigation",
     "kb-verification",
     "kb-diagram",
@@ -355,7 +355,7 @@ def materialize_agy(pack: SkillSet | None, cwd: Path) -> Path:
 
 #: One capability-map line per skill, kept short.
 _CAPABILITY_LINES: dict[str, str] = {
-    "kb-agent": "Kanban board / card / Belphegor service work → `kb-agent`",
+    "belphegor": "Kanban board / card / Belphegor service work → `belphegor`",
     "kb-investigation": "Planning, unfamiliar repo, tracing code → `kb-investigation`",
     "kb-verification": "Before claiming done, diffs and test evidence → `kb-verification`",
     "kb-diagram": "Architecture, flow, sequence, schema → `kb-diagram` (inline SVG)",
@@ -432,7 +432,7 @@ def status(env: dict[str, str] | None = None) -> dict:
 
 
 def describe(pack: SkillSet | None) -> str:
-    """Short human label, e.g. ``kb-agent@1, kb-investigation@1``."""
+    """Short human label, e.g. ``belphegor@1, kb-investigation@1``."""
     if pack is None:
         return ""
     return ", ".join(f"{skill.name}@{pack.version}" for skill in pack.skills)

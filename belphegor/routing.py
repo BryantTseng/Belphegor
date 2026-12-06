@@ -22,9 +22,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from kb_agent.agent_output import StatusQuality
+from belphegor.agent_output import StatusQuality
 
-# Logical destinations. They match ``kb_agent.runtime``'s default bucket names
+# Logical destinations. They match ``belphegor.runtime``'s default bucket names
 # so the runner can pass ``decision.column`` straight to ``kanban.move_to``.
 COLUMN_NEED_ACTION = "need action"
 COLUMN_PENDING = "pending"

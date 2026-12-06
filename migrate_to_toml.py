@@ -14,6 +14,9 @@ conservative and safe to run more than once:
 * an identical output is a no-op (no write, no backup);
 * errors and reports contain counts and paths only, never values.
 
+The default source is the pre-rename ``~/.config/kb-agent/env`` and the default
+output is the new ``~/.config/belphegor/config.toml``.
+
 Usage:
   python3 migrate_to_toml.py [--path ENV] [--output CONFIG]
                              [--dry-run] [--force] [--check]
@@ -39,7 +42,7 @@ from settings_schema import (
 )
 
 DEFAULT_ENV_PATH = "~/.config/kb-agent/env"
-DEFAULT_CONFIG_PATH = "~/.config/kb-agent/config.toml"
+DEFAULT_CONFIG_PATH = "~/.config/belphegor/config.toml"
 
 
 class MigrationError(Exception):

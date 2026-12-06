@@ -22,7 +22,10 @@ fallback. The migration is intentionally conservative:
 The CLI only prints counts and paths, never env values.
 
 Usage:
-  python3 migrate_env_prefix.py --path ~/.config/kb-agent/env [--dry-run]
+  python3 migrate_env_prefix.py [--path ~/.config/belphegor/env] [--dry-run]
+
+The default path prefers ``~/.config/belphegor/env`` when it exists, then the
+pre-rename ``~/.config/kb-agent/env``, and otherwise the new path.
 """
 
 from __future__ import annotations
@@ -37,6 +40,21 @@ from pathlib import Path
 
 OLD_KEY_PREFIX = "KB_"
 NEW_KEY_PREFIX = "BELPHEGOR_"
+
+DEFAULT_ENV_PATH = "~/.config/belphegor/env"
+LEGACY_ENV_PATH = "~/.config/kb-agent/env"
+
+
+def default_env_path() -> str:
+    """Prefer an existing new env file, then an existing pre-rename one."""
+    new_path = Path(DEFAULT_ENV_PATH).expanduser()
+    if new_path.is_file():
+        return str(new_path)
+    legacy_path = Path(LEGACY_ENV_PATH).expanduser()
+    if legacy_path.is_file():
+        return str(legacy_path)
+    return DEFAULT_ENV_PATH
+
 
 # Matches an optional indent + `export `, the key, spacing around `=`, and the
 # remainder (value + optional inline comment + newline). ``re.S`` keeps the
@@ -187,8 +205,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--path",
-        default="~/.config/kb-agent/env",
-        help="env file to rewrite (default: ~/.config/kb-agent/env)",
+        default=default_env_path(),
+        help="env file to rewrite (default: ~/.config/belphegor/env, falling "
+        "back to ~/.config/kb-agent/env when that is the only one present)",
     )
     parser.add_argument("--dry-run", action="store_true", help="report changes without writing")
     args = parser.parse_args(argv)

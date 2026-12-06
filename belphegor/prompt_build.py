@@ -14,8 +14,8 @@ import skills_pack
 from providers import Task, parse_model_list
 from tools import load_access_tools
 
-from kb_agent import run_events, runtime, task_model, workspace
-from kb_agent.agent_output import ATTACHMENTS_DIR_NAME
+from belphegor import run_events, runtime, task_model, workspace
+from belphegor.agent_output import ATTACHMENTS_DIR_NAME
 
 
 def subagent_tool_hint(agent_name: str | None, reviewer_model: str | None = None) -> str:

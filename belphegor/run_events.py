@@ -98,14 +98,14 @@ def clean_run_label(text: Any, limit: int = 64) -> str:
 def _state_root() -> Path:
     """Return the configured state root without importing config at module load."""
     try:
-        from kb_agent import runtime
+        from belphegor import runtime
 
         return Path(runtime.STATE_ROOT)
     except Exception:  # noqa: BLE001 - journal must work even while config loads
         raw = (
             os.environ.get("BELPHEGOR_STATE_ROOT")
             or os.environ.get("KB_STATE_ROOT")
-            or "~/.local/share/kb-agent"
+            or "~/.local/share/belphegor"
         )
         return Path(raw).expanduser()
 
@@ -702,7 +702,7 @@ def _has_finished_event(run_id: str) -> bool:
 def _active_cards() -> set[str]:
     """Snapshot the process-local active task ids (empty when unavailable)."""
     try:
-        from kb_agent import runtime
+        from belphegor import runtime
 
         return set(runtime.active_jobs())
     except Exception:  # noqa: BLE001 - recovery works without the map
