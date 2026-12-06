@@ -20,6 +20,8 @@ type AudioContextConstructor = typeof AudioContext;
 
 let sharedContext: AudioContext | null = null;
 let detachAudioUnlock: (() => void) | null = null;
+/** Set once a real user gesture has let us create/resume the context. */
+let audioUnlocked = false;
 
 function audioContextCtor(): AudioContextConstructor | null {
   if (typeof window === "undefined") return null;
@@ -52,6 +54,7 @@ function ensureContext(): AudioContext | null {
 export function unlockAudio(): void {
   try {
     const ctx = ensureContext();
+    if (ctx) audioUnlocked = true;
     if (ctx && ctx.state === "suspended") {
       void ctx.resume().catch(() => {});
     }
@@ -126,12 +129,17 @@ function playTones(ctx: AudioContext): void {
  * Play the needs-action chime. Best-effort: an unsupported runtime, a closed
  * context, or a browser that has not seen a gesture yet all stay silent.
  *
- * A suspended context is resumed first and only plays on a successful resume;
- * scheduling into a frozen context would queue the cue and fire it later on an
- * unrelated gesture.
+ * Pre-gesture arrivals are dropped rather than queued: a suspended context
+ * resumed before user activation would keep `resume()` pending and burst every
+ * queued cue at once on the first click or keypress.
+ *
+ * A suspended context after unlock is resumed first and only plays on a
+ * successful resume; scheduling into a frozen context would queue the cue and
+ * fire it later on an unrelated gesture.
  */
 export function playNeedActionChime(): void {
   try {
+    if (!audioUnlocked) return;
     const ctx = ensureContext();
     if (!ctx) return;
     if (ctx.state === "suspended") {

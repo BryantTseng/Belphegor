@@ -257,7 +257,7 @@ export function TopBar({
             className={`kb-btn kb-btn-icon kb-sound-toggle${soundOn ? " kb-sound-on" : ""}`}
             onClick={onToggleSound}
             aria-pressed={soundOn}
-            aria-label={soundOn ? "Mute need-action sound" : "Unmute need-action sound"}
+            aria-label="Need-action sound"
             title={
               soundOn
                 ? "Need-action sound: on (click to mute)"
