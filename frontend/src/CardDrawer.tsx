@@ -16,6 +16,7 @@ import { ActivityTree } from "./ActivityTree";
 import { AgentGraph } from "./AgentGraph";
 import { ReportPanel } from "./components/ReportPanel";
 import { UploadChips } from "./components/UploadChips";
+import { reportBadgeState } from "./reportBadge";
 import { useAttachmentComposer } from "./useAttachmentComposer";
 import { Transcript } from "./Transcript";
 import { TranscriptPopover } from "./TranscriptPopover";
@@ -281,14 +282,30 @@ export function CardDrawer({
   });
 
   const active = isActiveHighLevel(cardQuery.data?.card.active ?? null);
+  const live = isCardLive(cardQuery.data?.card.active ?? null);
 
   // Report availability drives the drawer's "📊 Report" action and comment links.
+  // Poll faster while a run is live so the saved status catches up promptly.
   const reportSummaryQuery = useQuery({
     queryKey: queryKeys.reportSummary(cardId),
     queryFn: ({ signal }) => getReportSummary(cardId, signal),
     retry: false,
+    refetchInterval: () =>
+      isCardLive(cardQuery.data?.card.active ?? null) ? 2_000 : 15_000,
+    refetchIntervalInBackground: true,
   });
   const reportSummary = reportSummaryQuery.data?.report ?? null;
+  const reportBadge = reportSummary ? reportBadgeState(live, reportSummary.status) : null;
+
+  // A run just finished: fetch its saved report now instead of waiting for the
+  // idle 15s interval, so the badge stops showing the previous status.
+  const wasLive = useRef(live);
+  useEffect(() => {
+    if (wasLive.current && !live) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.reportSummary(cardId) });
+    }
+    wasLive.current = live;
+  }, [live, cardId, queryClient]);
 
   const openReport = (commentId: string | null) => {
     const id = commentId ?? reportSummary?.comment_id ?? null;
@@ -502,17 +519,17 @@ export function CardDrawer({
               />
             ) : null}
           </div>
-          {reportSummary ? (
+          {reportSummary && reportBadge ? (
             <button
               type="button"
               className="kb-btn kb-btn-sm kb-report-btn"
               onClick={() => openReport(reportSummary.comment_id)}
-              title={`Open the card's saved report (status: ${reportSummary.status})`}
-              aria-label={`Open the card's saved report (status: ${reportSummary.status})`}
+              title={reportBadge.title}
+              aria-label={reportBadge.title}
             >
               <span>📊 Report</span>
-              <span className="kb-report-state" data-status={reportSummary.status}>
-                {reportSummary.status === "NEEDS_INPUT" ? "Needs input" : "Review"}
+              <span className="kb-report-state" data-status={reportBadge.status}>
+                {reportBadge.text}
               </span>
             </button>
           ) : null}

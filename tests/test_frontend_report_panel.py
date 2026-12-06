@@ -20,6 +20,7 @@ from provider_test_helpers import ROOT  # noqa: E402  (sys.path bootstrap)
 BOARD_CSS = ROOT / "frontend" / "src" / "styles" / "board.css"
 REPORT_PANEL = ROOT / "frontend" / "src" / "components" / "ReportPanel.tsx"
 CARD_DRAWER = ROOT / "frontend" / "src" / "CardDrawer.tsx"
+REPORT_BADGE = ROOT / "frontend" / "src" / "reportBadge.ts"
 UTILS = ROOT / "frontend" / "src" / "utils.ts"
 API = ROOT / "frontend" / "src" / "api.ts"
 TYPES = ROOT / "frontend" / "src" / "types.ts"
@@ -118,10 +119,13 @@ class TestDrawerReportButton(unittest.TestCase):
     def test_drawer_render_status_pill_from_report_summary(self) -> None:
         source = _normalized(CARD_DRAWER.read_text(encoding="utf-8"))
         self.assertIn('className="kb-report-state"', source)
-        self.assertIn("data-status={reportSummary.status}", source)
-        self.assertIn('reportSummary.status==="NEEDS_INPUT"', source)
-        self.assertIn('"Needsinput"', source)
-        self.assertIn('"Review"', source)
+        self.assertIn("reportBadgeState", source)
+        self.assertIn("data-status={reportBadge.status}", source)
+        self.assertIn("{reportBadge.text}", source)
+        badge = REPORT_BADGE.read_text(encoding="utf-8")
+        self.assertIn("Needs input", badge)
+        self.assertIn("Review", badge)
+        self.assertIn("Working…", badge)
 
     def test_report_button_keeps_opening_the_saved_report(self) -> None:
         source = CARD_DRAWER.read_text(encoding="utf-8")
@@ -132,6 +136,7 @@ class TestDrawerReportButton(unittest.TestCase):
         self.assertIn(".kb-report-btn{", css)
         self.assertIn(".kb-report-state{", css)
         self.assertIn('.kb-report-state[data-status="NEEDS_INPUT"]', css)
+        self.assertIn('.kb-report-state[data-status="LIVE"]', css)
         self.assertIn('.kb-report-state[data-status="DONE"]', css)
 
 
