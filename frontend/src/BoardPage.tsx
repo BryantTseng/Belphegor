@@ -42,16 +42,20 @@ import {
 } from "./dragMove";
 import { isSyntheticLabel, selectableLabels } from "./labels";
 import type { SelectedLabelPayload } from "./labels";
-import { useBoardPan, useHashCardId } from "./hooks";
+import { useBoardPan, useHashCardId, useNeedActionAlert } from "./hooks";
+import { playNeedActionChime } from "./sound";
 import {
+  buildNeedsByBoard,
   cardRef,
   insertMarkdownAt,
   isActiveHighLevel,
   isNeedsActionColumn,
   readBoardPref,
+  readSoundPref,
   setCardHash,
   uploadMarkdown,
   writeBoardPref,
+  writeSoundPref,
 } from "./utils";
 
 function boardHasActive(board: BoardData | undefined): boolean {
@@ -99,10 +103,18 @@ export function BoardPage() {
   const [newCardError, setNewCardError] = useState<unknown>(null);
   const [createUploading, setCreateUploading] = useState(false);
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
+  const [soundOn, setSoundOn] = useState(readSoundPref);
 
   const notify = (text: string, error = false) => {
     setToast({ text, error });
     window.setTimeout(() => setToast(null), 3200);
+  };
+
+  const toggleSound = () => {
+    const next = !soundOn;
+    setSoundOn(next);
+    writeSoundPref(next);
+    if (next) playNeedActionChime();
   };
 
   const boardsQuery = useQuery({
@@ -138,6 +150,7 @@ export function BoardPage() {
       if (dragBusy) return false;
       return boardHasActive(query.state.data) ? 2_000 : 15_000;
     },
+    refetchIntervalInBackground: true,
   });
 
   // Sidebar liveness: each non-active board gets a light poll so its live dot
@@ -150,10 +163,28 @@ export function BoardPage() {
         queryFn: ({ signal }: { signal: AbortSignal }) => getBoard(summary.id, signal),
         staleTime: 30_000,
         refetchInterval: 30_000,
+        refetchIntervalInBackground: true,
       })),
   });
 
   const board = boardQuery.data;
+
+  // Snapshot the current board plus every sidebar board already loaded so a
+  // needs-action arrival on any of them can ring.
+  const alertBoards = useMemo(() => {
+    const list: Array<{ id: string; cards: ReadonlyArray<Card> }> = [];
+    if (board) list.push({ id: board.id, cards: board.cards });
+    for (const query of livenessQueries) {
+      if (query.data) list.push({ id: query.data.id, cards: query.data.cards });
+    }
+    return list;
+  }, [board, livenessQueries]);
+
+  const { suppress } = useNeedActionAlert({
+    boards: alertBoards,
+    enabled: soundOn,
+    pausedBoardId: dragBusy ? effectiveBoardId : null,
+  });
 
   const liveBoardIds = useMemo(() => {
     const ids = new Set<string>();
@@ -163,6 +194,11 @@ export function BoardPage() {
     }
     return ids;
   }, [board, effectiveBoardId, livenessQueries]);
+
+  const needsByBoard = useMemo(
+    () => buildNeedsByBoard([board, ...livenessQueries.map((query) => query.data)]),
+    [board, livenessQueries],
+  );
 
   const selectBoard = (id: string) => {
     if (id !== effectiveBoardId) setCardHash(null);
@@ -238,6 +274,7 @@ export function BoardPage() {
     onSuccess: (response) => {
       setNewCard({ open: false });
       setNewCardError(null);
+      if (isNeedsActionColumn(response.card.list_name)) suppress(response.card.id);
       if (effectiveBoardId) void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
       notify("Card created");
       setCardHash(response.card.id);
@@ -729,6 +766,7 @@ export function BoardPage() {
         activeBoardId={effectiveBoardId}
         activeBoardCardCount={board ? counts.total : undefined}
         liveBoardIds={liveBoardIds}
+        needsByBoard={needsByBoard}
         statusFilter={statusFilter}
         totalCount={counts.total}
         activeCount={counts.active}
@@ -756,6 +794,8 @@ export function BoardPage() {
           onStatusFilterChange={setStatusFilter}
           canCreate={!!effectiveBoardId}
           refreshing={boardsQuery.isFetching || boardQuery.isFetching}
+          soundOn={soundOn}
+          onToggleSound={toggleSound}
           onNewCard={() => setNewCard({ open: true, listId: columns[0]?.id })}
           onRefresh={() => {
             void boardsQuery.refetch();
@@ -812,7 +852,11 @@ export function BoardPage() {
             cards={filteredCards}
             movePending={moveMutation.isPending}
             onOpenCard={setCardHash}
-            onMove={(cardId, listId) => moveMutation.mutate({ cardId, listId })}
+            onMove={(cardId, listId) => {
+              const name = columns.find((column) => column.id === listId)?.name;
+              if (isNeedsActionColumn(name)) suppress(cardId);
+              moveMutation.mutate({ cardId, listId });
+            }}
           />
         )}
       </div>
@@ -838,7 +882,11 @@ export function BoardPage() {
           columns={columns}
           boardId={effectiveBoardId}
           onClose={() => setCardHash(null)}
-          onMove={(cardId, listId) => moveMutation.mutate({ cardId, listId })}
+          onMove={(cardId, listId) => {
+            const name = columns.find((column) => column.id === listId)?.name;
+            if (isNeedsActionColumn(name)) suppress(cardId);
+            moveMutation.mutate({ cardId, listId });
+          }}
           movePending={moveMutation.isPending}
           onComment={(cardId, text) => commentMutation.mutateAsync({ cardId, text })}
           commentPending={commentMutation.isPending}

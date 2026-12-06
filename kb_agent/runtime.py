@@ -104,6 +104,10 @@ BUCKET_BACKLOG = ENV.get("KB_BACKLOG_BUCKET", "backlog").strip().lower()
 BUCKET_PLANNING = ENV.get("KB_PLANNING_BUCKET", "planning").strip().lower()
 BUCKET_DOING = "doing"
 BUCKET_NEEDS_ACTION = "need action"
+# Main replaced the standalone Pending column with the review-in-Need-Action
+# flow. Keep the historical name as an alias so routing/callers never hardcode
+# a literal column name.
+BUCKET_PENDING = BUCKET_NEEDS_ACTION
 BUCKET_AUDITING = ENV.get("KB_AUDIT_BUCKET", "auditing").strip().lower()
 BUCKET_FLAGGED = "flagged"
 

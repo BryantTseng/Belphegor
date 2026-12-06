@@ -239,6 +239,20 @@ body[data-page="kanban"] main {
   color: var(--accent);
   border-color: rgba(88, 166, 255, 0.35);
 }
+.kb-board-dot-needs {
+  background: var(--kb-idle);
+}
+.kb-board-count-needs {
+  color: var(--kb-idle);
+  border-color: rgba(210, 153, 34, 0.35);
+}
+.kb-board-row-active .kb-board-dot-needs {
+  background: var(--kb-idle);
+}
+.kb-board-row-active .kb-board-count-needs {
+  color: var(--kb-idle);
+  border-color: rgba(210, 153, 34, 0.35);
+}
 .kb-sidebar-link {
   display: flex;
   align-items: center;
@@ -453,6 +467,12 @@ body[data-page="kanban"] main {
   align-items: center;
   justify-content: center;
   padding: 7px 9px;
+}
+.kb-sound-toggle {
+  color: var(--muted);
+}
+.kb-sound-toggle.kb-sound-on {
+  color: var(--accent);
 }
 .kb-new-card {
   display: inline-flex;
@@ -3089,6 +3109,30 @@ body[data-page="kanban"] main {
 .kb-report-attachments h3 {
   font-size: 0.9rem;
   margin: 0 0 8px;
+}
+.kb-report-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.kb-report-section-head h3 {
+  margin: 0;
+}
+.kb-report-section-head .kb-btn {
+  padding: 2px 8px;
+  font-size: 0.74rem;
+}
+.kb-report-link-list {
+  margin: 8px 0 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+  word-break: break-word;
+}
+.kb-report-link-list a {
+  color: var(--accent);
 }
 .kb-report-attachment-grid {
   display: grid;
