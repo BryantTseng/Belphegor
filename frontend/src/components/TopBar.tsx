@@ -138,8 +138,8 @@ export function TopBar({
                 {cardCount}
               </span>
               {live ? (
-                <span className="kb-live-pill" title="Board has active runs or audits">
-                  <Spinner label="Board has active runs or audits" />
+                <span className="kb-live-pill" title="Board has active runs, audits, or plans">
+                  <Spinner label="Board has active runs, audits, or plans" />
                 </span>
               ) : null}
             </div>

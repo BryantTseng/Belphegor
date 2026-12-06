@@ -48,7 +48,7 @@ def _load_toml(path: Path) -> dict[str, str]:
         ("KB_PORT", runtime.get("port")),
         ("PLANKA_API_KEY", secrets.get("planka_api_key")),
         ("KB_TRIGGER_LABEL", board.get("trigger_label")),
-        ("KB_PENDING_BUCKET", board.get("pending_bucket")),
+        ("KB_PLANNING_BUCKET", board.get("planning_bucket")),
         ("KB_AUDIT_BUCKET", board.get("audit_bucket")),
     ):
         if value not in (None, ""):
@@ -120,7 +120,7 @@ def main() -> None:
     api_key = env.get("PLANKA_API_KEY", "")
     trigger = env.get("KB_TRIGGER_LABEL", "agy")
     port = int(env.get("KB_PORT", "8787"))
-    pending_name = env.get("KB_PENDING_BUCKET", "pending").strip().lower()
+    planning_name = env.get("KB_PLANNING_BUCKET", "planning").strip().lower()
     audit_name = env.get("KB_AUDIT_BUCKET", "auditing").strip().lower()
 
     if not api_key:
@@ -153,7 +153,7 @@ def main() -> None:
         "flagged": [],
         "doing": [],
         audit_name: [],
-        pending_name: [],
+        planning_name: [],
     }
     for card in sorted(inc.get("cards") or [], key=lambda c: c.get("position") or 0):
         bkt = lists_by_id.get(str(card.get("listId") or ""), "")
@@ -164,7 +164,7 @@ def main() -> None:
     flag_n = len(by_bucket["flagged"])
     doing_n = len(by_bucket["doing"])
     audit_n = len(by_bucket[audit_name])
-    pending_n = len(by_bucket[pending_name])
+    planning_n = len(by_bucket[planning_name])
     attention = need_n + flag_n
 
     # Menu bar title
@@ -180,7 +180,7 @@ def main() -> None:
     if audit_n:
         parts.append(f"🔍{audit_n}")
     if not parts:
-        parts.append(f"📋{pending_n}" if pending_n else "📋")
+        parts.append(f"📋{planning_n}" if planning_n else "📋")
 
     color = "red" if (not bridge_ok or flag_n) else ("orange" if attention else None)
     bar = " ".join(parts)
@@ -198,7 +198,7 @@ def main() -> None:
         ("❓ Need Action", by_bucket["need action"], "orange"),
         ("⚙️ Doing", by_bucket["doing"], None),
         ("🔍 Auditing", by_bucket[audit_name], None),
-        ("✅ Pending Review", by_bucket[pending_name], None),
+        ("🧠 Planning", by_bucket[planning_name], None),
     ]
     for title, cards, sec_color in sections:
         if not cards:
