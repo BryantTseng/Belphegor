@@ -64,7 +64,7 @@ Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT
 - **Long Runs & Skills:** Default `KB_RUN_TIMEOUT=3600` (60 min) with slash-commands/skills enabled by default so heavy Rust builds, ephemeral Docker Postgres integration tests, and multi-agent swarm reviews finish cleanly.
 - **Explicit Access Grants:** The agent never gets `gh`, AWS, or Azure credentials by default. It requests them with `ACCESS_REQUEST: <items>`, and the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served on `http://localhost:8787/access?...`. Approving attaches `access:<item>` and injects credentials for the run (`aws-elevated:*` is removed after one run).
 - **Board as Source of Truth:** On startup and every 60 seconds, the bridge reconciles all `agy`-labelled cards, recovers interrupted placeholders, and catches any comments posted while offline.
-- **Auto-Reload & Graceful Stop:** Editing `bridge.py`, `ui.py`, `report_ui.py`, `settings_schema.py`, `version.py`, `kb_agent/**/*.py`, `providers/*.py`, `tools/*.py`, `console/**/*.py`, `report/*.py`, or `ui_backend/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
+- **Auto-Reload & Graceful Stop:** Editing `VERSION`, `bridge.py`, `ui.py`, `report_ui.py`, `settings_schema.py`, `version.py`, `kb_agent/**/*.py`, `providers/*.py`, `tools/*.py`, `console/**/*.py`, `report/*.py`, or `ui_backend/*.py` drains active runs and exits with code `3`, triggering `systemd` to restart cleanly. `systemctl --user stop` (or first Ctrl-C) lets running jobs finish; a second Ctrl-C interrupts them and marks their cards in **Need Action**.
 
 ---
 
@@ -319,7 +319,15 @@ migration; `migrate.sh` rewrites the legacy env file and converts it to `config.
   Behind corporate TLS inspection (e.g. Netskope/Zscaler), place your PEM CA bundle at `~/workspace/kb-agent/agent/ca-bundle.pem` (gitignored) before building `kb-agent:latest`.
 
 ### Versioning
-The application version lives in the root `VERSION` file. `version.py` reads and validates it against strict semver (falling back to `0.0.0` if missing or malformed). The value is exposed at `/health` and `/api/status`, shown in the console header, and surfaced as the read-only `KB_VERSION` setting. To bump the version, edit `VERSION` and restart the bridge.
+The root `VERSION` file is the intentional semver base and the only version file you edit. At runtime `version.py` appends git-derived build metadata — `0.1.0+build.<commit-count>.<short-sha>`, plus `.dirty` when tracked files have uncommitted changes — so the displayed version advances with every commit without rewriting `VERSION`. The value is exposed at `/health` and `/api/status`, shown in the console header, and surfaced as the read-only `KB_VERSION` setting. Set the `KB_VERSION_BUILD` **process environment variable** to `off` (also `0`/`false`/`no`) to display the plain base version; it is not a `config.toml` key because `version.py` is imported before the runtime copies config into the environment. A checkout without git (or with no commits) also falls back to the plain base. Bump the base through the CLI instead of editing by hand:
+
+```bash
+python3 bump_version.py patch|minor|major   # 0.1.0 -> 0.1.1 / 0.2.0 / 1.0.0
+python3 bump_version.py --set 1.2.3          # pin an exact version
+python3 bump_version.py patch --dry-run      # print the result without writing
+```
+
+Because `VERSION` is watched, bumping it triggers the same graceful auto-reload as a Python source change.
 
 ### Backup & Restore
 State lives in four places:

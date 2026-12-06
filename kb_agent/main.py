@@ -45,7 +45,29 @@ def watched_sources() -> list[Path]:
     console_dir = root / "console"
     if console_dir.is_dir():
         files.extend(sorted(console_dir.rglob("*.py")))
+    version_file = root / "VERSION"
+    if version_file.is_file():
+        files.append(version_file)
     return files
+
+
+def changed_sources_are_valid(paths: list[Path]) -> bool:
+    """Return True when every changed Python source still parses.
+
+    Only ``*.py`` files are syntax-checked; other watched files (the root
+    ``VERSION`` file) carry data rather than Python and are always accepted.
+    A bad Python source is logged and reported as invalid so the caller keeps
+    the running version instead of reloading.
+    """
+    for p in paths:
+        if p.suffix != ".py":
+            continue
+        try:
+            ast.parse(p.read_text(encoding="utf-8"))
+        except SyntaxError as e:
+            log.error("%s changed but doesn't parse (%s); keeping running version", p.name, e)
+            return False
+    return True
 
 
 def snapshot_mtimes() -> dict[Path, float]:
@@ -155,15 +177,7 @@ def main() -> None:
             continue
         changed = [p for p, t in current.items() if mtimes.get(p) != t]
         mtimes = current
-        bad = False
-        for p in changed:
-            try:
-                ast.parse(p.read_text(encoding="utf-8"))
-            except SyntaxError as e:
-                log.error("%s changed but doesn't parse (%s); keeping running version", p.name, e)
-                bad = True
-                break
-        if bad:
+        if not changed_sources_are_valid(changed):
             continue
 
         runtime.SHUTDOWN_STATE["reason"] = "reload"
