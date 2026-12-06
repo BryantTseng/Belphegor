@@ -222,7 +222,7 @@ class TestBoardThemeStylesheet(unittest.TestCase):
                 css,
                 f"board-theme.css does not resolve [data-stage=\"{stage}\"]",
             )
-        self.assertIn("--kb-stage-done: var(--kb-done);", css, "done must stay on the blue token")
+        self.assertIn("--kb-stage-done: var(--kb-done);", css, "done must stay on the green complete token")
 
     def test_tints_stay_restrained(self) -> None:
         css = _read(BOARD_THEME)
@@ -269,7 +269,7 @@ class TestBoardThemeStylesheet(unittest.TestCase):
         self.assertIn(
             '.kb-board .kb-column[data-stage="done"] .kb-column-head h2',
             css,
-            "Done keeps the approved --kb-done title token",
+            "Done keeps the approved green --kb-done title token",
         )
         self.assertIn(
             '.kb-board .kb-column[data-stage] .kb-card[class~="kb-card-queued"] {\n'

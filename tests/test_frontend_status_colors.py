@@ -1,6 +1,6 @@
 """Guard the approved native /kanban status-tone colors.
 
-Live (running) is green with a pulse, idle is yellow, done is blue. The
+Live (running) is green with a pulse, idle is yellow, done is green. The
 hand-written stylesheet and the committed Vite bundle must agree, so the CSS
 assertions inspect whitespace-normalized rule bodies instead of raw text (the
 bundle is minified). Source assertions cover the React status mappings.
@@ -30,7 +30,6 @@ BOARD_COLUMN = ROOT / "frontend" / "src" / "components" / "BoardColumn.tsx"
 
 GREEN = "63,185,80"
 YELLOW = "210,153,34"
-BLUE = "88,166,255"
 
 _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _RULE_RE = re.compile(r"(?P<selectors>[^{}]+)\{(?P<body>[^{}]*)\}")
@@ -38,7 +37,7 @@ _RULE_RE = re.compile(r"(?P<selectors>[^{}]+)\{(?P<body>[^{}]*)\}")
 # esbuild rewrites some ``rgba(63,185,80,0.12)`` literals into the equivalent
 # eight-digit hex form (``#3fb9501f``) in the committed bundle. Accept either
 # spelling for bundle assertions; source CSS stays strict about the rgba form.
-_HEX_FOR_DECIMAL = {GREEN: "#3fb950", YELLOW: "#d29922", BLUE: "#58a6ff"}
+_HEX_FOR_DECIMAL = {GREEN: "#3fb950", YELLOW: "#d29922"}
 
 
 def _has_color(body: str, decimal: str) -> bool:
@@ -99,7 +98,7 @@ class TestStatusToneColors(unittest.TestCase):
             body = _require_body(css, ".kb-board", path)
             self.assertIn("--kb-live:var(--green)", body, f"{path.name} lost the live=green token")
             self.assertIn("--kb-idle:var(--yellow)", body, f"{path.name} lost the idle=yellow token")
-            self.assertIn("--kb-done:var(--accent)", body, f"{path.name} lost the done=blue token")
+            self.assertIn("--kb-done:var(--green)", body, f"{path.name} lost the done=green token")
 
     def test_board_needs_indicator_uses_idle_tone(self) -> None:
         expectations = (
@@ -121,7 +120,7 @@ class TestStatusToneColors(unittest.TestCase):
             self.assertIn(
                 "background:var(--kb-done)",
                 _require_body(css, ".kb-dot-ok", path),
-                f"{path.name} done dot is not blue",
+                f"{path.name} done dot is not green",
             )
             self.assertIn(
                 "background:var(--kb-idle)",
@@ -144,7 +143,7 @@ class TestStatusToneColors(unittest.TestCase):
     def test_ok_text_uses_done_tone(self) -> None:
         for path, css in _css_sources():
             body = _require_body(css, ".kb-ok", path)
-            self.assertIn("color:var(--kb-done)", body, f"{path.name} .kb-ok is not blue")
+            self.assertIn("color:var(--kb-done)", body, f"{path.name} .kb-ok is not green")
 
     def test_spinner_uses_live_tone(self) -> None:
         for path, css in _css_sources():
@@ -223,9 +222,9 @@ class TestStatusToneColors(unittest.TestCase):
     def test_done_column_header_uses_done_tone(self) -> None:
         for path, css in _css_sources():
             heading = _require_body(css, ".kb-column-done .kb-column-head h2", path)
-            self.assertIn("color:var(--kb-done)", heading, f"{path.name} done column title is not blue")
+            self.assertIn("color:var(--kb-done)", heading, f"{path.name} done column title is not green")
             head = _require_body(css, ".kb-column-done .kb-column-head", path)
-            self.assert_tint(head, path, BLUE, f"{path.name} done column header lost the blue tint")
+            self.assert_tint(head, path, GREEN, f"{path.name} done column header lost the green tint")
 
     def test_agent_graph_dot_fill_maps_tone_tokens(self) -> None:
         source = AGENT_GRAPH.read_text(encoding="utf-8")

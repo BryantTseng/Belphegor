@@ -33,7 +33,7 @@ type GraphHover = (
 
 const DOT_FILL: Record<Tone, string> = {
   live: "var(--kb-live, var(--green))",
-  ok: "var(--kb-done, var(--accent))",
+  ok: "var(--kb-done, var(--green))",
   error: "var(--red)",
   idle: "var(--kb-idle, var(--yellow))",
 };

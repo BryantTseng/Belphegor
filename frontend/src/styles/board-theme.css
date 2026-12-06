@@ -11,13 +11,16 @@
  */
 
 /* Stage tokens ----------------------------------------------------------- */
+/* Color carries meaning: gray=parked, sky blue=ready, violet=waiting for a
+ * slot, cyan=plan/research, amber=human attention, blue=in progress,
+ * green=complete. Tints stay at 6-10% alpha per the rules above. */
 .kb-board {
   --kb-stage-backlog: #8b949e;
   --kb-stage-todo: #79c0ff;
   --kb-stage-queue: #a78bfa;
   --kb-stage-planning: #39c5cf;
   --kb-stage-needs: #d29922;
-  --kb-stage-doing: #3fb950;
+  --kb-stage-doing: #58a6ff;
   --kb-stage-done: var(--kb-done);
 
   --kb-stage-backlog-soft: rgba(139, 148, 158, 0.08);
@@ -25,8 +28,8 @@
   --kb-stage-queue-soft: rgba(167, 139, 250, 0.09);
   --kb-stage-planning-soft: rgba(57, 197, 207, 0.08);
   --kb-stage-needs-soft: rgba(210, 153, 34, 0.08);
-  --kb-stage-doing-soft: rgba(63, 185, 80, 0.08);
-  --kb-stage-done-soft: rgba(88, 166, 255, 0.08);
+  --kb-stage-doing-soft: rgba(88, 166, 255, 0.08);
+  --kb-stage-done-soft: rgba(63, 185, 80, 0.08);
 }
 
 /* Stage resolver: columns, list groups, and list rows inherit the pair. */
@@ -84,7 +87,7 @@
 .kb-board .kb-column[data-stage] .kb-column-head h2 {
   color: color-mix(in srgb, var(--kb-stage) 55%, var(--muted));
 }
-/* Done keeps the approved blue title token (board.css `.kb-column-done`). */
+/* Done keeps the green complete title token (board.css `.kb-column-done`). */
 .kb-board .kb-column[data-stage="done"] .kb-column-head h2 {
   color: var(--kb-done);
 }
