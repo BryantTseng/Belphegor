@@ -461,12 +461,14 @@ def run_task(
             cwd, repo_ctx = workspace.ensure_task_workspace(task)
             agent_cwd = runtime.AGENT.agent_workdir(cwd)
             workspace._ensure_git_exclude(cwd, f"{ATTACHMENTS_DIR_NAME}/")
+            # Bridge-created skill projections must never show up as dirty,
+            # independent of which provider consumes them.
+            workspace._ensure_git_exclude(cwd, ".agents/")
             if runtime.AGENT.name == "agy" and skills_pack.enabled(runtime.ENV):
                 pack = skills_pack.resolve(runtime.ENV)
                 if pack is not None:
                     try:
                         skills_pack.materialize_agy(pack, cwd)
-                        workspace._ensure_git_exclude(cwd, ".agents/")
                     except Exception:
                         log.warning("task %s: skills materialisation failed", task_id, exc_info=True)
             try:

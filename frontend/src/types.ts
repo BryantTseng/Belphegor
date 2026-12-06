@@ -55,12 +55,27 @@ export interface Card {
   branch?: string | null;
 }
 
+/** Per-status counts for the sampled paths of a dirty workspace. */
+export interface DirtySummary {
+  modified?: number | null;
+  added?: number | null;
+  deleted?: number | null;
+  untracked?: number | null;
+}
+
 export interface Workspace {
   mode?: string | null;
   path?: string | null;
   branch?: string | null;
   head?: string | null;
+  /** null/absent means the backend could not determine the git state. */
   dirty?: boolean | null;
+  /** Number of uncommitted paths; older backends omit it. */
+  dirty_count?: number | null;
+  /** Sampled uncommitted paths (the backend caps the sample). */
+  dirty_files?: string[] | null;
+  /** Breakdown of the uncommitted paths by git status. */
+  dirty_summary?: DirtySummary | null;
 }
 
 export interface CardComment {

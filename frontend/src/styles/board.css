@@ -1600,6 +1600,23 @@ body[data-page="kanban"] main {
   margin: 0;
   word-break: break-all;
 }
+.kb-dirty-list {
+  max-height: 120px;
+  margin: 4px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: var(--muted);
+  word-break: normal;
+}
+.kb-dirty-list li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .kb-text {
   white-space: pre-wrap;
   word-break: break-word;

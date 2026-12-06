@@ -13,6 +13,7 @@ import logging
 import mimetypes
 import os
 import re
+import subprocess
 import tempfile
 import threading
 import time
@@ -28,6 +29,10 @@ log = logging.getLogger("bridge.kanban")
 
 CACHE_TTL_SECONDS = 3.0
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_DIRTY_FILES_LIMIT = 8
+# Bridge-managed dirs are git-excluded before each run; filter them anyway so a
+# missing/stale exclude can never surface them as uncommitted user changes.
+_DIRTY_IGNORED_PREFIXES = (".agents/", ".kanban-attachments/")
 
 _boards_cache: tuple[float, dict[str, Any]] | None = None
 _board_cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -200,6 +205,116 @@ def _task_from_card(card: dict[str, Any], card_id: str) -> Task:
     )
 
 
+def _workspace_git_repos(path: Path) -> list[tuple[Path, str]]:
+    """Return ``(repo, path_prefix)`` pairs for a task workspace.
+
+    A single repo is ``[(path, "")]``; a multi-repo umbrella (no ``.git`` at
+    the root, child dirs with ``.git``) yields one pair per child, sorted by
+    name, with ``"<subrepo>/"`` as the prefix for display paths.
+    """
+    try:
+        if (path / ".git").exists():
+            return [(path, "")]
+        children = sorted(
+            (
+                child
+                for child in path.iterdir()
+                if child.is_dir()
+                and not child.name.startswith(".")
+                and (child / ".git").exists()
+            ),
+            key=lambda child: child.name,
+        )
+    except OSError:
+        return []
+    return [(child, f"{child.name}/") for child in children]
+
+
+def _select_workspace_dir(dirs: Iterable[Path], mode: str | None, card_id: str) -> Path | None:
+    """Pick the directory a run would actually use (deterministically).
+
+    Directories that look like a git workspace win, then the name shape that
+    matches the card's mode (``task-<id>-...`` for ``scratch``,
+    ``<repo>-task-<id>-...`` for ``worktree``), then plain name order. This
+    stops a stale scratch dir from shadowing the real worktree and vice versa.
+    """
+    candidates = list(dirs)
+    if not candidates:
+        return None
+    scratch_prefix = f"task-{card_id}-"
+
+    def sort_key(path: Path) -> tuple[int, int, str]:
+        has_git = 0 if _workspace_git_repos(path) else 1
+        is_scratch_name = path.name.startswith(scratch_prefix)
+        if mode == "scratch":
+            mode_mismatch = 0 if is_scratch_name else 1
+        elif mode == "worktree":
+            mode_mismatch = 0 if not is_scratch_name else 1
+        else:
+            mode_mismatch = 0
+        return (has_git, mode_mismatch, path.name)
+
+    return min(candidates, key=sort_key)
+
+
+def _empty_dirty_summary() -> dict[str, int]:
+    return {"modified": 0, "added": 0, "deleted": 0, "untracked": 0}
+
+
+def _classify_status(code: str) -> str:
+    """Map a porcelain ``XY`` status to one dirty-summary bucket."""
+    if "??" in code:
+        return "untracked"
+    if "A" in code:
+        return "added"
+    if "D" in code:
+        return "deleted"
+    # M/R/C/T/U (and any unexpected code) are reported as modifications.
+    return "modified"
+
+
+def _dirty_for_repo(path: Path, prefix: str = "") -> tuple[dict[str, int], list[str]]:
+    """Parse ``git status --porcelain`` for one repo into counts + sample paths.
+
+    Reads git directly (not ``workspace.git``) because stripping the output
+    would eat the leading status-column space of an unstaged modification.
+    Never raises: a failed status call reports a clean tree.
+    """
+    summary = _empty_dirty_summary()
+    files: list[str] = []
+    try:
+        raw = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout
+    except Exception:
+        return summary, files
+
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        code = line[:2]
+        target = line[3:].strip() if len(line) > 3 else ""
+        if " -> " in target:
+            target = target.split(" -> ", 1)[1].strip()
+        if target.startswith('"') and target.endswith('"'):
+            target = target[1:-1]
+        if not target:
+            continue
+        if any(
+            target == prefix.rstrip("/") or target.startswith(prefix)
+            for prefix in _DIRTY_IGNORED_PREFIXES
+        ):
+            continue
+        summary[_classify_status(code)] += 1
+        if len(files) < _DIRTY_FILES_LIMIT:
+            files.append(f"{prefix}{target}")
+    return summary, files
+
+
 def _workspace_for(card: dict[str, Any], card_id: str) -> dict[str, Any] | None:
     """Best-effort workspace metadata for a card (never raises)."""
     if not _ID_RE.fullmatch(card_id):
@@ -214,28 +329,41 @@ def _workspace_for(card: dict[str, Any], card_id: str) -> dict[str, Any] | None:
     except OSError:
         return None
 
-    path = sorted(dirs)[0] if dirs else None
     mode: str | None = None
     try:
         mode = workspace.workspace_mode_of(_task_from_card(card, card_id))
     except Exception:
         log.info("card %s: could not derive workspace mode", card_id, exc_info=True)
 
+    path = _select_workspace_dir(dirs, mode, card_id)
     if mode is None and path is not None:
-        mode = "scratch" if path.name.startswith("task-") else "worktree"
+        mode = "scratch" if path.name.startswith(f"task-{card_id}-") else "worktree"
     if mode is None and path is None:
         return None
 
     branch: str | None = None
     head: str | None = None
     dirty = False
-    if path is not None and (path / ".git").exists():
+    dirty_count = 0
+    dirty_files: list[str] = []
+    dirty_summary = _empty_dirty_summary()
+    repos = _workspace_git_repos(path) if path is not None else []
+    if repos:
         try:
-            branch = workspace.git(path, "rev-parse", "--abbrev-ref", "HEAD") or None
-            head = workspace.git(path, "rev-parse", "--short", "HEAD") or None
-            dirty = bool(workspace.git(path, "status", "--porcelain"))
+            branch = workspace.git(repos[0][0], "rev-parse", "--abbrev-ref", "HEAD") or None
+            head = workspace.git(repos[0][0], "rev-parse", "--short", "HEAD") or None
         except Exception:
             log.info("card %s: git workspace inspection failed", card_id, exc_info=True)
+        for repo, prefix in repos:
+            summary, files = _dirty_for_repo(repo, prefix)
+            for key, value in summary.items():
+                dirty_summary[key] += value
+            for rel in files:
+                if len(dirty_files) >= _DIRTY_FILES_LIMIT:
+                    break
+                dirty_files.append(rel)
+        dirty_count = sum(dirty_summary.values())
+        dirty = dirty_count > 0
 
     return {
         "mode": mode,
@@ -243,6 +371,9 @@ def _workspace_for(card: dict[str, Any], card_id: str) -> dict[str, Any] | None:
         "branch": branch,
         "head": head,
         "dirty": dirty,
+        "dirty_count": dirty_count,
+        "dirty_files": dirty_files,
+        "dirty_summary": dirty_summary,
     }
 
 
