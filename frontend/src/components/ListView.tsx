@@ -2,7 +2,7 @@ import type { BoardColumn, Card } from "../types";
 import { activeFlagLabel, cardRef, compareCardsByPosition, isActiveHighLevel } from "../utils";
 import { stageKey } from "../stageTone";
 import { visibleLabels } from "./CardTile";
-import { LabelChip, Spinner } from "./Shared";
+import { LabelChip } from "./Shared";
 
 interface Props {
   columns: BoardColumn[];
@@ -76,11 +76,7 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                     </span>
 
                     <span className="kb-list-meta">
-                      {active ? (
-                        <span className="kb-card-flag" title={activeFlag.title}>
-                          <Spinner label={activeFlag.title} />
-                        </span>
-                      ) : null}
+                      {active ? <span className="kb-sr-only">{activeFlag.title}</span> : null}
                       {card.branch ? (
                         <span className="kb-list-branch kb-mono" title={card.branch}>
                           {card.branch}

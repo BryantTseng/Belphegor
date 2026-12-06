@@ -121,7 +121,7 @@ $KB delete <card_id>
   # Linux (systemd):
   systemctl --user status|restart|stop kb-agent
   journalctl --user -u kb-agent -f
-  # macOS (standalone runner + optional SwiftBar plugin):
+  # macOS (standalone runner):
   ~/workspace/kb-agent/run.sh
   ```
 - **Editing `bridge.py`, `providers/*.py`, or `tools/*.py`** triggers graceful drain + exit `3`, and systemd restarts automatically.
