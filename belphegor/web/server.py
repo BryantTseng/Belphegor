@@ -7,7 +7,6 @@ import json
 import logging
 import math
 import queue
-import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
@@ -19,7 +18,7 @@ from console.assets import resolve_static
 from providers import BoardProvider
 from settings_schema import RESTART_REQUIRED_KEYS
 from tools import describe_access_tools
-from ui import (
+from ui_backend import (
     delete_all_task_dirs,
     delete_task_dir,
     get_pricing_overview,

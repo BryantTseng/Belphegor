@@ -249,7 +249,7 @@ class TestImportComposition(unittest.TestCase):
         self.assertEqual(module.VERSION, module.BASE_VERSION)
 
     def test_kill_switch_disables_metadata_at_import(self):
-        with mock.patch.dict(os.environ, {"BELPHEGOR_VERSION_BUILD": "off"}):
+        with mock.patch.dict(os.environ, {"BELPHEGOR_VERSION_BUILD": "off"}, clear=True):
             with mock.patch.object(
                 version.subprocess,
                 "run",
@@ -258,29 +258,18 @@ class TestImportComposition(unittest.TestCase):
                 module = _load_version_module()
         self.assertEqual(module.VERSION, module.BASE_VERSION)
 
-    def test_legacy_kb_kill_switch_still_disables_metadata(self):
+    def test_legacy_kb_kill_switch_is_ignored(self):
         with mock.patch.dict(os.environ, {"KB_VERSION_BUILD": "off"}, clear=True):
             with mock.patch.object(
                 version.subprocess,
                 "run",
-                side_effect=AssertionError("git must not run when disabled"),
+                side_effect=_fake_run("42\n", "abc1234\n", ""),
             ):
                 module = _load_version_module()
-        self.assertEqual(module.VERSION, module.BASE_VERSION)
-
-    def test_canonical_kill_switch_wins_over_legacy(self):
-        with mock.patch.dict(
-            os.environ,
-            {"BELPHEGOR_VERSION_BUILD": "off", "KB_VERSION_BUILD": "on"},
-            clear=True,
-        ):
-            with mock.patch.object(
-                version.subprocess,
-                "run",
-                side_effect=AssertionError("git must not run when disabled"),
-            ):
-                module = _load_version_module()
-        self.assertEqual(module.VERSION, module.BASE_VERSION)
+        self.assertEqual(
+            module.VERSION,
+            version.compose_version(module.BASE_VERSION, 42, "abc1234"),
+        )
 
 
 if __name__ == "__main__":

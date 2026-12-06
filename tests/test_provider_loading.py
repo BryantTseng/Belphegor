@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
 
 from provider_test_helpers import ROOT  # noqa: F401  (sys.path bootstrap)
 
 from providers import (
+    BoardProvider,
     is_valid_proxy_token,
     load_agent_provider,
+    load_board_provider,
     register_proxy_token,
     unregister_proxy_token,
 )
@@ -18,6 +21,20 @@ from providers.claude import ClaudeAgent
 
 
 class TestProviderLoadingAndRegistry(unittest.TestCase):
+    def test_load_builtin_board_and_reject_planka_alias(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            board = load_board_provider(
+                "builtin",
+                {
+                    "BELPHEGOR_BOARD_DB": os.path.join(tmp, "board.sqlite3"),
+                    "BELPHEGOR_BOARD_ATTACHMENTS": os.path.join(tmp, "attachments"),
+                },
+            )
+            self.assertIsInstance(board, BoardProvider)
+            board.close()
+            with self.assertRaises(ValueError):
+                load_board_provider("planka", {})
+
     def test_load_agy_and_claude_providers(self):
         agy = load_agent_provider("agy", {"AGY_BIN": "/usr/bin/agy"})
         self.assertIsInstance(agy, AgyAgent)

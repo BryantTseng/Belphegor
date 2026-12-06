@@ -432,10 +432,9 @@ _ENQUEUE_LISTS = {
     runtime.BUCKET_PLANNING,
     runtime.BUCKET_DOING,
     runtime.BUCKET_NEEDS_ACTION,
-    # To-Do is an action column too. Native board drags are performed by the
-    # Planka bot user, and the provider's cardUpdate webhook path deliberately
-    # ignores bot-doer events (self-filtering), so a move into To-Do would
-    # otherwise wait for the 60s reconcile loop before the card starts.
+    # To-Do is an action column too. Native board drags are self-filtered by
+    # the provider's cardUpdate path, so a move into To-Do would otherwise wait
+    # for the 60s reconcile loop before the card starts.
     # These are the two spellings used by the default board; localized or
     # custom column names still rely on the reconcile fallback.
     "to-do",
@@ -510,8 +509,8 @@ def request_audit(card_id: str) -> dict[str, Any]:
     try:
         _require("add_label")(cid, AUDIT_REQUEST_LABEL, AUDIT_REQUEST_COLOR)
     except Exception:
-        # Providers treat a duplicate attach as an idempotent no-op (Planka
-        # answers 409); only a genuine board failure should surface.
+        # Providers treat a duplicate attach as an idempotent no-op; only a
+        # genuine board failure should surface.
         if not _card_has_label(cid, AUDIT_REQUEST_LABEL):
             raise
         log.info("card %s: %s label already attached", cid, AUDIT_REQUEST_LABEL)

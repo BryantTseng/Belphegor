@@ -24,8 +24,10 @@ from dataclasses import dataclass
 
 from belphegor.agent_output import StatusQuality
 
-# Logical destinations. They match ``belphegor.runtime``'s default bucket names
-# so the runner can pass ``decision.column`` straight to ``kanban.move_to``.
+# Logical destinations. ``COLUMN_NEED_ACTION`` matches the runtime's
+# ``BUCKET_NEEDS_ACTION`` bucket. ``COLUMN_PENDING`` is the routing-only name
+# for a clean finish; the runner maps it to ``runtime.BUCKET_PENDING``, which
+# aliases the "need action" bucket so finished runs are reviewed there.
 COLUMN_NEED_ACTION = "need action"
 COLUMN_PENDING = "pending"
 

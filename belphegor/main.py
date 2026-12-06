@@ -30,7 +30,14 @@ log = logging.getLogger("bridge")
 def watched_sources() -> list[Path]:
     root = Path(__file__).resolve().parents[1]
     files = [root / "bridge.py"]
-    for name in ("ui.py", "report_ui.py", "settings_schema.py", "version.py"):
+    for name in (
+        "config.py",
+        "prompts.py",
+        "skills_pack.py",
+        "page_theme.py",
+        "settings_schema.py",
+        "version.py",
+    ):
         path = root / name
         if path.is_file():
             files.append(path)
@@ -83,7 +90,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if not runtime.CONFIG_FILE_PATH.is_file() and runtime.ENV_FILE_PATH.is_file():
         log.warning(
-            "using legacy env config %s; run install.sh or migrate_to_toml.py to create %s",
+            "using env-file config %s; edit %s (run install.sh to create it)",
             runtime.ENV_FILE_PATH,
             runtime.CONFIG_FILE_PATH,
         )

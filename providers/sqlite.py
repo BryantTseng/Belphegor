@@ -1,20 +1,18 @@
 """Built-in SQLite board provider.
 
-A self-contained replacement for the Planka ``BoardProvider``. It stores the
-board (boards, lists, cards, labels, comments, checklists, attachments) in a
-single SQLite database and serves attachment bytes from a local directory, so
-Belphegor no longer needs a separate container for the board.
+Stores the board (boards, lists, cards, labels, comments, checklists,
+attachments) in a single SQLite database and serves attachment bytes from a
+local directory, so Belphegor needs no separate board server or container.
 
 Design notes:
 - Only the Python standard library is used (``sqlite3``, ``mimetypes``, ...).
 - ``PRAGMA journal_mode=WAL`` + ``busy_timeout=5000`` + per-thread connections
   let the bridge, web handlers, and reconciler share the DB safely.
 - Writes take an explicit ``BEGIN IMMEDIATE`` transaction.
-- Positions are stored as ``REAL`` so callers can preserve sparse ordering
-  (Planka used multiples of 65536; the UI may send any float).
+- Positions are stored as ``REAL`` so callers can send any float ordering.
 - The session ID lives in the card description as an invisible Markdown
-  footer (``<!-- <provider>-session:<id> -->``), exactly like Planka. The
-  provider synthesizes a ``session:<id>`` label for ``Task`` objects because
+  footer (``<!-- <provider>-session:<id> -->``). The provider synthesizes a
+  ``session:<id>`` label for ``Task`` objects because
   ``belphegor.task_model.session_of`` reads labels.
 """
 
@@ -59,9 +57,8 @@ STANDARD_COLUMNS: list[tuple[str, str]] = [
 # carry them until ensure_setup retires them; snapshots hide any leftovers.
 _RETIRED_NAMES_SQL = "lower(trim(l.name)) IN ('auditing', 'flagged')"
 
-# The original bridge hex colors mapped to Planka's palette; hex keeps the
-# built-in board independent of Planka's named colors while the frontend is
-# happy with either.
+# Bridge label colors are stored as raw hex, which keeps the built-in board
+# independent of any named-color palette while the frontend accepts either.
 DEFAULT_LABEL_COLORS: list[tuple[str, str]] = [
     ("plan-first", "fbc02d"),
     ("direct", "43a047"),
@@ -77,7 +74,7 @@ INLINE_IMAGE_TYPES = frozenset(
 
 # Parse an optional trailing session footer. The provider prefix is kept
 # permissive (agy/claude/opencode/kanban/imported providers), but the session
-# id character set matches the historical Planka implementation.
+# id character set stays conservative for data compatibility.
 SESSION_TAG_RE = re.compile(
     r"\n*<!--\s*[A-Za-z][A-Za-z0-9_-]{0,31}-session:([A-Za-z0-9._-]+)\s*-->\s*$"
 )
@@ -408,17 +405,6 @@ class BuiltinBoard(BoardProvider):
     def _board_url(self, board_id: str) -> str:
         base = self._public_base()
         return f"{base}/kanban#board={board_id}" if base else f"/kanban#board={board_id}"
-
-    @staticmethod
-    def _row_card(row: sqlite3.Row) -> dict[str, Any]:
-        return {
-            "id": str(row["id"]),
-            "board_id": str(row["board_id"]),
-            "list_id": str(row["list_id"]),
-            "title": row["title"] or "",
-            "description": row["description"] or "",
-            "position": row["position"],
-        }
 
     def _card_row(self, conn: sqlite3.Connection, card_id: str) -> sqlite3.Row | None:
         return conn.execute(
@@ -1139,7 +1125,7 @@ class BuiltinBoard(BoardProvider):
         *,
         replace: bool = False,
     ) -> None:
-        """Create/update a named checklist with Planka's exact semantics."""
+        """Create/update a named checklist with append/update-or-replace semantics."""
         if not items and not replace:
             return
         tid = str(task_id or "").strip()
