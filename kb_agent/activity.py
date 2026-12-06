@@ -24,6 +24,11 @@ from typing import Any
 
 from kb_agent import run_events
 
+try:  # The in-memory live transcript store is provided by a sibling module.
+    from kb_agent.live_transcript import STORE
+except Exception:  # noqa: BLE001 - absent module must never break transcript reads
+    STORE = None  # type: ignore[assignment]
+
 log = logging.getLogger("bridge.activity")
 
 MAX_NODES = 200
@@ -121,9 +126,11 @@ def _entry(
     tool: str | None = None,
     status: str | None = None,
     summary: str | None = None,
+    key: str | None = None,
 ) -> dict:
     return {
         "seq": int(seq),
+        "key": str(key) if key is not None else str(int(seq)),
         "ts": _iso_from_any(ts),
         "role": role,
         "kind": kind,
@@ -131,6 +138,7 @@ def _entry(
         "status": status,
         "text": _clip(text, MAX_ENTRY_TEXT),
         "summary": _clip(summary if summary is not None else _first_line(str(text or "")), MAX_ENTRY_SUMMARY),
+        "live": False,
     }
 
 
@@ -846,6 +854,96 @@ def build_activity(
 
 
 # ---------------------------------------------------------------------------
+# Live (in-memory) transcript merge
+# ---------------------------------------------------------------------------
+
+
+def live_store():
+    """Return the live transcript store, or ``None`` when it is unavailable."""
+    return STORE
+
+
+def _store_is_live(node_id: str) -> bool:
+    store = live_store()
+    if store is None:
+        return False
+    try:
+        return bool(store.is_live(node_id))
+    except Exception:  # noqa: BLE001 - liveness is best effort
+        return False
+
+
+def _live_entry(item: dict) -> dict:
+    """Normalize a live store entry to the transcript entry shape."""
+    entry = dict(item)
+    seq = _int(entry.get("seq"))
+    entry["seq"] = seq
+    entry["key"] = str(entry.get("key") or seq)
+    entry["text"] = _clip(entry.get("text"), MAX_ENTRY_TEXT)
+    summary = entry.get("summary")
+    entry["summary"] = _clip(
+        summary if summary is not None else _first_line(str(entry.get("text") or "")),
+        MAX_ENTRY_SUMMARY,
+    )
+    entry["live"] = True
+    return entry
+
+
+def _merge_live(entries: list[dict], node_id: str) -> list[dict]:
+    """Upsert in-memory live entries into a transcript page by stable ``key``.
+
+    Live entries replace the stored row bearing the same ``key`` (the text is
+    still growing), new keys are appended, and the result is ordered by
+    ascending ``seq``. Without a live store the page is returned unchanged.
+    """
+    merged = [dict(entry) for entry in entries or [] if isinstance(entry, dict)]
+    store = live_store()
+    if store is None:
+        return merged
+    try:
+        snapshot = store.snapshot(node_id) or []
+    except Exception:  # noqa: BLE001 - never break a poll on live data
+        log.debug("activity: live snapshot failed for %s", node_id, exc_info=True)
+        return merged
+    if not snapshot:
+        return merged
+    index: dict[str, int] = {
+        str(entry["key"]): pos for pos, entry in enumerate(merged) if entry.get("key")
+    }
+    for item in snapshot:
+        if not isinstance(item, dict):
+            continue
+        entry = _live_entry(item)
+        key = entry["key"]
+        pos = index.get(key)
+        if pos is not None:
+            merged[pos] = entry
+        else:
+            index[key] = len(merged)
+            merged.append(entry)
+    merged.sort(key=lambda entry: _int(entry.get("seq")))
+    return merged
+
+
+def _with_live(page: dict, node_id: str) -> dict:
+    """Attach merged live entries and the top-level ``live`` flag to a page.
+
+    While a session is live the in-memory deltas are folded in so the UI can
+    render text-by-text. Once the session has finished we prefer the canonical
+    provider rows: live keys differ from the file-based keys (Claude/agy), so
+    merging a lingering snapshot into a non-empty canonical page would show a
+    duplicate row until the next full refetch. The lingering snapshot is still
+    used when the provider has not flushed any rows yet.
+    """
+    live = _store_is_live(node_id)
+    page["live"] = live
+    entries = page.get("entries") or []
+    if live or not entries:
+        page["entries"] = _merge_live(entries, node_id)
+    return page
+
+
+# ---------------------------------------------------------------------------
 # Transcripts
 # ---------------------------------------------------------------------------
 
@@ -858,6 +956,7 @@ def _empty_transcript(node_id: str, after: int) -> dict:
         "next_updated_at": None,
         "done": True,
         "available": False,
+        "live": False,
     }
 
 
@@ -894,7 +993,7 @@ def _oc_transcript(
                 SELECT sp.rowid AS rid, sp.ordinal, sp.type AS ptype, sp.call_id,
                        sp.data AS pdata, sp.time_created AS ptime,
                        sp.time_updated AS pupdated,
-                       sm.type AS mtype, sm.seq AS mseq
+                       sm.id AS mid, sm.type AS mtype, sm.seq AS mseq
                   FROM session_part sp
                   JOIN session_message sm ON sm.id = sp.message_id
                  WHERE sp.session_id = ?
@@ -911,7 +1010,7 @@ def _oc_transcript(
                 SELECT sp.rowid AS rid, sp.ordinal, sp.type AS ptype, sp.call_id,
                        sp.data AS pdata, sp.time_created AS ptime,
                        sp.time_updated AS pupdated,
-                       sm.type AS mtype, sm.seq AS mseq
+                       sm.id AS mid, sm.type AS mtype, sm.seq AS mseq
                   FROM session_part sp
                   JOIN session_message sm ON sm.id = sp.message_id
                  WHERE sp.session_id = ? AND sp.rowid > ?
@@ -931,7 +1030,7 @@ def _oc_transcript(
                     SELECT sp.rowid AS rid, sp.ordinal, sp.type AS ptype, sp.call_id,
                            sp.data AS pdata, sp.time_created AS ptime,
                            sp.time_updated AS pupdated,
-                           sm.type AS mtype, sm.seq AS mseq
+                           sm.id AS mid, sm.type AS mtype, sm.seq AS mseq
                       FROM session_part sp
                       JOIN session_message sm ON sm.id = sp.message_id
                      WHERE sp.session_id = ? AND sp.rowid <= ? AND sp.time_updated >= ?
@@ -966,6 +1065,7 @@ def _oc_transcript(
             ptype = str(row["ptype"] or data.get("type") or "").strip().lower()
             if ptype not in ("text", "reasoning", "tool"):
                 continue
+            key = f"{row['mid']}:{row['ordinal']}"
             ts = _iso(row["ptime"])
             if ptype == "tool":
                 state = data.get("state") if isinstance(data.get("state"), dict) else {}
@@ -973,11 +1073,15 @@ def _oc_transcript(
                 status = str(state.get("status") or "").strip() or None
                 text = _tool_state_text(state)
                 summary = f"{tool}: {_tool_input_hint(state.get('input'))}" if state.get("input") else tool
-                entries.append(_entry(rid, ts, "tool", "tool", text, tool=tool, status=status, summary=summary))
+                entries.append(
+                    _entry(
+                        rid, ts, "tool", "tool", text, tool=tool, status=status, summary=summary, key=key
+                    )
+                )
             else:
                 text = data.get("text") or data.get("content") or ""
                 role = "assistant"
-                entries.append(_entry(rid, ts, role, ptype, text))
+                entries.append(_entry(rid, ts, role, ptype, text, key=key))
         # A live card job keeps the root running, but each child keeps its own
         # liveness so an already-finished subagent can still report done=True.
         running = bool(active) and (
@@ -1104,17 +1208,27 @@ def _claude_entries(path: Path, cursor: int):
                     continue
                 kind = str(block.get("type") or "").lower()
                 if kind == "text" and block.get("text"):
-                    yield _entry(seq, ts, role, "text", block["text"])
+                    yield _entry(seq, ts, role, "text", block["text"], key=f"claude:{seq}")
                 elif kind == "tool_use":
                     tool = str(block.get("name") or "tool")
                     summary = f"{tool}: {_tool_input_hint(block.get('input'))}"
                     yield _entry(
-                        seq, ts, "assistant", "tool", block.get("input"), tool=tool, status="running", summary=summary
+                        seq,
+                        ts,
+                        "assistant",
+                        "tool",
+                        block.get("input"),
+                        tool=tool,
+                        status="running",
+                        summary=summary,
+                        key=f"claude:{seq}",
                     )
                 elif kind == "tool_result":
                     text = block.get("content")
                     status = "error" if block.get("is_error") else "completed"
-                    yield _entry(seq, ts, "tool", "tool", text, status=status, summary="tool result")
+                    yield _entry(
+                        seq, ts, "tool", "tool", text, status=status, summary="tool result", key=f"claude:{seq}"
+                    )
 
 
 def _claude_transcript(
@@ -1183,7 +1297,7 @@ def _agy_entries(path: Path, cursor: int):
                 if text:
                     seq = line_no * 1000
                     if seq > cursor:
-                        yield _entry(seq, ts, "assistant", "text", text)
+                        yield _entry(seq, ts, "assistant", "text", text, key=f"agy:{seq}")
                 for idx, call in enumerate(obj.get("tool_calls") or []):
                     if not isinstance(call, dict):
                         continue
@@ -1193,12 +1307,20 @@ def _agy_entries(path: Path, cursor: int):
                     tool = str(call.get("name") or "tool")
                     args = call.get("args") if isinstance(call.get("args"), dict) else {}
                     yield _entry(
-                        seq, ts, "tool", "tool", args, tool=tool, status="completed", summary=f"{tool}: {_tool_input_hint(args)}"
+                        seq,
+                        ts,
+                        "tool",
+                        "tool",
+                        args,
+                        tool=tool,
+                        status="completed",
+                        summary=f"{tool}: {_tool_input_hint(args)}",
+                        key=f"agy:{seq}",
                     )
             elif kind in ("USER_REQUEST", "USER_MESSAGE") and obj.get("content"):
                 seq = line_no * 1000
                 if seq > cursor:
-                    yield _entry(seq, ts, "user", "text", obj["content"])
+                    yield _entry(seq, ts, "user", "text", obj["content"], key=f"agy:{seq}")
 
 
 def _agy_transcript_entries(node_id: str, after: int, limit: int, *, tail: bool = False) -> dict:
@@ -1279,31 +1401,38 @@ def read_transcript(
     if node is None:
         return _empty_transcript(str(node_id or ""), after)
     try:
-        page = max(1, min(MAX_LIMIT, _int(limit) or DEFAULT_LIMIT))
+        page_limit = max(1, min(MAX_LIMIT, _int(limit) or DEFAULT_LIMIT))
     except Exception:  # noqa: BLE001
-        page = DEFAULT_LIMIT
+        page_limit = DEFAULT_LIMIT
     agent = _normalize_agent(agent_name)
     active = bool(task_id and _active_jobs().get(task_id))
+    page: dict | None = None
     try:
         if agent == "opencode":
             root_session = session_id or _latest_run_session(task_id, card_id)
-            return _oc_transcript(
+            page = _oc_transcript(
                 node,
                 after,
-                page,
+                page_limit,
                 active=active,
                 root_session=root_session,
                 tail=tail,
                 updated_after=updated_after,
             )
-        if agent == "claude":
+        elif agent == "claude":
             parent_session = session_id or _latest_run_session(task_id, card_id)
-            return _claude_transcript(node, parent_session, task_id, after, page, tail=tail)
-        if agent == "agy":
-            return _agy_transcript_entries(node, after, page, tail=tail)
+            page = _claude_transcript(node, parent_session, task_id, after, page_limit, tail=tail)
+        elif agent == "agy":
+            page = _agy_transcript_entries(node, after, page_limit, tail=tail)
     except Exception:  # noqa: BLE001 - never 500 a live poll
         log.warning("activity: transcript read failed for %s/%s", agent, node, exc_info=True)
-    return _empty_transcript(node, after)
+    if page is None:
+        page = _empty_transcript(node, after)
+    # Merge in-memory live text (OpenCode/Claude/Agy adapters) so polling
+    # clients see deltas before the persistent store is flushed. Cursor fields
+    # were already computed from stored rows, so live seq values cannot move
+    # them forward.
+    return _with_live(page, node)
 
 
 __all__ = ["build_activity", "read_transcript"]

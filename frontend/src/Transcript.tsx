@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SyntheticEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { getTranscript, queryKeys } from "./api";
+import { getTranscript, queryKeys, transcriptStreamUrl } from "./api";
 import type { ActivityNode, TranscriptEntry, TranscriptResponse } from "./types";
 import { useNow } from "./hooks";
 import { EmptyState, Skeleton } from "./components/Shared";
@@ -9,8 +10,21 @@ import {
   fmtTime,
   isAtScrollBottom,
   isNodeLive,
+  isStreamingEntry,
   mergeTranscriptEntries,
+  transcriptEntryKey,
+  upsertEntry,
 } from "./utils";
+
+/** Parse an SSE payload without letting malformed frames break the panel. */
+function parseEventData<T>(raw: unknown): T | null {
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
 
 interface Session {
   key: string;
@@ -71,6 +85,9 @@ function TranscriptView({
   const [entries, setEntries] = useState<TranscriptEntry[]>([]);
   const [done, setDone] = useState(false);
   const [available, setAvailable] = useState<boolean | null>(null);
+  const [streamConnected, setStreamConnected] = useState(false);
+  // Read by the refetchInterval callback, which must not re-subscribe.
+  const streamConnectedRef = useRef(false);
   const live = isNodeLive(node);
   const now = useNow(live);
   // Every mount issues one baseline request that rebuilds local state from
@@ -155,12 +172,130 @@ function TranscriptView({
       // Tail responses (e.g. agy) are marked done even while the node is live,
       // so only stop polling once the node is finished AND the transcript is.
       if (!live && data?.done) return false;
+      // SSE owns the live updates; polling resumes from the stream's error
+      // handler (which refetches once and re-evaluates this interval).
+      if (streamConnectedRef.current) return false;
       // A just-finished node still gets a final poll for its trailing entries.
       return live ? 2_000 : 5_000;
     },
   });
 
   const data = transcriptQuery.data;
+  const refetchTranscriptRef = useRef(transcriptQuery.refetch);
+  useEffect(() => {
+    refetchTranscriptRef.current = transcriptQuery.refetch;
+  }, [transcriptQuery.refetch]);
+
+  // Live nodes stream over SSE. Snapshots merge into local history (upsert by
+  // key/seq), entry frames upsert by key, and `done` closes the stream and
+  // re-reads canonical rows exactly once.
+  useEffect(() => {
+    if (!live || node.has_transcript === false || typeof EventSource === "undefined") {
+      return;
+    }
+    let closed = false;
+    let canonicalRefetched = false;
+    const source = new EventSource(transcriptStreamUrl(cardId, node.id, 0, 200));
+
+    const setConnected = (value: boolean) => {
+      if (streamConnectedRef.current === value) return;
+      streamConnectedRef.current = value;
+      setStreamConnected(value);
+    };
+
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      source.close();
+    };
+
+    const refetchCanonical = () => {
+      if (canonicalRefetched) return;
+      canonicalRefetched = true;
+      // Force the next response to be a full baseline that replaces the
+      // streamed live parts with the finalized database rows.
+      baselinePendingRef.current = true;
+      baselineAppliedRef.current = false;
+      void refetchTranscriptRef.current();
+    };
+
+    const finish = () => {
+      setDone(true);
+      close();
+      setConnected(false);
+      refetchCanonical();
+    };
+
+    const onSnapshot = (event: Event) => {
+      if (closed) return;
+      const payload = parseEventData<TranscriptResponse>((event as MessageEvent).data);
+      if (!payload) return;
+      setConnected(true);
+      setAvailable(payload.available ?? true);
+      const rows = payload.entries ?? [];
+      // A snapshot is only the current tail page, so UPSERT it into whatever
+      // history the panel already loaded instead of replacing it (which would
+      // drop older entries). On first mount `previous` is empty, so this still
+      // seeds the panel with the page exactly like a replace would.
+      setEntries((previous) => mergeTranscriptEntries(previous, rows));
+      const last = rows[rows.length - 1];
+      if (last) session.lastSeq = Math.max(session.lastSeq, last.seq);
+      const next = payload.next_cursor;
+      if (typeof next === "number" && next > session.cursor) session.cursor = next;
+      session.updated = Math.max(session.updated, payload.next_updated_at ?? 0);
+      if (payload.done) {
+        finish();
+        return;
+      }
+      setDone(false);
+    };
+
+    const onEntry = (event: Event) => {
+      if (closed) return;
+      const payload = parseEventData<{ entry?: TranscriptEntry }>(
+        (event as MessageEvent).data,
+      );
+      const entry = payload?.entry;
+      if (!entry) return;
+      setConnected(true);
+      setEntries((previous) => upsertEntry(previous, entry));
+      if (entry.seq > session.lastSeq) session.lastSeq = entry.seq;
+      if (session.lastSeq + 1 > session.cursor) session.cursor = session.lastSeq + 1;
+      if (entry.done) setDone(true);
+    };
+
+    const onDone = () => {
+      if (closed) return;
+      finish();
+    };
+
+    const onError = () => {
+      if (closed) return;
+      // EventSource would otherwise retry forever; close it and let the JSON
+      // poll (restored by the baseline refetch below) take over. A full
+      // baseline also re-delivers any in-place parts streamed so far.
+      close();
+      setConnected(false);
+      refetchCanonical();
+    };
+
+    const onOpen = () => {
+      if (closed) return;
+      setConnected(true);
+    };
+
+    source.addEventListener("snapshot", onSnapshot);
+    source.addEventListener("entry", onEntry);
+    source.addEventListener("done", onDone);
+    source.addEventListener("open", onOpen);
+    source.addEventListener("error", onError);
+
+    return () => {
+      close();
+      streamConnectedRef.current = false;
+      setStreamConnected(false);
+    };
+  }, [live, cardId, node.id, node.has_transcript, session]);
 
   useEffect(() => {
     if (!data) return;
@@ -209,7 +344,12 @@ function TranscriptView({
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 72,
     overscan: 10,
-    getItemKey: (index) => entries[index]?.seq ?? index,
+    // Streamed rows keep their `key` as text grows, so the virtualizer does not
+    // remount (or discard measurements for) the entry being written.
+    getItemKey: (index) => {
+      const entry = entries[index];
+      return entry ? transcriptEntryKey(entry) : `i:${index}`;
+    },
   });
 
   const scrollToLatest = useCallback(() => {
@@ -220,15 +360,20 @@ function TranscriptView({
 
   // Auto-scroll to the newest row while following. Both the panel and the
   // preview stay pinned to the bottom until the user scrolls up; scrolling
-  // back to the bottom resumes following.
+  // back to the bottom resumes following. Streaming grows the last entry
+  // without changing the count, so its text length is a follow trigger too.
   const shouldFollow = following;
+  const lastEntry = entries.length > 0 ? entries[entries.length - 1] : null;
+  const lastEntryLength = lastEntry ? (lastEntry.text ?? lastEntry.summary ?? "").length : 0;
   useEffect(() => {
     if (!shouldFollow || entries.length === 0) return;
     scrollToLatest();
     // Ignore the scroll events this programmatic move emits (two frames is
     // enough for the browser to dispatch them), so follow state isn't flipped.
+    // The second scroll call catches rows that grew after measurement.
     let secondFrame = 0;
     const firstFrame = requestAnimationFrame(() => {
+      if (shouldFollow) scrollToLatest();
       secondFrame = requestAnimationFrame(() => {
         programmaticScrollRef.current = false;
       });
@@ -239,7 +384,7 @@ function TranscriptView({
       // Ensure pausing mid-flight (or unmount) never leaves the guard stuck on.
       programmaticScrollRef.current = false;
     };
-  }, [entries.length, shouldFollow, scrollToLatest]);
+  }, [entries.length, lastEntryLength, shouldFollow, scrollToLatest]);
 
   const onScroll = () => {
     if (programmaticScrollRef.current) return;
@@ -312,7 +457,7 @@ function TranscriptView({
               if (!entry) return null;
               return (
                 <div
-                  key={entry.seq}
+                  key={transcriptEntryKey(entry)}
                   data-index={virtualRow.index}
                   ref={virtualizer.measureElement}
                   style={{
@@ -323,7 +468,7 @@ function TranscriptView({
                     transform: `translateY(${virtualRow.start}px)`,
                   }}
                 >
-                  <TranscriptRow entry={entry} />
+                  <TranscriptRow entry={entry} nodeLive={live} />
                 </div>
               );
             })}
@@ -331,7 +476,9 @@ function TranscriptView({
         )}
       </div>
       {preview ? null : live && !done && !unavailable ? (
-        <div className="kb-transcript-foot">Streaming…</div>
+        <div className="kb-transcript-foot">
+          {streamConnected ? "Streaming…" : "Streaming (polling)…"}
+        </div>
       ) : !live && !done && !unavailable && entries.length > 0 ? (
         <div className="kb-transcript-foot">
           <button
@@ -348,15 +495,37 @@ function TranscriptView({
   );
 }
 
-function TranscriptRow({ entry }: { entry: TranscriptEntry }) {
+function TranscriptRow({
+  entry,
+  nodeLive,
+}: {
+  entry: TranscriptEntry;
+  nodeLive: boolean;
+}) {
   const tool = entry.tool;
   const reasoning = /reason/i.test(entry.kind ?? "");
   const text = entry.text ?? "";
   const summary = entry.summary ?? (text ? text.slice(0, 160) : "");
   const status = entry.status ?? "";
+  const streaming = isStreamingEntry(entry, nodeLive);
+  // null = follow the automatic open/close; a boolean records an explicit user
+  // toggle so finished reasoning can still be expanded and collapsed normally.
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const open = userOpen ?? streaming;
+  const cursor = streaming ? <span className="kb-cursor" aria-hidden="true" /> : null;
+
+  const onReasoningToggle = (event: SyntheticEvent<HTMLDetailsElement>) => {
+    const next = event.currentTarget.open;
+    if (next === open) return;
+    setUserOpen(next);
+  };
 
   return (
-    <div className="kb-entry" data-kind={entry.kind ?? ""}>
+    <div
+      className={streaming ? "kb-entry kb-entry-streaming" : "kb-entry"}
+      data-kind={entry.kind ?? ""}
+      data-live={streaming ? "true" : undefined}
+    >
       <div className="kb-entry-meta">
         <span className="kb-mono kb-small">{fmtTime(entry.ts)}</span>
         {entry.role ? <span className={`kb-badge kb-role-${entry.role}`}>{entry.role}</span> : null}
@@ -371,18 +540,34 @@ function TranscriptRow({ entry }: { entry: TranscriptEntry }) {
             <span className="kb-tool-name">{tool ?? "tool"}</span>
             <span className="kb-entry-summary">{summary}</span>
           </summary>
-          <pre>{text || summary || "(no output)"}</pre>
+          <pre>
+            {text || summary || "(no output)"}
+            {cursor}
+          </pre>
         </details>
       ) : reasoning ? (
-        <details className="kb-entry-reasoning">
+        <details
+          className={
+            streaming ? "kb-entry-reasoning kb-entry-reasoning-live" : "kb-entry-reasoning"
+          }
+          open={open}
+          onToggle={onReasoningToggle}
+        >
           <summary>
             <span>Reasoning</span>
+            {streaming ? <span className="kb-stream-label">streaming</span> : null}
             {summary ? <span className="kb-entry-summary">{summary}</span> : null}
           </summary>
-          <pre>{text || summary}</pre>
+          <pre>
+            {text || summary}
+            {cursor}
+          </pre>
         </details>
       ) : (
-        <div className="kb-entry-text">{text || summary}</div>
+        <div className="kb-entry-text">
+          {text || summary}
+          {cursor}
+        </div>
       )}
     </div>
   );

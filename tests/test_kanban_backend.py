@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import json
 import os
+import queue
 import sys
 import types
 import unittest
@@ -19,7 +21,8 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Task  # noqa: E402
 from providers.planka import PlankaBoard  # noqa: E402
-from kb_agent import jobs, kanban, runtime  # noqa: E402
+from kb_agent import activity, jobs, kanban, runtime  # noqa: E402
+from kb_agent.web import server as web_server  # noqa: E402
 
 
 def _board() -> PlankaBoard:
@@ -806,6 +809,224 @@ class TestAttachmentBytes(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=resp):
             with self.assertRaises(ValueError):
                 board.attachment_bytes("a1")
+
+
+class _SseStore:
+    """Minimal live transcript store double for the SSE endpoint."""
+
+    def __init__(self, events=(), *, available=True):
+        self.queue = queue.Queue()
+        for event in events:
+            self.queue.put(event)
+        self.available = available
+        self.subscribed: list[str] = []
+        self.unsubscribed: list[tuple[str, object]] = []
+
+    def subscribe(self, session_id):
+        self.subscribed.append(session_id)
+        return self.queue if self.available else None
+
+    def unsubscribe(self, session_id, q):
+        self.unsubscribed.append((session_id, q))
+
+
+class _SseHarness(web_server.Handler):
+    """Drive ``_stream_transcript`` directly with in-memory streams."""
+
+    def __init__(self, path: str):
+        self.command = "GET"
+        self.path = path
+        self.headers = {}
+        self.rfile = io.BytesIO(b"")
+        self.wfile = io.BytesIO()
+        self.status: int | None = None
+        self.response_headers: dict[str, str] = {}
+
+    def send_response(self, code, message=None):
+        self.status = code
+
+    def send_header(self, key, value):
+        self.response_headers[key] = str(value)
+
+    def end_headers(self):
+        pass
+
+    def header(self, name: str) -> str:
+        for key, value in self.response_headers.items():
+            if key.lower() == name.lower():
+                return value
+        return ""
+
+    def body(self) -> bytes:
+        return self.wfile.getvalue()
+
+
+def _parse_sse(raw: bytes) -> list[tuple[str, dict | None]]:
+    frames: list[tuple[str, dict | None]] = []
+    for block in raw.decode("utf-8").split("\n\n"):
+        block = block.strip("\n")
+        if not block:
+            continue
+        if block.startswith(":"):
+            frames.append(("comment", None))
+            continue
+        event = None
+        data_lines: list[str] = []
+        for line in block.splitlines():
+            if line.startswith("event: "):
+                event = line[len("event: "):]
+            elif line.startswith("data: "):
+                data_lines.append(line[len("data: "):])
+        payload = json.loads("\n".join(data_lines)) if data_lines else None
+        frames.append((event or "", payload))
+    return frames
+
+
+def _snapshot() -> dict:
+    return {
+        "node_id": "ses_1",
+        "entries": [{"seq": 1, "key": "msg_1:0", "text": "hello"}],
+        "next_cursor": 1,
+        "next_updated_at": None,
+        "done": False,
+        "available": True,
+        "live": True,
+    }
+
+
+class TestTranscriptStreamGenerator(unittest.TestCase):
+    def test_emits_snapshot_entry_and_done_then_unsubscribes(self):
+        store = _SseStore(
+            [
+                {"type": "entry", "entry": {"seq": 2, "key": "msg_1:0", "text": "hello world"}},
+                {"type": "done"},
+            ]
+        )
+        frames = list(
+            web_server.transcript_stream_events(store, "ses_1", _snapshot())
+        )
+        parsed = _parse_sse(b"".join(frames))
+        self.assertEqual([event for event, _ in parsed], ["snapshot", "entry", "done"])
+        self.assertEqual(parsed[0][1], _snapshot())
+        self.assertEqual(parsed[1][1], {"entry": {"seq": 2, "key": "msg_1:0", "text": "hello world"}})
+        self.assertEqual(parsed[2][1], {"done": True})
+        self.assertEqual(store.subscribed, ["ses_1"])
+        self.assertEqual(len(store.unsubscribed), 1)
+        self.assertEqual(store.unsubscribed[0][0], "ses_1")
+
+    def test_no_live_session_sends_snapshot_then_done(self):
+        for store in (None, _SseStore(available=False)):
+            with self.subTest(store=store):
+                parsed = _parse_sse(
+                    b"".join(
+                        web_server.transcript_stream_events(store, "ses_1", _snapshot())
+                    )
+                )
+                self.assertEqual([event for event, _ in parsed], ["snapshot", "done"])
+
+    def test_pings_while_idle_and_unsubscribes_on_close(self):
+        store = _SseStore()
+        generator = web_server.transcript_stream_events(
+            store, "ses_1", _snapshot(), ping_interval=0.01
+        )
+        self.assertEqual(_parse_sse(next(generator))[0][0], "snapshot")
+        # Resuming subscribes, then the empty queue yields a keep-alive comment.
+        self.assertEqual(_parse_sse(next(generator))[0][0], "comment")
+        self.assertEqual(store.subscribed, ["ses_1"])
+        generator.close()
+        self.assertEqual(len(store.unsubscribed), 1)
+
+    def test_ignores_malformed_events(self):
+        store = _SseStore(
+            ["not-a-dict", {"type": "unknown"}, {"type": "entry", "entry": "nope"}, {"type": "done"}]
+        )
+        parsed = _parse_sse(
+            b"".join(web_server.transcript_stream_events(store, "ses_1", _snapshot()))
+        )
+        self.assertEqual([event for event, _ in parsed], ["snapshot", "done"])
+
+
+class TestTranscriptStreamHandler(unittest.TestCase):
+    def _run(self, path: str, store, snapshot):
+        harness = _SseHarness(path)
+        with mock.patch.object(activity, "STORE", store), mock.patch.object(
+            activity, "read_transcript", return_value=snapshot
+        ), mock.patch.object(kanban, "card", return_value={"session_id": "ses_1"}), mock.patch.object(
+            runtime, "AGENT", types.SimpleNamespace(name="opencode")
+        ):
+            harness._stream_transcript()
+        return harness
+
+    def test_streams_sse_headers_and_frames(self):
+        store = _SseStore(
+            [
+                {"type": "entry", "entry": {"seq": 2, "key": "msg_1:0", "text": "hello world"}},
+                {"type": "done"},
+            ]
+        )
+        harness = self._run(
+            "/api/kanban/transcript/stream?card_id=c1&node_id=ses_1&after=0&limit=2",
+            store,
+            _snapshot(),
+        )
+
+        self.assertEqual(harness.status, 200)
+        self.assertEqual(harness.header("Content-Type"), "text/event-stream")
+        self.assertEqual(harness.header("Cache-Control"), "no-cache")
+        self.assertEqual(harness.header("Connection"), "keep-alive")
+        self.assertEqual(harness.header("X-Accel-Buffering"), "no")
+        self.assertEqual(harness.header("Content-Length"), "")
+        self.assertEqual(harness.protocol_version, "HTTP/1.1")
+        self.assertTrue(harness.close_connection)
+        parsed = _parse_sse(harness.body())
+        self.assertEqual([event for event, _ in parsed], ["snapshot", "entry", "done"])
+        self.assertEqual(store.unsubscribed[0][0], "ses_1")
+
+    def test_no_live_session_falls_back_to_polling(self):
+        harness = self._run(
+            "/api/kanban/transcript/stream?card_id=c1&node_id=ses_1",
+            _SseStore(available=False),
+            _snapshot(),
+        )
+        parsed = _parse_sse(harness.body())
+        self.assertEqual([event for event, _ in parsed], ["snapshot", "done"])
+
+    def test_client_disconnect_is_quiet(self):
+        class _BrokenWFile(io.BytesIO):
+            def write(self, _data):
+                raise BrokenPipeError("client went away")
+
+            def flush(self):
+                pass
+
+        harness = _SseHarness("/api/kanban/transcript/stream?card_id=c1&node_id=ses_1")
+        harness.wfile = _BrokenWFile()
+        with mock.patch.object(activity, "STORE", _SseStore()), mock.patch.object(
+            activity, "read_transcript", return_value=_snapshot()
+        ), mock.patch.object(kanban, "card", return_value={"session_id": "ses_1"}), mock.patch.object(
+            runtime, "AGENT", types.SimpleNamespace(name="opencode")
+        ):
+            harness._stream_transcript()  # must not raise
+        self.assertEqual(harness.status, 200)
+        self.assertTrue(harness.close_connection)
+
+    def test_get_route_dispatches_to_stream(self):
+        harness = _SseHarness("/api/kanban/transcript/stream?card_id=c1&node_id=ses_1")
+        with mock.patch.object(activity, "STORE", _SseStore(available=False)), mock.patch.object(
+            activity, "read_transcript", return_value=_snapshot()
+        ), mock.patch.object(kanban, "card", return_value={"session_id": "ses_1"}), mock.patch.object(
+            runtime, "AGENT", types.SimpleNamespace(name="opencode")
+        ):
+            harness.do_GET()
+        self.assertEqual(harness.status, 200)
+        self.assertEqual(harness.header("Content-Type"), "text/event-stream")
+        self.assertEqual([event for event, _ in _parse_sse(harness.body())], ["snapshot", "done"])
+
+    def test_requires_card_and_node(self):
+        harness = self._run("/api/kanban/transcript/stream?card_id=c1", None, _snapshot())
+        self.assertEqual(harness.status, 400)
+        self.assertEqual(json.loads(harness.body())["error"], "card_id and node_id are required")
+        self.assertEqual(harness.header("Content-Type"), "application/json; charset=utf-8")
 
 
 if __name__ == "__main__":

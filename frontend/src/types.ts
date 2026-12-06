@@ -187,6 +187,12 @@ export interface ActivityResponse {
 
 export interface TranscriptEntry {
   seq: number;
+  /** Stable identity for streamed entries whose text grows in place. */
+  key?: string;
+  /** True once the entry is final; live streamed rows keep this false. */
+  done?: boolean;
+  /** True while the backend is still appending to this entry. */
+  live?: boolean;
   ts?: string | null;
   role?: string | null;
   kind?: string | null;
@@ -204,6 +210,8 @@ export interface TranscriptResponse {
   next_updated_at?: number | null;
   done?: boolean;
   available?: boolean;
+  /** True when the response came from a live stream (SSE). */
+  live?: boolean;
 }
 
 export interface NewCardInput {

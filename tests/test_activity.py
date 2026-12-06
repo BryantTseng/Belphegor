@@ -983,5 +983,204 @@ class TestOpenCodeSubagentToolNormalization(unittest.TestCase):
             self.assertEqual(audits[1].prompt, "Check")
 
 
+class _FakeLiveStore:
+    """Minimal stand-in for kb_agent.live_transcript.STORE."""
+
+    def __init__(self, snapshot=None, *, live=True):
+        self._snapshot = snapshot or {}
+        self._live = live
+        self.subscribed: list[str] = []
+        self.unsubscribed: list[tuple[str, object]] = []
+
+    def snapshot(self, session_id):
+        return [dict(item) for item in self._snapshot.get(session_id, [])]
+
+    def is_live(self, session_id):
+        return bool(self._live)
+
+    def subscribe(self, session_id):
+        self.subscribed.append(session_id)
+        return None
+
+    def unsubscribe(self, session_id, q):
+        self.unsubscribed.append((session_id, q))
+
+
+def _live_part(key, seq, text, *, kind="text", role="assistant"):
+    return {
+        "seq": seq,
+        "key": key,
+        "ts": "2026-01-01T00:00:05.000Z",
+        "role": role,
+        "kind": kind,
+        "text": text,
+        "summary": text.splitlines()[0] if text else "",
+        "tool": None,
+        "status": None,
+        "done": False,
+        "live": True,
+    }
+
+
+class TestLiveTranscriptMerge(unittest.TestCase):
+    """In-memory live text merges into stored transcript pages by stable key."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.db = self.tmp / "opencode.db"
+        _make_opencode_db(self.db)
+        self.patches = [
+            mock.patch.object(activity, "_opencode_db_path", return_value=self.db),
+            mock.patch.object(activity, "_active_jobs", return_value={}),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+        self._tmp.cleanup()
+
+    def test_live_entry_replaces_db_row_by_key(self):
+        store = _FakeLiveStore(
+            {
+                "ses_root": [
+                    _live_part("msg_1:1", 5_000_000_000, "thinking much further"),
+                ]
+            }
+        )
+        with mock.patch.object(activity, "STORE", store):
+            page = activity.read_transcript("card-1", "ses_root", "opencode")
+
+        self.assertTrue(page["live"])
+        # Same key -> the live text replaces the stored reasoning row in place
+        # (no duplicate entry).
+        keys = [entry["key"] for entry in page["entries"]]
+        self.assertEqual(keys.count("msg_1:1"), 1)
+        self.assertEqual(len(page["entries"]), 4)
+        reasoning = next(e for e in page["entries"] if e["key"] == "msg_1:1")
+        self.assertEqual(reasoning["text"], "thinking much further")
+        self.assertTrue(reasoning["live"])
+        # Remaining entries stay in ascending seq order and keep their own keys.
+        self.assertEqual(
+            [e["seq"] for e in page["entries"]],
+            sorted(e["seq"] for e in page["entries"]),
+        )
+        self.assertEqual(keys[0], "msg_1:0")
+        self.assertIn("msg_1:2", keys)
+        self.assertIn("msg_2:0", keys)
+
+    def test_live_entries_do_not_advance_next_cursor(self):
+        baseline = activity.read_transcript("card-1", "ses_root", "opencode")
+        store = _FakeLiveStore(
+            {
+                "ses_root": [
+                    _live_part("msg_2:0", 10**12, "done"),
+                    _live_part("live:extra", 10**12 + 1, "not yet stored"),
+                ]
+            }
+        )
+        with mock.patch.object(activity, "STORE", store):
+            page = activity.read_transcript("card-1", "ses_root", "opencode")
+
+        self.assertEqual(page["next_cursor"], baseline["next_cursor"])
+        self.assertEqual([e["key"] for e in page["entries"]][-1], "live:extra")
+        self.assertEqual(len(page["entries"]), 5)
+        self.assertTrue(page["entries"][-1]["live"])
+
+    def test_live_text_is_capped(self):
+        huge = "x" * (activity.MAX_ENTRY_TEXT + 500)
+        store = _FakeLiveStore({"ses_root": [_live_part("live:huge", 10**12, huge)]})
+        with mock.patch.object(activity, "STORE", store):
+            page = activity.read_transcript("card-1", "ses_root", "opencode")
+        entry = next(e for e in page["entries"] if e["key"] == "live:huge")
+        self.assertEqual(len(entry["text"]), activity.MAX_ENTRY_TEXT)
+        self.assertTrue(entry["text"].endswith("…"))
+
+    def test_no_live_store_leaves_page_unchanged(self):
+        with mock.patch.object(activity, "STORE", None):
+            page = activity.read_transcript("card-1", "ses_root", "opencode")
+        self.assertFalse(page["live"])
+        self.assertEqual([e["key"] for e in page["entries"]],
+                         ["msg_1:0", "msg_1:1", "msg_1:2", "msg_2:0"])
+        self.assertFalse(any(e["live"] for e in page["entries"]))
+        self.assertTrue(page["done"])
+
+    def test_live_store_errors_degrade_to_stored_page(self):
+        class _BrokenStore:
+            def snapshot(self, session_id):
+                raise RuntimeError("store down")
+
+            def is_live(self, session_id):
+                raise RuntimeError("store down")
+
+        with mock.patch.object(activity, "STORE", _BrokenStore()):
+            page = activity.read_transcript("card-1", "ses_root", "opencode")
+        self.assertEqual(len(page["entries"]), 4)
+        self.assertFalse(page["live"])
+
+
+class TestFileTranscriptKeys(unittest.TestCase):
+    """Claude and agy entries carry stable ``{agent}:{seq}`` keys."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_claude_keys_are_stable(self):
+        transcript = self.tmp / "ses_keys.jsonl"
+        transcript.write_text(
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-01-01T00:00:01Z",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "text", "text": "hello"},
+                            {"type": "tool_use", "name": "bash", "input": {"command": "ls"}},
+                        ],
+                    },
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(activity, "_claude_main_files", return_value=[transcript]), mock.patch.object(
+            activity, "_active_jobs", return_value={}
+        ), mock.patch.object(activity, "STORE", None):
+            page = activity.read_transcript("card-c", "ses_keys", "claude", session_id="ses_keys")
+        self.assertEqual([e["key"] for e in page["entries"]], ["claude:1000", "claude:1001"])
+        self.assertFalse(page["live"])
+
+    def test_agy_keys_are_stable(self):
+        transcript = self.tmp / "transcript_keys.jsonl"
+        transcript.write_text(
+            "\n".join(
+                [
+                    json.dumps({"type": "USER_REQUEST", "content": "go"}),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "content": "working",
+                            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(activity, "_agy_transcript", return_value=transcript), mock.patch.object(
+            activity, "STORE", None
+        ):
+            page = activity.read_transcript("card-a", "conv", "agy")
+        self.assertEqual([e["key"] for e in page["entries"]], ["agy:1000", "agy:2000", "agy:2001"])
+
+
 if __name__ == "__main__":
     unittest.main()
