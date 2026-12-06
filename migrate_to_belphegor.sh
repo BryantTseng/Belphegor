@@ -214,7 +214,16 @@ for f in install.sh planka_stack.py migrate_env_prefix.py migrate_to_toml.py con
 done
 
 if systemctl --user is-active --quiet "$UNIT_NEW"; then
-  die "$UNIT_NEW is already active; stop it before migrating (systemctl --user stop $UNIT_NEW)."
+  # migrate.sh installs the current belphegor.service while the config still
+  # lives under the intermediate ~/.config/kb-agent path. That is a normal
+  # hand-off, not an already-migrated install, so stop it and continue. An
+  # active unit with the new config in place is a real conflict.
+  if [ -d "$CFG_OLD" ] && [ ! -L "$CFG_OLD" ] && [ ! -f "$CFG_NEW/config.toml" ]; then
+    say "Stopping $UNIT_NEW (intermediate kb-agent install) before finishing the rename"
+    do_cmd systemctl --user stop "$UNIT_NEW" || true
+  else
+    die "$UNIT_NEW is already active; stop it before migrating (systemctl --user stop $UNIT_NEW)."
+  fi
 fi
 
 if [ ! -e "$CFG_OLD" ] && [ ! -e "$CFG_NEW" ]; then

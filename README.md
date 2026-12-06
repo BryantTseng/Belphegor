@@ -6,7 +6,8 @@ self-hosted **Planka v2** kanban board to headless **`agy --sandbox`**, **Claude
 (`claude`)**, or **OpenCode** sessions, with pluggable `BoardProvider` and `AgentProvider`
 interfaces so you can swap boards (e.g. Trello, Linear) or agent runtimes without touching the
 orchestrator. The package used to live in `dotfiles/kanban-bridge`; `migrate.sh` upgrades such an
-install in place, and `migrate_to_belphegor.sh` upgrades a previous `kb-agent`-named install.
+install to the intermediate `kb-agent` names and then hands off to
+`migrate_to_belphegor.sh`, which finishes the Belphegor rename.
 
 > **Rename status:** Phase 2 is complete: the `belphegor/` package, the `~/.config/belphegor`,
 > `~/.local/share/belphegor`, and `~/workspace/belphegor` paths, the `belphegor.service` unit,
@@ -146,7 +147,7 @@ belphegor/
 ├── belphegor.service         # systemd user service unit
 ├── run.sh                    # Standalone runner (alternative to systemd)
 ├── install.sh                # Idempotent fresh-install bootstrap
-├── migrate.sh                # Upgrade an existing kanban-bridge install
+├── migrate.sh                # Upgrade kanban-bridge -> intermediate kb-agent (then hand off)
 ├── migrate_to_belphegor.sh   # Rename an existing kb-agent install to Belphegor
 ├── migrate_env.py            # Env-file rewriter used by the migration scripts (BRIDGE_* -> KB_*)
 ├── migrate_env_prefix.py     # Env-file rewriter used by the migration scripts (KB_* -> BELPHEGOR_*)
@@ -276,11 +277,15 @@ What it does, in order:
 - moves `~/.local/share/kanban-bridge` → `~/.local/share/kb-agent` and the old repos directory
   into `~/workspace/kb-agent/repos` when the destination is empty (these are **moved**, not
   backed up);
-- repoints/creates the compatibility symlinks, runs `install.sh`, starts `kb-agent.service`
-  unless `--no-start`, and polls `/health` for up to 60 s.
+- repoints/creates the compatibility symlinks, then runs `install.sh` with
+  `BELPHEGOR_ALLOW_LEGACY_CONFIG=1` (its explicit opt-in: a plain `./install.sh` still refuses to
+  run over a legacy config and points at `./migrate_to_belphegor.sh`), starts the current
+  `belphegor.service` unless `--no-start`, and polls `/health` for up to 60 s.
 
-This first upgrade lands on the previous `kb-agent` technical names; run
-`./migrate_to_belphegor.sh` afterwards to finish the Belphegor rename (next section).
+This first upgrade lands on the previous `kb-agent` config/state paths but already installs the
+current `belphegor.service`. Run `./migrate_to_belphegor.sh` afterwards to finish the rename
+(next section): it stops the intermediate `belphegor.service`, moves the config/state/workspace,
+and restarts it.
 
 It never prints env values and never stops or restarts Planka.
 
@@ -309,7 +314,9 @@ Flags: `--dry-run` (preview), `--no-start` (install/enable but don't start), `--
 What it does, in order:
 
 - preflights Linux + systemd, `python3`, `curl`, a free port (or the old service holding it),
-  and that `belphegor.service` is not already active;
+  and that `belphegor.service` is not already active — except in the normal
+  `migrate.sh` hand-off, where `belphegor.service` is running against the intermediate
+  `~/.config/kb-agent` config; that unit is stopped automatically and the migration continues;
 - stops `kb-agent.service` before touching config, so no run can rewrite the config files
   mid-migration; the old unit is disabled and removed only after the rest succeeds;
 - moves `~/.config/kb-agent` to `~/.config/belphegor` (or backs the old dir up with a mode-`700`

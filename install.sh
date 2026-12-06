@@ -36,21 +36,41 @@ if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) e
 fi
 
 # Refuse to create a fresh config over a legacy install; the migration scripts preserve secrets.
-if [ -d "$LEGACY_CFG_DIR" ] && [ ! -d "$CFG_DIR" ]; then
-  echo "Found legacy config at $LEGACY_CFG_DIR but no $CFG_DIR." >&2
-  echo "Run the migration scripts instead so secrets and state are preserved:" >&2
-  echo "  cd $SRC_DIR && ./migrate.sh" >&2
-  echo "  cd $SRC_DIR && ./migrate_to_belphegor.sh" >&2
-  echo "(Use each script's --dry-run first to preview changes.)" >&2
-  exit 1
-fi
+# ``migrate.sh`` (the kanban-bridge -> kb-agent intermediate step) is the one
+# caller allowed to bypass this: it has already migrated the config and only
+# needs install.sh to (re)install the unit. It sets this opt-in for its single
+# invocation; a plain ``./install.sh`` must always point users at
+# ``./migrate_to_belphegor.sh`` instead of clobbering the intermediate config.
+ALLOW_LEGACY_CONFIG=0
+case "${BELPHEGOR_ALLOW_LEGACY_CONFIG:-}" in
+  1|true|TRUE|yes|YES|on|ON) ALLOW_LEGACY_CONFIG=1 ;;
+esac
 
-if [ -d "$LEGACY_KB_AGENT_CFG_DIR" ] && [ ! -e "$CFG_DIR" ]; then
-  echo "Found the previous kb-agent config at $LEGACY_KB_AGENT_CFG_DIR but no $CFG_DIR." >&2
-  echo "Run the Belphegor migration script instead so secrets and state are preserved:" >&2
-  echo "  cd $SRC_DIR && ./migrate_to_belphegor.sh" >&2
-  echo "(Use migrate_to_belphegor.sh --dry-run first to preview changes.)" >&2
-  exit 1
+if [ "$ALLOW_LEGACY_CONFIG" = 1 ]; then
+  # Keep using the intermediate ~/.config/kb-agent dir so this run does not
+  # create an empty ~/.config/belphegor that would make the follow-up
+  # migrate_to_belphegor.sh treat the real config as an "both dirs exist" case.
+  if [ ! -e "$CFG_DIR" ] && [ -d "$LEGACY_KB_AGENT_CFG_DIR" ]; then
+    CFG_DIR="$LEGACY_KB_AGENT_CFG_DIR"
+    echo "Note: BELPHEGOR_ALLOW_LEGACY_CONFIG=1: using intermediate config $CFG_DIR." >&2
+  fi
+else
+  if [ -d "$LEGACY_CFG_DIR" ] && [ ! -d "$CFG_DIR" ]; then
+    echo "Found legacy config at $LEGACY_CFG_DIR but no $CFG_DIR." >&2
+    echo "Run the migration scripts instead so secrets and state are preserved:" >&2
+    echo "  cd $SRC_DIR && ./migrate.sh" >&2
+    echo "  cd $SRC_DIR && ./migrate_to_belphegor.sh" >&2
+    echo "(Use each script's --dry-run first to preview changes.)" >&2
+    exit 1
+  fi
+
+  if [ -d "$LEGACY_KB_AGENT_CFG_DIR" ] && [ ! -e "$CFG_DIR" ]; then
+    echo "Found the previous kb-agent config at $LEGACY_KB_AGENT_CFG_DIR but no $CFG_DIR." >&2
+    echo "Run the Belphegor migration script instead so secrets and state are preserved:" >&2
+    echo "  cd $SRC_DIR && ./migrate_to_belphegor.sh" >&2
+    echo "(Use migrate_to_belphegor.sh --dry-run first to preview changes.)" >&2
+    exit 1
+  fi
 fi
 
 mkdir -p "$CFG_DIR" "$SYSTEMD_USER_DIR" "${HOME}/workspace/kanban-tasks" "$SRC_DIR/repos"
@@ -122,7 +142,7 @@ done
 
 echo ""
 echo "Bootstrap complete. Next steps:"
-echo "  1. Edit ~/.config/belphegor/config.toml (the only config file):"
+echo "  1. Edit $CFG_DIR/config.toml (the only config file):"
 echo "       [runtime] public_url               the address you open in a browser (default http://localhost:8787)"
 echo "       [board] planka_admin_email         first install only, for the Planka admin"
 echo "       [secrets] planka_admin_password    first install only, for the Planka admin"

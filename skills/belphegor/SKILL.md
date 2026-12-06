@@ -31,56 +31,56 @@ description: >-
 Always prefer the bundled helper CLI (it loads `[secrets] planka_api_key` from `~/.config/belphegor/config.toml` silently, falling back to the legacy env file, and enforces all safety guardrails in code):
 
 ```bash
-KB=~/workspace/belphegor/skills/belphegor/scripts/belphegor.py  # adjust if installed elsewhere
+BELPHEGOR=~/workspace/belphegor/skills/belphegor/scripts/belphegor.py  # adjust if installed elsewhere
 
 # Check Planka API (at PLANKA_URL, may be remote) + bridge health
-$KB health
+$BELPHEGOR health
 
 # List all columns and cards (add --json for machine-readable output)
-$KB board
-$KB board --json
+$BELPHEGOR board
+$BELPHEGOR board --json
 
 # Inspect a card's details and full comment thread
-$KB show <card_id>
+$BELPHEGOR show <card_id>
 
 # Create a card (defaults to Backlog, does NOT start an agent run)
-$KB create "Task title" --desc "Details..." --list "To-Do"
+$BELPHEGOR create "Task title" --desc "Details..." --list "To-Do"
 
 # Create a repo-backed card (isolated git worktree of clerk; every card is plan-first + orchestrated)
-$KB create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree
+$BELPHEGOR create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree
 
 # Create a card with the defaults (plan-first + orchestrator; worktree inferred from the board)
-$KB create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk
+$BELPHEGOR create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk
 
 # Create a multi-module refactor card (the agent acts as orchestrator, delegating coding & review to subagents)
-$KB create "Multi-module refactor" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree
+$BELPHEGOR create "Multi-module refactor" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree
 
 # --direct / --just-do-it are retired; accepted for compatibility but ignored (a warning is printed).
 
 # Create AND immediately start an agent run (ONLY when user explicitly asks!)
-$KB create "Task title" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --trigger
+$BELPHEGOR create "Task title" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --trigger
 
 # Move a card between columns (e.g. drag to Auditing to trigger read-only audit)
-$KB move <card_id> "Auditing"
+$BELPHEGOR move <card_id> "Auditing"
 
 # Edit title/description (automatically preserves <!-- agy-session:... -->)
-$KB edit <card_id> --desc "Updated details"
+$BELPHEGOR edit <card_id> --desc "Updated details"
 
 # Post a comment (resumes the card's agent session if triggered)
-$KB comment <card_id> "Please also add unit tests."
+$BELPHEGOR comment <card_id> "Please also add unit tests."
 
 # Manage non-access labels (--confirm-trigger required for 'agy')
-$KB label <card_id> add <label>
-$KB label <card_id> remove <label>
+$BELPHEGOR label <card_id> add <label>
+$BELPHEGOR label <card_id> remove <label>
 
 # Manage native Planka checklists (Task Lists)
-$KB checklist <card_id> add-list "Implementation"
-$KB checklist <card_id> add "Build Docker image" --list "Implementation"
-$KB checklist <card_id> check "Build Docker image"
-$KB checklist <card_id> uncheck "Build Docker image"
+$BELPHEGOR checklist <card_id> add-list "Implementation"
+$BELPHEGOR checklist <card_id> add "Build Docker image" --list "Implementation"
+$BELPHEGOR checklist <card_id> check "Build Docker image"
+$BELPHEGOR checklist <card_id> uncheck "Build Docker image"
 
 # Delete a card
-$KB delete <card_id>
+$BELPHEGOR delete <card_id>
 ```
 
 ## Board & Columns (Planka v2)

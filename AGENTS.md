@@ -48,4 +48,4 @@ away.
 - **Linux (`systemd`):** `~/.config/systemd/user/belphegor.service` (`systemctl --user status belphegor`, `journalctl --user -u belphegor -f`).
 - **macOS (`run.sh`):** `~/workspace/belphegor/run.sh` (set `BELPHEGOR_NOTIFY=off` to suppress desktop notifications).
 - Check liveness: `lsof -iTCP:8787 -sTCP:LISTEN` and `curl -sf http://127.0.0.1:8787/health`.
-- **Legacy install:** upgrading from the previous `kb-agent` names? Run `./migrate_to_belphegor.sh` (add `--dry-run` to preview).
+- **Legacy install:** upgrading from `kanban-bridge`? Run `./migrate.sh` first (intermediate `kb-agent` names), then `./migrate_to_belphegor.sh` to finish. Upgrading from the previous `kb-agent` names? Run `./migrate_to_belphegor.sh` directly. Add `--dry-run` to either to preview.

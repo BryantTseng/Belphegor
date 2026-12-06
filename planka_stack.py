@@ -61,6 +61,11 @@ def resolve_planka_env(path: Path | None = None) -> Path:
     ``~/.config/belphegor/planka.env`` when it exists, fall back to a
     pre-rename ``~/.config/kb-agent/planka.env`` when that still exists, and
     default to the new path for fresh installs.
+
+    When neither file exists yet but the active ``config.toml`` still resolves
+    to the pre-rename directory (the ``migrate.sh`` intermediate state), keep
+    ``planka.env`` beside that config instead of creating an empty
+    ``~/.config/belphegor`` that would confuse ``migrate_to_belphegor.sh``.
     """
     if path is not None:
         return Path(path).expanduser()
@@ -68,6 +73,14 @@ def resolve_planka_env(path: Path | None = None) -> Path:
         return PLANKA_ENV_PATH
     if LEGACY_PLANKA_ENV_PATH.is_file():
         return LEGACY_PLANKA_ENV_PATH
+    try:
+        active_config = Path(config_mod.config_path())
+    except Exception:
+        active_config = None
+    if active_config is not None and active_config.is_file():
+        active_dir = active_config.parent
+        if active_dir != PLANKA_ENV_PATH.parent:
+            return active_dir / "planka.env"
     return PLANKA_ENV_PATH
 
 
