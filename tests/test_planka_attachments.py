@@ -211,6 +211,26 @@ class TestInternalAttachmentUrl(unittest.TestCase):
             f"{INTERNAL_URL}/attachments/att1/download/file%20one.png?download=true",
         )
 
+    def test_strips_public_base_path_prefix(self):
+        board = _board()
+        raw = (
+            "http://btsg-wsl.local:8787/board/attachments/att1/download/"
+            "file%20one.png?download=true"
+        )
+        self.assertEqual(
+            board._internal_attachment_url(raw),
+            f"{INTERNAL_URL}/attachments/att1/download/file%20one.png?download=true",
+        )
+
+    def test_root_based_base_url_keeps_path_unchanged(self):
+        board = _board(base_url="http://btsg-wsl.local:8787")
+        self.assertEqual(
+            board._internal_attachment_url(
+                "http://btsg-wsl.local:8787/attachments/att1/download/badge.png"
+            ),
+            f"{INTERNAL_URL}/attachments/att1/download/badge.png",
+        )
+
     def test_path_only_input(self):
         board = _board()
         self.assertEqual(
@@ -272,6 +292,38 @@ class TestSyncAttachmentsIn(unittest.TestCase):
             seen[0].full_url,
             f"{INTERNAL_URL}/attachments/att1/download/badge.png",
         )
+        self.assertNotIn("btsg-wsl.local", seen[0].full_url)
+        self.assertEqual(seen[0].headers.get("X-api-key"), "secret-key")
+
+    def test_downloads_public_url_with_board_prefix(self):
+        board = _board()
+        board._api = lambda method, path, payload=None, *, api_key=None: (  # type: ignore[method-assign]
+            _card_with_attachment(
+                "http://btsg-wsl.local:8787/board/attachments/att1/download/badge.png"
+            )
+        )
+        seen: list = []
+
+        def fake_open(req):
+            seen.append(req)
+            return FakeResponse(b"\x89PNGDATA", url=req.full_url)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("providers.planka._open_attachment", side_effect=fake_open):
+                attachments = board.sync_attachments_in("c1", Path(tmp))
+
+            self.assertEqual(len(attachments), 1)
+            att = attachments[0]
+            self.assertIsNotNone(att.local_path)
+            assert att.local_path is not None
+            self.assertEqual(att.local_path.read_bytes(), b"\x89PNGDATA")
+
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(
+            seen[0].full_url,
+            f"{INTERNAL_URL}/attachments/att1/download/badge.png",
+        )
+        self.assertNotIn("/board/attachments", seen[0].full_url)
         self.assertNotIn("btsg-wsl.local", seen[0].full_url)
         self.assertEqual(seen[0].headers.get("X-api-key"), "secret-key")
 
