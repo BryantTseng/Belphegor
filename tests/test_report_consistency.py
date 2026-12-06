@@ -138,6 +138,98 @@ class PlankaSummaryTests(unittest.TestCase):
         self.assertTrue(out.rstrip().endswith("```"))
         self.assertIn("[📊 Open Report](http://r/11)", out)
 
+    # ---- PR links & follow-ups (rendering workstream) --------------------
+
+    def test_short_reply_appends_one_pr_block_before_report_link(self):
+        pr = "https://github.com/o/r/pull/1"
+        out = format_planka_summary(
+            "All good.", [], "http://r/pr", "DONE", pr_links=[pr]
+        )
+        self.assertIn("🔗 **Pull requests**", out)
+        self.assertIn(f"- {pr}", out)
+        self.assertEqual(out.count("🔗 **Pull requests**"), 1)
+        self.assertLess(
+            out.index("🔗 **Pull requests**"),
+            out.index("[📊 Open Report](http://r/pr)"),
+        )
+
+    def test_long_report_keeps_every_pr_url_untruncated(self):
+        links = [
+            "https://github.enterprise.example.com/very/long/org/repo/pull/123",
+            "https://github.com/o/r/pull/2",
+            "https://github.com/o/r/pull/3",
+        ]
+        out = format_planka_summary(
+            _long_reply(), [], "http://r/long", "DONE", pr_links=links
+        )
+        for url in links:
+            self.assertIn(url, out)
+        self.assertEqual(out.count("🔗 **Pull requests**"), 1)
+        self.assertIn("Open Full Report & Review Actions", out)
+
+    def test_question_summary_includes_pr_block_before_answer_link(self):
+        pr = "https://github.enterprise.example.com/org/repo/pull/7"
+        out = format_planka_summary(
+            "## TL;DR\nNeed a decision.\n",
+            _questions(1),
+            "http://r/q",
+            "NEEDS_INPUT",
+            pr_links=[pr],
+        )
+        self.assertIn("🔗 **Pull requests**", out)
+        self.assertIn(pr, out)
+        self.assertLess(
+            out.index("🔗 **Pull requests**"),
+            out.index("Answer 1 question"),
+        )
+
+    def test_followups_render_compactly_without_routing_change(self):
+        out = format_planka_summary(
+            "## TL;DR\nDone.\n",
+            [],
+            "http://r/f",
+            "DONE",
+            followups=["Rotate the deploy key", {"text": "Backfill the index"}],
+        )
+        self.assertIn("**Follow-ups**", out)
+        self.assertIn("- Rotate the deploy key", out)
+        self.assertIn("- Backfill the index", out)
+        self.assertIn("[📊 Open Report](http://r/f)", out)
+
+    def test_duplicate_pr_links_render_once(self):
+        pr = "https://github.com/o/r/pull/5"
+        out = format_planka_summary(
+            "All good.", [], "http://r/dup", "DONE", pr_links=[pr, pr]
+        )
+        self.assertEqual(out.count(pr), 1)
+
+    def test_unsafe_pr_links_are_rejected(self):
+        good = "https://github.com/o/r/pull/9"
+        out = format_planka_summary(
+            "All good.",
+            [],
+            "http://r/safe",
+            "DONE",
+            pr_links=[
+                "javascript:alert(1)",
+                "file:///etc/passwd",
+                "//evil.example/x",
+                {"url": "data:text/html,<b>x</b>"},
+                good,
+            ],
+        )
+        self.assertNotIn("javascript:", out)
+        self.assertNotIn("file://", out)
+        self.assertNotIn("evil.example", out)
+        self.assertNotIn("data:text/html", out)
+        self.assertIn(good, out)
+
+    def test_empty_extras_leave_the_summary_unchanged(self):
+        out = format_planka_summary(
+            "All good.", [], "http://r/none", "DONE", pr_links=(), followups=()
+        )
+        self.assertEqual(out, "All good.\n\n[📊 Open Report](http://r/none)")
+
 
 class QaReplyTests(unittest.TestCase):
     def setUp(self):

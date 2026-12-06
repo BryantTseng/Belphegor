@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-from kb_agent import prompt_build, run_events, runtime, workspace
+from kb_agent import agent_output, prompt_build, run_events, runtime, workspace
 import prompts  # noqa: E402
 from providers import Label, Task  # noqa: E402
 
@@ -162,24 +162,83 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
             "your provider's subagent/task tool",
         )
 
-    def test_system_prompt_delivers_ecc_routing_to_opencode(self):
+    def test_system_prompt_includes_skill_routing_for_phase(self):
         task = Task(id="31", title="T", labels=[Label(id="l1", title="direct")])
-        pack = SimpleNamespace(
-            version="9.9.9",
-            skills=[SimpleNamespace(name="tdd-workflow")],
-            agents={},
-            instructions="",
-        )
+        pack = SimpleNamespace(version="9.9.9", skills=[])
         with (
-            mock.patch.object(bridge.ecc, "enabled", return_value=True),
-            mock.patch.object(bridge.ecc, "resolve", return_value=pack),
+            mock.patch.object(prompt_build.skills_pack, "enabled", return_value=True),
+            mock.patch.object(prompt_build.skills_pack, "resolve", return_value=pack),
+            mock.patch.object(
+                prompt_build.skills_pack,
+                "prompt_block",
+                return_value="## Skills pack 9.9.9\nplan-phase routing",
+            ) as prompt_block,
             mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
         ):
-            text = bridge.system_prompt(task, [], self.root, orchestrator=False)
-        self.assertIn("## ECC harness pack 9.9.9", text)
-        self.assertIn("tdd-workflow", text)
-        self.assertIn("`subagent` tool", text)
-        self.assertNotIn("`task` tool", text)
+            text = bridge.system_prompt(
+                task, [], self.root, orchestrator=False, plan_only=True
+            )
+        self.assertIn("## Skills pack 9.9.9", text)
+        self.assertIn("plan-phase routing", text)
+        prompt_block.assert_called_once_with(pack, "opencode", "plan")
+
+    def test_system_prompt_skills_off_has_no_skill_block_or_paths(self):
+        task = Task(id="33", title="T", labels=[Label(id="l1", title="direct")])
+        with (
+            mock.patch.dict(runtime.ENV, {"KB_SKILLS": "off"}),
+            mock.patch.object(
+                runtime, "AGENT", SimpleNamespace(name="opencode"), create=True
+            ),
+        ):
+            text = bridge.system_prompt(
+                task, [], self.root, orchestrator=False, phase="plan"
+            )
+        self.assertTrue(text)
+        self.assertNotIn("## Skills", text)
+        self.assertNotIn("kb-investigation", text)
+        self.assertNotIn("skills/kb-", text)
+        self.assertIn("STATUS: NEEDS_INPUT", text)
+
+    def test_phase_preload_is_inlined_once_per_system_prompt(self):
+        task = Task(id="34", title="T", labels=[Label(id="l1", title="direct")])
+        with mock.patch.object(
+            runtime, "AGENT", SimpleNamespace(name="opencode"), create=True
+        ):
+            fresh = bridge.system_prompt(
+                task, [], self.root, orchestrator=False, phase="plan"
+            )
+            # A resume run rebuilds the system prompt; the preloaded skill body
+            # must still be inlined exactly once, not appended again.
+            resume = bridge.system_prompt(
+                task, [], self.root, orchestrator=False, phase="plan"
+            )
+        for text in (fresh, resume):
+            self.assertEqual(text.count("### Already loaded: kb-investigation"), 1)
+            self.assertEqual(
+                text.count("Use this skill before proposing a plan"), 1
+            )
+            self.assertNotIn("Planning, unfamiliar repo, tracing code", text)
+        # Resume sends only new comments; it must not re-append the skill body.
+        combined = resume + "\n\n" + bridge.build_task_prompt(
+            task, ["new comment"], resume=True
+        )
+        self.assertEqual(
+            combined.count("### Already loaded: kb-investigation"), 1
+        )
+
+    def test_system_prompt_defaults_skill_phase_to_implement(self):
+        task = Task(id="32", title="T", labels=[Label(id="l1", title="direct")])
+        pack = SimpleNamespace(version="9.9.9", skills=[])
+        with (
+            mock.patch.object(prompt_build.skills_pack, "enabled", return_value=True),
+            mock.patch.object(prompt_build.skills_pack, "resolve", return_value=pack),
+            mock.patch.object(
+                prompt_build.skills_pack, "prompt_block", return_value="SKILLS"
+            ) as prompt_block,
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
+        ):
+            bridge.system_prompt(task, [], self.root, orchestrator=False)
+        prompt_block.assert_called_once_with(pack, "opencode", "implement")
 
     def test_prompt_contracts_document_exact_requirements(self):
         status = prompts.get_unit("system.status").default
@@ -334,27 +393,26 @@ class PreviewTests(unittest.TestCase):
         board.get_comments.assert_not_called()
 
 
-class EccSkillsFooterTests(unittest.TestCase):
+class SkillsFooterTests(unittest.TestCase):
     def test_footer_reports_none_and_used_skills(self):
-        empty = bridge.ecc_skills_footer([])
-        self.assertIn("ECC skills used: none", empty)
-        self.assertTrue(empty.startswith("\n\n"))
-
-        used = bridge.ecc_skills_footer(["a", "b"])
-        self.assertIn("ECC skills used: a, b", used)
-        self.assertTrue(used.startswith("\n\n"))
-
-    def test_filter_ecc_skills_used_drops_non_pack_skills(self):
-        pack = SimpleNamespace(
-            skills=[SimpleNamespace(name="a"), SimpleNamespace(name="b")]
-        )
+        self.assertEqual(agent_output.skills_footer([]), "\n\n*Skills used: none*")
         self.assertEqual(
-            bridge.filter_ecc_skills_used(
+            agent_output.skills_footer(["a", "b"]), "\n\n*Skills used: a, b*"
+        )
+
+    def test_filter_skills_used_keeps_only_pack_skills(self):
+        pack = SimpleNamespace(names=lambda: ["a", "b"])
+        self.assertEqual(
+            agent_output.filter_skills_used(
                 ["a", "kb-agent", "b", "diagram-design", "a"], pack
             ),
             ["a", "b"],
         )
-        self.assertEqual(bridge.filter_ecc_skills_used(["a"], None), [])
+        self.assertEqual(agent_output.filter_skills_used(["a"], None), [])
+
+    def test_filter_skills_used_supports_legacy_skills_attribute(self):
+        pack = SimpleNamespace(skills=[SimpleNamespace(name="a"), SimpleNamespace(name="b")])
+        self.assertEqual(agent_output.filter_skills_used(["b", "c"], pack), ["b"])
 
 
 if __name__ == "__main__":

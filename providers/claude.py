@@ -32,6 +32,7 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
+import skills_pack
 from providers import (
     AgentProvider,
     AgentResult,
@@ -315,27 +316,13 @@ def _claude_project_slug(path_str: str) -> str:
     return path_str.replace("/", "-")
 
 
-def resolve_skills_dir(env: dict[str, str]) -> Path | None:
-    """Locate the skills directory to expose to the containerized agent.
-
-    Resolution order:
-      1. `KB_SKILLS_DIR` when it points at a real directory (use a merged
-         directory if you need dotfiles shared skills plus the board CLI);
-      2. this repo's own `skills/` directory (one level above `providers/`),
-         so containerized Claude always gets `scripts/kb-agent.py`;
-      3. `~/workspace/dotfiles/skills/shared` when that shared checkout exists;
-      4. None.
-    """
+def _skills_override(env: dict[str, str]) -> Path | None:
+    """Return an explicit `KB_SKILLS_DIR` override, when it points at a real directory."""
     cand = env.get("KB_SKILLS_DIR")
-    if cand:
-        p = Path(cand).expanduser()
-        if p.is_dir():
-            return p
-    repo_skills = Path(__file__).resolve().parents[1] / "skills"
-    if repo_skills.is_dir():
-        return repo_skills
-    dotfiles_shared = Path.home() / "workspace" / "dotfiles" / "skills" / "shared"
-    return dotfiles_shared if dotfiles_shared.is_dir() else None
+    if not cand:
+        return None
+    path = Path(cand).expanduser()
+    return path if path.is_dir() else None
 
 
 class ClaudeAgent(AgentProvider):
@@ -416,15 +403,10 @@ class ClaudeAgent(AgentProvider):
         )
 
     def _agents_json(self) -> str:
+        # Only the bridge-owned read-only reviewer lives here now: the core
+        # skills pack is projected through the mounted skills directory, and
+        # host skills are out of scope.
         agents: dict[str, dict] = {}
-        try:
-            import ecc
-
-            pack = ecc.resolve(self.config_env)
-            if pack is not None:
-                agents.update(ecc.claude_agents(pack))
-        except Exception:  # noqa: BLE001 - ECC must never break a task
-            log.warning("Claude: failed to apply ECC agents; continuing without them", exc_info=True)
         spec = {
             "description": "Independent read-only reviewer for diffs and test results",
             "prompt": "Review the supplied diff and test evidence. Report findings in severity order with file and line references. Do not modify files or run shell commands.",
@@ -672,20 +654,23 @@ class ClaudeAgent(AgentProvider):
 
         # Shared skills must be mounted *after* the state_dir mount so the nested
         # bind (state_dir:/home/agent/.claude then skills:/home/agent/.claude/skills)
-        # lands inside the mounted config dir instead of being shadowed.
+        # lands inside the mounted config dir instead of being shadowed. The
+        # first-party core pack is a single read-only bind; `KB_SKILLS_DIR` is an
+        # explicit override only (host skills are otherwise out of scope).
         skills_mounts: list[str] = []
-        skills_dir = resolve_skills_dir({**self.base_env, **env_extra})
-        try:
-            import ecc
-
-            pack = ecc.resolve(self.config_env)
-            if pack is not None:
-                skills_dir = ecc.merged_skills_dir(pack, skills_dir, env=self.config_env)
-        except Exception:  # noqa: BLE001 - ECC must never break a task
-            log.warning(
-                "Claude: failed to prepare ECC skills; continuing without them",
-                exc_info=True,
-            )
+        skills_dir = None
+        if skills_pack.enabled(self.config_env):
+            skills_dir = _skills_override({**self.base_env, **env_extra})
+            if skills_dir is None:
+                try:
+                    pack = skills_pack.resolve(self.config_env)
+                    if pack is not None:
+                        skills_dir = skills_pack.skills_dir(pack)
+                except Exception:  # noqa: BLE001 - the skill pack must never break a task
+                    log.warning(
+                        "Claude: failed to resolve skills pack; continuing without it",
+                        exc_info=True,
+                    )
         if skills_dir is not None:
             skills_mounts = ["-v", f"{skills_dir}:/home/agent/.claude/skills:ro"]
 
@@ -767,7 +752,9 @@ class ClaudeAgent(AgentProvider):
         procs: set,
         on_subtask: Callable[[str, str, bool], None] | None = None,
         model_override: str | None = None,
+        phase: str | None = None,
     ) -> AgentResult:
+        # `phase` only affects prompt pre-loading; the skills mount is static.
         sid = session_id or str(uuid.uuid4())
         if not resume and on_session_id:
             on_session_id(sid)
@@ -1015,7 +1002,7 @@ class ClaudeAgent(AgentProvider):
     def extract_skills_used(
         self, session_id: str, log_dir: Path, task_id: str | None = None
     ) -> list[str]:
-        """Return ECC skill ids loaded via Claude's `Skill` tool across all transcripts."""
+        """Return skill ids loaded via Claude's `Skill` tool across all transcripts."""
         files = self._transcript_files(session_id, log_dir, task_id=task_id)
         seen_files: set[Path] = set()
         for f in files:

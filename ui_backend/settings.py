@@ -22,7 +22,6 @@ from settings_schema import (
 )
 
 _ALLOWED_ACCESS_TOOLS = {"gh", "azure", "aws", "aws-elevated"}
-_ECC_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
@@ -102,18 +101,6 @@ def _validate_setting_value(setting: Setting, sval: str) -> str:
     # schema default restores that default instead of persisting "".
     if kind in ("text", "path", "url") and not sval and setting.default:
         return setting.default
-
-    if key == "KB_ECC_VERSION":
-        if not _ECC_VERSION_RE.match(sval):
-            raise ValueError(
-                "KB_ECC_VERSION must start with a letter/digit and contain only "
-                "letters, digits, dots, underscores, or dashes"
-            )
-        return sval
-    if key == "KB_ECC_SHA256":
-        if sval and not _SHA256_RE.match(sval):
-            raise ValueError("KB_ECC_SHA256 must be empty or 64 hexadecimal characters")
-        return sval
 
     if kind == "select":
         lowered = sval.lower()

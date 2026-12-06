@@ -416,8 +416,13 @@ class AgentProvider(ABC):
         procs: set,
         on_subtask: Callable[[str, str, bool], None] | None = None,
         model_override: str | None = None,
+        phase: str | None = None,
     ) -> AgentResult:
-        """Run one agent turn on `task` inside `cwd`."""
+        """Run one agent turn on `task` inside `cwd`.
+
+        `phase` (plan/implement/review) selects the prompt-preloaded skill;
+        providers keep that skill out of any advertised skill paths.
+        """
 
     @abstractmethod
     def run_audit(
@@ -442,7 +447,7 @@ class AgentProvider(ABC):
     def extract_skills_used(
         self, session_id: str, log_dir: Path, task_id: str | None = None
     ) -> list[str]:
-        """Return ECC skill ids loaded during the session (best effort, never raises)."""
+        """Return core-skill ids loaded during the session (best effort, never raises)."""
         return []
 
     def extract_subagent_audits(

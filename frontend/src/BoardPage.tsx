@@ -43,6 +43,7 @@ import {
 import { isSyntheticLabel, selectableLabels } from "./labels";
 import { useBoardPan, useHashCardId } from "./hooks";
 import {
+  buildNeedsByBoard,
   cardRef,
   isActiveHighLevel,
   isNeedsActionColumn,
@@ -159,6 +160,11 @@ export function BoardPage() {
     }
     return ids;
   }, [board, effectiveBoardId, livenessQueries]);
+
+  const needsByBoard = useMemo(
+    () => buildNeedsByBoard([board, ...livenessQueries.map((query) => query.data)]),
+    [board, livenessQueries],
+  );
 
   const selectBoard = (id: string) => {
     if (id !== effectiveBoardId) setCardHash(null);
@@ -625,6 +631,7 @@ export function BoardPage() {
         activeBoardId={effectiveBoardId}
         activeBoardCardCount={board ? counts.total : undefined}
         liveBoardIds={liveBoardIds}
+        needsByBoard={needsByBoard}
         statusFilter={statusFilter}
         totalCount={counts.total}
         activeCount={counts.active}

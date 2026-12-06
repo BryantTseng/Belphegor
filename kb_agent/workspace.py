@@ -14,8 +14,7 @@ from pathlib import Path
 
 from providers import Task
 
-from kb_agent import runtime, task_model
-from kb_agent.agent_output import PR_URL_RE
+from kb_agent import pr_links, runtime, task_model
 
 
 log = logging.getLogger("bridge")
@@ -435,45 +434,112 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def branch_pr_urls(cwd: Path, branch: str) -> list[str]:
-    """PR URLs for `branch` (any state), as seen by the host's `gh` CLI."""
-    if not branch:
-        return []
-    try:
-        res = subprocess.run(
-            ["gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url", "-q", ".[].url"],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        log.warning("gh pr list for %s failed in %s", branch, cwd, exc_info=True)
-        return []
-    if res.returncode != 0:
-        log.info("gh pr list for %s exited %d: %s", branch, res.returncode, res.stderr.strip()[:200])
-        return []
-    return [u for u in res.stdout.split() if PR_URL_RE.fullmatch(u)]
+def branch_pr_links(
+    cwd: Path,
+    branch: str,
+    *,
+    repo: str | None = None,
+    limit: int = pr_links.GH_LIMIT,
+    env: dict[str, str] | None = None,
+) -> list[dict]:
+    """PR link dicts for `branch` (any state), as seen by the host's `gh` CLI."""
+    links, errors = pr_links.list_branch_prs(cwd, branch, repo=repo, limit=limit, env=env)
+    for error in errors:
+        log.info("PR lookup for %s in %s failed: %s", branch, cwd, error)
+    return links
 
 
-def announce_pr_links(task_id: str, targets: list[tuple[Path, str]]) -> None:
-    """Post one card comment per PR opened on the run's branches, skipping PRs already announced."""
-    urls = list(dict.fromkeys(u for cwd, branch in targets for u in branch_pr_urls(cwd, branch)))
-    if not urls:
-        return
+def branch_pr_urls(
+    cwd: Path,
+    branch: str,
+    *,
+    repo: str | None = None,
+    limit: int = pr_links.GH_LIMIT,
+    env: dict[str, str] | None = None,
+) -> list[str]:
+    """Compatibility wrapper returning just the PR URLs for `branch`."""
+    return [link["url"] for link in branch_pr_links(cwd, branch, repo=repo, limit=limit, env=env)]
+
+
+def _canonical_pr_urls(comments: list) -> set[str]:
+    """URLs already announced via canonical `🔗 Pull request:` comments."""
+    urls: set[str] = set()
+    for comment in comments:
+        body = getattr(comment, "body_raw", "") or getattr(comment, "body_text", "") or ""
+        for match in pr_links.CANONICAL_PR_COMMENT_RE.finditer(body):
+            normalized = pr_links.normalize_pr_url(match.group(1))
+            if normalized:
+                urls.add(normalized)
+    return urls
+
+
+def announce_pr_links(
+    task_id: str,
+    targets: list[tuple],
+    *,
+    links: list[dict] | None = None,
+    repo: str | None = None,
+    env: dict[str, str] | None = None,
+) -> list[str]:
+    """Post one card comment per new PR, deduped by exact normalized URL only.
+
+    ``targets`` entries are ``(cwd, branch)`` or ``(cwd, branch, repo)``.  Pass
+    ``links`` to announce already-collected link dicts instead of re-querying
+    ``gh``.  Deduplication trusts only persisted links and canonical
+    ``🔗 Pull request:`` comments — bare PR URLs mentioned in prose never
+    suppress an announcement.  Returns the URLs that were posted; failures are
+    logged and left unannounced so a later call retries them.
+    """
+    discovered = pr_links.merge_links(links or [])
+    if not discovered:
+        for target in targets or []:
+            cwd, branch = target[0], target[1]
+            target_repo = target[2] if len(target) > 2 else repo
+            discovered.extend(branch_pr_links(cwd, branch, repo=target_repo, env=env))
+        discovered = pr_links.merge_links(discovered)
+    if not discovered:
+        return []
+
+    persisted = pr_links.load_pr_links(task_id)
     try:
-        known = set(PR_URL_RE.findall("\n".join(c.body_raw or c.body_text for c in runtime.BOARD.get_comments(task_id))))
+        comments = runtime.BOARD.get_comments(task_id)
     except Exception:
         log.warning("task %s: reading comments for PR links failed", task_id, exc_info=True)
-        return
-    for url in urls:
+        try:
+            pr_links.save_pr_links(task_id, discovered)
+        except Exception:
+            log.warning("task %s: saving PR links failed", task_id, exc_info=True)
+        return []
+
+    known = _canonical_pr_urls(comments)
+    known.update(
+        url
+        for link in persisted
+        if link.get("announced", True)
+        for url in [pr_links.normalize_pr_url(str(link.get("url") or ""))]
+        if url
+    )
+
+    posted: list[str] = []
+    for link in discovered:
+        url = link["url"]
         if url in known:
             continue
         try:
             runtime.BOARD.post_comment(task_id, f"🔗 Pull request: {url}")
-            log.info("task %s: announced PR %s", task_id, url)
         except Exception:
             log.warning("task %s: posting PR link failed", task_id, exc_info=True)
+            continue
+        link["announced"] = True
+        known.add(url)
+        posted.append(url)
+        log.info("task %s: announced PR %s", task_id, url)
+
+    try:
+        pr_links.save_pr_links(task_id, discovered)
+    except Exception:
+        log.warning("task %s: saving PR links failed", task_id, exc_info=True)
+    return posted
 
 
 def ensure_repo(cwd: Path) -> None:

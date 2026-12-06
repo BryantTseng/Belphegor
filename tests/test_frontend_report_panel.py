@@ -22,6 +22,7 @@ REPORT_PANEL = ROOT / "frontend" / "src" / "components" / "ReportPanel.tsx"
 CARD_DRAWER = ROOT / "frontend" / "src" / "CardDrawer.tsx"
 UTILS = ROOT / "frontend" / "src" / "utils.ts"
 API = ROOT / "frontend" / "src" / "api.ts"
+TYPES = ROOT / "frontend" / "src" / "types.ts"
 
 
 def _normalized(body: str) -> str:
@@ -83,6 +84,27 @@ class TestReportPanelSource(unittest.TestCase):
         source = API.read_text(encoding="utf-8")
         for symbol in ("getReportSummary", "getReport", "submitReport", "reportSummary"):
             self.assertIn(symbol, source, f"api.ts is missing {symbol}")
+
+    def test_panel_renders_pr_links_and_followups(self) -> None:
+        source = REPORT_PANEL.read_text(encoding="utf-8")
+        self.assertIn("pr_links", source)
+        self.assertIn("followups", source)
+        self.assertIn("Pull requests", source)
+        self.assertIn("Follow-ups", source)
+        # Existing safe-href helper, no dangerouslySetInnerHTML for links.
+        self.assertIn("safeUrl", source)
+        self.assertNotIn("dangerouslySetInnerHTML", source)
+
+    def test_panel_surfaces_pr_sync_errors(self) -> None:
+        source = REPORT_PANEL.read_text(encoding="utf-8")
+        self.assertIn("pr_sync", source)
+        self.assertIn("last_error", source)
+
+    def test_types_expose_pr_link_and_report_fields(self) -> None:
+        source = TYPES.read_text(encoding="utf-8")
+        self.assertIn("interface PrLink", source)
+        for field in ("pr_links?", "pr_sync?", "followups?"):
+            self.assertIn(field, source, f"types.ts is missing {field}")
 
 
 class TestDrawerReportButton(unittest.TestCase):

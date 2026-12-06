@@ -32,7 +32,8 @@ Operational notes for AI agents (`agy`, `claudecode`, etc.) working in this repo
 - **Orchestrator fan-out contract (applies to every card):** the orchestrator partitions work with one writer per file (shared/hot files reserved for a dedicated integrator child), runs 2–4 parallel children only when workstreams are independent (3+ files or 2+ modules, at least two independent workstreams), gates the combined diff through one aggregated read-only `reviewer` pass before reporting, and never edits files itself.
 - `agent/Dockerfile`: Debian bookworm-slim image for containerized Claude Code runs (`claude`, `gh`, `aws`, `az>=2.70`, `uv`, `git`, `ripgrep`, `nodejs`, optional gitignored `ca-bundle.pem`).
 - `swiftbar/kb-agent.30s.py`: Optional macOS SwiftBar menu-bar plugin.
-- `skills/kb-agent/`: The agent-facing `SKILL.md` and bundled `scripts/kb-agent.py` board CLI (installed by `install.sh`, formerly `skills/shared/kanban-bridge`).
+- `skills_pack.py`: Repo-owned core skills pack in `skills/` (`kb-agent`, `kb-investigation`, `kb-verification`, `kb-diagram`; versioned by `skills/VERSION`). `KB_SKILLS` (default on) is the single switch. `prompt_block()` injects a compact skill router plus the phase-preloaded skill (`plan` → `kb-investigation`, `implement`/`review` → `kb-verification`; preloaded skills are excluded from the advertised list), and providers project the pack without copying it: OpenCode gets skill paths via `opencode_config`, `agy` gets `.agents` symlinks via `materialize_agy`, and Claude mounts the repo `skills/` dir once. Architecture/flow work defaults to diagrams (`kb-diagram`).
+- `skills/kb-agent/`: The agent-facing board `SKILL.md` and bundled `scripts/kb-agent.py` board CLI (installed by `install.sh`), part of the in-tree core pack.
 - `tui/`: Optional read-only Rust terminal UI (`cargo run --release` in `tui/`).
 
 ## Native Board (`/kanban`)
