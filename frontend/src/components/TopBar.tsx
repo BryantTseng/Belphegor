@@ -17,6 +17,8 @@ interface Props {
   onStatusFilterChange: (filter: CardStatusFilter) => void;
   canCreate: boolean;
   refreshing: boolean;
+  soundOn: boolean;
+  onToggleSound: () => void;
   onNewCard: () => void;
   onRefresh: () => void;
   onOpenSidebar: () => void;
@@ -76,6 +78,49 @@ function IconRefresh() {
   );
 }
 
+function IconBell() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+      <path
+        d="M8 2a3.25 3.25 0 0 0-3.25 3.25c0 2.4-.7 3.6-1.5 4.4h9.5c-.8-.8-1.5-2-1.5-4.4A3.25 3.25 0 0 0 8 2Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M6.6 12a1.5 1.5 0 0 0 2.8 0"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function IconBellOff() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+      <path
+        d="M8 2a3.25 3.25 0 0 0-3.25 3.25c0 2.4-.7 3.6-1.5 4.4h9.5c-.8-.8-1.5-2-1.5-4.4A3.25 3.25 0 0 0 8 2Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M6.6 12a1.5 1.5 0 0 0 2.8 0"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+      />
+      <path d="M2.5 2.5 13.5 13.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function IconMenu() {
   return (
     <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false">
@@ -106,6 +151,8 @@ export function TopBar({
   onStatusFilterChange,
   canCreate,
   refreshing,
+  soundOn,
+  onToggleSound,
   onNewCard,
   onRefresh,
   onOpenSidebar,
@@ -204,6 +251,21 @@ export function TopBar({
               ))}
             </select>
           </label>
+
+          <button
+            type="button"
+            className={`kb-btn kb-btn-icon kb-sound-toggle${soundOn ? " kb-sound-on" : ""}`}
+            onClick={onToggleSound}
+            aria-pressed={soundOn}
+            aria-label={soundOn ? "Mute need-action sound" : "Unmute need-action sound"}
+            title={
+              soundOn
+                ? "Need-action sound: on (click to mute)"
+                : "Need-action sound: off (click to unmute)"
+            }
+          >
+            {soundOn ? <IconBell /> : <IconBellOff />}
+          </button>
 
           <button
             type="button"
