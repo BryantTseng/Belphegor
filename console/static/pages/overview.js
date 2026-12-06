@@ -17,9 +17,9 @@ Console.onStatus(function (data) {
   const renderPricing = () => {
     const pricing = data.pricing || {};
     const modelFields = {
-      opencode: "KB_OPENCODE_MODEL",
-      agy: "KB_AGY_MODEL",
-      claude: "KB_CLAUDE_MODEL",
+      opencode: "BELPHEGOR_OPENCODE_MODEL",
+      agy: "BELPHEGOR_AGY_MODEL",
+      claude: "BELPHEGOR_CLAUDE_MODEL",
     };
     const configured = pricing.configured || {};
     const firstModel = (field) => {

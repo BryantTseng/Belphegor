@@ -35,13 +35,13 @@ def write_env(path: Path, text: str) -> None:
 
 
 SAMPLE_ENV = (
-    "KB_MAX_CONCURRENT=3\n"
-    "KB_REQUIRE_INTAKE=true\n"
-    "KB_TOOLS=gh, azure\n"
+    "BELPHEGOR_MAX_CONCURRENT=3\n"
+    "BELPHEGOR_REQUIRE_INTAKE=true\n"
+    "BELPHEGOR_TOOLS=gh, azure\n"
     "OPENROUTER_API_KEY=sk-test-secret\n"
-    "KB_PUBLIC_URL=http://example:8787\n"
+    "BELPHEGOR_PUBLIC_URL=http://example:8787\n"
     "PLANKA_URL=http://example:8787/board\n"
-    "KB_ENV_FILE=~/.config/kb-agent/env\n"
+    "BELPHEGOR_ENV_FILE=~/.config/kb-agent/env\n"
     "NOT_A_SETTING=legacy value\n"
 )
 
@@ -76,8 +76,8 @@ class TestMigrate(unittest.TestCase):
             self.assertEqual(data["extra"]["NOT_A_SETTING"], "legacy value")
             self.assertEqual(flat["PLANKA_URL"], "http://example:8787/board")
             self.assertNotIn('PLANKA_URL =', text)
-            self.assertNotIn('KB_ENV_FILE =', text)
-            self.assertNotIn("KB_ENV_FILE", data.get("extra", {}))
+            self.assertNotIn('BELPHEGOR_ENV_FILE =', text)
+            self.assertNotIn("BELPHEGOR_ENV_FILE", data.get("extra", {}))
 
             backup = Path(result["env_backup"])
             self.assertTrue(backup.is_file())
@@ -85,6 +85,30 @@ class TestMigrate(unittest.TestCase):
             self.assertEqual(mode_of(backup), 0o600)
             self.assertEqual(backup.read_bytes(), original)
             self.assertEqual(env.read_bytes(), original)
+
+    def test_legacy_kb_env_keys_migrate_to_toml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = root / "env"
+            output = root / "config.toml"
+            write_env(
+                env,
+                "KB_MAX_CONCURRENT=3\n"
+                "KB_REQUIRE_INTAKE=true\n"
+                "KB_TOOLS=gh, azure\n"
+                "KB_PUBLIC_URL=http://example:8787\n",
+            )
+
+            result = migrate(env, output)
+
+            self.assertTrue(result["changed"])
+            data = tomllib.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(data["runtime"]["max_concurrent"], 3)
+            self.assertIs(data["runtime"]["require_intake"], True)
+            self.assertEqual(data["tools"]["enabled"], ["gh", "azure"])
+            self.assertEqual(
+                data["runtime"]["public_url"], "http://example:8787"
+            )
 
     def test_idempotent_second_run_does_not_write_or_back_up(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -211,7 +235,7 @@ class TestMigrate(unittest.TestCase):
             text = env.read_text(encoding="utf-8")
             values = config.load_env_file(env)
             self.assertTrue(text.startswith("# generated from config.toml; do not edit"))
-            self.assertEqual(values["KB_MAX_CONCURRENT"], "3")
+            self.assertEqual(values["BELPHEGOR_MAX_CONCURRENT"], "3")
             self.assertEqual(values["OPENROUTER_API_KEY"], "sk-test-secret")
             self.assertEqual(result["shim"], str(env))
             self.assertIsNotNone(result["env_backup"])
@@ -224,7 +248,7 @@ class TestMigrate(unittest.TestCase):
                 "PLANKA_ADMIN_USERNAME": "adminuser",
                 "PLANKA_ADMIN_PASSWORD": "admin-password",
                 "PLANKA_URL": "http://example:8787/board",
-                "KB_ENV_FILE": "~/.config/kb-agent/env",
+                "BELPHEGOR_ENV_FILE": "~/.config/kb-agent/env",
             }
         )
         self.assertEqual(data["board"]["planka_admin_email"], "admin@example.com")
@@ -234,7 +258,7 @@ class TestMigrate(unittest.TestCase):
             data["secrets"]["planka_admin_password"], "admin-password"
         )
         self.assertNotIn("PLANKA_URL", data.get("board", {}))
-        self.assertNotIn("KB_ENV_FILE", data.get("extra", {}))
+        self.assertNotIn("BELPHEGOR_ENV_FILE", data.get("extra", {}))
         self.assertNotIn("planka_admin_email", data.get("secrets", {}))
 
     def test_planka_admin_setup_keys_migrate_and_round_trip(self):
@@ -248,7 +272,7 @@ class TestMigrate(unittest.TestCase):
                 "PLANKA_ADMIN_NAME=Admin Person\n"
                 "PLANKA_ADMIN_USERNAME=adminuser\n"
                 "PLANKA_ADMIN_PASSWORD=admin-password\n"
-                "KB_PUBLIC_URL=http://example:8787\n"
+                "BELPHEGOR_PUBLIC_URL=http://example:8787\n"
                 "PLANKA_URL=http://example:8787/board\n",
             )
 
@@ -331,7 +355,7 @@ class TestToEnv(unittest.TestCase):
             write_env(env, SAMPLE_ENV)
             migrate(env, output)
 
-            write_env(env, "KB_MAX_CONCURRENT=99\n")
+            write_env(env, "BELPHEGOR_MAX_CONCURRENT=99\n")
             old = env.read_bytes()
 
             result = to_env(output, env)
@@ -340,7 +364,7 @@ class TestToEnv(unittest.TestCase):
             values = config.load_env_file(env)
             backup = Path(result["backup"])
             self.assertTrue(text.startswith("# generated from config.toml; do not edit"))
-            self.assertEqual(values["KB_MAX_CONCURRENT"], "3")
+            self.assertEqual(values["BELPHEGOR_MAX_CONCURRENT"], "3")
             self.assertEqual(values["OPENROUTER_API_KEY"], "sk-test-secret")
             self.assertEqual(values["NOT_A_SETTING"], "legacy value")
             self.assertEqual(mode_of(env), 0o600)

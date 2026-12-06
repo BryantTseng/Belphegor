@@ -1,5 +1,5 @@
-# Image for one Claude Code kanban agent run (`KB_AGENT_PROVIDER=claude`,
-# `KB_CLAUDE_MODE=docker`). The bridge starts a fresh container per run with only
+# Image for one Belphegor Claude Code run (`BELPHEGOR_AGENT_PROVIDER=claude`,
+# `BELPHEGOR_CLAUDE_MODE=docker`). The bridge starts a fresh container per run with only
 # the task directory (`/work` or worktree path) and that task's Claude state mounted.
 FROM debian:bookworm-slim
 

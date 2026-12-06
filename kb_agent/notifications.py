@@ -10,7 +10,7 @@ from providers import Task
 
 from kb_agent import runtime
 
-NOTIFY_MODE = runtime.ENV.get("KB_NOTIFY", "auto").strip().lower()
+NOTIFY_MODE = runtime.ENV.get("BELPHEGOR_NOTIFY", "auto").strip().lower()
 
 
 def notifications_enabled() -> bool:

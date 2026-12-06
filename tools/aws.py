@@ -31,7 +31,7 @@ class AwsTool(AccessTool):
 
     def _load_readonly_profiles(self) -> list[str]:
         if not self.have_ap:
-            return [p.strip() for p in self.env.get("KB_AWS_READONLY_PROFILES", "").split(",") if p.strip()]
+            return [p.strip() for p in self.env.get("BELPHEGOR_AWS_READONLY_PROFILES", "").split(",") if p.strip()]
         try:
             out = subprocess.run(
                 [self.ap, "list", "--readonly"],

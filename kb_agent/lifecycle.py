@@ -197,7 +197,7 @@ def sync_late_pr_links(tasks: list[Task], *, interval: int | None = None) -> dic
     """Throttled pickup of late/manual PRs for active cards (never raises).
 
     ``interval`` overrides ``pr_links.PR_SYNC_INTERVAL`` /
-    ``KB_PR_SYNC_INTERVAL`` when an integrator needs to tune cadence.
+    ``BELPHEGOR_PR_SYNC_INTERVAL`` when an integrator needs to tune cadence.
     """
     try:
         return pr_links.sync_stale_pr_links(

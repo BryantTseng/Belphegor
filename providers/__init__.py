@@ -1,4 +1,4 @@
-"""Pluggable provider interfaces for kb-agent.
+"""Pluggable provider interfaces for Belphegor.
 
 Adding a new board (e.g. Trello, Linear, GitHub Projects):
   1. Create `providers/<name>.py` implementing `BoardProvider`.

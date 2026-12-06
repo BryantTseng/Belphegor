@@ -1,4 +1,4 @@
-"""Session-log inspection helpers for the kb-agent Web UI."""
+"""Session-log inspection helpers for the Belphegor Web UI."""
 
 from __future__ import annotations
 

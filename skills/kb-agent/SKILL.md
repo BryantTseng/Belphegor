@@ -2,18 +2,18 @@
 name: kb-agent
 description: >-
   Operate, inspect, debug, modify, and back up the Planka v2 <-> headless agent
-  kanban board (local or remote) and the local kb-agent service (default install
+  kanban board (local or remote) and the local Belphegor service (default install
   at `~/workspace/kb-agent/`; adjust if installed elsewhere). Supports Agy,
-  Claude Code, and OpenCode (`KB_AGENT_PROVIDER=agy|claude|opencode`). Trigger
+  Claude Code, and OpenCode (`BELPHEGOR_AGENT_PROVIDER=agy|claude|opencode`). Trigger
   whenever listing/creating/moving/
-  commenting on kanban cards, checking board or kb-agent status, managing the
-  kb-agent systemd service, inspecting kanban task directories, or adding
+  commenting on kanban cards, checking board or Belphegor status, managing the
+  Belphegor systemd service, inspecting kanban task directories, or adding
   new board, agent, or access-tool providers (e.g. Trello, Linear, Claude, kubectl).
 ---
 
-# KB Agent (default install at `~/workspace/kb-agent/`; adjust if installed elsewhere)
+# Belphegor (default install at `~/workspace/kb-agent/`; adjust if installed elsewhere)
 
-**Planka v2** board (live WebSockets + PostgreSQL; may be hosted on this machine or remotely) bridged to headless **Agy (`agy --sandbox`)**, **Claude Code (`claude`)**, or **OpenCode** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`KB_AGENT_PROVIDER=agy|claude|opencode`).
+**Planka v2** board (live WebSockets + PostgreSQL; may be hosted on this machine or remotely) bridged to headless **Agy (`agy --sandbox`)**, **Claude Code (`claude`)**, or **OpenCode** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`BELPHEGOR_AGENT_PROVIDER=agy|claude|opencode`).
 
 ## Critical Safety Rules
 
@@ -21,7 +21,7 @@ description: >-
    - **Workspace mode:** existing repo (`--repo clerk` / `--repo dotfiles`) in **`--workspace worktree`** *(isolated branch, safe for parallel cards, the default)* or **`--workspace scratch`** *(standalone folder)*?
    - **Start now?** Attach **`--trigger`** (`agy`) immediately or leave unstarted in Backlog/To-Do?
    Every card is **`plan-first` + orchestrated** — the CLI always attaches both labels; explicit approval unlocks implementation without swapping labels. `direct` / `just-do-it` are retired: the flags are accepted only for compatibility and ignored (a warning is printed), so never present them as execution-mode choices.
-2. **Trigger label starts real runs:** Adding the configured trigger label (`KB_TRIGGER_LABEL`, e.g. `agy` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). Every card is `plan-first` + `orchestrator` and infers its workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
+2. **Trigger label starts real runs:** Adding the configured trigger label (`BELPHEGOR_TRIGGER_LABEL`, e.g. `agy` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). Every card is `plan-first` + `orchestrator` and infers its workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
 3. **Never touch session metadata:** Cards persist their conversation ID as an invisible Markdown comment `<!-- <provider>-session:<conversation-id> -->` (`agy-session` or `claude-session`) at the bottom of the card description. Never add, edit, or delete it manually (`scripts/kb-agent.py edit` preserves whichever marker exists automatically).
 4. **Never grant access or click approvals:** `access:*` labels (e.g. `access:gh`, `access:azure`, `access:aws:<profile>`, `access:aws-elevated:<profile>`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access`. Which items exist depends on the machine: only tools listed in `[tools] enabled` (or all available when empty) are offered (see **Access Tools** below).
 5. **Never print secrets:** `~/.config/kb-agent/config.toml` (the `[secrets]` section) and `~/.config/kb-agent/planka.env` hold tokens/secrets (`chmod 600`). Never echo or log their contents. A legacy `~/.config/kb-agent/env` is only a fallback.
@@ -95,7 +95,7 @@ $KB delete <card_id>
 | :---: | :--- | :--- |
 | 1 | Backlog | **Parked / drafts** — ignored by the bridge even with the trigger label until moved out (`[board] backlog_bucket`) |
 | 2 | To-Do | Ready to run; moves to **Queue** when every run slot is busy |
-| 3 | Queue | **Waiting for a free run slot** (`[runtime] max_concurrent` / `KB_MAX_CONCURRENT`); auto-moved onward when a slot frees (`[board] queue_bucket` / `KB_QUEUE_BUCKET`). On restart: queued audits return to Auditing, queued run/plan returns to To-Do, and an unmarked Queue card goes to Need Action for a re-drag. |
+| 3 | Queue | **Waiting for a free run slot** (`[runtime] max_concurrent` / `BELPHEGOR_MAX_CONCURRENT`); auto-moved onward when a slot frees (`[board] queue_bucket` / `BELPHEGOR_QUEUE_BUCKET`). On restart: queued audits return to Auditing, queued run/plan returns to To-Do, and an unmarked Queue card goes to Need Action for a re-drag. |
 | 4 | Planning | **Plan-first / orchestrator phase** — gather info, write the spec, ask clarifying questions; no production changes yet. Dragging a trigger-labeled card here enqueues a plan run (like Doing / Auditing / Need Action). |
 | 5 | Need Action | Question, approval, access request, `/setup`, or failure — **and** finished runs (`STATUS: DONE`) or clean audits awaiting user review |
 | 6 | Doing | Actively running the implementation (30s progress updates) |
@@ -107,7 +107,7 @@ $KB delete <card_id>
 
 - **Source of truth:** this repository, checked out at `~/workspace/kb-agent/` by default (adjust if installed elsewhere; the old `kanban-bridge` package now lives here).
 - **Task repos & worktrees:**
-  - Dedicated bridge repos dir: `~/workspace/kb-agent/repos/<name>` (auto-discovered via `KB_REPOS_ROOT`; keeps the user's personal `~/workspace` untouched).
+  - Dedicated bridge repos dir: `~/workspace/kb-agent/repos/<name>` (auto-discovered via `BELPHEGOR_REPOS_ROOT`; keeps the user's personal `~/workspace` untouched).
   - Scratch cards: `~/workspace/kanban-tasks/task-<id>-<slug>/`
   - Repo-backed cards (`repo:<name>` + `worktree`): isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on branch `kanban/<id-tail>-<slug>` with shared `CARGO_TARGET_DIR` (clean up after PR merge with `git -C ~/workspace/kb-agent/repos/<repo> worktree remove <path>`). Legacy `in-place` cards still run directly inside the repo.
 - **Plan-first workflow:** Every card runs **`plan-first` + `orchestrator`**; the **bridge** enforces both before each run and the agent never chooses plan vs implement. The agent explores the codebase and writes the spec/Q&A without touching production code; only an explicit approval command (`do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`) unlocks implementation. Approval is recorded in the run journal and does **not** swap any label — `plan-first` + `orchestrator` stay attached. Bare `ok` / `yes` / `approved` are Q&A answers, not approval, and the gate reads only the latest genuine user comment. `direct` / `just-do-it` are retired and ignored. The orchestrator never edits code itself and reports the task blocked (`NEEDS_INPUT`) if subagents fail.

@@ -228,7 +228,7 @@ class TestGitBuildMetadata(unittest.TestCase):
 
 class TestImportComposition(unittest.TestCase):
     def test_import_composes_metadata_at_import(self):
-        with mock.patch.dict(os.environ, {"KB_VERSION_BUILD": "on"}):
+        with mock.patch.dict(os.environ, {"BELPHEGOR_VERSION_BUILD": "on"}):
             with mock.patch.object(
                 version.subprocess,
                 "run",
@@ -249,7 +249,31 @@ class TestImportComposition(unittest.TestCase):
         self.assertEqual(module.VERSION, module.BASE_VERSION)
 
     def test_kill_switch_disables_metadata_at_import(self):
-        with mock.patch.dict(os.environ, {"KB_VERSION_BUILD": "off"}):
+        with mock.patch.dict(os.environ, {"BELPHEGOR_VERSION_BUILD": "off"}):
+            with mock.patch.object(
+                version.subprocess,
+                "run",
+                side_effect=AssertionError("git must not run when disabled"),
+            ):
+                module = _load_version_module()
+        self.assertEqual(module.VERSION, module.BASE_VERSION)
+
+    def test_legacy_kb_kill_switch_still_disables_metadata(self):
+        with mock.patch.dict(os.environ, {"KB_VERSION_BUILD": "off"}, clear=True):
+            with mock.patch.object(
+                version.subprocess,
+                "run",
+                side_effect=AssertionError("git must not run when disabled"),
+            ):
+                module = _load_version_module()
+        self.assertEqual(module.VERSION, module.BASE_VERSION)
+
+    def test_canonical_kill_switch_wins_over_legacy(self):
+        with mock.patch.dict(
+            os.environ,
+            {"BELPHEGOR_VERSION_BUILD": "off", "KB_VERSION_BUILD": "on"},
+            clear=True,
+        ):
             with mock.patch.object(
                 version.subprocess,
                 "run",

@@ -67,33 +67,33 @@ class TestEnvParser(unittest.TestCase):
 class TestTypeMapping(unittest.TestCase):
     def test_toml_types(self):
         expected = {
-            "KB_MAX_CONCURRENT": "number",
-            "KB_MODEL_CATALOG_TIMEOUT": "number",
-            "KB_REQUIRE_INTAKE": "bool",
-            "KB_TOOLS": "array",
-            "KB_OPENCODE_MODEL": "array",
-            "KB_MODEL_PRICING": "json-string",
-            "KB_PUBLIC_URL": "string",
+            "BELPHEGOR_MAX_CONCURRENT": "number",
+            "BELPHEGOR_MODEL_CATALOG_TIMEOUT": "number",
+            "BELPHEGOR_REQUIRE_INTAKE": "bool",
+            "BELPHEGOR_TOOLS": "array",
+            "BELPHEGOR_OPENCODE_MODEL": "array",
+            "BELPHEGOR_MODEL_PRICING": "json-string",
+            "BELPHEGOR_PUBLIC_URL": "string",
         }
         for key, kind in expected.items():
             with self.subTest(key=key):
                 self.assertEqual(schema.setting_toml_type(setting(key)), kind)
 
     def test_int_float_bool(self):
-        int_setting = setting("KB_MAX_CONCURRENT")
+        int_setting = setting("BELPHEGOR_MAX_CONCURRENT")
         self.assertEqual(schema.encode_setting_value(int_setting, "42"), 42)
         self.assertEqual(schema.decode_setting_value(int_setting, 42), "42")
         with self.assertRaises(ValueError):
             schema.encode_setting_value(int_setting, "nope")
 
-        float_setting = setting("KB_MODEL_CATALOG_TIMEOUT")
+        float_setting = setting("BELPHEGOR_MODEL_CATALOG_TIMEOUT")
         self.assertEqual(schema.encode_setting_value(float_setting, "10"), 10.0)
         self.assertEqual(schema.decode_setting_value(float_setting, 10.0), "10")
         self.assertEqual(schema.decode_setting_value(float_setting, 10.5), "10.5")
         with self.assertRaises(ValueError):
             schema.encode_setting_value(float_setting, "nope")
 
-        bool_setting = setting("KB_REQUIRE_INTAKE")
+        bool_setting = setting("BELPHEGOR_REQUIRE_INTAKE")
         for raw in ("1", "true", "YES", "on"):
             self.assertIs(schema.encode_setting_value(bool_setting, raw), True)
         for raw in ("0", "false", "NO", "off"):
@@ -104,18 +104,18 @@ class TestTypeMapping(unittest.TestCase):
         self.assertEqual(schema.decode_setting_value(bool_setting, False), "0")
 
     def test_arrays_and_json(self):
-        tools = setting("KB_TOOLS")
+        tools = setting("BELPHEGOR_TOOLS")
         native = schema.encode_setting_value(tools, "gh, azure,,aws")
         self.assertEqual(native, ["gh", "azure", "aws"])
         self.assertEqual(schema.decode_setting_value(tools, native), "gh,azure,aws")
 
-        models = setting("KB_OPENCODE_MODEL")
+        models = setting("BELPHEGOR_OPENCODE_MODEL")
         self.assertEqual(
             schema.encode_setting_value(models, "a,b"), ["a", "b"]
         )
         self.assertEqual(schema.decode_setting_value(models, ["a", "b"]), "a,b")
 
-        pricing = setting("KB_MODEL_PRICING")
+        pricing = setting("BELPHEGOR_MODEL_PRICING")
         raw = '{"model": [1, 2, 3, 4]}'
         self.assertEqual(schema.encode_setting_value(pricing, raw), raw)
         self.assertEqual(schema.decode_setting_value(pricing, raw), raw)
@@ -125,9 +125,9 @@ class TestSchemaMapping(unittest.TestCase):
     def test_derived_never_persisted(self):
         for key in (
             "PLANKA_URL",
-            "KB_ENV_FILE",
-            "KB_CONFIG_FILE",
-            "KB_APPROVAL_BASE",
+            "BELPHEGOR_ENV_FILE",
+            "BELPHEGOR_CONFIG_FILE",
+            "BELPHEGOR_APPROVAL_BASE",
         ):
             with self.subTest(key=key):
                 self.assertIsNone(schema.toml_section_for(key))
@@ -168,13 +168,13 @@ class TestSchemaMapping(unittest.TestCase):
     def test_overrides_and_mechanical_mapping(self):
         self.assertEqual(schema.toml_section_for("OPENROUTER_API_KEY"), "secrets")
         self.assertEqual(schema.toml_key_for("OPENROUTER_API_KEY"), "openrouter_api_key")
-        self.assertEqual(schema.toml_section_for("KB_TOOLS"), "tools")
-        self.assertEqual(schema.toml_key_for("KB_TOOLS"), "enabled")
-        self.assertEqual(schema.toml_section_for("KB_SKILLS"), "skills")
-        self.assertEqual(schema.toml_key_for("KB_SKILLS"), "skills")
-        self.assertEqual(schema.toml_section_for("KB_MAX_CONCURRENT"), "runtime")
-        self.assertEqual(schema.toml_key_for("KB_MAX_CONCURRENT"), "max_concurrent")
-        self.assertEqual(schema.toml_key_for("KB_AGY_EFFORT"), "agy_effort")
+        self.assertEqual(schema.toml_section_for("BELPHEGOR_TOOLS"), "tools")
+        self.assertEqual(schema.toml_key_for("BELPHEGOR_TOOLS"), "enabled")
+        self.assertEqual(schema.toml_section_for("BELPHEGOR_SKILLS"), "skills")
+        self.assertEqual(schema.toml_key_for("BELPHEGOR_SKILLS"), "skills")
+        self.assertEqual(schema.toml_section_for("BELPHEGOR_MAX_CONCURRENT"), "runtime")
+        self.assertEqual(schema.toml_key_for("BELPHEGOR_MAX_CONCURRENT"), "max_concurrent")
+        self.assertEqual(schema.toml_key_for("BELPHEGOR_AGY_EFFORT"), "agy_effort")
         self.assertEqual(schema.toml_key_for("SSL_CERT_FILE"), "ssl_cert_file")
         self.assertEqual(
             schema.toml_section_for("PLANKA_ADMIN_EMAIL"), "board"
@@ -188,7 +188,7 @@ class TestSchemaMapping(unittest.TestCase):
         )
         self.assertEqual(
             schema.env_key_for_toml("pricing", "catalog_timeout"),
-            "KB_MODEL_CATALOG_TIMEOUT",
+            "BELPHEGOR_MODEL_CATALOG_TIMEOUT",
         )
         self.assertIsNone(schema.env_key_for_toml("runtime", "not_a_key"))
 
@@ -232,14 +232,14 @@ class TestFlattenRender(unittest.TestCase):
 
         parsed = tomllib.loads(text)
         flat = config.flatten_config(parsed)
-        self.assertEqual(flat["KB_MAX_CONCURRENT"], "3")
-        self.assertEqual(flat["KB_REQUIRE_INTAKE"], "1")
-        self.assertEqual(flat["KB_PUBLIC_URL"], "http://example:8787/")
+        self.assertEqual(flat["BELPHEGOR_MAX_CONCURRENT"], "3")
+        self.assertEqual(flat["BELPHEGOR_REQUIRE_INTAKE"], "1")
+        self.assertEqual(flat["BELPHEGOR_PUBLIC_URL"], "http://example:8787/")
         self.assertEqual(flat["PLANKA_URL"], "http://example:8787/board")
-        self.assertEqual(flat["KB_OPENCODE_MODEL"], "a,b")
-        self.assertEqual(flat["KB_SKILLS"], "on")
-        self.assertEqual(flat["KB_MODEL_CATALOG_TIMEOUT"], "10.5")
-        self.assertEqual(flat["KB_MODEL_PRICING"], '{"m": [1, 2]}')
+        self.assertEqual(flat["BELPHEGOR_OPENCODE_MODEL"], "a,b")
+        self.assertEqual(flat["BELPHEGOR_SKILLS"], "on")
+        self.assertEqual(flat["BELPHEGOR_MODEL_CATALOG_TIMEOUT"], "10.5")
+        self.assertEqual(flat["BELPHEGOR_MODEL_PRICING"], '{"m": [1, 2]}')
         self.assertEqual(flat["PLANKA_ADMIN_EMAIL"], "admin@example.com")
         self.assertEqual(flat["PLANKA_ADMIN_NAME"], "Admin Person")
         self.assertEqual(flat["PLANKA_ADMIN_USERNAME"], "adminuser")
@@ -286,18 +286,18 @@ class TestLoadConfigEnv(unittest.TestCase):
             )
             result = config.load_config_env(
                 {
-                    "KB_CONFIG_FILE": str(cfg),
-                    "KB_ENV_FILE": str(env_file),
-                    "KB_MAX_CONCURRENT": "9",
-                    "KB_RUN_TIMEOUT": "77",
+                    "BELPHEGOR_CONFIG_FILE": str(cfg),
+                    "BELPHEGOR_ENV_FILE": str(env_file),
+                    "BELPHEGOR_MAX_CONCURRENT": "9",
+                    "BELPHEGOR_RUN_TIMEOUT": "77",
                     "UNRELATED": "x",
                 }
             )
-        self.assertEqual(result["KB_MAX_CONCURRENT"], "3")
-        self.assertEqual(result["KB_RUN_TIMEOUT"], "77")
+        self.assertEqual(result["BELPHEGOR_MAX_CONCURRENT"], "3")
+        self.assertEqual(result["BELPHEGOR_RUN_TIMEOUT"], "77")
         self.assertEqual(result["UNRELATED"], "x")
-        self.assertEqual(result["KB_CONFIG_FILE"], str(cfg))
-        self.assertEqual(result["KB_ENV_FILE"], str(env_file))
+        self.assertEqual(result["BELPHEGOR_CONFIG_FILE"], str(cfg))
+        self.assertEqual(result["BELPHEGOR_ENV_FILE"], str(env_file))
 
     def test_legacy_fallback_process_env_wins(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -305,30 +305,78 @@ class TestLoadConfigEnv(unittest.TestCase):
             cfg = root / "config.toml"
             env_file = root / "env"
             env_file.write_text(
-                "KB_PORT=1111\nKB_MAX_CONCURRENT=3\n", encoding="utf-8"
+                "BELPHEGOR_PORT=1111\nBELPHEGOR_MAX_CONCURRENT=3\n", encoding="utf-8"
             )
             result = config.load_config_env(
                 {
-                    "KB_CONFIG_FILE": str(cfg),
-                    "KB_ENV_FILE": str(env_file),
-                    "KB_PORT": "2222",
+                    "BELPHEGOR_CONFIG_FILE": str(cfg),
+                    "BELPHEGOR_ENV_FILE": str(env_file),
+                    "BELPHEGOR_PORT": "2222",
                 }
             )
-        self.assertEqual(result["KB_PORT"], "2222")
-        self.assertEqual(result["KB_MAX_CONCURRENT"], "3")
-        self.assertEqual(result["KB_CONFIG_FILE"], str(cfg))
+        self.assertEqual(result["BELPHEGOR_PORT"], "2222")
+        self.assertEqual(result["BELPHEGOR_MAX_CONCURRENT"], "3")
+        self.assertEqual(result["BELPHEGOR_CONFIG_FILE"], str(cfg))
 
-    def test_missing_config_is_not_an_error(self):
+    def test_legacy_kb_env_keys_still_resolve(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = config.load_config_env(
                 {
                     "KB_CONFIG_FILE": str(root / "missing.toml"),
                     "KB_ENV_FILE": str(root / "missing.env"),
+                    "KB_PORT": "2222",
                 }
             )
-        self.assertEqual(result["KB_CONFIG_FILE"], str(root / "missing.toml"))
-        self.assertEqual(result["KB_ENV_FILE"], str(root / "missing.env"))
+        self.assertEqual(result["BELPHEGOR_PORT"], "2222")
+        self.assertEqual(
+            result["BELPHEGOR_CONFIG_FILE"], str(root / "missing.toml")
+        )
+        self.assertEqual(result["BELPHEGOR_ENV_FILE"], str(root / "missing.env"))
+
+    def test_legacy_kb_env_file_keys_still_resolve(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_file = root / "env"
+            env_file.write_text(
+                "KB_PORT=1111\nKB_MAX_CONCURRENT=3\n", encoding="utf-8"
+            )
+            result = config.load_config_env(
+                {
+                    "KB_CONFIG_FILE": str(root / "missing.toml"),
+                    "KB_ENV_FILE": str(env_file),
+                }
+            )
+        self.assertEqual(result["BELPHEGOR_PORT"], "1111")
+        self.assertEqual(result["BELPHEGOR_MAX_CONCURRENT"], "3")
+
+    def test_canonical_env_key_wins_over_legacy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = config.load_config_env(
+                {
+                    "BELPHEGOR_CONFIG_FILE": str(root / "missing.toml"),
+                    "BELPHEGOR_ENV_FILE": str(root / "missing.env"),
+                    "BELPHEGOR_PORT": "3333",
+                    "KB_PORT": "2222",
+                    "BELPHEGOR_NOTIFY": "off",
+                    "KB_NOTIFY": "auto",
+                }
+            )
+        self.assertEqual(result["BELPHEGOR_PORT"], "3333")
+        self.assertEqual(result["BELPHEGOR_NOTIFY"], "off")
+
+    def test_missing_config_is_not_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = config.load_config_env(
+                {
+                    "BELPHEGOR_CONFIG_FILE": str(root / "missing.toml"),
+                    "BELPHEGOR_ENV_FILE": str(root / "missing.env"),
+                }
+            )
+        self.assertEqual(result["BELPHEGOR_CONFIG_FILE"], str(root / "missing.toml"))
+        self.assertEqual(result["BELPHEGOR_ENV_FILE"], str(root / "missing.env"))
 
     def test_invalid_toml_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -337,7 +385,7 @@ class TestLoadConfigEnv(unittest.TestCase):
             with self.assertRaises(config.ConfigError):
                 config.load_config_file(cfg)
             with self.assertRaises(config.ConfigError):
-                config.load_config_env({"KB_CONFIG_FILE": str(cfg)})
+                config.load_config_env({"BELPHEGOR_CONFIG_FILE": str(cfg)})
 
     def test_read_config_values_does_not_merge_environ(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -348,12 +396,12 @@ class TestLoadConfigEnv(unittest.TestCase):
                     {"config_version": 1, "runtime": {"max_concurrent": 2}}
                 ),
             )
-            with mock.patch.dict(os.environ, {"KB_MAX_CONCURRENT": "99"}):
+            with mock.patch.dict(os.environ, {"BELPHEGOR_MAX_CONCURRENT": "99"}):
                 values = config.read_config_values(cfg)
-        self.assertEqual(values["KB_MAX_CONCURRENT"], "2")
+        self.assertEqual(values["BELPHEGOR_MAX_CONCURRENT"], "2")
 
     def test_path_overrides(self):
-        custom = {"KB_CONFIG_FILE": "~/custom.toml", "KB_ENV_FILE": "~/custom.env"}
+        custom = {"BELPHEGOR_CONFIG_FILE": "~/custom.toml", "BELPHEGOR_ENV_FILE": "~/custom.env"}
         self.assertEqual(
             config.config_path(custom), Path("~/custom.toml").expanduser()
         )
@@ -390,13 +438,13 @@ class TestUpdateConfig(unittest.TestCase):
             os.chmod(path, 0o644)
 
             updated = config.update_config(
-                path, {"KB_MAX_CONCURRENT": "5", "KB_TOOLS": "gh,aws"}
+                path, {"BELPHEGOR_MAX_CONCURRENT": "5", "BELPHEGOR_TOOLS": "gh,aws"}
             )
 
             text = path.read_text(encoding="utf-8")
             parsed = tomllib.loads(text)
-            self.assertEqual(updated["KB_MAX_CONCURRENT"], "5")
-            self.assertEqual(updated["KB_TOOLS"], "gh,aws")
+            self.assertEqual(updated["BELPHEGOR_MAX_CONCURRENT"], "5")
+            self.assertEqual(updated["BELPHEGOR_TOOLS"], "gh,aws")
             self.assertIn("# top comment", text)
             self.assertIn("# keep me", text)
             self.assertIn("max_concurrent = 5  # inline note", text)
@@ -413,7 +461,7 @@ class TestUpdateConfig(unittest.TestCase):
                 "[runtime]\nmax_concurrent = 2\n\n[models]\nopencode = []\n",
                 encoding="utf-8",
             )
-            config.update_config(path, {"KB_RECONCILE_EVERY": "30"})
+            config.update_config(path, {"BELPHEGOR_RECONCILE_EVERY": "30"})
             parsed = tomllib.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(parsed["runtime"]["reconcile_every"], 30)
         self.assertEqual(parsed["runtime"]["max_concurrent"], 2)
@@ -422,13 +470,13 @@ class TestUpdateConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "nested" / "config.toml"
             with mock.patch.dict(
-                os.environ, {"KB_ENV_FILE": str(Path(tmp) / "missing-env")}
+                os.environ, {"BELPHEGOR_ENV_FILE": str(Path(tmp) / "missing-env")}
             ):
-                updated = config.update_config(path, {"KB_MAX_CONCURRENT": "4"})
+                updated = config.update_config(path, {"BELPHEGOR_MAX_CONCURRENT": "4"})
             self.assertTrue(path.is_file())
             self.assertEqual(mode_of(path), 0o600)
             parsed = tomllib.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(updated, {"KB_MAX_CONCURRENT": "4"})
+        self.assertEqual(updated, {"BELPHEGOR_MAX_CONCURRENT": "4"})
         self.assertEqual(parsed["config_version"], 1)
         self.assertEqual(parsed["runtime"]["max_concurrent"], 4)
         self.assertEqual(parsed["runtime"]["run_timeout"], 3600)
@@ -439,26 +487,26 @@ class TestUpdateConfig(unittest.TestCase):
             env_file = root / "env"
             config_file = root / "config.toml"
             env_file.write_text(
-                "KB_MAX_CONCURRENT=3\n"
-                "KB_RUN_TIMEOUT=123\n"
-                "KB_REQUIRE_INTAKE=yes\n"
-                "KB_TOOLS=gh, aws\n"
-                "KB_PUBLIC_URL=http://legacy:8787\n"
+                "BELPHEGOR_MAX_CONCURRENT=3\n"
+                "BELPHEGOR_RUN_TIMEOUT=123\n"
+                "BELPHEGOR_REQUIRE_INTAKE=yes\n"
+                "BELPHEGOR_TOOLS=gh, aws\n"
+                "BELPHEGOR_PUBLIC_URL=http://legacy:8787\n"
                 "PLANKA_URL=http://legacy:8787/board\n"
                 "PLANKA_ADMIN_EMAIL=admin@example.com\n"
                 "OPENROUTER_API_KEY=sk-legacy-secret\n"
                 "LEGACY_UNKNOWN=legacy value\n",
                 encoding="utf-8",
             )
-            with mock.patch.dict(os.environ, {"KB_ENV_FILE": str(env_file)}):
+            with mock.patch.dict(os.environ, {"BELPHEGOR_ENV_FILE": str(env_file)}):
                 updated = config.update_config(
-                    config_file, {"KB_MAX_CONCURRENT": "7"}
+                    config_file, {"BELPHEGOR_MAX_CONCURRENT": "7"}
                 )
             text = config_file.read_text(encoding="utf-8")
             parsed = tomllib.loads(text)
             file_mode = mode_of(config_file)
 
-        self.assertEqual(updated, {"KB_MAX_CONCURRENT": "7"})
+        self.assertEqual(updated, {"BELPHEGOR_MAX_CONCURRENT": "7"})
         self.assertEqual(parsed["config_version"], 1)
         self.assertEqual(parsed["runtime"]["max_concurrent"], 7)
         self.assertEqual(parsed["runtime"]["run_timeout"], 123)
@@ -473,10 +521,32 @@ class TestUpdateConfig(unittest.TestCase):
         self.assertNotIn('PLANKA_URL =', text)
         self.assertEqual(file_mode, 0o600)
 
+    def test_seed_legacy_alias_canonical_wins_regardless_of_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_file = root / "env"
+            config_file = root / "config.toml"
+            env_file.write_text(
+                # Canonical first, then legacy.
+                "BELPHEGOR_PORT=9999\n"
+                "KB_PORT=8888\n"
+                # Legacy first, then canonical.
+                "KB_MAX_CONCURRENT=2\n"
+                "BELPHEGOR_MAX_CONCURRENT=5\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"BELPHEGOR_ENV_FILE": str(env_file)}):
+                config.update_config(config_file, {"BELPHEGOR_RUN_TIMEOUT": "90"})
+            parsed = tomllib.loads(config_file.read_text(encoding="utf-8"))
+
+        self.assertEqual(parsed["runtime"]["port"], 9999)
+        self.assertEqual(parsed["runtime"]["max_concurrent"], 5)
+        self.assertEqual(parsed["runtime"]["run_timeout"], 90)
+
     def test_rejects_secret_derived_and_unknown(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.toml"
-            for key in ("OPENROUTER_API_KEY", "KB_ENV_FILE", "PLANKA_URL", "NOPE"):
+            for key in ("OPENROUTER_API_KEY", "BELPHEGOR_ENV_FILE", "PLANKA_URL", "NOPE"):
                 with self.subTest(key=key):
                     with self.assertRaises(ValueError):
                         config.update_config(path, {key: "x"})
@@ -484,7 +554,7 @@ class TestUpdateConfig(unittest.TestCase):
 
             path.write_text("[runtime]\nmax_concurrent = 2\n", encoding="utf-8")
             original = path.read_text(encoding="utf-8")
-            for key in ("OPENROUTER_API_KEY", "KB_ENV_FILE", "PLANKA_URL", "NOPE"):
+            for key in ("OPENROUTER_API_KEY", "BELPHEGOR_ENV_FILE", "PLANKA_URL", "NOPE"):
                 with self.subTest(key=key):
                     with self.assertRaises(ValueError):
                         config.update_config(path, {key: "x"})
@@ -572,7 +642,7 @@ class TestUpdateConfig(unittest.TestCase):
             path = Path(tmp) / "config.toml"
             with self.assertRaises(FileNotFoundError):
                 config.update_config(
-                    path, {"KB_MAX_CONCURRENT": "2"}, create_if_missing=False
+                    path, {"BELPHEGOR_MAX_CONCURRENT": "2"}, create_if_missing=False
                 )
             self.assertFalse(path.exists())
 
@@ -599,7 +669,7 @@ class TestExportEnv(unittest.TestCase):
             env_mode = mode_of(env_file)
         self.assertEqual(target, env_file)
         self.assertTrue(text.startswith("# generated from config.toml; do not edit"))
-        self.assertEqual(values["KB_MAX_CONCURRENT"], "3")
+        self.assertEqual(values["BELPHEGOR_MAX_CONCURRENT"], "3")
         self.assertEqual(values["OPENROUTER_API_KEY"], "sk-test")
         self.assertEqual(env_mode, 0o600)
 

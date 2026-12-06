@@ -5,12 +5,12 @@ Runs `opencode run --format json` in headless mode on the host:
     into `~/.local/share/kb-agent/logs/<session>.jsonl` for tamper-proof auditing.
   - Persists session IDs (`ses_...`) via `--session <id>` for multi-turn card conversations.
   - Supports any provider configured in OpenCode, e.g.
-    `KB_OPENCODE_MODEL=openrouter/<vendor>/<model>`. Provider credentials live in
+    `BELPHEGOR_OPENCODE_MODEL=openrouter/<vendor>/<model>`. Provider credentials live in
     OpenCode's own configuration, not in the bridge environment.
-  - `KB_ORCHESTRATOR_MODEL`, `KB_AUDITOR_MODEL`, `KB_WORKER_MODEL` and
-    `KB_REVIEWER_MODEL` pin the coordinator, auditor, built-in subagent and
-    read-only reviewer models independently (`KB_REVIEWER_MODEL` falls back to
-    `KB_WORKER_MODEL`).
+  - `BELPHEGOR_ORCHESTRATOR_MODEL`, `BELPHEGOR_AUDITOR_MODEL`, `BELPHEGOR_WORKER_MODEL` and
+    `BELPHEGOR_REVIEWER_MODEL` pin the coordinator, auditor, built-in subagent and
+    read-only reviewer models independently (`BELPHEGOR_REVIEWER_MODEL` falls back to
+    `BELPHEGOR_WORKER_MODEL`).
   - Uses `OPENCODE_CONFIG_CONTENT` to auto-allow tool execution headlessly in `run_task`,
     enforce strict read-only permissions (`edit`/`write`/`bash` denied) in `run_audit`, and
     merge the first-party core skills pack (`skills_pack`). Those env files only take effect
@@ -266,17 +266,17 @@ class OpenCodeAgent(AgentProvider):
             if env.get(key):
                 base[key] = env[key]
         opencode_bin = (
-            env.get("KB_OPENCODE_BIN")
+            env.get("BELPHEGOR_OPENCODE_BIN")
             or shutil.which("opencode")
             or "opencode"
         )
         agent = cls(
             opencode_bin=opencode_bin,
-            model=env.get("KB_OPENCODE_MODEL"),
-            agent_name=env.get("KB_OPENCODE_AGENT"),
-            auditor_model=env.get("KB_AUDITOR_MODEL"),
-            worker_model=env.get("KB_WORKER_MODEL"),
-            reviewer_model=env.get("KB_REVIEWER_MODEL"),
+            model=env.get("BELPHEGOR_OPENCODE_MODEL"),
+            agent_name=env.get("BELPHEGOR_OPENCODE_AGENT"),
+            auditor_model=env.get("BELPHEGOR_AUDITOR_MODEL"),
+            worker_model=env.get("BELPHEGOR_WORKER_MODEL"),
+            reviewer_model=env.get("BELPHEGOR_REVIEWER_MODEL"),
             base_env=base,
         )
         agent.config_env = dict(env)

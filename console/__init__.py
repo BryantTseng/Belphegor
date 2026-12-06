@@ -1,4 +1,4 @@
-"""Multi-page web console for kb-agent.
+"""Multi-page web console for Belphegor.
 
 This package replaces the former single embedded ``DASHBOARD_HTML`` string with a
 small multi-page site that shares one navigation shell, one stylesheet and one

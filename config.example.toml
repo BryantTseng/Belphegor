@@ -1,4 +1,4 @@
-# kb-agent configuration (the only file you edit).
+# Belphegor configuration (formerly kb-agent; the only file you edit).
 #
 # Copy this file to ~/.config/kb-agent/config.toml, then keep it private:
 #   chmod 700 ~/.config/kb-agent && chmod 600 ~/.config/kb-agent/config.toml

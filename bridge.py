@@ -2,12 +2,12 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Kanban bridge: work with headless AI coding sessions through a kanban board.
+"""Belphegor bridge (formerly kb-agent): work with headless AI coding sessions through a kanban board.
 
 Architecture:
 - Board layer is pluggable via `providers.BoardProvider` (Planka v2 now; Trello/Linear later).
 - Agent layer is pluggable via `providers.AgentProvider` (Agy with `--sandbox` now; Claude later).
-- A card labelled with `KB_TRIGGER_LABEL` (default `agy`) starts a session in
+- A card labelled with `BELPHEGOR_TRIGGER_LABEL` (default `agy`) starts a session in
   ~/workspace/kanban-tasks/task-<id>-<slug>/ (a git repo, one commit per run).
 - The session/conversation ID is persisted on the card (invisible description tag on Planka).
 - Your comments resume that session; replies are posted back as the bot user.

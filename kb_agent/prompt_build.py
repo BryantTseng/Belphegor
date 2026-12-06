@@ -129,7 +129,7 @@ def system_prompt(
                 "system.orchestrator",
                 {
                     "subagent_hint": subagent_tool_hint(
-                        agent_name, runtime.ENV.get("KB_REVIEWER_MODEL")
+                        agent_name, runtime.ENV.get("BELPHEGOR_REVIEWER_MODEL")
                     )
                 },
                 env=runtime.ENV,

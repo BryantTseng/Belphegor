@@ -102,7 +102,11 @@ def _state_root() -> Path:
 
         return Path(runtime.STATE_ROOT)
     except Exception:  # noqa: BLE001 - journal must work even while config loads
-        raw = os.environ.get("KB_STATE_ROOT") or "~/.local/share/kb-agent"
+        raw = (
+            os.environ.get("BELPHEGOR_STATE_ROOT")
+            or os.environ.get("KB_STATE_ROOT")
+            or "~/.local/share/kb-agent"
+        )
         return Path(raw).expanduser()
 
 

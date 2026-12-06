@@ -35,7 +35,7 @@ class TestPageRendering(unittest.TestCase):
             with self.subTest(page=name):
                 html = console.render(name)
                 self.assertTrue(html.startswith("<!doctype html>"))
-                self.assertIn("<title>KB Agent Console", html)
+                self.assertIn("<title>Belphegor Console", html)
                 self.assertIn('href="/static/console.css"', html)
                 self.assertIn('src="/static/common.js"', html)
                 # Shared nav links are present on every page.
@@ -76,7 +76,7 @@ class TestPageRendering(unittest.TestCase):
 class TestDashboardBackCompat(unittest.TestCase):
     def test_dashboard_html_importable_from_ui(self):
         self.assertTrue(DASHBOARD_HTML)
-        self.assertIn("KB Agent Console", DASHBOARD_HTML)
+        self.assertIn("Belphegor Console", DASHBOARD_HTML)
 
     def test_ui_dashboard_matches_console_overview(self):
         self.assertEqual(DASHBOARD_HTML, console.render("overview"))
@@ -185,14 +185,14 @@ class TestSettingsCombobox(unittest.TestCase):
 
     def test_settings_page_has_reviewer_model_field(self):
         html = console.render("settings")
-        self.assertIn("KB_REVIEWER_MODEL", html)
+        self.assertIn("BELPHEGOR_REVIEWER_MODEL", html)
         self.assertIn("Reviewer Subagent Model (read-only)", html)
-        self.assertNotIn("addFallback('KB_REVIEWER_MODEL')", html)
+        self.assertNotIn("addFallback('BELPHEGOR_REVIEWER_MODEL')", html)
         status, _content_type, js = resolve_static("/static/pages/settings.js")
         self.assertEqual(status, 200)
-        self.assertIn("KB_REVIEWER_MODEL", js)
+        self.assertIn("BELPHEGOR_REVIEWER_MODEL", js)
         self.assertIn(
-            'SINGLE_MODEL_FIELDS = new Set(["KB_WORKER_MODEL", "KB_REVIEWER_MODEL"])',
+            'SINGLE_MODEL_FIELDS = new Set(["BELPHEGOR_WORKER_MODEL", "BELPHEGOR_REVIEWER_MODEL"])',
             js,
         )
 
@@ -250,27 +250,27 @@ class TestSettingsPageCoverage(unittest.TestCase):
     def test_settings_page_has_representative_editable_keys(self):
         html = console.render("settings")
         for key in (
-            "KB_NOTIFY",
-            "KB_TOOLS",
-            "KB_AGENT_IMAGE",
-            "KB_SKILLS",
-            "KB_MODEL_PRICING",
-            "KB_REQUIRE_INTAKE",
-            "KB_MAX_ATTACHMENT_MB",
+            "BELPHEGOR_NOTIFY",
+            "BELPHEGOR_TOOLS",
+            "BELPHEGOR_AGENT_IMAGE",
+            "BELPHEGOR_SKILLS",
+            "BELPHEGOR_MODEL_PRICING",
+            "BELPHEGOR_REQUIRE_INTAKE",
+            "BELPHEGOR_MAX_ATTACHMENT_MB",
         ):
             with self.subTest(key=key):
                 self.assertIn(f'name="{key}"', html)
 
     def test_read_only_fields_have_no_name_attribute(self):
         html = console.render("settings")
-        match = re.search(r"<input[^>]*id=\"ro-KB_PORT\"[^>]*>", html)
+        match = re.search(r"<input[^>]*id=\"ro-BELPHEGOR_PORT\"[^>]*>", html)
         self.assertIsNotNone(match)
         self.assertNotIn("name=", match.group(0))
         self.assertIn('class="readonly-input"', match.group(0))
         self.assertIn("Edit config.toml shown above and restart to change.", html)
         # Board names and derived values use the same read-only pattern.
-        self.assertIn('id="ro-KB_TRIGGER_LABEL"', html)
-        self.assertIn('id="ro-KB_CONFIG_FILE"', html)
+        self.assertIn('id="ro-BELPHEGOR_TRIGGER_LABEL"', html)
+        self.assertIn('id="ro-BELPHEGOR_CONFIG_FILE"', html)
         self.assertIn('id="settings-config-path"', html)
         self.assertIn("~/.config/kb-agent/config.toml", html)
 
@@ -292,7 +292,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
         html = console.render("settings")
         self.assertIn('data-default="kb-agent:latest"', html)
         self.assertIn(
-            'id="stack-KB_OPENCODE_MODEL" '
+            'id="stack-BELPHEGOR_OPENCODE_MODEL" '
             'data-default="openrouter/anthropic/claude-haiku-5.5"',
             html,
         )

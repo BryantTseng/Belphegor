@@ -28,7 +28,7 @@ def session_id_is_compatible(provider: str, session_id: str) -> bool:
     """Session IDs belong to the provider that created them.
 
     OpenCode only accepts IDs starting with ``ses`` (e.g. ``ses_abc123``),
-    while Agy and Claude use UUIDs. After switching ``KB_AGENT_PROVIDER``,
+    while Agy and Claude use UUIDs. After switching ``BELPHEGOR_AGENT_PROVIDER``,
     a marker written by the old provider must be treated as *no session* so
     the new provider starts a fresh one and replaces the marker.
     """

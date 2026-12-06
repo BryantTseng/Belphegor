@@ -1,4 +1,4 @@
-"""Shared HTML document shell for the kb-agent console."""
+"""Shared HTML document shell for the Belphegor console."""
 
 from __future__ import annotations
 
@@ -37,14 +37,14 @@ def page(*, title: str, active: str, body: str, scripts: tuple[str, ...]) -> str
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>KB Agent Console · {title}</title>
+<title>Belphegor Console · {title}</title>
 <link rel="stylesheet" href="/static/console.css">
 </head>
 <body data-page="{active}">
 <div class="wrap">
   <header>
     <div class="header-main">
-      <h1>KB Agent Console <span id="version-pill" class="pill" title="kb-agent version">v{APP_VERSION}</span> <span id="status-pill" class="pill ok">Online</span></h1>
+      <h1>Belphegor Console <span id="version-pill" class="pill" title="Belphegor version">v{APP_VERSION}</span> <span id="status-pill" class="pill ok">Online</span></h1>
       <div class="hint" id="subtitle">Loading status...</div>
       <nav class="nav">{_nav_html(active)}</nav>
     </div>

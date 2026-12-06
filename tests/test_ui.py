@@ -95,8 +95,8 @@ class TestSettingsSchema(unittest.TestCase):
         )
         self.assertFalse(set(EDITABLE_SETTINGS_KEYS) & set(SECRET_SETTING_KEYS))
         self.assertFalse(set(EDITABLE_SETTINGS_KEYS) & set(READ_ONLY_SETTING_KEYS))
-        self.assertIn("KB_NOTIFY", EDITABLE_SETTINGS_KEYS)
-        self.assertIn("KB_PORT", READ_ONLY_SETTING_KEYS)
+        self.assertIn("BELPHEGOR_NOTIFY", EDITABLE_SETTINGS_KEYS)
+        self.assertIn("BELPHEGOR_PORT", READ_ONLY_SETTING_KEYS)
         self.assertIn("OPENROUTER_API_KEY", SECRET_SETTING_KEYS)
         self.assertEqual(len(SECRET_SETTINGS), len(SECRET_SETTING_KEYS))
         self.assertEqual(len(READ_ONLY_SETTINGS), len(READ_ONLY_SETTING_KEYS))
@@ -116,53 +116,53 @@ class TestSettingsSchema(unittest.TestCase):
         ):
             with self.subTest(raw=raw):
                 self.assertEqual(
-                    validate_settings_updates({"KB_REQUIRE_INTAKE": raw})["KB_REQUIRE_INTAKE"],
+                    validate_settings_updates({"BELPHEGOR_REQUIRE_INTAKE": raw})["BELPHEGOR_REQUIRE_INTAKE"],
                     expected,
                 )
         with self.assertRaises(ValueError):
-            validate_settings_updates({"KB_REQUIRE_INTAKE": "maybe"})
+            validate_settings_updates({"BELPHEGOR_REQUIRE_INTAKE": "maybe"})
 
     def test_int_and_float_bounds(self):
         self.assertEqual(
-            validate_settings_updates({"KB_MAX_CONCURRENT": "3"})["KB_MAX_CONCURRENT"], "3"
+            validate_settings_updates({"BELPHEGOR_MAX_CONCURRENT": "3"})["BELPHEGOR_MAX_CONCURRENT"], "3"
         )
         for key, value in (
-            ("KB_MAX_CONCURRENT", "0"),
-            ("KB_MAX_CONCURRENT", "17"),
-            ("KB_MAX_CONCURRENT", ""),
-            ("KB_RUN_TIMEOUT", "5"),
-            ("KB_RUN_TIMEOUT", "100000"),
-            ("KB_MODEL_CATALOG_TIMEOUT", "0.5"),
-            ("KB_MODEL_CATALOG_TIMEOUT", "61"),
-            ("KB_MODEL_CATALOG_TIMEOUT", "nan"),
+            ("BELPHEGOR_MAX_CONCURRENT", "0"),
+            ("BELPHEGOR_MAX_CONCURRENT", "17"),
+            ("BELPHEGOR_MAX_CONCURRENT", ""),
+            ("BELPHEGOR_RUN_TIMEOUT", "5"),
+            ("BELPHEGOR_RUN_TIMEOUT", "100000"),
+            ("BELPHEGOR_MODEL_CATALOG_TIMEOUT", "0.5"),
+            ("BELPHEGOR_MODEL_CATALOG_TIMEOUT", "61"),
+            ("BELPHEGOR_MODEL_CATALOG_TIMEOUT", "nan"),
         ):
             with self.subTest(key=key, value=value):
                 with self.assertRaises(ValueError):
                     validate_settings_updates({key: value})
         self.assertEqual(
-            validate_settings_updates({"KB_MODEL_CATALOG_TIMEOUT": "2.5"})[
-                "KB_MODEL_CATALOG_TIMEOUT"
+            validate_settings_updates({"BELPHEGOR_MODEL_CATALOG_TIMEOUT": "2.5"})[
+                "BELPHEGOR_MODEL_CATALOG_TIMEOUT"
             ],
             "2.5",
         )
 
     def test_url_path_and_json_validation(self):
         self.assertEqual(
-            validate_settings_updates({"KB_PRICING_URL": ""})["KB_PRICING_URL"],
+            validate_settings_updates({"BELPHEGOR_PRICING_URL": ""})["BELPHEGOR_PRICING_URL"],
             "https://openrouter.ai/api/v1/models",
         )
         self.assertEqual(
-            validate_settings_updates({"KB_PRICING_URL": "https://example.com/models"})[
-                "KB_PRICING_URL"
+            validate_settings_updates({"BELPHEGOR_PRICING_URL": "https://example.com/models"})[
+                "BELPHEGOR_PRICING_URL"
             ],
             "https://example.com/models",
         )
         self.assertEqual(
-            validate_settings_updates({"KB_PRICING_URL": "off"})["KB_PRICING_URL"],
+            validate_settings_updates({"BELPHEGOR_PRICING_URL": "off"})["BELPHEGOR_PRICING_URL"],
             "off",
         )
         with self.assertRaises(ValueError):
-            validate_settings_updates({"KB_PRICING_URL": "ftp://example.com"})
+            validate_settings_updates({"BELPHEGOR_PRICING_URL": "ftp://example.com"})
         self.assertEqual(
             validate_settings_updates({"SSL_CERT_FILE": "~/ca.pem"})["SSL_CERT_FILE"],
             "~/ca.pem",
@@ -170,16 +170,16 @@ class TestSettingsSchema(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_settings_updates({"SSL_CERT_FILE": "bad\x00path"})
         self.assertEqual(
-            validate_settings_updates({"KB_MODEL_PRICING": '{"a": [1, 2, 3, 4]}'})[
-                "KB_MODEL_PRICING"
+            validate_settings_updates({"BELPHEGOR_MODEL_PRICING": '{"a": [1, 2, 3, 4]}'})[
+                "BELPHEGOR_MODEL_PRICING"
             ],
             '{"a": [1, 2, 3, 4]}',
         )
         for key, value in (
-            ("KB_MODEL_PRICING", "not json"),
-            ("KB_MODEL_PRICING", '["a"]'),
-            ("KB_MODEL_PRICING", '{"a": [1]}'),
-            ("KB_MODEL_PRICING", '{"a": ["x", 2]}'),
+            ("BELPHEGOR_MODEL_PRICING", "not json"),
+            ("BELPHEGOR_MODEL_PRICING", '["a"]'),
+            ("BELPHEGOR_MODEL_PRICING", '{"a": [1]}'),
+            ("BELPHEGOR_MODEL_PRICING", '{"a": ["x", 2]}'),
             ("OPENCODE_CONFIG_CONTENT", '{"agent": {}}'),
         ):
             with self.subTest(key=key, value=value):
@@ -188,13 +188,13 @@ class TestSettingsSchema(unittest.TestCase):
 
     def test_empty_text_path_and_url_values_use_schema_defaults(self):
         cases = {
-            "KB_TASKS_ROOT": "~/workspace/kanban-tasks",
-            "KB_STATE_ROOT": "~/.local/share/kb-agent",
-            "KB_REPOS_ROOT": "~/workspace/kb-agent/repos",
-            "KB_AGENT_IMAGE": "kb-agent:latest",
-            "KB_PROMPTS_FILE": "~/.local/share/kb-agent/prompt-overrides.json",
-            "KB_OPENCODE_BIN": "opencode",
-            "KB_PRICING_URL": "https://openrouter.ai/api/v1/models",
+            "BELPHEGOR_TASKS_ROOT": "~/workspace/kanban-tasks",
+            "BELPHEGOR_STATE_ROOT": "~/.local/share/kb-agent",
+            "BELPHEGOR_REPOS_ROOT": "~/workspace/kb-agent/repos",
+            "BELPHEGOR_AGENT_IMAGE": "kb-agent:latest",
+            "BELPHEGOR_PROMPTS_FILE": "~/.local/share/kb-agent/prompt-overrides.json",
+            "BELPHEGOR_OPENCODE_BIN": "opencode",
+            "BELPHEGOR_PRICING_URL": "https://openrouter.ai/api/v1/models",
         }
         for key, expected in cases.items():
             with self.subTest(key=key):
@@ -213,53 +213,53 @@ class TestSettingsSchema(unittest.TestCase):
             "",
         )
         self.assertEqual(
-            validate_settings_updates({"KB_DOCKER_USER": ""})["KB_DOCKER_USER"], ""
+            validate_settings_updates({"BELPHEGOR_DOCKER_USER": ""})["BELPHEGOR_DOCKER_USER"], ""
         )
 
     def test_list_model_and_skills_validation(self):
         self.assertEqual(
-            validate_settings_updates({"KB_TOOLS": "gh, aws"})["KB_TOOLS"], "gh,aws"
+            validate_settings_updates({"BELPHEGOR_TOOLS": "gh, aws"})["BELPHEGOR_TOOLS"], "gh,aws"
         )
         with self.assertRaises(ValueError):
-            validate_settings_updates({"KB_TOOLS": "gh,kubectl"})
+            validate_settings_updates({"BELPHEGOR_TOOLS": "gh,kubectl"})
         self.assertEqual(
-            validate_settings_updates({"KB_REPOS": "extra=/tmp/x,other=~/y"})[
-                "KB_REPOS"
+            validate_settings_updates({"BELPHEGOR_REPOS": "extra=/tmp/x,other=~/y"})[
+                "BELPHEGOR_REPOS"
             ],
             "extra=/tmp/x,other=~/y",
         )
         for value in ("noequals", "=path", "name="):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
-                    validate_settings_updates({"KB_REPOS": value})
+                    validate_settings_updates({"BELPHEGOR_REPOS": value})
         self.assertEqual(
-            validate_settings_updates({"KB_WORKER_MODEL": "openrouter/x"})[
-                "KB_WORKER_MODEL"
+            validate_settings_updates({"BELPHEGOR_WORKER_MODEL": "openrouter/x"})[
+                "BELPHEGOR_WORKER_MODEL"
             ],
             "openrouter/x",
         )
         with self.assertRaises(ValueError):
-            validate_settings_updates({"KB_WORKER_MODEL": "a,b"})
+            validate_settings_updates({"BELPHEGOR_WORKER_MODEL": "a,b"})
         with self.assertRaises(ValueError):
-            validate_settings_updates({"KB_WORKER_MODEL": ""})
+            validate_settings_updates({"BELPHEGOR_WORKER_MODEL": ""})
         self.assertEqual(
-            validate_settings_updates({"KB_REVIEWER_MODEL": ""})["KB_REVIEWER_MODEL"], ""
+            validate_settings_updates({"BELPHEGOR_REVIEWER_MODEL": ""})["BELPHEGOR_REVIEWER_MODEL"], ""
         )
         self.assertEqual(
-            validate_settings_updates({"KB_SKILLS": "on"})["KB_SKILLS"], "on"
+            validate_settings_updates({"BELPHEGOR_SKILLS": "on"})["BELPHEGOR_SKILLS"], "on"
         )
         self.assertEqual(
-            validate_settings_updates({"KB_SKILLS": "OFF"})["KB_SKILLS"], "off"
+            validate_settings_updates({"BELPHEGOR_SKILLS": "OFF"})["BELPHEGOR_SKILLS"], "off"
         )
         with self.assertRaises(ValueError):
-            validate_settings_updates({"KB_SKILLS": "maybe"})
+            validate_settings_updates({"BELPHEGOR_SKILLS": "maybe"})
 
     def test_rejects_secret_readonly_and_unknown(self):
         for key in (
             "OPENROUTER_API_KEY",
             "OPENCODE_CONFIG_CONTENT",
-            "KB_PORT",
-            "KB_ENV_FILE",
+            "BELPHEGOR_PORT",
+            "BELPHEGOR_ENV_FILE",
             "NOT_A_SETTING",
         ):
             with self.subTest(key=key):
@@ -272,22 +272,22 @@ class TestSettingsSchema(unittest.TestCase):
             write_toml(
                 config_path,
                 {
-                    "KB_PORT": "9000",
+                    "BELPHEGOR_PORT": "9000",
                     "OPENROUTER_API_KEY": "super-secret",
                     "OPENCODE_CONFIG_CONTENT": '{"token":"config-secret"}',
-                    "KB_NOTIFY": "off",
+                    "BELPHEGOR_NOTIFY": "off",
                 },
             )
             values = read_settings_values(
-                config_path, {"KB_PUBLIC_URL": "http://host:1234"}
+                config_path, {"BELPHEGOR_PUBLIC_URL": "http://host:1234"}
             )
 
-        self.assertEqual(values["KB_PORT"], "9000")
-        self.assertEqual(values["KB_NOTIFY"], "off")
-        self.assertEqual(values["KB_CONFIG_FILE"], str(config_path))
-        self.assertEqual(values["KB_VERSION"], version.VERSION)
-        self.assertNotIn("KB_VERSION", EDITABLE_SETTINGS_KEYS)
-        self.assertEqual(values["KB_ENV_FILE"], str(config.legacy_env_path()))
+        self.assertEqual(values["BELPHEGOR_PORT"], "9000")
+        self.assertEqual(values["BELPHEGOR_NOTIFY"], "off")
+        self.assertEqual(values["BELPHEGOR_CONFIG_FILE"], str(config_path))
+        self.assertEqual(values["BELPHEGOR_VERSION"], version.VERSION)
+        self.assertNotIn("BELPHEGOR_VERSION", EDITABLE_SETTINGS_KEYS)
+        self.assertEqual(values["BELPHEGOR_ENV_FILE"], str(config.legacy_env_path()))
         self.assertEqual(values["PLANKA_URL"], "http://host:1234/board")
         self.assertNotIn("OPENROUTER_API_KEY", values)
         self.assertNotIn("OPENCODE_CONFIG_CONTENT", values)
@@ -298,7 +298,7 @@ class TestSettingsSchema(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config_path = Path(tmp) / "config.toml"
             values = read_settings_values(
-                config_path, {"KB_APPROVAL_BASE": "http://approval:5678"}
+                config_path, {"BELPHEGOR_APPROVAL_BASE": "http://approval:5678"}
             )
 
         self.assertEqual(values["PLANKA_URL"], "http://approval:5678/board")
@@ -309,17 +309,17 @@ class TestSettingsSchema(unittest.TestCase):
             write_toml(
                 config_path,
                 {
-                    "KB_BIND": "127.0.0.1",
-                    "KB_TOOLS": "gh, aws",
-                    "KB_REQUIRE_INTAKE": "0",
+                    "BELPHEGOR_BIND": "127.0.0.1",
+                    "BELPHEGOR_TOOLS": "gh, aws",
+                    "BELPHEGOR_REQUIRE_INTAKE": "0",
                 },
             )
             values = read_settings_values(config_path, {})
             raw = config_path.read_text(encoding="utf-8")
 
-        self.assertEqual(values["KB_BIND"], "127.0.0.1")
-        self.assertEqual(values["KB_TOOLS"], "gh,aws")
-        self.assertEqual(values["KB_REQUIRE_INTAKE"], "0")
+        self.assertEqual(values["BELPHEGOR_BIND"], "127.0.0.1")
+        self.assertEqual(values["BELPHEGOR_TOOLS"], "gh,aws")
+        self.assertEqual(values["BELPHEGOR_REQUIRE_INTAKE"], "0")
         self.assertIn("require_intake = false", raw)
         self.assertIn("enabled = [", raw)
 
@@ -353,12 +353,12 @@ class TestSettingsSchema(unittest.TestCase):
                     "OPENCODE_CONFIG_CONTENT": '{"token":"config-secret"}',
                 },
             )
-            meta = get_settings_meta(config_path, {"KB_NOTIFY": "off"})
+            meta = get_settings_meta(config_path, {"BELPHEGOR_NOTIFY": "off"})
 
         self.assertEqual(meta["config_path"], str(config_path))
         self.assertEqual(meta["env_path"], str(config.legacy_env_path()))
-        self.assertEqual(meta["values"]["KB_NOTIFY"], "off")
-        self.assertIn("KB_PORT", meta["values"])
+        self.assertEqual(meta["values"]["BELPHEGOR_NOTIFY"], "off")
+        self.assertIn("BELPHEGOR_PORT", meta["values"])
         self.assertNotIn("OPENROUTER_API_KEY", meta["values"])
         self.assertNotIn("OPENCODE_CONFIG_CONTENT", meta["values"])
         self.assertNotIn("config-secret", str(meta))
@@ -371,10 +371,10 @@ class TestSettingsSchema(unittest.TestCase):
             config_path = Path(tmp) / "config.toml"
             write_toml(config_path, {"PLANKA_API_KEY": "secret"})
             updates = {
-                "KB_NOTIFY": "off",
-                "KB_TOOLS": "gh,aws",
-                "KB_REPOS": "extra=/tmp/x",
-                "KB_MODEL_PRICING": '{"m":[1,2,3,4]}',
+                "BELPHEGOR_NOTIFY": "off",
+                "BELPHEGOR_TOOLS": "gh,aws",
+                "BELPHEGOR_REPOS": "extra=/tmp/x",
+                "BELPHEGOR_MODEL_PRICING": '{"m":[1,2,3,4]}',
             }
             update_config_file(config_path, updates)
             read_back = read_editable_settings(config_path, {})
@@ -400,23 +400,23 @@ class TestUiEnvSettings(unittest.TestCase):
                 {
                     "PLANKA_API_KEY": "super-secret-planka",
                     "OPENROUTER_API_KEY": "sk-or-secret",
-                    "KB_AGENT_PROVIDER": "agy",
-                    "KB_OPENCODE_MODEL": "openrouter/anthropic/claude-haiku-5.5",
+                    "BELPHEGOR_AGENT_PROVIDER": "agy",
+                    "BELPHEGOR_OPENCODE_MODEL": "openrouter/anthropic/claude-haiku-5.5",
                 },
             )
 
             updated = update_config_file(
                 config_path,
                 {
-                    "KB_AGENT_PROVIDER": "opencode",
-                    "KB_OPENCODE_MODEL": "openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
-                    "KB_MAX_CONCURRENT": "3",
-                    "KB_REVIEWER_MODEL": "openrouter/x/reviewer",
+                    "BELPHEGOR_AGENT_PROVIDER": "opencode",
+                    "BELPHEGOR_OPENCODE_MODEL": "openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
+                    "BELPHEGOR_MAX_CONCURRENT": "3",
+                    "BELPHEGOR_REVIEWER_MODEL": "openrouter/x/reviewer",
                 },
             )
-            self.assertEqual(updated["KB_AGENT_PROVIDER"], "opencode")
-            self.assertEqual(updated["KB_MAX_CONCURRENT"], "3")
-            self.assertEqual(updated["KB_REVIEWER_MODEL"], "openrouter/x/reviewer")
+            self.assertEqual(updated["BELPHEGOR_AGENT_PROVIDER"], "opencode")
+            self.assertEqual(updated["BELPHEGOR_MAX_CONCURRENT"], "3")
+            self.assertEqual(updated["BELPHEGOR_REVIEWER_MODEL"], "openrouter/x/reviewer")
 
             raw = config_path.read_text(encoding="utf-8")
             self.assertIn("[secrets]", raw)
@@ -434,12 +434,12 @@ class TestUiEnvSettings(unittest.TestCase):
             self.assertEqual(mode, 0o600)
 
             read_back = read_editable_settings(config_path, {})
-            self.assertEqual(read_back["KB_AGENT_PROVIDER"], "opencode")
+            self.assertEqual(read_back["BELPHEGOR_AGENT_PROVIDER"], "opencode")
             self.assertEqual(
-                read_back["KB_OPENCODE_MODEL"],
+                read_back["BELPHEGOR_OPENCODE_MODEL"],
                 "openrouter/google/gemini-2.5-flash,openrouter/anthropic/claude-haiku-5.5",
             )
-            self.assertEqual(read_back["KB_REVIEWER_MODEL"], "openrouter/x/reviewer")
+            self.assertEqual(read_back["BELPHEGOR_REVIEWER_MODEL"], "openrouter/x/reviewer")
             self.assertNotIn("PLANKA_API_KEY", read_back)
             self.assertNotIn("OPENROUTER_API_KEY", read_back)
 
@@ -449,11 +449,11 @@ class TestUiEnvSettings(unittest.TestCase):
             with self.assertRaises(ValueError):
                 update_config_file(config_path, {"OPENROUTER_API_KEY": "hack"})
             with self.assertRaises(ValueError):
-                update_config_file(config_path, {"KB_AGENT_PROVIDER": "unknown"})
+                update_config_file(config_path, {"BELPHEGOR_AGENT_PROVIDER": "unknown"})
             with self.assertRaises(ValueError):
-                update_config_file(config_path, {"KB_MAX_CONCURRENT": "0"})
+                update_config_file(config_path, {"BELPHEGOR_MAX_CONCURRENT": "0"})
             with self.assertRaises(ValueError):
-                update_config_file(config_path, {"KB_RUN_TIMEOUT": "5"})
+                update_config_file(config_path, {"BELPHEGOR_RUN_TIMEOUT": "5"})
 
 
 class TestUiLogsAndPricing(unittest.TestCase):
@@ -482,23 +482,23 @@ class TestUiLogsAndPricing(unittest.TestCase):
             "claude-haiku-5.5": (0.1e-6, 0.5e-6, 0.0, 0.0),
         }
         settings = {
-            "KB_OPENCODE_MODEL": "openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
-            "KB_REVIEWER_MODEL": "openrouter/anthropic/claude-haiku-5.5",
+            "BELPHEGOR_OPENCODE_MODEL": "openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
+            "BELPHEGOR_REVIEWER_MODEL": "openrouter/anthropic/claude-haiku-5.5",
         }
         with tempfile.TemporaryDirectory() as tmp:
-            env = {"KB_STATE_ROOT": tmp}
+            env = {"BELPHEGOR_STATE_ROOT": tmp}
             with mock.patch("ui_backend.pricing._load_openrouter_pricing", return_value=fake_table):
                 overview = get_pricing_overview(env, settings)
                 models = list_pricing_models(env, query="gemini")
 
         self.assertNotIn("openrouter_key_configured", overview)
         self.assertEqual(overview["cached_models_count"], 2)
-        items = overview["configured"]["KB_OPENCODE_MODEL"]
+        items = overview["configured"]["BELPHEGOR_OPENCODE_MODEL"]
         self.assertEqual(len(items), 2)
         self.assertEqual(items[0]["input_per_m"], 0.3)
         self.assertEqual(items[0]["output_per_m"], 2.5)
         self.assertEqual(items[1]["input_per_m"], 0.1)
-        reviewer_items = overview["configured"]["KB_REVIEWER_MODEL"]
+        reviewer_items = overview["configured"]["BELPHEGOR_REVIEWER_MODEL"]
         self.assertEqual(len(reviewer_items), 1)
         self.assertEqual(reviewer_items[0]["input_per_m"], 0.1)
         self.assertEqual(reviewer_items[0]["output_per_m"], 0.5)
@@ -511,13 +511,13 @@ class TestUiLogsAndPricing(unittest.TestCase):
             "deepseek-v4.1-flash": (0.1e-6, 0.2e-6, 0.0, 0.0),
         }
         with mock.patch("ui_backend.pricing._load_openrouter_pricing", return_value=fake_table):
-            models = list_pricing_models({"KB_PRICING_URL": "off"})
+            models = list_pricing_models({"BELPHEGOR_PRICING_URL": "off"})
 
         self.assertEqual([m["openrouter_id"] for m in models], ["openrouter/deepseek/deepseek-v4.1-flash"])
 
     def test_pricing_overview_without_key_or_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": "off"}
+            env = {"BELPHEGOR_STATE_ROOT": tmp, "BELPHEGOR_PRICING_URL": "off"}
             with mock.patch("providers.pricing._pricing_mem_cache", None):
                 overview = get_pricing_overview(env, {})
 
@@ -529,7 +529,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
 
     def test_pricing_overview_stale_cache_uses_fetched_at(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": "off"}
+            env = {"BELPHEGOR_STATE_ROOT": tmp, "BELPHEGOR_PRICING_URL": "off"}
             cache_file = Path(tmp) / "openrouter-pricing-cache.json"
             fetched_at = int(time.time()) - 100_000
             cache_file.write_text(
@@ -557,7 +557,7 @@ class TestUiLogsAndPricing(unittest.TestCase):
 
     def test_pricing_overview_mtime_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = {"KB_STATE_ROOT": tmp, "KB_PRICING_URL": "off"}
+            env = {"BELPHEGOR_STATE_ROOT": tmp, "BELPHEGOR_PRICING_URL": "off"}
             cache_file = Path(tmp) / "openrouter-pricing-cache.json"
             cache_file.write_text(
                 json.dumps(
@@ -579,9 +579,9 @@ class TestUiLogsAndPricing(unittest.TestCase):
     def test_pricing_overview_ttl_boundary_is_stale(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = {
-                "KB_STATE_ROOT": tmp,
-                "KB_PRICING_URL": "off",
-                "KB_PRICING_CACHE_TTL": "100",
+                "BELPHEGOR_STATE_ROOT": tmp,
+                "BELPHEGOR_PRICING_URL": "off",
+                "BELPHEGOR_PRICING_CACHE_TTL": "100",
             }
             cache_file = Path(tmp) / "openrouter-pricing-cache.json"
             cache_file.write_text(
@@ -603,9 +603,9 @@ class TestUiLogsAndPricing(unittest.TestCase):
     def test_pricing_overview_invalid_ttl_uses_default(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = {
-                "KB_STATE_ROOT": tmp,
-                "KB_PRICING_URL": "off",
-                "KB_PRICING_CACHE_TTL": "not-a-number",
+                "BELPHEGOR_STATE_ROOT": tmp,
+                "BELPHEGOR_PRICING_URL": "off",
+                "BELPHEGOR_PRICING_CACHE_TTL": "not-a-number",
             }
             cache_file = Path(tmp) / "openrouter-pricing-cache.json"
             fetched_at = int(time.time()) - 30_000
@@ -697,7 +697,7 @@ class TestModelCatalog(unittest.TestCase):
         patches = self._patch_opencode_state(None)
         with mock.patch("ui_backend.catalog.subprocess.run", return_value=fake) as run_mock, \
                 patches[0], patches[1], patches[2]:
-            models = list_opencode_models({"KB_OPENCODE_BIN": "/usr/bin/opencode"})
+            models = list_opencode_models({"BELPHEGOR_OPENCODE_BIN": "/usr/bin/opencode"})
 
         run_mock.assert_called_once_with(
             ["/usr/bin/opencode", "models"],
@@ -722,7 +722,7 @@ class TestModelCatalog(unittest.TestCase):
             side_effect=subprocess.TimeoutExpired("opencode", 10),
         ), mock.patch("ui_backend.catalog._start_opencode_refresh_bg") as bg_mock, \
                 patches[0], patches[1], patches[2]:
-            models = list_opencode_models({"KB_OPENCODE_BIN": "/usr/bin/opencode"})
+            models = list_opencode_models({"BELPHEGOR_OPENCODE_BIN": "/usr/bin/opencode"})
 
         self.assertEqual([m["id"] for m in models],
                          [m["id"] for m in DEFAULT_OPENCODE_MODELS])
@@ -736,7 +736,7 @@ class TestModelCatalog(unittest.TestCase):
             return_value=mock.Mock(returncode=1, stdout="", stderr=""),
         ), mock.patch("ui_backend.catalog._start_opencode_refresh_bg") as bg_mock, \
                 patches[0], patches[1], patches[2]:
-            models = list_opencode_models({"KB_OPENCODE_BIN": "/usr/bin/opencode"})
+            models = list_opencode_models({"BELPHEGOR_OPENCODE_BIN": "/usr/bin/opencode"})
 
         self.assertEqual(models, known)
         bg_mock.assert_not_called()
@@ -792,12 +792,12 @@ class TestModelCatalog(unittest.TestCase):
     def test_model_catalog_timeout_clamps(self):
         cases = [
             ({}, 10.0),
-            ({"KB_MODEL_CATALOG_TIMEOUT": ""}, 10.0),
-            ({"KB_MODEL_CATALOG_TIMEOUT": "garbage"}, 10.0),
-            ({"KB_MODEL_CATALOG_TIMEOUT": "0"}, 1.0),
-            ({"KB_MODEL_CATALOG_TIMEOUT": "-5"}, 1.0),
-            ({"KB_MODEL_CATALOG_TIMEOUT": "999"}, 60.0),
-            ({"KB_MODEL_CATALOG_TIMEOUT": "2.5"}, 2.5),
+            ({"BELPHEGOR_MODEL_CATALOG_TIMEOUT": ""}, 10.0),
+            ({"BELPHEGOR_MODEL_CATALOG_TIMEOUT": "garbage"}, 10.0),
+            ({"BELPHEGOR_MODEL_CATALOG_TIMEOUT": "0"}, 1.0),
+            ({"BELPHEGOR_MODEL_CATALOG_TIMEOUT": "-5"}, 1.0),
+            ({"BELPHEGOR_MODEL_CATALOG_TIMEOUT": "999"}, 60.0),
+            ({"BELPHEGOR_MODEL_CATALOG_TIMEOUT": "2.5"}, 2.5),
         ]
         for env, expected in cases:
             self.assertEqual(_model_catalog_timeout(env), expected)
@@ -813,7 +813,7 @@ class TestModelCatalog(unittest.TestCase):
                 mock.patch("ui_backend.catalog._agy_models_refreshing", False):
             info = model_catalog_info({})
             info_with_bins = model_catalog_info(
-                {"KB_OPENCODE_BIN": "/usr/bin/opencode", "AGY_BIN": "/usr/bin/agy"}
+                {"BELPHEGOR_OPENCODE_BIN": "/usr/bin/opencode", "AGY_BIN": "/usr/bin/agy"}
             )
 
         run_mock.assert_not_called()

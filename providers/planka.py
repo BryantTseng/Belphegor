@@ -1,6 +1,6 @@
 """Planka v2 board provider implementation.
 
-Connects kb-agent to a self-hosted Planka v2 instance (with live WebSocket UI updates,
+Connects Belphegor to a self-hosted Planka v2 instance (with live WebSocket UI updates,
 PostgreSQL persistence, native Markdown comments, and outbound webhooks).
 
 Design choices tailored for Planka:
@@ -199,7 +199,7 @@ class PlankaBoard(BoardProvider):
 
     @classmethod
     def from_env(cls, env: dict[str, str]) -> "PlankaBoard":
-        port = int(env.get("KB_PORT", "8787"))
+        port = int(env.get("BELPHEGOR_PORT", "8787"))
         bot_user = env.get("BOT_USERNAME", "bridge")
         public_url = env.get("PLANKA_URL", "http://localhost:8787/board")
         return cls(
@@ -211,7 +211,7 @@ class PlankaBoard(BoardProvider):
             bot_api_key=env.get("PLANKA_BOT_API_KEY"),
             bot_username=bot_user,
             bot_marker=env.get("BOT_MARKER", f"🤖 {bot_user.capitalize()}"),
-            reconcile_interval=int(env.get("KB_RECONCILE_EVERY", "60")),
+            reconcile_interval=int(env.get("BELPHEGOR_RECONCILE_EVERY", "60")),
         )
 
     # ---------- low-level HTTP ----------

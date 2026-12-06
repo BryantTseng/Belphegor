@@ -1,4 +1,4 @@
-"""Settings page: every non-secret kb-agent setting, schema-driven."""
+"""Settings page: every non-secret Belphegor setting, schema-driven."""
 
 from __future__ import annotations
 

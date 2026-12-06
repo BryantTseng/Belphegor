@@ -1,4 +1,4 @@
-"""Application version for kb-agent.
+"""Application version for Belphegor (formerly kb-agent).
 
 The standalone ``VERSION`` file at the repository root is the single source of
 truth for the intentional semver base. This module reads and validates it once
@@ -6,9 +6,9 @@ at import time, then appends git-derived build metadata (commit count, short
 SHA, and an optional ``.dirty`` marker) so the visible app version changes with
 every commit without rewriting the ``VERSION`` file. Git is queried read-only,
 with optional locks disabled so importing never refreshes ``.git/index``. Set
-the ``KB_VERSION_BUILD`` process environment variable to ``off`` (or
-``0``/``false``/``no``) to disable the metadata; it is read before config.toml,
-so it cannot be set there.
+the ``BELPHEGOR_VERSION_BUILD`` process environment variable (legacy
+``KB_VERSION_BUILD`` still works) to ``off`` (or ``0``/``false``/``no``) to
+disable the metadata; it is read before config.toml, so it cannot be set there.
 """
 
 from __future__ import annotations
@@ -123,9 +123,11 @@ def _git_build_metadata(root: Path) -> GitMetadata | None:
 
 
 def _build_metadata_enabled(value: str | None = None) -> bool:
-    """Return False when ``KB_VERSION_BUILD`` requests plain version output."""
+    """Return False when ``BELPHEGOR_VERSION_BUILD`` requests plain output."""
     if value is None:
-        value = os.environ.get("KB_VERSION_BUILD", "")
+        value = os.environ.get("BELPHEGOR_VERSION_BUILD")
+        if value is None:
+            value = os.environ.get("KB_VERSION_BUILD", "")
     return value.strip().lower() not in _BUILD_DISABLED_VALUES
 
 

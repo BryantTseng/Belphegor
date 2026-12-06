@@ -1,4 +1,4 @@
-"""Per-page markup modules for the kb-agent console.
+"""Per-page markup modules for the Belphegor console.
 
 Each module exposes:
 

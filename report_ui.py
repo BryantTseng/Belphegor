@@ -1,4 +1,4 @@
-"""Interactive HTML report & Q&A page helpers for kb-agent.
+"""Interactive HTML report & Q&A page helpers for Belphegor.
 
 Backwards-compatible facade over :mod:`report`. The implementation lives in the
 ``report`` package; this module only re-exports its names so existing imports

@@ -148,7 +148,11 @@ def _state_root() -> Path:
 
         return Path(runtime.STATE_ROOT)
     except Exception:  # noqa: BLE001
-        return Path(os.environ.get("KB_STATE_ROOT") or "~/.local/share/kb-agent").expanduser()
+        return Path(
+            os.environ.get("BELPHEGOR_STATE_ROOT")
+            or os.environ.get("KB_STATE_ROOT")
+            or "~/.local/share/kb-agent"
+        ).expanduser()
 
 
 def _logs_dir() -> Path:
@@ -215,7 +219,11 @@ def _empty_root(
 
 
 def _opencode_db_path() -> Path:
-    raw = os.environ.get("KB_OPENCODE_DB") or "~/.local/share/opencode/opencode.db"
+    raw = (
+        os.environ.get("BELPHEGOR_OPENCODE_DB")
+        or os.environ.get("KB_OPENCODE_DB")
+        or "~/.local/share/opencode/opencode.db"
+    )
     return Path(raw).expanduser()
 
 

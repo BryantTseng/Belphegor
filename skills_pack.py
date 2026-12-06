@@ -1,4 +1,4 @@
-"""First-party KB core skills pack (stdlib only, Python 3.11+).
+"""First-party Belphegor core skills pack (stdlib only, Python 3.11+).
 
 The pack is repo-owned and ships inside ``skills/``::
 
@@ -8,7 +8,8 @@ The pack is repo-owned and ships inside ``skills/``::
     <repo>/skills/kb-verification/SKILL.md
     <repo>/skills/kb-diagram/SKILL.md
 
-One public switch — ``KB_SKILLS`` (default on) — controls whether providers
+One public switch — ``BELPHEGOR_SKILLS`` (default on; legacy ``KB_SKILLS`` is
+accepted as a fallback) — controls whether providers
 expose the pack.  :func:`resolve` returns ``None`` when the switch is off, so
 callers can keep their behaviour unchanged.
 
@@ -148,11 +149,12 @@ def _version_of(root: Path) -> str:
 
 
 def enabled(env: dict[str, str] | None = None) -> bool:
-    """True unless ``KB_SKILLS`` is explicitly set to an off/empty value."""
+    """True unless ``BELPHEGOR_SKILLS`` (or legacy ``KB_SKILLS``) is off/empty."""
     values = _env(env)
-    if "KB_SKILLS" not in values:
+    key = "BELPHEGOR_SKILLS" if "BELPHEGOR_SKILLS" in values else "KB_SKILLS"
+    if key not in values:
         return True
-    value = (values.get("KB_SKILLS") or "").strip().lower()
+    value = (values.get(key) or "").strip().lower()
     return bool(value) and value not in _FALSE_VALUES
 
 
@@ -353,7 +355,7 @@ def materialize_agy(pack: SkillSet | None, cwd: Path) -> Path:
 
 #: One capability-map line per skill, kept short.
 _CAPABILITY_LINES: dict[str, str] = {
-    "kb-agent": "Kanban board / card / kb-agent service work → `kb-agent`",
+    "kb-agent": "Kanban board / card / Belphegor service work → `kb-agent`",
     "kb-investigation": "Planning, unfamiliar repo, tracing code → `kb-investigation`",
     "kb-verification": "Before claiming done, diffs and test evidence → `kb-verification`",
     "kb-diagram": "Architecture, flow, sequence, schema → `kb-diagram`",

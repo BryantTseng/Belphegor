@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""One-shot migration from the legacy kb-agent env file to TOML.
+"""One-shot migration from the legacy kb-agent env file to Belphegor TOML.
 
-The tool is intentionally conservative and safe to run more than once:
+Legacy ``KB_*`` (and older ``BRIDGE_*``) env keys are normalized to the
+canonical ``BELPHEGOR_*`` keys before they are looked up in
+:data:`settings_schema.SETTINGS_BY_KEY`. The tool is intentionally
+conservative and safe to run more than once:
 
 * known settings keep their native TOML type (numbers, booleans, arrays);
 * secret settings move to the private ``[secrets]`` table;
@@ -50,10 +53,26 @@ def _resolve_source(path: Path) -> Path:
     return source
 
 
+def _normalized_values(values: dict[str, str]) -> dict[str, str]:
+    """Map legacy ``KB_*``/``BRIDGE_*`` keys to canonical ``BELPHEGOR_*`` keys.
+
+    A canonical key always wins over its legacy alias, regardless of the order
+    in which the two appear.
+    """
+    normalized: dict[str, str] = {}
+    for key, raw in values.items():
+        canonical = config.canonical_env_key(key)
+        if canonical != key:
+            normalized.setdefault(canonical, raw)
+        else:
+            normalized[canonical] = raw
+    return normalized
+
+
 def build_config_data(values: dict[str, str]) -> dict[str, Any]:
     """Map flat env-style values to a native TOML config mapping."""
     data: dict[str, Any] = {"config_version": config.CONFIG_VERSION}
-    for key, raw in values.items():
+    for key, raw in _normalized_values(values).items():
         setting = SETTINGS_BY_KEY.get(key)
         if setting is not None:
             section = toml_section_for(key)
@@ -72,7 +91,7 @@ def build_config_data(values: dict[str, str]) -> dict[str, Any]:
 
 def _count_values(values: dict[str, str]) -> dict[str, int]:
     counts = {"known": 0, "secrets": 0, "extras": 0, "derived": 0}
-    for key in values:
+    for key in _normalized_values(values):
         setting = SETTINGS_BY_KEY.get(key)
         if setting is None:
             counts["extras"] += 1
@@ -87,6 +106,7 @@ def _count_values(values: dict[str, str]) -> dict[str, int]:
 
 
 def _normalize(key: str, raw: str) -> str:
+    key = config.canonical_env_key(key)
     setting = SETTINGS_BY_KEY.get(key)
     if setting is None or toml_section_for(key) is None:
         return raw
@@ -99,7 +119,7 @@ def _normalize(key: str, raw: str) -> str:
 
 def _verify_round_trip(values: dict[str, str], flat: dict[str, str]) -> None:
     expected: dict[str, str] = {}
-    for key, raw in values.items():
+    for key, raw in _normalized_values(values).items():
         setting = SETTINGS_BY_KEY.get(key)
         if setting is not None and toml_section_for(key) is None:
             continue
@@ -267,7 +287,7 @@ def to_env(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Migrate kb-agent config from env to TOML (values are never printed)."
+        description="Migrate Belphegor config from env to TOML (values are never printed)."
     )
     parser.add_argument("--path", default=DEFAULT_ENV_PATH, help="legacy env file")
     parser.add_argument("--output", default=DEFAULT_CONFIG_PATH, help="TOML config file")

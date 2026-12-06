@@ -21,7 +21,7 @@ NO_AP = "/nonexistent/ap-bin"
 
 
 def _env(**extra: str) -> dict[str, str]:
-    env = {"AP_BIN": NO_AP, "KB_AWS_READONLY_PROFILES": "dev,stage"}
+    env = {"AP_BIN": NO_AP, "BELPHEGOR_AWS_READONLY_PROFILES": "dev,stage"}
     env.update(extra)
     return env
 
@@ -41,16 +41,16 @@ class LoadAccessToolsTests(unittest.TestCase):
         self.assertEqual(sorted(load_access_tools(_env())), ["aws", "aws-elevated", "gh"])
 
     def test_bridge_tools_restricts_to_listed_tools(self):
-        tools = load_access_tools(_env(KB_TOOLS="aws"))
+        tools = load_access_tools(_env(BELPHEGOR_TOOLS="aws"))
         self.assertEqual(list(tools), ["aws"])
 
     def test_unavailable_tools_are_hidden(self):
         with mock.patch.object(GhTool, "available", return_value=False):
-            tools = load_access_tools(_env(KB_TOOLS="gh,aws", KB_AWS_READONLY_PROFILES=""))
+            tools = load_access_tools(_env(BELPHEGOR_TOOLS="gh,aws", BELPHEGOR_AWS_READONLY_PROFILES=""))
         self.assertEqual(tools, {})
 
     def test_unknown_names_in_bridge_tools_are_ignored(self):
-        tools = load_access_tools(_env(KB_TOOLS="gh,kubectl"))
+        tools = load_access_tools(_env(BELPHEGOR_TOOLS="gh,kubectl"))
         self.assertEqual(list(tools), ["gh"])
 
 
@@ -59,7 +59,7 @@ class DescribeAccessToolsTests(unittest.TestCase):
         with mock.patch.object(GhTool, "available", return_value=True), mock.patch(
             "tools.azure.AZURE_DIR", Path("/nonexistent/azure")
         ):
-            states = {t["kind"]: t for t in describe_access_tools(_env(KB_TOOLS="gh,azure,aws"))}
+            states = {t["kind"]: t for t in describe_access_tools(_env(BELPHEGOR_TOOLS="gh,azure,aws"))}
         self.assertEqual(states["gh"]["state"], "enabled")
         self.assertEqual(states["azure"]["state"], "unavailable")
         self.assertEqual(states["aws"]["state"], "enabled")
@@ -88,7 +88,7 @@ class AwsToolTests(unittest.TestCase):
 
     def test_describe_caps_profile_list(self):
         profiles = ",".join(f"p{i}" for i in range(1, 13))
-        text = AwsTool(_env(KB_AWS_READONLY_PROFILES=profiles)).describe()
+        text = AwsTool(_env(BELPHEGOR_AWS_READONLY_PROFILES=profiles)).describe()
         self.assertIn("profiles: p1, p2, p3, p4, p5, p6, p7, p8, p9, p10", text)
         self.assertIn(", +2 more", text)
         self.assertNotIn("p11", text)
@@ -114,13 +114,13 @@ class AwsToolTests(unittest.TestCase):
 
 class BridgeIntegrationTests(unittest.TestCase):
     def test_normalize_rejects_disabled_tool(self):
-        with mock.patch.dict(bridge.ENV, _env(KB_TOOLS="gh"), clear=True):
+        with mock.patch.dict(bridge.ENV, _env(BELPHEGOR_TOOLS="gh"), clear=True):
             item, err = bridge.normalize_access_item("aws:dev")
         self.assertIsNone(item)
         self.assertIn("unknown or disabled", err)
 
     def test_normalize_accepts_enabled_readonly_profile(self):
-        with mock.patch.dict(bridge.ENV, _env(KB_TOOLS="aws"), clear=True):
+        with mock.patch.dict(bridge.ENV, _env(BELPHEGOR_TOOLS="aws"), clear=True):
             self.assertEqual(bridge.normalize_access_item("`AWS:dev`"), ("aws:dev", None))
             item, err = bridge.normalize_access_item("aws:prod")
         self.assertIsNone(item)
@@ -129,8 +129,8 @@ class BridgeIntegrationTests(unittest.TestCase):
     def test_prompt_lists_only_enabled_tools(self):
         task = bridge.Task(id="1", title="t")
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(
-            bridge.ENV, _env(KB_TOOLS="aws"), clear=True
-        ), mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(Path(d) / "prompts.json")}):
+            bridge.ENV, _env(BELPHEGOR_TOOLS="aws"), clear=True
+        ), mock.patch.dict(bridge.ENV, {"BELPHEGOR_PROMPTS_FILE": str(Path(d) / "prompts.json")}):
             prompt = bridge.system_prompt(task, [], Path(d))
         self.assertIn("aws:<profile> (read-only; profiles: dev, stage)", prompt)
         self.assertNotIn("GitHub CLI", prompt)
@@ -139,8 +139,8 @@ class BridgeIntegrationTests(unittest.TestCase):
     def test_prompt_without_tools_says_so(self):
         task = bridge.Task(id="1", title="t")
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(
-            bridge.ENV, _env(KB_TOOLS="kubectl"), clear=True
-        ), mock.patch.dict(bridge.ENV, {"KB_PROMPTS_FILE": str(Path(d) / "prompts.json")}):
+            bridge.ENV, _env(BELPHEGOR_TOOLS="kubectl"), clear=True
+        ), mock.patch.dict(bridge.ENV, {"BELPHEGOR_PROMPTS_FILE": str(Path(d) / "prompts.json")}):
             prompt = bridge.system_prompt(task, [], Path(d))
         self.assertIn("No external access tools are enabled", prompt)
 

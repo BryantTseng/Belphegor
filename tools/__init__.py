@@ -63,7 +63,7 @@ def _tool_classes() -> list[type[AccessTool]]:
 
 def describe_access_tools(env: Mapping[str, str]) -> list[dict]:
     """Every registered tool with its state on this machine, for the console."""
-    wanted = [t.strip().lower() for t in env.get("KB_TOOLS", "").split(",") if t.strip()]
+    wanted = [t.strip().lower() for t in env.get("BELPHEGOR_TOOLS", "").split(",") if t.strip()]
     out: list[dict] = []
     for cls in _tool_classes():
         tool = cls(env)
@@ -86,12 +86,12 @@ def describe_access_tools(env: Mapping[str, str]) -> list[dict]:
 
 def load_access_tools(env: Mapping[str, str]) -> dict[str, AccessTool]:
     """Return the enabled and available tools on this machine, keyed by item kind."""
-    wanted = [t.strip().lower() for t in env.get("KB_TOOLS", "").split(",") if t.strip()]
+    wanted = [t.strip().lower() for t in env.get("BELPHEGOR_TOOLS", "").split(",") if t.strip()]
     classes = _tool_classes()
     known = {cls.kind for cls in classes}
     unknown = [w for w in wanted if w not in known]
     if unknown:
-        log.warning("KB_TOOLS names unknown access tools: %s", ", ".join(unknown))
+        log.warning("BELPHEGOR_TOOLS names unknown access tools: %s", ", ".join(unknown))
 
     tools: dict[str, AccessTool] = {}
     for cls in classes:
@@ -100,7 +100,7 @@ def load_access_tools(env: Mapping[str, str]) -> dict[str, AccessTool]:
         tool = cls(env)
         if not tool.available():
             if cls.kind in wanted:
-                log.warning("access tool %s is enabled in KB_TOOLS but not available on this machine", cls.kind)
+                log.warning("access tool %s is enabled in BELPHEGOR_TOOLS but not available on this machine", cls.kind)
             continue
         tools[cls.kind] = tool
     return tools

@@ -1,7 +1,7 @@
 """Model pricing lookup and USD cost estimation for agent usage summaries.
 
 Talks to OpenRouter's public `/models` endpoint with a 6-hour disk + in-memory
-cache, merges optional `KB_MODEL_PRICING` overrides, and renders the compact
+cache, merges optional `BELPHEGOR_MODEL_PRICING` overrides, and renders the compact
 `💰 Estimated Cost` block used in audit dossiers and card comments.
 
 This module deliberately imports nothing from `providers` at runtime (only
@@ -35,10 +35,18 @@ _pricing_lock = threading.Lock()
 _pricing_mem_cache: tuple[float, dict[str, tuple[float, float, float, float]]] | None = None
 
 
+def _env_get(src: dict[str, str], canonical: str, legacy: str, default: str = "") -> str:
+    """Read a canonical ``BELPHEGOR_*`` value, falling back to ``KB_*`` for raw os.environ."""
+    value = src.get(canonical)
+    if value is None and src is os.environ:
+        value = os.environ.get(legacy)
+    return default if value is None else value
+
+
 def _pricing_cache_ttl(env: dict[str, str] | None = None) -> int:
     """Return the pricing cache TTL, falling back safely on empty/invalid/negative values."""
     src = env if env is not None else os.environ
-    raw = str(src.get("KB_PRICING_CACHE_TTL", "") or "").strip()
+    raw = str(_env_get(src, "BELPHEGOR_PRICING_CACHE_TTL", "KB_PRICING_CACHE_TTL", "") or "").strip()
     try:
         ttl = int(raw)
     except (TypeError, ValueError):
@@ -48,7 +56,7 @@ def _pricing_cache_ttl(env: dict[str, str] | None = None) -> int:
 
 def _pricing_cache_path(env: dict[str, str] | None = None) -> Path:
     src = env if env is not None else os.environ
-    state_root = Path(src.get("KB_STATE_ROOT", "~/.local/share/kb-agent")).expanduser()
+    state_root = Path(_env_get(src, "BELPHEGOR_STATE_ROOT", "KB_STATE_ROOT", "~/.local/share/kb-agent")).expanduser()
     return state_root / "openrouter-pricing-cache.json"
 
 
@@ -94,7 +102,7 @@ def _load_openrouter_pricing(
     global _pricing_mem_cache
     src = env if env is not None else os.environ
     ttl = _pricing_cache_ttl(src)
-    raw_url = (src.get("KB_PRICING_URL") or OPENROUTER_MODELS_URL).strip()
+    raw_url = (_env_get(src, "BELPHEGOR_PRICING_URL", "KB_PRICING_URL") or OPENROUTER_MODELS_URL).strip()
     url = "" if raw_url.lower() in ("off", "none", "disabled") else raw_url
     ts_now = time.time() if now is None else now
     cache_file = _pricing_cache_path(src)
@@ -165,16 +173,16 @@ def _load_pricing_table(
     now: float | None = None,
     fetcher: Callable[[str], dict] | None = None,
 ) -> dict[str, tuple[float, float, float, float]]:
-    """Return per-token USD rates from OpenRouter (6h cache) merged with `KB_MODEL_PRICING` overrides."""
+    """Return per-token USD rates from OpenRouter (6h cache) merged with `BELPHEGOR_MODEL_PRICING` overrides."""
     table = dict(_load_openrouter_pricing(env, now=now, fetcher=fetcher))
-    raw = (env if env is not None else os.environ).get("KB_MODEL_PRICING", "").strip()
+    raw = _env_get(env if env is not None else os.environ, "BELPHEGOR_MODEL_PRICING", "KB_MODEL_PRICING", "").strip()
     if raw:
         try:
             overrides = json.loads(raw)
             if isinstance(overrides, dict):
                 for k, v in overrides.items():
                     if isinstance(v, (list, tuple)) and len(v) >= 2:
-                        # KB_MODEL_PRICING values are USD per 1M tokens for human ergonomics.
+                        # BELPHEGOR_MODEL_PRICING values are USD per 1M tokens for human ergonomics.
                         inp = float(v[0]) / 1_000_000.0
                         out = float(v[1]) / 1_000_000.0
                         cr = (float(v[2]) / 1_000_000.0) if len(v) >= 3 else inp * 0.1

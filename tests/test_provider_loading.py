@@ -23,11 +23,11 @@ class TestProviderLoadingAndRegistry(unittest.TestCase):
         self.assertIsInstance(agy, AgyAgent)
         self.assertFalse(agy.needs_auth_proxy)
 
-        claude_docker = load_agent_provider("claude", {"KB_CLAUDE_MODE": "docker"})
+        claude_docker = load_agent_provider("claude", {"BELPHEGOR_CLAUDE_MODE": "docker"})
         self.assertIsInstance(claude_docker, ClaudeAgent)
         self.assertTrue(claude_docker.needs_auth_proxy)
 
-        claude_host = load_agent_provider("claude", {"KB_CLAUDE_MODE": "host"})
+        claude_host = load_agent_provider("claude", {"BELPHEGOR_CLAUDE_MODE": "host"})
         self.assertIsInstance(claude_host, ClaudeAgent)
         self.assertFalse(claude_host.needs_auth_proxy)
 

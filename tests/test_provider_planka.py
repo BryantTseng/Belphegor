@@ -20,7 +20,7 @@ class TestPlankaBoardFromEnv(unittest.TestCase):
     def test_empty_webhook_url_falls_back_to_port(self):
         board = PlankaBoard.from_env(
             {
-                "KB_PORT": "9123",
+                "BELPHEGOR_PORT": "9123",
                 "PLANKA_API_KEY": "api-key",
                 "WEBHOOK_SECRET": "secret",
                 "PLANKA_WEBHOOK_URL": "",

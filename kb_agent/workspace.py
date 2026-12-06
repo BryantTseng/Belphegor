@@ -24,7 +24,7 @@ _repo_locks_guard = threading.Lock()
 
 
 def discover_repos() -> dict[str, Path]:
-    """Return available single git repos under REPOS_ROOT plus any explicit KB_REPOS."""
+    """Return available single git repos under REPOS_ROOT plus any explicit BELPHEGOR_REPOS."""
     out: dict[str, Path] = {}
     if runtime.REPOS_ROOT.is_dir():
         for child in sorted(runtime.REPOS_ROOT.iterdir()):
@@ -37,7 +37,7 @@ def discover_repos() -> dict[str, Path]:
 
 
 def discover_workdirs() -> dict[str, list[tuple[str, Path]]]:
-    """Return board-name -> list of `(repo_name, repo_path)` under REPOS_ROOT / KB_REPOS.
+    """Return board-name -> list of `(repo_name, repo_path)` under REPOS_ROOT / BELPHEGOR_REPOS.
 
     Supports both:
       - Single-repo directory: `REPOS_ROOT/<name>/.git` -> `[(name, path)]`
@@ -98,7 +98,7 @@ def resolve_repo(task: Task) -> tuple[str | None, Path | None]:
             if p.is_dir() and (p / ".git").exists():
                 return p.name.lower(), p
             raise RuntimeError(
-                f"Card requests `repo:{val}`, which was not found under {runtime.REPOS_ROOT} or KB_REPOS "
+                f"Card requests `repo:{val}`, which was not found under {runtime.REPOS_ROOT} or BELPHEGOR_REPOS "
                 f"(available: {', '.join(sorted(repos)) or 'none'})."
             )
     board_key = (task.project_name or "").strip().lower()
@@ -111,7 +111,7 @@ def resolve_workdir(task: Task) -> tuple[str | None, list[tuple[str, Path]]]:
     """Match a card to a workdir (1 or more git repos) via board name or `repo:` label.
 
     Cards on the general board (any named board not matching a directory under
-    REPOS_ROOT / KB_REPOS) always run as empty scratch tasks.
+    REPOS_ROOT / BELPHEGOR_REPOS) always run as empty scratch tasks.
     """
     lower_labels = {l.strip().lower() for l in task.label_titles}
     if runtime.SCRATCH_LABEL in lower_labels:
@@ -137,7 +137,7 @@ def resolve_workdir(task: Task) -> tuple[str | None, list[tuple[str, Path]]]:
             if p.is_dir() and (p / ".git").exists():
                 return p.name.lower(), [(p.name.lower(), p)]
             raise RuntimeError(
-                f"Card requests `repo:{val}`, which was not found under {runtime.REPOS_ROOT} or KB_REPOS "
+                f"Card requests `repo:{val}`, which was not found under {runtime.REPOS_ROOT} or BELPHEGOR_REPOS "
                 f"(available: {', '.join(sorted(workdirs)) or 'none'})."
             )
     return None, []
