@@ -123,6 +123,7 @@ export function CardDrawer({
 }: Props) {
   const [tab, setTab] = useState<Tab>(DEFAULT_TAB);
   const [agentView, setAgentView] = useState<AgentView>(readAgentView);
+  const [graphExpanded, setGraphExpanded] = useState(false);
   // null follows the computed default; an explicit id (or ALL_RUNS) is sticky.
   const [runScopeChoice, setRunScopeChoice] = useState<RunScope | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -230,13 +231,17 @@ export function CardDrawer({
       schedulePreviewClose();
       return;
     }
-    if (!anchor || nodeId === selectedNodeId) {
+    if (!anchor || (nodeId === selectedNodeId && !graphExpanded)) {
       closePreview();
       return;
     }
     cancelPreviewClose();
     if (hovered?.nodeId !== nodeId) popoverRectRef.current = null;
-    setHovered({ nodeId, anchor, bounds: drawerRef.current?.getBoundingClientRect() ?? null });
+    setHovered({
+      nodeId,
+      anchor,
+      bounds: graphExpanded ? null : (drawerRef.current?.getBoundingClientRect() ?? null),
+    });
   };
 
   useEscape(true, onClose);
@@ -350,10 +355,16 @@ export function CardDrawer({
     closePreview();
   }, [cardId, tab, agentView, closePreview]);
 
-  // The pinned node must never show a preview, even after auto-selection.
+  // The pinned node must not show a preview inline, even after auto-selection;
+  // while the graph is expanded it may preview like any other node.
   useEffect(() => {
-    if (hovered && hovered.nodeId === selectedNodeId) closePreview();
-  }, [hovered, selectedNodeId, closePreview]);
+    if (!graphExpanded && hovered && hovered.nodeId === selectedNodeId) closePreview();
+  }, [hovered, selectedNodeId, graphExpanded, closePreview]);
+
+  // Opening or closing the fullscreen overlay invalidates any open preview.
+  useEffect(() => {
+    closePreview();
+  }, [graphExpanded, closePreview]);
 
   // Drop the preview as soon as its node disappears from the activity payload.
   useEffect(() => {
@@ -570,6 +581,7 @@ export function CardDrawer({
                   onViewChange={selectAgentView}
                   previewId={hovered?.nodeId ?? null}
                   onHover={handleHover}
+                  onExpandedChange={setGraphExpanded}
                 />
               ) : null}
             </>
@@ -586,6 +598,7 @@ export function CardDrawer({
           onPointerEnter={handlePopoverEnter}
           onPointerLeave={handlePopoverLeave}
           onRectChange={handlePopoverRect}
+          elevated={graphExpanded}
         />
       ) : null}
       </div>
@@ -1182,6 +1195,7 @@ function AgentsTab({
   onViewChange,
   previewId,
   onHover,
+  onExpandedChange,
 }: {
   cardId: string;
   runs: Run[];
@@ -1205,6 +1219,7 @@ function AgentsTab({
     anchor?: DOMRect | null,
     point?: { x: number; y: number } | null,
   ) => void;
+  onExpandedChange: (expanded: boolean) => void;
 }) {
   const now = useNow(
     nodes.some((node) => isNodeLive(node)) || runs.some((run) => isRunLive(run.status, run.ended_at)),
@@ -1322,6 +1337,7 @@ function AgentsTab({
                   now={now}
                   previewId={previewId}
                   onHover={onHover}
+                  onExpandedChange={onExpandedChange}
                 />
               ) : (
                 <ActivityTree

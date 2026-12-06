@@ -2415,6 +2415,9 @@ body[data-page="kanban"] main {
   /* Interactive: the pointer must be able to cross the gap and scroll/select. */
   pointer-events: auto;
 }
+.kb-transcript-popover-elevated {
+  z-index: 1400;
+}
 .kb-transcript-preview {
   min-height: 0;
   height: 300px;
