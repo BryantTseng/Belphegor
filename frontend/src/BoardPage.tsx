@@ -37,6 +37,14 @@ import { EmptyState, ErrorNotice, Skeleton } from "./components/Shared";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { CardDrawer } from "./CardDrawer";
 import { nextBuildState } from "./buildWatch";
+import {
+  pruneOverrides,
+  readOverrides,
+  setColumnOverrides,
+  toggleCardOverride,
+  writeOverrides,
+  type CollapseOverrides,
+} from "./cardCollapse";
 import { moveCardInList, planDrop, resolveDropTarget } from "./dragMove";
 import { isSyntheticLabel, selectableLabels } from "./labels";
 import type { SelectedLabelPayload } from "./labels";
@@ -137,6 +145,11 @@ export function BoardPage() {
   // cannot make the button dim or spin on its own.
   const [refreshing, setRefreshing] = useState(false);
   const [soundOn, setSoundOn] = useState(readSoundPref);
+  // Per-card collapse overrides, namespaced by board id in localStorage. Done
+  // cards default to collapsed; only explicit disagreements are stored.
+  const [collapseOverrides, setCollapseOverrides] = useState<CollapseOverrides>(() =>
+    boardId ? readOverrides(boardId) : {},
+  );
   // Build identity: the first id this tab sees is the bundle it loaded. A newer
   // incoming id flags the tab stale and is kept until a reload (never re-adopt).
   const seenBuildRef = useRef<string>("");
@@ -178,6 +191,13 @@ export function BoardPage() {
     setBoardId(effectiveBoardId);
     writeBoardPref(effectiveBoardId);
   }, [effectiveBoardId, boardId]);
+
+  // Overrides are per board, so re-read them whenever the active board changes
+  // (including the persisted id falling back to the first available board).
+  useEffect(() => {
+    if (!effectiveBoardId) return;
+    setCollapseOverrides(readOverrides(effectiveBoardId));
+  }, [effectiveBoardId]);
 
   const boardQuery = useQuery({
     queryKey: queryKeys.board(effectiveBoardId ?? ""),
@@ -259,6 +279,20 @@ export function BoardPage() {
   });
 
   const board = boardQuery.data;
+
+  /**
+   * Apply a collapse update: drop overrides for cards the board no longer has
+   * (deleted/moved away cards would otherwise keep orphaned entries forever),
+   * then persist the pruned map for the active board.
+   */
+  const commitCollapse = (next: CollapseOverrides) => {
+    const pruned = pruneOverrides(
+      next,
+      (board?.cards ?? []).map((card) => card.id),
+    );
+    setCollapseOverrides(pruned);
+    if (effectiveBoardId) writeOverrides(effectiveBoardId, pruned);
+  };
 
   // The open drawer card's live flag from the faster board poll; the card
   // query alone can lag a queued/planning run by up to its idle interval.
@@ -881,6 +915,13 @@ export function BoardPage() {
                   cards={filteredCards.filter((card) => card.list_id === column.id)}
                   activeCardId={activeDragCard?.id ?? null}
                   isDropTarget={overListId === column.id}
+                  overrides={collapseOverrides}
+                  onToggleCard={(cardId, doneColumn) =>
+                    commitCollapse(toggleCardOverride(collapseOverrides, cardId, doneColumn))
+                  }
+                  onSetColumn={(cardIds, collapsed) =>
+                    commitCollapse(setColumnOverrides(collapseOverrides, cardIds, collapsed))
+                  }
                   onOpenCard={setCardHash}
                   onAddCard={(listId) => setNewCard({ open: true, listId })}
                 />
