@@ -1,7 +1,7 @@
 // API contract types for the /api/kanban/* endpoints.
 // The backend integrator exposes exactly this shape.
 
-export type ActiveRun = "run" | "audit" | null;
+export type ActiveRun = "run" | "plan" | "audit" | null;
 
 /** Board vs. grouped list presentation in the /kanban shell. */
 export type BoardViewMode = "board" | "list";
@@ -50,6 +50,8 @@ export interface Card {
   checklist_total?: number;
   checklist_done?: number;
   checklist_count?: number;
+  /** Total comments on the card, including bot/agent replies. */
+  comment_count?: number;
   branch?: string | null;
 }
 

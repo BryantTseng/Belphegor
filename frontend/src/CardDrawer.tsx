@@ -34,9 +34,11 @@ import {
   LabelChip,
   SafeHtml,
   Skeleton,
+  Spinner,
   StatusDot,
 } from "./components/Shared";
 import {
+  activeFlagLabel,
   attachmentThumbUrl,
   cardRef,
   commentRole,
@@ -402,7 +404,14 @@ export function CardDrawer({
             <div className="kb-drawer-meta">
               <span className="kb-mono">#{card ? cardRef(card) : cardId}</span>
               {card ? <span>{card.list_name}</span> : null}
-              {active ? <span className="kb-live-pill"><StatusDot tone="live" /> {card?.active}</span> : null}
+              {active ? (
+                <span
+                  className="kb-live-pill"
+                  title={activeFlagLabel(card?.active ?? null).title}
+                >
+                  <Spinner label={activeFlagLabel(card?.active ?? null).title} />
+                </span>
+              ) : null}
             </div>
             <h2>{card?.title ?? "Loading card…"}</h2>
             {card ? (
@@ -438,18 +447,24 @@ export function CardDrawer({
         </header>
 
         <div className="kb-drawer-tabs" role="tablist" aria-label="Card sections">
-          {TABS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.id}
-              className={`kb-tab${tab === item.id ? " kb-tab-active" : ""}`}
-              onClick={() => selectTab(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
+          {TABS.map((item) => {
+            const label =
+              item.id === "comments"
+                ? `${item.label} (${card?.comment_count ?? card?.comments?.length ?? 0})`
+                : item.label;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                className={`kb-tab${tab === item.id ? " kb-tab-active" : ""}`}
+                onClick={() => selectTab(item.id)}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="kb-drawer-body" ref={bodyRef}>
@@ -562,7 +577,7 @@ function CardProperties({
   onMove: (cardId: string, listId: string) => void;
   movePending: boolean;
 }) {
-  const status = active ? (card.active === "audit" ? "Audit" : "Running") : card.done ? "Done" : "Idle";
+  const status = active ? activeFlagLabel(card.active ?? null).title : card.done ? "Done" : "Idle";
   const statusTone = active ? "live" : card.done ? "ok" : "idle";
   const workspace = card.workspace;
   const session = card.session_id ?? (card.has_session ? "attached" : null);
@@ -781,7 +796,9 @@ function DetailsTab({
         </div>
         <div>
           <span className="kb-fact-label">Status</span>
-          <div className="kb-fact-value">{active ? `Agent ${card.active}` : card.done ? "Done" : "Idle"}</div>
+          <div className="kb-fact-value">
+            {active ? activeFlagLabel(card.active ?? null).title : card.done ? "Done" : "Idle"}
+          </div>
         </div>
       </section>
 

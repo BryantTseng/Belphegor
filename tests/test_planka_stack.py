@@ -214,6 +214,48 @@ class StartStackTests(unittest.TestCase):
         self.assertIn("up", argv)
 
 
+class _FakeApi:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, object, str | None]] = []
+
+    def call(self, method, path, body=None, *, key=None):
+        self.calls.append((method, path, body, key))
+        return {}
+
+
+class MigratePendingListTests(unittest.TestCase):
+    def test_renames_pending_to_planning_after_todo(self):
+        api = _FakeApi()
+        lists = [
+            {"id": "l1", "name": "To-Do", "position": 131072},
+            {"id": "l4", "name": "Pending", "position": 327680},
+        ]
+        self.assertTrue(planka_stack._migrate_pending_list(api, "admin-key", lists))
+        self.assertEqual(
+            api.calls,
+            [("PATCH", "/lists/l4", {"name": "Planning", "position": 131073}, "admin-key")],
+        )
+        self.assertEqual(lists[1]["name"], "Planning")
+
+        # A repeat call on the same (already mutated) payload is a no-op.
+        self.assertTrue(planka_stack._migrate_pending_list(api, "admin-key", lists))
+        self.assertEqual(len(api.calls), 1)
+
+    def test_both_lists_warns_and_does_not_patch(self):
+        api = _FakeApi()
+        lists = [
+            {"id": "l1", "name": "To-Do", "position": 131072},
+            {"id": "l3", "name": "Planning", "position": 196608},
+            {"id": "l4", "name": "Pending", "position": 327680},
+        ]
+        with self.assertLogs("planka_stack", level="WARNING") as logs:
+            self.assertFalse(
+                planka_stack._migrate_pending_list(api, "admin-key", lists, "kanban-agent")
+            )
+        self.assertEqual(api.calls, [])
+        self.assertTrue(any("kanban-agent" in line for line in logs.output), logs.output)
+
+
 class PathTests(unittest.TestCase):
     def test_upstream_target_strips_prefix_and_keeps_query(self):
         self.assertEqual(planka_stack.upstream_target("/board/api/users/me?x=1"), "/api/users/me?x=1")

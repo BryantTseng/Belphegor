@@ -61,7 +61,7 @@ class TestPlankaSessionTagCompat(unittest.TestCase):
         def fake_api(method: str, path: str, payload=None, *, api_key=None):
             calls.append((method, path, api_key))
             if path == "/boards/b1":
-                return {"included": {"lists": [{"id": "l2", "name": "Pending", "type": "active"}]}}
+                return {"included": {"lists": [{"id": "l2", "name": "Planning", "type": "active"}]}}
             if path == "/cards/c1" and method == "GET":
                 return {"item": {"id": "c1", "boardId": "b1", "description": "hi"}, "included": {"taskLists": [], "tasks": []}}
             if path == "/cards/c1/task-lists":
@@ -72,7 +72,7 @@ class TestPlankaSessionTagCompat(unittest.TestCase):
 
         board._api = fake_api  # type: ignore[method-assign]
         t = Task(id="c1", title="Card", project_id="b1")
-        self.assertTrue(board.move_to(t, "Pending"))
+        self.assertTrue(board.move_to(t, "Planning"))
         board.sync_checklist("c1", "Subagents & Tasks", [("[subagent] x", False)])
         board.attach_session_label("c1", "sess-1", "session:", "grey")
 
