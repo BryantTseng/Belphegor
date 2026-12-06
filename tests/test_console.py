@@ -12,11 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import console  # noqa: E402
 import version  # noqa: E402
 from console.assets import resolve_static  # noqa: E402
-from ui import DASHBOARD_HTML  # noqa: E402
 
 # page name -> (active nav href, unique section marker)
 PAGES = {
-    "overview": ("/", 'id="stat-active"'),
     "kanban": ("/kanban", 'id="board-root"'),
     "boards": ("/boards", 'id="boards-body"'),
     "tools": ("/tools", 'id="tools-body"'),
@@ -26,7 +24,7 @@ PAGES = {
     "logs": ("/logs", 'id="log-list"'),
 }
 
-ALL_NAV_HREFS = ["/", "/kanban", "/boards", "/tools", "/tasks", "/settings", "/prompts", "/logs"]
+ALL_NAV_HREFS = ["/kanban", "/boards", "/tools", "/tasks", "/settings", "/prompts", "/logs"]
 
 
 class TestPageRendering(unittest.TestCase):
@@ -63,26 +61,9 @@ class TestPageRendering(unittest.TestCase):
         with self.assertRaises(ValueError):
             console.render("does-not-exist")
 
-    def test_overview_uses_model_pricing_card(self):
-        html = console.render("overview")
-        self.assertIn("Model Pricing", html)
-        self.assertIn('id="stat-pricing"', html)
-        self.assertIn('id="stat-pricing-hint"', html)
-        self.assertIn('id="stat-config-path"', html)
-        self.assertNotIn("OpenRouter BYOK", html)
-        self.assertNotIn('id="stat-or"', html)
 
-
-class TestDashboardBackCompat(unittest.TestCase):
-    def test_dashboard_html_importable_from_ui(self):
-        self.assertTrue(DASHBOARD_HTML)
-        self.assertIn("Belphegor Console", DASHBOARD_HTML)
-
-    def test_ui_dashboard_matches_console_overview(self):
-        self.assertEqual(DASHBOARD_HTML, console.render("overview"))
-
-    def test_console_exports_dashboard_html(self):
-        self.assertEqual(console.DASHBOARD_HTML, DASHBOARD_HTML)
+# The old ``DASHBOARD_HTML`` facade and the Overview page are both retired: the
+# board is the entry point, so there is no back-compat symbol or overview page.
 
 
 class TestResolveStatic(unittest.TestCase):
@@ -101,7 +82,7 @@ class TestResolveStatic(unittest.TestCase):
         self.assertIn("Console", content)
 
     def test_nested_page_script_resolves(self):
-        status, content_type, _content = resolve_static("/static/pages/overview.js")
+        status, content_type, _content = resolve_static("/static/pages/kanban.js")
         self.assertEqual(status, 200)
         self.assertEqual(content_type, "text/javascript; charset=utf-8")
 

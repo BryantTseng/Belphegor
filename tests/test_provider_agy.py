@@ -17,7 +17,6 @@ from providers import (
     Task,
 )
 from providers.agy import AgyAgent, _AgyStreamTracker, _agy_reasoning_delta
-from providers.common import _encode_multipart
 
 
 class _FakeLiveStore:
@@ -356,19 +355,6 @@ class TestAgyFinalResponseAndBridgeParsers(unittest.TestCase):
                 res, err = bridge.resolve_attachable_path(bad, cwd)
                 self.assertIsNone(res, f"should reject {bad}")
                 self.assertIsNotNone(err)
-
-        body, ctype = _encode_multipart(
-            fields=[("type", "file"), ("name", "chart.png")],
-            file_field="file",
-            filename="chart.png",
-            content_type="image/png",
-            data=b"\x89PNGDATA",
-        )
-        self.assertIn("multipart/form-data; boundary=", ctype)
-        # Sails/Skipper requires text fields before file payload
-        self.assertLess(body.index(b'name="type"'), body.index(b'name="file"'))
-        self.assertLess(body.index(b'name="name"'), body.index(b'name="file"'))
-        self.assertIn(b"\x89PNGDATA", body)
 
 
 class TestAgyLiveStreaming(unittest.TestCase):

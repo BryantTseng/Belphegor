@@ -316,4 +316,3 @@ document.addEventListener("DOMContentLoaded", function () {
   }
   loadPrompts(true);
 });
-Console.setPageRefresh(loadPrompts);

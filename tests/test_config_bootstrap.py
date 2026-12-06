@@ -1,4 +1,4 @@
-"""Tests for the Planka-free config bootstrap."""
+"""Tests for the config bootstrap."""
 
 from __future__ import annotations
 
@@ -41,18 +41,17 @@ class SetEnvTests(unittest.TestCase):
         self.assertNotIn("GONE", text)
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 
-    def test_read_env_aliases_legacy_keys_and_prefers_canonical(self):
+    def test_read_env_returns_keys_verbatim(self):
         self.path.write_text(
-            "KB_PORT=8888\n"
-            "KB_PUBLIC_URL=http://legacy.example:8888\n"
-            "BELPHEGOR_PORT=9999\n",
+            "BELPHEGOR_PORT=9999\n"
+            "BELPHEGOR_PUBLIC_URL=http://example:8888\n",
             encoding="utf-8",
         )
 
         env = config_bootstrap.read_env(self.path)
 
         self.assertEqual(env["BELPHEGOR_PORT"], "9999")
-        self.assertEqual(env["BELPHEGOR_PUBLIC_URL"], "http://legacy.example:8888")
+        self.assertEqual(env["BELPHEGOR_PUBLIC_URL"], "http://example:8888")
 
 
 class EnsureConfigTests(unittest.TestCase):
@@ -61,7 +60,6 @@ class EnsureConfigTests(unittest.TestCase):
         base = Path(self.tmp.name)
         self.config = base / "config.toml"
         self.legacy_env = base / "env"
-        self.legacy_host = base / "planka-dot-env"
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -70,7 +68,6 @@ class EnsureConfigTests(unittest.TestCase):
         return config_bootstrap.ensure_config(
             self.config,
             legacy_env_path=self.legacy_env,
-            legacy_host_env_path=self.legacy_host,
         )
 
     def _write_config(self, data: dict) -> None:
@@ -92,19 +89,11 @@ class EnsureConfigTests(unittest.TestCase):
 
         raw = self.config.read_text(encoding="utf-8")
         self.assertTrue(
-            raw.startswith(
-                "# Belphegor configuration (formerly kb-agent; the only file you edit)."
-            )
+            raw.startswith("# Belphegor configuration (the only file you edit).")
         )
         self.assertIn("config_version = 1", raw)
         self.assertIn("[secrets]", raw)
         self.assertIn('webhook_secret = "', raw)
-
-        # The generic bootstrap must not mint Planka-only secrets or files.
-        values = config.read_config_values(self.config)
-        self.assertFalse(values.get("PLANKA_DB_PASSWORD"))
-        self.assertFalse(values.get("PLANKA_SECRET_KEY"))
-        self.assertFalse(values.get("PLANKA_API_KEY"))
         self.assertFalse((self.config.parent / "planka.env").exists())
 
     def test_existing_secret_and_values_are_preserved(self):
@@ -113,7 +102,7 @@ class EnsureConfigTests(unittest.TestCase):
                 "runtime": {"public_url": "http://keep.example:9000"},
                 "secrets": {
                     "webhook_secret": "do-not-touch",
-                    "planka_api_key": "existing-admin-key",
+                    "openrouter_api_key": "existing-openrouter-key",
                 },
             }
         )
@@ -126,13 +115,12 @@ class EnsureConfigTests(unittest.TestCase):
         self.assertEqual(first["BELPHEGOR_PUBLIC_URL"], "http://keep.example:9000")
         self.assertEqual(second["BELPHEGOR_PUBLIC_URL"], "http://keep.example:9000")
         values = config.read_config_values(self.config)
-        self.assertEqual(values["PLANKA_API_KEY"], "existing-admin-key")
+        self.assertEqual(values["OPENROUTER_API_KEY"], "existing-openrouter-key")
 
-    def test_legacy_env_only_install_keeps_env_and_does_not_create_toml(self):
+    def test_env_only_install_keeps_env_and_does_not_create_toml(self):
         self.legacy_env.write_text(
-            "BELPHEGOR_PUBLIC_URL=http://legacy.example:9999\n"
+            "BELPHEGOR_PUBLIC_URL=http://env.example:9999\n"
             "BELPHEGOR_NOTIFY=off\n"
-            "PLANKA_API_KEY=existing-admin-key\n"
             "WEBHOOK_SECRET=\n",
             encoding="utf-8",
         )
@@ -141,30 +129,14 @@ class EnsureConfigTests(unittest.TestCase):
         second = self._ensure()
 
         self.assertFalse(self.config.exists())
-        self.assertEqual(first["BELPHEGOR_PUBLIC_URL"], "http://legacy.example:9999")
+        self.assertEqual(first["BELPHEGOR_PUBLIC_URL"], "http://env.example:9999")
         self.assertEqual(first["BELPHEGOR_NOTIFY"], "off")
-        self.assertEqual(first["PLANKA_API_KEY"], "existing-admin-key")
         self.assertTrue(first["WEBHOOK_SECRET"])
         self.assertEqual(first["WEBHOOK_SECRET"], second["WEBHOOK_SECRET"])
 
         raw = config_bootstrap.read_env(self.legacy_env)
         self.assertEqual(raw["BELPHEGOR_NOTIFY"], "off")
-        self.assertEqual(raw["PLANKA_API_KEY"], "existing-admin-key")
         self.assertEqual(raw["WEBHOOK_SECRET"], first["WEBHOOK_SECRET"])
-        # PLANKA_URL is derived by config.load_config_env, not persisted by us.
-        self.assertNotIn("PLANKA_URL", raw)
-        self.assertFalse((self.legacy_env.parent / "planka.env").exists())
-
-    def test_legacy_host_env_derives_public_url(self):
-        self.legacy_env.write_text(
-            "BELPHEGOR_PORT=9999\nKANBAN_HOST=wsl.local\n", encoding="utf-8"
-        )
-        self.legacy_host.write_text("KANBAN_HOST=wsl.local\n", encoding="utf-8")
-
-        env = self._ensure()
-
-        self.assertEqual(env["BELPHEGOR_PUBLIC_URL"], "http://wsl.local:9999")
-        self.assertTrue(env["WEBHOOK_SECRET"])
 
     def test_approval_base_is_folded_into_public_url_and_removed(self):
         self.legacy_env.write_text(

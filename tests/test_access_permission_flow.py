@@ -18,7 +18,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from belphegor import approvals, reports, runner, runtime  # noqa: E402
 from providers import Comment  # noqa: E402
-import report_ui  # noqa: E402
+import report  # noqa: E402
 
 
 class _FakeTool:
@@ -258,7 +258,7 @@ class ReportAccessTests(unittest.TestCase):
             "raw_markdown": "Need access.",
         }
         payload.update(overrides)
-        report_ui.save_report(self.reports_dir, payload)
+        report.save_report(self.reports_dir, payload)
 
     def test_access_from_stored_metadata(self):
         self.board.comments = [Comment(id="c1", body_text="report")]

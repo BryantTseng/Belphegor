@@ -1,14 +1,11 @@
-"""Implementation package behind the ``ui`` compatibility module.
+"""Web UI implementation package.
 
-The Web UI helpers used to live in a single ``ui.py``. They are grouped here by
-concern; ``ui.py`` remains a thin re-export facade so historical imports keep
-working. Nothing in this package imports ``ui``, so there is no cycle.
+Settings, model catalog, pricing, task-directory, and log helpers grouped by
+concern. Import from this package directly; there is no facade module.
 """
 
 from __future__ import annotations
 
-# Back-compat: the single-page dashboard lives in the ``console`` package.
-from console import DASHBOARD_HTML
 from version import VERSION as APP_VERSION
 from settings_schema import (
     EDITABLE_SETTINGS_KEYS,
@@ -60,7 +57,6 @@ from .settings import (
     read_settings_values,
     secret_status,
     update_config_file,
-    update_env_file,
     validate_settings_updates,
 )
 from .tasks import (
@@ -77,7 +73,6 @@ from .tasks import (
 
 __all__ = [
     "APP_VERSION",
-    "DASHBOARD_HTML",
     "DEFAULT_AGY_MODELS",
     "DEFAULT_OPENCODE_MODELS",
     "EDITABLE_SETTINGS_KEYS",
@@ -134,6 +129,5 @@ __all__ = [
     "secret_status",
     "task_dir_conflicts_active",
     "update_config_file",
-    "update_env_file",
     "validate_settings_updates",
 ]

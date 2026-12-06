@@ -35,4 +35,3 @@ function renderTools(toolsList) {
 }
 
 document.addEventListener("DOMContentLoaded", loadTools);
-Console.setPageRefresh(loadTools);

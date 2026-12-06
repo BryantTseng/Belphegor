@@ -1,4 +1,4 @@
-"""Task dispatch and the agent run loop (extracted from bridge.py).
+"""Task dispatch and the agent run loop.
 
 `handle` derives from the board what a card needs and either replies with zero
 tokens (intake prompt, done command, audit) or starts a run. `run_task` performs
@@ -21,7 +21,7 @@ import skills_pack
 import prompts
 from providers import Comment, Task
 from report.markdown import contains_mermaid_fence, format_extras_block
-from report_ui import (
+from report import (
     ensure_balanced_fences,
     extract_questions,
     format_board_summary,

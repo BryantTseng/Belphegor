@@ -498,7 +498,7 @@ class ReportSidecarMergeTests(unittest.TestCase):
         self.assertEqual(detail["pr_sync"]["last_checked_at"], "2026-02-02T00:00:00+00:00")
 
     def test_report_page_merges_late_sidecar_links(self):
-        import report_ui
+        import report
         from belphegor import pr_links
 
         late_url = "https://github.com/acme/widget/pull/99"
@@ -511,7 +511,7 @@ class ReportSidecarMergeTests(unittest.TestCase):
                     last_checked_at="2026-02-02T00:00:00+00:00",
                     last_error=None,
                 )
-                page = report_ui.render_report_page(
+                page = report.render_report_page(
                     {
                         "task_id": "t1",
                         "title": "Test card",

@@ -42,16 +42,6 @@ STATE_ROOT = Path(ENV.get("BELPHEGOR_STATE_ROOT", "~/.local/share/belphegor")).e
 LOGS_DIR = STATE_ROOT / "logs"
 REPORTS_DIR = STATE_ROOT / "reports"
 
-# Built-in SQLite board storage. The attachments directory defaults to a
-# sibling of the database file, so both move together with BELPHEGOR_BOARD_DB.
-BOARD_DB = Path(
-    ENV.get("BELPHEGOR_BOARD_DB", "~/.local/share/belphegor/board/board.sqlite3")
-).expanduser()
-BOARD_ATTACHMENTS = Path(
-    ENV.get("BELPHEGOR_BOARD_ATTACHMENTS", str(BOARD_DB.parent / "attachments"))
-).expanduser()
-DEFAULT_BOARD_NAME = ENV.get("BELPHEGOR_DEFAULT_BOARD_NAME", "General")
-
 RUN_TIMEOUT = int(ENV.get("BELPHEGOR_RUN_TIMEOUT", "3600"))
 MAX_CONCURRENT = int(ENV.get("BELPHEGOR_MAX_CONCURRENT", "2"))
 

@@ -148,17 +148,12 @@ class TestSchemaMapping(unittest.TestCase):
                 self.assertEqual(schema.env_key_for_toml(section, toml_key), key)
                 self.assertIn((section, toml_key), schema.SETTINGS_BY_TOML)
 
-    def test_legacy_planka_secrets_stay_secret(self):
-        for key in (
-            "PLANKA_DB_PASSWORD",
-            "PLANKA_SECRET_KEY",
-            "PLANKA_API_KEY",
-            "PLANKA_BOT_API_KEY",
-            "PLANKA_ADMIN_PASSWORD",
-        ):
-            with self.subTest(key=key):
-                self.assertEqual(schema.toml_section_for(key), "secrets")
-                self.assertNotEqual(schema.toml_key_for(key), None)
+    def test_flat_does_not_read_retired_planka_keys(self):
+        flat = config.flatten_config(
+            {"secrets": {"planka_api_key": "legacy"}, "runtime": {"max_concurrent": 2}}
+        )
+        self.assertNotIn("PLANKA_API_KEY", flat)
+        self.assertEqual(flat["BELPHEGOR_MAX_CONCURRENT"], "2")
 
     def test_secrets_always_in_secrets_table(self):
         for secret in schema.SECRET_SETTINGS:
@@ -318,39 +313,24 @@ class TestLoadConfigEnv(unittest.TestCase):
         self.assertEqual(result["BELPHEGOR_MAX_CONCURRENT"], "3")
         self.assertEqual(result["BELPHEGOR_CONFIG_FILE"], str(cfg))
 
-    def test_legacy_kb_env_keys_still_resolve(self):
+    def test_legacy_kb_env_keys_are_not_aliased(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = config.load_config_env(
                 {
-                    "KB_CONFIG_FILE": str(root / "missing.toml"),
-                    "KB_ENV_FILE": str(root / "missing.env"),
+                    "BELPHEGOR_CONFIG_FILE": str(root / "missing.toml"),
+                    "BELPHEGOR_ENV_FILE": str(root / "missing.env"),
                     "KB_PORT": "2222",
                 }
             )
-        self.assertEqual(result["BELPHEGOR_PORT"], "2222")
+        self.assertNotIn("BELPHEGOR_PORT", result)
+        self.assertEqual(result["KB_PORT"], "2222")
         self.assertEqual(
             result["BELPHEGOR_CONFIG_FILE"], str(root / "missing.toml")
         )
         self.assertEqual(result["BELPHEGOR_ENV_FILE"], str(root / "missing.env"))
 
-    def test_legacy_kb_env_file_keys_still_resolve(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            env_file = root / "env"
-            env_file.write_text(
-                "KB_PORT=1111\nKB_MAX_CONCURRENT=3\n", encoding="utf-8"
-            )
-            result = config.load_config_env(
-                {
-                    "KB_CONFIG_FILE": str(root / "missing.toml"),
-                    "KB_ENV_FILE": str(env_file),
-                }
-            )
-        self.assertEqual(result["BELPHEGOR_PORT"], "1111")
-        self.assertEqual(result["BELPHEGOR_MAX_CONCURRENT"], "3")
-
-    def test_canonical_env_key_wins_over_legacy(self):
+    def test_process_env_wins_over_missing_toml(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = config.load_config_env(
@@ -358,9 +338,7 @@ class TestLoadConfigEnv(unittest.TestCase):
                     "BELPHEGOR_CONFIG_FILE": str(root / "missing.toml"),
                     "BELPHEGOR_ENV_FILE": str(root / "missing.env"),
                     "BELPHEGOR_PORT": "3333",
-                    "KB_PORT": "2222",
                     "BELPHEGOR_NOTIFY": "off",
-                    "KB_NOTIFY": "auto",
                 }
             )
         self.assertEqual(result["BELPHEGOR_PORT"], "3333")
@@ -416,21 +394,7 @@ class TestLoadConfigEnv(unittest.TestCase):
                     config.legacy_env_path({}), config.DEFAULT_ENV_PATH.expanduser()
                 )
 
-    def test_new_default_paths_win_when_present(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            new_config = home / ".config" / "belphegor" / "config.toml"
-            new_env = home / ".config" / "belphegor" / "env"
-            old_config = home / ".config" / "kb-agent" / "config.toml"
-            old_env = home / ".config" / "kb-agent" / "env"
-            for path in (new_config, new_env, old_config, old_env):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("", encoding="utf-8")
-            with mock.patch.dict(os.environ, {"HOME": tmp}):
-                self.assertEqual(config.config_path({}), new_config)
-                self.assertEqual(config.legacy_env_path({}), new_env)
-
-    def test_legacy_config_path_fallback_when_new_absent(self):
+    def test_default_paths_ignore_pre_rename_dirs(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             old_config = home / ".config" / "kb-agent" / "config.toml"
@@ -439,10 +403,14 @@ class TestLoadConfigEnv(unittest.TestCase):
             old_config.write_text("", encoding="utf-8")
             old_env.write_text("", encoding="utf-8")
             with mock.patch.dict(os.environ, {"HOME": tmp}):
-                self.assertEqual(config.config_path({}), old_config)
-                self.assertEqual(config.legacy_env_path({}), old_env)
+                self.assertEqual(
+                    config.config_path({}), config.DEFAULT_CONFIG_PATH.expanduser()
+                )
+                self.assertEqual(
+                    config.legacy_env_path({}), config.DEFAULT_ENV_PATH.expanduser()
+                )
 
-    def test_legacy_path_fallback_is_skipped_by_explicit_override(self):
+    def test_explicit_override_wins(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             old_config = home / ".config" / "kb-agent" / "config.toml"
@@ -452,10 +420,6 @@ class TestLoadConfigEnv(unittest.TestCase):
             with mock.patch.dict(os.environ, {"HOME": tmp}):
                 self.assertEqual(
                     config.config_path({"BELPHEGOR_CONFIG_FILE": str(explicit)}),
-                    explicit,
-                )
-                self.assertEqual(
-                    config.config_path({"KB_CONFIG_FILE": str(explicit)}),
                     explicit,
                 )
 
@@ -558,27 +522,24 @@ class TestUpdateConfig(unittest.TestCase):
         self.assertEqual(parsed["runtime"]["public_url"], "http://legacy:8787")
         self.assertEqual(parsed["tools"]["enabled"], ["gh", "aws"])
         self.assertEqual(
-            parsed["secrets"]["planka_api_key"], "legacy-planka-secret"
-        )
-        self.assertEqual(
             parsed["secrets"]["openrouter_api_key"], "sk-legacy-secret"
         )
+        # Retired Planka keys are dropped entirely: not written to [secrets]
+        # (the schema no longer declares them) and never leaked to plaintext
+        # [extra]. Unrelated unknown keys are still preserved.
+        self.assertNotIn("PLANKA_API_KEY", parsed.get("secrets", {}))
+        self.assertNotIn("PLANKA_API_KEY", parsed.get("extra", {}))
+        self.assertNotIn("legacy-planka-secret", text)
         self.assertEqual(parsed["extra"]["LEGACY_UNKNOWN"], "legacy value")
-        self.assertNotIn("planka_api_key", parsed.get("extra", {}))
-        self.assertNotIn('PLANKA_URL =', text)
         self.assertEqual(file_mode, 0o600)
 
-    def test_seed_legacy_alias_canonical_wins_regardless_of_order(self):
+    def test_seed_known_settings_from_env_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env_file = root / "env"
             config_file = root / "config.toml"
             env_file.write_text(
-                # Canonical first, then legacy.
                 "BELPHEGOR_PORT=9999\n"
-                "KB_PORT=8888\n"
-                # Legacy first, then canonical.
-                "KB_MAX_CONCURRENT=2\n"
                 "BELPHEGOR_MAX_CONCURRENT=5\n",
                 encoding="utf-8",
             )
@@ -649,14 +610,14 @@ class TestUpdateConfig(unittest.TestCase):
             )
             original = path.read_text(encoding="utf-8")
             with self.assertRaises(ValueError):
-                config.update_config(path, {"PLANKA_API_KEY": "api-key-value"})
+                config.update_config(path, {"OPENROUTER_API_KEY": "api-key-value"})
             self.assertEqual(path.read_text(encoding="utf-8"), original)
 
             updated = config.update_config(
                 path,
                 {
-                    "PLANKA_API_KEY": "api-key-value",
-                    "PLANKA_ADMIN_PASSWORD": "admin-password",
+                    "OPENROUTER_API_KEY": "api-key-value",
+                    "TEAMS_WEBHOOK_URL": "https://example.invalid/hook",
                 },
                 allow_secret=True,
             )
@@ -664,10 +625,10 @@ class TestUpdateConfig(unittest.TestCase):
             parsed = tomllib.loads(text)
             file_mode = mode_of(path)
 
-        self.assertEqual(updated["PLANKA_API_KEY"], "api-key-value")
-        self.assertEqual(parsed["secrets"]["planka_api_key"], "api-key-value")
+        self.assertEqual(updated["OPENROUTER_API_KEY"], "api-key-value")
+        self.assertEqual(parsed["secrets"]["openrouter_api_key"], "api-key-value")
         self.assertEqual(
-            parsed["secrets"]["planka_admin_password"], "admin-password"
+            parsed["secrets"]["teams_webhook_url"], "https://example.invalid/hook"
         )
         self.assertIn("# head comment", text)
         self.assertIn("# existing secret comment", text)
@@ -680,10 +641,10 @@ class TestUpdateConfig(unittest.TestCase):
             path = Path(tmp) / "config.toml"
             path.write_text("[runtime]\nmax_concurrent = 2\n", encoding="utf-8")
             config.update_config(
-                path, {"PLANKA_API_KEY": "api-key-value"}, allow_secret=True
+                path, {"OPENROUTER_API_KEY": "api-key-value"}, allow_secret=True
             )
             parsed = tomllib.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(parsed["secrets"]["planka_api_key"], "api-key-value")
+        self.assertEqual(parsed["secrets"]["openrouter_api_key"], "api-key-value")
 
     def test_create_if_missing_false(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -693,33 +654,6 @@ class TestUpdateConfig(unittest.TestCase):
                     path, {"BELPHEGOR_MAX_CONCURRENT": "2"}, create_if_missing=False
                 )
             self.assertFalse(path.exists())
-
-
-class TestExportEnv(unittest.TestCase):
-    def test_export_env_writes_private_shim(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cfg = root / "config.toml"
-            env_file = root / "env"
-            config.write_config_atomic(
-                cfg,
-                config.render_config(
-                    {
-                        "config_version": 1,
-                        "runtime": {"max_concurrent": 3},
-                        "secrets": {"openrouter_api_key": "sk-test"},
-                    }
-                ),
-            )
-            target = config.export_env(cfg, env_file)
-            text = env_file.read_text(encoding="utf-8")
-            values = config.load_env_file(env_file)
-            env_mode = mode_of(env_file)
-        self.assertEqual(target, env_file)
-        self.assertTrue(text.startswith("# generated from config.toml; do not edit"))
-        self.assertEqual(values["BELPHEGOR_MAX_CONCURRENT"], "3")
-        self.assertEqual(values["OPENROUTER_API_KEY"], "sk-test")
-        self.assertEqual(env_mode, 0o600)
 
 
 if __name__ == "__main__":

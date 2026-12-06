@@ -25,7 +25,8 @@ body[data-page="kanban"] main {
   --muted: #9aa6b2;
   --kb-live: var(--green);
   --kb-idle: var(--yellow);
-  --kb-done: var(--accent);
+  /* Done/ok is green (complete), matching the green "finished" status tone. */
+  --kb-done: var(--green);
 }
 .kb-shell {
   grid-template-columns: 238px minmax(0, 1fr);
@@ -312,13 +313,6 @@ body[data-page="kanban"] main {
 .kb-view-row-active .kb-view-count {
   color: var(--accent);
   border-color: rgba(88, 166, 255, 0.35);
-}
-.kb-sidebar-foot {
-  margin-top: auto;
-  display: grid;
-  gap: 1px;
-  padding-top: 9px;
-  border-top: 1px solid var(--border);
 }
 .kb-sidebar-note {
   padding: 6px 8px;
@@ -784,12 +778,13 @@ body[data-page="kanban"] main {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Done column reads as complete: green frame/heading, not the old blue. */
 .kb-column-done {
-  border-color: rgba(88, 166, 255, 0.35);
+  border-color: rgba(63, 185, 80, 0.35);
 }
 .kb-column-done .kb-column-head {
-  background: rgba(88, 166, 255, 0.08);
-  border-bottom-color: rgba(88, 166, 255, 0.35);
+  background: rgba(63, 185, 80, 0.08);
+  border-bottom-color: rgba(63, 185, 80, 0.35);
 }
 .kb-column-done .kb-column-head h2 {
   color: var(--kb-done);
@@ -1264,6 +1259,10 @@ body[data-page="kanban"] main {
   to {
     transform: rotate(360deg);
   }
+}
+.kb-icon-spin {
+  animation: kb-spin 0.8s linear infinite;
+  display: inline-flex;
 }
 @keyframes kb-pulse {
   0%,
@@ -3731,5 +3730,8 @@ body[data-page="kanban"] main {
   .kb-cursor {
     animation: none;
     opacity: 1;
+  }
+  .kb-icon-spin {
+    animation: none;
   }
 }

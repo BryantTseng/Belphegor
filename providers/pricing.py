@@ -35,18 +35,10 @@ _pricing_lock = threading.Lock()
 _pricing_mem_cache: tuple[float, dict[str, tuple[float, float, float, float]]] | None = None
 
 
-def _env_get(src: dict[str, str], canonical: str, legacy: str, default: str = "") -> str:
-    """Read a canonical ``BELPHEGOR_*`` value, falling back to ``KB_*`` for raw os.environ."""
-    value = src.get(canonical)
-    if value is None and src is os.environ:
-        value = os.environ.get(legacy)
-    return default if value is None else value
-
-
 def _pricing_cache_ttl(env: dict[str, str] | None = None) -> int:
     """Return the pricing cache TTL, falling back safely on empty/invalid/negative values."""
     src = env if env is not None else os.environ
-    raw = str(_env_get(src, "BELPHEGOR_PRICING_CACHE_TTL", "KB_PRICING_CACHE_TTL", "") or "").strip()
+    raw = str(src.get("BELPHEGOR_PRICING_CACHE_TTL", "") or "").strip()
     try:
         ttl = int(raw)
     except (TypeError, ValueError):
@@ -56,7 +48,7 @@ def _pricing_cache_ttl(env: dict[str, str] | None = None) -> int:
 
 def _pricing_cache_path(env: dict[str, str] | None = None) -> Path:
     src = env if env is not None else os.environ
-    state_root = Path(_env_get(src, "BELPHEGOR_STATE_ROOT", "KB_STATE_ROOT", "~/.local/share/belphegor")).expanduser()
+    state_root = Path(src.get("BELPHEGOR_STATE_ROOT") or "~/.local/share/belphegor").expanduser()
     return state_root / "openrouter-pricing-cache.json"
 
 
@@ -102,7 +94,7 @@ def _load_openrouter_pricing(
     global _pricing_mem_cache
     src = env if env is not None else os.environ
     ttl = _pricing_cache_ttl(src)
-    raw_url = (_env_get(src, "BELPHEGOR_PRICING_URL", "KB_PRICING_URL") or OPENROUTER_MODELS_URL).strip()
+    raw_url = (src.get("BELPHEGOR_PRICING_URL") or OPENROUTER_MODELS_URL).strip()
     url = "" if raw_url.lower() in ("off", "none", "disabled") else raw_url
     ts_now = time.time() if now is None else now
     cache_file = _pricing_cache_path(src)
@@ -175,7 +167,7 @@ def _load_pricing_table(
 ) -> dict[str, tuple[float, float, float, float]]:
     """Return per-token USD rates from OpenRouter (6h cache) merged with `BELPHEGOR_MODEL_PRICING` overrides."""
     table = dict(_load_openrouter_pricing(env, now=now, fetcher=fetcher))
-    raw = _env_get(env if env is not None else os.environ, "BELPHEGOR_MODEL_PRICING", "KB_MODEL_PRICING", "").strip()
+    raw = (env if env is not None else os.environ).get("BELPHEGOR_MODEL_PRICING", "").strip()
     if raw:
         try:
             overrides = json.loads(raw)

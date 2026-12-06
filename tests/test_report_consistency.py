@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from belphegor.runner import PLAN_APPROVE_RE
 from report import (
     extract_questions,
-    format_planka_summary,
+    format_board_summary,
     format_qa_reply,
     render_report_page,
 )
@@ -37,12 +37,12 @@ def _questions(n: int) -> list[dict]:
 
 class PlankaSummaryTests(unittest.TestCase):
     def test_short_reply_keeps_inline_text_and_link(self):
-        out = format_planka_summary("All good.", [], "http://r/1", "DONE")
+        out = format_board_summary("All good.", [], "http://r/1", "DONE")
         self.assertEqual(out, "All good.\n\n[📊 Open Report](http://r/1)")
 
     def test_empty_reply_is_never_a_bare_link(self):
         url = "http://r/empty"
-        out = format_planka_summary("", [], url, "DONE")
+        out = format_board_summary("", [], url, "DONE")
         self.assertIn(f"[📊 Open Report]({url})", out)
         self.assertNotEqual(out.strip(), f"[📊 Open Report]({url})")
         self.assertIn("See the full report", out)
@@ -50,7 +50,7 @@ class PlankaSummaryTests(unittest.TestCase):
     def test_questions_branch_is_link_first_with_previews_and_action(self):
         reply = "## TL;DR\nWe should ship the fix behind a flag.\n\n## Details\nLong detail."
         qs = _questions(2)
-        out = format_planka_summary(reply, qs, "http://r/2", "NEEDS_INPUT")
+        out = format_board_summary(reply, qs, "http://r/2", "NEEDS_INPUT")
 
         lines = out.splitlines()
         # First line is the report link; blank line separates it from previews.
@@ -70,7 +70,7 @@ class PlankaSummaryTests(unittest.TestCase):
         self.assertNotEqual(out.strip(), action)
 
     def test_questions_branch_uses_singular_noun(self):
-        out = format_planka_summary("short reply", _questions(1), "http://r/12", "NEEDS_INPUT")
+        out = format_board_summary("short reply", _questions(1), "http://r/12", "NEEDS_INPUT")
         self.assertEqual(
             out.splitlines()[0], "📊 **[Report ready — 1 question](http://r/12)**"
         )
@@ -79,7 +79,7 @@ class PlankaSummaryTests(unittest.TestCase):
 
     def test_questions_branch_shows_at_most_three_and_summarizes_rest(self):
         qs = _questions(5)
-        out = format_planka_summary(
+        out = format_board_summary(
             "## TL;DR\nFive decisions are needed.\n", qs, "http://r/3", "NEEDS_INPUT"
         )
         self.assertIn("- 1. Question number 1?", out)
@@ -92,12 +92,12 @@ class PlankaSummaryTests(unittest.TestCase):
     def test_question_prompts_are_truncated(self):
         prompt = "A" * 200
         qs = [{"id": "q1", "prompt": prompt, "options": [], "multi": False}]
-        out = format_planka_summary("## TL;DR\nPick one.\n", qs, "http://r/4", "NEEDS_INPUT")
+        out = format_board_summary("## TL;DR\nPick one.\n", qs, "http://r/4", "NEEDS_INPUT")
         self.assertNotIn(prompt, out)
         self.assertIn("…", out)
 
     def test_long_done_reply_uses_review_actions_link(self):
-        out = format_planka_summary(_long_reply(), [], "http://r/5", "DONE")
+        out = format_board_summary(_long_reply(), [], "http://r/5", "DONE")
         self.assertEqual(
             out,
             "✅ **DONE — full report ready for review**\n\n"
@@ -108,7 +108,7 @@ class PlankaSummaryTests(unittest.TestCase):
         self.assertNotIn("Detail line 0.", out)
 
     def test_long_not_done_reply_uses_plain_full_report_link(self):
-        out = format_planka_summary(_long_reply(), [], "http://r/6", "NEEDS_INPUT")
+        out = format_board_summary(_long_reply(), [], "http://r/6", "NEEDS_INPUT")
         self.assertEqual(
             out,
             "📄 **Report ready**\n\n👉 **[📊 Open Full Report](http://r/6)**",
@@ -118,14 +118,14 @@ class PlankaSummaryTests(unittest.TestCase):
 
     def test_long_reply_does_not_inline_first_paragraph(self):
         reply = "Ship it now.\n\n" + "\n".join(f"Filler line {i}." for i in range(40))
-        out = format_planka_summary(reply, [], "http://r/7", "DONE")
+        out = format_board_summary(reply, [], "http://r/7", "DONE")
         self.assertNotIn("Ship it now.", out)
         self.assertNotIn("Filler line 0.", out)
         self.assertIn("Open Full Report", out)
 
     def test_long_summary_never_leaves_fence_open(self):
         reply = _long_reply(tail=30) + "\n```mermaid\nflowchart LR\n A --> B"
-        out = format_planka_summary(reply, [], "http://r/8", "DONE")
+        out = format_board_summary(reply, [], "http://r/8", "DONE")
         self.assertEqual(out.count("```") % 2, 0)
         self.assertIn("Open Full Report", out)
 
@@ -133,7 +133,7 @@ class PlankaSummaryTests(unittest.TestCase):
         # The short-reply branch embeds the raw reply, so a dangling fence must
         # still be closed around the appended report link.
         reply = "Here:\n```mermaid\nflowchart LR\n A --> B"
-        out = format_planka_summary(reply, [], "http://r/11", "DONE")
+        out = format_board_summary(reply, [], "http://r/11", "DONE")
         self.assertEqual(out.count("```") % 2, 0)
         self.assertTrue(out.rstrip().endswith("```"))
         self.assertIn("[📊 Open Report](http://r/11)", out)
@@ -142,7 +142,7 @@ class PlankaSummaryTests(unittest.TestCase):
 
     def test_short_reply_appends_one_pr_block_before_report_link(self):
         pr = "https://github.com/o/r/pull/1"
-        out = format_planka_summary(
+        out = format_board_summary(
             "All good.", [], "http://r/pr", "DONE", pr_links=[pr]
         )
         self.assertIn("🔗 **Pull requests**", out)
@@ -159,7 +159,7 @@ class PlankaSummaryTests(unittest.TestCase):
             "https://github.com/o/r/pull/2",
             "https://github.com/o/r/pull/3",
         ]
-        out = format_planka_summary(
+        out = format_board_summary(
             _long_reply(), [], "http://r/long", "DONE", pr_links=links
         )
         for url in links:
@@ -169,7 +169,7 @@ class PlankaSummaryTests(unittest.TestCase):
 
     def test_question_summary_includes_pr_block_before_answer_link(self):
         pr = "https://github.enterprise.example.com/org/repo/pull/7"
-        out = format_planka_summary(
+        out = format_board_summary(
             "## TL;DR\nNeed a decision.\n",
             _questions(1),
             "http://r/q",
@@ -184,7 +184,7 @@ class PlankaSummaryTests(unittest.TestCase):
         )
 
     def test_followups_render_compactly_without_routing_change(self):
-        out = format_planka_summary(
+        out = format_board_summary(
             "## TL;DR\nDone.\n",
             [],
             "http://r/f",
@@ -198,14 +198,14 @@ class PlankaSummaryTests(unittest.TestCase):
 
     def test_duplicate_pr_links_render_once(self):
         pr = "https://github.com/o/r/pull/5"
-        out = format_planka_summary(
+        out = format_board_summary(
             "All good.", [], "http://r/dup", "DONE", pr_links=[pr, pr]
         )
         self.assertEqual(out.count(pr), 1)
 
     def test_unsafe_pr_links_are_rejected(self):
         good = "https://github.com/o/r/pull/9"
-        out = format_planka_summary(
+        out = format_board_summary(
             "All good.",
             [],
             "http://r/safe",
@@ -225,7 +225,7 @@ class PlankaSummaryTests(unittest.TestCase):
         self.assertIn(good, out)
 
     def test_empty_extras_leave_the_summary_unchanged(self):
-        out = format_planka_summary(
+        out = format_board_summary(
             "All good.", [], "http://r/none", "DONE", pr_links=(), followups=()
         )
         self.assertEqual(out, "All good.\n\n[📊 Open Report](http://r/none)")

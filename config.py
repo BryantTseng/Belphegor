@@ -6,12 +6,9 @@ env file used to hold, including a dedicated ``[secrets]`` table. Process
 environment values still fill gaps so tests and one-off overrides keep working,
 but the TOML file is authoritative.
 
-Installs that predate the rename keep working: when the new path is absent the
-legacy ``~/.config/kb-agent/config.toml`` (and its ``env`` sibling) is used
-instead. ``BELPHEGOR_CONFIG_FILE`` / ``BELPHEGOR_ENV_FILE`` still win over both.
-
-``BELPHEGOR_*`` environment keys are canonical; legacy ``KB_*`` keys keep
-working as an input fallback (see :func:`load_config_env`).
+``BELPHEGOR_CONFIG_FILE`` / ``BELPHEGOR_ENV_FILE`` override the default paths.
+The legacy ``~/.config/belphegor/env`` file remains a read-only fallback when no
+``config.toml`` exists.
 
 This module deliberately has no third-party dependencies: :mod:`tomllib` is used
 for reading and a small hand-written writer emits stable, readable TOML.
@@ -41,9 +38,6 @@ from settings_schema import (
 CONFIG_VERSION = 1
 DEFAULT_CONFIG_PATH = Path("~/.config/belphegor/config.toml")
 DEFAULT_ENV_PATH = Path("~/.config/belphegor/env")
-# Pre-rename installs: read these only when the new default is absent.
-LEGACY_CONFIG_PATH = Path("~/.config/kb-agent/config.toml")
-LEGACY_ENV_PATH = Path("~/.config/kb-agent/env")
 
 # Sections are always emitted in this order so diffs stay small.
 SECTION_ORDER: tuple[str, ...] = (
@@ -63,6 +57,10 @@ _ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*
 _SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
 _BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
+# Retired Planka secret names. Nothing reads them any more, and seeding them
+# into a fresh config would leak them as plaintext under [extra].
+_RETIRED_ENV_PREFIXES: tuple[str, ...] = ("PLANKA_",)
+
 
 class ConfigError(Exception):
     """Raised when a configuration file cannot be read or validated."""
@@ -77,75 +75,30 @@ def _source(env: Mapping[str, str] | None) -> Mapping[str, str]:
     return os.environ if env is None else env
 
 
-CANONICAL_ENV_PREFIX = "BELPHEGOR_"
-_LEGACY_ENV_PREFIXES: tuple[str, ...] = ("KB_", "BRIDGE_")
-
-
-def canonical_env_key(key: str) -> str:
-    """Return the canonical ``BELPHEGOR_*`` form of a legacy env key.
-
-    ``BELPHEGOR_*`` keys pass through unchanged; ``KB_*`` and ``BRIDGE_*``
-    prefixes are rewritten to ``BELPHEGOR_*``. Any other key is returned as-is.
-    """
-    if key.startswith(CANONICAL_ENV_PREFIX):
-        return key
-    for prefix in _LEGACY_ENV_PREFIXES:
-        if key.startswith(prefix):
-            return CANONICAL_ENV_PREFIX + key[len(prefix):]
-    return key
-
-
-def _alias_legacy_env(values: Mapping[str, str]) -> dict[str, str]:
-    """Alias every legacy ``KB_*`` key to ``BELPHEGOR_*`` (new keys win)."""
-    result = dict(values)
-    for key, value in values.items():
-        canonical = canonical_env_key(key)
-        if key.startswith("KB_") and canonical != key:
-            result.setdefault(canonical, value)
-    return result
-
-
-def _resolve_existing(primary: Path, legacy: Path) -> Path:
-    """Prefer ``primary`` when it exists, else ``legacy`` when it exists, else ``primary``."""
-    primary_path = Path(os.path.expanduser(str(primary)))
-    legacy_path = Path(os.path.expanduser(str(legacy)))
-    if primary_path.is_file():
-        return primary_path
-    if legacy_path.is_file():
-        return legacy_path
-    return primary_path
-
-
 def config_path(env: Mapping[str, str] | None = None) -> Path:
     """Return the active TOML path.
 
-    Resolution order: ``BELPHEGOR_CONFIG_FILE`` (or legacy ``KB_CONFIG_FILE``)
-    override -> ``~/.config/belphegor/config.toml`` if it exists -> legacy
-    ``~/.config/kb-agent/config.toml`` if it exists -> the new default path.
+    Resolution order: ``BELPHEGOR_CONFIG_FILE`` override ->
+    ``~/.config/belphegor/config.toml``.
     """
     source = _source(env)
     raw = str(source.get("BELPHEGOR_CONFIG_FILE", "") or "").strip()
-    if not raw:
-        raw = str(source.get("KB_CONFIG_FILE", "") or "").strip()
     if raw:
         return Path(os.path.expanduser(raw))
-    return _resolve_existing(DEFAULT_CONFIG_PATH, LEGACY_CONFIG_PATH)
+    return Path(os.path.expanduser(str(DEFAULT_CONFIG_PATH)))
 
 
 def legacy_env_path(env: Mapping[str, str] | None = None) -> Path:
-    """Return the legacy env-file path (``KEY=VALUE`` fallback for TOML).
+    """Return the env-file path (``KEY=VALUE`` fallback for TOML).
 
-    Resolution order: ``BELPHEGOR_ENV_FILE`` (or legacy ``KB_ENV_FILE``)
-    override -> ``~/.config/belphegor/env`` if it exists -> legacy
-    ``~/.config/kb-agent/env`` if it exists -> the new default path.
+    Resolution order: ``BELPHEGOR_ENV_FILE`` override ->
+    ``~/.config/belphegor/env``.
     """
     source = _source(env)
     raw = str(source.get("BELPHEGOR_ENV_FILE", "") or "").strip()
-    if not raw:
-        raw = str(source.get("KB_ENV_FILE", "") or "").strip()
     if raw:
         return Path(os.path.expanduser(raw))
-    return _resolve_existing(DEFAULT_ENV_PATH, LEGACY_ENV_PATH)
+    return Path(os.path.expanduser(str(DEFAULT_ENV_PATH)))
 
 
 # ---------------------------------------------------------------------------
@@ -272,25 +225,22 @@ def load_config_env(
 
     * When ``config.toml`` exists it is authoritative; process env only fills
       keys the file does not define.
-    * Otherwise the legacy env file is read first and process env overlays it,
+    * Otherwise the env file is read first and process env overlays it,
       preserving the pre-TOML behavior (and test injection).
-    * Legacy ``KB_*`` process keys are aliased to ``BELPHEGOR_*`` before the
-      TOML flat map is merged; an explicitly set ``BELPHEGOR_*`` key always wins.
 
     ``BELPHEGOR_CONFIG_FILE`` and ``BELPHEGOR_ENV_FILE`` are always included and
-    reflect the paths actually resolved (override, new default, or legacy
-    fallback). A missing config is not an error; malformed TOML raises
-    :class:`ConfigError`.
+    reflect the paths actually resolved. A missing config is not an error;
+    malformed TOML raises :class:`ConfigError`.
     """
-    source = _alias_legacy_env(_source(env))
+    source = _source(env)
     config_file = Path(path) if path is not None else config_path(source)
     env_file = legacy_env_path(source)
 
     if config_file.is_file():
-        result = source
+        result = dict(source)
         result.update(flatten_config(load_config_file(config_file)))
     else:
-        result = _alias_legacy_env(load_env_file(env_file))
+        result = load_env_file(env_file)
         result.update(source)
 
     result["BELPHEGOR_CONFIG_FILE"] = str(config_file)
@@ -490,34 +440,25 @@ def _default_config_data() -> dict[str, object]:
 
 
 def _seed_from_legacy_env(data: dict[str, object], env_path: Path) -> None:
-    """Merge a legacy env file into freshly created TOML config data.
+    """Merge the env-file fallback into freshly created TOML config data.
 
-    Legacy ``KB_*`` keys are aliased to ``BELPHEGOR_*``; a canonical key always
-    wins over its legacy alias regardless of the order the two appear in.
+    Known settings land in their TOML section; unknown keys are preserved under
+    ``[extra]`` so nothing is lost.
     """
     if not env_path.is_file():
         return
     values = load_env_file(env_path)
-    # Process legacy aliases first, then canonical keys, so canonical wins even
-    # when the legacy line comes later in the file.
-    ordered: dict[str, str] = {
-        key: value
-        for key, value in values.items()
-        if canonical_env_key(key) != key
-    }
-    ordered.update(
-        (key, value)
-        for key, value in values.items()
-        if canonical_env_key(key) == key
-    )
-    for raw_key, raw in ordered.items():
-        key = canonical_env_key(raw_key)
-        setting = SETTINGS_BY_KEY.get(key)
+    for raw_key, raw in values.items():
+        # Retired Planka secret names are no longer read by the runtime, and
+        # they must never fall through to plaintext [extra]: drop them.
+        if raw_key.upper().startswith(_RETIRED_ENV_PREFIXES):
+            continue
+        setting = SETTINGS_BY_KEY.get(raw_key)
         if setting is None:
             data.setdefault("extra", {})[raw_key] = raw
             continue
-        section = toml_section_for(key)
-        toml_key = toml_key_for(key)
+        section = toml_section_for(raw_key)
+        toml_key = toml_key_for(raw_key)
         if section is None or toml_key is None:
             continue
         try:
@@ -688,53 +629,18 @@ def update_config(
 
 
 # ---------------------------------------------------------------------------
-# Optional legacy env export (rollback / compatibility)
+# Public surface
 # ---------------------------------------------------------------------------
-
-
-def _format_env_value(value: str) -> str:
-    text = str(value).replace("\r", "\\r").replace("\n", "\\n")
-    if any(char in text for char in (' ', "#", '"', "'")):
-        escaped = text.replace("\\", "\\\\").replace('"', '\\"')
-        return f'"{escaped}"'
-    return text
-
-
-def export_env(
-    config_file: Path | None = None,
-    env_file: Path | None = None,
-) -> Path:
-    """Write a legacy env shim generated from the TOML config (0600)."""
-    source = Path(config_file) if config_file is not None else config_path()
-    target = Path(env_file).expanduser() if env_file is not None else legacy_env_path()
-    flat = flatten_config(load_config_file(source))
-
-    lines = ["# generated from config.toml; do not edit"]
-    seen: set[str] = set()
-    for setting in SETTINGS:
-        if setting.key not in flat:
-            continue
-        lines.append(f"{setting.key}={_format_env_value(flat[setting.key])}")
-        seen.add(setting.key)
-    for key, value in flat.items():
-        if key not in seen:
-            lines.append(f"{key}={_format_env_value(value)}")
-    write_config_atomic(target, "\n".join(lines) + "\n")
-    return target
 
 
 __all__ = [
     "CONFIG_VERSION",
     "DEFAULT_CONFIG_PATH",
     "DEFAULT_ENV_PATH",
-    "LEGACY_CONFIG_PATH",
-    "LEGACY_ENV_PATH",
     "ConfigError",
     "backup_file",
-    "canonical_env_key",
     "config_path",
     "config_version_of",
-    "export_env",
     "flatten_config",
     "legacy_env_path",
     "load_config_env",

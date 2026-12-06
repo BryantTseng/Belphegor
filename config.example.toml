@@ -1,4 +1,4 @@
-# Belphegor configuration (formerly kb-agent; the only file you edit).
+# Belphegor configuration (the only file you edit).
 #
 # Copy this file to ~/.config/belphegor/config.toml, then keep it private:
 #   chmod 700 ~/.config/belphegor && chmod 600 ~/.config/belphegor/config.toml
@@ -16,8 +16,7 @@ config_version = 1
 [runtime]
 # 'agy', 'claude', or 'opencode'.
 agent_provider = "agy"
-# Board backend: "builtin" (bundled SQLite board). "planka" is a deprecated
-# alias that maps to "builtin" for one release.
+# Board backend: "builtin" is the bundled in-process SQLite board.
 board_provider = "builtin"
 # Maximum number of task directories running at once (1-16).
 max_concurrent = 2
