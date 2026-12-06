@@ -6,6 +6,7 @@
  * the board area absorbs the remaining height, so the document never scrolls.
  * `dvh` (after `vh`) avoids mobile browser chrome clipping the last row. */
 body[data-page="kanban"] {
+  box-sizing: border-box;
   padding: 16px;
   height: 100vh;
   height: 100dvh;

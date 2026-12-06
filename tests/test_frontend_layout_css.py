@@ -105,6 +105,11 @@ class TestKanbanNonScrollingLayout(unittest.TestCase):
                     f"{path.name} must lock body height to the viewport",
                 )
                 self.assertIn("overflow:hidden", body, f"{path.name} must hide page overflow")
+                self.assertIn(
+                    "box-sizing:border-box",
+                    body,
+                    f"{path.name} must not inherit page box-sizing from console.css",
+                )
 
     def test_wrap_fills_viewport_as_bounded_grid(self) -> None:
         for path in (BOARD_CSS, BUNDLE_CSS):
@@ -171,6 +176,38 @@ class TestKanbanNonScrollingLayout(unittest.TestCase):
                     f"{path.name} .kb-shell-main must stack its rows in a column",
                 )
 
+    def test_edge_state_rule_is_scoped_to_shell_children(self) -> None:
+        # The generic selector matcher compares only the final compound, which
+        # cannot distinguish `> .kb-error` from a descendant/global rule, so
+        # match the normalized rule text directly and tolerate declaration
+        # order (assert each declaration independently).
+        rule_re = re.compile(
+            r"\.kb-shell-main>\.kb-error,\.kb-shell-main>\.kb-empty\{([^}]*)\}"
+        )
+        for path in (BOARD_CSS, BUNDLE_CSS):
+            with self.subTest(css=path.name):
+                normalized = _normalized(path.read_text(encoding="utf-8"))
+                match = rule_re.search(normalized)
+                self.assertIsNotNone(
+                    match,
+                    f"{path.name} lacks the direct-child .kb-error/.kb-empty rule",
+                )
+                assert match is not None  # narrow for type checkers
+                selector, body = match.group(0).split("{", 1)[0], match.group(1)
+                # `>` proves the rule is scoped to shell children, so drawer/modal
+                # `.kb-error` and per-column `.kb-empty` keep their own layout.
+                self.assertIn(
+                    ">",
+                    selector,
+                    f"{path.name} edge-state rule must target direct children",
+                )
+                for declaration in ("min-height:0", "overflow:auto", "flex:01auto"):
+                    self.assertIn(
+                        declaration,
+                        body,
+                        f"{path.name} edge-state rule needs {declaration}",
+                    )
+
     def test_kb_columns_own_one_shared_vertical_scroll(self) -> None:
         for path in (BOARD_CSS, BUNDLE_CSS):
             css = path.read_text(encoding="utf-8")
@@ -195,7 +232,12 @@ class TestKanbanNonScrollingLayout(unittest.TestCase):
             with self.subTest(css=path.name):
                 body = _all_rule_bodies(path.read_text(encoding="utf-8"), ".kb-column")
                 self.assertNotIn("max-height", body, f"{path.name} .kb-column still caps its height")
-                for declaration in ("overflow-y:auto", "overflow-y:scroll", "overflow:auto"):
+                for declaration in (
+                    "overflow-y:auto",
+                    "overflow-y:scroll",
+                    "overflow:auto",
+                    "overflow:scroll",
+                ):
                     self.assertNotIn(
                         declaration,
                         body,
@@ -206,7 +248,12 @@ class TestKanbanNonScrollingLayout(unittest.TestCase):
         for path in (BOARD_CSS, BUNDLE_CSS):
             with self.subTest(css=path.name):
                 body = _all_rule_bodies(path.read_text(encoding="utf-8"), ".kb-column-body")
-                for declaration in ("overflow-y:auto", "overflow-y:scroll"):
+                for declaration in (
+                    "overflow-y:auto",
+                    "overflow-y:scroll",
+                    "overflow:auto",
+                    "overflow:scroll",
+                ):
                     self.assertNotIn(
                         declaration,
                         body,
