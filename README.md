@@ -38,10 +38,10 @@ Overrides live in `prompt-overrides.json` in the state directory (`KB_STATE_ROOT
 - **Columns:**
   1. **Backlog** — **parked / drafts**; ignored by the bridge even if carrying the trigger label (configurable via `KB_BACKLOG_BUCKET=backlog`) until moved out
   2. **To-Do** — ready / waiting (`⏳ Queued` comment if 2 slots are busy)
-  3. **Need Action** — agent asked a question, requested access, needs `/setup` config, or failed
-  4. **Doing** — actively running (30-second live progress updates on placeholder comment)
-  5. **Pending** — agent finished its run (`STATUS: DONE`) or passed **Auditing**; ready for **your** review, live test, or deployment
-  6. **Auditing** — **manual audit trigger**; drag any card here to run the read-only auditor across the parent run **and** every spawned subagent, including a **💰 Estimated Cost** breakdown (exact USD when reported by Claude Code, or estimated via OpenRouter's `/api/v1/models` pricing with a 6-hour local cache; clean → **Pending**, problems → **Flagged**)
+  3. **Planning** — **plan-first / orchestrator phase**; the agent gathers codebase info, writes the spec, and asks clarifying questions **without touching production code**. Dragging a trigger-labeled card here enqueues a plan run (same as **Doing** / **Auditing** / **Need Action**); a ready plan awaiting sign-off ends in **Need Action**, and an explicit approval (`do it`) moves it to **Doing**
+  4. **Need Action** — agent asked a question, needs approval, requested access, needs `/setup` config, or failed — **and** finished runs (`STATUS: DONE`) or a clean **Auditing** pass, waiting for **your** review / live test / deployment
+  5. **Doing** — actively running the implementation (30-second live progress updates on placeholder comment; an approved `do it` run moves here)
+  6. **Auditing** — **manual audit trigger**; drag any card here to run the read-only auditor across the parent run **and** every spawned subagent, including a **💰 Estimated Cost** breakdown (exact USD when reported by Claude Code, or estimated via OpenRouter's `/api/v1/models` pricing with a 6-hour local cache; clean → **Need Action**, problems → **Flagged**)
   7. **Done** *(closed list)* — **never entered automatically**; only moved here when you drag the card manually or comment `done` / `mark done` / `move to done` / `close` (0 tokens)
   8. **Flagged** — auditor found issues (`audit:<flag>` red labels)
 - **Model Labels (`model:<name>`):** The bridge automatically attaches the model used by the run (e.g. `model:gemini-4-hydrogen-medium`, `model:claude-sonnet-4-6`) as a sky-blue label on the card.

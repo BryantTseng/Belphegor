@@ -1,5 +1,5 @@
 import type { BoardColumn, Card } from "../types";
-import { cardRef, compareCardsByPosition, isActiveHighLevel } from "../utils";
+import { activeFlagLabel, cardRef, compareCardsByPosition, isActiveHighLevel } from "../utils";
 import { visibleLabels } from "./CardTile";
 import { LabelChip, Spinner } from "./Shared";
 
@@ -30,6 +30,7 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
             ) : (
               columnCards.map((card) => {
                 const active = isActiveHighLevel(card.active ?? null);
+                const activeFlag = activeFlagLabel(card.active ?? null);
                 const labels = visibleLabels(card.labels);
                 const checklistTotal = card.checklist_total ?? card.checklist_count ?? null;
                 const checklistDone = card.checklist_done ?? null;
@@ -67,9 +68,9 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
 
                     <span className="kb-list-meta">
                       {active ? (
-                        <span className="kb-card-flag" title={card.active === "audit" ? "Audit running" : "Run active"}>
+                        <span className="kb-card-flag" title={activeFlag.title}>
                           <Spinner label="Agent running" />
-                          {card.active}
+                          {activeFlag.text}
                         </span>
                       ) : null}
                       {card.branch ? (

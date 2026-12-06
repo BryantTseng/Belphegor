@@ -11,9 +11,9 @@ Operational notes for AI agents (`agy`, `claudecode`, etc.) working in this repo
 
 ## Active Board (Planka v2)
 - **URL & IDs:** Read `[runtime] public_url` (the Planka URL is `<public_url>/board`) and `[board] trigger_label` from `~/.config/kb-agent/config.toml` (or run `kb-agent.py board`) — never hardcode machine-specific board/list/label IDs in shared docs/code.
-- **Columns:** `Backlog` *(parked/ignored)*, `To-Do`, `Need Action`, `Doing`, `Pending`, `Auditing`, `Done` *(closed)*, `Flagged`
+- **Columns:** `Backlog` *(parked/ignored)*, `To-Do`, `Planning` *(plan-first/orchestrator gathers info + plans; no production changes)*, `Need Action` *(question/approval/access/setup/failure or finished-run review)*, `Doing` *(implementation run)*, `Auditing` *(manual trigger)*, `Done` *(closed, user-only)*, `Flagged` *(audit issues)*
 - **Labels:** `<KB_TRIGGER_LABEL>` (e.g. `agy`/`claude`), `plan-first` + `orchestrator` *(mandatory for every card)*, `worktree` / `scratch`, `repo:<name>`, `model:<model-name>` (auto-attached). `direct` / `just-do-it` are retired and ignored on historical cards; there is no approval-time label swap — explicit approval is recorded in the run journal. Legacy `in-place` cards still resolve.
-- **Done & Audit policy:** Cards **never** move to **Done** automatically — finished runs and clean audits land in **Pending** until the user drags the card to **Done** or comments `done` / `mark done` / `move to done` / `close` (0 tokens). Audits run **only** when the user explicitly moves a card into **Auditing** (covering both parent + spawned subagents and appending a `💰 Estimated Cost` breakdown to the audit comment).
+- **Done & Audit policy:** Cards **never** move to **Done** automatically — finished runs (`STATUS: DONE`) and clean audits land in **Need Action** for user review until the user drags the card to **Done** or comments `done` / `mark done` / `move to done` / `close` (0 tokens). Audits run **only** when the user explicitly moves a card into **Auditing** (covering both parent + spawned subagents and appending a `💰 Estimated Cost` breakdown to the audit comment).
 
 ## Architecture
 - `bridge.py`: Thin `uv run` PEP 723 entrypoint (provider setup, servers, signals, auto-reload via exit code `3`) plus compatibility re-exports so the historical `bridge.<name>` surface keeps resolving.

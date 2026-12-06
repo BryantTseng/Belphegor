@@ -37,6 +37,7 @@ import {
   StatusDot,
 } from "./components/Shared";
 import {
+  activeFlagLabel,
   attachmentThumbUrl,
   cardRef,
   commentRole,
@@ -395,7 +396,11 @@ export function CardDrawer({
             <div className="kb-drawer-meta">
               <span className="kb-mono">#{card ? cardRef(card) : cardId}</span>
               {card ? <span>{card.list_name}</span> : null}
-              {active ? <span className="kb-live-pill"><StatusDot tone="live" /> {card?.active}</span> : null}
+              {active && card ? (
+                <span className="kb-live-pill">
+                  <StatusDot tone="live" /> {activeFlagLabel(card.active ?? null).text}
+                </span>
+              ) : null}
             </div>
             <h2>{card?.title ?? "Loading card…"}</h2>
             {card ? (
@@ -548,7 +553,15 @@ function CardProperties({
   onMove: (cardId: string, listId: string) => void;
   movePending: boolean;
 }) {
-  const status = active ? (card.active === "audit" ? "Audit" : "Running") : card.done ? "Done" : "Idle";
+  const status = active
+    ? card.active === "audit"
+      ? "Audit"
+      : card.active === "plan"
+        ? "Planning"
+        : "Running"
+    : card.done
+      ? "Done"
+      : "Idle";
   const statusTone = active ? "live" : card.done ? "ok" : "idle";
   const workspace = card.workspace;
   const session = card.session_id ?? (card.has_session ? "attached" : null);
@@ -648,7 +661,9 @@ function DetailsTab({ card, active }: { card: CardDetail; active: boolean }) {
         </div>
         <div>
           <span className="kb-fact-label">Status</span>
-          <div className="kb-fact-value">{active ? `Agent ${card.active}` : card.done ? "Done" : "Idle"}</div>
+          <div className="kb-fact-value">
+            {active ? activeFlagLabel(card.active ?? null).title : card.done ? "Done" : "Idle"}
+          </div>
         </div>
       </section>
 

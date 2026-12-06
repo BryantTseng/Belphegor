@@ -49,7 +49,7 @@ def _load_toml(path: Path) -> dict[str, str]:
         ("KB_PORT", runtime.get("port")),
         ("PLANKA_API_KEY", secrets.get("planka_api_key")),
         ("KB_TRIGGER_LABEL", board.get("trigger_label")),
-        ("KB_PENDING_BUCKET", board.get("pending_bucket")),
+        ("KB_PLANNING_BUCKET", board.get("planning_bucket")),
         ("KB_AUDIT_BUCKET", board.get("audit_bucket")),
     ):
         if value not in (None, ""):
