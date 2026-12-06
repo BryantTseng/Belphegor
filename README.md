@@ -4,8 +4,8 @@ Belphegor connects a local **SQLite kanban board** to headless **`agy`**, **`cla
 
 ## Features
 
-- **Native React board** at `/kanban`: drag-and-drop columns, card drawers, comments, checklists, files, run activity, and agent transcripts.
-- **Multi-page console** — Overview, Board, Workspaces, Tools, Tasks, Settings, Prompts, Logs — sharing one nav, stylesheet, and script, including a full **prompt editor** with preview and reset.
+- **Native React board** at `/kanban` — the app entry point (`/` and the legacy `/ui` redirect here): drag-and-drop columns, card drawers, comments, checklists, files, run activity, and agent transcripts.
+- **Multi-page console** — Board, Workspaces, Tools, Tasks, Settings, Prompts, Logs — sharing one nav, stylesheet, and script, including a full **prompt editor** with preview and reset.
 - **Plan-first + orchestrator** on every card: investigate, write a spec, then delegate implementation and review to subagents after explicit approval.
 - **On-demand audit** of the run and every subagent with an estimated cost breakdown, plus live subagent tracking in a `Subagents & Tasks` checklist and streaming transcripts.
 - **Two-way attachments**, **core skills** (investigation, verification, diagrams), **model labels**, **fallback stacks**, and **reconciliation/liveness recovery** across restarts.
@@ -66,7 +66,7 @@ curl -sf http://127.0.0.1:8787/api/status   # trigger, concurrency, jobs, uptime
 journalctl --user -u belphegor -f
 ```
 
-Open the console at `[runtime] public_url` and the board at `<public_url>/kanban`; `/board` redirects to `/kanban`. Per-run logs are written under `~/.local/share/belphegor/logs/`.
+Open `[runtime] public_url`: `GET /` redirects to the board at `/kanban` (likewise `/board` and the legacy `/ui` route). Per-run logs are written under `~/.local/share/belphegor/logs/`.
 
 ## Using the board
 
@@ -94,7 +94,7 @@ Workspace mode follows the board. A repo board gets `worktree`: an isolated `git
 
 ## Native board
 
-The **Board** page (`/kanban`) is a React + Vite app under `frontend/` that calls Belphegor's own `/api/kanban/*` endpoints. The card drawer's **Details** tab shows the full description rendered as Markdown, with an **Edit** button that swaps in a textarea and saves through `POST /api/kanban/edit`; the hidden `<!-- <provider>-session:<uuid> -->` session tag is preserved automatically. The **Comments** tab opens first, the **Agents** tab shows a spawn graph with a Graph/Tree toggle, per-node live transcripts, and a run selector, and the **Files** tab lists attachments.
+The board (`/kanban`) is the app entry point — `/`, `/board`, and the legacy `/ui` route redirect here — and it is a React + Vite app under `frontend/` that calls Belphegor's own `/api/kanban/*` endpoints. The card drawer's **Details** tab shows the full description rendered as Markdown, with an **Edit** button that swaps in a textarea and saves through `POST /api/kanban/edit`; the hidden `<!-- <provider>-session:<uuid> -->` session tag is preserved automatically. The **Comments** tab opens first, the **Agents** tab shows a spawn graph with a Graph/Tree toggle, per-node live transcripts, and a run selector, and the **Files** tab lists attachments.
 
 Comments render newest first. The composer supports **Attach**, paste, and drag-and-drop; uploaded files become native attachments and are inserted into the Markdown you are writing. The board chimes when a card enters **Need Action**, with a persisted mute toggle and background polling. Build output is committed under `console/static/kanban/`, so the bridge serves it with **no Node.js at runtime**; rebuild with `cd frontend && npm ci && npm run build`.
 
@@ -207,7 +207,7 @@ belphegor/
 │   └── web/                      # server.py (HTTP routes) + proxy.py (auth proxy)
 ├── console/                      # stdlib multi-page console
 │   ├── __init__.py / layout.py / assets.py
-│   ├── pages/                    # overview, kanban, boards, tools, tasks, settings, prompts, logs
+│   ├── pages/                    # kanban, boards, tools, tasks, settings, prompts, logs
 │   └── static/                   # console.css, common.js, pages/*.js, built kanban/ bundle
 ├── frontend/                     # React + Vite source for the native board
 ├── providers/                    # __init__, common, transcripts, streaming, pricing

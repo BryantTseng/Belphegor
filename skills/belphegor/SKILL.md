@@ -13,7 +13,7 @@ description: >-
 
 # Belphegor (default install at `~/workspace/belphegor/`; adjust if installed elsewhere)
 
-A **built-in local board** (stdlib SQLite + on-disk attachments; no board server, PostgreSQL, or Docker) bridged to headless **Agy (`agy --sandbox`)**, **Claude Code (`claude`)**, or **OpenCode** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`BELPHEGOR_AGENT_PROVIDER=agy|claude|opencode`). The UI is the native React board at `/kanban`.
+A **built-in local board** (stdlib SQLite + on-disk attachments; no board server, PostgreSQL, or Docker) bridged to headless **Agy (`agy --sandbox`)**, **Claude Code (`claude`)**, or **OpenCode** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`BELPHEGOR_AGENT_PROVIDER=agy|claude|opencode`). The UI is the native React board at `/kanban`, and opening `[runtime] public_url` lands there.
 
 ## Critical Safety Rules
 
@@ -88,7 +88,7 @@ $BELPHEGOR delete <card_id>
 
 The CLI stores the board in a local SQLite database and resolves lists/labels dynamically from it, so it works across Linux and macOS installations without hardcoded IDs.
 
-- **UI:** the native board at `[runtime] public_url` + `/kanban` (default `http://localhost:8787/kanban`). `/board` redirects there. Never assume a host or port; read `[runtime] public_url`.
+- **UI:** opening `[runtime] public_url` lands on the native board at `/kanban` (default `http://localhost:8787/kanban`); `/board` and the legacy `/ui` route redirect there. Never assume a host or port; read `[runtime] public_url`.
 - **Storage:**
   - Database: `~/.local/share/belphegor/board/board.sqlite3` (override `[paths] board_db` / `BELPHEGOR_BOARD_DB`)
   - Attachments: `~/.local/share/belphegor/board/attachments/` (override `[paths] board_attachments` / `BELPHEGOR_BOARD_ATTACHMENTS`)

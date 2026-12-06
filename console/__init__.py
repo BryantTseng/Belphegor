@@ -10,12 +10,11 @@ Importing this package is side-effect free; pages render on demand via
 from __future__ import annotations
 
 from . import layout
-from .pages import boards, kanban, logs, overview, prompts, settings, tasks, tools
+from .pages import boards, kanban, logs, prompts, settings, tasks, tools
 
 # Registry of page name -> page module. Each module exposes TITLE, NAV, BODY and
 # SCRIPTS (see console/layout.py).
 PAGES = {
-    "overview": overview,
     "kanban": kanban,
     "boards": boards,
     "tools": tools,

@@ -630,4 +630,3 @@ document.addEventListener("DOMContentLoaded", function () {
   bindStandardFieldEvents();
   loadSettings().then(loadModelSuggestions);
 });
-Console.setPageRefresh(loadSettings);

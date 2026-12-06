@@ -307,14 +307,25 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError(f"Invalid JSON body: {e}")
         return data
 
+    def _redirect_to_kanban(self):
+        """Send a 302 to the native board UI (the app entry point)."""
+        self.send_response(302)
+        self.send_header("Location", "/kanban")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _entry_point_redirect(self) -> bool:
+        """Send `/` and the legacy `/ui` alias to the board; return True when handled."""
+        if urllib.parse.urlsplit(self.path).path in ("/", "/ui"):
+            self._redirect_to_kanban()
+            return True
+        return False
+
     def _legacy_board_redirect(self) -> bool:
         """Send old `/board` URLs to the native kanban UI; return True when handled."""
         path = urllib.parse.urlsplit(self.path).path
         if path == "/board" or path.startswith("/board/"):
-            self.send_response(302)
-            self.send_header("Location", "/kanban")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self._redirect_to_kanban()
             return True
         return False
 
@@ -340,13 +351,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
+        if self._entry_point_redirect():
+            return
         if self._legacy_board_redirect():
             return
         if path.startswith("/static/"):
             status, content_type, content = resolve_static(path)
             return self._send_bytes(status, content, content_type, cache_control="no-cache")
-        if path == "/" or path == "/ui":
-            return self._send_html(200, render_console("overview"))
         if path == "/boards":
             return self._send_html(200, render_console("boards"))
         if path == "/tools":

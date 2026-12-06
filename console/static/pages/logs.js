@@ -46,4 +46,3 @@ async function reloadSelectedLog() {
 }
 
 document.addEventListener("DOMContentLoaded", loadLogs);
-Console.setPageRefresh(loadLogs);

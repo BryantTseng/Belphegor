@@ -106,11 +106,6 @@
   }
 
   let currentStatus = null;
-  let pageRefresh = null;
-
-  function setPageRefresh(fn) {
-    pageRefresh = fn;
-  }
 
   async function refreshStatus() {
     try {
@@ -127,9 +122,6 @@
         subtitle.textContent =
           `Board: ${data.board} · Trigger: ${data.trigger_label} · Agent: ${data.agent}${version}`;
       }
-      const link = document.getElementById("board-link");
-      const boardUrl = data.board_url;
-      if (link && boardUrl) link.href = boardUrl;
       for (const fn of statusListeners) {
         try { fn(data); } catch (e) { console.error(e); }
       }
@@ -138,35 +130,12 @@
     }
   }
 
-  // Header "Refresh" re-runs the status refresh plus the current page's loader.
-  async function refreshAll(force) {
-    await refreshStatus();
-    if (pageRefresh) {
-      try { await pageRefresh(force); } catch (e) { console.error(e); }
-    }
-  }
-
-  async function serviceAction(action) {
-    if (action === "stop" && !confirm("Stop Belphegor cleanly after active runs finish?")) return;
-    try {
-      const data = await fetchJSON("/api/service", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
-      });
-      setToast(data.message || "OK", false);
-      setTimeout(function () { refreshAll(true); }, 1500);
-    } catch (e) {
-      setToast(e.message, true);
-    }
-  }
-
   function markActiveNav() {
     const path = (location.pathname.replace(/\/+$/, "") || "/");
     document.querySelectorAll("nav.nav a").forEach(function (a) {
       const href = a.getAttribute("href");
       if (href === path) a.classList.add("active");
-      else if (!(path === "/ui" && href === "/")) a.classList.remove("active");
+      else a.classList.remove("active");
     });
   }
 
@@ -181,10 +150,7 @@
     postJSON: postJSON,
     loadTable: loadTable,
     onStatus: onStatus,
-    setPageRefresh: setPageRefresh,
     refreshStatus: refreshStatus,
-    refreshAll: refreshAll,
-    serviceAction: serviceAction,
     get status() { return currentStatus; },
   };
 
