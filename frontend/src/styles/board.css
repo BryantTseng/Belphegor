@@ -3061,6 +3061,30 @@ body[data-page="kanban"] main {
   font-size: 0.9rem;
   margin: 0 0 8px;
 }
+.kb-report-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.kb-report-section-head h3 {
+  margin: 0;
+}
+.kb-report-section-head .kb-btn {
+  padding: 2px 8px;
+  font-size: 0.74rem;
+}
+.kb-report-link-list {
+  margin: 8px 0 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+  word-break: break-word;
+}
+.kb-report-link-list a {
+  color: var(--accent);
+}
 .kb-report-attachment-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));

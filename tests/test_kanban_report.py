@@ -199,6 +199,37 @@ class TestReportApi(unittest.TestCase):
         self._save(comment_id="c2", phase="implement")
         self.assertEqual(reports.report_detail("t1", "c2")["phase"], "implement")
 
+    def test_detail_defaults_pr_fields_for_old_reports(self):
+        self._save(comment_id="c1")
+
+        detail = reports.report_detail("t1", "c1")
+
+        self.assertEqual(detail["pr_links"], [])
+        self.assertEqual(detail["pr_sync"], {})
+        self.assertEqual(detail["followups"], [])
+
+    def test_detail_normalizes_pr_links_sync_and_followups(self):
+        pr = "https://github.com/o/r/pull/55"
+        self._save(
+            comment_id="c1",
+            pr_links=[
+                {"url": pr, "repo": "o/r", "branch": "kanban/x", "number": 55},
+                pr,  # duplicate bare string is dropped
+                {"url": "javascript:alert(1)"},  # unsafe URL is dropped
+            ],
+            pr_sync={"ok": True, "error": None},
+            followups=["Fix the flaky test", {"text": "  Update docs  "}],
+        )
+
+        detail = reports.report_detail("t1", "c1")
+
+        self.assertEqual(
+            detail["pr_links"],
+            [{"url": pr, "repo": "o/r", "branch": "kanban/x", "number": 55}],
+        )
+        self.assertEqual(detail["pr_sync"], {"ok": True, "error": None})
+        self.assertEqual(detail["followups"], ["Fix the flaky test", "Update docs"])
+
     def test_detail_exact_miss_raises_not_found(self):
         self._save(comment_id="c1")
 

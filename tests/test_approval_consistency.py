@@ -398,6 +398,126 @@ class SplitStatusTests(unittest.TestCase):
         self.assertEqual(body, "Line one\n\nLine two")
 
 
+class StatusParseQualityTests(unittest.TestCase):
+    """parse_status reports why a status was (or was not) understood."""
+
+    def test_ok_status(self):
+        parsed = agent_output.parse_status_detail("Body\n\nSTATUS: DONE")
+        self.assertEqual(parsed.body, "Body")
+        self.assertEqual(parsed.status, "DONE")
+        self.assertEqual(parsed.raw_status, "DONE")
+        self.assertEqual(parsed.quality, agent_output.StatusQuality.OK)
+
+    def test_tuple_wrapper_returns_body_status_quality(self):
+        self.assertEqual(
+            agent_output.parse_status("Body\n\nSTATUS: DONE"),
+            ("Body", "DONE", agent_output.StatusQuality.OK),
+        )
+
+    def test_missing_status_is_explicit(self):
+        parsed = agent_output.parse_status_detail("Body only")
+        self.assertEqual(parsed.body, "Body only")
+        self.assertEqual(parsed.status, "NEEDS_INPUT")
+        self.assertEqual(parsed.raw_status, "")
+        self.assertEqual(parsed.quality, agent_output.StatusQuality.MISSING)
+
+    def test_malformed_token_is_explicit(self):
+        parsed = agent_output.parse_status_detail("Body\n\nSTATUS: MAYBE")
+        self.assertEqual((parsed.body, parsed.status), ("Body", "NEEDS_INPUT"))
+        self.assertEqual(parsed.quality, agent_output.StatusQuality.MALFORMED)
+
+    def test_empty_status_token_is_malformed(self):
+        parsed = agent_output.parse_status_detail("Body\n\nSTATUS:")
+        self.assertEqual(parsed.status, "NEEDS_INPUT")
+        self.assertEqual(parsed.quality, agent_output.StatusQuality.MALFORMED)
+
+    def test_blocked_maps_to_needs_input_but_keeps_original(self):
+        parsed = agent_output.parse_status_detail("Body\nSTATUS: BLOCKED")
+        self.assertEqual(parsed.status, "NEEDS_INPUT")
+        self.assertEqual(parsed.raw_status, "BLOCKED")
+        self.assertEqual(parsed.quality, agent_output.StatusQuality.OK)
+
+    def test_markdown_wrappers_are_tolerated(self):
+        for line in (
+            "**STATUS: DONE**",
+            "`STATUS: DONE`",
+            '"STATUS: DONE"',
+            "> STATUS: DONE",
+            "STATUS: DONE.",
+            "**STATUS: NEEDS_INPUT**",
+        ):
+            with self.subTest(line=line):
+                parsed = agent_output.parse_status_detail(f"Body\n\n{line}")
+                self.assertEqual(parsed.body, "Body")
+                self.assertEqual(parsed.quality, agent_output.StatusQuality.OK)
+                self.assertNotIn("STATUS:", parsed.body)
+
+    def test_trailing_fence_after_status_is_tolerated(self):
+        parsed = agent_output.parse_status_detail("Body\n\nSTATUS: DONE\n```\n")
+        self.assertEqual((parsed.body, parsed.status), ("Body", "DONE"))
+        self.assertEqual(parsed.quality, agent_output.StatusQuality.OK)
+
+    def test_status_wrapped_in_a_fence_is_tolerated(self):
+        parsed = agent_output.parse_status_detail("Body\n\n```text\nSTATUS: DONE\n```\n")
+        self.assertEqual((parsed.body, parsed.status), ("Body", "DONE"))
+        self.assertEqual(parsed.quality, agent_output.StatusQuality.OK)
+
+    def test_last_status_line_wins(self):
+        parsed = agent_output.parse_status_detail(
+            "Body\n\nSTATUS: NEEDS_INPUT\n\nSTATUS: DONE"
+        )
+        self.assertEqual(parsed.status, "DONE")
+        self.assertEqual(parsed.quality, agent_output.StatusQuality.OK)
+
+    def test_prose_after_status_is_malformed(self):
+        parsed = agent_output.parse_status_detail("Body\n\nSTATUS: DONE\n\nThanks!")
+        self.assertEqual(parsed.status, "NEEDS_INPUT")
+        self.assertEqual(parsed.quality, agent_output.StatusQuality.MALFORMED)
+
+    def test_split_status_stays_missing_status_needs_input(self):
+        # Backwards-compatible wrapper: existing callers keep the old default.
+        self.assertEqual(
+            agent_output.split_status("Body only"), ("Body only", "NEEDS_INPUT")
+        )
+
+
+class ReservedChecklistTests(unittest.TestCase):
+    def test_followups_is_reserved_and_append_only(self):
+        for name in ("Follow-ups", "follow-ups", "  FOLLOW-UPS  "):
+            with self.subTest(name=name):
+                self.assertTrue(agent_output._is_reserved_checklist(name))
+
+    def test_subagents_list_stays_reserved(self):
+        self.assertTrue(agent_output._is_reserved_checklist("Subagents & Tasks"))
+
+    def test_ordinary_checklists_are_not_reserved(self):
+        self.assertFalse(agent_output._is_reserved_checklist("Implementation"))
+
+
+class PrUrlRegexTests(unittest.TestCase):
+    def test_github_com_url_still_matches(self):
+        self.assertTrue(
+            agent_output.PR_URL_RE.fullmatch("https://github.com/acme/repo/pull/12")
+        )
+
+    def test_github_enterprise_host_matches(self):
+        for url in (
+            "https://github.acme.internal/acme/repo/pull/12",
+            "https://git.acme.io:8443/acme/repo/pull/12",
+        ):
+            with self.subTest(url=url):
+                self.assertTrue(agent_output.PR_URL_RE.fullmatch(url))
+
+    def test_trailing_punctuation_is_not_part_of_the_match(self):
+        match = agent_output.PR_URL_RE.search(
+            "See https://github.acme.internal/acme/repo/pull/12."
+        )
+        self.assertIsNotNone(match)
+        self.assertEqual(
+            match.group(0), "https://github.acme.internal/acme/repo/pull/12"
+        )
+
+
 class AccessRequestBlockTests(unittest.TestCase):
     def test_no_reason_adds_no_why_line(self):
         block = approvals.access_request_block("t1", "c1", ["aws:prod"])
@@ -541,11 +661,12 @@ class RunTaskConsistencyTests(unittest.TestCase):
             mock.patch.object(runtime, "AGENT", agent, create=True),
             mock.patch.object(runtime, "FORCE", mock.Mock(is_set=lambda: False), create=True),
             mock.patch.object(runtime, "RUN_SLOTS", SimpleNamespace(release=mock.Mock()), create=True),
+            mock.patch.object(runtime, "REPORTS_DIR", Path(self.tmp.name) / "reports", create=True),
             mock.patch.object(runner.skills_pack, "enabled", return_value=False),
             ensure_workspace,
             mock.patch.object(runner.workspace, "_ensure_git_exclude"),
             mock.patch.object(runner.workspace, "commit_run", return_value=None),
-            mock.patch.object(runner.workspace, "announce_pr_links"),
+            mock.patch.object(runner.pr_links, "collect_pr_links", return_value=([], [])),
             mock.patch.object(runner.prompt_build, "system_prompt", return_value=""),
             mock.patch.object(runner, "is_orchestrator", return_value=True),
             mock.patch.object(runner.approvals, "credentials_for", return_value=({}, [])),

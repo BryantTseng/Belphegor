@@ -7,7 +7,47 @@ import re
 from typing import Any
 
 from page_theme import BODY_FONT, CONTROL_BG, PRIMARY_BG, PRIMARY_BORDER, theme_css
-from report.markdown import _render_inline, markdown_to_html
+from report.markdown import (
+    _render_inline,
+    markdown_to_html,
+    normalize_followups,
+    normalize_pr_links,
+    pr_link_label,
+)
+
+# Board/card ids are conservative; reject path-like ids before using them as a
+# sidecar filename.
+_SAFE_SIDECAR_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _merged_pr_links(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """Merge saved report PR links with the per-task sidecar (late syncs).
+
+    Kept lazy so the ``report`` package does not import ``kb_agent`` at module
+    load time. A missing/unreadable sidecar simply leaves the saved links.
+    """
+    saved = normalize_pr_links(report.get("pr_links"))
+    # Only reports written by the current runner carry pr_sync; older reports
+    # stay pure and never touch the sidecar directory.
+    if "pr_sync" not in report:
+        return saved
+    task_id = str(report.get("task_id") or "").strip()
+    if not _SAFE_SIDECAR_ID_RE.fullmatch(task_id):
+        return saved
+    try:
+        from kb_agent import pr_links
+
+        sidecar = pr_links.load_pr_link_state(task_id)
+    except Exception:
+        return saved
+    merged = list(saved)
+    seen = {link["url"] for link in saved}
+    for link in normalize_pr_links(sidecar.get("links")):
+        if link["url"] in seen:
+            continue
+        seen.add(link["url"])
+        merged.append(link)
+    return merged
 
 
 def render_report_page(
@@ -45,6 +85,35 @@ def render_report_page(
         else ""
     )
     body_html = markdown_to_html(raw_md)
+
+    # Pull requests / follow-ups saved with the report. Links already visible in
+    # the body are skipped so the standalone page never repeats them.
+    pr_items = []
+    for link in _merged_pr_links(report):
+        url = link["url"]
+        if url in raw_md:
+            continue
+        label = pr_link_label(link)
+        pr_items.append(
+            f'<li><a href="{html.escape(url, quote=True)}" target="_blank" '
+            f'rel="noopener noreferrer">{html.escape(label)}</a></li>'
+        )
+    pr_html = ""
+    if pr_items:
+        pr_html = (
+            '<div class="pr-section"><h3>🔗 Pull requests</h3>'
+            f'<ul class="pr-list">{"".join(pr_items)}</ul></div>'
+        )
+
+    followups = normalize_followups(report.get("followups"))
+    followup_html = ""
+    if followups:
+        items = "".join(f"<li>{html.escape(item)}</li>" for item in followups)
+        followup_html = (
+            '<div class="followup-section"><h3>Follow-ups</h3>'
+            f'<ul class="followup-list">{items}</ul></div>'
+        )
+
     attachments = report.get("attachments") or []
     att_html = ""
     if attachments:
@@ -219,7 +288,11 @@ def render_report_page(
   .mermaid-wrap pre.mermaid {{ background: none; border: 0; margin: 0; padding: 0; }}
   .diagram-wrap {{ background: var(--input); border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin: .85rem 0; overflow-x: auto; }}
   .diagram-wrap img {{ max-width: 100%; height: auto; display: block; }}
-  .att-section {{ margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }}
+  .att-section, .pr-section, .followup-section {{ margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }}
+  .pr-section h3, .followup-section h3 {{ font-size: .95rem; margin: 0 0 .5rem; }}
+  .pr-list, .followup-list {{ margin: 0; padding-left: 1.3rem; }}
+  .pr-list li, .followup-list li {{ margin: .25rem 0; word-break: break-word; }}
+  .pr-list a {{ color: var(--accent); }}
   .att-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin-top: .6rem; }}
   .att-card {{ margin: 0; background: var(--input); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }}
   .att-card img {{ width: 100%; height: auto; border-radius: 6px; display: block; }}
@@ -254,7 +327,7 @@ def render_report_page(
   </header>
   {flash_html}
   <div class="grid">
-    <section class="report-body">{body_html}{att_html}</section>
+    <section class="report-body">{body_html}{pr_html}{followup_html}{att_html}</section>
     <aside>{panel_html}</aside>
   </div>
 </div>
