@@ -29,7 +29,7 @@ from report_ui import (
     save_report,
 )
 
-from kb_agent import (
+from belphegor import (
     agent_output,
     approvals,
     audit,
@@ -45,7 +45,7 @@ from kb_agent import (
     task_model,
     workspace,
 )
-from kb_agent.agent_output import (
+from belphegor.agent_output import (
     ACCESS_REQUEST_RE,
     ATTACHMENTS_DIR_NAME,
     DONE_CMD_RE,
@@ -59,7 +59,7 @@ from kb_agent.agent_output import (
     parse_status_detail,
     skills_footer,
 )
-from kb_agent.task_model import PH, SESSION_PREFIX
+from belphegor.task_model import PH, SESSION_PREFIX
 
 log = logging.getLogger("bridge")
 

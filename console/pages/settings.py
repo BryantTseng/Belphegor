@@ -183,7 +183,7 @@ def _build_body() -> str:
       <p><strong>Editable</strong> fields are written to config.toml by the buttons below.
       <strong>Read-only</strong> fields (lockout-risk, board/label names, derived values)
       and <strong>secrets</strong> are display-only — edit config.toml and restart.</p>
-      <p>Configuration file: <span id="settings-config-path">~/.config/kb-agent/config.toml</span></p>
+      <p>Configuration file: <span id="settings-config-path">~/.config/belphegor/config.toml</span></p>
     </div>
   </div>
   <form id="settings-form" onsubmit="return saveSettings(false)" style="display:grid;gap:18px;">

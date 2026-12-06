@@ -1,4 +1,4 @@
-"""Unit tests for the kb-agent Web UI helpers."""
+"""Unit tests for the belphegor Web UI helpers."""
 
 from __future__ import annotations
 
@@ -189,10 +189,10 @@ class TestSettingsSchema(unittest.TestCase):
     def test_empty_text_path_and_url_values_use_schema_defaults(self):
         cases = {
             "BELPHEGOR_TASKS_ROOT": "~/workspace/kanban-tasks",
-            "BELPHEGOR_STATE_ROOT": "~/.local/share/kb-agent",
-            "BELPHEGOR_REPOS_ROOT": "~/workspace/kb-agent/repos",
-            "BELPHEGOR_AGENT_IMAGE": "kb-agent:latest",
-            "BELPHEGOR_PROMPTS_FILE": "~/.local/share/kb-agent/prompt-overrides.json",
+            "BELPHEGOR_STATE_ROOT": "~/.local/share/belphegor",
+            "BELPHEGOR_REPOS_ROOT": "~/workspace/belphegor/repos",
+            "BELPHEGOR_AGENT_IMAGE": "belphegor:latest",
+            "BELPHEGOR_PROMPTS_FILE": "~/.local/share/belphegor/prompt-overrides.json",
             "BELPHEGOR_OPENCODE_BIN": "opencode",
             "BELPHEGOR_PRICING_URL": "https://openrouter.ai/api/v1/models",
         }

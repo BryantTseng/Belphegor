@@ -22,10 +22,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from kb_agent import run_events
+from belphegor import run_events
 
 try:  # The in-memory live transcript store is provided by a sibling module.
-    from kb_agent.live_transcript import STORE
+    from belphegor.live_transcript import STORE
 except Exception:  # noqa: BLE001 - absent module must never break transcript reads
     STORE = None  # type: ignore[assignment]
 
@@ -144,20 +144,20 @@ def _entry(
 
 def _state_root() -> Path:
     try:
-        from kb_agent import runtime
+        from belphegor import runtime
 
         return Path(runtime.STATE_ROOT)
     except Exception:  # noqa: BLE001
         return Path(
             os.environ.get("BELPHEGOR_STATE_ROOT")
             or os.environ.get("KB_STATE_ROOT")
-            or "~/.local/share/kb-agent"
+            or "~/.local/share/belphegor"
         ).expanduser()
 
 
 def _logs_dir() -> Path:
     try:
-        from kb_agent import runtime
+        from belphegor import runtime
 
         return Path(runtime.LOGS_DIR)
     except Exception:  # noqa: BLE001
@@ -168,12 +168,12 @@ def _active_jobs() -> dict[str, str]:
     # Journal-aware liveness: a card with an unfinished run entry still counts
     # as active even when the process-local map lost the entry (restart/race).
     try:
-        from kb_agent import liveness
+        from belphegor import liveness
 
         return liveness.active_kinds()
     except Exception:  # noqa: BLE001 - fall back to the raw map
         try:
-            from kb_agent import runtime
+            from belphegor import runtime
 
             return runtime.active_jobs()
         except Exception:  # noqa: BLE001

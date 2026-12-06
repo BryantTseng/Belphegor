@@ -400,7 +400,7 @@ class PlankaBoard(BoardProvider):
                 "POST",
                 "/webhooks",
                 {
-                    "name": "kb-agent",
+                    "name": "belphegor",
                     "url": self.webhook_url,
                     "accessToken": self.webhook_secret,
                     "events": desired_events,

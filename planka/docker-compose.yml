@@ -1,5 +1,5 @@
-# Belphegor settings live in ~/.config/kb-agent/planka.env (written by planka_stack.py).
-# Edit ~/.config/kb-agent/config.toml instead; planka.env is generated from it.
+# Belphegor settings live in ~/.config/belphegor/planka.env (written by planka_stack.py).
+# Edit ~/.config/belphegor/config.toml instead; planka.env is generated from it.
 services:
   planka-postgres:
     image: postgres:16-alpine
@@ -10,7 +10,7 @@ services:
     network_mode: host
     command: ["postgres", "-p", "5433", "-c", "listen_addresses=127.0.0.1"]
     env_file:
-      - ~/.config/kb-agent/planka.env
+      - ~/.config/belphegor/planka.env
     volumes:
       - planka_db:/var/lib/postgresql/data
     healthcheck:
@@ -25,7 +25,7 @@ services:
     restart: unless-stopped
     network_mode: host
     env_file:
-      - ~/.config/kb-agent/planka.env
+      - ~/.config/belphegor/planka.env
     healthcheck:
       test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3000/', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
       interval: 10s

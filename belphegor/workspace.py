@@ -14,7 +14,7 @@ from pathlib import Path
 
 from providers import Task
 
-from kb_agent import pr_links, runtime, task_model
+from belphegor import pr_links, runtime, task_model
 
 
 log = logging.getLogger("bridge")

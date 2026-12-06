@@ -1,6 +1,6 @@
 """Regression guard for the served-bundle build identity.
 
-`kb_agent.build_info.build_id()` is the cache-busting identity the native
+`belphegor.build_info.build_id()` is the cache-busting identity the native
 /kanban board polls for. It must be stable while ``app.js`` and the extracted
 stylesheet are unchanged, track content changes in either file, and never raise
 once an input disappears (a mid-flight rebuild unlinks files briefly).
@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from provider_test_helpers import ROOT  # noqa: E402  (sys.path bootstrap)
 
-MODULE = "kb_agent.build_info"
+MODULE = "belphegor.build_info"
 BUNDLE_REL = Path("console") / "static" / "kanban" / "app.js"
 STYLES_REL = Path("console") / "static" / "kanban" / "assets" / "app.css"
 

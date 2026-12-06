@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from kb_agent.live_transcript import LiveTranscriptStore  # noqa: E402
+from belphegor.live_transcript import LiveTranscriptStore  # noqa: E402
 from providers import AgentResult, Task  # noqa: E402
 from providers.opencode import OpenCodeAgent  # noqa: E402
 from providers.opencode_live import (  # noqa: E402

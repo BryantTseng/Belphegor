@@ -5,7 +5,7 @@ owns, so the bridge cannot observe its events. Instead this module starts one
 server per task on a loopback port with a random Basic-auth password, points
 ``opencode run --server <url>`` at it, and subscribes to
 ``GET /api/event?types=...``. Reasoning/text deltas and tool lifecycle events
-are mapped into the in-memory :mod:`kb_agent.live_transcript` store, where the
+are mapped into the in-memory :mod:`belphegor.live_transcript` store, where the
 board renders them text-by-text.
 
 Everything here is best-effort: if the server or the SSE stream fails the
@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from kb_agent.live_transcript import STORE, LiveTranscriptStore
+from belphegor.live_transcript import STORE, LiveTranscriptStore
 from providers import cwd_env
 from providers.common import kill_proc_group
 

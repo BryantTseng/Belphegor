@@ -14,9 +14,9 @@ from page_theme import BODY_FONT, PRIMARY_BG, PRIMARY_BORDER, theme_css
 from providers import Comment, Task
 from tools import load_access_tools
 
-from kb_agent import jobs, runtime
-from kb_agent.agent_output import link_still_open
-from kb_agent.task_model import ACCESS_PREFIX, latest_access_request
+from belphegor import jobs, runtime
+from belphegor.agent_output import link_still_open
+from belphegor.task_model import ACCESS_PREFIX, latest_access_request
 
 log = logging.getLogger("bridge")
 

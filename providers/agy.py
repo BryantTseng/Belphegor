@@ -9,7 +9,7 @@ working directory (`~/workspace/kanban-tasks/task-<id>-<slug>/`).
   access credentials (GH_TOKEN, AWS_*, AZURE_CONFIG_DIR).
 - Captures `conversation_id` from the `init` NDJSON event and attaches it immediately
   via `on_session_id` so subsequent task comments resume with `--conversation <id>`.
-- Streams every NDJSON event into a host-side audit log (`~/.local/share/kb-agent/logs/`).
+- Streams every NDJSON event into a host-side audit log (`~/.local/share/belphegor/logs/`).
 - Runs the auditor read-only (`--mode plan` without `--dangerously-skip-permissions`).
 """
 
@@ -43,7 +43,7 @@ from providers.streaming import stream_process
 from providers.transcripts import format_tool_call, iter_jsonl, parse_json_line
 
 try:  # The live store is shared with the web transcript UI.
-    from kb_agent.live_transcript import STORE
+    from belphegor.live_transcript import STORE
 except Exception:  # pragma: no cover - module arrives with the streaming feature
     STORE = None
 
@@ -69,7 +69,7 @@ def _live_store():
     global STORE
     if STORE is None:
         try:
-            from kb_agent.live_transcript import STORE as _store
+            from belphegor.live_transcript import STORE as _store
 
             STORE = _store
         except Exception:

@@ -297,7 +297,7 @@ def split_status(text: str) -> tuple[str, str]:
     Missing or malformed statuses still report ``NEEDS_INPUT`` here so
     historical callers keep working; new code should use
     :func:`parse_status` / :func:`parse_status_detail` to see the quality and
-    let :mod:`kb_agent.routing` make the routing decision.
+    let :mod:`belphegor.routing` make the routing decision.
     """
     parsed = parse_status_detail(text)
     return parsed.body, parsed.status

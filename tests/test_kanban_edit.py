@@ -2,7 +2,7 @@
 
 The native board edits a card's title and/or description through this route.
 The handler owns request validation and cross-origin protection; the
-``kb_agent.kanban.edit_card`` service owns board interaction and field-length
+``belphegor.kanban.edit_card`` service owns board interaction and field-length
 validation. The service is mocked here so these tests exercise the route only.
 """
 
@@ -24,8 +24,8 @@ for p in (str(ROOT), str(ROOT / "tests")):
 
 os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
-from kb_agent import kanban, runtime  # noqa: E402
-from kb_agent.web.server import Handler  # noqa: E402
+from belphegor import kanban, runtime  # noqa: E402
+from belphegor.web.server import Handler  # noqa: E402
 
 
 class _Harness(Handler):

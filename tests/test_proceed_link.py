@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 import bridge  # noqa: E402
-from kb_agent import jobs, runtime
+from belphegor import jobs, runtime
 
 
 def fake_board(comments, post=None):

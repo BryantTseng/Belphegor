@@ -11,7 +11,7 @@ Design notes
   recognized, with or without a GHES path prefix.
 * Deduplication is by *exact normalized URL* only.  Matching bare prose
   (``see PR #5``) never suppresses a canonical announcement.
-* The module is intentionally decoupled from :mod:`kb_agent.workspace` to keep
+* The module is intentionally decoupled from :mod:`belphegor.workspace` to keep
   the import graph acyclic; ``workspace`` imports this module, never the other
   way around.  ``runtime`` is only read lazily at call time so tests can patch
   ``runtime.REPORTS_DIR``.
@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from kb_agent import runtime
+from belphegor import runtime
 
 log = logging.getLogger("bridge")
 

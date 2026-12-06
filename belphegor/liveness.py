@@ -24,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-from kb_agent import run_events
+from belphegor import run_events
 
 log = logging.getLogger("bridge.liveness")
 
@@ -40,7 +40,7 @@ _cache: tuple[str, float, dict[str, str]] | None = None
 def _runs_root() -> Path | None:
     """Resolve ``STATE_ROOT/runs`` from ``runtime`` at call time (patchable)."""
     try:
-        from kb_agent import runtime
+        from belphegor import runtime
 
         return Path(runtime.STATE_ROOT) / "runs"
     except Exception:  # noqa: BLE001 - liveness must work while config loads
@@ -49,7 +49,7 @@ def _runs_root() -> Path | None:
 
 def _run_timeout() -> float:
     try:
-        from kb_agent import runtime
+        from belphegor import runtime
 
         return float(runtime.RUN_TIMEOUT)
     except Exception:  # noqa: BLE001
@@ -79,7 +79,7 @@ def _number(value: object) -> float | None:
 
 def _map_kinds() -> dict[str, str]:
     try:
-        from kb_agent import runtime
+        from belphegor import runtime
 
         return {
             str(card_id): str(kind)

@@ -1,7 +1,9 @@
 """Planka stack for Belphegor.
 
-The only file a user edits is ~/.config/kb-agent/config.toml. Everything Planka
-needs (compose env, board, bot user, lists, labels) is derived from it.
+The only file a user edits is ~/.config/belphegor/config.toml. Everything Planka
+needs (compose env, board, bot user, lists, labels) is derived from it. Installs
+that predate the rename keep using ~/.config/kb-agent/config.toml when the new
+path does not exist yet.
 
 The bridge serves the console at BELPHEGOR_PUBLIC_URL and Planka under /board on the
 same host and port. Planka itself listens only on 127.0.0.1.
@@ -36,7 +38,8 @@ log = logging.getLogger("planka_stack")
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = config_mod.config_path()
 ENV_PATH = config_mod.legacy_env_path()  # back-compat alias; legacy env file
-PLANKA_ENV_PATH = Path("~/.config/kb-agent/planka.env").expanduser()
+PLANKA_ENV_PATH = Path("~/.config/belphegor/planka.env").expanduser()
+LEGACY_PLANKA_ENV_PATH = Path("~/.config/kb-agent/planka.env").expanduser()
 LEGACY_HOST_ENV_PATH = ROOT / "planka" / ".env"
 COMPOSE_FILE = ROOT / "planka" / "docker-compose.yml"
 CONFIG_TEMPLATE_PATH = ROOT / "config.example.toml"
@@ -49,6 +52,24 @@ DB_PORT = 5433
 DEFAULT_BELPHEGOR_PORT = 8787
 DEFAULT_PUBLIC_URL = f"http://localhost:{DEFAULT_BELPHEGOR_PORT}"
 DEFAULT_BOARD_NAME = "General"
+
+
+def resolve_planka_env(path: Path | None = None) -> Path:
+    """Return the ``planka.env`` path to read and write.
+
+    An explicit ``path`` always wins. Otherwise prefer the new
+    ``~/.config/belphegor/planka.env`` when it exists, fall back to a
+    pre-rename ``~/.config/kb-agent/planka.env`` when that still exists, and
+    default to the new path for fresh installs.
+    """
+    if path is not None:
+        return Path(path).expanduser()
+    if PLANKA_ENV_PATH.is_file():
+        return PLANKA_ENV_PATH
+    if LEGACY_PLANKA_ENV_PATH.is_file():
+        return LEGACY_PLANKA_ENV_PATH
+    return PLANKA_ENV_PATH
+
 
 BOARD_LISTS: list[tuple[str, str]] = [
     ("Backlog", "active"),
@@ -178,7 +199,8 @@ def set_env(path: Path, updates: dict[str, str | None]) -> None:
     _write_private(path, "\n".join(out) + "\n")
 
 
-def write_planka_env(env: dict[str, str], path: Path = PLANKA_ENV_PATH) -> None:
+def write_planka_env(env: dict[str, str], path: Path | None = None) -> None:
+    target = resolve_planka_env(path)
     pw = env["PLANKA_DB_PASSWORD"]
     entries = [
         ("POSTGRES_DB", "planka"),
@@ -201,7 +223,7 @@ def write_planka_env(env: dict[str, str], path: Path = PLANKA_ENV_PATH) -> None:
     ):
         if env.get(env_key):
             entries.append((key, env[env_key]))
-    _write_private(path, "".join(f"{k}={_quote(v)}\n" for k, v in entries))
+    _write_private(target, "".join(f"{k}={_quote(v)}\n" for k, v in entries))
 
 
 def _derive_updates(
@@ -247,7 +269,7 @@ def _apply_updates(
 
 def ensure_config(
     config_path: Path = CONFIG_PATH,
-    planka_env_path: Path = PLANKA_ENV_PATH,
+    planka_env_path: Path | None = None,
     legacy_host_env_path: Path = LEGACY_HOST_ENV_PATH,
     *,
     legacy_env_path: Path | None = None,
@@ -256,11 +278,14 @@ def ensure_config(
 
     A legacy install with no config.toml keeps using the env file until the user
     explicitly migrates. Only a truly fresh install (neither file exists) gets a
-    new config.toml copied from the template.
+    new config.toml copied from the template. ``planka_env_path`` is resolved
+    with :func:`resolve_planka_env` so a pre-rename install updates its existing
+    ``~/.config/kb-agent/planka.env``.
     """
     path = Path(config_path)
+    planka_env = resolve_planka_env(planka_env_path)
     legacy_env = Path(legacy_env_path) if legacy_env_path is not None else ENV_PATH
-    legacy_planka = read_env(planka_env_path)
+    legacy_planka = read_env(planka_env)
     legacy_host = read_env(legacy_host_env_path)
 
     if not path.is_file() and legacy_env.is_file():
@@ -268,7 +293,7 @@ def ensure_config(
         updates = _derive_updates(env, legacy_planka, legacy_host)
         set_env(legacy_env, updates)
         env = _apply_updates(read_env(legacy_env), updates)
-        write_planka_env(env, planka_env_path)
+        write_planka_env(env, planka_env)
         log.info("using legacy env config %s", legacy_env)
         return env
 
@@ -288,7 +313,7 @@ def ensure_config(
     updates = _derive_updates(env, legacy_planka, legacy_host)
     _config_set_values(path, updates)
     env = _apply_updates(read_config_env(path), updates)
-    write_planka_env(env, planka_env_path)
+    write_planka_env(env, planka_env)
     return env
 
 

@@ -22,7 +22,7 @@ from typing import Any, Iterable
 
 from providers import Label, Task
 
-from kb_agent import jobs, liveness, runtime, workspace
+from belphegor import jobs, liveness, runtime, workspace
 
 log = logging.getLogger("bridge.kanban")
 

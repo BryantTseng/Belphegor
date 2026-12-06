@@ -11,8 +11,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import prompts  # noqa: E402
-from kb_agent.agent_output import StatusQuality  # noqa: E402
-from kb_agent.routing import (  # noqa: E402
+from belphegor.agent_output import StatusQuality  # noqa: E402
+from belphegor.routing import (  # noqa: E402
     COLUMN_NEED_ACTION,
     COLUMN_PENDING,
     RunSignals,
