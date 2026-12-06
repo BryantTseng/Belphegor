@@ -431,18 +431,24 @@ export function CardDrawer({
         </header>
 
         <div className="kb-drawer-tabs" role="tablist" aria-label="Card sections">
-          {TABS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.id}
-              className={`kb-tab${tab === item.id ? " kb-tab-active" : ""}`}
-              onClick={() => selectTab(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
+          {TABS.map((item) => {
+            const label =
+              item.id === "comments"
+                ? `${item.label} (${card?.comment_count ?? card?.comments?.length ?? 0})`
+                : item.label;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                className={`kb-tab${tab === item.id ? " kb-tab-active" : ""}`}
+                onClick={() => selectTab(item.id)}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="kb-drawer-body" ref={bodyRef}>

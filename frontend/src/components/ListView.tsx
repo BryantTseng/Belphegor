@@ -33,6 +33,7 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                 const labels = visibleLabels(card.labels);
                 const checklistTotal = card.checklist_total ?? card.checklist_count ?? null;
                 const checklistDone = card.checklist_done ?? null;
+                const commentCount = card.comment_count ?? 0;
                 return (
                   <div
                     key={card.id}
@@ -83,6 +84,12 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                           {checklistTotal}
                         </span>
                       ) : null}
+                      <span
+                        className="kb-card-meta"
+                        title={`${commentCount} comment${commentCount === 1 ? "" : "s"}`}
+                      >
+                        💬 {commentCount}
+                      </span>
                       {card.done ? <span className="kb-card-meta kb-ok">done</span> : null}
                     </span>
 
