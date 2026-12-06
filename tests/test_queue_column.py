@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -370,6 +371,55 @@ class LifecycleQueueRecoveryTests(unittest.TestCase):
             [("c1", "m1"), ("c1", "m2")],
         )
         notify.assert_not_called()
+
+
+class QueuedIdsAndWorkerDrainTests(unittest.TestCase):
+    """`queued_ids` must reflect waiting work, not work already holding a slot."""
+
+    def setUp(self):
+        self._clear_queues()
+        self.addCleanup(self._clear_queues)
+
+        shutdown = threading.Event()
+        for name, value in (("SHUTDOWN", shutdown), ("_active", {})):
+            patcher = mock.patch.object(runtime, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def _clear_queues():
+        with jobs._qlock:
+            jobs._queues.clear()
+
+    def test_queued_ids_excludes_tasks_already_holding_a_slot(self):
+        # A mocked worker keeps the entry parked in `_queues` (not consumed).
+        with mock.patch.object(jobs, "_worker"):
+            jobs.enqueue("c1")
+
+        with mock.patch.object(runtime, "active_jobs", return_value={"c1": "run"}):
+            self.assertEqual(jobs.queued_ids(), set())
+
+        with mock.patch.object(runtime, "active_jobs", return_value={}):
+            self.assertIn("c1", jobs.queued_ids())
+
+    def test_worker_drops_the_drained_queue_without_waiting_for_the_idle_poll(self):
+        handled = threading.Event()
+
+        def handler(task_id):
+            self.assertEqual(task_id, "c1")
+            handled.set()
+
+        with mock.patch.object(jobs, "_handler", handler):
+            jobs.enqueue("c1")
+            self.assertTrue(handled.wait(2.0), "worker never ran the handler")
+
+            # The drain check runs in the worker's `finally`; the ~5s idle
+            # timeout must not be involved. 2s is comfortably prompt.
+            deadline = time.monotonic() + 2.0
+            while jobs.is_busy("c1") and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+        self.assertFalse(jobs.is_busy("c1"))
 
 
 class KanbanQueueOverlayTests(unittest.TestCase):
