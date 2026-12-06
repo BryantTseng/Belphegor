@@ -52,7 +52,6 @@ def _env_for(home: Path, bindir: Path) -> dict[str, str]:
     env["HOME"] = str(home)
     env["PATH"] = f"{bindir}:{env['PATH']}"
     for key in (
-        "BELPHEGOR_ALLOW_LEGACY_CONFIG",
         "BELPHEGOR_CONFIG_FILE",
         "BELPHEGOR_ENV_FILE",
     ):

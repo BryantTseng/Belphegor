@@ -69,7 +69,55 @@ class NormalizeConfigTests(unittest.TestCase):
         self.assertIn("dry run: no changes written", out)
         self.assertIn('board_provider: set [runtime] board_provider', out)
         self.assertIn("removed planka keys: 3", out)
+        self.assertNotIn("group/world-accessible", out)
         self.assertEqual(list(self.base.glob("config.toml.bak.*")), [])
+
+    def test_provider_alias_is_case_insensitive(self):
+        for raw in ("Planka", "PLANKA", "  planka  "):
+            with self.subTest(raw=raw):
+                self.path.write_text(
+                    SAMPLE.replace('board_provider = "planka"', f'board_provider = "{raw}"'),
+                    encoding="utf-8",
+                )
+                code, _ = self._run("--write")
+                self.assertEqual(code, 0)
+                parsed = tomllib.loads(self.path.read_text(encoding="utf-8"))
+                self.assertEqual(parsed["runtime"]["board_provider"], "builtin")
+
+    def test_dotted_key_config_is_refused_without_writing(self):
+        dotted = 'runtime.board_provider = "planka"\nconfig_version = 1\n'
+        self.path.write_text(dotted, encoding="utf-8")
+
+        dry_code, dry_out = self._run()
+        self.assertEqual(dry_code, 2)
+        self.assertIn("refusing to write", dry_out)
+        self.assertIn("would not parse as TOML", dry_out)
+
+        code, out = self._run("--write")
+        self.assertEqual(code, 2)
+        self.assertIn("refusing to write", out)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), dotted)
+        self.assertEqual(list(self.base.glob("config.toml.bak.*")), [])
+
+    def test_dotted_key_inside_runtime_section_still_normalizes(self):
+        text = '[runtime]\nagent_provider = "agy"\nruntime.board_provider = "planka"\n'
+        self.path.write_text(text, encoding="utf-8")
+        code, _ = self._run("--write")
+        self.assertEqual(code, 0)
+        parsed = tomllib.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(parsed["runtime"]["board_provider"], "builtin")
+        self.assertEqual(parsed["runtime"]["agent_provider"], "agy")
+
+    def test_world_accessible_parent_warns_without_chmod(self):
+        original_mode = _mode(self.base)
+        try:
+            self.base.chmod(0o755)
+            code, out = self._run()
+            self.assertEqual(code, 0)
+            self.assertIn("group/world-accessible", out)
+            self.assertEqual(_mode(self.base), 0o755)
+        finally:
+            self.base.chmod(original_mode)
 
     def test_explicit_dry_run_flag_matches_default(self):
         code, out = self._run("--dry-run")

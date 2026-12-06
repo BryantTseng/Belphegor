@@ -13,7 +13,9 @@ preserves comments, unknown keys, ordering, and every other section:
 It is intentionally conservative: it is a dry run unless ``--write`` is passed,
 it never deletes the config or any other file, and it prints a summary that never
 contains secret values.  With ``--write`` it rewrites the config in place,
-leaving one timestamped ``0600`` backup next to it.
+leaving one timestamped ``0600`` backup next to it.  The rewritten text is parsed
+once more before anything is written; if it would not be valid TOML the script
+refuses with exit code ``2`` and leaves the file untouched.
 
 Usage::
 
@@ -188,10 +190,24 @@ def normalize_text(text: str) -> tuple[str, dict[str, object]]:
         "removed_sections": dropped_sections,
         "provider_action": "unchanged",
     }
-    if current in (None, RETIRED_BOARD_PROVIDER):
+    if current is None or str(current).strip().lower() == RETIRED_BOARD_PROVIDER:
         normalized, action = _set_board_provider(normalized)
         summary["provider_action"] = action
     return normalized, summary
+
+
+def _parent_mode_warning(path: Path) -> str | None:
+    """Return a warning when ``path.parent`` is group/world-accessible."""
+    try:
+        mode = path.parent.stat().st_mode & 0o777
+    except OSError:
+        return None
+    if not mode & 0o077:
+        return None
+    return (
+        f"warning: directory {path.parent} is group/world-accessible "
+        f"({oct(mode)}); {path.name} may be readable by other users"
+    )
 
 
 def _backup_path(path: Path) -> Path:
@@ -286,6 +302,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     print(f"config: {path}")
+    warning = _parent_mode_warning(path)
+    if warning:
+        print(warning)
     if summary["provider_action"] != "unchanged":
         print(f"board_provider: {summary['provider_action']}")
     else:
@@ -295,6 +314,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"removed planka keys: {summary['removed_keys']} (sections: {sections})")
     else:
         print("removed planka keys: none")
+
+    try:
+        tomllib.loads(normalized)
+    except tomllib.TOMLDecodeError as exc:
+        location = re.search(r"\(at line \d+, column \d+\)", str(exc))
+        where = f" {location.group(0)}" if location else ""
+        print(
+            f"error: refusing to write {path}: normalized config would not parse "
+            f"as TOML{where}",
+            file=sys.stderr,
+        )
+        return 2
 
     if normalized == original:
         print("already normalized; nothing to do")
