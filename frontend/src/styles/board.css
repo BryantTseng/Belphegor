@@ -77,48 +77,15 @@ body[data-page="kanban"] main {
   scrollbar-width: thin;
 }
 .kb-sidebar-head {
-  display: flex;
+  display: none;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   padding: 1px 4px 9px;
   border-bottom: 1px solid var(--border);
 }
-.kb-brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.kb-brand-mark {
-  width: 26px;
-  height: 26px;
-  flex: 0 0 26px;
-  display: grid;
-  place-items: center;
-  border-radius: 7px;
-  background: linear-gradient(135deg, #1f6feb, #58a6ff);
-  color: #fff;
-  font-size: 0.65rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-.kb-brand-text {
-  display: grid;
-  gap: 1px;
-  line-height: 1.1;
-  min-width: 0;
-}
-.kb-brand-text strong {
-  font-size: 0.86rem;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-.kb-brand-text span {
-  font-size: 0.62rem;
-  text-transform: uppercase;
-  letter-spacing: 0.09em;
-  color: var(--muted);
+/* No brand header on desktop; keep the first section off the card edge. */
+.kb-sidebar > .kb-sidebar-section:first-of-type {
+  margin-top: 4px;
 }
 .kb-sidebar-close {
   display: none;
@@ -2624,15 +2591,6 @@ body[data-page="kanban"] main {
 .kb-small {
   font-size: 0.8rem;
 }
-.kb-brand-mark {
-  font-size: 0.72rem;
-}
-.kb-brand-text strong {
-  font-size: 0.92rem;
-}
-.kb-brand-text span {
-  font-size: 0.7rem;
-}
 .kb-sidebar-title {
   font-size: 0.75rem;
   letter-spacing: 0.06em;
@@ -3460,6 +3418,12 @@ body[data-page="kanban"] main {
     inset: 0;
     z-index: 94;
     background: rgba(0, 0, 0, 0.55);
+  }
+  .kb-sidebar-head {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0 4px 4px;
+    border-bottom: 0;
   }
   .kb-sidebar-close {
     display: inline-flex;
