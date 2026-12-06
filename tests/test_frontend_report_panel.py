@@ -85,5 +85,33 @@ class TestReportPanelSource(unittest.TestCase):
             self.assertIn(symbol, source, f"api.ts is missing {symbol}")
 
 
+class TestDrawerReportButton(unittest.TestCase):
+    """The header Report action must stand out while Comments stays default."""
+
+    def test_drawer_renders_prominent_report_button(self) -> None:
+        source = CARD_DRAWER.read_text(encoding="utf-8")
+        self.assertIn("kb-btn kb-btn-sm kb-report-btn", source)
+        self.assertIn("<span>📊 Report</span>", source)
+
+    def test_drawer_render_status_pill_from_report_summary(self) -> None:
+        source = _normalized(CARD_DRAWER.read_text(encoding="utf-8"))
+        self.assertIn('className="kb-report-state"', source)
+        self.assertIn("data-status={reportSummary.status}", source)
+        self.assertIn('reportSummary.status==="NEEDS_INPUT"', source)
+        self.assertIn('"Needsinput"', source)
+        self.assertIn('"Review"', source)
+
+    def test_report_button_keeps_opening_the_saved_report(self) -> None:
+        source = CARD_DRAWER.read_text(encoding="utf-8")
+        self.assertIn("onClick={() => openReport(reportSummary.comment_id)}", source)
+
+    def test_board_css_styles_report_button_and_pill(self) -> None:
+        css = _normalized(BOARD_CSS.read_text(encoding="utf-8"))
+        self.assertIn(".kb-report-btn{", css)
+        self.assertIn(".kb-report-state{", css)
+        self.assertIn('.kb-report-state[data-status="NEEDS_INPUT"]', css)
+        self.assertIn('.kb-report-state[data-status="DONE"]', css)
+
+
 if __name__ == "__main__":
     unittest.main()

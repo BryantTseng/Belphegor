@@ -47,19 +47,35 @@ class PlankaSummaryTests(unittest.TestCase):
         self.assertNotEqual(out.strip(), f"[📊 Open Report]({url})")
         self.assertIn("See the full report", out)
 
-    def test_questions_branch_has_header_tldr_and_link(self):
+    def test_questions_branch_is_link_first_with_previews_and_action(self):
         reply = "## TL;DR\nWe should ship the fix behind a flag.\n\n## Details\nLong detail."
         qs = _questions(2)
         out = format_planka_summary(reply, qs, "http://r/2", "NEEDS_INPUT")
 
-        self.assertTrue(out.startswith("**Needs your input — 2 questions**"))
-        self.assertIn("We should ship the fix behind a flag.", out)
+        lines = out.splitlines()
+        # First line is the report link; blank line separates it from previews.
+        self.assertEqual(lines[0], "📊 **[Report ready — 2 questions](http://r/2)**")
+        self.assertEqual(lines[1], "")
         self.assertIn("- 1. Question number 1?", out)
         self.assertIn("- 2. Question number 2?", out)
         self.assertIn("👉 **[📝 Answer 2 questions](http://r/2)**", out)
+        # TL;DR / detail prose is dropped entirely; detail lives in the report.
+        self.assertNotIn("We should ship the fix behind a flag.", out)
         self.assertNotIn("Long detail.", out)
+        self.assertNotIn("TL;DR", out)
+        # The action link is preceded by a blank line.
+        action = "👉 **[📝 Answer 2 questions](http://r/2)**"
+        self.assertEqual(lines[lines.index(action) - 1], "")
         # Not reduced to a bare link.
-        self.assertNotEqual(out.strip(), "👉 **[📝 Answer 2 questions](http://r/2)**")
+        self.assertNotEqual(out.strip(), action)
+
+    def test_questions_branch_uses_singular_noun(self):
+        out = format_planka_summary("short reply", _questions(1), "http://r/12", "NEEDS_INPUT")
+        self.assertEqual(
+            out.splitlines()[0], "📊 **[Report ready — 1 question](http://r/12)**"
+        )
+        self.assertIn("👉 **[📝 Answer 1 question](http://r/12)**", out)
+        self.assertNotIn("1 questions", out)
 
     def test_questions_branch_shows_at_most_three_and_summarizes_rest(self):
         qs = _questions(5)
@@ -82,28 +98,45 @@ class PlankaSummaryTests(unittest.TestCase):
 
     def test_long_done_reply_uses_review_actions_link(self):
         out = format_planka_summary(_long_reply(), [], "http://r/5", "DONE")
-        self.assertIn("Ship the guarded change.", out)
-        self.assertIn("👉 **[📊 Open Full Report & Review Actions](http://r/5)**", out)
+        self.assertEqual(
+            out,
+            "✅ **DONE — full report ready for review**\n\n"
+            "👉 **[📊 Open Full Report & Review Actions](http://r/5)**",
+        )
+        # No TL;DR prose is inlined; detail lives in the report.
+        self.assertNotIn("Ship the guarded change.", out)
         self.assertNotIn("Detail line 0.", out)
-        self.assertNotIn("Detail line 39.", out)
 
     def test_long_not_done_reply_uses_plain_full_report_link(self):
         out = format_planka_summary(_long_reply(), [], "http://r/6", "NEEDS_INPUT")
-        self.assertIn("Ship the guarded change.", out)
-        self.assertIn("👉 **[📊 Open Full Report](http://r/6)**", out)
+        self.assertEqual(
+            out,
+            "📄 **Report ready**\n\n👉 **[📊 Open Full Report](http://r/6)**",
+        )
         self.assertNotIn("Review Actions", out)
+        self.assertNotIn("Ship the guarded change.", out)
 
-    def test_first_paragraph_is_used_when_no_tldr_marker(self):
+    def test_long_reply_does_not_inline_first_paragraph(self):
         reply = "Ship it now.\n\n" + "\n".join(f"Filler line {i}." for i in range(40))
         out = format_planka_summary(reply, [], "http://r/7", "DONE")
-        self.assertIn("Ship it now.", out)
+        self.assertNotIn("Ship it now.", out)
         self.assertNotIn("Filler line 0.", out)
+        self.assertIn("Open Full Report", out)
 
     def test_long_summary_never_leaves_fence_open(self):
         reply = _long_reply(tail=30) + "\n```mermaid\nflowchart LR\n A --> B"
         out = format_planka_summary(reply, [], "http://r/8", "DONE")
         self.assertEqual(out.count("```") % 2, 0)
         self.assertIn("Open Full Report", out)
+
+    def test_short_reply_with_open_fence_is_closed(self):
+        # The short-reply branch embeds the raw reply, so a dangling fence must
+        # still be closed around the appended report link.
+        reply = "Here:\n```mermaid\nflowchart LR\n A --> B"
+        out = format_planka_summary(reply, [], "http://r/11", "DONE")
+        self.assertEqual(out.count("```") % 2, 0)
+        self.assertTrue(out.rstrip().endswith("```"))
+        self.assertIn("[📊 Open Report](http://r/11)", out)
 
 
 class QaReplyTests(unittest.TestCase):
