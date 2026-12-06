@@ -281,7 +281,7 @@ def handle(task_id: str) -> None:
 
     granted = task_model.granted_access(task)
     try:
-        placeholder = jobs.acquire_slot(task_id, runtime.PH_WORKING, "run")
+        placeholder = jobs.acquire_slot(task_id, runtime.PH_WORKING, "plan" if plan_only else "run")
     except runtime.ShuttingDown:
         log.info("task %s: not started, bridge is shutting down", task_id)
         return
@@ -375,14 +375,16 @@ def run_task(
             log.warning("task %s: starting run journal failed", task_id, exc_info=True)
 
     try:
-        # Show the card as Doing immediately once the run slot is held: the
+        # Show the card in Doing immediately once the run slot is held: the
         # workspace/ECC/attachment setup below can be slow, and a card that
-        # sits in To-Do while it is actually running looks parked. This is a
-        # visibility nicety only — a board/network error must not abort the run.
+        # sits in To-Do while it is actually running looks parked. Plan-only
+        # runs surface in Planning instead, since they make no changes yet.
+        # This is a visibility nicety only — a board/network error must not
+        # abort the run.
         try:
-            kanban.move_to(task, runtime.BUCKET_DOING)
+            kanban.move_to(task, runtime.BUCKET_PLANNING if plan_only else runtime.BUCKET_DOING)
         except Exception:  # noqa: BLE001 - board hiccups must never break a run
-            log.warning("task %s: early Doing move failed", task_id, exc_info=True)
+            log.warning("task %s: early active move failed", task_id, exc_info=True)
 
         def progress(elapsed: int, steps: int, last_step: str):
             runtime.BOARD.edit_comment(
@@ -746,7 +748,7 @@ def run_task(
             listing = "\n".join(f"- [ ] {name}" for name in open_items)
             runtime.BOARD.post_comment(
                 task_id,
-                f"⏸️ Not moving to Pending: {len(open_items)} checklist item(s) still open:\n"
+                f"⏸️ Not moving to Done: {len(open_items)} checklist item(s) still open:\n"
                 f"{listing}\n\nFinish them (or check them off) and comment to resume.",
             )
             kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
@@ -756,10 +758,9 @@ def run_task(
                 notification_summary,
             )
         else:
-            # Never auto-move to Done: park in Pending for user review/deployment/manual close.
-            if not kanban.move_to(task, runtime.BUCKET_PENDING):
-                kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
-            notifications.notify(task, f"✅ {runtime.AGENT.name} ready in Pending", notification_summary)
+            # Never auto-move to Done: park in Need Action for user review/deployment/manual close.
+            kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+            notifications.notify(task, f"✅ {runtime.AGENT.name} ready in Need Action", notification_summary)
     else:
         kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
         if requested:

@@ -5,7 +5,14 @@ const ACTIVE_RE = /run|start|active|work|progress|queue|pending/i;
 const DONE_RE = /done|complete|finish|success|fail|error|cancel|stop/i;
 
 export function isActiveHighLevel(active: ActiveRun): boolean {
-  return active === "run" || active === "audit";
+  return active === "run" || active === "plan" || active === "audit";
+}
+
+/** Human label + tooltip for a live run kind (spinner-only badges ignore `text`). */
+export function activeFlagLabel(active: ActiveRun): { title: string; text: string } {
+  if (active === "audit") return { title: "Auditing", text: "auditing" };
+  if (active === "plan") return { title: "Planning", text: "planning" };
+  return { title: "Running", text: "running" };
 }
 
 const NEEDS_ACTION_RE = /need[s]?\s*action|flagged|blocked/i;
@@ -170,7 +177,92 @@ export function isAtScrollBottom(el: ScrollMetrics, threshold = 64): boolean {
 }
 
 /**
- * Merge incremental transcript entries by `seq`, overwriting existing rows
+ * Stable identity for a transcript entry. Streamed entries expose a `key` that
+ * survives text growth and seq renumbering; older payloads fall back to `seq`.
+ */
+export function transcriptEntryKey(entry: TranscriptEntry): string {
+  const key = typeof entry.key === "string" ? entry.key.trim() : "";
+  return key ? `k:${key}` : `s:${entry.seq}`;
+}
+
+/**
+ * True while an entry is still being written. Explicit `done`/`live` flags win;
+ * older payloads fall back to the parent node's liveness.
+ */
+export function isStreamingEntry(entry: TranscriptEntry, nodeLive: boolean): boolean {
+  if (entry.done) return false;
+  if (typeof entry.live === "boolean") return entry.live;
+  return nodeLive;
+}
+
+function sameTranscriptEntry(a: TranscriptEntry, b: TranscriptEntry): boolean {
+  return (
+    a === b ||
+    (a.seq === b.seq &&
+      a.key === b.key &&
+      a.text === b.text &&
+      a.summary === b.summary &&
+      a.status === b.status &&
+      a.tool === b.tool &&
+      a.role === b.role &&
+      a.kind === b.kind &&
+      a.ts === b.ts &&
+      a.done === b.done &&
+      a.live === b.live)
+  );
+}
+
+function sortBySeq(entries: TranscriptEntry[]): TranscriptEntry[] {
+  return [...entries].sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * Immutable single-entry upsert used by the SSE handler. Matching prefers a
+ * streamed `key` (so a growing text part is replaced in place); otherwise it
+ * falls back to the historical `seq` identity. Returns the SAME array
+ * reference when the entry is unchanged.
+ */
+export function upsertEntry(
+  entries: TranscriptEntry[],
+  entry: TranscriptEntry,
+): TranscriptEntry[] {
+  const key = typeof entry.key === "string" ? entry.key.trim() : "";
+  if (key) {
+    const index = entries.findIndex(
+      (existing) => typeof existing.key === "string" && existing.key.trim() === key,
+    );
+    if (index >= 0) {
+      const existing = entries[index];
+      if (!existing || sameTranscriptEntry(existing, entry)) return entries;
+      const next = entries.slice();
+      next[index] = entry;
+      // A re-keyed row whose seq moved must stay ordered by seq.
+      return existing.seq === entry.seq ? next : sortBySeq(next);
+    }
+  }
+  const seqIndex = entries.findIndex((existing) => existing.seq === entry.seq);
+  if (seqIndex >= 0) {
+    const existing = entries[seqIndex];
+    if (!existing) return entries;
+    // Two different streamed names sharing a seq are distinct entries, not a
+    // rewrite of one another; insert the newcomer into seq order.
+    if (
+      key &&
+      typeof existing.key === "string" &&
+      existing.key.trim() !== key
+    ) {
+      return sortBySeq([...entries, entry]);
+    }
+    if (sameTranscriptEntry(existing, entry)) return entries;
+    const next = entries.slice();
+    next[seqIndex] = entry;
+    return next;
+  }
+  return sortBySeq([...entries, entry]);
+}
+
+/**
+ * Merge incremental transcript entries, overwriting existing rows in place
  * (OpenCode streams parts in place). Returns the SAME array reference when
  * nothing changed, and an ascending-by-seq array otherwise.
  */
@@ -179,34 +271,9 @@ export function mergeTranscriptEntries(
   incoming: TranscriptEntry[],
 ): TranscriptEntry[] {
   if (incoming.length === 0) return previous;
-  const bySeq = new Map<number, TranscriptEntry>();
-  for (const entry of previous) bySeq.set(entry.seq, entry);
-  let changed = false;
-  for (const entry of incoming) {
-    const existing = bySeq.get(entry.seq);
-    if (!existing) {
-      bySeq.set(entry.seq, entry);
-      changed = true;
-      continue;
-    }
-    // A streamed part is only worth replacing when one of its rendered fields
-    // actually changed; otherwise keep the previous object (and array) intact.
-    if (
-      existing.text === entry.text &&
-      existing.summary === entry.summary &&
-      existing.status === entry.status &&
-      existing.tool === entry.tool &&
-      existing.role === entry.role &&
-      existing.kind === entry.kind &&
-      existing.ts === entry.ts
-    ) {
-      continue;
-    }
-    bySeq.set(entry.seq, entry);
-    changed = true;
-  }
-  if (!changed) return previous;
-  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+  let merged = previous;
+  for (const entry of incoming) merged = upsertEntry(merged, entry);
+  return merged;
 }
 
 export function fmtTime(ts: string | null | undefined): string {

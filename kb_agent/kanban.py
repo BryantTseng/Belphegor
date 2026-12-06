@@ -94,6 +94,14 @@ _PRE_ACTIVE_COLUMNS = {
         runtime.BUCKET_NEEDS_ACTION,
         runtime.BUCKET_DOING,
     },
+    "plan": {
+        runtime.BUCKET_BACKLOG,
+        "to-do",
+        "todo",
+        runtime.BUCKET_PLANNING,
+        runtime.BUCKET_NEEDS_ACTION,
+        runtime.BUCKET_DOING,
+    },
     "audit": {
         runtime.BUCKET_BACKLOG,
         "to-do",
@@ -107,6 +115,7 @@ _PRE_ACTIVE_COLUMNS = {
 # Live-job kind -> column the card should appear in while it runs.
 _ACTIVE_TARGETS = {
     "run": runtime.BUCKET_DOING,
+    "plan": runtime.BUCKET_PLANNING,
     "audit": runtime.BUCKET_AUDITING,
 }
 
@@ -123,12 +132,13 @@ def _column_named(columns: Any, name: str) -> dict[str, Any] | None:
 
 
 def _apply_active(snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Stamp live run state (``"run"``/``"audit"``) on each card.
+    """Stamp live run state (``"run"``/``"plan"``/``"audit"``) on each card.
 
     Applied after cache reads so a cached snapshot never carries a stale flag.
     For a live job the column is also made authoritative: a card cached in a
-    pre-active column is returned in the job's target column (Doing/Auditing),
-    so a slow runner move cannot leave it looking parked in To-Do.
+    pre-active column is returned in the job's target column
+    (Doing/Planning/Auditing), so a slow runner move cannot leave it looking
+    parked in To-Do.
     """
     cards = snapshot.get("cards") if isinstance(snapshot, dict) else None
     if isinstance(cards, list):
@@ -330,7 +340,36 @@ def create_card(
     return created
 
 
+def edit_card(
+    card_id: str,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+) -> dict[str, Any]:
+    """Edit a card's title/description without enqueuing a run."""
+    cid = str(card_id or "").strip()
+    if not _ID_RE.fullmatch(cid):
+        raise ValueError("invalid card_id")
+    if title is None and description is None:
+        raise ValueError("title or description is required")
+    if title is not None:
+        if not isinstance(title, str):
+            raise TypeError("card title must be a string")
+        title = title.strip()
+        if not title:
+            raise ValueError("card title cannot be empty")
+    if description is not None:
+        if not isinstance(description, str):
+            raise TypeError("card description must be a string")
+        if len(description) > 20000:
+            raise ValueError("description is too long")
+    _require("edit_card")(cid, title=title, description=description)
+    invalidate()
+    return card(cid)
+
+
 _ENQUEUE_LISTS = {
+    runtime.BUCKET_PLANNING,
     runtime.BUCKET_DOING,
     runtime.BUCKET_AUDITING,
     runtime.BUCKET_NEEDS_ACTION,
@@ -484,6 +523,7 @@ __all__ = [
     "card",
     "comment",
     "create_card",
+    "edit_card",
     "invalidate",
     "move_card",
     "move_to",

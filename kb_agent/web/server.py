@@ -9,6 +9,7 @@ import html
 import json
 import logging
 import math
+import queue
 import socket
 import threading
 import time
@@ -53,6 +54,65 @@ _INLINE_RASTER_TYPES = {
     "image/webp",
     "image/avif",
 }
+
+# SSE keep-alive cadence for the live transcript stream.
+SSE_PING_SECONDS = 15.0
+
+
+def _sse_frame(event: str, data: dict) -> bytes:
+    """Serialize one Server-Sent Event frame."""
+    payload = json.dumps(data, separators=(",", ":"), default=str)
+    return f"event: {event}\ndata: {payload}\n\n".encode("utf-8")
+
+
+def transcript_stream_events(store, node_id: str, snapshot: dict, *, ping_interval: float = SSE_PING_SECONDS):
+    """Yield SSE frames for one transcript node.
+
+    Always starts with a ``snapshot`` frame. When *store* has no live session
+    for *node_id* (or no store is installed) a ``done`` frame follows so the
+    client can fall back to polling. Otherwise live ``entry`` frames are
+    forwarded until the store announces ``done``. Idle streams emit ``: ping``
+    comments every *ping_interval* seconds.
+
+    The generator never holds a lock while waiting; the queue timeout drives
+    both pings and (via write errors) disconnect detection.
+    """
+    yield _sse_frame("snapshot", snapshot)
+    subscription = None
+    if store is not None:
+        try:
+            subscription = store.subscribe(node_id)
+        except Exception:  # noqa: BLE001 - degrade to polling on store failures
+            log.warning("transcript stream: subscribe failed for %s", node_id, exc_info=True)
+            subscription = None
+    if subscription is None:
+        yield _sse_frame("done", {"done": True})
+        return
+    try:
+        while True:
+            try:
+                event = subscription.get(timeout=ping_interval)
+            except queue.Empty:
+                yield b": ping\n\n"
+                continue
+            except Exception:  # noqa: BLE001 - queue closed during shutdown
+                log.debug("transcript stream: queue closed for %s", node_id, exc_info=True)
+                return
+            if not isinstance(event, dict):
+                continue
+            kind = str(event.get("type") or "")
+            if kind == "done":
+                yield _sse_frame("done", {"done": True})
+                return
+            if kind == "entry":
+                entry = event.get("entry")
+                if isinstance(entry, dict):
+                    yield _sse_frame("entry", {"entry": entry})
+    finally:
+        try:
+            store.unsubscribe(node_id, subscription)
+        except Exception:  # noqa: BLE001 - cleanup must stay quiet
+            log.debug("transcript stream: unsubscribe failed for %s", node_id, exc_info=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -127,6 +187,66 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(400, {"error": str(exc)})
         log.exception("kanban request failed")
         return self._send_json(500, {"error": str(exc)})
+
+    def _send_sse_headers(self):
+        """Start an unbounded (no Content-Length) event-stream response."""
+        # HTTP/1.1 keeps the connection semantics explicit; the body ends when
+        # this handler returns and the socket closes.
+        self.protocol_version = "HTTP/1.1"
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+    def _stream_transcript(self):
+        """GET /api/kanban/transcript/stream - live transcript SSE."""
+        parsed = urllib.parse.urlsplit(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        card_id = (qs.get("card_id") or [""])[0].strip()
+        node_id = (qs.get("node_id") or [""])[0].strip()
+        if not card_id or not node_id:
+            return self._send_json(400, {"error": "card_id and node_id are required"})
+        try:
+            after = max(0, int((qs.get("after") or ["0"])[0]))
+        except ValueError:
+            return self._send_json(400, {"error": "after must be an integer"})
+        try:
+            limit = max(1, min(500, int((qs.get("limit") or ["200"])[0])))
+        except ValueError:
+            return self._send_json(400, {"error": "limit must be an integer"})
+        try:
+            from kb_agent import activity, kanban
+
+            card_data = kanban.card(card_id) or {}
+            session_id = card_data.get("session_id") or (card_data.get("card") or {}).get("session_id")
+            snapshot = activity.read_transcript(
+                card_id,
+                node_id,
+                runtime.AGENT.name,
+                after=after,
+                limit=limit,
+                task_id=card_id,
+                session_id=session_id,
+            )
+        except Exception as e:  # noqa: BLE001 - surface as JSON before streaming
+            return self._kanban_error(e)
+        self._send_sse_headers()
+        events = transcript_stream_events(activity.live_store(), node_id, snapshot)
+        try:
+            for chunk in events:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError, ValueError):
+            # Client navigated away, aborted the fetch, or the socket closed.
+            log.debug("transcript stream: client disconnected for %s", node_id)
+        finally:
+            close = getattr(events, "close", None)
+            if callable(close):
+                close()
+            self.close_connection = True
 
     def _send_attachment(
         self, data: bytes, content_type: str, filename: str, inline: bool = False
@@ -457,6 +577,8 @@ class Handler(BaseHTTPRequestHandler):
                 )
             except Exception as e:
                 return self._kanban_error(e)
+        if path == "/api/kanban/transcript/stream":
+            return self._stream_transcript()
         if path == "/api/kanban/transcript":
             qs = urllib.parse.parse_qs(parsed.query)
             card_id = (qs.get("card_id") or [""])[0].strip()
@@ -834,6 +956,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, {"ok": True, "attachment": attachment})
         if path in (
             "/api/kanban/cards",
+            "/api/kanban/edit",
             "/api/kanban/move",
             "/api/kanban/comments",
             "/api/kanban/stop",
@@ -865,6 +988,26 @@ class Handler(BaseHTTPRequestHandler):
                         description=str(data.get("description") or ""),
                         labels=labels,
                     )
+                elif path == "/api/kanban/edit":
+                    card_id = str(data.get("card_id") or "").strip()
+                    if not card_id:
+                        raise ValueError("card_id is required")
+                    fields: dict[str, str] = {}
+                    for name in ("title", "description"):
+                        if name not in data:
+                            continue
+                        value = data[name]
+                        # ``bool`` is not a ``str``, so explicit ``isinstance``
+                        # rejects booleans (and numbers/null) with a clear error.
+                        if not isinstance(value, str):
+                            raise ValueError(f"{name} must be a string")
+                        fields[name] = value
+                    if not fields:
+                        raise ValueError("title or description is required")
+                    result = kanban.edit_card(card_id, **fields)
+                    if not isinstance(result, dict):
+                        result = {}
+                    return self._send_json(200, {"ok": True, **result})
                 elif path == "/api/kanban/move":
                     card_id = str(data.get("card_id") or "").strip()
                     list_id = str(data.get("list_id") or "").strip()

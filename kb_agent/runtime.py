@@ -104,7 +104,6 @@ BUCKET_BACKLOG = ENV.get("KB_BACKLOG_BUCKET", "backlog").strip().lower()
 BUCKET_PLANNING = ENV.get("KB_PLANNING_BUCKET", "planning").strip().lower()
 BUCKET_DOING = "doing"
 BUCKET_NEEDS_ACTION = "need action"
-BUCKET_PENDING = ENV.get("KB_PENDING_BUCKET", "pending").strip().lower()
 BUCKET_AUDITING = ENV.get("KB_AUDIT_BUCKET", "auditing").strip().lower()
 BUCKET_FLAGGED = "flagged"
 
@@ -137,7 +136,7 @@ def request_service_action(action: str) -> str:
     raise ValueError(f"Unsupported service action: {action!r}")
 
 
-_active: dict[str, str] = {}  # task id -> "run" / "audit"
+_active: dict[str, str] = {}  # task id -> "run" / "plan" / "audit"
 _active_lock = threading.Lock()
 _procs: set = set()
 

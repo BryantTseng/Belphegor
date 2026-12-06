@@ -310,7 +310,7 @@ _UNITS: tuple[PromptUnit, ...] = (
             "text (not inside backticks or a code block) and with nothing after it. It must be the last "
             "non-empty line with no text after it (trailing blank lines are fine):\n"
             "STATUS: NEEDS_INPUT  (you asked a question, proposed a plan awaiting sign-off, requested access, or are blocked)\n"
-            "STATUS: DONE         (your work for this run is finished; the bridge moves the card to Pending for user review — never Done)"
+            "STATUS: DONE         (your work for this run is finished; the bridge moves the card to Need Action for user review — never Done)"
         ),
         structural=True,
     ),

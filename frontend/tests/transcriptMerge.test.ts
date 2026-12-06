@@ -96,3 +96,75 @@ test("does not mutate either input array", () => {
   assert.deepEqual(previous, previousSnapshot);
   assert.deepEqual(incoming, incomingSnapshot);
 });
+
+test("upserts by key and replaces the entry in place", () => {
+  const previous = [
+    entry(1, "one", { key: "a" }),
+    entry(2, "two", { key: "b" }),
+    entry(3, "three", { key: "c" }),
+  ];
+  const incoming = [entry(2, "two grew much longer", { key: "b", live: true })];
+
+  const merged = mergeTranscriptEntries(previous, incoming);
+
+  assert.deepEqual(
+    merged.map((row) => [row.seq, row.key, row.text]),
+    [
+      [1, "a", "one"],
+      [2, "b", "two grew much longer"],
+      [3, "c", "three"],
+    ],
+  );
+  assert.notEqual(merged[1], previous[1]);
+});
+
+test("key identity wins over a changed seq and keeps seq order", () => {
+  const previous = [
+    entry(1, "one", { key: "a" }),
+    entry(2, "two", { key: "b" }),
+    entry(3, "three", { key: "c" }),
+  ];
+  const incoming = [entry(5, "two relocated", { key: "b" })];
+
+  const merged = mergeTranscriptEntries(previous, incoming);
+
+  assert.deepEqual(
+    merged.map((row) => [row.seq, row.key, row.text]),
+    [
+      [1, "a", "one"],
+      [3, "c", "three"],
+      [5, "b", "two relocated"],
+    ],
+  );
+});
+
+test("falls back to seq upsert when the incoming entry has no key", () => {
+  const previous = [entry(1, "one", { key: "a" }), entry(2, "two", { key: "b" })];
+
+  const merged = mergeTranscriptEntries(previous, [entry(2, "two updated")]);
+
+  assert.equal(merged.length, 2);
+  assert.equal(merged[1]?.seq, 2);
+  assert.equal(merged[1]?.text, "two updated");
+  assert.equal(merged[1]?.key, undefined);
+});
+
+test("merges a mixed keyed and unkeyed batch with stable identity", () => {
+  const previous = [entry(1, "one", { key: "a" }), entry(2, "two")];
+  const incoming = [
+    entry(1, "one grew", { key: "a", live: true }),
+    entry(2, "two grew"),
+    entry(3, "three", { key: "c" }),
+  ];
+
+  const merged = mergeTranscriptEntries(previous, incoming);
+
+  assert.deepEqual(
+    merged.map((row) => [row.seq, row.text]),
+    [
+      [1, "one grew"],
+      [2, "two grew"],
+      [3, "three"],
+    ],
+  );
+});

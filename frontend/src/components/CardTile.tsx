@@ -10,7 +10,7 @@ import type {
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { Card, CardLabel } from "../types";
-import { cardDescriptionText, cardRef, isActiveHighLevel } from "../utils";
+import { activeFlagLabel, cardDescriptionText, cardRef, isActiveHighLevel } from "../utils";
 import { LabelChip, Spinner } from "./Shared";
 
 const SYNTHETIC_LABEL_RE = /^(model|session|access):/i;
@@ -65,7 +65,9 @@ export function CardTileView({
   const labels = visibleLabels(card.labels);
   const checklistTotal = card.checklist_total ?? card.checklist_count ?? null;
   const checklistDone = card.checklist_done ?? null;
+  const commentCount = card.comment_count ?? 0;
   const active = isActiveHighLevel(card.active ?? null);
+  const activeFlag = activeFlagLabel(card.active ?? null);
   const ref = cardRef(card);
   const description = cardDescriptionText(card.description);
   const sessionTail = card.session_id ? card.session_id.slice(-8) : null;
@@ -119,9 +121,8 @@ export function CardTileView({
         </div>
         <div className="kb-card-indicators">
           {active ? (
-            <span className="kb-card-flag" title={card.active === "audit" ? "Audit running" : "Run active"}>
-              <Spinner label="Agent running" />
-              {card.active}
+            <span className="kb-card-flag" title={activeFlag.title}>
+              <Spinner label={activeFlag.title} />
             </span>
           ) : null}
           <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
@@ -141,6 +142,12 @@ export function CardTileView({
             {checklistTotal}
           </span>
         ) : null}
+        <span
+          className="kb-card-meta"
+          title={`${commentCount} comment${commentCount === 1 ? "" : "s"}`}
+        >
+          💬 {commentCount}
+        </span>
         {sessionTail ? (
           <span className="kb-card-meta kb-card-session kb-mono" title={card.session_id ?? undefined}>
             ⌁ {sessionTail}

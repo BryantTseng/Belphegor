@@ -1,7 +1,7 @@
 // API contract types for the /api/kanban/* endpoints.
 // The backend integrator exposes exactly this shape.
 
-export type ActiveRun = "run" | "audit" | null;
+export type ActiveRun = "run" | "plan" | "audit" | null;
 
 /** Board vs. grouped list presentation in the /kanban shell. */
 export type BoardViewMode = "board" | "list";
@@ -50,6 +50,8 @@ export interface Card {
   checklist_total?: number;
   checklist_done?: number;
   checklist_count?: number;
+  /** Total comments on the card, including bot/agent replies. */
+  comment_count?: number;
   branch?: string | null;
 }
 
@@ -128,6 +130,20 @@ export interface CardResponse {
   workspace?: Workspace | null;
 }
 
+/** Body of POST /api/kanban/edit; omitted fields are left unchanged. */
+export interface UpdateCardInput {
+  card_id: string;
+  title?: string;
+  description?: string;
+}
+
+export interface UpdateCardResponse {
+  ok: boolean;
+  card: CardDetail;
+  runs?: Run[];
+  workspace?: Workspace | null;
+}
+
 export interface Run {
   run_id: string;
   session_id?: string | null;
@@ -187,6 +203,12 @@ export interface ActivityResponse {
 
 export interface TranscriptEntry {
   seq: number;
+  /** Stable identity for streamed entries whose text grows in place. */
+  key?: string;
+  /** True once the entry is final; live streamed rows keep this false. */
+  done?: boolean;
+  /** True while the backend is still appending to this entry. */
+  live?: boolean;
   ts?: string | null;
   role?: string | null;
   kind?: string | null;
@@ -204,6 +226,8 @@ export interface TranscriptResponse {
   next_updated_at?: number | null;
   done?: boolean;
   available?: boolean;
+  /** True when the response came from a live stream (SSE). */
+  live?: boolean;
 }
 
 export interface NewCardInput {
