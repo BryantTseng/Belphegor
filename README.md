@@ -108,7 +108,7 @@ Comments render newest first. The composer supports **Attach**, paste, and drag-
 
 Select one with `[runtime] agent_provider` and restart. Provider model lists are tried in order. `[models] worker` is the model for built-in `general`/`explore` subagents; `[models] reviewer` is the read-only reviewer (blank falls back to the worker/parent model); `[models] orchestrator` and `[models] auditor` override those roles.
 
-Agents get no credentials by default. They request them with `ACCESS_REQUEST: <items>`; the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served at `/access`. Approving attaches `access:<item>` for the run (`aws-elevated:*` is removed after one run). Only tools enabled in `[tools] enabled` (or every available tool when empty) are offered; each tool is one module under `tools/`: `gh`, `azure`, and `aws` (`aws`, `aws-elevated`).
+Agents get no credentials by default. They request them with `ACCESS_REQUEST: <items>`; the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served at `/access`. Approving attaches `access:<item>` for the run (`aws-elevated:*` is removed after one run). When a repo run finishes DONE with unpushed commits and no PR, the bridge automatically posts the `gh` access request with the same Approve/Deny links, at most one automatic request per card; approving resumes the run so the next turn pushes the branch and opens the PR. Only tools enabled in `[tools] enabled` (or every available tool when empty) are offered; each tool is one module under `tools/`: `gh`, `azure`, and `aws` (`aws`, `aws-elevated`).
 
 ## Claude Code setup
 
