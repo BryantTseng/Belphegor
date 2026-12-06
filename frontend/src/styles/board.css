@@ -615,6 +615,12 @@ body[data-page="kanban"] main {
   border-color: rgba(126, 231, 143, 0.75);
   color: #c7f8cf;
 }
+/* Live run: neutral blue-grey, distinct from the amber NEEDS_INPUT and green DONE. */
+.kb-report-state[data-status="LIVE"] {
+  background: rgba(88, 166, 255, 0.18);
+  border-color: rgba(139, 170, 210, 0.7);
+  color: #cdd9e5;
+}
 .kb-board input,
 .kb-board select,
 .kb-board textarea {
