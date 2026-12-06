@@ -10,6 +10,8 @@ import type {
   ReportResponse,
   ReportSummaryResponse,
   TranscriptResponse,
+  UpdateCardInput,
+  UpdateCardResponse,
   UploadResponse,
 } from "./types";
 
@@ -86,6 +88,14 @@ export function getCard(cardId: string, signal?: AbortSignal): Promise<CardRespo
 
 export function createCard(input: NewCardInput): Promise<CardResponse> {
   return request<CardResponse>("/api/kanban/cards", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/** Update a card's title and/or description (description may be empty). */
+export function updateCard(input: UpdateCardInput): Promise<UpdateCardResponse> {
+  return request<UpdateCardResponse>("/api/kanban/edit", {
     method: "POST",
     body: JSON.stringify(input),
   });

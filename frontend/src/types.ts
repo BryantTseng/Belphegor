@@ -128,6 +128,20 @@ export interface CardResponse {
   workspace?: Workspace | null;
 }
 
+/** Body of POST /api/kanban/edit; omitted fields are left unchanged. */
+export interface UpdateCardInput {
+  card_id: string;
+  title?: string;
+  description?: string;
+}
+
+export interface UpdateCardResponse {
+  ok: boolean;
+  card: CardDetail;
+  runs?: Run[];
+  workspace?: Workspace | null;
+}
+
 export interface Run {
   run_id: string;
   session_id?: string | null;

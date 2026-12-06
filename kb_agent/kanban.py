@@ -330,6 +330,34 @@ def create_card(
     return created
 
 
+def edit_card(
+    card_id: str,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+) -> dict[str, Any]:
+    """Edit a card's title/description without enqueuing a run."""
+    cid = str(card_id or "").strip()
+    if not _ID_RE.fullmatch(cid):
+        raise ValueError("invalid card_id")
+    if title is None and description is None:
+        raise ValueError("title or description is required")
+    if title is not None:
+        if not isinstance(title, str):
+            raise TypeError("card title must be a string")
+        title = title.strip()
+        if not title:
+            raise ValueError("card title cannot be empty")
+    if description is not None:
+        if not isinstance(description, str):
+            raise TypeError("card description must be a string")
+        if len(description) > 20000:
+            raise ValueError("description is too long")
+    _require("edit_card")(cid, title=title, description=description)
+    invalidate()
+    return card(cid)
+
+
 _ENQUEUE_LISTS = {
     runtime.BUCKET_DOING,
     runtime.BUCKET_AUDITING,
@@ -484,6 +512,7 @@ __all__ = [
     "card",
     "comment",
     "create_card",
+    "edit_card",
     "invalidate",
     "move_card",
     "move_to",

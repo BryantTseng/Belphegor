@@ -19,6 +19,7 @@ import {
   getBoards,
   moveCard,
   queryKeys,
+  updateCard,
   uploadAttachment,
 } from "./api";
 import type { BoardData, BoardViewMode, Card, CardStatusFilter } from "./types";
@@ -255,6 +256,16 @@ export function BoardPage() {
     mutationFn: ({ cardId, file }: { cardId: string; file: File }) => uploadAttachment(cardId, file),
     onSuccess: (_data, vars) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.card(vars.cardId) });
+      if (effectiveBoardId) void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+    },
+  });
+
+  // Description edits do not start runs, but the board list shows the description
+  // excerpt on cards, so refresh both the open drawer and the board snapshot.
+  const editMutation = useMutation({
+    mutationFn: updateCard,
+    onSuccess: (_data, vars) => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.card(vars.card_id) });
       if (effectiveBoardId) void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
     },
   });
@@ -723,6 +734,8 @@ export function BoardPage() {
           commentPending={commentMutation.isPending}
           onUpload={(cardId, file) => uploadMutation.mutateAsync({ cardId, file })}
           uploadPending={uploadMutation.isPending}
+          onEdit={(cardId, patch) => editMutation.mutateAsync({ card_id: cardId, ...patch })}
+          editPending={editMutation.isPending}
           notify={notify}
         />
       ) : null}

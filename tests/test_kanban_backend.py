@@ -391,6 +391,7 @@ class _FakeBoard:
         self.comments = []
         self.added_labels = []
         self.uploads = []
+        self.edited = []
 
     def list_boards(self):
         self.list_count += 1
@@ -410,6 +411,10 @@ class _FakeBoard:
         self.created.append((board_id, list_id, title, description))
         # Real Planka create responses always report an empty label list.
         return {"id": "c9", "title": title, "labels": []}
+
+    def edit_card(self, card_id, *, title=None, description=None):
+        self.edited.append((card_id, title, description))
+        return {"id": card_id}
 
     def add_label(self, task_id, title, color):
         self.added_labels.append((task_id, title, color))
@@ -493,6 +498,45 @@ class TestKanbanService(unittest.TestCase):
         self.assertEqual(created["id"], "c9")
         self.assertEqual(self.fake.added_labels, [("c9", "bug", "red")])
         self.enqueue.assert_not_called()
+
+    def test_edit_card_forwards_invalidates_and_does_not_enqueue(self):
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 1)
+
+        out = kanban.edit_card("c1", title="  New title  ", description="Body")
+
+        self.assertEqual(out["card"]["id"], "c1")
+        self.assertEqual(self.fake.edited, [("c1", "New title", "Body")])
+        self.enqueue.assert_not_called()
+
+        kanban.board("b1")
+        self.assertEqual(self.fake.snapshot_count, 2)
+
+    def test_edit_card_title_only_forwards_none_description(self):
+        kanban.edit_card("c1", title="Renamed")
+
+        self.assertEqual(self.fake.edited, [("c1", "Renamed", None)])
+        self.enqueue.assert_not_called()
+
+    def test_edit_card_validates_input(self):
+        for bad in ("", "../x", "a/b", "x" * 129):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    kanban.edit_card(bad, title="ok")
+        with self.assertRaises(ValueError):
+            kanban.edit_card("c1", title="   ")
+        with self.assertRaises(ValueError):
+            kanban.edit_card("c1", title="ok", description="x" * 20001)
+        with self.assertRaises(ValueError):
+            kanban.edit_card("c1")
+
+        self.assertEqual(self.fake.edited, [])
+        self.enqueue.assert_not_called()
+
+    def test_edit_card_accepts_max_length_description(self):
+        kanban.edit_card("c1", description="x" * 20000)
+
+        self.assertEqual(self.fake.edited, [("c1", None, "x" * 20000)])
 
     def test_board_includes_labels_and_trigger_label(self):
         snap = kanban.board("b1")

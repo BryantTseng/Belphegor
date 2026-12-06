@@ -92,6 +92,11 @@ interface Props {
   commentPending: boolean;
   onUpload: (cardId: string, file: File) => Promise<UploadResponse>;
   uploadPending: boolean;
+  onEdit: (
+    cardId: string,
+    patch: { title?: string; description?: string },
+  ) => Promise<unknown>;
+  editPending: boolean;
   notify: (text: string, error?: boolean) => void;
 }
 
@@ -106,6 +111,8 @@ export function CardDrawer({
   commentPending,
   onUpload,
   uploadPending,
+  onEdit,
+  editPending,
   notify,
 }: Props) {
   const [tab, setTab] = useState<Tab>(DEFAULT_TAB);
@@ -453,7 +460,13 @@ export function CardDrawer({
           ) : (
             <>
               {tab === "details" ? (
-                <DetailsTab card={card} active={active} />
+                <DetailsTab
+                  card={card}
+                  active={active}
+                  onEdit={onEdit}
+                  editPending={editPending}
+                  notify={notify}
+                />
               ) : null}
               {tab === "comments" ? (
                 <CommentsTab
@@ -627,9 +640,128 @@ function CardProperties({
   );
 }
 
-function DetailsTab({ card, active }: { card: CardDetail; active: boolean }) {
+function DetailsTab({
+  card,
+  active,
+  onEdit,
+  editPending,
+  notify,
+}: {
+  card: CardDetail;
+  active: boolean;
+  onEdit: (
+    cardId: string,
+    patch: { title?: string; description?: string },
+  ) => Promise<unknown>;
+  editPending: boolean;
+  notify: (text: string, error?: boolean) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(card.description ?? "");
+  const [editError, setEditError] = useState<string | null>(null);
+
+  // A drawer switch should not carry an in-flight draft onto the next card.
+  useEffect(() => {
+    setEditing(false);
+    setDraft("");
+    setEditError(null);
+  }, [card.id]);
+
+  const beginEdit = () => {
+    // Seed from the loaded card only when entering; polling must not overwrite
+    // the user's draft while the textarea is open.
+    setDraft(card.description ?? "");
+    setEditError(null);
+    setEditing(true);
+  };
+
+  const cancelEdit = () => {
+    if (editPending) return;
+    setEditing(false);
+    setEditError(null);
+  };
+
+  const saveDescription = async () => {
+    if (editPending) return;
+    setEditError(null);
+    try {
+      await onEdit(card.id, { description: draft.trim() });
+      setEditing(false);
+      notify("Description saved");
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : "Could not save description");
+    }
+  };
+
+  const description = card.description ?? "";
+  const hasDescription = description.trim().length > 0;
+
   return (
     <div className="kb-details">
+      <section className="kb-description-section">
+        <div className="kb-description-head">
+          <h3>Description</h3>
+          {!editing ? (
+            <button
+              type="button"
+              className="kb-btn kb-btn-ghost kb-btn-sm"
+              onClick={beginEdit}
+              title="Edit the card description"
+            >
+              Edit
+            </button>
+          ) : null}
+        </div>
+        {editing ? (
+          <div className="kb-description-editor">
+            <textarea
+              rows={8}
+              maxLength={20000}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                  event.preventDefault();
+                  void saveDescription();
+                }
+              }}
+              placeholder="Describe the task (Markdown supported)…"
+              aria-label="Card description"
+            />
+            {editError ? (
+              <div className="kb-field-error" role="alert">
+                {editError}
+              </div>
+            ) : null}
+            <div className="kb-description-actions">
+              <span className="kb-muted kb-small">Ctrl/Cmd+Enter to save</span>
+              <button
+                type="button"
+                className="kb-btn kb-btn-ghost kb-btn-sm"
+                onClick={cancelEdit}
+                disabled={editPending}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="kb-btn kb-btn-primary kb-btn-sm"
+                onClick={() => void saveDescription()}
+                disabled={editPending}
+              >
+                {editPending ? "Saving…" : "Save"}
+              </button>
+            </div>
+          </div>
+        ) : hasDescription ? (
+          <div className="kb-description-body">
+            <SafeHtml html={card.body_html} text={description} />
+          </div>
+        ) : (
+          <div className="kb-muted">No description. Click Edit to add one.</div>
+        )}
+      </section>
+
       {(card.labels ?? []).length > 0 ? (
         <section>
           <h3>Labels</h3>

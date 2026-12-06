@@ -1245,6 +1245,49 @@ class PlankaBoard(BoardProvider):
             log.warning("card %s: moving to list %s failed: %s", tid, lid, e)
             return False
 
+    def edit_card(
+        self,
+        task_id: str,
+        *,
+        title: str | None = None,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        """Edit a card's title/description while preserving its session tag.
+
+        A description edit strips any session tag pasted into the new text and
+        re-appends the card's existing tag exactly once (tag-only when the new
+        body is empty).
+        """
+        tid = str(task_id or "").strip()
+        if not tid:
+            raise ValueError("task_id is required")
+        payload: dict[str, Any] = {}
+        if title is not None:
+            if not isinstance(title, str):
+                raise TypeError("card title must be a string")
+            name = title.strip()
+            if not name:
+                raise ValueError("card title cannot be empty")
+            payload["name"] = name
+        if description is not None:
+            if not isinstance(description, str):
+                raise TypeError("card description must be a string")
+            raw = (self._api("GET", f"/cards/{tid}") or {}).get("item") or {}
+            old = raw.get("description") or ""
+            match = SESSION_TAG_RE.search(old)
+            clean = SESSION_TAG_RE.sub("", description).rstrip()
+            if match:
+                tag = match.group(0).strip()
+                payload["description"] = f"{clean}\n\n{tag}" if clean else tag
+            else:
+                payload["description"] = clean
+        if not payload:
+            raise ValueError("title or description is required")
+        updated = self._api(
+            "PATCH", f"/cards/{tid}", payload, api_key=self.bot_api_key
+        ) or {}
+        return updated.get("item") or {}
+
     def attachment_bytes(
         self, attachment_id: str, max_bytes: int = MAX_ATTACHMENT_BYTES
     ) -> tuple[bytes, str, str] | None:
