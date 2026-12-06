@@ -373,6 +373,14 @@ _ENQUEUE_LISTS = {
     runtime.BUCKET_PLANNING,
     runtime.BUCKET_DOING,
     runtime.BUCKET_NEEDS_ACTION,
+    # To-Do is an action column too. Native board drags are performed by the
+    # Planka bot user, and the provider's cardUpdate webhook path deliberately
+    # ignores bot-doer events (self-filtering), so a move into To-Do would
+    # otherwise wait for the 60s reconcile loop before the card starts.
+    # These are the two spellings used by the default board; localized or
+    # custom column names still rely on the reconcile fallback.
+    "to-do",
+    "todo",
 }
 
 
