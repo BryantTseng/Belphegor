@@ -61,8 +61,8 @@ def describe_tool(tool: str, detail: str | None = None) -> str:
 def subagent_label(role: str, description: str = "") -> str:
     """Render a subagent checklist label as `[subagent] <role> · <description>`.
 
-    The `[subagent] ` prefix is load-bearing (the TUI strips it and agy's
-    kill_all checks it), so it is always kept literally. The role comes first
+    The `[subagent] ` prefix is load-bearing (agy's `kill_all` checks it), so
+    it is always kept literally. The role comes first
     and stays intact; only the description tail is capped at 160 characters.
     """
     role = str(role or "").strip() or "subagent"
