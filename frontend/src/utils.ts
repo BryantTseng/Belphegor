@@ -373,6 +373,61 @@ export function reportLinkTarget(
 }
 
 /**
+ * A signed /access or /proceed link intercepted inside a comment.
+ */
+export type ApprovalLink =
+  | {
+      kind: "access";
+      cardId: string;
+      commentId: string;
+      action: "approve" | "deny";
+      items: string[];
+    }
+  | { kind: "proceed"; cardId: string; commentId: string };
+
+/**
+ * Recognize a standalone `/access?...` or `/proceed?...` link so the drawer can
+ * approve access or resume a plan without opening a new tab. Mirrors
+ * `reportLinkTarget`: relative or absolute http(s) links are accepted on any
+ * host (the bridge may sign against `KB_PUBLIC_URL`); anything else is rejected.
+ *
+ * Query params come from the backend's signed links:
+ * - `/access?t=<card>&c=<comment>&a=approve|deny&i=<item,item>&s=<sig>`
+ * - `/proceed?t=<card>&c=<comment>&s=<sig>`
+ */
+export function approvalLinkTarget(rawHref: string | null | undefined): ApprovalLink | null {
+  if (!rawHref) return null;
+  const base =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "http://localhost";
+  let url: URL;
+  try {
+    url = new URL(rawHref, base);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+
+  const cardId = (url.searchParams.get("t") ?? "").trim();
+  const commentId = (url.searchParams.get("c") ?? "").trim();
+  if (!cardId || !commentId) return null;
+
+  if (url.pathname === "/proceed") {
+    return { kind: "proceed", cardId, commentId };
+  }
+  if (url.pathname !== "/access") return null;
+
+  const action = (url.searchParams.get("a") ?? "").trim().toLowerCase();
+  if (action !== "approve" && action !== "deny") return null;
+  const items = (url.searchParams.get("i") ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return { kind: "access", cardId, commentId, action, items };
+}
+
+/**
  * Canonical Planka v2 label palette (all 42 server-defined colors).
  * Keys are matched case-insensitively; values are lowercase `#rrggbb`.
  * `silver-glint` and `pirate-gold` are solid stand-ins for Planka's gradients.

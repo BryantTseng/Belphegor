@@ -24,6 +24,17 @@ ACCESS_COLOR = "7e57c2"
 ACCESS_REQUEST_HEAD = "🔐 Access requested:"
 APPROVE_RE = re.compile(r"^\s*(approve|deny)\b(.*)$", re.I | re.S)
 
+# An access item token: optional backticks around `<kind>` or `<kind>:<variant>`.
+# The inner body must start and end alphanumeric so trailing prose punctuation
+# (`.`/`,`/`—`) is not swallowed into the kind.
+_ACCESS_BODY = r"[A-Za-z0-9](?:[A-Za-z0-9_.\-]*[A-Za-z0-9])?"
+_ACCESS_TOKEN_RE = re.compile(rf"`?({_ACCESS_BODY}(?::{_ACCESS_BODY})?)`?")
+# Leading markdown/bold/emphasis noise left after the ACCESS_REQUEST marker.
+_ACCESS_LEADING_RE = re.compile(r"^[\s*>_~]+")
+# Characters that end a well-formed leading item list (prose starts here).
+# A comma is handled separately because it continues the list.
+_ACCESS_TERMINATORS = frozenset("\n\r.;!)]}(—–-")
+
 
 def normalize_access_item(item: str) -> tuple[str | None, str | None]:
     item = item.strip().strip("`").lower()
@@ -36,6 +47,72 @@ def normalize_access_item(item: str) -> tuple[str | None, str | None]:
     if err := tool.validate(variant):
         return None, f"`{item}`: {err}"
     return item, None
+
+
+def _leading_access_items(raw: str) -> list[str] | None:
+    """Return the leading comma-separated item tokens, or ``None`` if malformed.
+
+    Trailing prose is ignored: the list ends at a newline, em dash, parenthesis,
+    punctuation or end of string. An unexpected continuation (``"gh needs ..."``)
+    means the text is not a leading item list, so ``None`` is returned.
+    """
+    text = _ACCESS_LEADING_RE.sub("", raw or "")
+    tokens: list[str] = []
+    pos = 0
+    n = len(text)
+    while True:
+        m = _ACCESS_TOKEN_RE.match(text, pos)
+        if not m:
+            return tokens or None
+        tokens.append(m.group(1))
+        pos = m.end()
+        j = pos
+        while j < n and text[j] in " \t":
+            j += 1
+        if j < n and text[j] == ",":
+            pos = j + 1
+            while pos < n and text[pos] in " \t":
+                pos += 1
+            continue
+        if j >= n or text[j] in _ACCESS_TERMINATORS:
+            return tokens
+        return None
+
+
+def _scan_known_access_items(raw: str) -> tuple[list[str], list[str]]:
+    """Fallback: find known tool kinds anywhere in ``raw`` (word-bounded)."""
+    found: list[tuple[int, str]] = []
+    for kind in load_access_tools(runtime.ENV):
+        pattern = re.compile(
+            rf"(?<![A-Za-z0-9_:-]){re.escape(kind)}(?![A-Za-z0-9_-])", re.I
+        )
+        match = pattern.search(raw or "")
+        if match:
+            found.append((match.start(), kind))
+    items: list[str] = []
+    errors: list[str] = []
+    for _pos, kind in sorted(found):
+        item, err = normalize_access_item(kind)
+        (errors.append(err) if err else items.append(item))
+    return items, errors
+
+
+def parse_access_items(raw: str) -> tuple[list[str], list[str]]:
+    """Parse the remainder of an ``ACCESS_REQUEST:`` line into items/errors.
+
+    Only the leading comma-separated list is parsed; trailing prose is ignored.
+    Unknown or disabled tools become errors, never items. If the line does not
+    start with an item list, known tool kinds are scanned from the whole text.
+    """
+    tokens = _leading_access_items(raw or "")
+    if tokens:
+        items: list[str] = []
+        errors: list[str] = []
+        for token in tokens:
+            item, err = normalize_access_item(token)
+            (errors.append(err) if err else items.append(item))
+        return items, errors
+    return _scan_known_access_items(raw or "")
 
 
 def apply_access_decisions(task: Task, comments: list[Comment], pending: list[str]) -> list[str]:
@@ -120,6 +197,60 @@ def request_still_open(task_id: str, request_comment_id: str) -> bool:
         return False
     target = next((c for c in comments if c.id == request_comment_id), None)
     return bool(target and ACCESS_REQUEST_HEAD in target.body_text)
+
+
+def _pending_request_items(task_id: str, request_comment_id: str) -> list[str]:
+    """The items advertised by the access-request comment (empty when absent)."""
+    comments = runtime.BOARD.get_comments(task_id)
+    target = next((c for c in comments if c.id == request_comment_id), None)
+    body = (getattr(target, "body_text", "") or "") if target else ""
+    if ACCESS_REQUEST_HEAD not in body:
+        return []
+    raw = body.split(ACCESS_REQUEST_HEAD, 1)[1]
+    items, _errors = parse_access_items(raw)
+    return items
+
+
+def decide_access(
+    task_id: str,
+    comment_id: str,
+    action: str,
+    items: list[str] | None = None,
+) -> tuple[int, str]:
+    """Approve or deny a pending access request. Returns ``(status, message)``.
+
+    ``items`` defaults to the request's advertised items. Anything outside that
+    advertised set is rejected so a tampered/stale caller cannot widen access.
+    """
+    action = str(action or "").strip().lower()
+    if action not in ("approve", "deny"):
+        return 400, "Unknown access action."
+
+    pending = _pending_request_items(task_id, comment_id)
+    if items is None:
+        selected = pending
+    else:
+        selected = [
+            str(i).strip().strip("`").lower() for i in items if str(i).strip()
+        ]
+
+    if not request_still_open(task_id, comment_id):
+        return 409, "This request was already answered or superseded."
+    if not selected:
+        return 400, "No access items were requested."
+    not_requested = [i for i in selected if i not in pending]
+    if not_requested:
+        return (
+            400,
+            "These items were not part of the request: " + ", ".join(not_requested) + ".",
+        )
+
+    runtime.BOARD.post_user_comment(task_id, f"{action} {' '.join(selected)}")
+    jobs.enqueue(task_id)
+    joined = ", ".join(selected)
+    if action == "approve":
+        return 200, f"Access approved: {joined}. The agent will resume shortly."
+    return 200, f"Access denied: {joined}. The agent will continue shortly."
 
 
 def _access_page_css() -> str:
@@ -216,11 +347,20 @@ def handle_access_click(method: str, query: str) -> tuple[int, str]:
             button=f"{verb} access",
         )
 
-    runtime.BOARD.post_user_comment(task_id, f"{action} {' '.join(items)}")
-    jobs.enqueue(task_id)  # also kick immediately in case board is polling-only
+    status, message = decide_access(task_id, comment_id, action, items or None)
+    if status == 409:
+        return 409, access_page(
+            "Already answered",
+            f"<p>{html.escape(message)}</p>" + back,
+        )
+    if status == 400:
+        return 400, access_page(
+            "Cannot grant access",
+            f"<p>{html.escape(message)}</p>" + back,
+        )
     done = "Approved" if action == "approve" else "Denied"
     return 200, access_page(
-        f"{done}: {', '.join(items)}",
+        f"{done}: {', '.join(items) or 'access request'}",
         "<p>The agent will continue shortly. Returning to card…</p>" + back,
         auto_close_url=runtime.BOARD.task_url(task_id),
     )
@@ -290,3 +430,21 @@ def credentials_for(items: list[str], tmpdir: str) -> tuple[dict[str, str], list
         except Exception as e:
             errors.append(f"`{item}`: {getattr(e, 'stderr', '') or e}".strip()[:300])
     return env, errors
+
+
+def gh_fence_env(granted: list[str], tmpdir: str) -> dict[str, str]:
+    """Env that keeps ``gh`` unauthenticated unless ``gh`` was granted.
+
+    Returns ``{}`` when a ``gh`` grant is present; otherwise points ``gh`` at the
+    run's temp config dir with every token blanked so an ungranted run cannot
+    reuse the host's ambient login. Uses the per-run tmp dir (no new config).
+    """
+    for item in granted or []:
+        if item == "gh" or str(item).startswith("gh:"):
+            return {}
+    return {
+        "GH_CONFIG_DIR": str(tmpdir),
+        "GH_TOKEN": "",
+        "GITHUB_TOKEN": "",
+        "GH_ENTERPRISE_TOKEN": "",
+    }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, MouseEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getActivity, getCard, getReportSummary, queryKeys } from "./api";
+import { getActivity, getCard, getReportSummary, queryKeys, submitAccess, submitReport } from "./api";
 import type { ActivityNode, BoardColumn, CardComment, CardDetail, Run, UploadResponse } from "./types";
 import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
@@ -38,6 +38,7 @@ import {
 } from "./components/Shared";
 import {
   attachmentThumbUrl,
+  approvalLinkTarget,
   cardRef,
   commentRole,
   fmtBytes,
@@ -50,6 +51,7 @@ import {
   reportLinkTarget,
   safeUrl,
 } from "./utils";
+import type { ApprovalLink } from "./utils";
 
 type Tab = "details" | "comments" | "checks" | "files" | "agents";
 
@@ -268,6 +270,34 @@ export function CardDrawer({
     void queryClient.invalidateQueries({ queryKey: ["kanban", "board"] });
   };
 
+  // Approve/deny access or resume a plan straight from a comment link.
+  const handleApprovalLink = async (link: ApprovalLink) => {
+    try {
+      if (link.kind === "access") {
+        const data = await submitAccess({
+          card_id: link.cardId,
+          comment_id: link.commentId,
+          action: link.action,
+          items: link.items,
+        });
+        notify(
+          data.flash?.trim() ||
+            (link.action === "approve" ? "Access approved" : "Access denied"),
+        );
+      } else {
+        const data = await submitReport({
+          card_id: link.cardId,
+          comment_id: link.commentId,
+          action: "proceed",
+        });
+        notify(data.flash?.trim() || "Proceeding with implementation");
+      }
+      handleReportChanged();
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Approval failed", true);
+    }
+  };
+
   const activityQuery = useQuery({
     queryKey: queryKeys.activity(cardId),
     queryFn: ({ signal }) => getActivity(cardId, signal),
@@ -467,6 +497,7 @@ export function CardDrawer({
                   notify={notify}
                   summaryCommentId={reportSummary?.comment_id ?? null}
                   onOpenReport={openReport}
+                  onApproval={handleApprovalLink}
                   onSubmit={async () => {
                     const text = commentText.trim();
                     if (!text || commentPending) return;
@@ -709,6 +740,7 @@ function CommentsTab({
   notify,
   summaryCommentId,
   onOpenReport,
+  onApproval,
 }: {
   cardId: string;
   comments: CardComment[];
@@ -721,6 +753,7 @@ function CommentsTab({
   notify: (text: string, error?: boolean) => void;
   summaryCommentId: string | null;
   onOpenReport: (commentId: string | null) => void;
+  onApproval: (link: ApprovalLink) => void | Promise<void>;
 }) {
   // Backend keeps comments oldest → newest; the drawer reads newest first.
   const ordered = useMemo(() => [...comments].reverse(), [comments]);
@@ -815,21 +848,30 @@ function CommentsTab({
   const isFileDrag = (event: DragEvent<HTMLFormElement>) =>
     Array.from(event.dataTransfer?.types ?? []).includes("Files");
 
-  // Report links inside comments open the native panel instead of a new page.
+  // Report links open the native panel; access/proceed links act in place.
   const handleBodyClick = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
     const anchor = target.closest("a");
     if (!anchor) return;
-    const link = reportLinkTarget(anchor.getAttribute("href"));
-    if (!link) return;
-    event.preventDefault();
-    const commentId = link.commentId ?? summaryCommentId;
-    if (!commentId) {
-      notify("No report available", true);
+    const href = anchor.getAttribute("href");
+
+    const reportLink = reportLinkTarget(href);
+    if (reportLink) {
+      event.preventDefault();
+      const commentId = reportLink.commentId ?? summaryCommentId;
+      if (!commentId) {
+        notify("No report available", true);
+        return;
+      }
+      onOpenReport(commentId);
       return;
     }
-    onOpenReport(commentId);
+
+    const approvalLink = approvalLinkTarget(href);
+    if (!approvalLink) return;
+    event.preventDefault();
+    void onApproval(approvalLink);
   };
 
   return (

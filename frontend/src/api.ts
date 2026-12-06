@@ -1,4 +1,6 @@
 import type {
+  AccessActionInput,
+  AccessActionResponse,
   ActivityResponse,
   BoardData,
   BoardsResponse,
@@ -185,6 +187,17 @@ export function getReport(
 /** Submit a report review action (answers, defaults, reply, audit or done). */
 export function submitReport(input: ReportActionInput): Promise<ReportActionResponse> {
   return request<ReportActionResponse>("/api/kanban/report", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+/**
+ * Approve or deny an access request comment in place (no new tab). With
+ * `items`, only those items are decided; without it, the whole request is.
+ */
+export function submitAccess(input: AccessActionInput): Promise<AccessActionResponse> {
+  return request<AccessActionResponse>("/api/kanban/access", {
     method: "POST",
     body: JSON.stringify(input),
   });

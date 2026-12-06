@@ -482,7 +482,9 @@ class RunTaskConsistencyTests(unittest.TestCase):
         save_report = mock.Mock()
         access_block = mock.Mock(return_value="\n\nACCESS_BLOCK")
         proceed_block = mock.Mock(return_value="\n\nPROCEED_BLOCK")
-        normalize = mock.Mock(return_value=(access_items[0], None)) if access_items else mock.Mock()
+        parse_items = (
+            mock.Mock(return_value=(list(access_items), [])) if access_items else mock.Mock()
+        )
 
         if order is None:
             ensure_workspace = mock.patch.object(
@@ -519,7 +521,7 @@ class RunTaskConsistencyTests(unittest.TestCase):
             mock.patch.object(runner.run_events, "finish_run"),
         ]
         if access_items:
-            patches.append(mock.patch.object(runner.approvals, "normalize_access_item", normalize))
+            patches.append(mock.patch.object(runner.approvals, "parse_access_items", parse_items))
         if order is not None:
             def _move_to(_task, bucket):
                 order.append(f"move_to:{bucket}")
