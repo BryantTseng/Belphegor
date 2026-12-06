@@ -51,6 +51,14 @@ _INLINE_RASTER_TYPES = {
 # SSE keep-alive cadence for the live transcript stream.
 SSE_PING_SECONDS = 15.0
 
+# Root-level icon probes browsers make on their own; alias them onto /static/.
+ROOT_ICON_ALIASES = (
+    "/favicon.ico",
+    "/favicon.svg",
+    "/apple-touch-icon.png",
+    "/site.webmanifest",
+)
+
 
 def _sse_frame(event: str, data: dict) -> bytes:
     """Serialize one Server-Sent Event frame."""
@@ -357,6 +365,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/static/"):
             status, content_type, content = resolve_static(path)
+            return self._send_bytes(status, content, content_type, cache_control="no-cache")
+        if path in ROOT_ICON_ALIASES:
+            status, content_type, content = resolve_static("/static" + path)
             return self._send_bytes(status, content, content_type, cache_control="no-cache")
         if path == "/boards":
             return self._send_html(200, render_console("boards"))

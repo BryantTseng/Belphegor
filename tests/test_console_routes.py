@@ -46,8 +46,11 @@ class _Harness(Handler):
     def end_headers(self):
         pass
 
+    def raw_body(self) -> bytes:
+        return self.wfile.getvalue()
+
     def body(self) -> str:
-        return self.wfile.getvalue().decode("utf-8")
+        return self.raw_body().decode("utf-8")
 
 
 def _get(path: str) -> _Harness:

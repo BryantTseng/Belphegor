@@ -208,7 +208,7 @@ belphegor/
 ├── console/                      # stdlib multi-page console
 │   ├── __init__.py / layout.py / assets.py
 │   ├── pages/                    # kanban, boards, tools, tasks, settings, prompts, logs
-│   └── static/                   # console.css, common.js, pages/*.js, built kanban/ bundle
+│   └── static/                   # console.css, common.js, pages/*.js, favicon + app icons, built kanban/ bundle
 ├── frontend/                     # React + Vite source for the native board
 ├── providers/                    # __init__, common, transcripts, streaming, pricing
 │   ├── sqlite.py                 # built-in board backend
@@ -219,6 +219,7 @@ belphegor/
 ├── tools/                        # gh, azure, aws access tools
 ├── skills/                       # belphegor, kb-investigation, kb-verification, kb-diagram
 ├── agent/Dockerfile              # belphegor:latest image for containerized Claude
+├── scripts/make_icons.py         # regenerate favicon + app icons: uv run --no-project --with pillow python scripts/make_icons.py
 ├── install.sh / run.sh / belphegor.service
 └── tests/                        # offline unit tests
 ```
