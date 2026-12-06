@@ -1,4 +1,4 @@
-import type { BoardViewMode, CardStatusFilter } from "../types";
+import type { BoardViewMode } from "../types";
 import { labelColorHex } from "../utils";
 import { Spinner } from "./Shared";
 
@@ -13,8 +13,6 @@ interface Props {
   labels: ReadonlyArray<{ id: string; title: string; color?: string | null }>;
   labelFilter: string;
   onLabelFilterChange: (value: string) => void;
-  statusFilter: CardStatusFilter;
-  onStatusFilterChange: (filter: CardStatusFilter) => void;
   canCreate: boolean;
   refreshing: boolean;
   soundOn: boolean;
@@ -129,13 +127,6 @@ function IconMenu() {
   );
 }
 
-const STATUS_LABELS: Record<CardStatusFilter, string> = {
-  all: "All statuses",
-  active: "Running",
-  idle: "Idle",
-  needs: "Needs action",
-};
-
 export function TopBar({
   boardName,
   cardCount,
@@ -147,8 +138,6 @@ export function TopBar({
   labels,
   labelFilter,
   onLabelFilterChange,
-  statusFilter,
-  onStatusFilterChange,
   canCreate,
   refreshing,
   soundOn,
@@ -160,7 +149,7 @@ export function TopBar({
 }: Props) {
   const selectedLabel = labelFilter === "all" ? null : labels.find((label) => label.id === labelFilter) ?? null;
   const labelTitle = labelFilter === "all" ? null : selectedLabel?.title ?? labelFilter;
-  const hasFilters = search.trim().length > 0 || labelFilter !== "all" || statusFilter !== "all";
+  const hasFilters = search.trim().length > 0 || labelFilter !== "all";
 
   return (
     <div className="kb-topbar">
@@ -328,20 +317,6 @@ export function TopBar({
                 className="kb-chip-x"
                 onClick={() => onLabelFilterChange("all")}
                 aria-label="Clear label filter"
-              >
-                ✕
-              </button>
-            </span>
-          ) : null}
-          {statusFilter !== "all" ? (
-            <span className="kb-chip">
-              <span className="kb-chip-key">Status</span>
-              <span className="kb-chip-value">{STATUS_LABELS[statusFilter]}</span>
-              <button
-                type="button"
-                className="kb-chip-x"
-                onClick={() => onStatusFilterChange("all")}
-                aria-label="Clear status filter"
               >
                 ✕
               </button>

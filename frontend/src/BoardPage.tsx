@@ -25,7 +25,7 @@ import {
   updateCard,
   uploadAttachment,
 } from "./api";
-import type { BoardData, BoardViewMode, Card, CardResponse, CardStatusFilter } from "./types";
+import type { BoardData, BoardViewMode, Card, CardResponse } from "./types";
 import { BoardColumn } from "./components/BoardColumn";
 import { CardTileView } from "./components/CardTile";
 import { CommandPalette } from "./components/CommandPalette";
@@ -73,8 +73,8 @@ function boardHasActive(board: BoardData | undefined): boolean {
 /**
  * Fast polling also covers queued cards: they will start (and change columns)
  * as soon as a run slot frees, so a 15s idle poll would miss the transition.
- * `isActiveHighLevel` stays running-only, so counts and the live dot ignore
- * queued cards; only the poll cadence and card/list/drawer surfaces react.
+ * `isActiveHighLevel` stays running-only, so the live dot ignores queued
+ * cards; only the poll cadence and card/list/drawer surfaces react.
  */
 function boardNeedsFastPoll(board: BoardData | undefined): boolean {
   return !!board?.cards.some(
@@ -130,7 +130,6 @@ export function BoardPage() {
   const { onPointerDown: onBoardPointerDown, panning } = useBoardPan();
   const [boardId, setBoardId] = useState<string | null>(() => readBoardPref());
   const [labelFilter, setLabelFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState<CardStatusFilter>("all");
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<BoardViewMode>("board");
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -643,27 +642,12 @@ export function BoardPage() {
       .sort((a, b) => a.title.localeCompare(b.title));
   }, [board]);
 
-  const counts = useMemo(() => {
-    let active = 0;
-    let needs = 0;
-    const cards = board?.cards ?? [];
-    for (const card of cards) {
-      if (isActiveHighLevel(card.active ?? null)) active += 1;
-      if (isNeedsActionColumn(card.list_name)) needs += 1;
-    }
-    return { active, needs, total: cards.length };
-  }, [board]);
-
   const filteredCards = useMemo(() => {
     const query = search.trim().toLowerCase();
     return (board?.cards ?? []).filter((card) => {
       if (labelFilter !== "all" && !(card.labels ?? []).some((label) => label.id === labelFilter)) {
         return false;
       }
-      const active = isActiveHighLevel(card.active ?? null);
-      if (statusFilter === "active" && !active) return false;
-      if (statusFilter === "idle" && active) return false;
-      if (statusFilter === "needs" && !isNeedsActionColumn(card.list_name)) return false;
       if (query) {
         const haystack = [
           card.title,
@@ -679,7 +663,7 @@ export function BoardPage() {
       }
       return true;
     });
-  }, [board, labelFilter, statusFilter, search]);
+  }, [board, labelFilter, search]);
 
   const columns = board?.columns ?? [];
   const activeSummary = boardsQuery.data?.boards.find((summary) => summary.id === effectiveBoardId);
@@ -689,7 +673,6 @@ export function BoardPage() {
   const clearAllFilters = () => {
     setSearch("");
     setLabelFilter("all");
-    setStatusFilter("all");
   };
 
   const reloadForNewBuild = () => window.location.reload();
@@ -859,17 +842,12 @@ export function BoardPage() {
       <Sidebar
         boards={boardsQuery.data?.boards ?? []}
         activeBoardId={effectiveBoardId}
-        activeBoardCardCount={board ? counts.total : undefined}
+        activeBoardCardCount={board?.cards.length}
         liveBoardIds={liveBoardIds}
         needsByBoard={needsByBoard}
-        statusFilter={statusFilter}
-        totalCount={counts.total}
-        activeCount={counts.active}
-        needsCount={counts.needs}
         loading={boardsQuery.isLoading}
         open={sidebarOpen}
         onSelectBoard={selectBoard}
-        onStatusFilterChange={setStatusFilter}
         onClose={() => setSidebarOpen(false)}
       />
 
@@ -885,8 +863,6 @@ export function BoardPage() {
           labels={labels}
           labelFilter={labelFilter}
           onLabelFilterChange={setLabelFilter}
-          statusFilter={statusFilter}
-          onStatusFilterChange={setStatusFilter}
           canCreate={!!effectiveBoardId}
           refreshing={refreshing}
           soundOn={soundOn}

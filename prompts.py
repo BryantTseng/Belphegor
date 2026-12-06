@@ -92,8 +92,15 @@ _UNITS: tuple[PromptUnit, ...] = (
             "- If you implemented changes, include in your final comment: **Branch**, "
             "**Tests** (exact commands + pass/fail counts), **PR URL** (if opened), and **Key Files / Spec**. "
             "When you open a pull request, also emit one `PR_URL: <url>` line per PR (one line each) so the "
-            "bridge can link it. Never merge, deploy, restart services, or configure secrets yourself — list "
-            "those human-only steps under `CHECKLIST: Follow-ups`."
+            "bridge can link it.\n"
+            "- Pushing the feature branch and opening the PR are YOUR job when commits exist — NOT human-only "
+            "work. If `gh` is not granted, emit `ACCESS_REQUEST: gh` (item names only on that line) with the "
+            "reason on the next line and end the turn with `STATUS: NEEDS_INPUT` so the user can approve; the "
+            "next approved run pushes the branch and opens the PR. Never list pushing the branch or opening the "
+            "PR as a `CHECKLIST: Follow-ups` item. Once the PR is open, re-send any push/PR Follow-up item "
+            "checked (`- [x]`).\n"
+            "- Never merge, deploy, restart services, or configure secrets yourself — list those human-only "
+            "steps under `CHECKLIST: Follow-ups`."
         ),
     ),
     PromptUnit(
@@ -226,6 +233,8 @@ _UNITS: tuple[PromptUnit, ...] = (
             "- To request access, emit a line `ACCESS_REQUEST: <comma-separated items>` with the item "
             "names ONLY on that line (no reason, no prose), then put the one-line reason on the next "
             "line.\n"
+            "- An implementation run that has created local commits but has no PR yet must request `gh` "
+            "before finishing, so the next approved run pushes the branch and opens the PR.\n"
             "- Local edits, commits, tests, and builds are allowed without access. Only credentialed or "
             "deploy commands are gated.\n"
             "- Never rely on ambient host credentials; they are not guaranteed and may be fenced off.\n"
