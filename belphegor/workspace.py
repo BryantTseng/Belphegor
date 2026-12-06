@@ -193,12 +193,57 @@ def _ensure_git_worktree(repo_path: Path, wt: Path, branch: str, lock_key: str) 
         return branch, base_ref
 
 
+def _repo_branch_names(repo_paths: list[Path]) -> set[str]:
+    """Return the local branch names that exist across `repo_paths` (best effort)."""
+    names: set[str] = set()
+    for repo_path in repo_paths:
+        try:
+            res = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo_path),
+                    "for-each-ref",
+                    "--format=%(refname:short)",
+                    "refs/heads/",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if res.returncode != 0:
+            continue
+        names.update(line.strip() for line in res.stdout.splitlines() if line.strip())
+    return names
+
+
+def _unique_branch_name(repo_paths: list[Path], slug: str) -> str:
+    """Return a task branch name free across `repo_paths`.
+
+    The base is the card-title slug; collisions get a numeric suffix
+    (`<slug>-2`, `<slug>-3`, ...). Existing worktrees are still reused as-is by
+    `_ensure_git_worktree`, so their legacy branch names are never renamed.
+    """
+    base = (slug or "").strip() or "task"
+    taken = _repo_branch_names(repo_paths)
+    if base not in taken:
+        return base
+    for n in range(2, 51):
+        candidate = f"{base}-{n}"
+        if candidate not in taken:
+            return candidate
+    return f"{base}-51"
+
+
 def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
     """Return `(cwd, repo_ctx)`.
 
     - Single repo (`repos/<name>/.git`): creates/reuses an isolated `git worktree` (or `in-place`).
     - Multi-repo workdir (`repos/<name>/<subrepo>/.git`): creates/reuses an umbrella directory
-      containing one `git worktree` per sub-repo on branch `kanban/<id-tail>-<slug>`.
+      containing one `git worktree` per sub-repo on the shared branch `<slug>` (numeric suffix
+      on collision).
     - `scratch` (or no matching workdir): creates/reuses a standalone scratch git repo in `TASKS_ROOT`.
     """
     slug = task_model._slug(task.title)
@@ -219,8 +264,7 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
                 "mode": runtime.INPLACE_LABEL,
             }
         existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
-        short_id = task.id[-6:] if len(task.id) > 6 else task.id
-        default_branch = f"kanban/{short_id}-{slug}"
+        default_branch = _unique_branch_name([repo_path], slug)
         wt = existing[0] if existing and (existing[0] / ".git").exists() else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
         branch, base_ref = _ensure_git_worktree(repo_path, wt, default_branch, repo_name)
         return wt, {
@@ -232,8 +276,6 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
         }
 
     if workdir_name and len(repo_list) > 1:
-        short_id = task.id[-6:] if len(task.id) > 6 else task.id
-        default_branch = f"kanban/{short_id}-{slug}"
         if ws_mode == runtime.INPLACE_LABEL:
             parent_dir = repo_list[0][1].parent
             sub_ctxs = [
@@ -255,6 +297,7 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
                 "multi_repo": True,
                 "repos": sub_ctxs,
             }
+        default_branch = _unique_branch_name([spath for _sname, spath in repo_list], slug)
         existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
         umbrella = existing[0] if existing and existing[0].is_dir() else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
         umbrella.mkdir(parents=True, exist_ok=True)
@@ -299,8 +342,6 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
         slug = task_model._slug(task.title)
         ws_mode = workspace_mode_of(task)
         workdir_name, repo_list = resolve_workdir(task)
-        short_id = task.id[-6:] if len(task.id) > 6 else task.id
-        default_branch = f"kanban/{short_id}-{slug}"
 
         if workdir_name and len(repo_list) == 1:
             repo_name, repo_path = repo_list[0]
@@ -319,6 +360,7 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
                     },
                     None,
                 )
+            default_branch = _unique_branch_name([repo_path], slug)
             existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
             wt = (
                 existing[0]
@@ -374,6 +416,7 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
                     },
                     None,
                 )
+            default_branch = _unique_branch_name([spath for _sname, spath in repo_list], slug)
             sub_ctxs = [
                 {
                     "name": sname,
@@ -407,7 +450,7 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
             runtime.TASKS_ROOT / "preview",
             {
                 "name": "repo",
-                "branch": "kanban/preview",
+                "branch": "preview",
                 "base_ref": "origin/main",
                 "mode": runtime.WORKTREE_LABEL,
             },

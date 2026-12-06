@@ -189,19 +189,50 @@ class TestExactUrlDedupe(unittest.TestCase):
 
 
 class TestCollectCandidates(TempState):
-    def _collect(self, fake, repo_ctx, reply=""):
+    def _collect(self, fake, repo_ctx, reply="", cwd=None):
         with mock.patch.object(pr_links.subprocess, "run", fake):
-            return pr_links.collect_pr_links("abc123", repo_ctx, self.root, reply)
+            return pr_links.collect_pr_links("abc123", repo_ctx, cwd or self.root, reply)
 
-    def test_queries_head_run_start_and_expected_kanban_branch(self):
-        fake = FakeGh(local_kanban=["kanban/abc123-old"])
-        links, errors = self._collect(fake, {"branch": "kanban/abc123-run"})
+    def test_queries_head_run_slug_and_legacy_branches(self):
+        task_dir = self.root / "repo-task-abc123-fix-login"
+        task_dir.mkdir()
+        fake = FakeGh(
+            local_kanban=["fix-login", "fix-login-2", "fix-login-extra", "kanban/abc123-old"]
+        )
+        links, errors = self._collect(
+            fake, {"branch": "kanban/abc123-run"}, cwd=task_dir
+        )
         self.assertEqual(errors, [])
         self.assertTrue(links)
         self.assertEqual(
             fake.heads(),
-            {"kanban/abc123-fix", "kanban/abc123-run", "kanban/abc123-old"},
+            {
+                "kanban/abc123-fix",
+                "kanban/abc123-run",
+                "fix-login",
+                "fix-login-2",
+                "kanban/abc123-old",
+            },
         )
+
+    def test_slug_is_derived_from_multi_repo_umbrella_parent(self):
+        umbrella = self.root / "suite-task-abc123-fix-login"
+        sub = umbrella / "api"
+        sub.mkdir(parents=True)
+        fake = FakeGh(local_kanban=["fix-login-3"])
+        links, errors = self._collect(fake, None, cwd=sub)
+        self.assertEqual(errors, [])
+        self.assertTrue(links)
+        self.assertIn("fix-login-3", fake.heads())
+
+    def test_without_slug_only_legacy_kanban_branches_are_returned(self):
+        fake = FakeGh(local_kanban=["kanban/abc123-old", "unrelated"])
+        links, errors = self._collect(fake, {"branch": "kanban/abc123-run"})
+        self.assertEqual(errors, [])
+        self.assertTrue(links)
+        heads = fake.heads()
+        self.assertIn("kanban/abc123-old", heads)
+        self.assertNotIn("unrelated", heads)
 
     def test_detached_head_is_skipped_but_run_branch_kept(self):
         fake = FakeGh(head="HEAD")

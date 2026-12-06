@@ -456,13 +456,28 @@ def _current_branch(cwd: Path, env: Mapping[str, str] | None = None) -> str | No
     return branch
 
 
-def _expected_kanban_branches(cwd: Path, task_id: str, env: Mapping[str, str] | None = None) -> list[str]:
-    short = task_id[-6:] if len(task_id) > 6 else task_id
-    if not short:
-        return []
+def _task_slug(cwd: Path, task_id: str) -> str:
+    """Return the card-title slug from a `...-task-<task_id>-<slug>` directory name."""
+    marker = f"-task-{task_id}-"
+    for candidate in (cwd, cwd.parent):
+        index = candidate.name.find(marker)
+        if index != -1:
+            slug = candidate.name[index + len(marker):].strip()
+            if slug:
+                return slug
+    return ""
+
+
+def _expected_task_branches(cwd: Path, task_id: str, env: Mapping[str, str] | None = None) -> list[str]:
+    """Return local branches that may carry this task's PR.
+
+    New worktrees use the card-title slug (`<slug>`, or `<slug>-<n>` on
+    collision); legacy worktrees keep `kanban/<id-tail>-<slug>`. Both are
+    matched so older cards still resolve their PRs.
+    """
     try:
         res = _run(
-            ["git", "-C", str(cwd), "for-each-ref", "--format=%(refname:short)", "refs/heads/kanban/"],
+            ["git", "-C", str(cwd), "for-each-ref", "--format=%(refname:short)", "refs/heads/"],
             cwd,
             env,
         )
@@ -470,8 +485,20 @@ def _expected_kanban_branches(cwd: Path, task_id: str, env: Mapping[str, str] | 
         return []
     if res.returncode != 0:
         return []
-    prefix = f"kanban/{short}"
-    return [line.strip() for line in res.stdout.splitlines() if line.strip().startswith(prefix)]
+    slug = _task_slug(cwd, task_id)
+    slug_pattern = re.compile(re.escape(slug) + r"-\d+") if slug else None
+    short = task_id[-6:] if len(task_id) > 6 else task_id
+    legacy_prefix = f"kanban/{short}" if short else ""
+    branches: list[str] = []
+    for line in res.stdout.splitlines():
+        name = line.strip()
+        if not name:
+            continue
+        if slug_pattern is not None and (name == slug or slug_pattern.fullmatch(name)):
+            branches.append(name)
+        elif legacy_prefix and name.startswith(legacy_prefix):
+            branches.append(name)
+    return branches
 
 
 def _parse_gh_rows(
@@ -657,7 +684,7 @@ def _workspace_targets(
             [
                 _current_branch(path, env) or "",
                 str(ctx_branch or ""),
-                *_expected_kanban_branches(path, task_id, env),
+                *_expected_task_branches(path, task_id, env),
             ]
         )
         if branches:
