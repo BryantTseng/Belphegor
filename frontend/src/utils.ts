@@ -8,10 +8,25 @@ export function isActiveHighLevel(active: ActiveRun): boolean {
   return active === "run" || active === "plan" || active === "audit";
 }
 
+/** A run is waiting for a free slot: visible, but not actually executing. */
+export function isQueued(active: ActiveRun): boolean {
+  return active === "queued";
+}
+
+/**
+ * UI-only liveness: a card is "live" when a run is executing or queued. Deliberately
+ * separate from `isActiveHighLevel`, which drives counts, the sidebar dot, the
+ * "Running" facet, spinners and poll cadence and must stay running-only.
+ */
+export function isCardLive(active: ActiveRun): boolean {
+  return isActiveHighLevel(active) || isQueued(active);
+}
+
 /** Human label + tooltip for a live run kind (spinner-only badges ignore `text`). */
 export function activeFlagLabel(active: ActiveRun): { title: string; text: string } {
   if (active === "audit") return { title: "Auditing", text: "auditing" };
   if (active === "plan") return { title: "Planning", text: "planning" };
+  if (active === "queued") return { title: "Queued", text: "queued" };
   return { title: "Running", text: "running" };
 }
 
@@ -91,7 +106,7 @@ export function isNodeLive(node: ActivityNode): boolean {
 
 /** One resolved drawer status shared by the header pill, properties row and Details tab. */
 export type CardStatusKind = "run" | "plan" | "audit" | "queued" | null;
-export type CardStatusTone = "live" | "ok" | "idle";
+export type CardStatusTone = "live" | "queued" | "ok" | "idle";
 
 export interface CardStatus {
   kind: CardStatusKind;
@@ -167,12 +182,12 @@ export function statusActivityInput(
 /**
  * Resolve the one status every drawer surface displays.
  *
- * Priority: the card's own `active` flag (which intentionally outranks `done`,
- * so a live run on a Done card still reads live), then a finished card, then the
- * fresh board flag, then live runs, then queued runs, then live nodes. With
- * nothing live, a queued run wins over plain idle. `card.done` deliberately
- * beats the board and activity fallbacks so a finished card never inherits a
- * stale live flag.
+ * Priority: the card's own live `active` flag (which intentionally outranks
+ * `done`, so a live run on a Done card still reads live), then a finished card,
+ * then the fresh board flag, then live runs, then queued (the card/board flag or
+ * a queued run), then live nodes. With nothing live, a queued card wins over
+ * plain idle. `card.done` deliberately beats the board and activity fallbacks so
+ * a finished card never inherits a stale live flag.
  */
 export function resolveCardStatus({
   card,
@@ -194,9 +209,16 @@ export function resolveCardStatus({
   );
   if (liveRun) return liveStatus(kindFromRun(liveRun));
 
-  // Queued runs never coexist with a real live node, so a stale live node must
-  // not mask a waiting run.
-  if ((runs ?? []).some(isQueuedRun)) return { kind: "queued", title: "Queued", tone: "idle" };
+  // Queued cards never coexist with a real live node, so a stale live node must
+  // not mask a waiting card. The backend stamps `active:"queued"` from
+  // `jobs.queued_ids()`; the card-query runs carry the same marker.
+  if (
+    card?.active === "queued" ||
+    boardActive === "queued" ||
+    (runs ?? []).some(isQueuedRun)
+  ) {
+    return { kind: "queued", title: "Queued", tone: "queued" };
+  }
   if ((nodes ?? []).some(isNodeLive)) return liveStatus("run");
 
   return { kind: null, title: "Idle", tone: "idle" };

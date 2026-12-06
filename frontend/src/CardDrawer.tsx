@@ -55,6 +55,7 @@ import {
   fmtBytes,
   fmtRelative,
   isActiveHighLevel,
+  isCardLive,
   isImageAttachment,
   isNodeLive,
   isQueuedRun,
@@ -270,11 +271,11 @@ export function CardDrawer({
     queryFn: ({ signal }) => getCard(cardId, signal),
     refetchInterval: (query) => {
       const data = query.state.data;
-      const live = isActiveHighLevel(data?.card.active ?? null);
-      // A queued run is not "active" yet, but it is about to be; poll fast so
-      // the transition to Running is prompt.
-      const queued = (data?.runs ?? []).some(isQueuedRun);
-      return live || queued ? 2_000 : 15_000;
+      // `isCardLive` covers executing kinds and the backend's queued flag; a
+      // card-query run can also carry the queued marker before `active` flips.
+      const live = isCardLive(data?.card.active ?? null);
+      const queuedRun = (data?.runs ?? []).some(isQueuedRun);
+      return live || queuedRun ? 2_000 : 15_000;
     },
     refetchIntervalInBackground: true,
   });
@@ -480,7 +481,11 @@ export function CardDrawer({
             <div className="kb-drawer-meta">
               <span className="kb-mono">#{card ? cardRef(card) : cardId}</span>
               {card ? <span>{card.list_name}</span> : null}
-              {status.tone === "live" ? (
+              {status.kind === "queued" ? (
+                <span className="kb-live-pill kb-live-pill-queued" title={status.title}>
+                  <StatusDot tone="queued" /> queued
+                </span>
+              ) : status.tone === "live" ? (
                 <span className="kb-live-pill" title={status.title}>
                   <Spinner label={status.title} />
                 </span>

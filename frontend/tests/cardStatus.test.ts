@@ -59,12 +59,36 @@ test("a queued run reports Queued instead of Running or Idle", () => {
       card: makeCard({ active: null }),
       runs: [makeRun("run-1", { kind: "queued", status: "queued" })],
     }),
-    { kind: "queued", title: "Queued", tone: "idle" },
+    { kind: "queued", title: "Queued", tone: "queued" },
   );
   // The status alone is enough: the backend may omit the kind.
   assert.deepEqual(
     resolveCardStatus({ card: makeCard(), runs: [makeRun("run-1", { status: "queued" })] }),
-    { kind: "queued", title: "Queued", tone: "idle" },
+    { kind: "queued", title: "Queued", tone: "queued" },
+  );
+});
+
+test("a queued card or board flag resolves to Queued with the queued tone", () => {
+  assert.deepEqual(
+    resolveCardStatus({ card: makeCard({ active: "queued" }) }),
+    { kind: "queued", title: "Queued", tone: "queued" },
+  );
+  assert.deepEqual(
+    resolveCardStatus({ card: makeCard({ active: null }), boardActive: "queued" }),
+    { kind: "queued", title: "Queued", tone: "queued" },
+  );
+  // A live flag still outranks queued, and Done still settles a queued card.
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: "plan" }),
+      boardActive: "queued",
+      runs: [makeRun("run-queued", { status: "queued" })],
+    }),
+    { kind: "plan", title: "Planning", tone: "live" },
+  );
+  assert.deepEqual(
+    resolveCardStatus({ card: makeCard({ done: true, active: "queued" }) }),
+    { kind: null, title: "Done", tone: "ok" },
   );
 });
 
@@ -73,7 +97,7 @@ test("a queued run beats a stale live node, but a live run still wins", () => {
   const staleNode = makeNode({ id: "agent-stale", state: "running" });
   assert.deepEqual(
     resolveCardStatus({ card: makeCard({ active: null }), runs: [queued], nodes: [staleNode] }),
-    { kind: "queued", title: "Queued", tone: "idle" },
+    { kind: "queued", title: "Queued", tone: "queued" },
   );
   assert.deepEqual(
     resolveCardStatus({

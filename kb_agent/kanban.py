@@ -135,22 +135,25 @@ def _column_named(columns: Any, name: str) -> dict[str, Any] | None:
 
 
 def _apply_active(snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Stamp live run state (``"run"``/``"plan"``/``"audit"``) on each card.
+    """Stamp live run state (``"run"``/``"plan"``/``"audit"``/``"queued"``) on each card.
 
     Applied after cache reads so a cached snapshot never carries a stale flag.
     For a live job the column is also made authoritative: a card cached in a
     pre-active column is returned in the job's target column
     (Doing/Planning/Auditing), so a slow runner move cannot leave it looking
-    parked in To-Do.
+    parked in To-Do. Queued cards (waiting for a slot) keep whatever column
+    they are currently in; only their ``active`` flag is set.
     """
     cards = snapshot.get("cards") if isinstance(snapshot, dict) else None
     if isinstance(cards, list):
         active = liveness.active_kinds()
+        queued = jobs.queued_ids()
         columns = snapshot.get("columns") if isinstance(snapshot, dict) else None
         for card in cards:
             if not isinstance(card, dict):
                 continue
-            kind = active.get(str(card.get("id") or "")) or None
+            cid = str(card.get("id") or "")
+            kind = active.get(cid) or ("queued" if cid in queued else None)
             card["active"] = kind
             target_bucket = _ACTIVE_TARGETS.get(kind)
             if target_bucket is None:
@@ -254,7 +257,7 @@ def _runs_for(card_id: str, session_id: str | None) -> list[dict[str, Any]]:
     runs: list[dict[str, Any]] = []
     if kind:
         runs.append({"id": card_id, "kind": kind, "status": "active", "active": True})
-    elif jobs.is_busy(card_id):
+    elif card_id in jobs.queued_ids():
         runs.append({"id": card_id, "kind": "queued", "status": "queued", "active": True})
     if session_id:
         runs.append(
@@ -279,7 +282,9 @@ def card(card_id: str) -> dict[str, Any]:
         raise ValueError("board provider returned an invalid card detail")
     card_out = copy.deepcopy(detail["card"])
     session_id = detail.get("session_id") or card_out.get("session_id")
-    card_out["active"] = liveness.active_kind(cid) or None
+    card_out["active"] = liveness.active_kind(cid) or (
+        "queued" if cid in jobs.queued_ids() else None
+    )
     return {
         "card": card_out,
         "runs": _runs_for(cid, session_id),
