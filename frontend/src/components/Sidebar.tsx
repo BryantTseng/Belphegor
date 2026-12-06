@@ -181,12 +181,6 @@ export function Sidebar({
             })}
           </div>
         </section>
-
-        <div className="kb-sidebar-foot">
-          <a className="kb-sidebar-link" href="/">
-            <span aria-hidden="true">⌂</span> Console home
-          </a>
-        </div>
       </aside>
     </>
   );

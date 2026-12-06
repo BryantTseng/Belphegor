@@ -6,7 +6,6 @@ from version import VERSION as APP_VERSION
 
 # (nav key, href, label) - order defines the rendered navigation.
 NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
-    ("overview", "/", "Overview"),
     ("kanban", "/kanban", "Board"),
     ("boards", "/boards", "Workspaces"),
     ("tools", "/tools", "Tools"),
@@ -47,12 +46,6 @@ def page(*, title: str, active: str, body: str, scripts: tuple[str, ...]) -> str
       <h1>Belphegor Console <span id="version-pill" class="pill" title="Belphegor version">v{APP_VERSION}</span> <span id="status-pill" class="pill ok">Online</span></h1>
       <div class="hint" id="subtitle">Loading status...</div>
       <nav class="nav">{_nav_html(active)}</nav>
-    </div>
-    <div class="actions">
-      <a id="board-link" href="/kanban" target="_blank" rel="noopener"><button type="button">Open Board</button></a>
-      <button type="button" onclick="Console.refreshAll(true)">Refresh</button>
-      <button type="button" class="primary" onclick="Console.serviceAction('restart')">Restart Bridge</button>
-      <button type="button" class="danger" onclick="Console.serviceAction('stop')">Stop Bridge</button>
     </div>
   </header>
   <main>

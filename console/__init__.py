@@ -12,12 +12,11 @@ for the back-compat ``DASHBOARD_HTML`` symbol.
 from __future__ import annotations
 
 from . import layout
-from .pages import boards, kanban, logs, overview, prompts, settings, tasks, tools
+from .pages import boards, kanban, logs, prompts, settings, tasks, tools
 
 # Registry of page name -> page module. Each module exposes TITLE, NAV, BODY and
 # SCRIPTS (see console/layout.py).
 PAGES = {
-    "overview": overview,
     "kanban": kanban,
     "boards": boards,
     "tools": tools,
@@ -42,5 +41,6 @@ def render(name: str) -> str:
     )
 
 
-# Back-compat: the old single-page dashboard is now the Overview page.
-DASHBOARD_HTML = render("overview")
+# Back-compat: the old single-page dashboard symbol is now an alias for the Board
+# page, which is the app entry point.
+DASHBOARD_HTML = render("kanban")

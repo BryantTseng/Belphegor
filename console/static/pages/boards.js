@@ -91,4 +91,3 @@ async function createBoard() {
 }
 
 document.addEventListener("DOMContentLoaded", () => loadBoards(false));
-Console.setPageRefresh(loadBoards);

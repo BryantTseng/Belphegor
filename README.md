@@ -21,14 +21,14 @@ Docker requirement for the board. The package used to live in `dotfiles/kanban-b
 
 ## Architecture & Workflow
 
-- **Live Board UI:** The native **`/kanban`** React board (default `http://localhost:8787/kanban`) served by the same local bridge, backed by a built-in SQLite store with polling auto-refresh (no manual page reloads). `/board` redirects to `/kanban`.
-- **Multi-Page Console:** A stdlib-only web console served from the same host/port as the board, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Overview** (`/` — status + stat cards), **Board** (`/kanban` — native React kanban board), **Workspaces** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — all non-secret settings), **Prompts** (`/prompts` — hot-editable agent prompts + per-card extras), and **Logs** (`/logs`). The legacy `/ui` route still serves the Overview page, and pages read slimmer per-page JSON endpoints (`/api/status`, `/api/kanban/*`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/settings/meta`, `/api/prompts`, `/api/logs`) instead of one over-fetching `/api/status`. Console pages need no build step or third-party deps; the native board ships prebuilt.
+- **Live Board UI:** The native **`/kanban`** React board (default `http://localhost:8787/kanban`) is the app's landing page — opening `/` redirects here — served by the same local bridge, backed by a built-in SQLite store with polling auto-refresh (no manual page reloads). `/board` and the legacy `/ui` route also redirect to `/kanban`.
+- **Multi-Page Console:** A stdlib-only web console served from the same host/port as the board, split into focused pages that share one nav, one stylesheet (`/static/console.css`) and one script (`/static/common.js`): **Board** (`/kanban` — native React kanban board, the entry point), **Workspaces** (`/boards` — board/workspace mapping + board creation), **Tools** (`/tools` — external access tools), **Tasks** (`/tasks`), **Settings** (`/settings` — all non-secret settings), **Prompts** (`/prompts` — hot-editable agent prompts + per-card extras), and **Logs** (`/logs`). Pages read slimmer per-page JSON endpoints (`/api/status`, `/api/kanban/*`, `/api/boards`, `/api/tasks`, `/api/tools`, `/api/settings`, `/api/settings/meta`, `/api/prompts`, `/api/logs`) instead of one over-fetching `/api/status`. Console pages need no build step or third-party deps; the native board ships prebuilt.
 - **Console Task Monitoring:** The **Tasks** page (`/tasks`) lists the tasks root (`BELPHEGOR_TASKS_ROOT`) with per-directory and total sizes plus modified times, and provides **Delete** / **Delete All Task Directories** buttons (directories owned by an active run are protected; deletion is permanent).
 - **Console Settings (`/settings`):** The Settings page is schema-driven and covers every non-secret Belphegor setting: runtime limits/notifications, provider/model fallback stacks, access tools, paths, containers/proxy, core skills, and pricing/catalog overrides. Per-field **restart required** badges plus **Save Settings** / **Save & Restart Bridge** make it clear what needs a restart. Secrets are status-only (**Set** / **Not set**): they are never displayed or written by the console; only their presence is checked. Lockout-risk values (port/bind/public URL) and board/label/column names are read-only; edit `~/.config/belphegor/config.toml` and restart to change them.
 
 ### Native Board (`/kanban`)
 
-The **Board** page (`/kanban`) is a **React + Vite** app under `frontend/` that drives the bridge's own `/api/kanban/*` endpoints (boards, cards, moves, comments, attachments, run activity, and subagent transcripts) backed by the built-in SQLite provider. Card tiles show each card's description as plain text beneath their labels and session/branch metadata. The drawer's **Details** tab shows the full description rendered as Markdown with an **Edit** button that swaps in a textarea (**Save** or Ctrl/Cmd+Enter to commit, **Cancel** to discard), so descriptions can be edited without leaving the board; edits go through `POST /api/kanban/edit`, and the hidden `<!-- <provider>-session:<uuid> -->` session tag at the bottom of the description is preserved automatically. The card drawer opens on the **Comments** tab first, and switching cards while it is open returns to **Comments**. The card drawer's **Agents** tab shows the spawn graph with a **Graph / Tree** toggle; click a node to open its live transcript, or browse a finished node's history with **Load more** — hover a node to preview its live transcript, move onto the preview to scroll it, and it closes when you move away. A **Run** selector (All runs or one run) scopes the tab to the subagents that run spawned and shows per-run subagent counts. The board chimes when a card enters **Need Action** or **Blocked** on any polled board, with a persisted mute toggle and background polling so unfocused tabs still alert. Built assets are committed under `console/static/kanban/`, so the bridge serves them straight from the static handler — **no Node.js at runtime**. `/board` redirects to `/kanban`. Rebuild the board after changing the frontend:
+The **Board** page (`/kanban`) is a **React + Vite** app under `frontend/` that drives the bridge's own `/api/kanban/*` endpoints (boards, cards, moves, comments, attachments, run activity, and subagent transcripts) backed by the built-in SQLite provider. Card tiles show each card's description as plain text beneath their labels and session/branch metadata. The drawer's **Details** tab shows the full description rendered as Markdown with an **Edit** button that swaps in a textarea (**Save** or Ctrl/Cmd+Enter to commit, **Cancel** to discard), so descriptions can be edited without leaving the board; edits go through `POST /api/kanban/edit`, and the hidden `<!-- <provider>-session:<uuid> -->` session tag at the bottom of the description is preserved automatically. The card drawer opens on the **Comments** tab first, and switching cards while it is open returns to **Comments**. The card drawer's **Agents** tab shows the spawn graph with a **Graph / Tree** toggle; click a node to open its live transcript, or browse a finished node's history with **Load more** — hover a node to preview its live transcript, move onto the preview to scroll it, and it closes when you move away. A **Run** selector (All runs or one run) scopes the tab to the subagents that run spawned and shows per-run subagent counts. The board chimes when a card enters **Need Action** or **Blocked** on any polled board, with a persisted mute toggle and background polling so unfocused tabs still alert. Built assets are committed under `console/static/kanban/`, so the bridge serves them straight from the static handler — **no Node.js at runtime**. The board is the app entry point: `/` redirects to `/kanban`, as do `/board` and the legacy `/ui` route. Rebuild the board after changing the frontend:
 
 ```bash
 cd frontend && npm ci && npm run build
@@ -120,10 +120,10 @@ belphegor/
 │   ├── tasks.py              # Task-dir sizes/deletion
 │   └── logs.py               # Session log listing/tail
 ├── console/                  # Multi-page web console (stdlib static handler, no build step)
-│   ├── __init__.py           # Page registry + render() (+ back-compat DASHBOARD_HTML)
+│   ├── __init__.py           # Page registry + render() (+ back-compat DASHBOARD_HTML = Board page)
 │   ├── layout.py             # Shared HTML shell (head, nav, header, scripts)
 │   ├── assets.py             # Traversal-safe /static resolver
-│   ├── pages/                # One module per page: overview, kanban, boards, tools, tasks, settings, prompts, logs
+│   ├── pages/                # One module per page: kanban, boards, tools, tasks, settings, prompts, logs
 │   └── static/               # console.css, common.js, pages/*.js, kanban/ (built React bundle)
 ├── frontend/                 # React + Vite source for the native /kanban board (build output committed)
 ├── prompts.py                # Editable prompt registry + JSON override store (hot reload)
@@ -198,7 +198,9 @@ board_provider = "builtin"
 default_board_name = "General"
 trigger_label = "agy"
 ```
-The console is served at `/` and the native board at `/kanban` on this host and port. The built-in
+Opening `/` lands on the native board (`/kanban`) on this host and port; the console pages remain at
+their own paths (`/boards`, `/tools`, `/tasks`, `/settings`, `/prompts`, `/logs`), and the legacy
+`/ui` route redirects to `/kanban`. The built-in
 SQLite store and attachments live under `~/.local/share/belphegor/board/` by default; set
 `[paths] board_db` / `board_attachments` (or `BELPHEGOR_BOARD_DB` / `BELPHEGOR_BOARD_ATTACHMENTS`)
 only if you want another location. There is no separate board port or server process.
@@ -231,7 +233,7 @@ On startup the bridge opens (and seeds, when empty) the built-in SQLite board wi
 **General** board, standard columns, and labels. No external board service is started.
 
 
-Open **`[runtime] public_url` + `/kanban`** (default **http://localhost:8787/kanban**), create a card in **To-Do**, and attach the trigger label (`[board] trigger_label`). The legacy `/board` URL redirects here.
+Open **`[runtime] public_url`** (default **http://localhost:8787**) — it lands on the board at `/kanban`. Create a card in **To-Do**, and attach the trigger label (`[board] trigger_label`). The legacy `/board` and `/ui` URLs redirect to `/kanban`.
 
 ---
 

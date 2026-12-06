@@ -313,13 +313,6 @@ body[data-page="kanban"] main {
   color: var(--accent);
   border-color: rgba(88, 166, 255, 0.35);
 }
-.kb-sidebar-foot {
-  margin-top: auto;
-  display: grid;
-  gap: 1px;
-  padding-top: 9px;
-  border-top: 1px solid var(--border);
-}
 .kb-sidebar-note {
   padding: 6px 8px;
   font-size: 0.74rem;
