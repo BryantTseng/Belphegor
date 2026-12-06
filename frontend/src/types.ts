@@ -6,9 +6,6 @@ export type ActiveRun = "run" | "plan" | "audit" | "queued" | null;
 /** Board vs. grouped list presentation in the /kanban shell. */
 export type BoardViewMode = "board" | "list";
 
-/** Toolbar/sidebar status facets. */
-export type CardStatusFilter = "all" | "active" | "idle" | "needs";
-
 export interface CardLabel {
   id: string;
   title: string;
