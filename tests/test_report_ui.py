@@ -703,6 +703,73 @@ class ReportUiTests(unittest.TestCase):
         # Existing mermaid + close behaviour preserved.
         self.assertIn("mermaid.initialize", page)
 
+    def test_report_page_lightbox_click_guards_are_present(self):
+        page = report.render_report_page(
+            {
+                "task_id": "t9-guards",
+                "title": "Zoom guards",
+                "status": "DONE",
+                "raw_markdown": "Inline shot: ![arch](/api/kanban/attachment?id=att9&inline=1)",
+                "questions": [],
+            },
+            card_url="http://localhost:3000/cards/t9-guards",
+            still_open=True,
+        )
+        # Modified / middle clicks must fall through to the anchor's native
+        # open-in-new-tab: the guard returns before preventDefault()/open().
+        guard = "if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;"
+        self.assertIn(guard, page)
+        self.assertIn("e.button !== 0", page)
+        for modifier in ("e.metaKey", "e.ctrlKey", "e.shiftKey", "e.altKey"):
+            with self.subTest(modifier=modifier):
+                self.assertIn(modifier, page)
+        click_handler = page[
+            page.index("document.addEventListener('click', (e) => {") : page.index("}, true);")
+        ]
+        self.assertIn(guard, click_handler)
+        guard_pos = click_handler.index(guard)
+        prevent_pos = click_handler.index("e.preventDefault()", guard_pos)
+        open_pos = click_handler.index("open(hit);", prevent_pos)
+        # Order inside the delegated handler: guard -> preventDefault -> open.
+        self.assertLess(guard_pos, prevent_pos)
+        self.assertLess(prevent_pos, open_pos)
+
+    def test_report_page_lightbox_drag_uses_pointer_origin(self):
+        page = report.render_report_page(
+            {
+                "task_id": "t9-drag",
+                "title": "Zoom drag",
+                "status": "DONE",
+                "raw_markdown": "Inline shot: ![arch](/api/kanban/attachment?id=att9&inline=1)",
+                "questions": [],
+            },
+            card_url="http://localhost:3000/cards/t9-drag",
+            still_open=True,
+        )
+        # The pointer origin is recorded on mousedown and the pan flag compares
+        # against it, so a pan cannot permanently disable the fit <-> 2x toggle.
+        for needle in (
+            "originX",
+            "originY",
+            "originX = e.clientX",
+            "originY = e.clientY",
+            "Math.abs(e.clientX - originX) > 3",
+            "Math.abs(e.clientY - originY) > 3",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, page)
+        moved_test = (
+            "Math.abs(e.clientX - originX) > 3 || Math.abs(e.clientY - originY) > 3"
+        )
+        self.assertIn(moved_test, page)
+        # Absolute offsets are not used as the drag test (regression lock).
+        self.assertNotIn("Math.abs(tx) > 3", page)
+        self.assertNotIn("Math.abs(ty) > 3", page)
+        # Origin is recorded before the move handler evaluates it.
+        self.assertLess(
+            page.index("originX = e.clientX"), page.index(moved_test)
+        )
+
     def test_report_body_images_are_zoomable_but_stay_classless(self):
         md = "Inline shot: ![arch](/api/kanban/attachment?id=att9&inline=1)"
         rendered = report.markdown_to_html(md)
