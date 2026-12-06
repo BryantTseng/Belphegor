@@ -6,6 +6,7 @@ import {
   isActiveHighLevel,
   isQueued,
 } from "../utils";
+import { stageKey } from "../stageTone";
 import { visibleLabels } from "./CardTile";
 import { LabelChip } from "./Shared";
 
@@ -24,8 +25,14 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
         const columnCards = cards
           .filter((card) => card.list_id === column.id)
           .sort(compareCardsByPosition);
+        const stage = stageKey(column.name, column.type);
         return (
-          <section key={column.id} className="kb-list-group" aria-label={`${column.name} cards`}>
+          <section
+            key={column.id}
+            data-stage={stage}
+            className="kb-list-group"
+            aria-label={`${column.name} cards`}
+          >
             <header className="kb-list-group-head">
               <h2>{column.name}</h2>
               <span className="kb-count">{columnCards.length}</span>
@@ -45,6 +52,7 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                 return (
                   <div
                     key={card.id}
+                    data-stage={stage}
                     className={`kb-list-row${active ? " kb-list-row-active" : ""}${
                       queued ? " kb-list-row-queued" : ""
                     }`}
