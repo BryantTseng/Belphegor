@@ -333,8 +333,8 @@ def create_card(
         for lbl in (created or {}).get("labels") or []
         if isinstance(lbl, dict)
     )
-    # Planka's create response omits labels (always ``[]``), so also trust the
-    # normalized request titles rather than relying on the response alone.
+    # Some provider create responses omit labels (always ``[]``), so also trust
+    # the normalized request titles rather than relying on the response alone.
     requested_trigger = any(title == runtime.TRIGGER_LABEL for title, _ in normalized)
     if card_id and (requested_trigger or present_on_card):
         _enqueue_once(card_id)

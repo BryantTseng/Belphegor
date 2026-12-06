@@ -127,8 +127,8 @@
         subtitle.textContent =
           `Board: ${data.board} · Trigger: ${data.trigger_label} · Agent: ${data.agent}${version}`;
       }
-      const link = document.getElementById("planka-link");
-      const boardUrl = data.board_url || data.planka_url;
+      const link = document.getElementById("board-link");
+      const boardUrl = data.board_url;
       if (link && boardUrl) link.href = boardUrl;
       for (const fn of statusListeners) {
         try { fn(data); } catch (e) { console.error(e); }

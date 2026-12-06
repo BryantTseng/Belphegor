@@ -131,7 +131,7 @@ class TestWebhookInvalidatesKanbanCache(unittest.TestCase):
             )
         )
         handler = _Harness(
-            "/planka",
+            "/webhook",
             body=b"{}",
             headers={"Host": "127.0.0.1:8787", "Content-Length": "2"},
         )
@@ -245,7 +245,7 @@ class _CreateBoard:
         self.labels: list[tuple[str, str, str]] = []
 
     def create_card(self, board_id, list_id, title, description=""):
-        # Real Planka create responses always report an empty label list.
+        # The built-in board create response always reports an empty label list.
         return {"id": "c9", "title": title, "labels": []}
 
     def add_label(self, task_id, title, color):

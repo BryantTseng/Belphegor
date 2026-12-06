@@ -45,7 +45,7 @@ def contains_mermaid_fence(text: str) -> bool:
 def ensure_balanced_fences(text: str) -> str:
     """Append a matching closing fence when ``text`` ends inside an open block.
 
-    Planka renders everything after an unterminated fence as literal code, so
+    The native board renders everything after an unterminated fence as literal code, so
     this guards the auto-appended report link / git footer from being swallowed
     into a dangling ```mermaid (or other) code block. Only the opener's own
     marker closes the block (a ``` line does not close a ~~~ block).
@@ -232,7 +232,7 @@ def _with_extras(body: str, link: str, extras: str) -> str:
     return ensure_balanced_fences("\n\n".join(part for part in parts if part))
 
 
-def format_planka_summary(
+def format_board_summary(
     reply: str,
     questions: list[dict[str, Any]],
     url: str,
@@ -242,7 +242,7 @@ def format_planka_summary(
     followups: Any = (),
     long_line_threshold: int = 24,
 ) -> str:
-    """Build a compact, link-first Planka action card that never becomes a bare link.
+    """Build a compact, link-first board action card that never becomes a bare link.
 
     Short replies without ``QUESTIONS:`` are kept inline with a compact report
     link. Questions, or long reports, are reduced to a link-first action card —
@@ -287,6 +287,10 @@ def format_planka_summary(
         f"👉 **[📊 Open Full Report]({url})**",
         extras,
     )
+
+
+# Backwards-compatible alias for callers that still use the Planka-era name.
+format_planka_summary = format_board_summary
 
 
 # ---------- lightweight, offline, XSS-safe Markdown -> HTML ----------
@@ -655,7 +659,7 @@ def _numbered_answers(
 
 
 def format_qa_reply(questions: list[dict[str, Any]], form: dict[str, list[str]]) -> str:
-    """Format submitted form answers into a clean numbered Planka user comment.
+    """Format submitted form answers into a clean numbered board user comment.
 
     ``proceed`` and ``proceed_defaults`` explicitly approve implementation (the
     first line is ``do it``, which flips a plan-first card). ``submit`` only posts

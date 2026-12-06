@@ -323,7 +323,7 @@ def render_report_page(
       <h1>{html.escape(title)}</h1>
       <div class="meta">{"".join(meta_bits)}</div>
     </div>
-    <a class="btn-link" href="{html.escape(card_url, quote=True)}">← Back to Planka card</a>
+    <a class="btn-link" href="{html.escape(card_url, quote=True)}">← Back to card</a>
   </header>
   {flash_html}
   <div class="grid">

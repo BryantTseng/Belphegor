@@ -22,7 +22,7 @@ BODY = """  <div class="card">
 
     <h3 style="margin-top:18px;">New Board</h3>
     <div class="hint" style="margin-bottom:8px;">
-      Creates a git repo named after the board in the repos root (or clones the URL), then a Planka board with the standard columns.
+      Creates a git repo named after the board in the repos root (or clones the URL), then a board with the standard columns.
     </div>
     <div class="board-create">
       <input id="new-board-name" placeholder="board-name" pattern="[a-z0-9][a-z0-9._-]*" autocomplete="off">

@@ -16,7 +16,6 @@ from pathlib import Path
 
 from http.server import ThreadingHTTPServer
 
-from planka_stack import bring_up as bring_up_planka
 from providers import find_missing_executables, load_agent_provider, load_board_provider
 from version import VERSION
 
@@ -93,23 +92,19 @@ def main() -> None:
     runtime.LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
     runtime.AGENT = load_agent_provider(runtime.AGENT_NAME, runtime.ENV)
-    required = runtime.AGENT.executables()
-    if runtime.BOARD_NAME == "planka":
-        required.append(runtime.ENV.get("BELPHEGOR_CONTAINER_CLI") or "docker")
-    for exe in find_missing_executables(required):
+    # Docker is only required for containerized Claude runs; the board itself
+    # is the built-in SQLite board and needs no external services.
+    for exe in find_missing_executables(runtime.AGENT.executables()):
         log.error(
             "required executable not found: %s (cards will fail until it is installed or its path is set in ~/.config/belphegor/config.toml)",
             exe,
         )
 
-    if runtime.BOARD_NAME == "planka":
-        try:
-            runtime.ENV.update(bring_up_planka(runtime.CONFIG_FILE_PATH))
-        except Exception:
-            log.exception("Planka setup failed")
-            raise SystemExit(1)
-
     runtime.BOARD = load_board_provider(runtime.BOARD_NAME, runtime.ENV)
+    try:
+        runtime.BOARD.ensure_setup()
+    except Exception:
+        log.exception("board setup failed (continuing; reconcile will retry)")
 
     # Queue workers dispatch through `runner.handle`; bind it before the HTTP
     # server or reconcile loop can enqueue anything.

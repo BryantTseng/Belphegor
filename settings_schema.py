@@ -64,8 +64,9 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         "BELPHEGOR_BOARD_PROVIDER", "Board Provider", "runtime", "select",
-        default="planka", choices=("planka",),
-        help="Board integration backend.",
+        default="builtin", choices=("builtin", "planka"),
+        help="Board backend. 'builtin' is the in-process SQLite board; "
+        "'planka' is a deprecated alias that now also uses the built-in board.",
     ),
     Setting(
         "BELPHEGOR_MAX_CONCURRENT", "Max Concurrent Runs", "runtime", "int",
@@ -207,7 +208,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting(
         "BOT_USERNAME", "Bot Username", "board", "text",
         default="agy", read_only=True,
-        help="Planka board bot user; edit config.toml and restart.",
+        help="Author name used for bot comments; edit config.toml and restart.",
     ),
     Setting(
         "BOT_MARKER", "Bot Marker", "board", "text",
@@ -246,15 +247,10 @@ SETTINGS: tuple[Setting, ...] = (
         "plan-first + orchestrated); edit config.toml and restart.",
     ),
     Setting(
-        "PLANKA_BOARD_NAME", "Planka Board Name", "board", "text",
+        "BELPHEGOR_DEFAULT_BOARD_NAME", "Default Board Name", "board", "text",
         default="General", read_only=True,
-        help="Initial Planka board name; edit config.toml and restart.",
-    ),
-    Setting(
-        "PLANKA_WEBHOOK_URL", "Planka Webhook URL", "board", "url",
-        default="", advanced=True,
-        help="URL Planka calls for card webhooks; blank uses "
-        "http://127.0.0.1:<BELPHEGOR_PORT>/planka.",
+        help="Board created by the built-in backend on first start; "
+        "edit config.toml and restart.",
     ),
 
     # --- Access Tools ----------------------------------------------------
@@ -306,12 +302,22 @@ SETTINGS: tuple[Setting, ...] = (
         default="~/.local/share/belphegor/prompt-overrides.json", advanced=True,
         help="Where console prompt overrides are stored.",
     ),
+    Setting(
+        "BELPHEGOR_BOARD_DB", "Board Database", "paths", "path",
+        default="~/.local/share/belphegor/board/board.sqlite3",
+        help="SQLite database used by the built-in board.",
+    ),
+    Setting(
+        "BELPHEGOR_BOARD_ATTACHMENTS", "Board Attachments Directory", "paths", "path",
+        default="~/.local/share/belphegor/board/attachments",
+        help="Directory for files attached to built-in board cards.",
+    ),
 
     # --- Containers & Proxy ----------------------------------------------
     Setting(
         "BELPHEGOR_CONTAINER_CLI", "Container CLI", "containers", "select",
         default="docker", choices=("docker", "nerdctl"),
-        help="CLI used to run Planka and optional agent containers.",
+        help="CLI used to run optional agent containers.",
     ),
     Setting(
         "BELPHEGOR_CLAUDE_MODE", "Claude Mode", "containers", "select",
@@ -381,12 +387,18 @@ SETTINGS: tuple[Setting, ...] = (
     ),
 
     # --- Secrets (status only; never read/displayed) --------------------
-    Setting("WEBHOOK_SECRET", "Webhook Secret", "secrets", "text", secret=True),
-    Setting("PLANKA_DB_PASSWORD", "Planka DB Password", "secrets", "text", secret=True),
-    Setting("PLANKA_SECRET_KEY", "Planka Secret Key", "secrets", "text", secret=True),
-    Setting("PLANKA_API_KEY", "Planka API Key", "secrets", "text", secret=True),
-    Setting("PLANKA_BOT_API_KEY", "Planka Bot API Key", "secrets", "text", secret=True),
-    Setting("PLANKA_ADMIN_PASSWORD", "Planka Admin Password", "secrets", "text", secret=True),
+    Setting(
+        "WEBHOOK_SECRET", "Signing Secret", "secrets", "text", secret=True,
+        help="Signs report/approval links and verifies inbound webhooks.",
+    ),
+    # Legacy Planka secrets. They remain declared only so migrations place them
+    # in [secrets] instead of leaking them into [extra] as plaintext; nothing in
+    # the runtime reads them any more.
+    Setting("PLANKA_DB_PASSWORD", "Legacy Planka DB Password", "secrets", "text", secret=True, advanced=True),
+    Setting("PLANKA_SECRET_KEY", "Legacy Planka Secret Key", "secrets", "text", secret=True, advanced=True),
+    Setting("PLANKA_API_KEY", "Legacy Planka API Key", "secrets", "text", secret=True, advanced=True),
+    Setting("PLANKA_BOT_API_KEY", "Legacy Planka Bot API Key", "secrets", "text", secret=True, advanced=True),
+    Setting("PLANKA_ADMIN_PASSWORD", "Legacy Planka Admin Password", "secrets", "text", secret=True, advanced=True),
     Setting("CLAUDE_OAUTH_TOKEN", "Claude OAuth Token", "secrets", "text", secret=True),
     Setting("OPENROUTER_API_KEY", "OpenRouter API Key", "secrets", "text", secret=True),
     Setting(
@@ -418,29 +430,9 @@ SETTINGS: tuple[Setting, ...] = (
         "Pre-rename installs may still resolve ~/.config/kb-agent/env.",
     ),
     Setting(
-        "PLANKA_URL", "Planka URL", "derived", "url",
-        default="http://localhost:8787/board", read_only=True,
-        help="Derived from BELPHEGOR_PUBLIC_URL by planka_stack.py.",
-    ),
-    Setting(
         "BELPHEGOR_APPROVAL_BASE", "Approval Base URL", "derived", "url",
         default="", read_only=True,
         help="Optional base URL used for access/approval links.",
-    ),
-    Setting(
-        "PLANKA_ADMIN_EMAIL", "Planka Admin Email", "derived", "text",
-        default="", read_only=True,
-        help="Read once when the Planka database is created.",
-    ),
-    Setting(
-        "PLANKA_ADMIN_NAME", "Planka Admin Name", "derived", "text",
-        default="Admin", read_only=True,
-        help="Read once when the Planka database is created.",
-    ),
-    Setting(
-        "PLANKA_ADMIN_USERNAME", "Planka Admin Username", "derived", "text",
-        default="admin", read_only=True,
-        help="Read once when the Planka database is created.",
     ),
 )
 
@@ -528,11 +520,9 @@ TOML_KEY_OVERRIDES: dict[str, tuple[str, str]] = {
     "BELPHEGOR_MODEL_CATALOG_TIMEOUT": ("pricing", "catalog_timeout"),
     "BELPHEGOR_MODEL_PRICING": ("pricing", "model_pricing"),
     "BELPHEGOR_AWS_READONLY_PROFILES": ("tools", "aws_readonly_profiles"),
-    # First-time Planka setup inputs. They live in the ``derived`` group for
-    # console grouping/read-only status, but must still be persisted.
-    "PLANKA_ADMIN_EMAIL": ("board", "planka_admin_email"),
-    "PLANKA_ADMIN_NAME": ("board", "planka_admin_name"),
-    "PLANKA_ADMIN_USERNAME": ("board", "planka_admin_username"),
+    "BELPHEGOR_BOARD_DB": ("paths", "board_db"),
+    "BELPHEGOR_BOARD_ATTACHMENTS": ("paths", "board_attachments"),
+    "BELPHEGOR_DEFAULT_BOARD_NAME": ("board", "default_board_name"),
 }
 
 
@@ -540,10 +530,9 @@ def toml_section_for(key: str) -> str | None:
     """Return the TOML section for an env-style setting key.
 
     Unknown settings and true derived settings are never persisted, so they
-    return ``None``. Explicit overrides win over the group rule (this is how
-    the first-time Planka admin inputs are persisted even though they live in
-    the ``derived`` console group). Secret settings always live in the
-    ``[secrets]`` table.
+    return ``None``. Explicit overrides win over the group rule (for example
+    path settings that read better under ``[paths]``). Secret settings always
+    live in the ``[secrets]`` table.
     """
     setting = SETTINGS_BY_KEY.get(key)
     if setting is None:

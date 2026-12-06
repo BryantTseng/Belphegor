@@ -1,4 +1,4 @@
-"""Guard the frontend label palette against the Planka v2 color allowlist."""
+"""Guard the frontend label palette against the canonical board color allowlist."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import unittest
 
 from provider_test_helpers import ROOT  # noqa: F401  (sys.path bootstrap)
 
-from providers.planka import HEX_TO_PLANKA_COLOR
+from providers.common import HEX_TO_PLANKA_COLOR
 
 UTILS_TS = ROOT / "frontend" / "src" / "utils.ts"
 BUNDLE_JS = ROOT / "console" / "static" / "kanban" / "app.js"
@@ -66,11 +66,11 @@ ENTRY_RE = re.compile(r'"([a-z-]+)"\s*:\s*"(#[0-9a-fA-F]{6})"')
 
 
 def parse_palette() -> dict[str, str]:
-    """Extract the `PLANKA_LABEL_COLORS` object literal from `utils.ts`."""
+    """Extract the `BOARD_LABEL_COLORS` object literal from `utils.ts`."""
     source = UTILS_TS.read_text(encoding="utf-8")
-    match = re.search(r"PLANKA_LABEL_COLORS[^=]*=\s*\{(?P<body>.*?)\n\};", source, re.DOTALL)
+    match = re.search(r"BOARD_LABEL_COLORS[^=]*=\s*\{(?P<body>.*?)\n\};", source, re.DOTALL)
     if match is None:
-        raise AssertionError("PLANKA_LABEL_COLORS declaration not found in utils.ts")
+        raise AssertionError("BOARD_LABEL_COLORS declaration not found in utils.ts")
     return dict(ENTRY_RE.findall(match.group("body")))
 
 

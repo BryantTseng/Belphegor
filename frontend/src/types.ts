@@ -39,7 +39,7 @@ export interface Card {
   list_id: string;
   list_name: string;
   position?: number | null;
-  /** Planka returns a numeric string; other providers may return a number. */
+  /** The board may return a numeric string or a number. */
   index?: number | string | null;
   done?: boolean;
   has_session?: boolean;
@@ -69,7 +69,7 @@ export interface CardComment {
   is_bot?: boolean;
   body_text?: string | null;
   body_html?: string | null;
-  /** Planka ISO creation timestamp; absent on older backend responses. */
+  /** ISO creation timestamp; absent on older backend responses. */
   created_at?: string | null;
   /** True for the configured board user; null when the backend cannot resolve it. */
   is_self?: boolean | null;

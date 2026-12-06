@@ -32,7 +32,7 @@ def _make_fixture(root: Path) -> Path:
         (REPO / "install.sh").read_text(encoding="utf-8"), encoding="utf-8"
     )
     (src / "install.sh").chmod(stat.S_IRWXU)
-    for name in ("config.example.toml", "planka_stack.py", "migrate_to_toml.py"):
+    for name in ("config.example.toml", "config_bootstrap.py", "migrate_to_toml.py"):
         (src / name).write_text("", encoding="utf-8")
     (src / "belphegor.service").write_text("[Service]\n", encoding="utf-8")
     skill = src / "skills" / "belphegor"
@@ -43,7 +43,7 @@ def _make_fixture(root: Path) -> Path:
 
 def _write_stubs(bindir: Path) -> None:
     bindir.mkdir(parents=True, exist_ok=True)
-    # Python is only used for the version gate and planka_stack init here.
+    # Python is only used for the version gate and config bootstrap here.
     _write_exe(bindir / "python3", "#!/bin/sh\nexit 0\n")
     _write_exe(bindir / "uv", "#!/bin/sh\nexit 0\n")
     _write_exe(bindir / "systemctl", "#!/bin/sh\nexit 0\n")

@@ -255,13 +255,6 @@ def flatten_config(data: dict) -> dict[str, str]:
                 raise ConfigError(
                     f"invalid value for [{section}] {key} in config"
                 ) from None
-    if not flat.get("PLANKA_URL", "").strip():
-        public_url = (
-            flat.get("BELPHEGOR_PUBLIC_URL", "").strip()
-            or flat.get("KB_PUBLIC_URL", "").strip()
-        )
-        if public_url:
-            flat["PLANKA_URL"] = public_url.rstrip("/") + "/board"
     return flat
 
 
@@ -300,13 +293,6 @@ def load_config_env(
         result = _alias_legacy_env(load_env_file(env_file))
         result.update(source)
 
-    if not result.get("PLANKA_URL", "").strip():
-        public_url = (
-            result.get("BELPHEGOR_PUBLIC_URL", "").strip()
-            or result.get("KB_PUBLIC_URL", "").strip()
-        )
-        if public_url:
-            result["PLANKA_URL"] = public_url.rstrip("/") + "/board"
     result["BELPHEGOR_CONFIG_FILE"] = str(config_file)
     result["BELPHEGOR_ENV_FILE"] = str(env_file)
     return result
@@ -651,10 +637,10 @@ def update_config(
     """Apply validated env-key updates to a TOML config, preserving layout.
 
     Unknown keys always raise :class:`ValueError`. True derived keys raise too;
-    explicitly mapped derived-group keys such as the Planka admin inputs are
-    allowed. Secret keys raise unless ``allow_secret`` is true (used for
-    internal secret generation). When the file is absent it is created from
-    schema defaults plus ``updates``.
+    settings with an explicit TOML override are allowed. Secret keys raise
+    unless ``allow_secret`` is true (used for internal secret generation).
+    When the file is absent it is created from schema defaults plus
+    ``updates``.
     """
     config_file = Path(path).expanduser()
     parsed: list[tuple[Setting, object]] = [

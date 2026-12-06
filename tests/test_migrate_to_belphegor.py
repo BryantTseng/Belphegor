@@ -147,7 +147,7 @@ def _make_fixture_repo(root: Path) -> Path:
     shutil.copy2(REPO / "migrate_env_prefix.py", src / "migrate_env_prefix.py")
     shutil.copy2(REPO / "config.py", src / "config.py")
     shutil.copy2(REPO / "settings_schema.py", src / "settings_schema.py")
-    for name in ("planka_stack.py", "migrate_to_toml.py", "config.example.toml"):
+    for name in ("config_bootstrap.py", "migrate_to_toml.py", "config.example.toml"):
         (src / name).write_text("", encoding="utf-8")
     _write_exe(
         src / "install.sh",

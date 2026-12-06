@@ -1,0 +1,625 @@
+"""Tests for the built-in SQLite board provider."""
+
+from __future__ import annotations
+
+import stat
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+for _path in (str(ROOT), str(ROOT / "tests")):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+from providers import BoardProvider  # noqa: E402
+from providers.sqlite import (  # noqa: E402
+    RETIRED_LIST_NAMES,
+    STANDARD_COLUMNS,
+    BuiltinBoard,
+)
+
+
+class BuiltinProviderTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.board = BuiltinBoard(
+            root / "board.sqlite3",
+            root / "attachments",
+            public_url="http://localhost:8787",
+        )
+        self.board.ensure_setup()
+        boards = self.board.list_boards()
+        self.assertEqual(len(boards), 1)
+        self.general = boards[0]
+        self.snapshot = self.board.board_snapshot(self.general["id"])
+        self.columns = {column["name"]: column for column in self.snapshot["columns"]}
+
+    def tearDown(self) -> None:
+        self.board.close()
+        self.tmp.cleanup()
+
+    def _card(
+        self, title: str = "Card", list_name: str = "To-Do", description: str = ""
+    ) -> dict:
+        return self.board.create_card(
+            self.general["id"],
+            self.columns[list_name]["id"],
+            title,
+            description,
+        )
+
+    # --------------------------------------------------------------- setup
+
+    def test_ensure_setup_seeds_general_board_columns_and_labels(self) -> None:
+        self.assertIsInstance(self.board, BoardProvider)
+        self.assertEqual(self.board.name, "builtin")
+        self.assertEqual(self.board.reconcile_interval, 60)
+        self.assertEqual(self.general["name"], "General")
+        self.assertEqual(
+            [column["name"] for column in self.snapshot["columns"]],
+            [
+                "Backlog",
+                "To-Do",
+                "Queue",
+                "Planning",
+                "Need Action",
+                "Doing",
+                "Done",
+            ],
+        )
+        self.assertEqual(self.columns["Done"]["type"], "closed")
+        self.assertEqual(self.columns["To-Do"]["type"], "active")
+
+        label_titles = {label["title"] for label in self.snapshot["labels"]}
+        for expected in ("agy", "plan-first", "worktree", "scratch"):
+            self.assertIn(expected, label_titles)
+
+        # Idempotent: reconcile must not duplicate rows.
+        self.board.ensure_setup()
+        after = self.board.board_snapshot(self.general["id"])
+        self.assertEqual(len(self.board.list_boards()), 1)
+        self.assertEqual(len(after["columns"]), 7)
+        self.assertEqual(len(after["labels"]), len(self.snapshot["labels"]))
+
+    def test_retired_auditing_and_flagged_lists_move_cards_to_need_action(self) -> None:
+        self.assertEqual(RETIRED_LIST_NAMES, frozenset({"auditing", "flagged"}))
+        root = Path(self.tmp.name) / "legacy"
+        board = BuiltinBoard(root / "board.sqlite3", root / "attachments")
+        try:
+            legacy = board.create_board(
+                "General",
+                ["To-Do", "Need Action", "Auditing", "Done", "Flagged"],
+            )
+            columns = {
+                column["name"]: column["id"]
+                for column in board.board_snapshot(legacy["id"])["columns"]
+            }
+            # The snapshot already hides retired lists, so read their ids
+            # straight from the database (as an imported board would have).
+            legacy_ids = {
+                str(row["name"]): str(row["id"])
+                for row in board._conn()
+                .execute(
+                    "SELECT id, name FROM lists WHERE board_id = ?",
+                    (legacy["id"],),
+                )
+                .fetchall()
+            }
+            audit_card = board.create_card(
+                legacy["id"], legacy_ids["Auditing"], "Audit me"
+            )
+            flagged_card = board.create_card(
+                legacy["id"], legacy_ids["Flagged"], "Flagged card"
+            )
+            todo_card = board.create_card(legacy["id"], columns["To-Do"], "Todo card")
+
+            board.ensure_setup()
+
+            snapshot = board.board_snapshot(legacy["id"])
+            names = [column["name"] for column in snapshot["columns"]]
+            self.assertNotIn("Auditing", names)
+            self.assertNotIn("Flagged", names)
+            self.assertEqual(set(names), {name for name, _ in STANDARD_COLUMNS})
+            by_id = {card["id"]: card for card in snapshot["cards"]}
+            self.assertEqual(by_id[audit_card["id"]]["list_name"], "Need Action")
+            self.assertEqual(by_id[flagged_card["id"]]["list_name"], "Need Action")
+            self.assertEqual(by_id[todo_card["id"]]["list_name"], "To-Do")
+
+            # Retiring is idempotent.
+            board.ensure_setup()
+            after = board.board_snapshot(legacy["id"])
+            self.assertEqual(
+                [column["name"] for column in after["columns"]], names
+            )
+            self.assertEqual(
+                len([card for card in after["cards"] if card["id"] in {audit_card["id"], flagged_card["id"]}]),
+                2,
+            )
+        finally:
+            board.close()
+
+    def test_snapshot_and_list_boards_hide_leftover_retired_lists(self) -> None:
+        legacy = self.board.create_board(
+            "Legacy",
+            ["To-Do", "Need Action", "Auditing", "Done", "Flagged"],
+        )
+        columns = {
+            column["name"]: column["id"]
+            for column in self.board.board_snapshot(legacy["id"])["columns"]
+        }
+        auditing_id = self.board._conn().execute(
+            "SELECT id FROM lists WHERE board_id = ? AND lower(name) = 'auditing'",
+            (legacy["id"],),
+        ).fetchone()["id"]
+        visible = self.board.create_card(legacy["id"], columns["To-Do"], "Visible")
+        hidden = self.board.create_card(legacy["id"], auditing_id, "Hidden")
+
+        snapshot = self.board.board_snapshot(legacy["id"])
+        self.assertEqual(
+            [column["name"] for column in snapshot["columns"]],
+            ["To-Do", "Need Action", "Done"],
+        )
+        self.assertEqual([card["id"] for card in snapshot["cards"]], [visible["id"]])
+        self.assertNotIn(hidden["id"], {card["id"] for card in snapshot["cards"]})
+
+        entry = next(
+            board for board in self.board.list_boards() if board["name"] == "Legacy"
+        )
+        self.assertEqual(entry["columns"], ["To-Do", "Need Action", "Done"])
+        self.assertEqual(entry["card_count"], 1)
+
+    def test_from_env_paths_board_name_and_public_url(self) -> None:
+        root = Path(self.tmp.name) / "state"
+        db_path = root / "custom" / "board.sqlite3"
+        board = BuiltinBoard.from_env(
+            {
+                "BELPHEGOR_BOARD_DB": str(db_path),
+                "BELPHEGOR_PUBLIC_URL": "http://example.test:9123",
+                "BELPHEGOR_TRIGGER_LABEL": "agent",
+                "BELPHEGOR_DEFAULT_BOARD_NAME": "Workspace",
+            }
+        )
+        try:
+            self.assertEqual(board.db_path, db_path)
+            self.assertEqual(board.attachments_dir, db_path.parent / "attachments")
+            board.ensure_setup()
+            self.assertEqual(board.list_boards()[0]["name"], "Workspace")
+            bid = board.list_boards()[0]["id"]
+            card = board.create_card(
+                bid,
+                board.board_snapshot(bid)["columns"][1]["id"],
+                "Env card",
+            )
+            self.assertEqual(
+                board.task_url(card["id"]),
+                f"http://example.test:9123/kanban#card={card['id']}",
+            )
+            self.assertIn("agent", {label["title"] for label in board.board_snapshot(bid)["labels"]})
+        finally:
+            board.close()
+
+    def test_create_board_and_card_count(self) -> None:
+        work = self.board.create_board("Work", ["To-Do", "Done", "Custom"])
+        self.assertRegex(work["id"], r"^\d{19}$")
+        self.assertEqual(work["columns"], ["To-Do", "Done", "Custom"])
+
+        work_snapshot = self.board.board_snapshot(work["id"])
+        work_columns = {column["name"]: column for column in work_snapshot["columns"]}
+        self.assertEqual(work_columns["Done"]["type"], "closed")
+        self.assertEqual(work_columns["To-Do"]["type"], "active")
+
+        self.board.create_card(work["id"], work_columns["To-Do"]["id"], "Task")
+        boards = {entry["name"]: entry for entry in self.board.list_boards()}
+        self.assertEqual(boards["Work"]["card_count"], 1)
+
+    # ------------------------------------------------------- cards and moves
+
+    def test_create_card_shape_and_sparse_position_moves(self) -> None:
+        card = self._card("Fix it", description="Body")
+        self.assertRegex(card["id"], r"^\d{19}$")
+        self.assertEqual(card["index"], card["id"][-4:])
+        self.assertEqual(card["title"], "Fix it")
+        self.assertEqual(card["list_name"], "To-Do")
+        self.assertEqual(card["position"], 65536)
+        self.assertFalse(card["done"])
+        self.assertFalse(card["has_session"])
+        self.assertIsNone(card["session_id"])
+        self.assertEqual(card["labels"], [])
+        self.assertEqual(card["comment_count"], 0)
+
+        self.assertTrue(
+            self.board.move_card(card["id"], self.columns["Done"]["id"], 123.5)
+        )
+        snapshot = self.board.board_snapshot(self.general["id"])
+        moved = next(item for item in snapshot["cards"] if item["id"] == card["id"])
+        self.assertEqual(moved["list_name"], "Done")
+        self.assertEqual(moved["position"], 123.5)
+        self.assertTrue(moved["done"])
+
+        task = self.board.get_task(card["id"])
+        self.assertTrue(task.done)
+        self.assertEqual(task.index, card["id"][-4:])
+        self.assertEqual(self.board.current_bucket(task), "done")
+
+        self.assertTrue(self.board.move_to(task, "To-Do"))
+        task = self.board.get_task(card["id"])
+        self.assertFalse(task.done)
+        self.assertEqual(self.board.current_bucket(task), "to-do")
+        self.assertFalse(self.board.move_to(task, "does-not-exist"))
+
+    def test_move_card_rejects_cross_board_list(self) -> None:
+        card = self._card()
+        other = self.board.create_board("Other", ["To-Do"])
+        other_list = self.board.board_snapshot(other["id"])["columns"][0]["id"]
+        self.assertFalse(self.board.move_card(card["id"], other_list))
+
+    # ------------------------------------------------------------ comments
+
+    def test_comments_are_ordered_and_classified_by_stored_author_kind(self) -> None:
+        card = self._card()
+        bot = self.board.post_comment(card["id"], "bot first")
+        self.board.post_user_comment(card["id"], "🤖 Bridge is a human marker here")
+        human = self.board.get_comments(card["id"])[1]
+
+        comments = self.board.get_comments(card["id"])
+        self.assertEqual([comment.id for comment in comments], [bot.id, human.id])
+        self.assertTrue(self.board.is_from_bot(comments[0]))
+        self.assertFalse(self.board.is_from_bot(comments[1]))
+        self.assertEqual(comments[1].author_username, "you")
+        self.assertTrue(comments[1].created_at)
+
+        self.board.edit_comment(card["id"], bot.id, "bot edited")
+        self.assertEqual(self.board.get_comments(card["id"])[0].body_text, "bot edited")
+
+        # publish must keep the placeholder id and replace its body.
+        placeholder = self.board.post_comment(card["id"], "⏳ working")
+        before = [comment.id for comment in self.board.get_comments(card["id"])]
+        self.board.publish(card["id"], placeholder.id, "final answer")
+        after = self.board.get_comments(card["id"])
+        self.assertEqual([comment.id for comment in after], before)
+        published = next(comment for comment in after if comment.id == placeholder.id)
+        self.assertEqual(published.body_text, "final answer")
+        self.assertTrue(self.board.is_from_bot(published))
+
+        self.board.delete_comment(card["id"], human.id)
+        self.assertNotIn(human.id, [c.id for c in self.board.get_comments(card["id"])])
+
+    # -------------------------------------------------------------- labels
+
+    def test_add_and_remove_labels(self) -> None:
+        card = self._card()
+        self.board.add_label(card["id"], "bug", "#ff0000")
+        self.board.add_label(card["id"], "bug", "#ff0000")
+
+        snapshot = self.board.board_snapshot(self.general["id"])
+        labels = next(c for c in snapshot["cards"] if c["id"] == card["id"])["labels"]
+        self.assertEqual([label["title"] for label in labels], ["bug"])
+        self.assertEqual(labels[0]["color"], "#ff0000")
+        self.assertIn("bug", {label["title"] for label in snapshot["labels"]})
+
+        task = self.board.get_task(card["id"])
+        self.board.remove_labels(task, lambda title: title == "bug")
+        task = self.board.get_task(card["id"])
+        self.assertNotIn("bug", task.label_titles)
+
+    def test_remove_labels_skips_synthesized_session_label(self) -> None:
+        card = self._card()
+        self.board.attach_session_label(
+            card["id"], "sess-1", "session:", "9e9e9e", provider="agy"
+        )
+        task = self.board.get_task(card["id"])
+        self.assertIn("session:sess-1", task.label_titles)
+
+        self.board.remove_labels(task, lambda title: title.startswith("session:"))
+        task = self.board.get_task(card["id"])
+        self.assertIn("session:sess-1", task.label_titles)
+
+    # ---------------------------------------------------------- checklists
+
+    def test_checklist_append_replace_and_complete(self) -> None:
+        card = self._card("Checklists")
+        self.board.sync_checklist(
+            card["id"], "Implementation", [("One", False), ("Two", True)]
+        )
+        self.board.sync_checklist(
+            card["id"], "Implementation", [("One", True), ("Three", False)]
+        )
+        detail = self.board.card_detail(card["id"])
+        checklist = detail["card"]["checklists"][0]
+        self.assertEqual(checklist["name"], "Implementation")
+        self.assertEqual(
+            [(item["text"], item["done"]) for item in checklist["items"]],
+            [("One", True), ("Two", True), ("Three", False)],
+        )
+        self.assertEqual(
+            self.board.open_checklist_items(card["id"]), ["Three"]
+        )
+
+        # Append-only must leave existing items in place.
+        self.board.sync_checklist(card["id"], "Implementation", [("Four", False)])
+        self.assertEqual(len(self.board.card_detail(card["id"])["card"]["checklists"][0]["items"]), 4)
+
+        # replace=True makes the passed items authoritative.
+        self.board.sync_checklist(
+            card["id"], "Implementation", [("Two", False)], replace=True
+        )
+        items = self.board.card_detail(card["id"])["card"]["checklists"][0]["items"]
+        self.assertEqual([(item["text"], item["done"]) for item in items], [("Two", False)])
+
+        # replace with [] clears the items but keeps the named checklist.
+        self.board.sync_checklist(card["id"], "Implementation", [], replace=True)
+        self.assertEqual(
+            self.board.card_detail(card["id"])["card"]["checklists"],
+            [{"name": "Implementation", "items": []}],
+        )
+        # Empty append on a missing list is a no-op.
+        self.board.sync_checklist(card["id"], "Missing", [])
+        self.assertEqual(len(self.board.card_detail(card["id"])["card"]["checklists"]), 1)
+
+    def test_complete_checklists_filtered_and_all(self) -> None:
+        card = self._card("Checks")
+        self.board.sync_checklist(
+            card["id"], "Subagents & Tasks", [("a", False), ("b", True)]
+        )
+        self.board.sync_checklist(card["id"], "Delivery", [("c", False)])
+
+        self.assertEqual(
+            self.board.open_checklist_items(card["id"]), ["a", "c"]
+        )
+        self.assertEqual(
+            self.board.open_checklist_items(
+                card["id"], exclude_lists={"Subagents & Tasks"}
+            ),
+            ["c"],
+        )
+        self.assertEqual(
+            self.board.complete_checklists(card["id"], {"Subagents & Tasks"}), 1
+        )
+        self.assertEqual(self.board.open_checklist_items(card["id"]), ["c"])
+        self.assertEqual(self.board.complete_checklists(card["id"]), 1)
+        self.assertEqual(self.board.open_checklist_items(card["id"]), [])
+
+    # --------------------------------------------------------- attachments
+
+    def test_upload_read_and_sync_attachment(self) -> None:
+        card = self._card("Files")
+        source = Path(self.tmp.name) / "pic.png"
+        source.write_bytes(b"\x89PNGDATA")
+
+        uploaded = self.board.upload_attachment(card["id"], source, name="pic.png")
+        self.assertIsNotNone(uploaded)
+        assert uploaded is not None
+        self.assertRegex(uploaded.id, r"^\d{19}$")
+        self.assertEqual(uploaded.name, "pic.png")
+        self.assertEqual(uploaded.kind, "file")
+        self.assertEqual(uploaded.mime_type, "image/png")
+        self.assertEqual(uploaded.size_bytes, 8)
+        self.assertTrue(uploaded.is_image)
+        self.assertEqual(
+            uploaded.url, f"/api/kanban/attachment?id={uploaded.id}"
+        )
+
+        stored = self.board.attachments_dir / uploaded.id[:2] / uploaded.id
+        self.assertTrue(stored.is_file())
+        self.assertEqual(stored.read_bytes(), b"\x89PNGDATA")
+        self.assertEqual(stat.S_IMODE(stored.stat().st_mode), 0o600)
+        self.assertEqual(
+            stat.S_IMODE(stored.parent.stat().st_mode), 0o700
+        )
+
+        data, mime, filename = self.board.attachment_bytes(uploaded.id)
+        self.assertEqual((data, mime, filename), (b"\x89PNGDATA", "image/png", "pic.png"))
+
+        detail = self.board.card_detail(card["id"])
+        self.assertEqual(
+            detail["card"]["attachments"],
+            [
+                {
+                    "id": uploaded.id,
+                    "name": "pic.png",
+                    "is_image": True,
+                    "size_bytes": 8,
+                    "url": f"/api/kanban/attachment?id={uploaded.id}",
+                }
+            ],
+        )
+
+        dest = Path(self.tmp.name) / "work" / "attachments"
+        synced = self.board.sync_attachments_in(card["id"], dest)
+        self.assertEqual(len(synced), 1)
+        self.assertEqual(synced[0].local_path, dest / f"{uploaded.id[-6:]}-pic.png")
+        self.assertEqual(synced[0].local_path.read_bytes(), b"\x89PNGDATA")
+        self.assertTrue(synced[0].is_image)
+
+    def test_attachment_size_cap_and_invalid_ids(self) -> None:
+        card = self._card("Capped")
+        source = Path(self.tmp.name) / "big.bin"
+        source.write_bytes(b"12345")
+        with mock.patch.dict(
+            sys.modules,
+            {"belphegor.runtime": types.SimpleNamespace(MAX_ATTACHMENT_BYTES=4)},
+        ):
+            self.assertIsNone(self.board.upload_attachment(card["id"], source))
+
+        small = Path(self.tmp.name) / "small.txt"
+        small.write_bytes(b"abc")
+        uploaded = self.board.upload_attachment(card["id"], small)
+        assert uploaded is not None
+        with mock.patch.dict(
+            sys.modules,
+            {"belphegor.runtime": types.SimpleNamespace(MAX_ATTACHMENT_BYTES=2)},
+        ):
+            with self.assertRaises(ValueError):
+                self.board.attachment_bytes(uploaded.id)
+
+        self.assertIsNone(self.board.attachment_bytes("0" * 19))
+        for bad in ("../etc/passwd", "bad id", ""):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    self.board.attachment_bytes(bad)
+        with self.assertRaises(ValueError):
+            self.board.get_task("../etc/passwd")
+        with self.assertRaises(ValueError):
+            self.board.edit_card("")
+
+    # ------------------------------------------------------- UI API shapes
+
+    def test_board_snapshot_and_card_detail_shapes(self) -> None:
+        card = self._card("Shape", description="**bold**\n\nline")
+        self.board.add_label(card["id"], "bug", "ff0000")
+        self.board.post_comment(card["id"], "**hello**")
+        self.board.sync_checklist(card["id"], "Steps", [("do it", False)])
+
+        snapshot = self.board.board_snapshot(self.general["id"])
+        self.assertEqual(set(snapshot), {"id", "name", "columns", "labels", "cards"})
+        self.assertEqual(set(snapshot["columns"][0]), {"id", "name", "type"})
+        self.assertEqual(set(snapshot["labels"][0]), {"id", "title", "color"})
+        snap_card = next(item for item in snapshot["cards"] if item["id"] == card["id"])
+        self.assertEqual(
+            set(snap_card),
+            {
+                "id",
+                "title",
+                "description",
+                "comment_count",
+                "list_id",
+                "list_name",
+                "position",
+                "index",
+                "done",
+                "has_session",
+                "session_id",
+                "labels",
+            },
+        )
+        self.assertEqual(snap_card["description"], "**bold**\n\nline")
+        self.assertEqual(snap_card["comment_count"], 1)
+        self.assertEqual(snap_card["labels"][0]["title"], "bug")
+
+        detail = self.board.card_detail(card["id"])
+        self.assertEqual(detail["session_id"], None)
+        body = detail["card"]
+        self.assertIn("<strong>bold</strong>", body["body_html"])
+        self.assertEqual(set(body["comments"][0]), {
+            "id",
+            "author",
+            "is_bot",
+            "is_self",
+            "body_text",
+            "body_html",
+            "created_at",
+        })
+        self.assertTrue(body["comments"][0]["is_bot"])
+        self.assertIn("<strong>hello</strong>", body["comments"][0]["body_html"])
+        checklist = body["checklists"][0]
+        self.assertEqual(checklist["name"], "Steps")
+        self.assertEqual(
+            [
+                {"text": item["text"], "done": item["done"]}
+                for item in checklist["items"]
+            ],
+            [{"text": "do it", "done": False}],
+        )
+
+    # -------------------------------------------------------------- sessions
+
+    def test_session_footer_round_trip_and_edit_preserves_tag(self) -> None:
+        card = self._card("Session", description="Original body")
+        self.board.attach_session_label(
+            card["id"], "sess-abc", "session:", "9e9e9e", provider="agy"
+        )
+
+        task = self.board.get_task(card["id"])
+        self.assertEqual(task.description_text, "Original body")
+        self.assertIn("session:sess-abc", task.label_titles)
+        self.assertEqual(task.index, card["id"][-4:])
+
+        snapshot = self.board.board_snapshot(self.general["id"])
+        item = next(c for c in snapshot["cards"] if c["id"] == card["id"])
+        self.assertTrue(item["has_session"])
+        self.assertEqual(item["session_id"], "sess-abc")
+        self.assertEqual(item["description"], "Original body")
+
+        # Editing strips pasted session tags and re-appends the existing one.
+        edited = self.board.edit_card(
+            card["id"],
+            description="Edited body\n\n<!-- kanban-session:evil -->",
+        )
+        self.assertEqual(edited["id"], card["id"])
+        self.assertEqual(edited["name"], "Session")
+        detail = self.board.card_detail(card["id"])
+        self.assertEqual(detail["card"]["description"], "Edited body")
+        self.assertEqual(detail["session_id"], "sess-abc")
+        self.assertEqual(
+            self.board.get_task(card["id"]).label_titles.count("session:sess-abc"), 1
+        )
+
+        # A second attach replaces the old footer instead of stacking tags.
+        self.board.attach_session_label(
+            card["id"], "sess-def", "session:", "9e9e9e", provider="builtin"
+        )
+        titles = self.board.get_task(card["id"]).label_titles
+        self.assertIn("session:sess-def", titles)
+        self.assertNotIn("session:sess-abc", titles)
+
+        self.board.edit_card(card["id"], title="Renamed")
+        self.assertEqual(self.board.get_task(card["id"]).title, "Renamed")
+
+    # --------------------------------------------------------- triggered/misc
+
+    def test_list_triggered_tasks_and_webhook(self) -> None:
+        first = self._card("First")
+        self._card("Second")
+        self.board.add_label(first["id"], "agy", "4f7cff")
+        self.board.add_label(first["id"], "bug", "ff0000")
+
+        triggered = self.board.list_triggered_tasks("agy")
+        self.assertEqual([task.id for task in triggered], [first["id"]])
+        self.assertEqual(self.board.list_triggered_tasks("AGY")[0].id, first["id"])
+        self.assertEqual(self.board.list_triggered_tasks("missing"), [])
+
+        # Done cards stay discoverable for recovery/reconcile.
+        self.assertTrue(
+            self.board.move_card(first["id"], self.columns["Done"]["id"])
+        )
+        self.assertEqual(
+            [task.id for task in self.board.list_triggered_tasks("agy")],
+            [first["id"]],
+        )
+
+        self.assertIsNone(self.board.parse_webhook({}, b"{}"))
+        self.assertTrue(self.board.task_url(first["id"]).endswith(f"/kanban#card={first['id']}"))
+
+    def test_done_is_derived_from_list_name_or_closed_type(self) -> None:
+        card = self._card("Done check")
+        task = self.board.get_task(card["id"])
+        self.assertFalse(task.done)
+
+        self.board.move_card(card["id"], self.columns["Done"]["id"])
+        self.assertTrue(self.board.get_task(card["id"]).done)
+        self.assertTrue(self.board.card_detail(card["id"])["card"]["done"])
+
+        # A `closed` list that is not named "done" also counts as done.
+        board = self.board.create_board("ClosedBoard", ["Work", "Shipped"])
+        with self.board._write() as conn:  # noqa: SLF001 - test repairs a list type
+            conn.execute(
+                "UPDATE lists SET type = 'closed' WHERE id = ?",
+                (
+                    self.board.board_snapshot(board["id"])["columns"][1]["id"],
+                ),
+            )
+        closed_card = self.board.create_card(
+            board["id"],
+            self.board.board_snapshot(board["id"])["columns"][1]["id"],
+            "Shipped card",
+        )
+        self.assertTrue(self.board.get_task(closed_card["id"]).done)
+
+
+if __name__ == "__main__":
+    unittest.main()

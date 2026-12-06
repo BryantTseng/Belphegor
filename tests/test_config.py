@@ -124,7 +124,6 @@ class TestTypeMapping(unittest.TestCase):
 class TestSchemaMapping(unittest.TestCase):
     def test_derived_never_persisted(self):
         for key in (
-            "PLANKA_URL",
             "BELPHEGOR_ENV_FILE",
             "BELPHEGOR_CONFIG_FILE",
             "BELPHEGOR_APPROVAL_BASE",
@@ -136,27 +135,30 @@ class TestSchemaMapping(unittest.TestCase):
                     any(s.key == key for s in schema.SETTINGS_BY_TOML.values())
                 )
 
-    def test_planka_admin_setup_keys_are_persisted(self):
+    def test_builtin_board_keys_are_persisted(self):
         expected = {
-            "PLANKA_ADMIN_EMAIL": ("board", "planka_admin_email"),
-            "PLANKA_ADMIN_NAME": ("board", "planka_admin_name"),
-            "PLANKA_ADMIN_USERNAME": ("board", "planka_admin_username"),
+            "BELPHEGOR_DEFAULT_BOARD_NAME": ("board", "default_board_name"),
+            "BELPHEGOR_BOARD_DB": ("paths", "board_db"),
+            "BELPHEGOR_BOARD_ATTACHMENTS": ("paths", "board_attachments"),
         }
         for key, (section, toml_key) in expected.items():
             with self.subTest(key=key):
                 self.assertEqual(schema.toml_section_for(key), section)
                 self.assertEqual(schema.toml_key_for(key), toml_key)
                 self.assertEqual(schema.env_key_for_toml(section, toml_key), key)
-                self.assertIn(
-                    (section, toml_key),
-                    schema.SETTINGS_BY_TOML,
-                )
-        self.assertEqual(
-            schema.toml_section_for("PLANKA_ADMIN_PASSWORD"), "secrets"
-        )
-        self.assertEqual(
-            schema.toml_key_for("PLANKA_ADMIN_PASSWORD"), "planka_admin_password"
-        )
+                self.assertIn((section, toml_key), schema.SETTINGS_BY_TOML)
+
+    def test_legacy_planka_secrets_stay_secret(self):
+        for key in (
+            "PLANKA_DB_PASSWORD",
+            "PLANKA_SECRET_KEY",
+            "PLANKA_API_KEY",
+            "PLANKA_BOT_API_KEY",
+            "PLANKA_ADMIN_PASSWORD",
+        ):
+            with self.subTest(key=key):
+                self.assertEqual(schema.toml_section_for(key), "secrets")
+                self.assertNotEqual(schema.toml_key_for(key), None)
 
     def test_secrets_always_in_secrets_table(self):
         for secret in schema.SECRET_SETTINGS:
@@ -177,14 +179,14 @@ class TestSchemaMapping(unittest.TestCase):
         self.assertEqual(schema.toml_key_for("BELPHEGOR_AGY_EFFORT"), "agy_effort")
         self.assertEqual(schema.toml_key_for("SSL_CERT_FILE"), "ssl_cert_file")
         self.assertEqual(
-            schema.toml_section_for("PLANKA_ADMIN_EMAIL"), "board"
+            schema.toml_section_for("BELPHEGOR_DEFAULT_BOARD_NAME"), "board"
         )
         self.assertEqual(
-            schema.toml_key_for("PLANKA_ADMIN_EMAIL"), "planka_admin_email"
+            schema.toml_key_for("BELPHEGOR_DEFAULT_BOARD_NAME"), "default_board_name"
         )
         self.assertEqual(
-            schema.env_key_for_toml("board", "planka_admin_username"),
-            "PLANKA_ADMIN_USERNAME",
+            schema.env_key_for_toml("board", "default_board_name"),
+            "BELPHEGOR_DEFAULT_BOARD_NAME",
         )
         self.assertEqual(
             schema.env_key_for_toml("pricing", "catalog_timeout"),
@@ -210,11 +212,8 @@ class TestFlattenRender(unittest.TestCase):
                 "public_url": "http://example:8787/",
             },
             "models": {"opencode": ["a", "b"]},
-            "board": {
-                "planka_admin_email": "admin@example.com",
-                "planka_admin_name": "Admin Person",
-                "planka_admin_username": "adminuser",
-            },
+            "board": {"default_board_name": "General"},
+            "paths": {"board_db": "~/.local/share/belphegor/board/board.sqlite3"},
             "skills": {"skills": "on"},
             "pricing": {
                 "catalog_timeout": 10.5,
@@ -235,14 +234,15 @@ class TestFlattenRender(unittest.TestCase):
         self.assertEqual(flat["BELPHEGOR_MAX_CONCURRENT"], "3")
         self.assertEqual(flat["BELPHEGOR_REQUIRE_INTAKE"], "1")
         self.assertEqual(flat["BELPHEGOR_PUBLIC_URL"], "http://example:8787/")
-        self.assertEqual(flat["PLANKA_URL"], "http://example:8787/board")
+        self.assertNotIn("PLANKA_URL", flat)
+        self.assertEqual(flat["BELPHEGOR_DEFAULT_BOARD_NAME"], "General")
+        self.assertEqual(
+            flat["BELPHEGOR_BOARD_DB"], "~/.local/share/belphegor/board/board.sqlite3"
+        )
         self.assertEqual(flat["BELPHEGOR_OPENCODE_MODEL"], "a,b")
         self.assertEqual(flat["BELPHEGOR_SKILLS"], "on")
         self.assertEqual(flat["BELPHEGOR_MODEL_CATALOG_TIMEOUT"], "10.5")
         self.assertEqual(flat["BELPHEGOR_MODEL_PRICING"], '{"m": [1, 2]}')
-        self.assertEqual(flat["PLANKA_ADMIN_EMAIL"], "admin@example.com")
-        self.assertEqual(flat["PLANKA_ADMIN_NAME"], "Admin Person")
-        self.assertEqual(flat["PLANKA_ADMIN_USERNAME"], "adminuser")
         self.assertEqual(flat["OPENROUTER_API_KEY"], "sk-secret")
         self.assertEqual(flat["LEGACY_KEY"], "legacy value")
         self.assertEqual(flat["QUOTED.KEY"], "x")
@@ -537,8 +537,7 @@ class TestUpdateConfig(unittest.TestCase):
                 "BELPHEGOR_REQUIRE_INTAKE=yes\n"
                 "BELPHEGOR_TOOLS=gh, aws\n"
                 "BELPHEGOR_PUBLIC_URL=http://legacy:8787\n"
-                "PLANKA_URL=http://legacy:8787/board\n"
-                "PLANKA_ADMIN_EMAIL=admin@example.com\n"
+                "PLANKA_API_KEY=legacy-planka-secret\n"
                 "OPENROUTER_API_KEY=sk-legacy-secret\n"
                 "LEGACY_UNKNOWN=legacy value\n",
                 encoding="utf-8",
@@ -558,11 +557,14 @@ class TestUpdateConfig(unittest.TestCase):
         self.assertIs(parsed["runtime"]["require_intake"], True)
         self.assertEqual(parsed["runtime"]["public_url"], "http://legacy:8787")
         self.assertEqual(parsed["tools"]["enabled"], ["gh", "aws"])
-        self.assertEqual(parsed["board"]["planka_admin_email"], "admin@example.com")
+        self.assertEqual(
+            parsed["secrets"]["planka_api_key"], "legacy-planka-secret"
+        )
         self.assertEqual(
             parsed["secrets"]["openrouter_api_key"], "sk-legacy-secret"
         )
         self.assertEqual(parsed["extra"]["LEGACY_UNKNOWN"], "legacy value")
+        self.assertNotIn("planka_api_key", parsed.get("extra", {}))
         self.assertNotIn('PLANKA_URL =', text)
         self.assertEqual(file_mode, 0o600)
 
@@ -591,7 +593,7 @@ class TestUpdateConfig(unittest.TestCase):
     def test_rejects_secret_derived_and_unknown(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.toml"
-            for key in ("OPENROUTER_API_KEY", "BELPHEGOR_ENV_FILE", "PLANKA_URL", "NOPE"):
+            for key in ("OPENROUTER_API_KEY", "BELPHEGOR_ENV_FILE", "BELPHEGOR_APPROVAL_BASE", "NOPE"):
                 with self.subTest(key=key):
                     with self.assertRaises(ValueError):
                         config.update_config(path, {key: "x"})
@@ -599,13 +601,13 @@ class TestUpdateConfig(unittest.TestCase):
 
             path.write_text("[runtime]\nmax_concurrent = 2\n", encoding="utf-8")
             original = path.read_text(encoding="utf-8")
-            for key in ("OPENROUTER_API_KEY", "BELPHEGOR_ENV_FILE", "PLANKA_URL", "NOPE"):
+            for key in ("OPENROUTER_API_KEY", "BELPHEGOR_ENV_FILE", "BELPHEGOR_APPROVAL_BASE", "NOPE"):
                 with self.subTest(key=key):
                     with self.assertRaises(ValueError):
                         config.update_config(path, {key: "x"})
             self.assertEqual(path.read_text(encoding="utf-8"), original)
 
-    def test_update_config_accepts_persisted_admin_keys(self):
+    def test_update_config_accepts_persisted_board_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.toml"
             path.write_text(
@@ -617,18 +619,19 @@ class TestUpdateConfig(unittest.TestCase):
             updated = config.update_config(
                 path,
                 {
-                    "PLANKA_ADMIN_EMAIL": "admin@example.com",
-                    "PLANKA_ADMIN_NAME": "Admin Person",
-                    "PLANKA_ADMIN_USERNAME": "adminuser",
+                    "BELPHEGOR_DEFAULT_BOARD_NAME": "General",
+                    "BELPHEGOR_BOARD_DB": "~/.local/share/belphegor/board/board.sqlite3",
                 },
             )
             text = path.read_text(encoding="utf-8")
             parsed = tomllib.loads(text)
 
-        self.assertEqual(updated["PLANKA_ADMIN_EMAIL"], "admin@example.com")
-        self.assertEqual(parsed["board"]["planka_admin_email"], "admin@example.com")
-        self.assertEqual(parsed["board"]["planka_admin_name"], "Admin Person")
-        self.assertEqual(parsed["board"]["planka_admin_username"], "adminuser")
+        self.assertEqual(updated["BELPHEGOR_DEFAULT_BOARD_NAME"], "General")
+        self.assertEqual(parsed["board"]["default_board_name"], "General")
+        self.assertEqual(
+            parsed["paths"]["board_db"],
+            "~/.local/share/belphegor/board/board.sqlite3",
+        )
         self.assertIn("# keep this comment", text)
 
     def test_update_config_allow_secret_preserves_comments(self):
