@@ -456,22 +456,60 @@ def _current_branch(cwd: Path, env: Mapping[str, str] | None = None) -> str | No
     return branch
 
 
-def _expected_kanban_branches(cwd: Path, task_id: str, env: Mapping[str, str] | None = None) -> list[str]:
+def _expected_task_branches(cwd: Path, task_id: str, env: Mapping[str, str] | None = None) -> list[str]:
+    """Return local branches that may carry this task's PR.
+
+    Slug branch names no longer embed the card id, so a bare `<slug>` /
+    `<slug>-<n>` ref is ambiguous: another card with the same title may own it.
+    Candidates therefore come from `git worktree list --porcelain`, and only a
+    worktree whose *path* contains this card's full id
+    (`...-task-<task_id>-...`) qualifies — this also covers the repo itself
+    when it is the task directory. Legacy `kanban/<id-tail>...` refs are still
+    matched so older cards keep resolving their PRs. Never raises.
+    """
+    marker = f"-task-{task_id}-" if task_id else ""
     short = task_id[-6:] if len(task_id) > 6 else task_id
-    if not short:
-        return []
-    try:
-        res = _run(
-            ["git", "-C", str(cwd), "for-each-ref", "--format=%(refname:short)", "refs/heads/kanban/"],
-            cwd,
-            env,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    if res.returncode != 0:
-        return []
-    prefix = f"kanban/{short}"
-    return [line.strip() for line in res.stdout.splitlines() if line.strip().startswith(prefix)]
+    legacy_prefix = f"kanban/{short}" if short else ""
+    branches: list[str] = []
+
+    if marker:
+        try:
+            res = _run(
+                ["git", "-C", str(cwd), "worktree", "list", "--porcelain"], cwd, env
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            res = None
+        if res is not None and res.returncode == 0:
+            worktree_path = ""
+            for line in res.stdout.splitlines():
+                if line.startswith("worktree "):
+                    worktree_path = line[len("worktree "):]
+                elif line.startswith("branch "):
+                    ref = line[len("branch "):].strip()
+                    name = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+                    if name and name != "HEAD" and marker in worktree_path:
+                        branches.append(name)
+                    worktree_path = ""
+                elif not line.strip():
+                    worktree_path = ""
+
+    if legacy_prefix:
+        try:
+            res = _run(
+                ["git", "-C", str(cwd), "for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+                cwd,
+                env,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            res = None
+        if res is not None and res.returncode == 0:
+            branches.extend(
+                name
+                for name in (line.strip() for line in res.stdout.splitlines())
+                if name and name.startswith(legacy_prefix)
+            )
+
+    return _dedupe(branches)
 
 
 def _parse_gh_rows(
@@ -657,7 +695,7 @@ def _workspace_targets(
             [
                 _current_branch(path, env) or "",
                 str(ctx_branch or ""),
-                *_expected_kanban_branches(path, task_id, env),
+                *_expected_task_branches(path, task_id, env),
             ]
         )
         if branches:

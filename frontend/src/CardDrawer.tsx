@@ -11,6 +11,7 @@ import type {
   CardLabel,
   Run,
   UploadResponse,
+  Workspace,
 } from "./types";
 import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
@@ -71,6 +72,7 @@ import {
   statusActivityInput,
 } from "./utils";
 import type { ApprovalLink, CardStatus } from "./utils";
+import { dirtyHiddenCount, dirtyLabel, dirtySummaryText, dirtyTooltip } from "./workspace";
 
 type Tab = "details" | "comments" | "checks" | "files" | "agents";
 
@@ -828,8 +830,9 @@ function CardProperties({
                     ? "kb-prop-status-warn"
                     : "kb-prop-status-good"
               }
+              title={dirtyTooltip(workspace)}
             >
-              {workspace.dirty == null ? "—" : workspace.dirty ? "yes" : "no"}
+              {dirtyLabel(workspace)}
             </span>
           </span>
         </>
@@ -837,6 +840,47 @@ function CardProperties({
         <span className="kb-prop kb-muted">No workspace attached</span>
       )}
     </div>
+  );
+}
+
+/**
+ * Dirty state in the Details tab: the label, the sampled changed paths and the
+ * per-status counts. Paths and counts are optional extras from the backend.
+ */
+function DirtyDetail({ workspace }: { workspace: Workspace }) {
+  const files = (workspace.dirty_files ?? []).filter(
+    (path) => typeof path === "string" && path.trim() !== "",
+  );
+  const hidden = dirtyHiddenCount(workspace);
+  const summary = dirtySummaryText(workspace);
+  return (
+    <>
+      <span
+        className={
+          workspace.dirty == null
+            ? "kb-prop-status-muted"
+            : workspace.dirty
+              ? "kb-prop-status-warn"
+              : "kb-prop-status-good"
+        }
+        title={dirtyTooltip(workspace)}
+      >
+        {dirtyLabel(workspace)}
+      </span>
+      {files.length > 0 ? (
+        <ul className="kb-dirty-list">
+          {files.map((path) => (
+            <li key={path} title={path}>
+              {path}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {hidden > 0 ? (
+        <div className="kb-muted kb-small">+{hidden} more</div>
+      ) : null}
+      {summary ? <div className="kb-muted kb-small">{summary}</div> : null}
+    </>
   );
 }
 
@@ -1163,7 +1207,9 @@ function DetailsTab({
             <dt>head</dt>
             <dd className="kb-mono">{card.workspace.head ?? "—"}</dd>
             <dt>dirty</dt>
-            <dd>{card.workspace.dirty == null ? "—" : card.workspace.dirty ? "yes" : "no"}</dd>
+            <dd>
+              <DirtyDetail workspace={card.workspace} />
+            </dd>
           </dl>
         ) : (
           <div className="kb-muted">No workspace attached.</div>

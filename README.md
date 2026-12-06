@@ -90,7 +90,7 @@ Audits are on demand, never a column move. Open the card drawer and click **🔍
 
 Attachments are two-way: card files are copied into `<task-dir>/.kanban-attachments/` before each run, and an agent can emit `ATTACH: <path>` (optionally `| <title>`) to publish a file back to the card. Uploads are capped by `[runtime] max_attachment_mb` (default 100 MB); images render inline, while other files — including SVG and HTML — stay download links.
 
-Workspace mode follows the board. A repo board gets `worktree`: an isolated `git worktree` on a fresh `kanban/<id-tail>-<slug>` branch from `origin/main`, so parallel cards never collide. A general board gets `scratch`: a standalone git repo per card under the tasks root. Repo cards carry `repo:<name>` and resolve repos from `~/workspace/belphegor/repos/<name>`. The bridge also attaches a `model:<name>` label for the model each run used and attributes bot activity separately.
+Workspace mode follows the board. A repo board gets `worktree`: an isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on a fresh `<slug>` branch from `origin/main` (from the card title; numeric `-2`, `-3`, … suffix on collision, no `kanban/` prefix), so parallel cards never collide. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. A general board gets `scratch`: a standalone git repo per card under the tasks root. Repo cards carry `repo:<name>` and resolve repos from `~/workspace/belphegor/repos/<name>`. The bridge also attaches a `model:<name>` label for the model each run used and attributes bot activity separately.
 
 ## Native board
 

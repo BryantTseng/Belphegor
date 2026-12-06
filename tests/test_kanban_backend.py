@@ -6,7 +6,9 @@ import io
 import json
 import os
 import queue
+import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -20,7 +22,7 @@ for p in (str(ROOT), str(ROOT / "tests")):
 os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Task  # noqa: E402
-from belphegor import activity, audit, jobs, kanban, liveness, runtime  # noqa: E402
+from belphegor import activity, audit, jobs, kanban, liveness, runtime, workspace  # noqa: E402
 from belphegor.web import server as web_server  # noqa: E402
 
 
@@ -406,6 +408,42 @@ class TestKanbanService(unittest.TestCase):
         self.assertEqual(out["card"]["id"], "c1")
         self.assertEqual([r["session_id"] for r in out["runs"] if r["kind"] == "session"], ["s1"])
         self.assertIn("workspace", out)
+
+    def test_card_workspace_reports_a_dirty_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "task-c1-dirty"
+            repo.mkdir()
+            (repo / "a.txt").write_text("a\n")
+            git = [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@kanban.local",
+                "-c",
+                "commit.gpgsign=false",
+            ]
+            subprocess.run([*git, "init", "-q"], cwd=repo, check=True, capture_output=True)
+            subprocess.run([*git, "add", "-A"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(
+                [*git, "commit", "-q", "-m", "init"], cwd=repo, check=True, capture_output=True
+            )
+            (repo / "a.txt").write_text("b\n")
+            with mock.patch.object(runtime, "TASKS_ROOT", Path(tmp)), mock.patch.object(
+                workspace, "workspace_mode_of", return_value="scratch"
+            ):
+                out = kanban.card("c1")
+
+        ws = out["workspace"]
+        self.assertEqual(ws["mode"], "scratch")
+        self.assertEqual(ws["path"], str(repo))
+        self.assertTrue(ws["dirty"])
+        self.assertEqual(ws["dirty_count"], 1)
+        self.assertEqual(ws["dirty_files"], ["a.txt"])
+        self.assertEqual(
+            ws["dirty_summary"],
+            {"modified": 1, "added": 0, "deleted": 0, "untracked": 0},
+        )
 
     def test_board_and_card_stamp_live_active_state(self):
         with mock.patch.object(runtime, "active_jobs", return_value={"c1": "audit"}):

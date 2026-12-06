@@ -13,6 +13,7 @@ import logging
 import mimetypes
 import os
 import re
+import subprocess
 import tempfile
 import threading
 import time
@@ -28,6 +29,10 @@ log = logging.getLogger("bridge.kanban")
 
 CACHE_TTL_SECONDS = 3.0
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_DIRTY_FILES_LIMIT = 8
+# Bridge-managed dirs are git-excluded before each run; filter them anyway so a
+# missing/stale exclude can never surface them as uncommitted user changes.
+_DIRTY_IGNORED_PREFIXES = (".agents/", ".kanban-attachments/")
 
 _boards_cache: tuple[float, dict[str, Any]] | None = None
 _board_cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -200,6 +205,146 @@ def _task_from_card(card: dict[str, Any], card_id: str) -> Task:
     )
 
 
+def _workspace_git_repos(path: Path) -> list[tuple[Path, str]]:
+    """Return ``(repo, path_prefix)`` pairs for a task workspace.
+
+    A single repo is ``[(path, "")]``; a multi-repo umbrella (no ``.git`` at
+    the root, child dirs with ``.git``) yields one pair per child, sorted by
+    name, with ``"<subrepo>/"`` as the prefix for display paths.
+    """
+    try:
+        if (path / ".git").exists():
+            return [(path, "")]
+        children = sorted(
+            (
+                child
+                for child in path.iterdir()
+                if child.is_dir()
+                and not child.name.startswith(".")
+                and (child / ".git").exists()
+            ),
+            key=lambda child: child.name,
+        )
+    except OSError:
+        return []
+    return [(child, f"{child.name}/") for child in children]
+
+
+def _select_workspace_dir(
+    dirs: Iterable[Path],
+    mode: str | None,
+    card_id: str,
+    workdir_name: str | None = None,
+) -> Path | None:
+    """Pick the directory a run would actually use (deterministically).
+
+    Directories that look like a git workspace win, then the name matching the
+    card's resolved workdir (``<workdir>-task-<id>-...``), then the name shape
+    that matches the card's mode (``task-<id>-...`` for ``scratch``,
+    ``<repo>-task-<id>-...`` for ``worktree``), then plain name order. This
+    stops a stale scratch/other-repo dir from shadowing the real worktree and
+    vice versa.
+    """
+    candidates = list(dirs)
+    if not candidates:
+        return None
+    scratch_prefix = f"task-{card_id}-"
+    workdir_prefix = f"{workdir_name}-task-{card_id}-" if workdir_name else None
+
+    def sort_key(path: Path) -> tuple[int, int, int, str]:
+        has_git = 0 if _workspace_git_repos(path) else 1
+        if workdir_prefix:
+            workdir_mismatch = 0 if path.name.startswith(workdir_prefix) else 1
+        else:
+            workdir_mismatch = 0
+        is_scratch_name = path.name.startswith(scratch_prefix)
+        if mode == "scratch":
+            mode_mismatch = 0 if is_scratch_name else 1
+        elif mode == "worktree":
+            mode_mismatch = 0 if not is_scratch_name else 1
+        else:
+            mode_mismatch = 0
+        return (has_git, workdir_mismatch, mode_mismatch, path.name)
+
+    return min(candidates, key=sort_key)
+
+
+def _empty_dirty_summary() -> dict[str, int]:
+    return {"modified": 0, "added": 0, "deleted": 0, "untracked": 0}
+
+
+def _classify_status(code: str) -> str:
+    """Map a porcelain ``XY`` status to one dirty-summary bucket."""
+    if "??" in code:
+        return "untracked"
+    if "A" in code:
+        return "added"
+    if "D" in code:
+        return "deleted"
+    # M/R/C/T/U (and any unexpected code) are reported as modifications.
+    return "modified"
+
+
+def _dirty_for_repo(
+    path: Path, prefix: str = ""
+) -> tuple[dict[str, int], list[str]] | None:
+    """Parse ``git status --porcelain -z`` for one repo into counts + sample paths.
+
+    The NUL-delimited form keeps filenames with spaces, quotes and UTF-8
+    intact (no quoting/escaping to undo). The output is decoded leniently
+    (``errors="replace"``) because git prints raw bytes for filenames that are
+    not valid UTF-8; such a path still counts and is shown with a replacement
+    character. Rename/copy records carry the new path first and the original as
+    the next record; they count once and show the new path. Reads git directly
+    (not ``workspace.git``) because stripping the output would eat the leading
+    status-column space of an unstaged modification.
+
+    Returns ``None`` when the tree could not be inspected (spawn failure or a
+    non-zero exit), so callers can report "unknown" instead of "clean".
+    """
+    try:
+        res = subprocess.run(
+            ["git", "status", "--porcelain", "-z"],
+            cwd=path,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except Exception:
+        return None
+    if res.returncode != 0:
+        return None
+    raw = res.stdout
+
+    summary = _empty_dirty_summary()
+    files: list[str] = []
+
+    records = raw.split("\0")
+    index = 0
+    while index < len(records):
+        entry = records[index]
+        index += 1
+        if not entry.strip():
+            continue
+        code = entry[:2]
+        target = entry[3:] if len(entry) > 3 else ""
+        if "R" in code or "C" in code:
+            # The original path follows as its own NUL-delimited record.
+            index += 1
+        if not target:
+            continue
+        if any(
+            target == ignored.rstrip("/") or target.startswith(ignored)
+            for ignored in _DIRTY_IGNORED_PREFIXES
+        ):
+            continue
+        summary[_classify_status(code)] += 1
+        if len(files) < _DIRTY_FILES_LIMIT:
+            files.append(f"{prefix}{target}")
+    return summary, files
+
+
 def _workspace_for(card: dict[str, Any], card_id: str) -> dict[str, Any] | None:
     """Best-effort workspace metadata for a card (never raises)."""
     if not _ID_RE.fullmatch(card_id):
@@ -214,28 +359,57 @@ def _workspace_for(card: dict[str, Any], card_id: str) -> dict[str, Any] | None:
     except OSError:
         return None
 
-    path = sorted(dirs)[0] if dirs else None
+    task = _task_from_card(card, card_id)
     mode: str | None = None
     try:
-        mode = workspace.workspace_mode_of(_task_from_card(card, card_id))
+        mode = workspace.workspace_mode_of(task)
     except Exception:
         log.info("card %s: could not derive workspace mode", card_id, exc_info=True)
 
+    workdir_name: str | None = None
+    try:
+        workdir_name, _repo_list = workspace.resolve_workdir(task)
+    except Exception:
+        log.info("card %s: could not resolve workdir", card_id, exc_info=True)
+
+    path = _select_workspace_dir(dirs, mode, card_id, workdir_name)
     if mode is None and path is not None:
-        mode = "scratch" if path.name.startswith("task-") else "worktree"
+        mode = "scratch" if path.name.startswith(f"task-{card_id}-") else "worktree"
     if mode is None and path is None:
         return None
 
     branch: str | None = None
     head: str | None = None
-    dirty = False
-    if path is not None and (path / ".git").exists():
+    # Unknown unless at least one git repo could be inspected (e.g. no dir yet
+    # or an uninitialised scratch dir); then it is exactly ``dirty_count > 0``.
+    dirty: bool | None = None
+    dirty_count = 0
+    dirty_files: list[str] = []
+    dirty_summary = _empty_dirty_summary()
+    repos = _workspace_git_repos(path) if path is not None else []
+    if repos:
         try:
-            branch = workspace.git(path, "rev-parse", "--abbrev-ref", "HEAD") or None
-            head = workspace.git(path, "rev-parse", "--short", "HEAD") or None
-            dirty = bool(workspace.git(path, "status", "--porcelain"))
+            branch = workspace.git(repos[0][0], "rev-parse", "--abbrev-ref", "HEAD") or None
+            head = workspace.git(repos[0][0], "rev-parse", "--short", "HEAD") or None
         except Exception:
             log.info("card %s: git workspace inspection failed", card_id, exc_info=True)
+        unknown = False
+        for repo, prefix in repos:
+            result = _dirty_for_repo(repo, prefix)
+            if result is None:
+                unknown = True
+                continue
+            summary, files = result
+            for key, value in summary.items():
+                dirty_summary[key] += value
+            for rel in files:
+                if len(dirty_files) >= _DIRTY_FILES_LIMIT:
+                    break
+                dirty_files.append(rel)
+        dirty_count = sum(dirty_summary.values())
+        # Any repo we could not inspect makes the card's state unknown even if
+        # sibling repos looked clean; counts still reflect what did succeed.
+        dirty = None if unknown else dirty_count > 0
 
     return {
         "mode": mode,
@@ -243,6 +417,9 @@ def _workspace_for(card: dict[str, Any], card_id: str) -> dict[str, Any] | None:
         "branch": branch,
         "head": head,
         "dirty": dirty,
+        "dirty_count": dirty_count,
+        "dirty_files": dirty_files,
+        "dirty_summary": dirty_summary,
     }
 
 
