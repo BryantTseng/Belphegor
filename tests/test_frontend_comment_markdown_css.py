@@ -35,6 +35,13 @@ _RULE_RE = re.compile(r"(?P<selectors>[^{}]+)\{(?P<body>[^{}]*)\}")
 # global ``.kb-markdown p/code/pre/a/img`` rules predate this block and stay as-is.
 _COMMENT_SCOPED_TAGS = ("h1", "h2", "h3", "h4", "hr", "ul", "ol", "li", "blockquote", "em")
 
+# A tag selector must be a real simple selector: at the start of the part or
+# after a combinator, and not the prefix of a longer name (``.kb-markdownh3``).
+# Match against the raw selector, never the whitespace-compacted form.
+_TAG_SELECTOR_RE = re.compile(
+    r"(?:^|[\s>+~])(" + "|".join(_COMMENT_SCOPED_TAGS) + r")(?![\w-])"
+)
+
 ACTION_PATH = "/access?"
 
 
@@ -72,6 +79,45 @@ def _selector_bodies(css: str, needle: str) -> list[str]:
         if compact in _normalized(match.group("selectors")):
             bodies.append(match.group("body"))
     return bodies
+
+
+def _styles_markdown_tag(selector_part: str) -> str | None:
+    """Return the comment-scoped markdown tag a raw selector part targets.
+
+    Runs on the un-compacted selector: whitespace is the descendant combinator,
+    so stripping it turned ``.kb-markdown h3`` into ``.kb-markdownh3`` and made
+    every tag probe miss (only the ``:has(`` branch matched).
+    """
+    match = _TAG_SELECTOR_RE.search(selector_part)
+    return match.group(1) if match else None
+
+
+def _markdown_tag_rule_sweep(css: str) -> tuple[set[str], set[str], list[str]]:
+    """Audit every ``.kb-markdown`` tag rule; return seen parts, seen tags, violations.
+
+    ``.kb-report-main .kb-markdown h1..h4`` predate the comment typography block
+    and own the report panel on purpose, so that surface is skipped; any other
+    tag rule must be scoped to ``.kb-comment-body``.
+    """
+    seen: set[str] = set()
+    tags: set[str] = set()
+    violations: list[str] = []
+    for match in _RULE_RE.finditer(_strip_comments(css)):
+        for part in _selector_parts(match.group("selectors")):
+            compact = _normalized(part)
+            if ".kb-markdown" not in compact:
+                continue
+            if compact.startswith(".kb-report-main"):
+                continue
+            tag = _styles_markdown_tag(part)
+            if tag is None and ":has(" not in compact:
+                continue
+            seen.add(part)
+            if tag is not None:
+                tags.add(tag)
+            if ".kb-comment-body" not in compact:
+                violations.append(part)
+    return seen, tags, violations
 
 
 def _require_body(css: str, selector: str, path: Path) -> str:
@@ -185,24 +231,36 @@ class _CommentMarkdownChecks:
         self.assertIn("gap:8px", row, f"{self.path.name} approve/deny pills have uneven spacing")
 
     def test_new_markdown_rules_stay_comment_scoped(self) -> None:
-        seen: set[str] = set()
-        for match in _RULE_RE.finditer(_strip_comments(self.css)):
-            for part in _selector_parts(match.group("selectors")):
-                compact = _normalized(part)
-                if ".kb-markdown" not in compact:
-                    continue
-                styled = any(
-                    re.search(rf"\b{tag}(?![\w-])", compact) for tag in _COMMENT_SCOPED_TAGS
-                ) or ":has(" in compact
-                if not styled:
-                    continue
-                seen.add(compact)
-                self.assertIn(
-                    ".kb-comment-body",
-                    compact,
-                    f"{self.path.name} restyles markdown outside comment bubbles: {part}",
-                )
+        seen, tags, violations = _markdown_tag_rule_sweep(self.css)
         self.assertTrue(seen, f"{self.path.name} has no comment markdown typography rules")
+        # The sweep is only meaningful if it actually sees tag selectors; the
+        # old whitespace-compacted probe silently matched none of them.
+        self.assertTrue(
+            tags,
+            f"{self.path.name} sweep visited no tag selectors (inert scoping guard)",
+        )
+        self.assertLessEqual(
+            set(_COMMENT_SCOPED_TAGS),
+            tags,
+            f"{self.path.name} sweep missed tag selectors: {set(_COMMENT_SCOPED_TAGS) - tags}",
+        )
+        self.assertEqual(
+            violations,
+            [],
+            f"{self.path.name} restyles markdown outside comment bubbles: {violations}",
+        )
+
+    def test_scoping_sweep_flags_unscoped_synthetic_selector(self) -> None:
+        # Predicate self-check: a tag rule without .kb-comment-body must be caught.
+        synthetic = ".kb-markdown h3 { margin: 10px 0 6px; }"
+        seen, tags, violations = _markdown_tag_rule_sweep(synthetic)
+        self.assertEqual(seen, {".kb-markdown h3"})
+        self.assertEqual(tags, {"h3"})
+        self.assertEqual(violations, [".kb-markdown h3"])
+
+        # ...and the compacted form alone is not mistaken for a tag selector.
+        self.assertIsNone(_styles_markdown_tag(".kb-markdownh3"))
+        self.assertEqual(_styles_markdown_tag(".kb-markdown > hr"), "hr")
 
     def test_action_pills_are_not_shadowed(self) -> None:
         css = _strip_comments(self.css)
