@@ -280,7 +280,7 @@ def format_board_summary(
     if questions:
         count = len(questions)
         noun = "question" if count == 1 else "questions"
-        lines = [f"📊 **Report ready — {count} {noun}**", ""]
+        lines = [f"### 📊 Report ready — {count} {noun}", ""]
         for idx, q in enumerate(questions[:3], 1):
             prompt = _truncate(_collapse_whitespace(str(q.get("prompt") or "")), 140)
             lines.append(f"- {idx}. {prompt}")
@@ -294,12 +294,12 @@ def format_board_summary(
 
     if status == "DONE":
         return _with_extras(
-            "✅ **DONE — full report ready for review**",
+            "### ✅ DONE — full report ready for review",
             f"[📊 Open report]({url})",
             extras,
         )
     return _with_extras(
-        "📄 **Report ready**",
+        "### 📄 Report ready",
         f"[📊 Open report]({url})",
         extras,
     )
@@ -313,6 +313,9 @@ _INLINE_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
+# Word-bounded underscore italics (``_Why:_ text``). Runs after bold/asterisk
+# italics, so it must not consume ``snake_case`` or double underscores.
+_UNDERSCORE_ITALIC_RE = re.compile(r"(?<![A-Za-z0-9_])_([^_\n]+)_(?![A-Za-z0-9_])")
 
 # Bare http(s) URLs are autolinked only after code spans, images, and explicit
 # ``[label](url)`` links have been stashed as tokens, so none of those render
@@ -513,8 +516,13 @@ def _render_inline(text: str) -> str:
     work = html.escape(work)
     work = _BOLD_RE.sub(r"<strong>\1</strong>", work)
     work = _ITALIC_RE.sub(r"<em>\1</em>", work)
-    for idx, tok in enumerate(tokens):
-        work = work.replace(f"\x00TOK{idx}\x00", tok)
+    work = _UNDERSCORE_ITALIC_RE.sub(r"<em>\1</em>", work)
+    # Replace outermost tokens first: a stashed link/image may embed the
+    # placeholder of an inner construct (``Approve `gh` `` stashes the code
+    # span before the link), so ascending order would leave that inner
+    # ``\x00TOK<n>\x00`` behind in the visible label.
+    for idx in range(len(tokens) - 1, -1, -1):
+        work = work.replace(f"\x00TOK{idx}\x00", tokens[idx])
     return work
 
 

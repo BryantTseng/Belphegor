@@ -524,20 +524,45 @@ class AccessRequestBlockTests(unittest.TestCase):
         self.assertIn(approvals.ACCESS_REQUEST_HEAD, block)
         self.assertNotIn("_Why:_", block)
 
+    def test_header_is_h3_with_items_on_the_marker_line(self):
+        block = approvals.access_request_block(
+            "t1", "c1", ["gh", "aws:prod"], reason="Need it."
+        )
+        head = next(line for line in block.splitlines() if approvals.ACCESS_REQUEST_HEAD in line)
+        self.assertEqual(head, "### 🔐 Access requested: `gh`, `aws:prod`")
+        # Items lead the marker line; the old bold wrapper is gone.
+        self.assertNotIn(f"**{approvals.ACCESS_REQUEST_HEAD}**", block)
+        self.assertEqual(block.count(approvals.ACCESS_REQUEST_HEAD), 1)
+
     def test_reason_rendered_after_header(self):
         block = approvals.access_request_block(
             "t1", "c1", ["aws:prod"], reason="Need to deploy the stack."
         )
-        self.assertIn("_Why:_ Need to deploy the stack.", block)
+        self.assertIn("\n\n_Why:_ Need to deploy the stack.", block)
         self.assertLess(
             block.index(approvals.ACCESS_REQUEST_HEAD), block.index("_Why:_")
         )
+
+    def test_reason_whitespace_is_normalized(self):
+        block = approvals.access_request_block(
+            "t1", "c1", ["gh"], reason="  Push\n\t the   branch  "
+        )
+        self.assertIn("\n\n_Why:_ Push the branch\n", block)
+        self.assertNotIn("\t", block)
+        self.assertNotIn("  ", block)
 
     def test_reason_is_truncated(self):
         long_reason = "x" * 400
         block = approvals.access_request_block("t1", "c1", ["aws:prod"], reason=long_reason)
         self.assertIn("x" * 300, block)
         self.assertNotIn("x" * 301, block)
+
+    def test_reason_truncation_happens_after_normalization(self):
+        block = approvals.access_request_block(
+            "t1", "c1", ["gh"], reason=("word " * 100).strip()
+        )
+        why = next(line for line in block.splitlines() if line.startswith("_Why:_"))
+        self.assertLessEqual(len(why[len("_Why:_ "):]), 300)
 
 
 def fake_board(comments):
@@ -573,7 +598,10 @@ class ProceedClickTests(unittest.TestCase):
 class RequestStillOpenTests(unittest.TestCase):
     def test_trailing_pr_link_keeps_request_open_and_targets_by_id(self):
         comments = [
-            comment("request", f"{approvals.ACCESS_REQUEST_HEAD} `aws:prod`"),
+            comment(
+                "request",
+                approvals.access_request_block("c1", "request", ["aws:prod"]),
+            ),
             pr_link("pr1"),
         ]
         board = fake_board(comments)

@@ -185,7 +185,7 @@ class ReportUiTests(unittest.TestCase):
         with_q = report.format_board_summary("## TL;DR\nPlan.", qs, "http://r/2", "NEEDS_INPUT")
         lines = with_q.splitlines()
         # Plain-text header, then previews, then the explicit action link.
-        self.assertEqual(lines[0], "📊 **Report ready — 1 question**")
+        self.assertEqual(lines[0], "### 📊 Report ready — 1 question")
         self.assertIn("- 1. Proceed with A?", with_q)
         self.assertIn("[📝 Answer 1 question](http://r/2)", with_q)
         # TL;DR prose (Plan. / Summary line.) is never inlined.
@@ -198,7 +198,7 @@ class ReportUiTests(unittest.TestCase):
         long_sum = report.format_board_summary(long_md, [], "http://r/3", "DONE")
         self.assertEqual(
             long_sum,
-            "✅ **DONE — full report ready for review**\n\n"
+            "### ✅ DONE — full report ready for review\n\n"
             "[📊 Open report](http://r/3)",
         )
         self.assertNotIn("Summary line.", long_sum)

@@ -251,15 +251,24 @@ def access_request_block(
             for i in items
         ]
     links.append(f"[❌ Deny]({access_link(task_id, request_comment_id, 'deny', items)})")
-    block = f"\n\n---\n**{ACCESS_REQUEST_HEAD}** {', '.join(f'`{i}`' for i in items)}"
-    if reason:
-        block += f"\n\n_Why:_ {reason[:300]}"
+    # Keep the marker and the comma-separated item run on the same first line:
+    # every parser (``parse_access_items``, ``latest_access_request``, …) reads
+    # the remainder of the marker line, so the items must lead it.
+    block = f"\n\n---\n### {ACCESS_REQUEST_HEAD} {', '.join(f'`{i}`' for i in items)}"
+    normalized_reason = _normalize_access_reason(reason)
+    if normalized_reason:
+        block += f"\n\n_Why:_ {normalized_reason}"
     return (
         block
         + "\n\n"
         + " · ".join(links)
         + "\n\n*or reply `approve`, `approve <item>`, `deny`*"
     )
+
+
+def _normalize_access_reason(reason: str) -> str:
+    """Collapse whitespace and truncate an access reason to 300 characters."""
+    return re.sub(r"\s+", " ", str(reason or "")).strip()[:300]
 
 
 def request_still_open(task_id: str, request_comment_id: str) -> bool:

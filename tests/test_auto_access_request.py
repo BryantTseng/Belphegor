@@ -111,10 +111,12 @@ def bot(comment: Comment) -> bool:
     return comment.id.startswith("bot")
 
 
-def gh_request(body_item: str = "`gh`") -> Comment:
+def gh_request(item: str = "gh") -> Comment:
     return Comment(
         id="bot1",
-        body_text=f"**🔐 Access requested:** {body_item}\n\n_Why:_ push the branch",
+        body_text=approvals.access_request_block(
+            "t1", "bot1", [item], reason="push the branch"
+        ),
     )
 
 
@@ -133,7 +135,7 @@ class PriorAccessRequestTests(unittest.TestCase):
         )
 
     def test_user_comment_is_ignored(self):
-        user = Comment(id="user1", body_text="🔐 Access requested: `gh`")
+        user = Comment(id="user1", body_text="### 🔐 Access requested: `gh`")
         self.assertFalse(
             approvals.has_prior_access_request([user], "gh", is_from_bot=bot)
         )
@@ -141,7 +143,7 @@ class PriorAccessRequestTests(unittest.TestCase):
     def test_any_prior_request_matches_even_when_latest_differs(self):
         comments = [
             gh_request(),
-            Comment(id="bot2", body_text="🔐 Access requested: `aws:prod`\n"),
+            Comment(id="bot2", body_text="### 🔐 Access requested: `aws:prod`\n"),
         ]
         self.assertTrue(
             approvals.has_prior_access_request(comments, "gh", is_from_bot=bot)
@@ -150,7 +152,7 @@ class PriorAccessRequestTests(unittest.TestCase):
     def test_multiple_request_markers_in_one_comment(self):
         comment = Comment(
             id="bot1",
-            body_text="🔐 Access requested: `aws:prod`\n\n🔐 Access requested: `gh`\n",
+            body_text="### 🔐 Access requested: `aws:prod`\n\n### 🔐 Access requested: `gh`\n",
         )
         self.assertTrue(
             approvals.has_prior_access_request([comment], "gh", is_from_bot=bot)

@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
-from belphegor import approvals, reports, runner, runtime  # noqa: E402
+from belphegor import approvals, reports, runner, runtime, task_model  # noqa: E402
 from providers import Comment  # noqa: E402
 import report  # noqa: E402
 
@@ -74,9 +74,46 @@ class AccessParseTests(unittest.TestCase):
         )
 
     def test_stored_block_remainder_with_bold_marker(self):
-        # The stored comment is `**🔐 Access requested:** \`gh\`` so the raw
-        # remainder starts with the closing bold `**`.
+        # Legacy stored comment: `**🔐 Access requested:** \`gh\``. The raw
+        # remainder starts with the closing bold `**`, so the fallback scan
+        # must still recover the item.
         self.assertEqual(approvals.parse_access_items("** `gh`"), (["gh"], []))
+
+    def test_legacy_bold_block_still_parses_and_recovers_reason(self):
+        body = "**🔐 Access requested:** `gh`\n\n_Why:_ push the branch"
+        raw = body.split(approvals.ACCESS_REQUEST_HEAD, 1)[1]
+        self.assertEqual(approvals.parse_access_items(raw), (["gh"], []))
+        self.assertEqual(reports._access_reason_from_body(body), "push the branch")
+
+    def test_latest_access_request_returns_clean_items_for_new_block(self):
+        block = approvals.access_request_block(
+            "t1", "c1", ["gh", "aws:prod"], reason="Need to ship."
+        )
+        comments = [Comment(id="c1", body_text=block)]
+        self.assertEqual(
+            task_model.latest_access_request(
+                comments,
+                is_from_bot=lambda c: True,
+                marker=approvals.ACCESS_REQUEST_HEAD,
+            ),
+            ["gh", "aws:prod"],
+        )
+
+    def test_bare_approve_grants_new_block_items(self):
+        block = approvals.access_request_block(
+            "t1", "c1", ["gh", "aws:prod"], reason="Need to ship."
+        )
+        board = SimpleNamespace(
+            get_comments=lambda task_id: [Comment(id="c1", body_text=block)],
+            add_label=mock.Mock(),
+            is_from_bot=lambda c: True,
+        )
+        task = SimpleNamespace(id="t1")
+        with mock.patch.object(runtime, "BOARD", board, create=True):
+            notes = approvals.apply_access_decisions(task, board.get_comments("t1"), ["approve"])
+        self.assertIn("The user APPROVED access: gh, aws:prod", notes[0])
+        board.add_label.assert_any_call("t1", "access:gh", approvals.ACCESS_COLOR)
+        board.add_label.assert_any_call("t1", "access:aws:prod", approvals.ACCESS_COLOR)
 
     def test_parse_from_real_access_request_block(self):
         block = approvals.access_request_block(
