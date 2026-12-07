@@ -697,7 +697,7 @@ body[data-page="kanban"] #board-root {
 .kb-columns {
   display: flex;
   gap: 12px;
-  align-items: stretch;
+  align-items: flex-start;
   overflow: auto;
   flex: 1 1 auto;
   min-height: 0;
@@ -720,6 +720,8 @@ body[data-page="kanban"] #board-root {
   display: flex;
   flex-direction: column;
   min-height: 180px;
+  /* Short lanes keep the board's visible height; tall lanes grow with cards. */
+  min-height: 100%;
 }
 .kb-column-head {
   position: sticky;

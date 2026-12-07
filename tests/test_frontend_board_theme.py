@@ -357,12 +357,52 @@ class TestQuietColumnChrome(unittest.TestCase):
             "Done keeps the green complete header tint",
         )
 
-    def test_columns_stretch_to_one_row_height(self) -> None:
+    def test_columns_top_align_and_do_not_stretch(self) -> None:
         body = _rule_body(_read(BOARD_CSS), ".kb-columns")
         self.assertIn(
+            "align-items:flex-start",
+            body,
+            ".kb-columns must top-align lanes so tall lanes are not clamped",
+        )
+        self.assertNotIn(
             "align-items:stretch",
             body,
-            ".kb-columns should stretch every lane to the shared row height",
+            "stretching lanes to the scroller height clips tall columns",
+        )
+
+    def test_short_lanes_fill_the_board_height(self) -> None:
+        body = _rule_body(_read(BOARD_CSS), ".kb-column")
+        self.assertIn(
+            "min-height:100%",
+            body,
+            "short lanes should still fill the board's content height",
+        )
+
+    def test_empty_zone_stays_quiet(self) -> None:
+        body = _rule_body(
+            _read(BOARD_THEME),
+            ".kb-board .kb-column[data-stage] .kb-empty",
+        )
+        self.assertIn(
+            "background:transparent",
+            body,
+            "the empty drop zone should not add another stage tint",
+        )
+        self.assertIn("border:1px dashed", body, "the empty drop zone stays a dashed hint")
+        self.assertIn("--kb-stage) 22%", body, "the dashed hint keeps a faint stage tint")
+
+    def test_header_keeps_its_compact_dimensions(self) -> None:
+        body = _rule_body(_read(BOARD_CSS), ".kb-column-head")
+        self.assertIn("min-height:40px", body, "the column header keeps its 40px lane")
+        self.assertIn(
+            "border-radius:11px 11px 0 0",
+            body,
+            "the header radius follows the 11px column frame",
+        )
+        self.assertIn(
+            "padding-right:52px",
+            body,
+            "the header reserves room for the pinned \"+\" button",
         )
 
     def test_header_controls_share_one_24px_row(self) -> None:
