@@ -770,16 +770,28 @@ body[data-page="kanban"] #board-root {
 
 /* Card tiles (Linear density) ------------------------------------------ */
 .kb-card {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  padding: 10px 11px;
+  background: #161b22;
+  border: 1px solid #2a313a;
+  border-radius: 10px;
+  padding: 10px 11px 8px;
   display: grid;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   position: relative;
   cursor: default;
-  line-height: 1.4;
+  line-height: 1.35;
+}
+.kb-card-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px;
+}
+.kb-card-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 .kb-card:hover {
   border-color: #3d444d;
@@ -794,8 +806,8 @@ body[data-page="kanban"] #board-root {
 }
 /* Full-card live ring: a 2px green outline plus a soft glow layered over the
  * card. The pseudo-element only pulses opacity (never box-shadow), so the
- * stage tint and the theme's inset stage rail stay intact. No background fill,
- * so card text keeps its contrast. */
+ * card surface stays calm. No background fill, so card text keeps its
+ * contrast. */
 .kb-card-active::after {
   content: "";
   position: absolute;
@@ -803,8 +815,8 @@ body[data-page="kanban"] #board-root {
   border-radius: inherit;
   pointer-events: none;
   box-shadow:
-    0 0 0 2px var(--kb-live),
-    0 0 12px rgba(63, 185, 80, 0.35);
+    0 0 0 2px rgba(63, 185, 80, 0.65),
+    0 0 10px rgba(63, 185, 80, 0.16);
   opacity: var(--kb-ring-alpha, 1);
 }
 /* A queued run is parked, not executing: amber reads as "waiting" and stays
@@ -853,7 +865,7 @@ body[data-page="kanban"] #board-root {
 .kb-card-labels {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 4px 10px;
   align-items: center;
   flex: 1;
   min-width: 0;
@@ -865,8 +877,8 @@ body[data-page="kanban"] #board-root {
   flex: 0 0 auto;
 }
 .kb-card-index {
-  font-size: 0.6rem;
-  color: var(--muted);
+  font-size: 0.7rem;
+  color: #6e7681;
   line-height: 1.4;
 }
 .kb-card-more {
@@ -879,6 +891,31 @@ body[data-page="kanban"] #board-root {
   line-height: 1.5;
   padding: 2px 8px;
 }
+.kb-label.kb-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 0;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb-tag-dot {
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--kb-label-hue, #6e7681);
+}
 .kb-card-title {
   appearance: none;
   display: block;
@@ -888,9 +925,9 @@ body[data-page="kanban"] #board-root {
   margin: 0;
   color: var(--text);
   font: inherit;
-  font-size: 0.81rem;
+  font-size: 0.92rem;
   font-weight: 500;
-  line-height: 1.3;
+  line-height: 1.35;
   text-align: left;
   word-break: break-word;
 }
@@ -900,12 +937,18 @@ body[data-page="kanban"] #board-root {
 .kb-card-foot {
   display: flex;
   align-items: center;
-  gap: 7px;
-  min-height: 18px;
+  gap: 8px;
   min-width: 0;
+  min-height: 16px;
+  margin-top: 1px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.045);
 }
 .kb-card-meta {
-  font-size: 0.64rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.75rem;
   color: var(--muted);
   white-space: nowrap;
   flex: 0 0 auto;
@@ -925,10 +968,10 @@ body[data-page="kanban"] #board-root {
   min-width: 0;
 }
 .kb-card-description {
-  margin: 0;
-  font-size: 0.76rem;
+  margin: 1px 0 0;
+  font-size: 0.78rem;
   color: var(--muted);
-  line-height: 1.35;
+  line-height: 1.4;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -941,14 +984,14 @@ body[data-page="kanban"] #board-root {
   justify-content: center;
   background: transparent;
   border: 1px solid transparent;
-  color: var(--muted);
+  color: #6e7681;
   border-radius: 5px;
   padding: 0 3px;
   line-height: 1.2;
 }
 .kb-drag-handle:hover {
   color: var(--text);
-  border-color: var(--border);
+  border-color: #2a313a;
 }
 .kb-drag-handle:active {
   cursor: grabbing;
@@ -1334,15 +1377,15 @@ body[data-page="kanban"] #board-root {
   inherits: true;
   initial-value: 1;
 }
-/* Pulse only the ring's opacity; animating box-shadow or border-color here
- * would overwrite the stage tint and the theme's inset stage rail. */
+/* Pulse only the ring's opacity; a single status accent lives on the card,
+ * so never animate box-shadow or border-color here. */
 @keyframes kb-card-blink {
   0%,
   100% {
-    --kb-ring-alpha: 0.55;
+    --kb-ring-alpha: 0.40;
   }
   50% {
-    --kb-ring-alpha: 1;
+    --kb-ring-alpha: 0.70;
   }
 }
 @keyframes kb-list-row-blink {
@@ -2857,7 +2900,6 @@ body[data-page="kanban"] #board-root {
 .kb-column-head h2 {
   font-size: 0.78rem;
 }
-.kb-card-index,
 .kb-card-more {
   font-size: 0.76rem;
 }
@@ -2879,7 +2921,7 @@ body[data-page="kanban"] #board-root {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.kb-card .kb-label,
+.kb-card .kb-label:not(.kb-tag),
 .kb-list .kb-label {
   font-size: 0.75rem;
   padding: 2px 8px;
@@ -2888,7 +2930,6 @@ body[data-page="kanban"] #board-root {
   font-size: 0.92rem;
   line-height: 1.35;
 }
-.kb-card-meta,
 .kb-card-branch {
   font-size: 0.76rem;
 }
@@ -3034,7 +3075,7 @@ body[data-page="kanban"] #board-root {
 
 /* Interaction motion (open animations only; close still unmounts instantly). */
 .kb-card {
-  background: #12171d;
+  background: #161b22;
   border-color: #2a313a;
   transition:
     border-color 120ms ease,
@@ -3042,24 +3083,27 @@ body[data-page="kanban"] #board-root {
     box-shadow 120ms ease;
 }
 .kb-card:hover {
-  background: var(--card);
-  border-color: #3d444d;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  background: #1b222b;
+  border-color: #3a434e;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
 }
 .kb-card-active {
-  background: rgba(63, 185, 80, 0.035);
+  border-color: rgba(63, 185, 80, 0.28);
+  background: rgba(63, 185, 80, 0.03);
+  animation: kb-card-blink 2.4s ease-in-out infinite;
 }
 .kb-card-active:hover {
-  background: rgba(63, 185, 80, 0.035);
-  border-color: rgba(63, 185, 80, 0.7);
+  border-color: rgba(63, 185, 80, 0.45);
+  background: rgba(63, 185, 80, 0.03);
 }
 .kb-card-queued {
-  background: rgba(210, 153, 34, 0.04);
+  background: rgba(210, 153, 34, 0.035);
   border-color: rgba(210, 153, 34, 0.5);
+  box-shadow: inset 3px 0 0 rgba(210, 153, 34, 0.75);
 }
 .kb-card-queued:hover {
-  background: rgba(210, 153, 34, 0.04);
-  border-color: rgba(210, 153, 34, 0.7);
+  background: rgba(210, 153, 34, 0.035);
+  border-color: rgba(210, 153, 34, 0.65);
 }
 .kb-card-overlay {
   background: var(--card);

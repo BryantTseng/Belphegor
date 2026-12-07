@@ -8,7 +8,7 @@ import {
 } from "../utils";
 import { stageKey } from "../stageTone";
 import { visibleLabels } from "./CardTile";
-import { LabelChip } from "./Shared";
+import { ChecklistIcon, CommentIcon, LabelChip } from "./Shared";
 
 interface Props {
   columns: BoardColumn[];
@@ -77,7 +77,7 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
 
                     <span className="kb-list-labels">
                       {labels.slice(0, 4).map((label) => (
-                        <LabelChip key={label.id} label={label} />
+                        <LabelChip key={label.id} label={label} variant="tag" />
                       ))}
                       {labels.length > 4 ? (
                         <span className="kb-card-more">+{labels.length - 4}</span>
@@ -103,7 +103,7 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                       ) : null}
                       {checklistTotal != null ? (
                         <span className="kb-card-meta" title="Checklist items">
-                          ☑ {checklistDone != null ? `${checklistDone}/` : ""}
+                          <ChecklistIcon /> {checklistDone != null ? `${checklistDone}/` : ""}
                           {checklistTotal}
                         </span>
                       ) : null}
@@ -111,7 +111,7 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                         className="kb-card-meta"
                         title={`${commentCount} comment${commentCount === 1 ? "" : "s"}`}
                       >
-                        💬 {commentCount}
+                        <CommentIcon /> {commentCount}
                       </span>
                       {card.done ? <span className="kb-card-meta kb-ok">done</span> : null}
                     </span>

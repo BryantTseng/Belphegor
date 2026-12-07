@@ -2,7 +2,8 @@
 
 The count is the *total* number of comments on a card (agent/bot replies
 included), and it is rendered everywhere a card appears - tile, list row and
-drawer tab - even when it is zero (``💬 0`` / ``Comments (0)``).
+drawer tab - even when it is zero (monochrome comment icon + ``0`` /
+``Comments (0)``).
 
 The source assertions keep the contract visible; the bundle assertion mirrors
 ``tests/test_frontend_labels.py`` and fails until the integrator regenerates
@@ -51,9 +52,9 @@ class TestCommentCount(unittest.TestCase):
                 f"{path.name} should fall back to zero instead of hiding the badge",
             )
             self.assertIn(
-                "💬 {commentCount}",
+                "<CommentIcon /> {commentCount}",
                 source,
-                f"{path.name} is missing the 💬 badge",
+                f"{path.name} is missing the monochrome comment icon badge",
             )
             self.assertIn(
                 'className="kb-card-meta"',
@@ -92,7 +93,6 @@ class TestCommentCount(unittest.TestCase):
     def test_rebuilt_bundle_ships_the_badge_and_count(self) -> None:
         self.assertTrue(BUNDLE_JS.is_file(), f"missing built bundle {BUNDLE_JS}")
         bundle = _read(BUNDLE_JS)
-        self.assertIn("💬", bundle, "committed app.js is missing the 💬 badge")
         self.assertIn(
             "comment_count",
             bundle,
@@ -102,6 +102,11 @@ class TestCommentCount(unittest.TestCase):
             '"Comments"',
             bundle,
             "committed app.js is missing the comments tab label",
+        )
+        self.assertIn(
+            "kb-card-meta",
+            bundle,
+            "committed app.js is missing the card meta badge styling",
         )
 
 

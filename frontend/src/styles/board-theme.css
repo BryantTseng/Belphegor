@@ -1,8 +1,9 @@
 /* Native /kanban stage theme.
  *
  * Loaded after board.css. Visual-only: each pipeline column carries a stable
- * hue via `data-stage` (see stageTone.ts), cards get a quiet elevation step and
- * a thin stage rail, and the list view keeps the same stage identity.
+ * hue via `data-stage` (see stageTone.ts), card tiles stay neutral (their one
+ * status accent lives in board.css), and the list view keeps the stage
+ * identity.
  *
  * Palette rules: one hue per stage, tint washes at 6-10% alpha, AA-contrast
  * text, no neon. Interaction states from board.css (live/active indicators,
@@ -106,16 +107,10 @@
 }
 
 /* Cards ------------------------------------------------------------------ */
-/* Tint is a background *image* so an active card keeps its green background
- * color underneath; only the surface gradient and stage rail are added. */
+/* Card surfaces stay neutral: the single status accent lives on the card
+ * itself (board.css), so the stage layer only contributes motion and the
+ * small hover lift. No stage tint, rail, or border. */
 .kb-board .kb-column[data-stage] .kb-card {
-  background-image:
-    linear-gradient(0deg, var(--kb-stage-soft), var(--kb-stage-soft)),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.022), rgba(0, 0, 0, 0.06));
-  border-color: color-mix(in srgb, var(--kb-stage) 22%, #2a313a);
-  box-shadow:
-    inset 2px 0 0 var(--kb-stage),
-    0 1px 2px rgba(0, 0, 0, 0.28);
   transition:
     transform 140ms ease,
     border-color 140ms ease,
@@ -125,32 +120,8 @@
 /* Hover lift skips the active card so its green frame/shadow is untouched. */
 .kb-board .kb-column[data-stage] .kb-card:hover:not([class~="kb-card-active"]) {
   transform: translateY(-1px);
-  border-color: color-mix(in srgb, var(--kb-stage) 48%, #3d444d);
-  box-shadow:
-    inset 2px 0 0 var(--kb-stage),
-    0 8px 20px rgba(0, 0, 0, 0.42),
-    0 0 0 1px var(--kb-stage-soft);
-}
-/* Active card: board.css green frame wins over the stage border, and the
- * inset stage rail stays so the column identity is not lost. */
-.kb-board .kb-column[data-stage] .kb-card[class~="kb-card-active"] {
-  border-color: rgba(63, 185, 80, 0.55);
-}
-.kb-board .kb-column[data-stage] .kb-card[class~="kb-card-active"]:hover {
-  border-color: rgba(63, 185, 80, 0.7);
-  box-shadow:
-    inset 2px 0 0 var(--kb-stage),
-    0 8px 20px rgba(0, 0, 0, 0.42),
-    0 0 0 1px rgba(63, 185, 80, 0.25);
-}
-/* Queued run: amber "waiting" tone from board.css outranks the stage border,
- * so a parked card is not misread as an ordinary one. Active and queued are
- * mutually exclusive, so the green rules above are unaffected. */
-.kb-board .kb-column[data-stage] .kb-card[class~="kb-card-queued"] {
-  border-color: rgba(210, 153, 34, 0.5);
-}
-.kb-board .kb-column[data-stage] .kb-card[class~="kb-card-queued"]:hover {
-  border-color: rgba(210, 153, 34, 0.7);
+  border-color: #3a434e;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
 }
 .kb-board .kb-column[data-stage] .kb-card-title {
   color: #e9f0f7;

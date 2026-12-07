@@ -22,6 +22,7 @@ from provider_test_helpers import ROOT  # noqa: E402  (sys.path bootstrap)
 
 STAGE_TONE = ROOT / "frontend" / "src" / "stageTone.ts"
 BOARD_THEME = ROOT / "frontend" / "src" / "styles" / "board-theme.css"
+BOARD_CSS = ROOT / "frontend" / "src" / "styles" / "board.css"
 BOARD_COLUMN = ROOT / "frontend" / "src" / "components" / "BoardColumn.tsx"
 LIST_VIEW = ROOT / "frontend" / "src" / "components" / "ListView.tsx"
 
@@ -258,26 +259,34 @@ class TestBoardThemeStylesheet(unittest.TestCase):
 
     def test_status_tones_survive_the_stage_layer(self) -> None:
         css = _read(BOARD_THEME)
-        self.assertIn(
-            '[class~="kb-card-active"]',
+        # Card tiles stay neutral in the stage layer: no stage rail, and no
+        # active border rule competing with board.css's single status accent.
+        self.assertNotIn(
+            "inset 2px 0 0 var(--kb-stage)",
             css,
-            "active cards must keep the board.css green frame on stage columns",
+            "cards must not carry a stage rail",
         )
-        self.assertRegex(
+        self.assertNotRegex(
             css,
-            r'\[class~="kb-card-active"\]\s*\{[^}]*border-color:\s*rgba\(63,\s*185,\s*80,\s*0\.55\)',
-            "non-hover active cards should restore the green border",
+            r'\[class~="kb-card-active"\]\s*\{[^}]*border-color',
+            "the theme layer must not override the active card border",
+        )
+        # The queued tone moved onto board.css itself.
+        board_css = _read(BOARD_CSS)
+        self.assertIn(
+            "border-color: rgba(210, 153, 34, 0.5);",
+            board_css,
+            "queued cards must keep the amber border in board.css",
+        )
+        self.assertIn(
+            "inset 3px 0 0 rgba(210, 153, 34, 0.75);",
+            board_css,
+            "queued cards must keep the amber inset rail in board.css",
         )
         self.assertIn(
             '.kb-board .kb-column[data-stage="done"] .kb-column-head h2',
             css,
             "Done keeps the approved green --kb-done title token",
-        )
-        self.assertIn(
-            '.kb-board .kb-column[data-stage] .kb-card[class~="kb-card-queued"] {\n'
-            "  border-color: rgba(210, 153, 34, 0.5);",
-            css,
-            "queued cards must keep the amber border above the stage theme",
         )
         self.assertIn(
             ".kb-board .kb-list-group[data-stage] "
