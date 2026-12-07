@@ -29,6 +29,11 @@ class _FakeBoard:
         self.posted: list[tuple[str, str]] = []
         self.user_comments: list[tuple[str, str]] = []
         self.added_labels: list[tuple[str, str, str]] = []
+        # Attachment ids the fake board considers inline-renderable images.
+        self.image_attachment_ids: set[str] = set()
+
+    def attachment_is_image(self, attachment_id: str) -> bool:
+        return attachment_id in self.image_attachment_ids
 
     def get_comments(self, task_id: str) -> list[Comment]:
         return self.comments
@@ -185,6 +190,153 @@ class TestReportApi(unittest.TestCase):
             ],
         )
         self.assertTrue(detail["still_open"])
+
+    def test_detail_adds_inline_to_native_image_urls(self):
+        self._save(
+            attachments=[
+                {
+                    "name": "shot",
+                    "url": "/api/kanban/attachment?id=a3",
+                    "is_image": True,
+                },
+                {
+                    "name": "diagram",
+                    "url": "/api/kanban/attachment?id=a4&download=1#frag",
+                    "is_image": True,
+                },
+            ]
+        )
+
+        attachments = reports.report_detail("t1", "c1")["attachments"]
+
+        self.assertEqual(
+            attachments[0]["url"], "/api/kanban/attachment?id=a3&inline=1"
+        )
+        self.assertTrue(attachments[0]["is_image"])
+        # Other query params and the fragment survive the inline rewrite.
+        self.assertEqual(
+            attachments[1]["url"],
+            "/api/kanban/attachment?id=a4&download=1&inline=1#frag",
+        )
+
+    def test_detail_recovers_extensionless_legacy_attachment_from_board(self):
+        self.board.image_attachment_ids.add("a5")
+        self._save(
+            attachments=[
+                {
+                    "name": "Belphegor icon - dark demon red (512px)",
+                    "url": "/api/kanban/attachment?id=a5",
+                    "is_image": False,
+                }
+            ]
+        )
+
+        attachment = reports.report_detail("t1", "c1")["attachments"][0]
+
+        self.assertTrue(attachment["is_image"])
+        self.assertEqual(
+            attachment["url"], "/api/kanban/attachment?id=a5&inline=1"
+        )
+        self.assertNotIn("mime", attachment)
+
+    def test_detail_keeps_native_non_image_without_inline(self):
+        self._save(
+            attachments=[
+                {
+                    "name": "notes",
+                    "url": "/api/kanban/attachment?id=a6",
+                    "is_image": False,
+                }
+            ]
+        )
+
+        attachment = reports.report_detail("t1", "c1")["attachments"][0]
+
+        self.assertFalse(attachment["is_image"])
+        self.assertEqual(attachment["url"], "/api/kanban/attachment?id=a6")
+        self.assertNotIn("inline", attachment["url"])
+
+    def test_detail_treats_generic_mime_as_no_evidence(self):
+        self.board.image_attachment_ids.add("a9")
+        self._save(
+            attachments=[
+                {
+                    "name": "screenshot",
+                    "url": "/api/kanban/attachment?id=a9",
+                    "is_image": False,
+                    "mime": "application/octet-stream",
+                },
+                {
+                    "name": "pic.png",
+                    "url": "/api/kanban/attachment?id=a10",
+                    "is_image": False,
+                    "mime": "application/octet-stream",
+                },
+            ]
+        )
+
+        attachments = reports.report_detail("t1", "c1")["attachments"]
+
+        # A generic MIME must not block the board probe for extensionless names.
+        self.assertTrue(attachments[0]["is_image"])
+        self.assertEqual(
+            attachments[0]["url"], "/api/kanban/attachment?id=a9&inline=1"
+        )
+        self.assertEqual(attachments[0]["mime"], "application/octet-stream")
+        # ... nor the display-name fallback.
+        self.assertTrue(attachments[1]["is_image"])
+        self.assertEqual(
+            attachments[1]["url"], "/api/kanban/attachment?id=a10&inline=1"
+        )
+
+    def test_detail_uses_raster_mime_and_never_inlines_external_urls(self):
+        self._save(
+            attachments=[
+                {
+                    "name": "screenshot",
+                    "url": "/api/kanban/attachment?id=a7",
+                    "mime": "image/png",
+                },
+                {
+                    "name": "external.png",
+                    "url": "https://example.com/files/external.png",
+                    "is_image": True,
+                },
+            ]
+        )
+
+        attachments = reports.report_detail("t1", "c1")["attachments"]
+
+        self.assertTrue(attachments[0]["is_image"])
+        self.assertEqual(attachments[0]["mime"], "image/png")
+        self.assertEqual(
+            attachments[0]["url"], "/api/kanban/attachment?id=a7&inline=1"
+        )
+        # External image URLs keep their exact value (no bridge inline param).
+        self.assertEqual(
+            attachments[1]["url"], "https://example.com/files/external.png"
+        )
+
+    def test_handle_report_click_normalizes_native_image_attachments(self):
+        self._save(
+            raw_markdown="## TL;DR\nDone.",
+            attachments=[
+                {
+                    "name": "Belphegor icon - dark demon red (512px)",
+                    "url": "/api/kanban/attachment?id=a8",
+                    "is_image": True,
+                }
+            ],
+        )
+        url = report.report_link("http://board", runtime.SECRET, "t1", "c1")
+        query = url.split("?", 1)[1]
+
+        status, page = reports.handle_report_click("GET", query)
+
+        self.assertEqual(status, 200)
+        self.assertIn("<img", page)
+        self.assertIn("inline=1", page)
+        self.assertNotIn("📎", page)
 
     def test_detail_marks_report_closed_when_a_newer_comment_exists(self):
         self._save()

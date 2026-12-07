@@ -556,6 +556,54 @@ class ReportUiTests(unittest.TestCase):
         self.assertIn("arch.png", html_page)
         self.assertIn("Recommended", html_page)
 
+    def test_report_page_honours_is_image_over_display_name_extension(self):
+        image_url = "/api/kanban/attachment?id=x&inline=1"
+        escaped_src = image_url.replace("&", "&amp;")
+        page = report.render_report_page(
+            {
+                "task_id": "t-img",
+                "title": "Attachment image",
+                "status": "DONE",
+                "raw_markdown": "Done.",
+                "questions": [],
+                "attachments": [
+                    {
+                        "name": "Belphegor icon - dark demon red (512px)",
+                        "is_image": True,
+                        "url": image_url,
+                    }
+                ],
+            },
+            card_url="http://localhost:3000/cards/t-img",
+            still_open=True,
+        )
+        self.assertIn("<img", page)
+        self.assertIn(f'src="{escaped_src}"', page)
+        self.assertIn("Belphegor icon - dark demon red (512px)", page)
+        self.assertNotIn("📎", page)
+
+    def test_report_page_renders_non_image_attachment_as_pill(self):
+        page = report.render_report_page(
+            {
+                "task_id": "t-file",
+                "title": "Attachment file",
+                "status": "DONE",
+                "raw_markdown": "Done.",
+                "questions": [],
+                "attachments": [
+                    {
+                        "name": "notes",
+                        "is_image": False,
+                        "url": "/api/kanban/attachment?id=y",
+                    }
+                ],
+            },
+            card_url="http://localhost:3000/cards/t-file",
+            still_open=True,
+        )
+        self.assertIn("📎", page)
+        self.assertNotIn("<img", page)
+
     def test_report_page_hints_when_needs_input_has_no_questions(self):
         page = report.render_report_page(
             {

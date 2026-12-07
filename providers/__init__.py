@@ -390,6 +390,10 @@ class BoardProvider(ABC):
         """
         return None
 
+    def attachment_is_image(self, attachment_id: str) -> bool | None:
+        """Return whether an attachment is an inline-safe image, or None when unsupported."""
+        return None
+
 
 class AgentProvider(ABC):
     """Abstract interface for an AI coding agent runtime (Agy, Claude Code, etc.)."""

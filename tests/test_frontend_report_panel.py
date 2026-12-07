@@ -121,6 +121,29 @@ class TestReportPanelSource(unittest.TestCase):
         for field in ("pr_links?", "pr_sync?", "followups?"):
             self.assertIn(field, source, f"types.ts is missing {field}")
 
+    def test_attachment_images_use_thumbnails_with_a_fallback(self) -> None:
+        source = REPORT_PANEL.read_text(encoding="utf-8")
+        normalized = _normalized(source)
+        for symbol in (
+            "attachmentThumbUrl",
+            "isImageAttachment",
+            "ReportAttachmentCard",
+        ):
+            self.assertIn(symbol, normalized, f"ReportPanel.tsx is missing {symbol}")
+        # Failed loads must fall back to the paperclip chip, not a broken <img>.
+        self.assertIn("onError", normalized)
+        self.assertIn("setFailed", normalized)
+        # A module-level component owns the hook; .map itself stays hook-free.
+        self.assertIn("functionReportAttachmentCard", normalized)
+
+    def test_board_css_caps_attachment_thumbnail_height(self) -> None:
+        css = _normalized(BOARD_CSS.read_text(encoding="utf-8"))
+        match = re.search(r"\.kb-report-attachmentimg\{([^}]*)\}", css)
+        self.assertIsNotNone(match, ".kb-report-attachment img rule is missing")
+        rule = match.group(1) if match else ""
+        self.assertIn("max-height:", rule)
+        self.assertIn("object-fit:contain", rule)
+
 
 class TestDrawerAuditButton(unittest.TestCase):
     """Audits are requested from the drawer, never by moving the card."""

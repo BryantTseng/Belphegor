@@ -724,7 +724,12 @@ def run_task(
                 if att:
                     uploaded_names.append(att.name)
                     uploaded_atts.append(
-                        {"name": att.name, "url": att.url, "is_image": att.is_image}
+                        {
+                            "name": att.name,
+                            "url": att.url,
+                            "is_image": att.is_image,
+                            "mime": att.mime_type,
+                        }
                     )
                     log.info("task %s: uploaded attachment %r (%s)", task_id, att.name, resolved)
             except Exception as e:

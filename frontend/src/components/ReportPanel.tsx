@@ -6,13 +6,14 @@ import type {
   ReportAction,
   ReportActionInput,
   ReportAnswer,
+  ReportAttachment,
   ReportQuestion,
 } from "../types";
 import { useEscape } from "../hooks";
 import { ErrorNotice, SafeHtml, Skeleton } from "./Shared";
 import { ImageLightbox } from "./ImageLightbox";
 import type { ImageLightboxTarget } from "./ImageLightbox";
-import { safeUrl } from "../utils";
+import { attachmentThumbUrl, isImageAttachment, safeUrl } from "../utils";
 
 interface Props {
   cardId: string;
@@ -30,6 +31,48 @@ const MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.mi
 /** Visuals inside the report body that open the in-place lightbox. */
 const ZOOM_SELECTOR =
   ".kb-markdown img, .kb-report-attachment img, .mermaid-wrap svg, .diagram-img";
+
+/**
+ * One saved report attachment. Raster images render as thumbnails served with
+ * `inline=1`; if the image fails to load, the card falls back to the paperclip
+ * chip so the attachment stays reachable. Unsafe URLs render as plain text.
+ */
+function ReportAttachmentCard({ attachment }: { attachment: ReportAttachment }) {
+  const [failed, setFailed] = useState(false);
+  const href = safeUrl(attachment.url);
+  const thumb = attachmentThumbUrl(attachment.url);
+  const name = attachment.name;
+
+  if (!href) {
+    return <span className="kb-report-attachment">{name}</span>;
+  }
+  if (isImageAttachment(attachment) && thumb && !failed) {
+    return (
+      <figure className="kb-report-attachment">
+        <a href={href} target="_blank" rel="noopener noreferrer">
+          <img
+            src={thumb}
+            alt={name}
+            loading="lazy"
+            decoding="async"
+            onError={() => setFailed(true)}
+          />
+        </a>
+        <figcaption>{name}</figcaption>
+      </figure>
+    );
+  }
+  return (
+    <a
+      className="kb-report-attachment kb-report-attachment-file"
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      📎 {name}
+    </a>
+  );
+}
 
 /** Display label for a saved PR link; falls back to repo/number, then the URL. */
 function prLinkLabel(link: PrLink): string {
@@ -357,40 +400,12 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                 <section className="kb-report-attachments">
                   <h3>Attachments &amp; Visuals</h3>
                   <div className="kb-report-attachment-grid">
-                    {(report.attachments ?? []).map((attachment) => {
-                      const href = safeUrl(attachment.url);
-                      const isImage =
-                        attachment.is_image ||
-                        /\.(?:png|jpe?g|gif|webp|svg)$/i.test(attachment.name);
-                      if (!href) {
-                        return (
-                          <span key={`${attachment.name}-${attachment.url}`} className="kb-report-attachment">
-                            {attachment.name}
-                          </span>
-                        );
-                      }
-                      if (isImage) {
-                        return (
-                          <figure key={`${attachment.name}-${href}`} className="kb-report-attachment">
-                            <a href={href} target="_blank" rel="noopener noreferrer">
-                              <img src={href} alt={attachment.name} loading="lazy" />
-                            </a>
-                            <figcaption>{attachment.name}</figcaption>
-                          </figure>
-                        );
-                      }
-                      return (
-                        <a
-                          key={`${attachment.name}-${href}`}
-                          className="kb-report-attachment kb-report-attachment-file"
-                          href={href}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          📎 {attachment.name}
-                        </a>
-                      );
-                    })}
+                    {(report.attachments ?? []).map((attachment) => (
+                      <ReportAttachmentCard
+                        key={`${attachment.name}-${attachment.url}`}
+                        attachment={attachment}
+                      />
+                    ))}
                   </div>
                 </section>
               ) : null}
