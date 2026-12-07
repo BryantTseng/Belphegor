@@ -75,6 +75,29 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+_RULE_RE = re.compile(r"(?P<selector>[^{}]+)\{(?P<body>[^{}]*)\}")
+
+
+def _canonical(text: str) -> str:
+    """Collapse whitespace and drop it around the property colon."""
+    collapsed = re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\s*:\s*", ":", collapsed)
+
+
+def _rule_body(css: str, selector: str) -> str:
+    """Return the canonical body of ``selector`` (empty when the rule is gone).
+
+    At-rule preludes (``@media (...) {``) are skipped naturally because their
+    block opens with a nested rule instead of a declaration.
+    """
+    wanted = _canonical(selector)
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    for match in _RULE_RE.finditer(css):
+        if _canonical(match.group("selector")) == wanted:
+            return _canonical(match.group("body"))
+    return ""
+
+
 def _alias_map(source: str) -> dict[str, str]:
     block = re.search(r"STAGE_BY_NAME[^=]*=\s*\{(?P<body>.*?)\n\};", source, re.S)
     if not block:
@@ -303,6 +326,107 @@ class TestBoardThemeStylesheet(unittest.TestCase):
             'translateY(-1px)',
             css,
             "card hover should keep its small lift (guarded by reduced-motion)",
+        )
+
+
+class TestQuietColumnChrome(unittest.TestCase):
+    """The approved restyle: one stage cue per column, aligned header controls."""
+
+    def test_theme_drops_the_stage_rail(self) -> None:
+        css = _read(BOARD_THEME)
+        self.assertNotRegex(
+            css,
+            r"\.kb-column\[data-stage\]\s*::?before\s*\{",
+            "board-theme.css must not draw the old 2px stage rail on the column",
+        )
+
+    def test_theme_draws_one_stage_dot_in_the_header(self) -> None:
+        body = _rule_body(
+            _read(BOARD_THEME),
+            ".kb-board .kb-column[data-stage] .kb-column-head h2::before",
+        )
+        self.assertIn("border-radius:50%", body, "the stage cue should be a round dot")
+        self.assertIn("width:7px", body, "the stage dot should stay small (7px)")
+        self.assertIn("height:7px", body, "the stage dot should stay small (7px)")
+        self.assertIn(
+            "background:var(--kb-stage)",
+            body,
+            "the stage dot must carry the per-stage hue",
+        )
+
+    def test_theme_keeps_the_done_header_override(self) -> None:
+        body = _rule_body(
+            _read(BOARD_THEME),
+            '.kb-board .kb-column[data-stage="done"] .kb-column-head',
+        )
+        self.assertIn(
+            "var(--kb-stage-done-soft)",
+            body,
+            "Done keeps the green complete header tint",
+        )
+
+    def test_columns_top_align_and_do_not_stretch(self) -> None:
+        body = _rule_body(_read(BOARD_CSS), ".kb-columns")
+        self.assertIn(
+            "align-items:flex-start",
+            body,
+            ".kb-columns must top-align lanes so tall lanes are not clamped",
+        )
+        self.assertNotIn(
+            "align-items:stretch",
+            body,
+            "stretching lanes to the scroller height clips tall columns",
+        )
+
+    def test_short_lanes_fill_the_board_height(self) -> None:
+        body = _rule_body(_read(BOARD_CSS), ".kb-column")
+        self.assertIn(
+            "min-height:100%",
+            body,
+            "short lanes should still fill the board's content height",
+        )
+
+    def test_empty_zone_stays_quiet(self) -> None:
+        body = _rule_body(
+            _read(BOARD_THEME),
+            ".kb-board .kb-column[data-stage] .kb-empty",
+        )
+        self.assertIn(
+            "background:transparent",
+            body,
+            "the empty drop zone should not add another stage tint",
+        )
+        self.assertIn("border:1px dashed", body, "the empty drop zone stays a dashed hint")
+        self.assertIn("--kb-stage) 22%", body, "the dashed hint keeps a faint stage tint")
+
+    def test_header_keeps_its_compact_dimensions(self) -> None:
+        body = _rule_body(_read(BOARD_CSS), ".kb-column-head")
+        self.assertIn("min-height:40px", body, "the column header keeps its 40px lane")
+        self.assertIn(
+            "border-radius:11px 11px 0 0",
+            body,
+            "the header radius follows the 11px column frame",
+        )
+        self.assertIn(
+            "padding-right:52px",
+            body,
+            "the header reserves room for the pinned \"+\" button",
+        )
+
+    def test_header_controls_share_one_24px_row(self) -> None:
+        css = _read(BOARD_CSS)
+        button = _rule_body(css, ".kb-column-head .kb-btn")
+        self.assertIn("font-family:inherit", button, "header buttons must inherit the UI font")
+        self.assertIn("height:24px", button, "header buttons must share the 24px control row")
+        count = _rule_body(css, ".kb-column-head .kb-count")
+        self.assertIn("height:24px", count, "the count pill must align with the 24px buttons")
+
+    def test_add_button_is_pinned_to_the_header_edge(self) -> None:
+        body = _rule_body(_read(BOARD_CSS), ".kb-column-head > .kb-btn:last-child")
+        self.assertIn(
+            "position:absolute",
+            body,
+            'the "+" button should be pinned out of the header flow',
         )
 
 
