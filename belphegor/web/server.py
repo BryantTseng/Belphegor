@@ -260,12 +260,20 @@ class Handler(BaseHTTPRequestHandler):
         if lowered in ("text/html", "application/xhtml+xml", "image/svg+xml"):
             safe_type = "application/octet-stream"
         disposition = "inline" if inline and lowered in _INLINE_RASTER_TYPES else "attachment"
-        safe_name = str(filename or "attachment").replace("\\", "\\\\").replace('"', '\\"')
-        safe_name = safe_name.replace("\r", "").replace("\n", "")
+        # Header values are latin-1 encoded by http.server, so non-ASCII names must
+        # never reach the raw header. Send an ASCII fallback plus the RFC 5987
+        # ``filename*`` form with the percent-encoded UTF-8 name (RFC 6266).
+        raw_name = str(filename or "attachment").replace("\r", "").replace("\n", "")
+        ascii_name = raw_name.encode("ascii", "replace").decode("ascii")
+        ascii_name = ascii_name.replace("\\", "\\\\").replace('"', '\\"')
+        encoded_name = urllib.parse.quote(raw_name, safe="")
         self.send_response(200)
         self.send_header("Content-Type", safe_type)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Content-Disposition", f'{disposition}; filename="{safe_name}"')
+        self.send_header(
+            "Content-Disposition",
+            f'{disposition}; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}',
+        )
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
