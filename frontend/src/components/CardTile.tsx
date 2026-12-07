@@ -10,8 +10,15 @@ import type {
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { Card, CardLabel } from "../types";
-import { activeFlagLabel, cardDescriptionText, cardRef, isActiveHighLevel, isQueued } from "../utils";
-import { LabelChip } from "./Shared";
+import {
+  activeFlagLabel,
+  cardAttachmentCount,
+  cardDescriptionText,
+  cardRef,
+  isActiveHighLevel,
+  isQueued,
+} from "../utils";
+import { ChecklistIcon, CommentIcon, LabelChip, PaperclipIcon } from "./Shared";
 
 const SYNTHETIC_LABEL_RE = /^(model|session|access):/i;
 
@@ -98,6 +105,7 @@ export function CardTileView({
   const activeFlag = activeFlagLabel(card.active ?? null);
   const ref = cardRef(card);
   const description = cardDescriptionText(card.description);
+  const attachmentCount = cardAttachmentCount(card.description);
   const sessionTail = card.session_id ? card.session_id.slice(-8) : null;
   // The drag overlay always shows the full card; only real tiles collapse.
   const collapsed = !overlay && Boolean(collapsedProp);
@@ -196,13 +204,30 @@ export function CardTileView({
         </>
       ) : (
         <>
-          <div className="kb-card-top">
-            <div className="kb-card-labels">
-              {labels.map((label) => (
-                <LabelChip key={label.id} label={label} />
-              ))}
-            </div>
-            <div className="kb-card-indicators">
+          <div className="kb-card-head">
+            <span className="kb-card-title" title={card.title}>
+              {card.title}
+            </span>
+            {!overlay && onToggleCollapse ? (
+              <button
+                type="button"
+                className="kb-card-collapse"
+                aria-expanded={true}
+                aria-label="Collapse card"
+                title="Collapse card"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onToggleCollapse();
+                }}
+                onPointerDown={(event) => event.stopPropagation()}
+              >
+                <ChevronIcon collapsed={false} />
+              </button>
+            ) : null}
+          </div>
+
+          {active || queued ? (
+            <div className="kb-card-state">
               {active ? (
                 <span className="kb-live-pill" title={activeFlag.title}>
                   <span className="kb-spinner" aria-hidden="true" />
@@ -217,33 +242,35 @@ export function CardTileView({
               <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
                 #{ref}
               </span>
-              {!overlay && onToggleCollapse ? (
-                <button
-                  type="button"
-                  className="kb-card-collapse"
-                  aria-expanded={true}
-                  aria-label="Collapse card"
-                  title="Collapse card"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onToggleCollapse();
-                  }}
-                  onPointerDown={(event) => event.stopPropagation()}
-                >
-                  <ChevronIcon collapsed={false} />
-                </button>
-              ) : null}
             </div>
-          </div>
+          ) : null}
 
-          <span className="kb-card-title" title={card.title}>
-            {card.title}
-          </span>
+          {description ? (
+            <p className="kb-card-description" title={description}>
+              {description}
+            </p>
+          ) : null}
+
+          {labels.length ? (
+            <div className="kb-card-labels">
+              {labels.map((label) => (
+                <LabelChip key={label.id} label={label} variant="tag" />
+              ))}
+            </div>
+          ) : null}
 
           <div className="kb-card-foot">
+            {attachmentCount > 0 ? (
+              <span
+                className="kb-card-meta"
+                title={`${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"}`}
+              >
+                <PaperclipIcon /> {attachmentCount}
+              </span>
+            ) : null}
             {checklistTotal != null ? (
               <span className="kb-card-meta" title="Checklist items">
-                ☑ {checklistDone != null ? `${checklistDone}/` : ""}
+                <ChecklistIcon /> {checklistDone != null ? `${checklistDone}/` : ""}
                 {checklistTotal}
               </span>
             ) : null}
@@ -251,7 +278,7 @@ export function CardTileView({
               className="kb-card-meta"
               title={`${commentCount} comment${commentCount === 1 ? "" : "s"}`}
             >
-              💬 {commentCount}
+              <CommentIcon /> {commentCount}
             </span>
             {sessionTail ? (
               <span className="kb-card-meta kb-card-session kb-mono" title={card.session_id ?? undefined}>
@@ -264,14 +291,13 @@ export function CardTileView({
                 {card.branch}
               </span>
             ) : null}
+            {!(active || queued) ? (
+              <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
+                #{ref}
+              </span>
+            ) : null}
             {dragHandle}
           </div>
-
-          {description ? (
-            <p className="kb-card-description" title={description}>
-              {description}
-            </p>
-          ) : null}
         </>
       )}
     </article>

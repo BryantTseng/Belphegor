@@ -29,13 +29,13 @@ class TestTileDescription(unittest.TestCase):
         source = CARD_TILE.read_text(encoding="utf-8")
         self.assertIn("cardDescriptionText(card.description)", source)
 
-    def test_tile_description_renders_below_the_footer(self) -> None:
+    def test_tile_description_renders_above_the_footer(self) -> None:
         source = CARD_TILE.read_text(encoding="utf-8")
         self.assertIn('<p className="kb-card-description"', source)
         self.assertLess(
-            source.index("kb-card-foot"),
             source.index("kb-card-description"),
-            "the description block must come after the label/session footer",
+            source.index("kb-card-foot"),
+            "the description block must come before the label/metric footer",
         )
 
     def test_drawer_details_tab_edits_the_description(self) -> None:

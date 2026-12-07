@@ -489,10 +489,38 @@ function protectCode(text: string): { text: string; restore: (value: string) => 
   return { text: protectedText, restore };
 }
 
+// Attachment markup the uploader writes: an inline image (`inline=1`) or a
+// download link. Both are removed from the card face so filenames never leak;
+// the tile shows an attachment badge instead.
+const ATTACHMENT_IMAGE_MD_RE = /!\[[^\]]*\]\(\/api\/kanban\/attachment\?[^)]*\)/g;
+const ATTACHMENT_LINK_MD_RE = /\[[^\]]*\]\(\/api\/kanban\/attachment\?[^)]*\)/g;
+// Any `/api/kanban/attachment?id=<id>` URL, with or without `&inline=1`.
+const ATTACHMENT_ID_RE = /\/api\/kanban\/attachment\?id=([^&)\s"'<>]+)/g;
+
+/**
+ * Count the distinct attachments a description references, so a tile can show
+ * a count badge without rendering filenames. Ids stay percent-encoded on
+ * purpose: two spellings of the same id are two distinct strings here.
+ */
+export function cardAttachmentCount(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const text = raw.replace(/\r\n?/g, "\n");
+  if (!text.trim()) return 0;
+  // Ignore attachment URLs inside fenced/inline code, matching the card face:
+  // protectCode swaps code bodies for opaque tokens before we scan for ids.
+  const ids = new Set<string>();
+  for (const match of protectCode(text).text.matchAll(ATTACHMENT_ID_RE)) {
+    const id = match[1];
+    if (id) ids.add(id);
+  }
+  return ids.size;
+}
+
 /**
  * Flatten a card's Markdown description into the plain text shown on a tile.
  * Strips hidden session tags and light Markdown syntax so the card face reads
  * naturally, while leaving code, identifiers, paths, URLs and globs verbatim.
+ * Attachment markup is dropped entirely (never its filename).
  * Returns "" for missing/blank descriptions.
  */
 export function cardDescriptionText(raw: string | null | undefined): string {
@@ -504,6 +532,14 @@ export function cardDescriptionText(raw: string | null | undefined): string {
   text = text.replace(SESSION_TAG_RE, "");
   const code = protectCode(text);
   text = code.text;
+  // Attachment images and links vanish before the generic passes below, which
+  // would otherwise leave their alt text / label (the filename) behind.
+  text = text.replace(ATTACHMENT_IMAGE_MD_RE, "");
+  text = text.replace(ATTACHMENT_LINK_MD_RE, "");
+  // Removing an attachment can strand spaces and blank lines; tidy them up.
+  text = text.replace(/[ \t]+$/gm, "");
+  text = text.replace(/\n{3,}/g, "\n\n");
+  text = text.trim();
   // Images resolve to their alt text (or disappear when there is none).
   text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
   // Links resolve to their label.
