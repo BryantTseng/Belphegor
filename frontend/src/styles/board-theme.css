@@ -63,38 +63,40 @@
 }
 
 /* Columns ---------------------------------------------------------------- */
-.kb-board .kb-column[data-stage] {
-  position: relative;
-  border-color: color-mix(in srgb, var(--kb-stage) 26%, var(--border));
-}
-/* 2px stage rail across the top; drawn above the sticky header. */
-.kb-board .kb-column[data-stage]::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto;
-  z-index: 3;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--kb-stage);
-  pointer-events: none;
-}
+/* Quiet columns: the frame, header and count stay neutral so the stage dot
+ * (and board.css status flags) carry the only hue. */
 .kb-board .kb-column[data-stage] .kb-column-head {
-  background:
-    linear-gradient(0deg, var(--kb-stage-soft), var(--kb-stage-soft)),
-    var(--card);
-  border-bottom-color: color-mix(in srgb, var(--kb-stage) 30%, var(--border));
+  background: var(--card);
 }
 .kb-board .kb-column[data-stage] .kb-column-head h2 {
-  color: color-mix(in srgb, var(--kb-stage) 55%, var(--muted));
+  color: var(--muted);
 }
-/* Done keeps the green complete title token (board.css `.kb-column-done`). */
+/* 7px stage dot, matching the list-view group dot below. */
+.kb-board .kb-column[data-stage] .kb-column-head h2::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--kb-stage);
+  box-shadow: 0 0 0 2px var(--kb-stage-soft);
+  vertical-align: 1px;
+}
+/* Done keeps its green complete header tint and title token (board.css). */
+.kb-board .kb-column[data-stage="done"] .kb-column-head {
+  background:
+    linear-gradient(0deg, var(--kb-stage-done-soft), var(--kb-stage-done-soft)),
+    var(--card);
+  border-bottom-color: color-mix(in srgb, var(--kb-stage-done) 30%, var(--border));
+}
 .kb-board .kb-column[data-stage="done"] .kb-column-head h2 {
   color: var(--kb-done);
 }
 .kb-board .kb-column[data-stage] .kb-count {
-  color: var(--kb-stage);
-  border-color: color-mix(in srgb, var(--kb-stage) 38%, transparent);
-  background: var(--kb-stage-soft);
+  color: var(--muted);
+  border-color: var(--border);
+  background: var(--input);
 }
 /* Drop target stays the loudest state: existing accent frame wins. */
 .kb-board .kb-column[data-stage].kb-column-over {
@@ -239,9 +241,9 @@
 
 /* Empty states ----------------------------------------------------------- */
 .kb-board .kb-column[data-stage] .kb-empty {
-  border-color: color-mix(in srgb, var(--kb-stage) 30%, var(--border));
-  background: var(--kb-stage-soft);
-  color: color-mix(in srgb, var(--kb-stage) 35%, var(--muted));
+  border: 1px dashed color-mix(in srgb, var(--kb-stage) 22%, var(--border));
+  background: transparent;
+  color: var(--muted);
 }
 
 /* Motion ----------------------------------------------------------------- */

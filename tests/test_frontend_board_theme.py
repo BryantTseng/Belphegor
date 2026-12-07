@@ -22,6 +22,7 @@ from provider_test_helpers import ROOT  # noqa: E402  (sys.path bootstrap)
 
 STAGE_TONE = ROOT / "frontend" / "src" / "stageTone.ts"
 BOARD_THEME = ROOT / "frontend" / "src" / "styles" / "board-theme.css"
+BOARD_CSS = ROOT / "frontend" / "src" / "styles" / "board.css"
 BOARD_COLUMN = ROOT / "frontend" / "src" / "components" / "BoardColumn.tsx"
 LIST_VIEW = ROOT / "frontend" / "src" / "components" / "ListView.tsx"
 
@@ -72,6 +73,29 @@ _ALIAS_RE = re.compile(
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
+
+
+_RULE_RE = re.compile(r"(?P<selector>[^{}]+)\{(?P<body>[^{}]*)\}")
+
+
+def _canonical(text: str) -> str:
+    """Collapse whitespace and drop it around the property colon."""
+    collapsed = re.sub(r"\s+", " ", text).strip()
+    return re.sub(r"\s*:\s*", ":", collapsed)
+
+
+def _rule_body(css: str, selector: str) -> str:
+    """Return the canonical body of ``selector`` (empty when the rule is gone).
+
+    At-rule preludes (``@media (...) {``) are skipped naturally because their
+    block opens with a nested rule instead of a declaration.
+    """
+    wanted = _canonical(selector)
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    for match in _RULE_RE.finditer(css):
+        if _canonical(match.group("selector")) == wanted:
+            return _canonical(match.group("body"))
+    return ""
 
 
 def _alias_map(source: str) -> dict[str, str]:
@@ -294,6 +318,67 @@ class TestBoardThemeStylesheet(unittest.TestCase):
             'translateY(-1px)',
             css,
             "card hover should keep its small lift (guarded by reduced-motion)",
+        )
+
+
+class TestQuietColumnChrome(unittest.TestCase):
+    """The approved restyle: one stage cue per column, aligned header controls."""
+
+    def test_theme_drops_the_stage_rail(self) -> None:
+        css = _read(BOARD_THEME)
+        self.assertNotRegex(
+            css,
+            r"\.kb-column\[data-stage\]\s*::?before\s*\{",
+            "board-theme.css must not draw the old 2px stage rail on the column",
+        )
+
+    def test_theme_draws_one_stage_dot_in_the_header(self) -> None:
+        body = _rule_body(
+            _read(BOARD_THEME),
+            ".kb-board .kb-column[data-stage] .kb-column-head h2::before",
+        )
+        self.assertIn("border-radius:50%", body, "the stage cue should be a round dot")
+        self.assertIn("width:7px", body, "the stage dot should stay small (7px)")
+        self.assertIn("height:7px", body, "the stage dot should stay small (7px)")
+        self.assertIn(
+            "background:var(--kb-stage)",
+            body,
+            "the stage dot must carry the per-stage hue",
+        )
+
+    def test_theme_keeps_the_done_header_override(self) -> None:
+        body = _rule_body(
+            _read(BOARD_THEME),
+            '.kb-board .kb-column[data-stage="done"] .kb-column-head',
+        )
+        self.assertIn(
+            "var(--kb-stage-done-soft)",
+            body,
+            "Done keeps the green complete header tint",
+        )
+
+    def test_columns_stretch_to_one_row_height(self) -> None:
+        body = _rule_body(_read(BOARD_CSS), ".kb-columns")
+        self.assertIn(
+            "align-items:stretch",
+            body,
+            ".kb-columns should stretch every lane to the shared row height",
+        )
+
+    def test_header_controls_share_one_24px_row(self) -> None:
+        css = _read(BOARD_CSS)
+        button = _rule_body(css, ".kb-column-head .kb-btn")
+        self.assertIn("font-family:inherit", button, "header buttons must inherit the UI font")
+        self.assertIn("height:24px", button, "header buttons must share the 24px control row")
+        count = _rule_body(css, ".kb-column-head .kb-count")
+        self.assertIn("height:24px", count, "the count pill must align with the 24px buttons")
+
+    def test_add_button_is_pinned_to_the_header_edge(self) -> None:
+        body = _rule_body(_read(BOARD_CSS), ".kb-column-head > .kb-btn:last-child")
+        self.assertIn(
+            "position:absolute",
+            body,
+            'the "+" button should be pinned out of the header flow',
         )
 
 

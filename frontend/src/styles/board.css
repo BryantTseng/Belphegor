@@ -697,7 +697,7 @@ body[data-page="kanban"] #board-root {
 .kb-columns {
   display: flex;
   gap: 12px;
-  align-items: flex-start;
+  align-items: stretch;
   overflow: auto;
   flex: 1 1 auto;
   min-height: 0;
@@ -721,10 +721,6 @@ body[data-page="kanban"] #board-root {
   flex-direction: column;
   min-height: 180px;
 }
-.kb-column-over {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
 .kb-column-head {
   position: sticky;
   top: 0;
@@ -732,10 +728,12 @@ body[data-page="kanban"] #board-root {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 10px 12px;
+  padding: 8px 12px;
+  padding-right: 52px;
+  min-height: 40px;
   border-bottom: 1px solid var(--border);
   background: var(--card);
-  border-radius: 12px 12px 0 0;
+  border-radius: 11px 11px 0 0;
 }
 .kb-column-head h2 {
   font-size: 0.74rem;
@@ -748,6 +746,37 @@ body[data-page="kanban"] #board-root {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Header controls share one compact 24px row; inherit the UI font so the "+"
+ * does not fall back to Arial. Scoped to the column header only. */
+.kb-column-head .kb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border-radius: 7px;
+  line-height: 1;
+  font-family: inherit;
+}
+/* Pin the "+" (always the last child) to the header's right edge. */
+.kb-column-head > .kb-btn:last-child {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.kb-column-head .kb-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  min-width: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  line-height: 1;
+  font-size: 0.7rem;
 }
 /* Done column reads as complete: green frame/heading, not the old blue. */
 .kb-column-done {
@@ -1002,7 +1031,7 @@ body[data-page="kanban"] #board-root {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 4px 6px;
+  padding: 0 4px;
   line-height: 1;
 }
 /* Chevron points right when collapsed, down when expanded. */
