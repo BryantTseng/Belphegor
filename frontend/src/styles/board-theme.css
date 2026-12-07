@@ -5,10 +5,12 @@
  * status accent lives in board.css), and the list view keeps the stage
  * identity.
  *
- * Palette rules: one hue per stage, tint washes at 6-10% alpha, AA-contrast
- * text, no neon. Interaction states from board.css (live/active indicators,
- * drop targets, run flags) stay authoritative; where a more specific stage
- * selector could win, this file restores the existing treatment explicitly.
+ * Palette rules: one hue per stage, AA-contrast text, no neon. The `-soft`
+ * washes keep 6-10% alpha; chrome accents use restrained color-mix percentages
+ * (border 26%, header underline 30%, count border 38%, title 55%).
+ * Interaction states from board.css (live/active indicators, drop targets, run
+ * flags) stay authoritative; where a more specific stage selector could win,
+ * this file restores the existing treatment explicitly.
  */
 
 /* Stage tokens ----------------------------------------------------------- */
@@ -64,13 +66,22 @@
 }
 
 /* Columns ---------------------------------------------------------------- */
-/* Quiet columns: the frame, header and count stay neutral so the stage dot
- * (and board.css status flags) carry the only hue. */
+/* Restored stage wash: the frame border, header tint, title and count carry
+ * the stage hue, and the 7px header dot stays for list-view parity. Cards stay
+ * neutral and the empty drop zone stays quiet so the hue never fights a status
+ * flag from board.css. */
+.kb-board .kb-column[data-stage] {
+  position: relative;
+  border-color: color-mix(in srgb, var(--kb-stage) 26%, var(--border));
+}
 .kb-board .kb-column[data-stage] .kb-column-head {
-  background: var(--card);
+  background:
+    linear-gradient(0deg, var(--kb-stage-soft), var(--kb-stage-soft)),
+    var(--card);
+  border-bottom-color: color-mix(in srgb, var(--kb-stage) 30%, var(--border));
 }
 .kb-board .kb-column[data-stage] .kb-column-head h2 {
-  color: var(--muted);
+  color: color-mix(in srgb, var(--kb-stage) 55%, var(--muted));
 }
 /* 7px stage dot, matching the list-view group dot below. */
 .kb-board .kb-column[data-stage] .kb-column-head h2::before {
@@ -84,7 +95,13 @@
   box-shadow: 0 0 0 2px var(--kb-stage-soft);
   vertical-align: 1px;
 }
-/* Done keeps its green complete header tint and title token (board.css). */
+.kb-board .kb-column[data-stage] .kb-count {
+  color: var(--kb-stage);
+  border-color: color-mix(in srgb, var(--kb-stage) 38%, transparent);
+  background: var(--kb-stage-soft);
+}
+/* Done keeps its green complete header tint and title token (board.css),
+ * declared after the generic stage rules so it wins. */
 .kb-board .kb-column[data-stage="done"] .kb-column-head {
   background:
     linear-gradient(0deg, var(--kb-stage-done-soft), var(--kb-stage-done-soft)),
@@ -93,11 +110,6 @@
 }
 .kb-board .kb-column[data-stage="done"] .kb-column-head h2 {
   color: var(--kb-done);
-}
-.kb-board .kb-column[data-stage] .kb-count {
-  color: var(--muted);
-  border-color: var(--border);
-  background: var(--input);
 }
 /* Drop target stays the loudest state: existing accent frame wins. */
 .kb-board .kb-column[data-stage].kb-column-over {
