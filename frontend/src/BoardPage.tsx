@@ -878,7 +878,12 @@ export function BoardPage() {
           onClearAll={clearAllFilters}
         />
 
-        <DashboardStrip stats={stats} columnCount={columns.length} />
+        {/* Stats are derived from the board payload: render the strip only
+         * once that payload exists, so an error/loading screen never claims
+         * "0 cards" above the real message. */}
+        {board && !boardQuery.isError ? (
+          <DashboardStrip stats={stats} columnCount={columns.length} />
+        ) : null}
 
         {showUpdateBanner ? (
           <UpdateBanner onReload={reloadForNewBuild} onDismiss={dismissBuildBanner} />

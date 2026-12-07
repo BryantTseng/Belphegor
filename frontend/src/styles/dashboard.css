@@ -343,8 +343,21 @@ body[data-page="kanban"] {
     color: #04120c;
     box-shadow: 0 4px 12px rgba(16, 185, 129, 0.25);
   }
+  /* Keep the rail label in the accessibility tree: hiding it with
+   * `display: none` collapsed each button's accessible name down to its
+   * count number. Clip it instead, so the name survives for screen readers
+   * and the compact icon rail still shows only the avatar + count. */
   .kb-board .kb-rail .kb-board-name {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+    flex: 0 0 auto;
   }
   .kb-board .kb-rail .kb-board-state {
     position: absolute;
@@ -413,8 +426,11 @@ body[data-page="kanban"] .kb-palette-item-active {
   }
 }
 /* Short viewports: the board itself is the priority, so the KPI strip folds
- * away instead of squeezing the lanes. */
-@media (max-height: 820px) {
+ * away instead of squeezing the lanes. The cutoff sits below the height of a
+ * common 1366x768 laptop viewport (~660-720px of usable document height), so
+ * the strip stays visible on those screens; closing the drawer/hero padding
+ * keeps the lanes usable rather than relying on hiding the KPI. */
+@media (max-height: 700px) {
   .kb-board .kb-kpi {
     display: none;
   }
