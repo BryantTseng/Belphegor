@@ -18,8 +18,34 @@ test("markdown links flatten to their label", () => {
   assert.equal(cardDescriptionText("See [the docs](https://example.com/docs) first"), "See the docs first");
 });
 
-test("markdown images flatten to their alt text", () => {
-  assert.equal(cardDescriptionText("![screenshot](/api/kanban/attachment?id=1)"), "screenshot");
+test("attachment markdown is removed from the card face", () => {
+  assert.equal(cardDescriptionText("![screenshot](/api/kanban/attachment?id=1)"), "");
+  assert.equal(cardDescriptionText("[notes.pdf](/api/kanban/attachment?id=2)"), "");
+  assert.equal(
+    cardDescriptionText(
+      "Fix the tile\n\n![shot](/api/kanban/attachment?id=3&inline=1)\n[notes.pdf](/api/kanban/attachment?id=4)",
+    ),
+    "Fix the tile",
+  );
+  assert.equal(
+    cardDescriptionText("![a](/api/kanban/attachment?id=5)\n\n[b](/api/kanban/attachment?id=6)"),
+    "",
+  );
+});
+
+test("non-attachment images still flatten to their alt text", () => {
+  assert.equal(cardDescriptionText("![diagram](https://example.com/x.png)"), "diagram");
+});
+
+test("mixed text around an attachment keeps the text and drops the filename", () => {
+  assert.equal(
+    cardDescriptionText("See the screenshot ![screenshot](/api/kanban/attachment?id=7)"),
+    "See the screenshot",
+  );
+  assert.equal(
+    cardDescriptionText("![screenshot](/api/kanban/attachment?id=8)\nShip the tile"),
+    "Ship the tile",
+  );
 });
 
 test("bold, inline code and headings are flattened", () => {
