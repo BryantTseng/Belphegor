@@ -294,6 +294,11 @@ class TestBoardThemeStylesheet(unittest.TestCase):
             r'\[class~="kb-card-active"\]\s*\{[^}]*border-color',
             "the theme layer must not override the active card border",
         )
+        self.assertNotRegex(
+            css,
+            r"\.kb-column\[data-stage\]\s+\.kb-card\s*\{[^}]*background(?:-image)?\s*:[^}]*--kb-stage",
+            "the stage layer must not tint card surfaces (cards stay neutral)",
+        )
         # The queued tone moved onto board.css itself.
         board_css = _read(BOARD_CSS)
         self.assertIn(
@@ -329,15 +334,81 @@ class TestBoardThemeStylesheet(unittest.TestCase):
         )
 
 
-class TestQuietColumnChrome(unittest.TestCase):
-    """The approved restyle: one stage cue per column, aligned header controls."""
+class TestStageColoredColumns(unittest.TestCase):
+    """The approved stage wash: column chrome carries the hue, cards stay neutral."""
 
     def test_theme_drops_the_stage_rail(self) -> None:
         css = _read(BOARD_THEME)
         self.assertNotRegex(
             css,
             r"\.kb-column\[data-stage\]\s*::?before\s*\{",
-            "board-theme.css must not draw the old 2px stage rail on the column",
+            "the approved design keeps only the 7px dot: no 2px column rail",
+        )
+
+    def test_theme_tints_the_column_frame(self) -> None:
+        body = _rule_body(_read(BOARD_THEME), ".kb-board .kb-column[data-stage]")
+        self.assertIn(
+            "color-mix(in srgb, var(--kb-stage) 26%, var(--border))",
+            body,
+            "the column frame border must carry the stage hue",
+        )
+
+    def test_theme_washes_the_header_with_the_stage_tint(self) -> None:
+        body = _rule_body(
+            _read(BOARD_THEME),
+            ".kb-board .kb-column[data-stage] .kb-column-head",
+        )
+        self.assertIn(
+            "var(--kb-stage-soft)",
+            body,
+            "the header keeps its restrained stage wash",
+        )
+        self.assertIn(
+            "color-mix(in srgb, var(--kb-stage) 30%, var(--border))",
+            body,
+            "the header's bottom border carries a 30% stage mix",
+        )
+
+    def test_theme_tints_the_header_title(self) -> None:
+        body = _rule_body(
+            _read(BOARD_THEME),
+            ".kb-board .kb-column[data-stage] .kb-column-head h2",
+        )
+        self.assertIn(
+            "color-mix(in srgb, var(--kb-stage) 55%, var(--muted))",
+            body,
+            "the header title mixes 55% of the stage hue into the muted ink",
+        )
+
+    def test_theme_tints_the_count_badge(self) -> None:
+        body = _rule_body(
+            _read(BOARD_THEME),
+            ".kb-board .kb-column[data-stage] .kb-count",
+        )
+        self.assertIn("color:var(--kb-stage)", body, "the count inherits the stage hue")
+        self.assertIn(
+            "background:var(--kb-stage-soft)",
+            body,
+            "the count sits on the restrained stage tint",
+        )
+        self.assertIn(
+            "color-mix(in srgb, var(--kb-stage) 38%, transparent)",
+            body,
+            "the count border carries the 38% stage mix",
+        )
+
+    def test_cards_stay_neutral(self) -> None:
+        css = _read(BOARD_THEME)
+        card_rule = _rule_body(css, ".kb-board .kb-column[data-stage] .kb-card")
+        self.assertNotIn(
+            "--kb-stage",
+            card_rule,
+            "cards must not pick up the column stage tint or a stage border/rail",
+        )
+        self.assertNotIn(
+            "inset 2px 0 0 var(--kb-stage)",
+            css,
+            "cards must not carry a stage rail",
         )
 
     def test_theme_draws_one_stage_dot_in_the_header(self) -> None:
