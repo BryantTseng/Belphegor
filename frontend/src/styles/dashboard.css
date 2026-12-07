@@ -381,6 +381,31 @@ body[data-page="kanban"] {
   }
 }
 
+/* Viewport containment --------------------------------------------------- */
+/* The console shell centres `.wrap` as a grid with an implicit `auto` column.
+ * That column's min-content floor came from the header (the version pill is
+ * one unbreakable token), so a 390px viewport overflowed by a few pixels and
+ * clipped the header/main right padding. Pin the single column to a
+ * shrinkable track and let the header's inline items wrap instead of forcing
+ * a minimum width. Kanban-scoped: other console pages keep their shell. */
+body[data-page="kanban"] .wrap {
+  grid-template-columns: minmax(0, 1fr);
+}
+body[data-page="kanban"] .wrap > header,
+body[data-page="kanban"] .wrap > header .header-main,
+body[data-page="kanban"] main {
+  min-width: 0;
+}
+body[data-page="kanban"] .wrap > header h1 {
+  flex-wrap: wrap;
+}
+body[data-page="kanban"] #version-pill {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Portal surfaces: retint via tokens only, no layout changes. */
 body[data-page="kanban"] .kb-drawer {
   background: var(--kb-surface);
@@ -402,15 +427,21 @@ body[data-page="kanban"] .kb-palette-item-active {
   }
 }
 @media (max-width: 720px) {
+  /* Two rows of two tiles: every KPI stays visible without horizontal
+   * scrolling, and no label is cut mid-word by a 78%-wide flex card. */
   .kb-board .kb-kpi {
-    display: flex;
-    gap: 10px;
-    overflow-x: auto;
-    padding-bottom: 2px;
-    scrollbar-width: thin;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
   }
   .kb-board .kb-kpi-card {
-    flex: 0 0 78%;
+    padding: 10px 11px 11px;
+  }
+  .kb-board .kb-kpi-label {
+    font-size: 10px;
+    letter-spacing: 0.06em;
+  }
+  .kb-board .kb-kpi-value {
+    font-size: 22px;
   }
   .kb-board .kb-hero {
     align-items: flex-start;
@@ -423,6 +454,26 @@ body[data-page="kanban"] .kb-palette-item-active {
   }
   .kb-board .kb-hero-pill {
     padding-bottom: 0;
+  }
+  /* Compact console header: same links, tighter chrome, so the board keeps
+   * the vertical space on small phones. Nav stays visible. */
+  body[data-page="kanban"] .wrap > header {
+    padding: 8px 12px;
+  }
+  body[data-page="kanban"] .wrap > header h1 {
+    gap: 8px;
+    font-size: 1.05rem;
+  }
+  body[data-page="kanban"] .wrap > header .pill {
+    padding: 2px 8px;
+    font-size: 0.72rem;
+  }
+  body[data-page="kanban"] .wrap > header .nav {
+    gap: 4px;
+    margin-top: 8px;
+  }
+  body[data-page="kanban"] .wrap > header .nav a {
+    padding: 3px 8px;
   }
 }
 /* Short viewports: the board itself is the priority, so the KPI strip folds
