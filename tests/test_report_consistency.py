@@ -55,7 +55,7 @@ class PlankaSummaryTests(unittest.TestCase):
 
         lines = out.splitlines()
         # Plain-text header (not a link); blank line separates it from previews.
-        self.assertEqual(lines[0], "📊 **Report ready — 2 questions**")
+        self.assertEqual(lines[0], "### 📊 Report ready — 2 questions")
         self.assertEqual(lines[1], "")
         self.assertIn("- 1. Question number 1?", out)
         self.assertIn("- 2. Question number 2?", out)
@@ -73,7 +73,7 @@ class PlankaSummaryTests(unittest.TestCase):
     def test_questions_branch_uses_singular_noun(self):
         out = format_board_summary("short reply", _questions(1), "http://r/12", "NEEDS_INPUT")
         self.assertEqual(
-            out.splitlines()[0], "📊 **Report ready — 1 question**"
+            out.splitlines()[0], "### 📊 Report ready — 1 question"
         )
         self.assertIn("[📝 Answer 1 question](http://r/12)", out)
         self.assertNotIn("1 questions", out)
@@ -101,7 +101,7 @@ class PlankaSummaryTests(unittest.TestCase):
         out = format_board_summary(_long_reply(), [], "http://r/5", "DONE")
         self.assertEqual(
             out,
-            "✅ **DONE — full report ready for review**\n\n"
+            "### ✅ DONE — full report ready for review\n\n"
             "[📊 Open report](http://r/5)",
         )
         # No TL;DR prose is inlined; detail lives in the report.
@@ -112,7 +112,7 @@ class PlankaSummaryTests(unittest.TestCase):
         out = format_board_summary(_long_reply(), [], "http://r/6", "NEEDS_INPUT")
         self.assertEqual(
             out,
-            "📄 **Report ready**\n\n[📊 Open report](http://r/6)",
+            "### 📄 Report ready\n\n[📊 Open report](http://r/6)",
         )
         self.assertNotIn("Review Actions", out)
         self.assertNotIn("Ship the guarded change.", out)
