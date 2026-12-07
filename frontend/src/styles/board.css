@@ -51,7 +51,7 @@ body[data-page="kanban"] #board-root {
 /* Same element doubles as the board grid (`.kb-board`): one full-height row so
  * the sidebar and main column stretch instead of sizing to their content. */
 .kb-shell {
-  grid-template-columns: 238px minmax(0, 1fr);
+  grid-template-columns: 76px minmax(0, 1fr);
   gap: 14px;
   align-items: stretch;
   height: 100%;

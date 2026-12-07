@@ -6,6 +6,8 @@ interface Props {
   boardName?: string;
   cardCount: number;
   live: boolean;
+  liveCount: number;
+  columnCount: number;
   viewMode: BoardViewMode;
   onViewModeChange: (mode: BoardViewMode) => void;
   search: string;
@@ -131,6 +133,8 @@ export function TopBar({
   boardName,
   cardCount,
   live,
+  liveCount,
+  columnCount,
   viewMode,
   onViewModeChange,
   search,
@@ -152,9 +156,9 @@ export function TopBar({
   const hasFilters = search.trim().length > 0 || labelFilter !== "all";
 
   return (
-    <div className="kb-topbar">
-      <div className="kb-topbar-main">
-        <div className="kb-topbar-title">
+    <div className="kb-topbar kb-dash-head">
+      <div className="kb-hero">
+        <div className="kb-hero-copy">
           <button
             type="button"
             className="kb-btn kb-btn-ghost kb-mobile-boards"
@@ -165,29 +169,38 @@ export function TopBar({
             <IconMenu />
             <span>Boards</span>
           </button>
-          <div className="kb-topbar-heading">
-            <div className="kb-topbar-name-row">
-              <h2 className="kb-topbar-name" title={boardName ?? "Board"}>
-                {boardName ?? "Loading board…"}
-              </h2>
-              <span className="kb-board-count" title="Cards on this board">
-                {cardCount}
-              </span>
-              {live ? (
-                <span className="kb-live-pill" title="Board has active runs, audits, or plans">
-                  <Spinner label="Board has active runs, audits, or plans" />
-                </span>
-              ) : null}
-            </div>
-            <div className="kb-topbar-sub">
-              {viewMode === "board"
-                ? "Drag cards between columns, or switch to list view."
-                : "Grouped by column · sorted by position."}
-            </div>
+          <div className="kb-topbar-name-row">
+            <h2 className="kb-hero-title kb-topbar-name" title={boardName ?? "Board"}>
+              {boardName ?? "Loading board…"}
+            </h2>
+            <span className="kb-board-count" title="Cards on this board">
+              {cardCount}
+            </span>
+          </div>
+          <div className="kb-hero-sub kb-topbar-sub">
+            {columnCount} columns · {cardCount} cards · {liveCount} live ·{" "}
+            {viewMode === "board"
+              ? "Drag cards between columns, or switch to list view."
+              : "Grouped by column · sorted by position."}
           </div>
         </div>
 
-        <div className="kb-topbar-actions">
+        <div className="kb-hero-pill">
+          {live ? (
+            <span className="kb-live-pill" title="Board has active runs, audits, or plans">
+              <Spinner label="Board has active runs, audits, or plans" />
+              <span>
+                Live monitoring · {liveCount} {liveCount === 1 ? "run" : "runs"}
+              </span>
+            </span>
+          ) : (
+            <span className="kb-hero-pill-idle">Live monitoring · idle</span>
+          )}
+        </div>
+      </div>
+
+      <div className="kb-filterbar">
+        <div className="kb-filterbar-row">
           <div className="kb-segment" role="group" aria-label="Board view">
             <button
               type="button"
@@ -280,53 +293,53 @@ export function TopBar({
             <span>New card</span>
           </button>
         </div>
-      </div>
 
-      {hasFilters ? (
-        <div className="kb-filter-chips" aria-label="Active filters">
-          <span className="kb-filter-label">Filters</span>
-          {search.trim() ? (
-            <span className="kb-chip">
-              <span className="kb-chip-key">Search</span>
-              <span className="kb-chip-value" title={search}>
-                {search}
+        {hasFilters ? (
+          <div className="kb-filter-chips" aria-label="Active filters">
+            <span className="kb-filter-label">Filters</span>
+            {search.trim() ? (
+              <span className="kb-chip">
+                <span className="kb-chip-key">Search</span>
+                <span className="kb-chip-value" title={search}>
+                  {search}
+                </span>
+                <button
+                  type="button"
+                  className="kb-chip-x"
+                  onClick={() => onSearchChange("")}
+                  aria-label="Clear search filter"
+                >
+                  ✕
+                </button>
               </span>
-              <button
-                type="button"
-                className="kb-chip-x"
-                onClick={() => onSearchChange("")}
-                aria-label="Clear search filter"
-              >
-                ✕
-              </button>
-            </span>
-          ) : null}
-          {labelTitle ? (
-            <span className="kb-chip">
-              <span
-                className="kb-chip-swatch"
-                aria-hidden="true"
-                style={{ backgroundColor: labelColorHex(selectedLabel?.color) ?? "var(--muted)" }}
-              />
-              <span className="kb-chip-key">Label</span>
-              <span className="kb-chip-value" title={labelTitle}>
-                {labelTitle}
+            ) : null}
+            {labelTitle ? (
+              <span className="kb-chip">
+                <span
+                  className="kb-chip-swatch"
+                  aria-hidden="true"
+                  style={{ backgroundColor: labelColorHex(selectedLabel?.color) ?? "var(--muted)" }}
+                />
+                <span className="kb-chip-key">Label</span>
+                <span className="kb-chip-value" title={labelTitle}>
+                  {labelTitle}
+                </span>
+                <button
+                  type="button"
+                  className="kb-chip-x"
+                  onClick={() => onLabelFilterChange("all")}
+                  aria-label="Clear label filter"
+                >
+                  ✕
+                </button>
               </span>
-              <button
-                type="button"
-                className="kb-chip-x"
-                onClick={() => onLabelFilterChange("all")}
-                aria-label="Clear label filter"
-              >
-                ✕
-              </button>
-            </span>
-          ) : null}
-          <button type="button" className="kb-chip-clear-all" onClick={onClearAll}>
-            Clear all
-          </button>
-        </div>
-      ) : null}
+            ) : null}
+            <button type="button" className="kb-chip-clear-all" onClick={onClearAll}>
+              Clear all
+            </button>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
