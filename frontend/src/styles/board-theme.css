@@ -18,20 +18,20 @@
  * slot, cyan=plan/research, amber=human attention, blue=in progress,
  * green=complete. Tints stay at 6-10% alpha per the rules above. */
 .kb-board {
-  --kb-stage-backlog: #8b949e;
-  --kb-stage-todo: #79c0ff;
-  --kb-stage-queue: #a78bfa;
-  --kb-stage-planning: #39c5cf;
-  --kb-stage-needs: #d29922;
-  --kb-stage-doing: #58a6ff;
+  --kb-stage-backlog: #8fa79d;
+  --kb-stage-todo: #7dd3fc;
+  --kb-stage-queue: #c4b5fd;
+  --kb-stage-planning: #5eead4;
+  --kb-stage-needs: #fbbf24;
+  --kb-stage-doing: #38bdf8;
   --kb-stage-done: var(--kb-done);
 
-  --kb-stage-backlog-soft: rgba(139, 148, 158, 0.08);
-  --kb-stage-todo-soft: rgba(121, 192, 255, 0.08);
-  --kb-stage-queue-soft: rgba(167, 139, 250, 0.09);
-  --kb-stage-planning-soft: rgba(57, 197, 207, 0.08);
-  --kb-stage-needs-soft: rgba(210, 153, 34, 0.08);
-  --kb-stage-doing-soft: rgba(88, 166, 255, 0.08);
+  --kb-stage-backlog-soft: rgba(143, 167, 157, 0.08);
+  --kb-stage-todo-soft: rgba(125, 211, 252, 0.08);
+  --kb-stage-queue-soft: rgba(196, 181, 253, 0.09);
+  --kb-stage-planning-soft: rgba(94, 234, 212, 0.08);
+  --kb-stage-needs-soft: rgba(251, 191, 36, 0.08);
+  --kb-stage-doing-soft: rgba(56, 189, 248, 0.08);
   --kb-stage-done-soft: rgba(63, 185, 80, 0.08);
 }
 
