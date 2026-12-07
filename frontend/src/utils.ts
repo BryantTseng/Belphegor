@@ -506,8 +506,10 @@ export function cardAttachmentCount(raw: string | null | undefined): number {
   if (!raw) return 0;
   const text = raw.replace(/\r\n?/g, "\n");
   if (!text.trim()) return 0;
+  // Ignore attachment URLs inside fenced/inline code, matching the card face:
+  // protectCode swaps code bodies for opaque tokens before we scan for ids.
   const ids = new Set<string>();
-  for (const match of text.matchAll(ATTACHMENT_ID_RE)) {
+  for (const match of protectCode(text).text.matchAll(ATTACHMENT_ID_RE)) {
     const id = match[1];
     if (id) ids.add(id);
   }

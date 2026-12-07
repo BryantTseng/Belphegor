@@ -72,3 +72,17 @@ test("URL-encoded ids stay distinct and are not decoded", () => {
   );
   assert.equal(cardAttachmentCount("[a](/api/kanban/attachment?id=a%20b)"), 1);
 });
+
+test("attachment URLs inside fenced or inline code are ignored", () => {
+  assert.equal(
+    cardAttachmentCount(
+      "```\n![coded](/api/kanban/attachment?id=coded)\n```\n![real](/api/kanban/attachment?id=real)",
+    ),
+    1,
+  );
+  assert.equal(
+    cardAttachmentCount("```\n/api/kanban/attachment?id=coded\n```"),
+    0,
+  );
+  assert.equal(cardAttachmentCount("`/api/kanban/attachment?id=coded`"), 0);
+});

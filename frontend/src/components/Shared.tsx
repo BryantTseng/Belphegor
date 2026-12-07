@@ -49,7 +49,7 @@ export function LabelChip({
         style={hex ? ({ "--kb-label-hue": hex } as CSSProperties) : undefined}
         title={label.title}
       >
-        {hex ? <span className="kb-tag-dot" aria-hidden="true" /> : null}
+        <span className="kb-tag-dot" aria-hidden="true" />
         {label.title}
       </span>
     );

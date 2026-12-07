@@ -805,9 +805,9 @@ body[data-page="kanban"] #board-root {
   animation: kb-card-blink 1.8s ease-in-out infinite;
 }
 /* Full-card live ring: a 2px green outline plus a soft glow layered over the
- * card. The pseudo-element only pulses opacity (never box-shadow), so the
- * card surface stays calm. No background fill, so card text keeps its
- * contrast. */
+ * card. The pseudo-element draws no fill of its own and only pulses opacity
+ * (never box-shadow), so the card's calm 3% green wash and text contrast stay
+ * intact. */
 .kb-card-active::after {
   content: "";
   position: absolute;
@@ -856,12 +856,6 @@ body[data-page="kanban"] #board-root {
   /* Drag preview stays static: the live ring is drawn by ::after, not here. */
   animation: none;
 }
-.kb-card-top {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  min-height: 18px;
-}
 .kb-card-labels {
   display: flex;
   flex-wrap: wrap;
@@ -869,12 +863,6 @@ body[data-page="kanban"] #board-root {
   align-items: center;
   flex: 1;
   min-width: 0;
-}
-.kb-card-indicators {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex: 0 0 auto;
 }
 .kb-card-index {
   font-size: 0.7rem;
@@ -937,7 +925,9 @@ body[data-page="kanban"] #board-root {
 .kb-card-foot {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  row-gap: 4px;
   min-width: 0;
   min-height: 16px;
   margin-top: 1px;
@@ -2922,7 +2912,7 @@ body[data-page="kanban"] #board-root {
   text-overflow: ellipsis;
 }
 .kb-card .kb-label:not(.kb-tag),
-.kb-list .kb-label {
+.kb-list .kb-label:not(.kb-tag) {
   font-size: 0.75rem;
   padding: 2px 8px;
 }

@@ -117,8 +117,9 @@
     background-color 140ms ease,
     box-shadow 140ms ease;
 }
-/* Hover lift skips the active card so its green frame/shadow is untouched. */
-.kb-board .kb-column[data-stage] .kb-card:hover:not([class~="kb-card-active"]) {
+/* Hover lift skips active (green frame) and queued (amber rail) cards so
+ * neither status treatment is clobbered. */
+.kb-board .kb-column[data-stage] .kb-card:hover:not([class~="kb-card-active"]):not([class~="kb-card-queued"]) {
   transform: translateY(-1px);
   border-color: #3a434e;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
@@ -230,7 +231,7 @@
   .kb-board .kb-column[data-stage] .kb-card {
     transition: none;
   }
-  .kb-board .kb-column[data-stage] .kb-card:hover:not([class~="kb-card-active"]) {
+  .kb-board .kb-column[data-stage] .kb-card:hover:not([class~="kb-card-active"]):not([class~="kb-card-queued"]) {
     transform: none;
   }
 }
