@@ -120,6 +120,81 @@ def _is_inline_image(mime: str) -> bool:
     return base in INLINE_IMAGE_TYPES
 
 
+def sniff_image_mime(head: bytes) -> str:
+    """Return the raster image MIME type implied by a file header.
+
+    Only the five inline-safe raster formats are recognised; SVG/HTML (and
+    anything else) intentionally fall through to ``""`` so they can never be
+    served as inline images.
+    """
+    data = bytes(head or b"")
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if (
+        len(data) >= 12
+        and data[4:8] == b"ftyp"
+        and data[8:12] in (b"avif", b"avis")
+    ):
+        return "image/avif"
+    return ""
+
+
+def _is_generic_mime(mime: str) -> bool:
+    base = str(mime or "").lower().split(";")[0].strip()
+    return not base or base == "application/octet-stream"
+
+
+def _guess_mime_from_name(name: str | None) -> str:
+    if not name:
+        return ""
+    try:
+        guessed = mimetypes.guess_type(str(name))[0] or ""
+    except (TypeError, ValueError):
+        return ""
+    # A binary/octet-stream guess carries no information (e.g. ``.bin``);
+    # let the caller fall through to magic-byte sniffing instead.
+    return "" if _is_generic_mime(guessed) else guessed
+
+
+def _resolve_attachment_mime(
+    name: str | None,
+    stored: str | None,
+    path: str | Path | None = None,
+    head: bytes | None = None,
+) -> str:
+    """Resolve an attachment MIME type from the best available evidence.
+
+    Order: an explicit stored type wins, then the source file suffix, then the
+    file's magic bytes, then the (possibly extensionless) display name. The
+    function stays pure: it never touches the filesystem, so callers pass the
+    already-read header bytes when they want sniffing.
+    """
+    stored_text = str(stored or "").strip()
+    if not _is_generic_mime(stored_text):
+        return stored_text
+
+    if path is not None:
+        guessed = _guess_mime_from_name(str(path))
+        if guessed:
+            return guessed
+
+    sniffed = sniff_image_mime(head or b"")
+    if sniffed:
+        return sniffed
+
+    guessed = _guess_mime_from_name(name)
+    if guessed:
+        return guessed
+
+    return "application/octet-stream"
+
+
 def _attachment_limit() -> int:
     """Use the bridge's configured cap when the runtime has already loaded."""
     runtime = sys.modules.get("belphegor.runtime")
@@ -1318,7 +1393,9 @@ class BuiltinBoard(BoardProvider):
 
         raw_name = str(name or path.name).replace("\\", "/").split("/")[-1].strip()
         display_name = (raw_name or path.name)[:128]
-        mime_type = mimetypes.guess_type(display_name)[0] or "application/octet-stream"
+        mime_type = _resolve_attachment_mime(
+            display_name, "", path=path, head=raw[:32]
+        )
         attachment_id = _new_id()
         parent = self.attachments_dir / attachment_id[:2]
         self._ensure_directory(parent)
@@ -1403,13 +1480,42 @@ class BuiltinBoard(BoardProvider):
             return None
         if len(data) > limit:
             raise ValueError("attachment exceeds the maximum allowed size")
-        mime_type = (
-            str(row["mime_type"] or "")
-            or mimetypes.guess_type(str(row["name"] or ""))[0]
-            or "application/octet-stream"
+        mime_type = _resolve_attachment_mime(
+            str(row["name"] or ""),
+            str(row["mime_type"] or ""),
+            head=data[:32],
         )
         filename = str(row["name"] or "") or aid
         return data, mime_type, filename
+
+    def attachment_is_image(self, attachment_id: str) -> bool | None:
+        """Best-effort inline-image check for an existing file attachment.
+
+        Returns ``None`` when the id is unknown or the row is not a stored
+        file; legacy rows with a generic MIME type are sniffed from a short
+        header read so they classify correctly without loading the file.
+        """
+        aid = str(attachment_id or "").strip()
+        if not _ID_RE.fullmatch(aid):
+            raise ValueError("invalid attachment id")
+        row = self._conn().execute(
+            "SELECT * FROM attachments WHERE id = ?", (aid,)
+        ).fetchone()
+        if row is None or str(row["kind"] or "") != "file":
+            return None
+        stored = str(row["mime_type"] or "")
+        head = b""
+        if _is_generic_mime(stored):
+            path = self._attachment_path(str(row["storage_path"] or ""))
+            try:
+                with path.open("rb") as handle:
+                    head = handle.read(32)
+            except OSError:
+                head = b""
+        mime_type = _resolve_attachment_mime(
+            str(row["name"] or ""), stored, head=head
+        )
+        return _is_inline_image(mime_type)
 
     def sync_attachments_in(
         self,
@@ -1435,8 +1541,7 @@ class BuiltinBoard(BoardProvider):
             aid = str(row["id"])
             name = str(row["name"] or "attachment").strip() or "attachment"
             kind = str(row["kind"] or "file").lower()
-            mime_type = str(row["mime_type"] or "")
-            is_image = _is_inline_image(mime_type)
+            stored_mime = str(row["mime_type"] or "")
             size_bytes = int(row["size_bytes"] or 0)
             if kind == "link":
                 results.append(
@@ -1450,6 +1555,18 @@ class BuiltinBoard(BoardProvider):
                 continue
             if kind != "file":
                 continue
+            source = self._attachment_path(str(row["storage_path"] or ""))
+            head = b""
+            if _is_generic_mime(stored_mime) and source.is_file():
+                try:
+                    with source.open("rb") as handle:
+                        head = handle.read(32)
+                except OSError:
+                    head = b""
+            mime_type = _resolve_attachment_mime(
+                name, stored_mime, path=source, head=head
+            )
+            is_image = _is_inline_image(mime_type)
             if size_bytes > limit:
                 log.warning(
                     "card %s: skipping attachment %s (%s, %d bytes > limit)",
@@ -1472,7 +1589,6 @@ class BuiltinBoard(BoardProvider):
                 )
                 continue
 
-            source = self._attachment_path(str(row["storage_path"] or ""))
             if not source.is_file():
                 results.append(
                     Attachment(
@@ -1697,18 +1813,30 @@ class BuiltinBoard(BoardProvider):
         attachments: list[dict[str, Any]] = []
         for attachment in conn.execute(
             """
-            SELECT id, name, mime_type, size_bytes FROM attachments
+            SELECT id, name, mime_type, size_bytes, storage_path FROM attachments
             WHERE card_id = ?
             ORDER BY created_at, id
             """,
             (tid,),
         ).fetchall():
             aid = str(attachment["id"])
+            stored_mime = str(attachment["mime_type"] or "")
+            head = b""
+            if _is_generic_mime(stored_mime):
+                path = self._attachment_path(str(attachment["storage_path"] or ""))
+                try:
+                    with path.open("rb") as handle:
+                        head = handle.read(32)
+                except OSError:
+                    head = b""
+            mime_type = _resolve_attachment_mime(
+                str(attachment["name"] or ""), stored_mime, head=head
+            )
             attachments.append(
                 {
                     "id": aid,
                     "name": attachment["name"] or "",
-                    "is_image": _is_inline_image(str(attachment["mime_type"] or "")),
+                    "is_image": _is_inline_image(mime_type),
                     "size_bytes": int(attachment["size_bytes"] or 0),
                     "url": self._attachment_ui_url(aid),
                 }

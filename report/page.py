@@ -121,7 +121,9 @@ def render_report_page(
         for att in attachments:
             name = str(att.get("name") or "attachment")
             aurl = str(att.get("url") or "")
-            is_img = bool(re.search(r"\.(?:png|jpe?g|gif|webp|svg)$", name, re.I))
+            is_img = bool(att.get("is_image")) or bool(
+                re.search(r"\.(?:png|jpe?g|gif|webp|svg)$", name, re.I)
+            )
             if is_img and aurl:
                 cards.append(
                     f'<figure class="att-card">'

@@ -24,7 +24,17 @@ from belphegor.agent_output import _report_still_open
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 # Legacy imported attachment URLs look like ``.../attachments/<id>/download/<name>``.
 _ATTACHMENT_ID_RE = re.compile(r"/attachments/([^/]+)(?:/|$)")
+# Native board attachment URLs look like ``/api/kanban/attachment?id=<id>``.
+_NATIVE_ATTACHMENT_PATH = "/api/kanban/attachment"
 _IMAGE_NAME_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|svg)$", re.I)
+# Keep in sync with providers/sqlite.py's inline raster allow-list: SVG stays a
+# download unless its display name carries an image extension.
+_RASTER_MIME_TYPES = frozenset(
+    {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"}
+)
+# A generic type carries no evidence about the bytes; reports written mid-rollout
+# may still say ``application/octet-stream`` even for a real image.
+_GENERIC_MIME_TYPES = frozenset({"", "application/octet-stream"})
 _REPORT_ACTIONS = frozenset(
     {"submit", "proceed", "proceed_defaults", "free_reply", "mark_done", "audit"}
 )
@@ -67,34 +77,121 @@ def _report_questions(raw: Any) -> list[dict[str, Any]]:
     return questions
 
 
-def _attachment_api_url(url: str, is_image: bool) -> str:
-    """Rewrite a legacy imported attachment URL onto the bridge attachment route."""
+def _attachment_id_from_url(url: str) -> str | None:
+    """Return the attachment id embedded in a legacy or native attachment URL."""
     parsed = urllib.parse.urlsplit(url or "")
     match = _ATTACHMENT_ID_RE.search(parsed.path)
-    if not match:
+    if match:
+        attachment_id = urllib.parse.unquote(match.group(1)).strip()
+        return attachment_id if _ID_RE.fullmatch(attachment_id) else None
+    if parsed.path == _NATIVE_ATTACHMENT_PATH:
+        values = urllib.parse.parse_qs(parsed.query).get("id") or []
+        attachment_id = str(values[0]).strip() if values else ""
+        return attachment_id if _ID_RE.fullmatch(attachment_id) else None
+    return None
+
+
+def _probe_attachment_is_image(attachment_id: str) -> bool | None:
+    """Ask the board whether an on-disk attachment is an image (best effort).
+
+    Older/unsupported board providers have no ``attachment_is_image`` method;
+    the lookup is defensive and never raises while rendering a saved report.
+    """
+    probe = getattr(runtime.BOARD, "attachment_is_image", None)
+    if not callable(probe):
+        return None
+    try:
+        result = probe(attachment_id)
+    except Exception:
+        return None
+    return result if isinstance(result, bool) else None
+
+
+def _attachment_api_url(url: str, is_image: bool) -> str:
+    """Rewrite legacy imported attachment URLs onto the bridge attachment route.
+
+    Native ``/api/kanban/attachment?id=<id>`` URLs are already served by the
+    bridge: images get ``inline=1`` (preserving other query params/fragments),
+    non-images stay untouched. External URLs are never given ``inline``.
+    """
+    parsed = urllib.parse.urlsplit(url or "")
+    match = _ATTACHMENT_ID_RE.search(parsed.path)
+    if match:
+        attachment_id = urllib.parse.unquote(match.group(1)).strip()
+        if not _ID_RE.fullmatch(attachment_id):
+            return url
+        query: dict[str, str] = {"id": attachment_id}
+        if is_image:
+            query["inline"] = "1"
+        return f"/api/kanban/attachment?{urllib.parse.urlencode(query)}"
+    if parsed.path != _NATIVE_ATTACHMENT_PATH or parsed.netloc:
         return url
-    attachment_id = urllib.parse.unquote(match.group(1)).strip()
-    if not _ID_RE.fullmatch(attachment_id):
+    if not is_image:
         return url
-    query: dict[str, str] = {"id": attachment_id}
-    if is_image:
-        query["inline"] = "1"
-    return f"/api/kanban/attachment?{urllib.parse.urlencode(query)}"
+    pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    normalized: list[tuple[str, str]] = []
+    inline_seen = False
+    for key, value in pairs:
+        if key == "inline":
+            if inline_seen:
+                continue
+            inline_seen = True
+            normalized.append((key, "1"))
+            continue
+        normalized.append((key, value))
+    if not inline_seen:
+        normalized.append(("inline", "1"))
+    query = urllib.parse.urlencode(normalized)
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, query, parsed.fragment)
+    )
+
+
+def _mime_base(mime: Any) -> str:
+    """Return a lowercased, parameter-free MIME type (``""`` when generic)."""
+    base = str(mime or "").lower().split(";")[0].strip()
+    return "" if base in _GENERIC_MIME_TYPES else base
 
 
 def _report_attachments(raw: Any) -> list[dict[str, Any]]:
-    """Normalize stored attachments and point them at the bridge download route."""
+    """Normalize stored attachments and point them at the bridge download route.
+
+    ``is_image`` is derived in order: explicit ``true`` -> raster ``mime`` ->
+    display-name extension when both are absent -> read-time board lookup for
+    legacy rows whose flag is ``false`` and carry no usable ``mime``. Generic
+    MIME types (``application/octet-stream``) are treated as absent so the
+    name probe and board lookup still run.
+    """
     attachments: list[dict[str, Any]] = []
     for att in raw or []:
         if not isinstance(att, dict):
             continue
         name = str(att.get("name") or "attachment")
-        is_image = att.get("is_image")
-        if is_image is None:
+        url = str(att.get("url") or "")
+        mime = str(att.get("mime") or att.get("mime_type") or "").strip()
+        mime_base = _mime_base(mime)
+        is_image = False
+        if att.get("is_image") is True:
+            is_image = True
+        elif mime_base:
+            is_image = mime_base in _RASTER_MIME_TYPES
+        else:
             is_image = bool(_IMAGE_NAME_RE.search(name))
-        is_image = bool(is_image)
-        url = _attachment_api_url(str(att.get("url") or ""), is_image)
-        attachments.append({"name": name, "url": url, "is_image": is_image})
+        if not is_image and not mime_base:
+            attachment_id = _attachment_id_from_url(url)
+            if attachment_id:
+                probed = _probe_attachment_is_image(attachment_id)
+                if probed:
+                    is_image = True
+        normalized_url = _attachment_api_url(url, is_image)
+        item: dict[str, Any] = {
+            "name": name,
+            "url": normalized_url,
+            "is_image": is_image,
+        }
+        if mime:
+            item["mime"] = mime
+        attachments.append(item)
     return attachments
 
 
@@ -328,6 +425,11 @@ def handle_report_click(
             f'<p>No saved report found for task #{html.escape(task_id)}.</p>'
             f'<p><a href="{runtime.BOARD.task_url(task_id)}">Back to the card</a></p>',
         )
+
+    # Normalize attachments once so GET/409/POST renders all agree on the
+    # derived `is_image` flag and the inline image URLs.
+    report = dict(report)
+    report["attachments"] = _report_attachments(report.get("attachments"))
 
     comments = runtime.BOARD.get_comments(task_id)
     still_open = _report_still_open(comments, comment_id)

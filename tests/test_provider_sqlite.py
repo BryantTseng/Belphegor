@@ -20,6 +20,7 @@ from providers.sqlite import (  # noqa: E402
     RETIRED_LIST_NAMES,
     STANDARD_COLUMNS,
     BuiltinBoard,
+    sniff_image_mime,
 )
 
 
@@ -435,6 +436,100 @@ class BuiltinProviderTest(unittest.TestCase):
         self.assertEqual(synced[0].local_path, dest / f"{uploaded.id[-6:]}-pic.png")
         self.assertEqual(synced[0].local_path.read_bytes(), b"\x89PNGDATA")
         self.assertTrue(synced[0].is_image)
+
+    def test_attachment_mime_uses_source_suffix_for_extensionless_name(self) -> None:
+        card = self._card("Raster")
+        source = Path(self.tmp.name) / "pic.png"
+        source.write_bytes(b"\x89PNG\r\n\x1a\n" + b"image-bytes")
+
+        uploaded = self.board.upload_attachment(
+            card["id"],
+            source,
+            name="Belphegor icon - dark demon red (512px)",
+        )
+        assert uploaded is not None
+        self.assertEqual(uploaded.name, "Belphegor icon - dark demon red (512px)")
+        self.assertEqual(uploaded.mime_type, "image/png")
+        self.assertTrue(uploaded.is_image)
+
+        data, mime, _filename = self.board.attachment_bytes(uploaded.id)
+        self.assertTrue(data.startswith(b"\x89PNG"))
+        self.assertEqual(mime, "image/png")
+
+        detail = self.board.card_detail(card["id"])
+        self.assertTrue(detail["card"]["attachments"][0]["is_image"])
+
+    def test_attachment_mime_sniffs_extensionless_source(self) -> None:
+        card = self._card("Sniffed")
+        source = Path(self.tmp.name) / "blob"
+        source.write_bytes(b"\x89PNG\r\n\x1a\n" + b"sniffed")
+
+        uploaded = self.board.upload_attachment(card["id"], source, name="blob")
+        assert uploaded is not None
+        self.assertEqual(uploaded.mime_type, "image/png")
+        self.assertTrue(uploaded.is_image)
+        self.assertTrue(self.board.attachment_is_image(uploaded.id))
+
+    def test_legacy_generic_mime_is_recovered(self) -> None:
+        card = self._card("Legacy")
+        source = Path(self.tmp.name) / "legacy.png"
+        source.write_bytes(b"\x89PNG\r\n\x1a\n" + b"legacy")
+        uploaded = self.board.upload_attachment(card["id"], source, name="legacy")
+        assert uploaded is not None
+        self.assertEqual(uploaded.mime_type, "image/png")
+
+        # Simulate rows written before MIME detection used source/magic bytes.
+        with self.board._write() as conn:
+            conn.execute(
+                "UPDATE attachments SET mime_type = 'application/octet-stream' WHERE id = ?",
+                (uploaded.id,),
+            )
+
+        _data, mime, _filename = self.board.attachment_bytes(uploaded.id)
+        self.assertEqual(mime, "image/png")
+        self.assertTrue(self.board.attachment_is_image(uploaded.id))
+        detail = self.board.card_detail(card["id"])
+        self.assertTrue(detail["card"]["attachments"][0]["is_image"])
+        synced = self.board.sync_attachments_in(
+            card["id"], Path(self.tmp.name) / "legacy-sync"
+        )
+        self.assertTrue(synced[0].is_image)
+
+    def test_extensionless_non_image_stays_generic(self) -> None:
+        card = self._card("Plain")
+        source = Path(self.tmp.name) / "blob"
+        source.write_bytes(b"hello")
+
+        uploaded = self.board.upload_attachment(card["id"], source, name="blob")
+        assert uploaded is not None
+        self.assertEqual(uploaded.mime_type, "application/octet-stream")
+        self.assertFalse(uploaded.is_image)
+        _data, mime, _filename = self.board.attachment_bytes(uploaded.id)
+        self.assertEqual(mime, "application/octet-stream")
+        self.assertFalse(self.board.attachment_is_image(uploaded.id))
+
+    def test_svg_and_html_are_never_classified_as_images(self) -> None:
+        self.assertEqual(
+            sniff_image_mime(b"<svg xmlns='http://www.w3.org/2000/svg'>"), ""
+        )
+        self.assertEqual(sniff_image_mime(b"<!doctype html><html></html>"), "")
+
+        card = self._card("Markup")
+        svg = Path(self.tmp.name) / "logo"
+        svg.write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+        uploaded_svg = self.board.upload_attachment(card["id"], svg, name="logo.svg")
+        assert uploaded_svg is not None
+        self.assertEqual(uploaded_svg.mime_type, "image/svg+xml")
+        self.assertFalse(uploaded_svg.is_image)
+        self.assertFalse(self.board.attachment_is_image(uploaded_svg.id))
+
+        html = Path(self.tmp.name) / "page"
+        html.write_bytes(b"<!doctype html><html></html>")
+        uploaded_html = self.board.upload_attachment(card["id"], html, name="page.html")
+        assert uploaded_html is not None
+        self.assertEqual(uploaded_html.mime_type, "text/html")
+        self.assertFalse(uploaded_html.is_image)
+        self.assertFalse(self.board.attachment_is_image(uploaded_html.id))
 
     def test_attachment_size_cap_and_invalid_ids(self) -> None:
         card = self._card("Capped")
