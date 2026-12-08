@@ -68,6 +68,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 # the upstream connection. Returning quietly keeps the traceback out
                 # of the journal. Other OSErrors (upstream read faults, TLS errors)
                 # keep propagating so they still surface as real failures.
+                # The response is truncated (no terminal 0\r\n\r\n), so the
+                # keep-alive connection must not be reused.
+                self.close_connection = True
                 log.debug("auth proxy: client disconnected mid-stream")
                 return
         finally:

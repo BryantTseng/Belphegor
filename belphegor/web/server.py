@@ -80,8 +80,10 @@ def _content_disposition(disposition: str, filename: str) -> str:
         unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii").strip()
     )
     ascii_name = _CONTROL_CHARS.sub("", ascii_name)
-    if not ascii_name or ascii_name in (".", ".."):
-        # Keep a usable extension if the name itself has none in ASCII form.
+    if not ascii_name or ascii_name in (".", "..") or ascii_name.startswith("."):
+        # ASCII folding can erase the stem entirely ("—.png" folds to ".png"),
+        # and a dot-file fallback helps nobody; keep the extension under a
+        # plain name instead.
         last = name.rsplit("/", 1)[-1]
         ext = ""
         if "." in last:
@@ -160,14 +162,15 @@ class DisconnectQuietHTTPServer(ThreadingHTTPServer):
     (framed by 40-dash separators) for any exception escaping a request
     handler. A browser that navigates away mid-response makes ``wfile`` writes
     raise ``BrokenPipeError``/``ConnectionResetError``; that is expected and
-    must not look like a server fault. Everything else is delegated unchanged.
+    must not look like a server fault. Timeouts stay noisy on purpose: no
+    socket timeout is set here, so a ``TimeoutError`` can only mean an upstream
+    stall, not a client walking away. Everything else is delegated unchanged.
     """
 
     _DISCONNECT_ERRORS = (
         BrokenPipeError,
         ConnectionResetError,
         ConnectionAbortedError,
-        TimeoutError,
     )
 
     def handle_error(self, request, client_address):

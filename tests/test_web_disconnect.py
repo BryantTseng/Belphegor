@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import re
 import sys
 import types
@@ -25,6 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 for p in (str(ROOT), str(ROOT / "tests")):
     if p not in sys.path:
         sys.path.insert(0, p)
+
+os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from belphegor import activity, kanban, runtime  # noqa: E402
 from belphegor.web import proxy as web_server_proxy  # noqa: E402
@@ -110,28 +113,40 @@ class TestHandleErrorQuietDisconnect(unittest.TestCase):
         self.addCleanup(srv.server_close)
         return srv
 
-    def test_disconnect_is_quiet_in_handle_error(self):
+    def _handle(self, exc: BaseException) -> str:
+        """Run ``handle_error`` for ``exc`` and return whatever hit stderr."""
         srv = self._server()
         stderr = io.StringIO()
         try:
-            raise BrokenPipeError("client went away")
-        except BrokenPipeError:
+            raise exc
+        except type(exc):
             with contextlib.redirect_stderr(stderr):
                 srv.handle_error(None, ("1.2.3.4", 5000))
-        output = stderr.getvalue()
-        self.assertEqual(output, "")
-        self.assertNotIn("Exception occurred", output)
-        self.assertNotIn("-" * 40, output)
+        return stderr.getvalue()
 
-        stderr = io.StringIO()
-        try:
-            raise ValueError("real handler bug")
-        except ValueError:
-            with contextlib.redirect_stderr(stderr):
-                srv.handle_error(None, ("1.2.3.4", 5000))
-        output = stderr.getvalue()
+    def test_disconnect_is_quiet_in_handle_error(self):
+        for exc in (
+            BrokenPipeError("client went away"),
+            ConnectionResetError("client reset the connection"),
+            ConnectionAbortedError("client aborted"),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                output = self._handle(exc)
+                self.assertEqual(output, "")
+                self.assertNotIn("Exception occurred", output)
+                self.assertNotIn("-" * 40, output)
+
+        output = self._handle(ValueError("real handler bug"))
         self.assertIn("Exception occurred during processing of request", output)
         self.assertIn("ValueError", output)
+        self.assertIn("-" * 40, output)
+
+    def test_timeout_is_not_filtered(self):
+        # No socket timeout is set for Handler, so a TimeoutError can only be a
+        # genuine stall (the auth proxy's upstream read) and must stay visible.
+        output = self._handle(TimeoutError("upstream stall"))
+        self.assertIn("Exception occurred during processing of request", output)
+        self.assertIn("TimeoutError", output)
         self.assertIn("-" * 40, output)
 
 
@@ -172,6 +187,16 @@ class TestAttachmentContentDisposition(unittest.TestCase):
             self.assertNotEqual(key.lower(), "x-inject")
             self.assertNotIn("\r", key)
             self.assertNotIn("\n", key)
+
+    def test_attachment_extension_survives_erased_stem(self):
+        # "—.png" folds to a bare ".png" dot-file; fall back to a real name but
+        # keep the extension.
+        harness = self._send("—.png")
+        self.assertEqual(harness.status, 200)
+        disposition = harness.header("Content-Disposition")
+        self.assertIn('filename="attachment.png"', disposition)
+        self.assertIn("filename*=UTF-8''", disposition)
+        self.assertIn("%E2%80%94", disposition)
 
 
 class TestSseHeaderFlushDisconnect(unittest.TestCase):
@@ -225,6 +250,23 @@ class _StubHTTPSConnection:
         self.closed = True
 
 
+class _FaultyReadResponse:
+    """Upstream response whose body read fails with a non-disconnect error."""
+
+    status = 200
+
+    def getheaders(self):
+        return [("Content-Type", "text/plain")]
+
+    def read1(self, _size):
+        raise OSError("upstream read fault")
+
+
+class _FaultyReadConnection(_StubHTTPSConnection):
+    def getresponse(self):
+        return _FaultyReadResponse()
+
+
 class _BrokenWFile:
     def write(self, _data):
         raise BrokenPipeError("client went away")
@@ -233,47 +275,75 @@ class _BrokenWFile:
         pass
 
 
+def _proxy_harness(wfile) -> web_server_proxy.ProxyHandler:
+    harness = object.__new__(web_server_proxy.ProxyHandler)
+    harness.command = "POST"
+    harness.path = "/v1/messages"
+    harness.headers = {
+        "Authorization": "Bearer test-token",
+        "Content-Length": "0",
+    }
+    harness.rfile = io.BytesIO(b"")
+    harness.wfile = wfile
+    harness.status = None
+    harness.response_headers = []
+    # BaseHTTPRequestHandler.__init__ normally sets this; the harness bypasses it.
+    harness.close_connection = False
+
+    def send_response(code, message=None):
+        harness.status = code
+
+    def send_header(key, value):
+        harness.response_headers.append((key, str(value)))
+
+    harness.send_response = send_response
+    harness.send_header = send_header
+    harness.end_headers = lambda: None
+    return harness
+
+
+@contextlib.contextmanager
+def _proxy_env(connection):
+    """Patch auth/runtime/upstream so ``_proxy`` runs against a stub server."""
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(
+            mock.patch.object(web_server_proxy, "is_valid_proxy_token", return_value=True)
+        )
+        stack.enter_context(mock.patch.object(runtime, "CLAUDE_OAUTH_TOKEN", "test-token"))
+        stack.enter_context(mock.patch.object(runtime, "UPSTREAM", "upstream.test"))
+        stack.enter_context(
+            mock.patch.object(web_server_proxy.http.client, "HTTPSConnection", connection)
+        )
+        yield
+
+
 class TestProxyChunkWriteDisconnect(unittest.TestCase):
     def test_proxy_chunk_write_disconnect_is_quiet(self):
         _StubHTTPSConnection.instances = []
-        harness = object.__new__(web_server_proxy.ProxyHandler)
-        harness.command = "POST"
-        harness.path = "/v1/messages"
-        harness.headers = {
-            "Authorization": "Bearer test-token",
-            "Content-Length": "0",
-        }
-        harness.rfile = io.BytesIO(b"")
-        harness.wfile = _BrokenWFile()
-        harness.status = None
-        harness.response_headers = []
-
-        def send_response(code, message=None):
-            harness.status = code
-
-        def send_header(key, value):
-            harness.response_headers.append((key, str(value)))
-
-        harness.send_response = send_response
-        harness.send_header = send_header
-        harness.end_headers = lambda: None
+        harness = _proxy_harness(_BrokenWFile())
 
         stderr = io.StringIO()
-        with mock.patch.object(
-            web_server_proxy, "is_valid_proxy_token", return_value=True
-        ), mock.patch.object(
-            runtime, "CLAUDE_OAUTH_TOKEN", "test-token"
-        ), mock.patch.object(
-            runtime, "UPSTREAM", "upstream.test"
-        ), mock.patch.object(
-            web_server_proxy.http.client, "HTTPSConnection", _StubHTTPSConnection
-        ), contextlib.redirect_stderr(stderr):
+        with _proxy_env(_StubHTTPSConnection), contextlib.redirect_stderr(stderr):
             harness._proxy()  # must not raise
 
         self.assertEqual(stderr.getvalue(), "")
         self.assertEqual(len(_StubHTTPSConnection.instances), 1)
         self.assertTrue(_StubHTTPSConnection.instances[0].closed)
         self.assertEqual(harness.status, 200)
+        # The chunked body was truncated, so the connection cannot be reused.
+        self.assertTrue(harness.close_connection)
+
+    def test_non_disconnect_oserror_from_upstream_propagates(self):
+        _StubHTTPSConnection.instances = []
+        harness = _proxy_harness(io.BytesIO())
+
+        with _proxy_env(_FaultyReadConnection):
+            with self.assertRaises(OSError) as caught:
+                harness._proxy()
+
+        self.assertEqual(str(caught.exception), "upstream read fault")
+        self.assertEqual(len(_StubHTTPSConnection.instances), 1)
+        self.assertTrue(_StubHTTPSConnection.instances[0].closed)
 
 
 if __name__ == "__main__":
