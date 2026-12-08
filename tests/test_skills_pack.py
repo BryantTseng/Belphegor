@@ -208,6 +208,24 @@ class TestMaterializeAgy(unittest.TestCase):
         self.assertIn("name: reviewer", rendered)
         self.assertIn("description:", rendered)
         self.assertIn("read-only", rendered)
+        self.assertIn("no shell", rendered.lower())
+        self.assertIn("never run", rendered.lower())
+
+    def test_reviewer_prompt_forbids_running_commands(self):
+        prompt = skills_pack.REVIEWER_INSTRUCTIONS
+        self.assertIn("no shell", prompt.lower())
+        self.assertIn("never run", prompt.lower())
+        self.assertIn("read-only", prompt.lower())
+        self.assertIn("verification receipt", prompt.lower())
+        self.assertIn("tree sha", prompt.lower())
+        self.assertIn("PASS / FAIL", prompt)
+        self.assertIn("path:line", prompt)
+        self.assertIn("missing", prompt.lower())
+        self.assertIn("stale", prompt.lower())
+        # reviewer_prompt() is the same text, stripped and newline-terminated.
+        self.assertEqual(
+            skills_pack.reviewer_prompt(), prompt.strip() + "\n"
+        )
 
     def test_prunes_stale_bridge_children_only(self):
         cwd = self.tmp / "work"

@@ -318,6 +318,10 @@ class OpenCodeAgent(AgentProvider):
         reviewer: dict = {
             "description": "Independent read-only reviewer for diffs and test results",
             "mode": "subagent",
+            # Shared prompt: read-only, never runs commands, judges the diff plus
+            # the verification receipt only. skills_pack has no provider imports,
+            # so reusing the constant here cannot create a circular import.
+            "prompt": skills_pack.REVIEWER_INSTRUCTIONS.strip(),
             "permissions": [
                 {"action": "*", "resource": "*", "effect": "deny"},
                 {"action": "read", "resource": "*", "effect": "allow"},

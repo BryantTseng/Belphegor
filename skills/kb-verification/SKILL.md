@@ -11,6 +11,29 @@ description: >-
 Use this skill whenever you are about to claim that work is correct. A claim
 without command output is a guess, not verification.
 
+## 0. Reuse valid evidence
+
+A verification receipt is the `VERIFICATION:` JSON block emitted after a green
+run. It carries the tree sha that was verified plus the `Check | Result` rows
+from that run. One receipt is valid evidence for exactly one tree:
+
+1. Read the receipt's tree sha and confirm `git status --porcelain` is empty.
+2. Compute the current tree identity: `git rev-parse HEAD^{tree}` plus a hash
+   of `git status --porcelain` (empty status leaves the plain tree sha).
+3. If the two match, the bytes are identical: reuse the receipt unchanged and
+   do not re-run the checks.
+
+Re-run only when:
+
+- files changed since the receipt (tree identity differs or status is dirty);
+- a check you need is missing from the receipt;
+- a failure needs reproduction, narrowing, or post-fix confirmation.
+
+Never carry a receipt across different bytes. Never invent, edit, or quote a
+receipt you did not see printed. "Never claim a build works because it worked
+before your change" (§6) is about a *changed* tree: identical bytes covered by
+a matching receipt are not "before your change", they are the same tree.
+
 ## 1. Choose the exact commands
 
 Take commands from the repo, not from memory:

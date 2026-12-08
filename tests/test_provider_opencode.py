@@ -108,6 +108,15 @@ class TestOpenCodeAgent(unittest.TestCase):
         reviewer = cfg["agents"]["reviewer"]
         self.assertEqual(reviewer["model"], "openrouter/x/reviewer")
         self.assertEqual(reviewer["mode"], "subagent")
+        prompt = reviewer["prompt"]
+        self.assertIsInstance(prompt, str)
+        self.assertIn("read-only", prompt.lower())
+        self.assertIn("no shell", prompt.lower())
+        self.assertIn("never run", prompt.lower())
+        self.assertIn("verification receipt", prompt.lower())
+        import skills_pack
+
+        self.assertEqual(prompt, skills_pack.REVIEWER_INSTRUCTIONS.strip())
         self.assertEqual(
             reviewer["permissions"],
             [

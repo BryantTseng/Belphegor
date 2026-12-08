@@ -44,6 +44,7 @@ from belphegor import (
     run_events,
     runtime,
     task_model,
+    verification,
     workspace,
 )
 from belphegor.agent_output import (
@@ -493,6 +494,19 @@ def run_task(
             if att_block:
                 run_prompt = f"{prompt}\n\n{att_block}"
 
+            # A receipt from an earlier turn is only valid for the same tree, so
+            # the agent can skip re-running checks that cannot have changed.
+            if cwd is not None:
+                try:
+                    receipt = verification.load(runtime.VERIFICATION_DIR, task_id, cwd)
+                    block = verification.prompt_block(receipt)
+                    if block:
+                        run_prompt = f"{run_prompt}\n\n{block}"
+                except Exception:  # noqa: BLE001 - receipts must never break a run
+                    log.warning(
+                        "task %s: injecting verification receipt failed", task_id, exc_info=True
+                    )
+
             runtime.BOARD.remove_labels(task, lambda t: t == audit.AUDITED_LABEL)
 
             subtask_thread.start()
@@ -586,6 +600,19 @@ def run_task(
                 "⚠️ _Interrupted: the bridge was stopped during this run. Work in the workspace "
                 "was preserved. Comment to continue._"
             )
+
+        # Capture the agent's own VERIFICATION block against the bridge-computed
+        # tree hash. This happens before the git footer is appended so the
+        # receipt is bound to the tree the agent actually tested.
+        if cwd is not None:
+            try:
+                captured = verification.capture(reply, cwd)
+                if captured is not None:
+                    verification.save(runtime.VERIFICATION_DIR, task_id, captured)
+            except Exception:  # noqa: BLE001 - receipts must never break a run
+                log.warning(
+                    "task %s: capturing verification receipt failed", task_id, exc_info=True
+                )
 
         if cwd is not None:
             if repo_ctx and repo_ctx.get("multi_repo"):
