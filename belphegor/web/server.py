@@ -7,9 +7,12 @@ import json
 import logging
 import math
 import queue
+import re
+import sys
 import time
+import unicodedata
 import urllib.parse
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import prompts
 import skills_pack
@@ -58,6 +61,42 @@ ROOT_ICON_ALIASES = (
     "/apple-touch-icon.png",
     "/site.webmanifest",
 )
+
+# C0 controls plus DEL; never valid in an HTTP header value.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _content_disposition(disposition: str, filename: str) -> str:
+    """Build a header-safe ``Content-Disposition`` value (RFC 6266 / RFC 5987).
+
+    ``http.server`` encodes header values as latin-1, so stored filenames that
+    contain characters outside latin-1 (an em dash, a multiplication sign)
+    would make ``send_header`` raise and break the download. Emit an ASCII-only
+    ``filename`` fallback for legacy clients plus an RFC 5987 ``filename*``
+    parameter carrying the percent-encoded UTF-8 name.
+    """
+    name = _CONTROL_CHARS.sub("", str(filename or "")).strip()
+    ascii_name = (
+        unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii").strip()
+    )
+    ascii_name = _CONTROL_CHARS.sub("", ascii_name)
+    if not ascii_name or ascii_name in (".", "..") or ascii_name.startswith("."):
+        # ASCII folding can erase the stem entirely ("—.png" folds to ".png"),
+        # and a dot-file fallback helps nobody; keep the extension under a
+        # plain name instead.
+        last = name.rsplit("/", 1)[-1]
+        ext = ""
+        if "." in last:
+            raw_ext = _CONTROL_CHARS.sub("", last.rsplit(".", 1)[1])
+            folded_ext = (
+                unicodedata.normalize("NFKD", raw_ext).encode("ascii", "ignore").decode("ascii")
+            )
+            if folded_ext:
+                ext = f".{folded_ext}"
+        ascii_name = f"attachment{ext}"
+    escaped = ascii_name.replace("\\", "\\\\").replace('"', '\\"')
+    encoded = urllib.parse.quote(name or ascii_name, safe="")
+    return f'{disposition}; filename="{escaped}"; filename*=UTF-8\'\'{encoded}'
 
 
 def _sse_frame(event: str, data: dict) -> bytes:
@@ -114,6 +153,32 @@ def transcript_stream_events(store, node_id: str, snapshot: dict, *, ping_interv
             store.unsubscribe(node_id, subscription)
         except Exception:  # noqa: BLE001 - cleanup must stay quiet
             log.debug("transcript stream: unsubscribe failed for %s", node_id, exc_info=True)
+
+
+class DisconnectQuietHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that logs client disconnects instead of tracebacks.
+
+    ``socketserver.BaseServer.handle_error`` prints a full traceback to stderr
+    (framed by 40-dash separators) for any exception escaping a request
+    handler. A browser that navigates away mid-response makes ``wfile`` writes
+    raise ``BrokenPipeError``/``ConnectionResetError``; that is expected and
+    must not look like a server fault. Timeouts stay noisy on purpose: no
+    socket timeout is set here, so a ``TimeoutError`` can only mean an upstream
+    stall, not a client walking away. Everything else is delegated unchanged.
+    """
+
+    _DISCONNECT_ERRORS = (
+        BrokenPipeError,
+        ConnectionResetError,
+        ConnectionAbortedError,
+    )
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, self._DISCONNECT_ERRORS):
+            log.debug("client disconnected during request from %s", client_address)
+            return
+        super().handle_error(request, client_address)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -234,9 +299,9 @@ class Handler(BaseHTTPRequestHandler):
             )
         except Exception as e:  # noqa: BLE001 - surface as JSON before streaming
             return self._kanban_error(e)
-        self._send_sse_headers()
         events = transcript_stream_events(activity.live_store(), node_id, snapshot)
         try:
+            self._send_sse_headers()
             for chunk in events:
                 self.wfile.write(chunk)
                 self.wfile.flush()
@@ -260,20 +325,10 @@ class Handler(BaseHTTPRequestHandler):
         if lowered in ("text/html", "application/xhtml+xml", "image/svg+xml"):
             safe_type = "application/octet-stream"
         disposition = "inline" if inline and lowered in _INLINE_RASTER_TYPES else "attachment"
-        # Header values are latin-1 encoded by http.server, so non-ASCII names must
-        # never reach the raw header. Send an ASCII fallback plus the RFC 5987
-        # ``filename*`` form with the percent-encoded UTF-8 name (RFC 6266).
-        raw_name = str(filename or "attachment").replace("\r", "").replace("\n", "")
-        ascii_name = raw_name.encode("ascii", "replace").decode("ascii")
-        ascii_name = ascii_name.replace("\\", "\\\\").replace('"', '\\"')
-        encoded_name = urllib.parse.quote(raw_name, safe="")
         self.send_response(200)
         self.send_header("Content-Type", safe_type)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header(
-            "Content-Disposition",
-            f'{disposition}; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}',
-        )
+        self.send_header("Content-Disposition", _content_disposition(disposition, filename))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
