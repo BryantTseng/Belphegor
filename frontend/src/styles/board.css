@@ -119,9 +119,12 @@ body[data-page="kanban"] #version-pill {
   position: absolute;
   width: 1px;
   height: 1px;
+  padding: 0;
+  margin: -1px;
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+  border: 0;
 }
 
 /* Sidebar --------------------------------------------------------------- */
@@ -2327,6 +2330,25 @@ body[data-page="kanban"] #version-pill {
 .kb-tree-kind {
   font-family: var(--mono);
 }
+/* Run affiliation chip: shared by the tree meta row and the transcript header.
+ * Color/border come from the badge's inline style so the palette stays the
+ * single source of truth in runLabel.ts. */
+.kb-run-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
 .kb-tree-node .kb-dot {
   margin-top: 5px;
 }
@@ -2489,6 +2511,8 @@ body[data-page="kanban"] #version-pill {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
+  /* Let the full-width run row shrink and truncate inside the drawer grid. */
+  min-width: 0;
   font-size: 0.7rem;
   color: var(--muted);
 }
@@ -2496,6 +2520,63 @@ body[data-page="kanban"] #version-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+/* Run rows: one entry per run, wrapped onto their own line under the status
+ * swatches. Clickable entries scope the graph to that run. */
+.kb-run-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  width: 100%;
+  min-width: 0;
+}
+.kb-run-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+button.kb-run-legend-item {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+button.kb-run-legend-item:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+button.kb-run-legend-item:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* The component paints the swatch through an inline `background`, matching the
+ * node chip color; only the box is styled here. */
+.kb-run-legend-swatch {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.kb-run-legend-name {
+  max-width: 22ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-run-legend-count {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.68rem;
+}
+.kb-run-legend-muted {
+  opacity: 0.65;
 }
 .kb-graph-empty {
   border: 1px solid var(--border);
@@ -2641,6 +2722,21 @@ body[data-page="kanban"] #version-pill {
   gap: 6px;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+/* Run chip and its truncated intent in the transcript header. `inline-block`
+ * is required for max-width/text-overflow to apply to the intent span. */
+.kb-transcript-run {
+  margin-left: 4px;
+  vertical-align: middle;
+}
+.kb-transcript-run-intent {
+  display: inline-block;
+  max-width: 22ch;
+  margin-left: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
 }
 .kb-transcript-scroll {
   flex: 1;

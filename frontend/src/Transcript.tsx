@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { getTranscript, queryKeys, transcriptStreamUrl } from "./api";
 import type { ActivityNode, TranscriptEntry, TranscriptResponse } from "./types";
+import type { RunBadge } from "./runLabel";
 import { useNow } from "./hooks";
 import { EmptyState, Skeleton } from "./components/Shared";
 import {
@@ -44,11 +45,14 @@ export function Transcript({
   node,
   boardId: _boardId,
   variant = "panel",
+  runBadge = null,
 }: {
   cardId: string;
   node: ActivityNode | null;
   boardId?: string | null;
   variant?: TranscriptVariant;
+  /** Run attribution chip shown in the header (Agents view only). */
+  runBadge?: RunBadge | null;
 }) {
   void _boardId;
   if (!node) {
@@ -64,6 +68,7 @@ export function Transcript({
       cardId={cardId}
       node={node}
       variant={variant}
+      runBadge={runBadge}
     />
   );
 }
@@ -72,10 +77,12 @@ function TranscriptView({
   cardId,
   node,
   variant,
+  runBadge = null,
 }: {
   cardId: string;
   node: ActivityNode;
   variant: TranscriptVariant;
+  runBadge?: RunBadge | null;
 }) {
   const preview = variant === "preview";
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -411,6 +418,21 @@ function TranscriptView({
         <div>
           <strong>{node.name}</strong>
           <span className="kb-muted kb-small"> · {node.id}</span>
+          {runBadge ? (
+            <>
+              {" "}
+              <span
+                className="kb-run-chip kb-transcript-run"
+                style={{ color: runBadge.color, borderColor: runBadge.color }}
+                title={runBadge.title}
+              >
+                {runBadge.short}
+              </span>
+              <span className="kb-muted kb-small kb-transcript-run-intent" title={runBadge.intent}>
+                {runBadge.intent}
+              </span>
+            </>
+          ) : null}
         </div>
         <div className="kb-transcript-status">
           {preview ? <span className="kb-preview-chip">Preview</span> : null}
