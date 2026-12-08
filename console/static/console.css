@@ -257,18 +257,9 @@ body {
 }
 
 body[data-page="kanban"] {
-  /* Dark mint energy palette. Semantic --green/--yellow stay at :root. */
-  --bg: #070f0c;
-  --card: #0c1a15;
-  --border: rgba(255, 255, 255, 0.08);
-  --text: #e6f2ec;
-  --muted: #9db1a8;
-  --accent: #34d399;
-  --input: #0a1712;
-  --hover: rgba(52, 211, 153, 0.08);
-  --page-accent: #34d399;
-  --page-accent-soft: rgba(52, 211, 153, 0.12);
-  --page-glow: rgba(52, 211, 153, 0.07);
+  --page-accent: #39c5cf;
+  --page-accent-soft: rgba(57, 197, 207, 0.10);
+  --page-glow: rgba(57, 197, 207, 0.07);
 }
 /* Compact console header: the board owns the viewport on /kanban. */
 body[data-page="kanban"] .wrap > header {

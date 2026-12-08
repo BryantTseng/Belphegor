@@ -361,9 +361,9 @@ class TestJsonCacheControl(unittest.TestCase):
 
 
 class TestAttachmentDisposition(unittest.TestCase):
-    def _send(self, content_type: str, *, inline: bool):
+    def _send(self, content_type: str, *, inline: bool, name: str = "file.bin"):
         handler = _Harness("/", method="GET")
-        handler._send_attachment(b"payload", content_type, "file.bin", inline=inline)
+        handler._send_attachment(b"payload", content_type, name, inline=inline)
         return handler
 
     def test_raster_images_are_inline_only_when_requested(self):
@@ -383,6 +383,37 @@ class TestAttachmentDisposition(unittest.TestCase):
         svg = self._send("image/svg+xml", inline=True)
         self.assertEqual(svg.header("Content-Type"), "application/octet-stream")
         self.assertEqual(svg.header("X-Content-Type-Options"), "nosniff")
+
+    def test_non_ascii_filename_uses_rfc5987_encoding(self):
+        name = "Option A — compact dark 1440×950.png"
+        handler = self._send("image/png", inline=True, name=name)
+        header = handler.header("Content-Disposition")
+
+        self.assertEqual(handler.status, 200)
+        self.assertTrue(header.startswith("inline;"))
+        self.assertIn("filename*=UTF-8''", header)
+        self.assertIn("%E2%80%94", header)  # em dash
+        self.assertIn("%C3%97", header)  # multiplication sign
+        self.assertNotIn("—", header)
+        self.assertNotIn("×", header)
+
+        fallback = header.split('filename="', 1)[1].split('"', 1)[0]
+        self.assertTrue(fallback.isascii())
+        # The fallback folds non-ASCII away instead of substituting "?", so it
+        # stays readable and keeps the extension.
+        self.assertIn("Option A", fallback)
+        self.assertTrue(fallback.endswith(".png"), fallback)
+
+        # http.server latin-1 encodes header values; this must never raise.
+        header.encode("latin-1")
+
+    def test_ascii_filename_keeps_plain_fallback(self):
+        handler = self._send("image/png", inline=True, name='say "hi" \\ there.png')
+        header = handler.header("Content-Disposition")
+
+        self.assertIn('filename="say \\"hi\\" \\\\ there.png"', header)
+        self.assertIn("filename*=UTF-8''say%20%22hi%22%20%5C%20there.png", header)
+        header.encode("latin-1")
 
 
 class TestAttachmentGetRoute(unittest.TestCase):

@@ -31,7 +31,6 @@ import type { BoardData, BoardViewMode, Card, CardResponse } from "./types";
 import { BoardColumn } from "./components/BoardColumn";
 import { CardTileView } from "./components/CardTile";
 import { CommandPalette } from "./components/CommandPalette";
-import { DashboardStrip } from "./components/DashboardStrip";
 import { ListView } from "./components/ListView";
 import { NewCardModal } from "./components/NewCardModal";
 import { Sidebar } from "./components/Sidebar";
@@ -40,7 +39,6 @@ import { EmptyState, ErrorNotice, Skeleton } from "./components/Shared";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { CardDrawer } from "./CardDrawer";
 import { nextBuildState } from "./buildWatch";
-import { dashboardStats } from "./dashboardStats";
 import {
   isDoneColumn,
   normalizeOverrides,
@@ -703,7 +701,6 @@ export function BoardPage() {
   const activeSummary = boardsQuery.data?.boards.find((summary) => summary.id === effectiveBoardId);
   const boardName = board?.name ?? activeSummary?.name;
   const cardCount = board?.cards.length ?? activeSummary?.card_count ?? 0;
-  const stats = dashboardStats(columns, board?.cards ?? []);
 
   const clearAllFilters = () => {
     setSearch("");
@@ -891,8 +888,6 @@ export function BoardPage() {
           boardName={boardName}
           cardCount={cardCount}
           live={boardHasActive(board)}
-          liveCount={stats.activeRuns}
-          columnCount={columns.length}
           viewMode={viewMode}
           onViewModeChange={setViewMode}
           search={search}
@@ -909,13 +904,6 @@ export function BoardPage() {
           onOpenSidebar={() => setSidebarOpen(true)}
           onClearAll={clearAllFilters}
         />
-
-        {/* Stats are derived from the board payload: render the strip only
-         * once that payload exists, so an error/loading screen never claims
-         * "0 cards" above the real message. */}
-        {board && !boardQuery.isError ? (
-          <DashboardStrip stats={stats} columnCount={columns.length} />
-        ) : null}
 
         {showUpdateBanner ? (
           <UpdateBanner onReload={reloadForNewBuild} onDismiss={dismissBuildBanner} />

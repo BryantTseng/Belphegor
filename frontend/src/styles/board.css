@@ -32,6 +32,31 @@ body[data-page="kanban"] #board-root {
   min-height: 0;
 }
 
+/* Viewport containment --------------------------------------------------- */
+/* The console shell centres `.wrap` as a grid with an implicit `auto` column.
+ * That column's min-content floor came from the header (the version pill is
+ * one unbreakable token), so a 390px viewport overflowed by a few pixels and
+ * clipped the header/main right padding. Pin the single column to a
+ * shrinkable track and let the header's inline items wrap instead of forcing
+ * a minimum width. Kanban-scoped: other console pages keep their shell. */
+body[data-page="kanban"] .wrap {
+  grid-template-columns: minmax(0, 1fr);
+}
+body[data-page="kanban"] .wrap > header,
+body[data-page="kanban"] .wrap > header .header-main,
+body[data-page="kanban"] main {
+  min-width: 0;
+}
+body[data-page="kanban"] .wrap > header h1 {
+  flex-wrap: wrap;
+}
+body[data-page="kanban"] #version-pill {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .kb-board,
 .kb-board * {
   box-sizing: border-box;
@@ -51,7 +76,7 @@ body[data-page="kanban"] #board-root {
 /* Same element doubles as the board grid (`.kb-board`): one full-height row so
  * the sidebar and main column stretch instead of sizing to their content. */
 .kb-shell {
-  grid-template-columns: 76px minmax(0, 1fr);
+  grid-template-columns: 238px minmax(0, 1fr);
   gap: 14px;
   align-items: stretch;
   height: 100%;
@@ -526,17 +551,21 @@ body[data-page="kanban"] #board-root {
   border-color: #388bfd;
 }
 /* Destructive control (⏹ Stop / Interrupt & send): plain chrome with the
- * existing red token for the accent, so it reads as "this ends the turn"
- * without introducing a new palette on either board theme. */
-.kb-btn-danger {
+ * theme error token for the accent, so it reads as "this ends the turn"
+ * without introducing a new palette. Also matched through ``.kb-board``
+ * because the drawer renders inside the board shell, where material3.css
+ * styles ``.kb-board .kb-btn`` more specifically than a bare ``.kb-btn-danger``. */
+.kb-btn-danger,
+.kb-board .kb-btn.kb-btn-danger {
   background: transparent;
-  border-color: color-mix(in srgb, var(--red, #f85149) 55%, var(--border));
-  color: var(--red, #f85149);
+  border-color: color-mix(in srgb, var(--md-error, var(--red, #f85149)) 55%, var(--border));
+  color: var(--md-error, var(--red, #f85149));
   font-weight: 600;
 }
-.kb-btn-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--red, #f85149) 14%, transparent);
-  border-color: var(--red, #f85149);
+.kb-btn-danger:hover:not(:disabled),
+.kb-board .kb-btn.kb-btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-error, var(--red, #f85149)) 14%, transparent);
+  border-color: var(--md-error, var(--red, #f85149));
   color: var(--text);
 }
 .kb-btn-ghost {
