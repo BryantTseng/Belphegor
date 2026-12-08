@@ -4,9 +4,32 @@
  * green (live/done), amber (needs), red (error).
  */
 
+/* Self-hosted Noto Sans (variable 100-900), split by unicode range like
+ * Google Fonts so latin-ext glyphs load only when needed. */
+@font-face {
+  font-family: "Noto Sans";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/NotoSans-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+    U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Noto Sans";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/NotoSans-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB,
+    U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 body[data-page="kanban"] {
   color-scheme: dark;
-  font-family: "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: "Noto Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
 
   /* M3 color roles (dark) */
   --md-primary: #a9bbd6;
@@ -314,32 +337,50 @@ body[data-page="kanban"] .pill.warn {
 .kb-board .kb-column-head .kb-btn {
   border-radius: 50%;
 }
+/* Cards read as raised objects, not flat panel rows --------------------- */
 .kb-board .kb-card {
-  background: var(--md-surface-container);
-  border: 1px solid var(--md-outline-variant);
-  border-radius: 12px;
-  box-shadow: none;
-}
-.kb-board .kb-card:hover:not(.kb-card-active):not(.kb-card-queued) {
   background: var(--md-surface-container-high);
-  border-color: var(--md-outline);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-  transform: none;
+  border: 1px solid var(--md-outline);
+  border-radius: 12px;
+  padding: 12px 13px 10px;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    0 3px 8px rgba(0, 0, 0, 0.22);
 }
-.kb-board .kb-card-title {
+.kb-board .kb-card:hover:not(.kb-card-active):not(.kb-card-queued),
+.kb-board .kb-column[data-stage] .kb-card:hover:not(.kb-card-active):not(.kb-card-queued) {
+  background: var(--md-surface-container-highest);
+  border-color: var(--md-primary);
+  box-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.4),
+    0 6px 16px rgba(0, 0, 0, 0.3);
+  transform: translateY(-1px);
+}
+.kb-board .kb-card-title,
+.kb-board .kb-column[data-stage] .kb-card-title {
   color: var(--md-on-surface);
-  font-weight: 500;
+  font-size: 0.87rem;
+  font-weight: 600;
+  letter-spacing: -0.005em;
 }
 .kb-board .kb-card-meta,
-.kb-board .kb-card-branch {
+.kb-board .kb-card-branch,
+.kb-board .kb-column[data-stage] .kb-card-meta,
+.kb-board .kb-column[data-stage] .kb-card-branch {
   color: var(--md-on-surface-variant);
 }
 .kb-board .kb-card-active {
-  border-color: color-mix(in srgb, var(--green) 70%, transparent);
+  border-color: color-mix(in srgb, var(--green) 78%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--green) 35%, transparent),
+    0 3px 10px rgba(0, 0, 0, 0.3);
 }
 .kb-board .kb-card-queued {
   background: color-mix(in srgb, var(--yellow) 5%, var(--md-surface-container));
-  border-color: color-mix(in srgb, var(--yellow) 60%, transparent);
+  border-color: color-mix(in srgb, var(--yellow) 70%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--yellow) 28%, transparent),
+    0 3px 10px rgba(0, 0, 0, 0.3);
 }
 .kb-board .kb-empty {
   border: 1px dashed var(--md-outline-variant);
@@ -389,5 +430,12 @@ body[data-page="kanban"] .kb-palette-item-active {
   }
   body[data-page="kanban"] .wrap > header .nav a {
     flex: 0 0 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-board .kb-card:hover:not(.kb-card-active):not(.kb-card-queued),
+  .kb-board .kb-column[data-stage] .kb-card:hover:not(.kb-card-active):not(.kb-card-queued) {
+    transform: none;
   }
 }
