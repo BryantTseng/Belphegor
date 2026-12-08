@@ -478,6 +478,47 @@ def run_task(
     plan_approved: bool = False,
     consume_steer: list[dict] | None = None,
 ) -> None:
+    """Run one agent turn and make sure no user cancel outlives it."""
+    try:
+        _run_turn(
+            task=task,
+            task_id=task_id,
+            session_id=session_id,
+            new_session=new_session,
+            prompt=prompt,
+            resume=resume,
+            granted=granted,
+            placeholder=placeholder,
+            plan_only=plan_only,
+            run_kind=run_kind,
+            run_label=run_label,
+            run_trigger=run_trigger,
+            plan_approved=plan_approved,
+            consume_steer=consume_steer,
+        )
+    finally:
+        # A cancel that arrives after the last cancellation check (while the run
+        # is routing/publishing) must not survive the turn: it would abort the
+        # user's next comment turn with a bogus "interrupted by user".
+        _clear_cancel(task_id)
+
+
+def _run_turn(
+    task: Task,
+    task_id: str,
+    session_id: str | None,
+    new_session: bool,
+    prompt: str,
+    resume: bool,
+    granted: list[str],
+    placeholder: Comment,
+    plan_only: bool = False,
+    run_kind: str | None = None,
+    run_label: str | None = None,
+    run_trigger: str | None = None,
+    plan_approved: bool = False,
+    consume_steer: list[dict] | None = None,
+) -> None:
     status, commit, reply = "NEEDS_INPUT", None, "⚠️ Bridge error before the run started."
     cwd: Path | None = None
     agent_cwd: Path | None = None
@@ -812,10 +853,6 @@ def run_task(
                 if commit:
                     git_footer = f"commit `{commit}`"
     finally:
-        if cancel_reason:
-            # The interrupted turn has been fully handled; forget the flag so a
-            # later, unrelated turn is not mistaken for a cancellation.
-            _clear_cancel(task_id)
         try:
             if not journal_run_id:
                 _journal_start(attached_session_id or task_id)

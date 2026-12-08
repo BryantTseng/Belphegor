@@ -802,16 +802,17 @@ def _stop(cid: str) -> dict[str, Any]:
         invalidate()
         return {"card_id": cid, "delivery": "stopped", "comment_id": None}
 
-    queued = cid in jobs.queued_ids() or jobs.is_busy(cid)
-    if not queued:
+    # A worker entry with an empty queue is only the ~5 s idle poll after a turn,
+    # not work. Require a real queued item (or a claimed handler) before calling
+    # it a stop, so a Stop on a just-finished card is a 409, not a false note.
+    if not jobs.has_pending(cid) and not jobs.has_claimed(cid):
         raise NoLiveRun("no live run for this card")
 
-    drained = jobs.cancel_queued(cid)
-    if not drained:
-        # The worker may have claimed the item already (e.g. it is blocked in
-        # acquire_slot waiting for a free slot, so it is not yet in active_jobs).
-        # Mark the turn so the runner aborts it as soon as it looks — otherwise
-        # the stop would be lost and the whole turn would still run.
+    jobs.cancel_queued(cid)
+    if jobs.has_claimed(cid):
+        # The worker already claimed an item (e.g. it is blocked in
+        # acquire_slot, so it is not in active_jobs yet): mark the turn so the
+        # runner aborts it as soon as it looks.
         runtime.cancel_card(cid, reason="stop")
     runtime.take_steer(cid)
     try:

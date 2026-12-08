@@ -222,6 +222,7 @@ class RunTaskHarness:
         raises: Exception | None = None,
         cancel_reason: str = "",
         cancel_before: str = "",
+        cancel_after_routing: str = "",
         consume_steer: list[dict] | None = None,
     ) -> None:
         self.text = text
@@ -238,7 +239,17 @@ class RunTaskHarness:
         self.agent = FakeAgent(
             text, is_error=is_error, raises=raises, on_run=self._cancel_mid_run
         )
+        self.cancel_after_routing = cancel_after_routing
         self.move = mock.Mock(return_value=True)
+        if cancel_after_routing:
+            # Models a stop landing after the run's last cancellation check,
+            # while it is routing/publishing its normal result.
+            def move(task, bucket):
+                if bucket == runtime.BUCKET_PENDING:
+                    self.cancel_state["reason"] = cancel_after_routing
+                return True
+
+            self.move.side_effect = move
         self.notify = mock.Mock()
         self.finish_run = mock.Mock(return_value=True)
         self.journal_events: list[tuple[str, dict]] = []
@@ -435,6 +446,16 @@ class RunTaskInterruptTests(unittest.TestCase):
         self.assertIn("All work is done.", result.published)
         self.assertFalse(any(t == "run.interrupt" for t, _ in result.journal_events))
         result.take_steer.assert_called_once_with("t1", [item])
+
+    def test_cancel_after_routing_does_not_survive_the_turn(self):
+        result = RunTaskHarness(cancel_after_routing="stop").run()
+
+        # The turn itself routed normally, so it must not look interrupted...
+        self.assertIn("All work is done.", result.published)
+        self.assertFalse(any(t == "run.interrupt" for t, _ in result.journal_events))
+        # ...and the late flag must not abort the user's next comment turn.
+        result.clear_cancel.assert_called_with("t1")
+        self.assertEqual(result.cancel_state, {})
 
     def test_provider_failure_keeps_the_steering_text_queued(self):
         item = steer_entry("c9", "ship it")

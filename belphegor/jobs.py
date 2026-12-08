@@ -77,6 +77,9 @@ def finish_job(task_id: str) -> None:
 
 _queues: dict[str, queue.Queue] = {}
 _qlock = threading.Lock()
+# Task ids whose worker is currently executing a claimed run item. Distinct from
+# `_queues`: an entry stays registered for a ~5 s idle poll after the queue empties.
+_claimed: set[str] = set()
 
 # Bound by bridge after `handle()` is defined; the worker dispatches through it.
 _handler = None
@@ -103,6 +106,8 @@ def _worker(task_id: str, q: queue.Queue) -> None:
         if handler is None:
             log.warning("task %s: no job handler configured; skipping", task_id)
             continue
+        with _qlock:
+            _claimed.add(task_id)
         try:
             handler(task_id)
         except Exception:
@@ -113,6 +118,7 @@ def _worker(task_id: str, q: queue.Queue) -> None:
             # timeout. A follow-up enqueue either reuses this queue (between
             # `handler()` returning and this check) or starts a fresh worker.
             with _qlock:
+                _claimed.discard(task_id)
                 if q.empty():
                     del _queues[task_id]
                     return
@@ -175,6 +181,23 @@ def cancel_queued(task_id: str) -> bool:
 def is_busy(task_id: str) -> bool:
     with _qlock:
         return task_id in _queues
+
+
+def has_pending(task_id: str) -> bool:
+    """True when the card's queue actually holds a run item.
+
+    ``is_busy`` also reports a worker that is merely idle-polling an already
+    drained queue (up to 5 s after a turn ends), which is not work.
+    """
+    with _qlock:
+        q = _queues.get(task_id)
+        return q is not None and not q.empty()
+
+
+def has_claimed(task_id: str) -> bool:
+    """True when the card's worker is currently executing a claimed run item."""
+    with _qlock:
+        return task_id in _claimed
 
 
 def queued_ids() -> set[str]:

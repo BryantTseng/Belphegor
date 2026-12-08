@@ -93,6 +93,8 @@ class TestKanbanInterrupt(unittest.TestCase):
             mock.patch.object(jobs, "cancel_queued", return_value=True),
             mock.patch.object(jobs, "queued_ids", return_value=set()),
             mock.patch.object(jobs, "is_busy", return_value=False),
+            mock.patch.object(jobs, "has_pending", return_value=False),
+            mock.patch.object(jobs, "has_claimed", return_value=False),
             mock.patch.object(liveness, "active_kind", return_value=None),
             mock.patch.object(liveness, "active_kinds", return_value={}),
             mock.patch.object(runtime, "queue_steer"),
@@ -108,6 +110,8 @@ class TestKanbanInterrupt(unittest.TestCase):
             self.cancel_queued,
             self.queued_ids,
             self.is_busy,
+            self.has_pending,
+            self.has_claimed,
             self.active_kind,
             _active_kinds,
             self.queue_steer,
@@ -132,6 +136,13 @@ class TestKanbanInterrupt(unittest.TestCase):
     def _make_queued(self):
         self.queued_ids.return_value = {"c1"}
         self.is_busy.return_value = True
+        self.has_pending.return_value = True
+
+    def _make_claimed(self):
+        # The worker holds an entry and is executing its claimed item, but its
+        # queue is empty and no provider process has spawned yet.
+        self.is_busy.return_value = True
+        self.has_claimed.return_value = True
 
     # ------------------------------------------------------------- steer text
 
@@ -278,8 +289,7 @@ class TestKanbanInterrupt(unittest.TestCase):
         # nothing to kill, so the stop marks the claimed turn and parks it.
         self._make_live()
         self.has_procs.return_value = False
-        self._make_queued()
-        self.cancel_queued.return_value = False
+        self._make_claimed()
 
         kanban.interrupt("c1")
 
@@ -327,13 +337,25 @@ class TestKanbanInterrupt(unittest.TestCase):
         self.kill_card_procs.assert_not_called()
 
     def test_stop_on_claimed_queue_item_marks_the_turn_for_cancel(self):
-        self._make_queued()
-        self.cancel_queued.return_value = False
+        self._make_claimed()
 
         kanban.interrupt("c1")
 
         self.cancel_card.assert_called_once_with("c1", reason="stop")
         self.take_steer.assert_called_once_with("c1")
+
+    def test_stop_on_an_idle_worker_entry_is_a_409(self):
+        # An empty queue plus a live worker entry is just the ~5 s idle poll:
+        # there is nothing to stop, so no false "before it started" note.
+        self.is_busy.return_value = True
+
+        with self.assertRaises(kanban.NoLiveRun):
+            kanban.interrupt("c1")
+
+        self.cancel_card.assert_not_called()
+        self.cancel_queued.assert_not_called()
+        self.assertEqual(self.board.bot_comments, [])
+        self.assertEqual(self.board.moved, [])
 
     def test_stop_falls_back_to_move_to_when_column_cannot_be_resolved(self):
         self._make_queued()
