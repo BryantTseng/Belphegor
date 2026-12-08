@@ -211,7 +211,6 @@ handle_proceed_click = approvals.handle_proceed_click
 credentials_for = approvals.credentials_for
 
 # Pre-run intake lives in belphegor.intake.
-LABEL_COLORS = intake.LABEL_COLORS
 sign_setup = intake.sign_setup
 setup_link = intake.setup_link
 intake_comment_text = intake.intake_comment_text

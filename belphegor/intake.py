@@ -17,13 +17,6 @@ from belphegor import approvals, jobs, runtime, task_model, workspace
 
 log = logging.getLogger("bridge")
 
-LABEL_COLORS = {
-    runtime.WORKTREE_LABEL: "4f7cff",
-    runtime.INPLACE_LABEL: "fb8c00",
-    runtime.SCRATCH_LABEL: "9e9e9e",
-    runtime.JUST_DO_IT_LABEL: "ad1457",
-}
-
 
 def _session_of(task: Task) -> str | None:
     return task_model.session_of(task, agent_name=runtime.AGENT.name)

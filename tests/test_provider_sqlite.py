@@ -17,6 +17,7 @@ for _path in (str(ROOT), str(ROOT / "tests")):
 
 from providers import BoardProvider  # noqa: E402
 from providers.sqlite import (  # noqa: E402
+    RETIRED_LABEL_NAMES,
     RETIRED_LIST_NAMES,
     STANDARD_COLUMNS,
     BuiltinBoard,
@@ -127,6 +128,79 @@ class BuiltinProviderTest(unittest.TestCase):
             {label["title"] for label in again["labels"]}, titles
         )
         self.assertEqual(len(again["labels"]), len(after["labels"]))
+
+        with self.subTest("trigger label named like a retired label survives"):
+            guarded_root = Path(self.tmp.name) / "worktree-trigger"
+            guarded = BuiltinBoard(
+                guarded_root / "board.sqlite3",
+                guarded_root / "attachments",
+                trigger_label="worktree",
+            )
+            try:
+                guarded.ensure_setup()
+                board_id = guarded.list_boards()[0]["id"]
+                guarded_titles = {
+                    label["title"]
+                    for label in guarded.board_snapshot(board_id)["labels"]
+                }
+                self.assertEqual(guarded_titles, {"worktree", "just-do-it"})
+                # The guard is not a one-shot exemption: it holds on every tick.
+                guarded.ensure_setup()
+                again_titles = {
+                    label["title"]
+                    for label in guarded.board_snapshot(board_id)["labels"]
+                }
+                self.assertEqual(again_titles, guarded_titles)
+            finally:
+                guarded.close()
+
+        with self.subTest("labels outside the retired set survive the purge"):
+            board_root = Path(self.tmp.name) / "keep-labels"
+            board = BuiltinBoard(
+                board_root / "board.sqlite3", board_root / "attachments"
+            )
+            try:
+                board.ensure_setup()
+                board_id = board.list_boards()[0]["id"]
+                columns = {
+                    column["name"]: column["id"]
+                    for column in board.board_snapshot(board_id)["columns"]
+                }
+                card = board.create_card(board_id, columns["To-Do"], "Label zoo")
+                kept = (
+                    "repo:clerk",
+                    "model:x",
+                    "audited",
+                    "audit:security",
+                    "audit-request",
+                    "just-do-it",
+                )
+                retired = (
+                    "plan-first",
+                    "orchestrator",
+                    "worktree",
+                    "scratch",
+                    "direct",
+                )
+                self.assertEqual(set(retired), set(RETIRED_LABEL_NAMES))
+                for title in (*kept, *retired):
+                    board.add_label(card["id"], title, "#123456")
+
+                board.ensure_setup()
+
+                after_purge = board.board_snapshot(board_id)
+                live_titles = {label["title"] for label in after_purge["labels"]}
+                for title in kept:
+                    self.assertIn(title, live_titles)
+                for title in retired:
+                    self.assertNotIn(title, live_titles)
+                by_id = {item["id"]: item for item in after_purge["cards"]}
+                card_titles = {
+                    label["title"] for label in by_id[card["id"]]["labels"]
+                }
+                self.assertEqual(card_titles, set(kept))
+            finally:
+                board.close()
 
     def test_retired_auditing_and_flagged_lists_move_cards_to_need_action(self) -> None:
         self.assertEqual(RETIRED_LIST_NAMES, frozenset({"auditing", "flagged"}))

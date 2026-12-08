@@ -228,7 +228,7 @@ def handle(task_id: str) -> None:
                     notifications.notify(
                         task,
                         "⚙️ Configure new card",
-                        "Pick a target repo or scratch before starting.",
+                        "Pick a target repo or leave the board default before starting.",
                     )
                     log.info("task %s: posted intake prompt (0 tokens)", task_id)
                 return
