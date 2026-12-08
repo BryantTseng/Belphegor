@@ -130,6 +130,48 @@ def enqueue(task_id: str) -> None:
             q.put(True)
 
 
+def enqueue_now(task_id: str) -> None:
+    """Force one queued run even while the card's worker is already mid-turn.
+
+    ``kanban._enqueue_once`` gates follow-up runs (one run per card at a time),
+    which is right for labels, drags and webhooks. A user steer/restart is the
+    opposite: it explicitly wants a *fresh* turn after the interrupted one, so
+    this bypasses both that gate and the "queue already has an item" check in
+    :func:`enqueue`. The worker picks the item up as soon as the current
+    ``handler()`` returns.
+    """
+    if runtime.SHUTDOWN.is_set():
+        return
+    with _qlock:
+        q = _queues.get(task_id)
+        if q is None:
+            q = _queues[task_id] = queue.Queue()
+            threading.Thread(target=_worker, args=(task_id, q), daemon=True).start()
+        q.put(True)
+
+
+def cancel_queued(task_id: str) -> bool:
+    """Drain ``task_id``'s pending queue items; True when anything was removed.
+
+    Safe while a worker is running: only items the worker has not claimed yet
+    are discarded, and the queue entry stays registered so a concurrent
+    :func:`enqueue_now` and the worker's idle-exit bookkeeping stay consistent.
+    A run already holding a slot is stopped through ``runtime.cancel_card``
+    instead, not here.
+    """
+    removed = False
+    with _qlock:
+        q = _queues.get(task_id)
+        if q is not None:
+            while True:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+                removed = True
+    return removed
+
+
 def is_busy(task_id: str) -> bool:
     with _qlock:
         return task_id in _queues

@@ -375,6 +375,7 @@ class OpenCodeAgent(AgentProvider):
         log_dir: Path | None = None,
         known_session_id: str | None = None,
         default_model: str | None = None,
+        card_id: str | None = None,
     ) -> AgentResult:
         session_id = known_session_id
         log_file = None
@@ -396,7 +397,9 @@ class OpenCodeAgent(AgentProvider):
         if session_id and log_dir:
             open_log(session_id)
 
-        with stream_process(cmd, cwd=cwd, env=env, timeout=timeout, procs=procs) as sp:
+        with stream_process(
+            cmd, cwd=cwd, env=env, timeout=timeout, procs=procs, card_id=card_id
+        ) as sp:
             p, err, timed_out = sp.proc, sp.stderr, sp.timed_out
 
             started = time.time()
@@ -699,6 +702,7 @@ class OpenCodeAgent(AgentProvider):
                     log_dir=log_dir,
                     known_session_id=attempt_session_id if attempt_resume else None,
                     default_model=effective_model,
+                    card_id=task.id,
                 )
                 if res.session_id:
                     touched_sessions.add(res.session_id)

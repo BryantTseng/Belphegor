@@ -224,6 +224,29 @@ export function resolveCardStatus({
   return { kind: null, title: "Idle", tone: "idle" };
 }
 
+/** Deliveries a run-interrupt request can report back. */
+export type InterruptDelivery = "interrupted" | "queued" | "stopped";
+
+/**
+ * Interrupt/Stop controls only exist while a run is live. The resolved status
+ * tone is the one value every drawer surface already renders, so it is also the
+ * gate for both controls (a queued card has no running turn to stop).
+ */
+export function canInterrupt(status: Pick<CardStatus, "tone"> | null | undefined): boolean {
+  return status?.tone === "live";
+}
+
+const INTERRUPT_TOASTS: Record<InterruptDelivery, string> = {
+  interrupted: "Interrupted — your message is now driving the turn",
+  queued: "Queued — it will start as soon as the card is free",
+  stopped: "Stopped — card moved to Need Action",
+};
+
+/** Toast copy for a run-interrupt delivery; pure, so it stays unit-testable. */
+export function interruptToast(delivery: InterruptDelivery): string {
+  return INTERRUPT_TOASTS[delivery] ?? INTERRUPT_TOASTS.stopped;
+}
+
 export function isNodeSuccess(node: ActivityNode): boolean {
   return /done|complete|finish|success/i.test(node.state ?? "");
 }

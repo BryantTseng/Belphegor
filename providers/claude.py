@@ -482,6 +482,7 @@ class ClaudeAgent(AgentProvider):
             procs=procs,
             stdin_text=stdin_text,
             container=container,
+            card_id=card_id,
         ) as sp:
             p, err, timed_out = sp.proc, sp.stderr, sp.timed_out
 

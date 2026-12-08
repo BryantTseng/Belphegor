@@ -11,6 +11,8 @@ import os
 import re
 import signal
 import subprocess
+import threading
+import time
 
 from providers import describe_step
 
@@ -77,6 +79,139 @@ def kill_proc_group(p: subprocess.Popen, container: str | None = None) -> None:
             p.kill()
         except Exception:
             pass
+
+
+class ProcRegistry:
+    """Thread-safe registry of live agent processes, scoped per card.
+
+    Behaves like a set of ``subprocess.Popen`` objects (``add``/``discard``/
+    iteration/``len``/``in``) so existing call sites that only need a plain
+    collection keep working, while remembering which card and (optional) Docker
+    container each process belongs to so a single card's turn can be interrupted
+    without touching other cards.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        # pid -> (proc, card_id, container)
+        self._procs: dict[int, tuple[subprocess.Popen, str | None, str | None]] = {}
+
+    def add(
+        self,
+        proc: subprocess.Popen,
+        *,
+        card_id: str | None = None,
+        container: str | None = None,
+    ) -> None:
+        """Register ``proc`` under ``card_id`` (and its container, if any)."""
+        key = getattr(proc, "pid", None)
+        if key is None:
+            return
+        with self._lock:
+            self._procs[int(key)] = (
+                proc,
+                str(card_id) if card_id is not None else None,
+                container,
+            )
+
+    def discard(self, proc: subprocess.Popen) -> None:
+        """Remove ``proc`` from the registry; a no-op when it is unknown."""
+        key = getattr(proc, "pid", None)
+        with self._lock:
+            if key is not None:
+                entry = self._procs.get(int(key))
+                if entry is not None and entry[0] is proc:
+                    self._procs.pop(int(key), None)
+                    return
+            # Fall back to identity when the pid changed or was never recorded.
+            for pid, (entry_proc, _card, _container) in list(self._procs.items()):
+                if entry_proc is proc:
+                    self._procs.pop(pid, None)
+                    return
+
+    def kill_card(self, card_id: str, *, grace: float = 5.0) -> int:
+        """Terminate every process belonging to ``card_id``; return how many.
+
+        Sends ``SIGTERM`` to each process group (and ``docker kill`` to known
+        containers) first, waits up to ``grace`` seconds for the processes to
+        exit, then escalates to ``SIGKILL`` for those still alive. Processes of
+        other cards are never touched.
+        """
+        if card_id is None:
+            return 0
+        wanted = str(card_id)
+        with self._lock:
+            targets = [
+                (proc, container)
+                for proc, cid, container in self._procs.values()
+                if cid == wanted
+            ]
+        if not targets:
+            return 0
+
+        for proc, container in targets:
+            if container:
+                try:
+                    subprocess.run(["docker", "kill", container], capture_output=True)
+                except Exception:
+                    pass
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+        deadline = time.monotonic() + max(0.0, float(grace))
+        for proc, _container in targets:
+            while time.monotonic() < deadline:
+                try:
+                    if proc.poll() is not None:
+                        break
+                except Exception:
+                    break
+                time.sleep(0.05)
+
+        for proc, _container in targets:
+            still_running = True
+            try:
+                still_running = proc.poll() is None
+            except Exception:
+                still_running = True
+            if not still_running:
+                continue
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+        return len(targets)
+
+    def __iter__(self):
+        with self._lock:
+            procs = [proc for proc, _cid, _container in self._procs.values()]
+        return iter(procs)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._procs)
+
+    def __contains__(self, proc: object) -> bool:
+        key = getattr(proc, "pid", None)
+        with self._lock:
+            if key is not None:
+                entry = self._procs.get(int(key))
+                if entry is not None and entry[0] is proc:
+                    return True
+            return any(entry_proc is proc for entry_proc, _c, _ct in self._procs.values())
 
 
 def describe_tool(tool: str, detail: str | None = None) -> str:

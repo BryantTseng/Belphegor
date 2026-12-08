@@ -319,7 +319,9 @@ class AgyAgent(AgentProvider):
         if session_id and log_dir:
             open_log(session_id)
 
-        with stream_process(cmd, cwd=cwd, env=env, timeout=timeout, procs=procs) as sp:
+        with stream_process(
+            cmd, cwd=cwd, env=env, timeout=timeout, procs=procs, card_id=card_id
+        ) as sp:
             p, err, timed_out = sp.proc, sp.stderr, sp.timed_out
 
             started = time.time()

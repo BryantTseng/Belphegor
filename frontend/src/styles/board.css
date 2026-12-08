@@ -525,6 +525,20 @@ body[data-page="kanban"] #board-root {
   background: #1f6feb;
   border-color: #388bfd;
 }
+/* Destructive control (⏹ Stop / Interrupt & send): plain chrome with the
+ * existing red token for the accent, so it reads as "this ends the turn"
+ * without introducing a new palette on either board theme. */
+.kb-btn-danger {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--red, #f85149) 55%, var(--border));
+  color: var(--red, #f85149);
+  font-weight: 600;
+}
+.kb-btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red, #f85149) 14%, transparent);
+  border-color: var(--red, #f85149);
+  color: var(--text);
+}
 .kb-btn-ghost {
   background: transparent;
 }
@@ -1842,6 +1856,14 @@ body[data-page="kanban"] #board-root {
   align-items: center;
   gap: 8px;
   font-size: 0.74rem;
+}
+/* Submit cluster: with a live turn the composer shows the secondary "Comment"
+ * next to the primary "⏹ Interrupt & send". */
+.kb-composer-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
 }
 .kb-composer-tools {
   display: flex;

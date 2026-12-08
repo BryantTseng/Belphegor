@@ -707,6 +707,159 @@ def comment(card_id: str, text: str) -> None:
     _enqueue_once(cid)
 
 
+class NoLiveRun(ValueError):
+    """Raised when a stop request finds nothing running or queued for the card."""
+
+
+_STEER_TEXT_LIMIT = 20000
+_STOPPED_NOTE = "⏹ Stopped by user before it started."
+
+
+def _newest_human_comment_id(card_id: str, text: str) -> str | None:
+    """Return the id of the steer comment just posted (or None if unreadable).
+
+    ``post_user_comment`` does not return the created comment, so the id is read
+    back from the card detail. Used as the steer marker so the runner can tell
+    which timeline comment it already answered. The newest human comment must
+    match ``text``; otherwise another comment raced in and the runner falls back
+    to matching the steering text itself.
+    """
+    try:
+        detail = _require("card_detail")(card_id)
+    except Exception:
+        log.warning("card %s: could not read comments after steering", card_id, exc_info=True)
+        return None
+    comments = detail.get("comments") if isinstance(detail, dict) else None
+    if not isinstance(comments, list):
+        return None
+    wanted = str(text or "").strip()
+    for raw in reversed(comments):
+        if not isinstance(raw, dict) or raw.get("is_bot"):
+            continue
+        if wanted and str(raw.get("body_text") or "").strip() != wanted:
+            # A different human comment landed last (a race, or the board has
+            # not returned the new one yet): do not claim its id.
+            return None
+        comment_id = str(raw.get("id") or "").strip()
+        return comment_id or None
+    return None
+
+
+def _move_to_needs_action(card_id: str) -> bool:
+    """Best-effort move of a card into the configured Need Action column.
+
+    Uses the provider's ``move_card`` (the call behind ``/api/kanban/move``)
+    with the column id resolved from the board snapshot, so the move does not
+    run through :func:`move_card`, which re-enqueues Need Action moves and
+    would restart the very card that was just stopped. Falls back to
+    :func:`move_to` when the column id cannot be resolved.
+    """
+    try:
+        task = _require("get_task")(card_id)
+    except Exception:
+        log.info("card %s: could not read task before stop move", card_id, exc_info=True)
+        return False
+    board_id = str(getattr(task, "project_id", "") or "")
+    list_id = ""
+    if board_id:
+        try:
+            column = _column_named(
+                board(board_id).get("columns"), runtime.BUCKET_NEEDS_ACTION
+            )
+            list_id = str((column or {}).get("id") or "")
+        except Exception:
+            log.info("card %s: could not resolve Need Action column", card_id, exc_info=True)
+    if list_id:
+        try:
+            ok = bool(_require("move_card")(card_id, list_id))
+            invalidate(board_id)
+            return ok
+        except Exception:
+            log.info("card %s: Need Action move failed", card_id, exc_info=True)
+    try:
+        return bool(move_to(task, runtime.BUCKET_NEEDS_ACTION))
+    except Exception:
+        log.info("card %s: Need Action fallback move failed", card_id, exc_info=True)
+        return False
+
+
+def _stop(cid: str) -> dict[str, Any]:
+    """Stop without steering text (interrupt/stop with no message)."""
+    if liveness.active_kind(cid) is not None:
+        runtime.cancel_card(cid, reason="stop")
+        runtime.kill_card_procs(cid)
+        # The runner publishes the note and moves the card to Need Action; drop
+        # the cached snapshot now so the board stops showing it as active.
+        invalidate()
+        return {"card_id": cid, "delivery": "stopped", "comment_id": None}
+
+    queued = cid in jobs.queued_ids() or jobs.is_busy(cid)
+    if not queued:
+        raise NoLiveRun("no live run for this card")
+
+    drained = jobs.cancel_queued(cid)
+    if not drained:
+        # A worker may have claimed the item already (e.g. it is blocked in
+        # acquire_slot); mark the turn so it aborts instead of silently running.
+        runtime.cancel_card(cid, reason="stop")
+    try:
+        _require("post_comment")(cid, _STOPPED_NOTE)
+    except Exception:
+        log.warning("card %s: could not post stop note", cid, exc_info=True)
+    _move_to_needs_action(cid)
+    invalidate()
+    return {"card_id": cid, "delivery": "stopped", "comment_id": None}
+
+
+def interrupt(card_id: str, text: str | None = None) -> dict[str, Any]:
+    """Interrupt a card's run and restart it with the user's message.
+
+    With ``text`` the message is posted as a human comment, queued in the
+    runtime steer inbox, and one run is forced: a live turn is cancelled and
+    its processes are killed (``delivery="interrupted"``) so the forced turn
+    picks the steer up, while an idle/queued card just gets the new run
+    (``delivery="queued"``). Without ``text`` the run is only stopped
+    (``delivery="stopped"``) and :class:`NoLiveRun` is raised when there is
+    nothing to stop.
+    """
+    cid = str(card_id or "").strip()
+    if not _ID_RE.fullmatch(cid):
+        raise ValueError("invalid card_id")
+
+    if text is None:
+        return _stop(cid)
+
+    if not isinstance(text, str):
+        raise ValueError("text must be a string")
+    body = text.strip()
+    if not body:
+        raise ValueError("text cannot be empty")
+    if len(body) > _STEER_TEXT_LIMIT:
+        raise ValueError("text is too long")
+
+    # Read liveness *before* forcing the run: the forced worker can acquire a
+    # slot immediately, and killing that fresh turn would only delay the steer.
+    was_live = liveness.active_kind(cid) is not None
+
+    _require("post_user_comment")(cid, body)
+    invalidate()
+    comment_id = _newest_human_comment_id(cid, body)
+    runtime.queue_steer(cid, comment_id, body)
+
+    # Stop the old turn *before* queueing the follow-up: the worker may already
+    # be idle-exiting, and a kill that ran after `enqueue_now` could hit the new
+    # turn's process instead of the one the user interrupted.
+    if was_live:
+        runtime.cancel_card(cid, reason="steer")
+        runtime.kill_card_procs(cid)
+    jobs.enqueue_now(cid)
+    return {
+        "card_id": cid,
+        "delivery": "interrupted" if was_live else "queued",
+        "comment_id": comment_id,
+    }
+
+
 # Raster image types the native board may render inline; SVG/HTML stay downloads.
 _INLINE_RASTER_TYPES = frozenset(
     {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"}
@@ -806,12 +959,14 @@ def upload_attachment(
 
 __all__ = [
     "CACHE_TTL_SECONDS",
+    "NoLiveRun",
     "board",
     "boards",
     "card",
     "comment",
     "create_card",
     "edit_card",
+    "interrupt",
     "invalidate",
     "move_card",
     "move_to",

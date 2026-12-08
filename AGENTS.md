@@ -48,6 +48,26 @@ The card drawer opens saved agent reports in a native left slide-over panel back
 `/api/kanban/report`, and report links inside comments open that panel instead of navigating
 away.
 
+### Stopping or Interrupting a Running Card
+
+The card drawer exposes two run controls while a turn is actually live (a queued card has
+nothing to stop yet): the header **⏹ Stop** button and, in the comment composer, the primary
+**⏹ Interrupt & send** action next to a secondary **Comment** (which posts without taking over
+the turn). Both go through `POST /api/kanban/interrupt` (`{card_id, text?}`); the legacy
+`POST /api/kanban/stop` delegates to the same `kanban.interrupt(card_id, text=None)` service
+call. `text` steers a fresh turn, no `text` is a plain stop, and `409` means nothing was live.
+
+* **Interrupt + resume with a message** (`delivery: "interrupted"`): the bridge posts the
+  message as a user comment, queues it in the runtime steer inbox, cancels the current turn,
+  kills that card's process group (`SIGTERM`, 5 s grace, then `SIGKILL`) plus its Docker
+  container (`docker kill`), and forces one follow-up run (`jobs.enqueue_now`). The interrupted
+  turn publishes `⏹ Interrupted by user.` and the follow-up prompt carries the message **exactly
+  once** as a steering preamble (`prompt_build.steer_block`); the card keeps its current column.
+* **Stop** (`delivery: "stopped"`): the same kill without a follow-up run. The card lands in
+  **Need Action** with a "stopped by user" note; a card that was only queued has its queued item
+  drained and gets the note immediately. Nothing is ever moved to Done.
+* Each interrupt is recorded in the run journal as a `run.interrupt` event (`reason: steer|stop`).
+
 ## Running & Checking
 - **Linux (`systemd`):** `~/.config/systemd/user/belphegor.service` (`systemctl --user status belphegor`, `journalctl --user -u belphegor -f`).
 - **macOS (`run.sh`):** `~/workspace/belphegor/run.sh` (set `BELPHEGOR_NOTIFY=off` to suppress desktop notifications).

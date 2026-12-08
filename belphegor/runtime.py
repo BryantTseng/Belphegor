@@ -20,6 +20,7 @@ from pathlib import Path
 
 from config import config_path, legacy_env_path, load_config_env
 from providers import AgentProvider, BoardProvider
+from providers.common import ProcRegistry
 
 from belphegor.task_model import PH
 
@@ -142,7 +143,16 @@ def request_service_action(action: str) -> str:
 
 _active: dict[str, str] = {}  # task id -> "run" / "plan" / "audit"
 _active_lock = threading.Lock()
-_procs: set = set()
+# Live agent processes, tagged with their card so one card's turn can be killed
+# without touching the others. Iterable/len-able for lifecycle.force_stop().
+_procs = ProcRegistry()
+
+# Per-card steering/cancel state. `_cancel` holds the reason a card's current
+# turn should stop ("steer" or "stop"); `_steer_inbox` queues follow-up comments
+# until the runner drains them. One lock guards both.
+_state_lock = threading.RLock()
+_cancel: dict[str, str] = {}
+_steer_inbox: dict[str, list[dict[str, str]]] = {}
 
 # Bound at startup by belphegor.main.main(); kept as None so helper code that
 # inspects the provider (e.g. system_prompt before a run) behaves like the old
@@ -158,6 +168,119 @@ class ShuttingDown(Exception):
 def active_jobs() -> dict[str, str]:
     with _active_lock:
         return dict(_active)
+
+
+def _card_key(card_id) -> str | None:
+    """Normalize a card id for the steering/cancel maps."""
+    if card_id is None:
+        return None
+    text = str(card_id).strip()
+    return text or None
+
+
+def register_proc(card_id, proc, container: str | None = None) -> None:
+    """Track a live process as belonging to ``card_id``."""
+    _procs.add(proc, card_id=_card_key(card_id), container=container)
+
+
+def unregister_proc(card_id, proc) -> None:
+    """Stop tracking ``proc``; safe for unknown/foreign processes."""
+    _procs.discard(proc)
+
+
+def kill_card_procs(card_id) -> int:
+    """Kill every live process of ``card_id``; return how many were signalled."""
+    key = _card_key(card_id)
+    if key is None:
+        return 0
+    return _procs.kill_card(key)
+
+
+def queue_steer(card_id, comment_id, text) -> None:
+    """Queue a steering comment for the card's running turn.
+
+    ``comment_id`` is empty when the board did not report the created comment's
+    id; the runner then dedupes the pending copy by text instead.
+    """
+    key = _card_key(card_id)
+    if key is None:
+        return
+    with _state_lock:
+        _steer_inbox.setdefault(key, []).append(
+            {"comment_id": "" if comment_id is None else str(comment_id), "text": str(text)}
+        )
+
+
+def peek_steer(card_id) -> list[dict]:
+    """Return a copy of the card's queued steering comments without draining."""
+    key = _card_key(card_id)
+    if key is None:
+        return []
+    with _state_lock:
+        return [dict(item) for item in _steer_inbox.get(key, [])]
+
+
+def take_steer(card_id, items: list[dict] | None = None) -> list[dict]:
+    """Atomically drain the card's queued steering comments.
+
+    With ``items`` only those entries are removed — the ones a turn actually put
+    in its prompt. Anything queued after that read (a second interrupt landing
+    while the turn is still starting) stays in the inbox for the next turn, so
+    no steering text is ever dropped.
+    """
+    key = _card_key(card_id)
+    if key is None:
+        return []
+    with _state_lock:
+        queued = _steer_inbox.get(key) or []
+        if items is None:
+            _steer_inbox.pop(key, None)
+            return queued
+
+        def identity(entry: dict) -> tuple[str, str]:
+            return (str(entry.get("comment_id") or ""), str(entry.get("text") or ""))
+
+        wanted = {identity(item) for item in items if isinstance(item, dict)}
+        removed = [entry for entry in queued if identity(entry) in wanted]
+        kept = [entry for entry in queued if identity(entry) not in wanted]
+        if kept:
+            _steer_inbox[key] = kept
+        else:
+            _steer_inbox.pop(key, None)
+        return removed
+
+
+def cancel_card(card_id, reason: str = "steer") -> None:
+    """Mark the card's current turn for cancellation."""
+    key = _card_key(card_id)
+    if key is None:
+        return
+    normalized = "stop" if str(reason).strip().lower() == "stop" else "steer"
+    with _state_lock:
+        _cancel[key] = normalized
+
+
+def cancel_reason(card_id) -> str | None:
+    """Return the pending cancellation reason for the card, if any."""
+    key = _card_key(card_id)
+    if key is None:
+        return None
+    with _state_lock:
+        return _cancel.get(key)
+
+
+def is_cancelled(card_id) -> bool:
+    """True when the card's current turn has a pending cancellation."""
+    return cancel_reason(card_id) is not None
+
+
+def clear_cancel(card_id) -> None:
+    """Forget any pending cancellation for the card; safe for unknown ids."""
+    key = _card_key(card_id)
+    if key is None:
+        return
+    with _state_lock:
+        _cancel.pop(key, None)
 
 
 MAX_ATTACHMENT_BYTES = int(ENV.get("BELPHEGOR_MAX_ATTACHMENT_MB", "100")) * 1024 * 1024
