@@ -196,6 +196,14 @@ def kill_card_procs(card_id) -> int:
     return _procs.kill_card(key)
 
 
+def has_procs(card_id) -> bool:
+    """True when ``card_id`` has a live agent process registered right now."""
+    key = _card_key(card_id)
+    if key is None:
+        return False
+    return _procs.has_card(key)
+
+
 def queue_steer(card_id, comment_id, text) -> None:
     """Queue a steering comment for the card's running turn.
 

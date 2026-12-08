@@ -1076,11 +1076,15 @@ class Handler(BaseHTTPRequestHandler):
                     text = data.get("text")
                     if text is not None and not isinstance(text, str):
                         raise ValueError("text must be a string")
+                    if path == "/api/kanban/stop":
+                        # A stop route never steers: ignore any supplied text.
+                        text = None
                     try:
                         result = kanban.interrupt(card_id, text)
-                    except kanban.NoLiveRun:
+                    except kanban.NoLiveRun as exc:
                         return self._send_json(
-                            409, {"error": "no live run for this card"}
+                            409,
+                            {"error": str(exc) or "no live run for this card"},
                         )
                 payload = {"ok": True}
                 if path == "/api/kanban/cards" and isinstance(result, dict):

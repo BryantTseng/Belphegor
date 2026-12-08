@@ -51,7 +51,7 @@ from providers import (
 )
 from providers.common import OPENCODE_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool, subagent_label
 from providers.opencode_live import OpenCodeLiveServer, OpenCodeLiveStream, end_live_sessions
-from providers.streaming import stream_process
+from providers.streaming import register_proc, stream_process
 from providers.transcripts import iter_jsonl, parse_json_line
 
 log = logging.getLogger("bridge.opencode")
@@ -610,6 +610,7 @@ class OpenCodeAgent(AgentProvider):
         on_subtask: Callable[[str, str, bool], None] | None = None,
         model_override: str | None = None,
         phase: str | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> AgentResult:
         if resume:
             full_prompt = (
@@ -650,7 +651,7 @@ class OpenCodeAgent(AgentProvider):
                     if live_server.proc is not None:
                         # Register the server too so a forced stop/cancel takes
                         # down the private server along with the run process.
-                        procs.add(live_server.proc)
+                        register_proc(procs, live_server.proc, task.id, None)
                     live_stream = OpenCodeLiveStream(
                         server_url, live_server.password, task_id=task.id
                     )
@@ -675,6 +676,12 @@ class OpenCodeAgent(AgentProvider):
                     live_stream.track(attempt_session_id)
 
             for idx, effective_model in enumerate(candidates):
+                if idx and cancelled is not None and cancelled():
+                    # A stop landed between model-fallback attempts: return the
+                    # failed attempt instead of spawning another agent process.
+                    log.info("task %s: stop observed; skipping the model fallback", task.id)
+                    assert last_res is not None
+                    return last_res
                 cmd = self._build_cmd(
                     full_prompt,
                     session_id=attempt_session_id,

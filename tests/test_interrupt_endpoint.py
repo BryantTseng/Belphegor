@@ -133,6 +133,32 @@ class TestKanbanInterruptEndpoint(unittest.TestCase):
         )
         interrupt.assert_called_once_with("c1", None)
 
+    def test_stop_endpoint_ignores_a_supplied_text(self):
+        handler = _request("/api/kanban/stop", {"card_id": "c1", "text": "steer me"})
+        with mock.patch.object(
+            kanban,
+            "interrupt",
+            return_value={"card_id": "c1", "delivery": "stopped", "comment_id": None},
+        ) as interrupt:
+            handler.do_POST()
+
+        self.assertEqual(handler.status, 200)
+        interrupt.assert_called_once_with("c1", None)
+
+    def test_audit_stop_reports_the_audit_message(self):
+        handler = _request("/api/kanban/stop", {"card_id": "c1"})
+        with mock.patch.object(
+            kanban,
+            "interrupt",
+            side_effect=kanban.NoLiveRun("an audit cannot be interrupted"),
+        ):
+            handler.do_POST()
+
+        self.assertEqual(handler.status, 409)
+        self.assertEqual(
+            handler.json_body(), {"error": "an audit cannot be interrupted"}
+        )
+
     def test_cross_origin_interrupt_is_rejected(self):
         for path in ("/api/kanban/interrupt", "/api/kanban/stop"):
             with self.subTest(path=path):

@@ -129,6 +129,14 @@ class ProcRegistry:
                     self._procs.pop(pid, None)
                     return
 
+    def has_card(self, card_id: str) -> bool:
+        """True when any registered process belongs to ``card_id``."""
+        if card_id is None:
+            return False
+        wanted = str(card_id)
+        with self._lock:
+            return any(cid == wanted for _proc, cid, _container in self._procs.values())
+
     def kill_card(self, card_id: str, *, grace: float = 5.0) -> int:
         """Terminate every process belonging to ``card_id``; return how many.
 

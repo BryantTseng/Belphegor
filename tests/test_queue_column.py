@@ -388,6 +388,40 @@ class LifecycleQueueRecoveryTests(unittest.TestCase):
         notify.assert_not_called()
 
 
+class NeedsWorkReconcileTests(unittest.TestCase):
+    """The reconcile pickup must not undo a Stop on a sessionless card."""
+
+    def _needs_work(self, bucket: str, *, intake: bool = False) -> bool:
+        task = Task(
+            id="c1",
+            title="Card",
+            labels=[Label(id="1", title=runtime.TRIGGER_LABEL)],
+        )
+        board = SimpleNamespace(
+            current_bucket=mock.Mock(return_value=bucket),
+            get_comments=mock.Mock(return_value=[]),
+            is_from_bot=mock.Mock(return_value=True),
+        )
+        with (
+            mock.patch.object(runtime, "BOARD", board),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="test-agent")),
+            mock.patch.object(lifecycle.runner, "is_parked_in_backlog", return_value=False),
+            mock.patch.object(lifecycle, "_needs_intake", return_value=intake),
+        ):
+            return lifecycle.needs_work(task)
+
+    def test_sessionless_card_in_need_action_is_not_restarted(self):
+        # A card stopped before it ever got a session id parks in Need Action;
+        # restarting it here would undo the Stop within one interval.
+        self.assertFalse(self._needs_work(runtime.BUCKET_NEEDS_ACTION))
+
+    def test_sessionless_card_in_an_action_column_still_runs(self):
+        self.assertTrue(self._needs_work("to-do"))
+
+    def test_sessionless_intake_card_in_need_action_still_gets_its_prompt(self):
+        self.assertTrue(self._needs_work(runtime.BUCKET_NEEDS_ACTION, intake=True))
+
+
 class QueuedIdsAndWorkerDrainTests(unittest.TestCase):
     """`queued_ids` must reflect waiting work, not work already holding a slot."""
 

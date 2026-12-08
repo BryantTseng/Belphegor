@@ -1419,7 +1419,7 @@ function CommentsTab({
             <button
               type="submit"
               className={live ? "kb-btn kb-btn-danger" : "kb-btn kb-btn-primary"}
-              disabled={(live ? interruptPending : pending) || busy || !text.trim()}
+              disabled={pending || interruptPending || busy || !text.trim()}
               title={
                 live ? "Interrupt the running turn and deliver this message" : "Post a comment"
               }

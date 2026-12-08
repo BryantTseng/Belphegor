@@ -203,6 +203,18 @@ class RuntimeSteeringTests(unittest.TestCase):
             runtime.unregister_proc("card-b", b)
         self.assertEqual(len(runtime._procs), 0)
 
+    def test_has_procs_tracks_registration_per_card(self):
+        proc = FakeProc(811)
+        self.assertFalse(runtime.has_procs("card-a"))
+        runtime.register_proc("card-a", proc)
+        try:
+            self.assertTrue(runtime.has_procs("card-a"))
+            self.assertFalse(runtime.has_procs("card-b"))
+            self.assertFalse(runtime.has_procs(None))
+        finally:
+            runtime.unregister_proc("card-a", proc)
+        self.assertFalse(runtime.has_procs("card-a"))
+
     def test_register_unknown_and_unregister_foreign_is_safe(self):
         unattributed = FakeProc(901)
         runtime.register_proc(None, unattributed)

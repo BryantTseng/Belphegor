@@ -785,9 +785,18 @@ def _move_to_needs_action(card_id: str) -> bool:
 
 def _stop(cid: str) -> dict[str, Any]:
     """Stop without steering text (interrupt/stop with no message)."""
-    if liveness.active_kind(cid) is not None:
+    # Liveness is journal-backed and can lag behind reality, so a stop only takes
+    # the live path when the run still holds a slot *and* has a process to kill.
+    # Otherwise it must not report success for a no-op: fall through to the
+    # queued/409 handling below (which then still marks a claimed turn).
+    if cid in runtime.active_jobs() and runtime.has_procs(cid):
         runtime.cancel_card(cid, reason="stop")
         runtime.kill_card_procs(cid)
+        # A stop means "nothing may continue": drop any queued follow-up run and
+        # the steering text an earlier Interrupt & send left behind, or the card
+        # would come back to life in Doing.
+        jobs.cancel_queued(cid)
+        runtime.take_steer(cid)
         # The runner publishes the note and moves the card to Need Action; drop
         # the cached snapshot now so the board stops showing it as active.
         invalidate()
@@ -799,9 +808,12 @@ def _stop(cid: str) -> dict[str, Any]:
 
     drained = jobs.cancel_queued(cid)
     if not drained:
-        # A worker may have claimed the item already (e.g. it is blocked in
-        # acquire_slot); mark the turn so it aborts instead of silently running.
+        # The worker may have claimed the item already (e.g. it is blocked in
+        # acquire_slot waiting for a free slot, so it is not yet in active_jobs).
+        # Mark the turn so the runner aborts it as soon as it looks — otherwise
+        # the stop would be lost and the whole turn would still run.
         runtime.cancel_card(cid, reason="stop")
+    runtime.take_steer(cid)
     try:
         _require("post_comment")(cid, _STOPPED_NOTE)
     except Exception:
@@ -826,6 +838,13 @@ def interrupt(card_id: str, text: str | None = None) -> dict[str, Any]:
     if not _ID_RE.fullmatch(cid):
         raise ValueError("invalid card_id")
 
+    # Audits never read the cancel flag and their processes are not tagged per
+    # card, so nothing can be interrupted or killed: a stop is refused and a
+    # message only queues for after the audit (it is never reported as a kill).
+    kind = liveness.active_kind(cid)
+    if kind == "audit" and text is None:
+        raise NoLiveRun("an audit cannot be interrupted")
+
     if text is None:
         return _stop(cid)
 
@@ -839,7 +858,7 @@ def interrupt(card_id: str, text: str | None = None) -> dict[str, Any]:
 
     # Read liveness *before* forcing the run: the forced worker can acquire a
     # slot immediately, and killing that fresh turn would only delay the steer.
-    was_live = liveness.active_kind(cid) is not None
+    was_live = kind is not None and kind != "audit"
 
     _require("post_user_comment")(cid, body)
     invalidate()

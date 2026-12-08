@@ -228,12 +228,16 @@ export function resolveCardStatus({
 export type InterruptDelivery = "interrupted" | "queued" | "stopped";
 
 /**
- * Interrupt/Stop controls only exist while a run is live. The resolved status
- * tone is the one value every drawer surface already renders, so it is also the
- * gate for both controls (a queued card has no running turn to stop).
+ * Interrupt/Stop controls only exist while a run turn is live. Audits are
+ * deliberately excluded: they never read the cancel flag and their processes
+ * are not tagged per card, so the bridge cannot interrupt one. The resolved
+ * status tone is the one value every drawer surface already renders, so it is
+ * also the gate for both controls (a queued card has no running turn to stop).
  */
-export function canInterrupt(status: Pick<CardStatus, "tone"> | null | undefined): boolean {
-  return status?.tone === "live";
+export function canInterrupt(
+  status: Pick<CardStatus, "tone" | "kind"> | null | undefined,
+): boolean {
+  return status?.tone === "live" && status.kind !== "audit";
 }
 
 const INTERRUPT_TOASTS: Record<InterruptDelivery, string> = {

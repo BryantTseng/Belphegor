@@ -180,10 +180,18 @@ class FakeBoard:
 class FakeAgent:
     name = "test-agent"
 
-    def __init__(self, text: str, *, is_error: bool = False, raises: Exception | None = None):
+    def __init__(
+        self,
+        text: str,
+        *,
+        is_error: bool = False,
+        raises: Exception | None = None,
+        on_run=None,
+    ):
         self.text = text
         self.is_error = is_error
         self.raises = raises
+        self.on_run = on_run
         self.prompts: list[str] = []
 
     def agent_workdir(self, cwd: Path) -> Path:
@@ -191,6 +199,8 @@ class FakeAgent:
 
     def run_task(self, **kwargs) -> AgentResult:
         self.prompts.append(kwargs.get("prompt", ""))
+        if self.on_run is not None:
+            self.on_run()
         if self.raises is not None:
             raise self.raises
         return AgentResult(
@@ -211,23 +221,36 @@ class RunTaskHarness:
         is_error: bool = False,
         raises: Exception | None = None,
         cancel_reason: str = "",
+        cancel_before: str = "",
         consume_steer: list[dict] | None = None,
     ) -> None:
         self.text = text
         self.is_error = is_error
         self.raises = raises
         self.cancel_reason = cancel_reason
+        self.cancel_before = cancel_before
         self.consume_steer = consume_steer
         self.board = FakeBoard()
-        self.agent = FakeAgent(text, is_error=is_error, raises=raises)
+        # A cancel "landing mid-run" only becomes visible once the provider has
+        # been entered; `cancel_before` models one that is already pending when
+        # the turn starts.
+        self.cancel_state: dict[str, str] = {"reason": cancel_before} if cancel_before else {}
+        self.agent = FakeAgent(
+            text, is_error=is_error, raises=raises, on_run=self._cancel_mid_run
+        )
         self.move = mock.Mock(return_value=True)
         self.notify = mock.Mock()
         self.finish_run = mock.Mock(return_value=True)
         self.journal_events: list[tuple[str, dict]] = []
-        self.is_cancelled = mock.Mock(return_value=bool(cancel_reason))
-        self.reason_of = mock.Mock(return_value=cancel_reason or None)
-        self.clear_cancel = mock.Mock()
+        self.is_cancelled = mock.Mock(side_effect=lambda *a: bool(self.cancel_state))
+        self.reason_of = mock.Mock(side_effect=lambda *a: self.cancel_state.get("reason"))
+        self.clear_cancel = mock.Mock(side_effect=lambda *a: self.cancel_state.clear())
         self.take_steer = mock.Mock()
+        self.cancel_queued = mock.Mock(return_value=False)
+
+    def _cancel_mid_run(self) -> None:
+        if self.cancel_reason:
+            self.cancel_state["reason"] = self.cancel_reason
 
     def _record_event(self, run_id: str, event_type: str, **fields) -> bool:
         self.journal_events.append((event_type, fields))
@@ -292,6 +315,9 @@ class RunTaskHarness:
             )
             stack.enter_context(
                 mock.patch.object(runtime, "take_steer", self.take_steer, create=True)
+            )
+            stack.enter_context(
+                mock.patch.object(runner.jobs, "cancel_queued", self.cancel_queued)
             )
             runner.run_task(
                 task,
@@ -369,7 +395,7 @@ class RunTaskInterruptTests(unittest.TestCase):
         self.assertEqual(result.move.call_args.args[1], runtime.BUCKET_PENDING)
         self.assertEqual(result.finished_status, "DONE")
 
-    def test_steering_text_is_drained_immediately_before_the_provider_call(self):
+    def test_steering_text_is_drained_after_the_provider_accepts_the_prompt(self):
         item = steer_entry("c9", "keep going")
         result = RunTaskHarness(consume_steer=[item]).run()
 
@@ -380,6 +406,47 @@ class RunTaskInterruptTests(unittest.TestCase):
         result = RunTaskHarness().run()
 
         result.take_steer.assert_not_called()
+
+    # ------------------------------------------------ pre-provider cancellation
+
+    def test_stop_before_the_provider_call_never_starts_it(self):
+        result = RunTaskHarness(cancel_before="stop").run()
+
+        self.assertEqual(result.agent.prompts, [])
+        self.assertEqual(result.published, STOP_REPLY)
+        self.assertEqual(result.finished_status, "NEEDS_INPUT")
+        self.assertEqual(result.move.call_args.args[1], runtime.BUCKET_NEEDS_ACTION)
+        self.assertIn(("run.interrupt", {"reason": "stop"}), result.journal_events)
+        result.clear_cancel.assert_called_once_with("t1")
+
+    def test_stop_observed_mid_setup_drops_the_queued_follow_up(self):
+        result = RunTaskHarness(cancel_before="stop").run()
+
+        # A stop cancels everything: no forced rerun and no steering text may
+        # survive it, or the card would come back to life in Doing.
+        result.take_steer.assert_called_once_with("t1")
+        result.cancel_queued.assert_called_once_with("t1")
+
+    def test_stale_steer_flag_does_not_abort_the_turn_that_delivers_it(self):
+        item = steer_entry("c9", "ship it")
+        result = RunTaskHarness(cancel_before="steer", consume_steer=[item]).run()
+
+        self.assertEqual(result.agent.prompts, ["test prompt"])
+        self.assertIn("All work is done.", result.published)
+        self.assertFalse(any(t == "run.interrupt" for t, _ in result.journal_events))
+        result.take_steer.assert_called_once_with("t1", [item])
+
+    def test_provider_failure_keeps_the_steering_text_queued(self):
+        item = steer_entry("c9", "ship it")
+        with self.assertLogs("bridge", level="ERROR"):
+            result = RunTaskHarness(
+                consume_steer=[item], raises=RuntimeError("provider died")
+            ).run()
+
+        # The provider never accepted the prompt, so the text must stay queued
+        # for the next turn instead of being dropped.
+        result.take_steer.assert_not_called()
+        self.assertIn("Bridge error", result.published)
 
 
 class FakeHandleBoard:
@@ -428,11 +495,33 @@ class HandleSteerTests(unittest.TestCase):
         comments: list[Comment],
         peek: list[dict],
         with_session: bool = True,
+        late_steer: dict | None = None,
     ) -> tuple[dict, mock.Mock, mock.Mock]:
         labels = [runtime.TRIGGER_LABEL] + (["session:sess-1"] if with_session else [])
         task = session_task(*labels)
         board = FakeHandleBoard(task, comments)
         run_calls: list[dict] = []
+        # The first read happens before the run slot is held; anything a user
+        # posts while this turn waits (late_steer) only shows up afterwards.
+        reads = {"n": 0}
+
+        def get_comments(_task_id: str) -> list[Comment]:
+            reads["n"] += 1
+            if reads["n"] == 1 or late_steer is None:
+                return list(comments)
+            return list(comments) + [
+                Comment(id=late_steer["comment_id"], body_text=late_steer["text"])
+            ]
+
+        board.get_comments = get_comments
+
+        peeks = {"n": 0}
+
+        def peek_steer(_task_id: str) -> list[dict]:
+            peeks["n"] += 1
+            if peeks["n"] == 1 or late_steer is None:
+                return list(peek)
+            return [*peek, late_steer]
 
         def fake_run_task(task, task_id, session_id, new_session, prompt, resume, *a, **kw):
             run_calls.append(
@@ -462,7 +551,9 @@ class HandleSteerTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(runner.jobs, "finish_job"))
             stack.enter_context(mock.patch.object(runner.kanban, "move_to"))
             stack.enter_context(mock.patch.object(runner, "run_task", side_effect=fake_run_task))
-            stack.enter_context(mock.patch.object(runtime, "peek_steer", return_value=peek, create=True))
+            stack.enter_context(
+                mock.patch.object(runtime, "peek_steer", side_effect=peek_steer, create=True)
+            )
             stack.enter_context(mock.patch.object(runtime, "take_steer", create=True))
             build = stack.enter_context(
                 mock.patch.object(runner.prompt_build, "build_task_prompt", side_effect=real_build)
@@ -512,6 +603,20 @@ class HandleSteerTests(unittest.TestCase):
         self.assertEqual(build.call_args.args[1], ["older context"])
         self.assertEqual(call["prompt"].count("ship the fix"), 1)
         self.assertEqual(call["prompt"].count("older context"), 1)
+
+    def test_missed_comment_scan_does_not_duplicate_a_queued_steer(self):
+        # The steer was queued while this turn waited for a slot: it is not in
+        # the prompt yet, so the "missed comments" catch-up must not absorb it
+        # (the inbox item still delivers it on the next turn).
+        call, _build, _board = self._run_handle(
+            comments=[Comment(id="c7", body_text="older context")],
+            peek=[],
+            late_steer=steer_entry("c9", "ship it now"),
+        )
+
+        self.assertIn("older context", call["prompt"])
+        self.assertEqual(call["prompt"].count("ship it now"), 0)
+        self.assertIsNone(call["consume_steer"])
 
     def test_steer_forces_a_resume_turn_without_pending_comments(self):
         call, build, _board = self._run_handle(

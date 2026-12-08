@@ -98,6 +98,9 @@ class TestKanbanInterrupt(unittest.TestCase):
             mock.patch.object(runtime, "queue_steer"),
             mock.patch.object(runtime, "cancel_card"),
             mock.patch.object(runtime, "kill_card_procs"),
+            mock.patch.object(runtime, "take_steer"),
+            mock.patch.object(runtime, "active_jobs", return_value={}),
+            mock.patch.object(runtime, "has_procs", return_value=False),
         ]
         (
             _board,
@@ -110,6 +113,9 @@ class TestKanbanInterrupt(unittest.TestCase):
             self.queue_steer,
             self.cancel_card,
             self.kill_card_procs,
+            self.take_steer,
+            self.active_jobs,
+            self.has_procs,
         ) = [patch.start() for patch in self.patches]
         kanban.invalidate()
 
@@ -120,6 +126,8 @@ class TestKanbanInterrupt(unittest.TestCase):
 
     def _make_live(self):
         self.active_kind.return_value = "run"
+        self.active_jobs.return_value = {"c1": "run"}
+        self.has_procs.return_value = True
 
     def _make_queued(self):
         self.queued_ids.return_value = {"c1"}
@@ -246,8 +254,61 @@ class TestKanbanInterrupt(unittest.TestCase):
         )
         self.cancel_card.assert_called_once_with("c1", reason="stop")
         self.kill_card_procs.assert_called_once_with("c1")
-        self.cancel_queued.assert_not_called()
+        # A stop also drops the follow-up run and steering text an earlier
+        # Interrupt & send left behind, so the card cannot resurrect in Doing.
+        self.cancel_queued.assert_called_once_with("c1")
+        self.take_steer.assert_called_once_with("c1")
         self.assertEqual(self.board.bot_comments, [])
+
+    def test_stop_ignores_stale_liveness_without_a_process(self):
+        # Liveness is journal-backed and can lag: with no slot held and no
+        # process to kill the stop must not claim success (and must not kill
+        # anything), it falls through to the no-live-run answer instead.
+        self.active_kind.return_value = "run"
+
+        with self.assertRaises(kanban.NoLiveRun):
+            kanban.interrupt("c1")
+
+        self.cancel_card.assert_not_called()
+        self.kill_card_procs.assert_not_called()
+        self.cancel_queued.assert_not_called()
+
+    def test_stop_with_a_slot_but_no_process_marks_the_claimed_turn(self):
+        # The turn holds a slot but has not spawned its provider yet: there is
+        # nothing to kill, so the stop marks the claimed turn and parks it.
+        self._make_live()
+        self.has_procs.return_value = False
+        self._make_queued()
+        self.cancel_queued.return_value = False
+
+        kanban.interrupt("c1")
+
+        self.cancel_card.assert_called_once_with("c1", reason="stop")
+        self.kill_card_procs.assert_not_called()
+        self.assertEqual(self.board.moved, [("c1", "l7", None)])
+
+    def test_stop_on_an_audit_is_refused(self):
+        self.active_kind.return_value = "audit"
+
+        with self.assertRaises(kanban.NoLiveRun) as ctx:
+            kanban.interrupt("c1")
+
+        self.assertEqual(str(ctx.exception), "an audit cannot be interrupted")
+        self.cancel_card.assert_not_called()
+        self.kill_card_procs.assert_not_called()
+
+    def test_steer_during_an_audit_only_queues(self):
+        # Audits never read the cancel flag and their processes are not tagged
+        # per card, so a message must queue instead of pretending to kill.
+        self.active_kind.return_value = "audit"
+
+        result = kanban.interrupt("c1", "after the audit, fix the flaky test")
+
+        self.assertEqual(result["delivery"], "queued")
+        self.queue_steer.assert_called_once()
+        self.enqueue_now.assert_called_once_with("c1")
+        self.cancel_card.assert_not_called()
+        self.kill_card_procs.assert_not_called()
 
     def test_stop_on_queued_card_drains_queue_notes_and_moves(self):
         self._make_queued()
@@ -272,6 +333,7 @@ class TestKanbanInterrupt(unittest.TestCase):
         kanban.interrupt("c1")
 
         self.cancel_card.assert_called_once_with("c1", reason="stop")
+        self.take_steer.assert_called_once_with("c1")
 
     def test_stop_falls_back_to_move_to_when_column_cannot_be_resolved(self):
         self._make_queued()

@@ -31,7 +31,7 @@ class StreamProcess:
     timeout: int
 
 
-def _register_proc(
+def register_proc(
     procs, proc: subprocess.Popen, card_id: str | None, container: str | None
 ) -> None:
     """Register ``proc`` in ``procs`` (a ProcRegistry or a plain set)."""
@@ -88,7 +88,7 @@ def stream_process(
             stdin=subprocess.PIPE if stdin_text else subprocess.DEVNULL,
             start_new_session=True,
         )
-        _register_proc(procs, p, card_id, container)
+        register_proc(procs, p, card_id, container)
 
         timed_out = threading.Event()
 

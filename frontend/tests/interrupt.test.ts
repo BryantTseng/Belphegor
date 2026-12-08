@@ -3,11 +3,16 @@ import assert from "node:assert/strict";
 
 import { canInterrupt, interruptToast } from "../src/utils.ts";
 
-test("canInterrupt is true only for the live status tone", () => {
-  assert.equal(canInterrupt({ tone: "live" }), true);
-  assert.equal(canInterrupt({ tone: "queued" }), false);
-  assert.equal(canInterrupt({ tone: "ok" }), false);
-  assert.equal(canInterrupt({ tone: "idle" }), false);
+test("canInterrupt is true only for a live run or plan turn", () => {
+  assert.equal(canInterrupt({ tone: "live", kind: "run" }), true);
+  assert.equal(canInterrupt({ tone: "live", kind: "plan" }), true);
+  assert.equal(canInterrupt({ tone: "queued", kind: "queued" }), false);
+  assert.equal(canInterrupt({ tone: "ok", kind: null }), false);
+  assert.equal(canInterrupt({ tone: "idle", kind: null }), false);
+});
+
+test("canInterrupt never offers to interrupt an audit", () => {
+  assert.equal(canInterrupt({ tone: "live", kind: "audit" }), false);
 });
 
 test("canInterrupt tolerates a card without a resolved status", () => {

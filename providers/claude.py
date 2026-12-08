@@ -754,6 +754,7 @@ class ClaudeAgent(AgentProvider):
         on_subtask: Callable[[str, str, bool], None] | None = None,
         model_override: str | None = None,
         phase: str | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> AgentResult:
         # `phase` only affects prompt pre-loading; the skills mount is static.
         sid = session_id or str(uuid.uuid4())
@@ -766,6 +767,12 @@ class ClaudeAgent(AgentProvider):
 
         try:
             for idx, effective_model in enumerate(candidates):
+                if idx and cancelled is not None and cancelled():
+                    # A stop landed between model-fallback attempts: return the
+                    # failed attempt instead of spawning another agent process.
+                    log.info("task %s: stop observed; skipping the model fallback", task.id)
+                    assert last_res is not None
+                    return last_res
                 if self.mode == "host":
                     cmd = self._build_host_cmd(sid, prompt, system_instructions, resume, model_override=effective_model)
                     env = {**self.base_env, "GIT_TERMINAL_PROMPT": "0", **env_extra}
