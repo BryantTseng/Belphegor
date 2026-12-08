@@ -33,9 +33,36 @@ LEGACY_ACCESS_VALUES = (
     "#8fb0ff",
     "#11141c",
     "#e6e6e6",
+    # Retired GitHub-dark palette replaced by the Material 3 "Urban slate" roles.
+    "#0d1117",
+    "#161b22",
+    "#30363d",
+    "#58a6ff",
+    "#8b949e",
+    "#e6edf3",
+    "#0b0f14",
+    "#1f2937",
+    "#1f6feb",
+    "#388bfd",
+    "#21262d",
 )
 
-LEGACY_SETUP_VALUES = ("#3c4359", "#11141c", "#e6e6e6")
+LEGACY_SETUP_VALUES = (
+    "#3c4359",
+    "#11141c",
+    "#e6e6e6",
+    "#0d1117",
+    "#161b22",
+    "#30363d",
+    "#58a6ff",
+    "#8b949e",
+    "#e6edf3",
+    "#0b0f14",
+    "#1f2937",
+    "#1f6feb",
+    "#388bfd",
+    "#21262d",
+)
 
 
 def _fake_board() -> SimpleNamespace:
@@ -68,6 +95,10 @@ class TestAccessPageStyle(unittest.TestCase):
     def test_has_no_legacy_palette_values(self) -> None:
         for legacy in LEGACY_ACCESS_VALUES:
             self.assertNotIn(legacy, self.page)
+
+    def test_self_hosted_noto_faces_and_m3_primary(self) -> None:
+        self.assertEqual(self.page.count("@font-face"), 2)
+        self.assertIn("--md-primary: #a9bbd6;", self.page)
 
     def test_keeps_action_markup_and_auto_close_behavior(self) -> None:
         self.assertIn('<form method="post"><button type="submit">Approve</button></form>', self.page)

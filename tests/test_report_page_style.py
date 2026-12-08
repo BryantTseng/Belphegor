@@ -27,6 +27,18 @@ LEGACY_VALUES = (
     "#5b82ff",
     "#e8ecf4",
     "#9aa4bd",
+    # Retired GitHub-dark palette replaced by the Material 3 "Urban slate" roles.
+    "#0d1117",
+    "#161b22",
+    "#30363d",
+    "#58a6ff",
+    "#8b949e",
+    "#e6edf3",
+    "#0b0f14",
+    "#1f2937",
+    "#1f6feb",
+    "#388bfd",
+    "#21262d",
 )
 
 STYLE_RE = re.compile(r"<style>(?P<css>.*?)</style>", re.DOTALL)
@@ -103,6 +115,10 @@ class ReportPageStyleTests(unittest.TestCase):
                 self.assertNotIn(legacy, self.css)
         self.assertNotIn("--surface:", self.css)
         self.assertNotIn("--amber:", self.css)
+
+    def test_self_hosted_noto_faces_and_m3_primary(self) -> None:
+        self.assertEqual(self.page.count("@font-face"), 2)
+        self.assertIn("--md-primary: #a9bbd6;", self.css)
 
     def test_report_body_matches_panel_typography(self) -> None:
         body = _rule(self.css, ".report-body")
