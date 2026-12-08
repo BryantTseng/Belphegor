@@ -207,6 +207,10 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("Reviewer aggregation gate", text)
         self.assertIn("one-line verdict per workstream", text)
         self.assertIn("`VERIFICATION:` receipt (not raw logs)", text)
+        # The reviewer cannot compute the tree sha (no shell), so the diff it is
+        # handed must be labelled with the receipt's sha by the orchestrator.
+        self.assertIn("under a header that names that same receipt's short tree", text)
+        self.assertIn("## Diff for tree <tree-sha>", text)
         self.assertIn("read-only with no shell", text)
         self.assertIn("must never run tests/build/lint", text)
         self.assertIn("fails closed", text)

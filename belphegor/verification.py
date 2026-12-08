@@ -4,10 +4,25 @@ A receipt records the checks an agent ran together with a *bridge-computed*
 hash of the working tree.  On a later turn the bridge can hand the agent the
 receipt, so checks whose commands and inputs did not change are not re-run.
 
-The tree hash is authoritative and is never taken from agent output: it is
-derived from ``git rev-parse HEAD^{tree}`` plus ``git status --porcelain`` so
-both committed and uncommitted/untracked state participate.  Ignored files are
-excluded by git itself.
+The tree hash is authoritative and is never taken from agent output.  It is a
+SHA-256 over four byte-exact inputs, truncated to the first 12 hex characters:
+
+1. the committed tree sha from ``git rev-parse HEAD^{tree}``;
+2. the ``git status --porcelain=v1 -z --untracked-files=all`` bytes;
+3. the tracked working-tree delta from
+   ``git diff HEAD --binary --no-color --no-ext-diff`` (binary-safe, so an
+   edit to an already-modified file changes the digest);
+4. a digest of every untracked, non-ignored path from
+   ``git ls-files -o --exclude-standard -z``: a file contributes its relative
+   path and bytes, a directory contributes its sorted files' relative paths
+   and bytes.
+
+Ignored files are excluded by git itself.  Because the digest covers file
+contents, editing an already-modifiable or already-untracked file invalidates
+an old receipt; reverting to the same content reproduces the same digest.
+
+Receipts may optionally be HMAC-signed (see :func:`save` / :func:`load`) so a
+shell-capable agent cannot hand-write a green receipt.
 
 The module is intentionally self-contained (stdlib only, no ``runtime`` or
 provider imports) so it can be used from the run loop without import cycles.
@@ -16,6 +31,7 @@ provider imports) so it can be used from the run loop without import cycles.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import subprocess
@@ -29,6 +45,7 @@ MAX_CHECKS = 12
 CHECK_TEXT_LIMIT = 200
 
 _TREE_LEN = 12
+_GIT_TIMEOUT = 10
 _SAFE_TASK_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
 )
@@ -46,15 +63,18 @@ class Receipt:
     tree: str
     checks: tuple[tuple[str, str], ...]
     at: str
+    clean: bool = False
 
     def prompt_block(self) -> str:
         """Render this receipt as a compact markdown block for the agent prompt."""
         if not self.checks:
             return ""
+        state = "clean" if self.clean else "dirty (results are provisional)"
         lines = [
             f"### Verification receipt (tree {self.tree})",
             "",
             f"Captured: {self.at}",
+            f"Working tree: {state}",
             "",
         ]
         lines.extend(
@@ -82,6 +102,7 @@ def _run_git(
             cwd=str(cwd),
             capture_output=True,
             text=text,
+            timeout=_GIT_TIMEOUT,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -90,13 +111,54 @@ def _run_git(
     return proc
 
 
-def tree_hash(cwd: Path) -> str | None:
-    """Return a short hash of the working tree at ``cwd``, or ``None``.
+def _relative_bytes(path: Path, base: Path) -> bytes:
+    rel = path.relative_to(base)
+    return str(rel).encode("utf-8", "surrogateescape")
 
-    The hash covers the committed tree plus every non-ignored working-tree
-    change (tracked modifications and untracked files).  It returns ``None``
-    outside a git repository or when either git command fails.
+
+def _untracked_digest(cwd: Path) -> bytes | None:
+    """Digest every untracked, non-ignored file's path and bytes.
+
+    Returns ``None`` when git fails or a listed path cannot be read.
     """
+    listing = _run_git(
+        ["ls-files", "-o", "--exclude-standard", "-z"], cwd, text=False
+    )
+    if listing is None:
+        return None
+    digest = hashlib.sha256()
+    entries = sorted(part for part in listing.stdout.split(b"\0") if part)
+    for raw in entries:
+        rel = os.fsdecode(raw)
+        target = cwd / rel
+        try:
+            if target.is_dir():
+                files = sorted(
+                    (path for path in target.rglob("*") if path.is_file()),
+                    key=lambda path: str(path.relative_to(cwd)),
+                )
+                for path in files:
+                    digest.update(_relative_bytes(path, cwd))
+                    digest.update(b"\0")
+                    digest.update(path.read_bytes())
+                    digest.update(b"\0")
+            elif target.is_file():
+                digest.update(raw)
+                digest.update(b"\0")
+                digest.update(target.read_bytes())
+                digest.update(b"\0")
+            else:
+                # Vanished between listing and read; include a marker so the
+                # digest still distinguishes "present" from "absent".
+                digest.update(raw)
+                digest.update(b"\0missing\0")
+        except OSError:
+            return None
+    return digest.digest()
+
+
+def _tree_digest(cwd: Path) -> tuple[str, bool] | None:
+    """Return ``(tree_hash, clean)`` for ``cwd``, or ``None`` on git failure."""
     head = _run_git(["rev-parse", "HEAD^{tree}"], cwd)
     if head is None:
         return None
@@ -110,11 +172,37 @@ def tree_hash(cwd: Path) -> str | None:
     )
     if status is None:
         return None
+    diff = _run_git(
+        ["diff", "HEAD", "--binary", "--no-color", "--no-ext-diff"],
+        cwd,
+        text=False,
+    )
+    if diff is None:
+        return None
+    untracked = _untracked_digest(cwd)
+    if untracked is None:
+        return None
     digest = hashlib.sha256()
     digest.update(tree_sha.encode("utf-8"))
     digest.update(b"\0")
     digest.update(status.stdout)
-    return digest.hexdigest()[:_TREE_LEN]
+    digest.update(b"\0")
+    digest.update(diff.stdout)
+    digest.update(b"\0")
+    digest.update(untracked)
+    return digest.hexdigest()[:_TREE_LEN], not status.stdout
+
+
+def tree_hash(cwd: Path) -> str | None:
+    """Return a short content-aware hash of the working tree at ``cwd``.
+
+    The hash covers the committed tree, the tracked-vs-``HEAD`` delta
+    (including binary content), and the paths and contents of untracked,
+    non-ignored files.  It returns ``None`` outside a git repository or when
+    any git command fails.
+    """
+    info = _tree_digest(cwd)
+    return None if info is None else info[0]
 
 
 def _receipt_entries(data: object) -> list[object] | None:
@@ -199,10 +287,11 @@ def capture(reply: str, cwd: Path, now: datetime | None = None) -> Receipt | Non
     checks = parse_reply(reply)
     if checks is None:
         return None
-    tree = tree_hash(cwd)
-    if tree is None:
+    info = _tree_digest(cwd)
+    if info is None:
         return None
-    return Receipt(tree=tree, checks=checks, at=_utc_timestamp(now))
+    tree, clean = info
+    return Receipt(tree=tree, checks=checks, at=_utc_timestamp(now), clean=clean)
 
 
 def _receipt_filename(task_id: str) -> str:
@@ -214,25 +303,51 @@ def _receipt_filename(task_id: str) -> str:
     return f"{safe}.json"
 
 
-def save(root: Path, task_id: str, receipt: Receipt) -> Path:
-    """Persist ``receipt`` atomically under ``root`` and return its path.
-
-    The task id is sanitised so it can never escape ``root``.  The file is
-    created with mode ``0600``.
-    """
-    root.mkdir(parents=True, exist_ok=True)
-    path = root / _receipt_filename(task_id)
-    payload = {
+def _receipt_payload(receipt: Receipt) -> dict:
+    return {
         "tree": receipt.tree,
         "checks": [[command, result] for command, result in receipt.checks],
         "at": receipt.at,
+        "clean": receipt.clean,
     }
+
+
+def _canonical_bytes(payload: dict) -> bytes:
+    return json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+
+def _signature(secret: str, payload: dict) -> str:
+    return hmac.new(
+        secret.encode("utf-8"), _canonical_bytes(payload), hashlib.sha256
+    ).hexdigest()
+
+
+def save(
+    root: Path, task_id: str, receipt: Receipt, *, secret: str | None = None
+) -> Path:
+    """Persist ``receipt`` atomically under ``root`` and return its path.
+
+    The task id is sanitised so it can never escape ``root``.  The file is
+    created with mode ``0600``.  When ``secret`` is given the document is
+    HMAC-signed so a hand-written receipt cannot pass :func:`load`.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / _receipt_filename(task_id)
+    payload = _receipt_payload(receipt)
+    document: dict = payload
+    if secret is not None:
+        document = {"payload": payload, "sig": _signature(secret, payload)}
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(root)
     )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            json.dump(document, handle, ensure_ascii=False, indent=2)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -251,38 +366,72 @@ def _load_checks(raw: object) -> tuple[tuple[str, str], ...] | None:
     if not isinstance(raw, (list, tuple)):
         return None
     checks: list[tuple[str, str]] = []
-    for item in raw:
+    for item in list(raw)[:MAX_CHECKS]:
         if not isinstance(item, (list, tuple)) or len(item) != 2:
             return None
         command, result = item
         if not isinstance(command, str) or not isinstance(result, str):
             return None
-        checks.append((command, result))
+        checks.append((command[:CHECK_TEXT_LIMIT], result[:CHECK_TEXT_LIMIT]))
     return tuple(checks)
 
 
-def load(root: Path, task_id: str, cwd: Path) -> Receipt | None:
+def _verified_payload(raw: object, secret: str | None) -> dict | None:
+    """Return the receipt payload from a stored document, or ``None``.
+
+    With a secret, only a correctly signed envelope is accepted; an unsigned
+    legacy file or a bad/missing signature is rejected.
+    """
+    if not isinstance(raw, dict):
+        return None
+    if secret is None:
+        return raw
+    payload = raw.get("payload")
+    signature = raw.get("sig")
+    if not isinstance(payload, dict) or not isinstance(signature, str):
+        return None
+    try:
+        expected = _signature(secret, payload)
+    except (TypeError, ValueError):
+        return None
+    if not hmac.compare_digest(expected, signature):
+        return None
+    return payload
+
+
+def load(
+    root: Path, task_id: str, cwd: Path, *, secret: str | None = None
+) -> Receipt | None:
     """Load a receipt for ``task_id`` if it is valid for the current tree.
 
     Returns ``None`` when the file is missing or corrupt, when the schema is
-    invalid, or when the stored tree no longer matches ``cwd`` (stale).
+    invalid, when a requested signature cannot be verified, or when the stored
+    tree no longer matches ``cwd`` (stale).
     """
     path = root / _receipt_filename(task_id)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, TypeError, ValueError):
         return None
-    if not isinstance(raw, dict):
+    data = _verified_payload(raw, secret)
+    if data is None:
         return None
-    tree = raw.get("tree")
-    at = raw.get("at")
-    checks = _load_checks(raw.get("checks"))
-    if not isinstance(tree, str) or not tree or not isinstance(at, str) or checks is None:
+    tree = data.get("tree")
+    at = data.get("at")
+    clean = data.get("clean")
+    checks = _load_checks(data.get("checks"))
+    if (
+        not isinstance(tree, str)
+        or not tree
+        or not isinstance(at, str)
+        or not isinstance(clean, bool)
+        or checks is None
+    ):
         return None
-    receipt = Receipt(tree=tree, checks=checks, at=at)
-    if receipt.tree != tree_hash(cwd):
+    info = _tree_digest(cwd)
+    if info is None or info[0] != tree:
         return None
-    return receipt
+    return Receipt(tree=tree, checks=checks, at=at, clean=clean)
 
 
 def prompt_block(receipt: Receipt | None) -> str:

@@ -95,6 +95,10 @@ class TestOpenCodeAgent(unittest.TestCase):
         plain_cfg = json.loads(plain._config_content(TASK_PERMISSION_CONFIG))
         self.assertEqual(plain_cfg["agents"]["reviewer"]["mode"], "subagent")
         self.assertNotIn("model", plain_cfg["agents"]["reviewer"])
+        # The task baseline allows everything, yet the reviewer stays read-only.
+        self.assertEqual(plain_cfg["permission"]["*"], "allow")
+        self.assertEqual(plain_cfg["agents"]["reviewer"]["permission"]["*"], "deny")
+        self.assertNotIn("bash", plain_cfg["agents"]["reviewer"]["permission"])
 
     def test_opencode_reviewer_model_pins_readonly_subagent(self):
         from providers.opencode import TASK_PERMISSION_CONFIG, OpenCodeAgent
@@ -117,15 +121,19 @@ class TestOpenCodeAgent(unittest.TestCase):
         import skills_pack
 
         self.assertEqual(prompt, skills_pack.REVIEWER_INSTRUCTIONS.strip())
+        # Canonical permission dict (same shape as the auditor), never the
+        # unverified list form, and no bash/shell allowance for a reviewer.
+        from providers.opencode import REVIEWER_PERMISSION
+
         self.assertEqual(
-            reviewer["permissions"],
-            [
-                {"action": "*", "resource": "*", "effect": "deny"},
-                {"action": "read", "resource": "*", "effect": "allow"},
-                {"action": "glob", "resource": "*", "effect": "allow"},
-                {"action": "grep", "resource": "*", "effect": "allow"},
-            ],
+            reviewer["permission"],
+            {"*": "deny", "read": "allow", "glob": "allow", "grep": "allow", "list": "allow"},
         )
+        self.assertEqual(reviewer["permission"], REVIEWER_PERMISSION)
+        self.assertNotIn("permissions", reviewer)
+        for tool in ("bash", "shell"):
+            self.assertNotIn(tool, reviewer["permission"])
+            self.assertNotEqual(reviewer["permission"].get(tool), "allow")
 
     def test_opencode_reviewer_model_falls_back_to_worker(self):
         from providers.opencode import TASK_PERMISSION_CONFIG, OpenCodeAgent
@@ -352,6 +360,11 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertEqual(spec["reviewer"]["model"], "sonnet")
         self.assertEqual(spec["reviewer"]["tools"], ["Read", "Grep", "Glob"])
         self.assertIn("read-only reviewer", spec["reviewer"]["description"])
+        import skills_pack
+
+        self.assertEqual(
+            spec["reviewer"]["prompt"], skills_pack.REVIEWER_INSTRUCTIONS.strip()
+        )
 
     def test_claude_reviewer_subagent_in_docker_command(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -382,6 +395,13 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertEqual(spec["reviewer"]["model"], "sonnet")
         self.assertEqual(spec["reviewer"]["tools"], ["Read", "Grep", "Glob"])
         self.assertIn("read-only reviewer", spec["reviewer"]["description"])
+        # The docker reviewer carries the same read-only, never-run, fail-closed
+        # contract as every other provider.
+        import skills_pack
+
+        self.assertEqual(
+            spec["reviewer"]["prompt"], skills_pack.REVIEWER_INSTRUCTIONS.strip()
+        )
 
     def test_opencode_streaming_subtasks_audit_and_usage(self):
         from providers.opencode import AUDIT_PERMISSION_CONFIG, OpenCodeAgent, TASK_PERMISSION_CONFIG

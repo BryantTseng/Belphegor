@@ -222,6 +222,17 @@ class TestMaterializeAgy(unittest.TestCase):
         self.assertIn("path:line", prompt)
         self.assertIn("missing", prompt.lower())
         self.assertIn("stale", prompt.lower())
+        # Fail closed on bridge-stamped evidence, without demanding reproduction
+        # the reviewer cannot perform (no shell, so no `git status`/`rev-parse`).
+        flat = " ".join(prompt.lower().split())
+        self.assertIn("fails closed", flat)
+        self.assertIn("diff header", flat)
+        self.assertIn("clean/dirty marker", flat)
+        self.assertIn("marked dirty or provisional", flat)
+        self.assertIn("has a result but no command", flat)
+        self.assertNotIn("git status --porcelain", prompt)
+        self.assertNotIn("rev-parse", prompt)
+        self.assertNotIn("must report `git status` as empty", prompt)
         # reviewer_prompt() is the same text, stripped and newline-terminated.
         self.assertEqual(
             skills_pack.reviewer_prompt(), prompt.strip() + "\n"

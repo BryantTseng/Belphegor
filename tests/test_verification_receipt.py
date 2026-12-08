@@ -168,6 +168,39 @@ def test_tree_hash_tracks_untracked_files_and_ignores_ignored_ones(repo: Path):
     assert verification.tree_hash(repo) == before_ignored
 
 
+def test_tree_hash_changes_when_dirty_tracked_file_is_edited_again(repo: Path):
+    tracked = repo / "tracked.txt"
+    tracked.write_text("first dirty version\n", encoding="utf-8")
+    first = verification.tree_hash(repo)
+    assert first is not None
+
+    tracked.write_text("second dirty version\n", encoding="utf-8")
+    second = verification.tree_hash(repo)
+    assert second is not None
+    assert second != first
+
+
+def test_tree_hash_changes_when_untracked_content_is_rewritten(repo: Path):
+    untracked = repo / "notes.txt"
+    untracked.write_text("first draft\n", encoding="utf-8")
+    first = verification.tree_hash(repo)
+    assert first is not None
+
+    untracked.write_text("second draft\n", encoding="utf-8")
+    second = verification.tree_hash(repo)
+    assert second is not None
+    assert second != first
+
+    (repo / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "ignore")
+    ignored = repo / "ignored.txt"
+    ignored.write_text("first ignored version\n", encoding="utf-8")
+    before_rewrite = verification.tree_hash(repo)
+    ignored.write_text("second ignored version\n", encoding="utf-8")
+    assert verification.tree_hash(repo) == before_rewrite
+
+
 def test_tree_hash_returns_none_outside_a_repo(other_dir: Path):
     assert verification.tree_hash(other_dir) is None
 
@@ -188,6 +221,20 @@ def test_capture_builds_receipt_with_bridge_tree_and_given_time(repo: Path):
     assert receipt.tree == verification.tree_hash(repo)
     assert receipt.checks == (("python -m pytest -q", "12 passed"),)
     assert receipt.at == "2026-01-02T03:04:05+00:00"
+
+
+def test_capture_records_clean_and_dirty_state(repo: Path):
+    reply = 'VERIFICATION: [["python -m pytest -q", "12 passed"]]'
+
+    clean_receipt = verification.capture(reply, repo)
+    assert clean_receipt is not None
+    assert clean_receipt.clean is True
+
+    (repo / "tracked.txt").write_text("dirty now\n", encoding="utf-8")
+    dirty_receipt = verification.capture(reply, repo)
+    assert dirty_receipt is not None
+    assert dirty_receipt.clean is False
+    assert dirty_receipt.tree != clean_receipt.tree
 
 
 def test_capture_rejects_missing_block(repo: Path):
@@ -211,6 +258,7 @@ def _receipt(repo: Path) -> Receipt:
         tree=tree,
         checks=(("python -m pytest -q", "12 passed"),),
         at="2026-01-02T03:04:05+00:00",
+        clean=True,
     )
 
 
@@ -229,6 +277,7 @@ def test_save_load_round_trip_and_mode(repo: Path, tmp_path: Path):
         "tree": receipt.tree,
         "checks": [["python -m pytest -q", "12 passed"]],
         "at": "2026-01-02T03:04:05+00:00",
+        "clean": True,
     }
 
 
@@ -277,6 +326,105 @@ def test_task_id_is_sanitised_and_cannot_escape_root(repo: Path, tmp_path: Path)
     assert verification.load(root, task_id, repo) == receipt
 
 
+def test_save_load_round_trips_clean_flag(repo: Path, tmp_path: Path):
+    root = tmp_path / "receipts"
+    reply = 'VERIFICATION: [["python -m pytest -q", "12 passed"]]'
+
+    clean_receipt = verification.capture(reply, repo)
+    assert clean_receipt is not None and clean_receipt.clean is True
+    verification.save(root, "clean", clean_receipt)
+    loaded_clean = verification.load(root, "clean", repo)
+    assert loaded_clean == clean_receipt
+    assert loaded_clean.clean is True
+
+    (repo / "tracked.txt").write_text("dirty now\n", encoding="utf-8")
+    dirty_receipt = verification.capture(reply, repo)
+    assert dirty_receipt is not None and dirty_receipt.clean is False
+    verification.save(root, "dirty", dirty_receipt)
+    loaded_dirty = verification.load(root, "dirty", repo)
+    assert loaded_dirty == dirty_receipt
+    assert loaded_dirty.clean is False
+
+
+def test_signed_receipt_loads_only_with_the_right_secret(repo: Path, tmp_path: Path):
+    root = tmp_path / "receipts"
+    receipt = _receipt(repo)
+
+    path = verification.save(root, "task-123", receipt, secret="s3cret")
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert set(stored) == {"payload", "sig"}
+
+    assert verification.load(root, "task-123", repo, secret="s3cret") == receipt
+    assert verification.load(root, "task-123", repo) is None
+    assert verification.load(root, "task-123", repo, secret="wrong") is None
+
+
+def test_signed_receipt_rejects_tampered_payload(repo: Path, tmp_path: Path):
+    root = tmp_path / "receipts"
+    path = verification.save(root, "task-123", _receipt(repo), secret="s3cret")
+
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["payload"]["checks"] = [["python -m pytest -q", "0 passed"]]
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    assert verification.load(root, "task-123", repo, secret="s3cret") is None
+
+
+def test_secret_rejects_unsigned_legacy_file(repo: Path, tmp_path: Path):
+    root = tmp_path / "receipts"
+    receipt = _receipt(repo)
+    verification.save(root, "task-123", receipt)
+
+    assert verification.load(root, "task-123", repo, secret="s3cret") is None
+    assert verification.load(root, "task-123", repo) == receipt
+
+
+def test_load_rejects_non_bool_clean(repo: Path, tmp_path: Path):
+    root = tmp_path / "receipts"
+    root.mkdir()
+    tree = verification.tree_hash(repo)
+    assert tree is not None
+    base = {
+        "tree": tree,
+        "at": "2026-01-02T03:04:05+00:00",
+        "checks": [["python -m pytest -q", "12 passed"]],
+    }
+    for value in ("yes", 1, None):
+        payload = dict(base, clean=value)
+        (root / "task-123.json").write_text(json.dumps(payload), encoding="utf-8")
+        assert verification.load(root, "task-123", repo) is None
+    # A missing "clean" field is a legacy/unsigned receipt and is rejected too.
+    (root / "task-123.json").write_text(json.dumps(base), encoding="utf-8")
+    assert verification.load(root, "task-123", repo) is None
+
+
+def test_load_clamps_oversize_checks_from_hand_written_file(repo: Path, tmp_path: Path):
+    root = tmp_path / "receipts"
+    root.mkdir()
+    tree = verification.tree_hash(repo)
+    assert tree is not None
+    long_command = "c" * (verification.CHECK_TEXT_LIMIT + 40)
+    long_result = "r" * (verification.CHECK_TEXT_LIMIT + 40)
+    payload = {
+        "tree": tree,
+        "at": "2026-01-02T03:04:05+00:00",
+        "clean": False,
+        "checks": [
+            [long_command, long_result]
+            for _ in range(verification.MAX_CHECKS + 5)
+        ],
+    }
+    (root / "task-123.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    receipt = verification.load(root, "task-123", repo)
+
+    assert receipt is not None
+    assert len(receipt.checks) == verification.MAX_CHECKS
+    for command, result in receipt.checks:
+        assert len(command) == verification.CHECK_TEXT_LIMIT
+        assert len(result) == verification.CHECK_TEXT_LIMIT
+
+
 # ---------------------------------------------------------------------------
 # prompt_block
 # ---------------------------------------------------------------------------
@@ -294,6 +442,7 @@ def test_prompt_block_lists_checks_and_reuse_instruction():
             ("ruff check .", "clean"),
         ),
         at="2026-01-02T03:04:05+00:00",
+        clean=True,
     )
 
     block = verification.prompt_block(receipt)
@@ -301,8 +450,20 @@ def test_prompt_block_lists_checks_and_reuse_instruction():
     assert block == receipt.prompt_block()
     assert "### Verification receipt (tree abc123def456)" in block
     assert "Captured: 2026-01-02T03:04:05+00:00" in block
+    assert "Working tree: clean" in block
     assert "- `python -m pytest -q` -> 12 passed" in block
     assert "- `ruff check .` -> clean" in block
     assert "Do not re-run a check" in block
     assert "Re-emit an updated" in block
     assert "`VERIFICATION:`" in block
+
+
+def test_prompt_block_marks_dirty_tree_as_provisional():
+    receipt = Receipt(
+        tree="abc123def456",
+        checks=(("python -m pytest -q", "12 passed"),),
+        at="2026-01-02T03:04:05+00:00",
+        clean=False,
+    )
+
+    assert "Working tree: dirty (results are provisional)" in receipt.prompt_block()
