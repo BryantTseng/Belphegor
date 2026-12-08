@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from page_theme import (  # noqa: E402
+    BODY_FONT,
     CONTROL_BG,
     PRIMARY_BG,
     THEME_TOKENS,
@@ -119,6 +120,11 @@ class ReportPageStyleTests(unittest.TestCase):
     def test_self_hosted_noto_faces_and_m3_primary(self) -> None:
         self.assertEqual(self.page.count("@font-face"), 2)
         self.assertIn("--md-primary: #a9bbd6;", self.css)
+
+    def test_body_uses_shared_noto_font_stack(self) -> None:
+        self.assertIn(f"font: 16px/1.5 {BODY_FONT};", self.css)
+        body = _rule(self.css, "body")
+        self.assertIn("Noto Sans", body)
 
     def test_report_body_matches_panel_typography(self) -> None:
         body = _rule(self.css, ".report-body")

@@ -97,12 +97,6 @@ FONT_FACE_CSS = """@font-face {
 }"""
 
 
-def font_face_css() -> str:
-    """Return the two Noto Sans ``@font-face`` blocks (no surrounding style tag)."""
-
-    return FONT_FACE_CSS
-
-
 def theme_css(*, indent: str = "", separator: str = "\n") -> str:
     """Render the shared tokens as CSS custom-property declarations.
 

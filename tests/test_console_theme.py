@@ -10,6 +10,7 @@ theme color, static font serving).
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -29,6 +30,7 @@ from console.assets import resolve_static  # noqa: E402
 from report import render_report_page  # noqa: E402
 
 CONSOLE_CSS = ROOT / "console" / "static" / "console.css"
+WEB_MANIFEST = ROOT / "console" / "static" / "site.webmanifest"
 
 ROOT_BLOCK_RE = re.compile(r":root\s*\{(?P<body>[^}]*)\}", re.DOTALL)
 TOKEN_RE = re.compile(r"--(?P<name>[\w-]+)\s*:\s*(?P<value>[^;]+);")
@@ -99,6 +101,9 @@ class TestConsoleThemeTokens(unittest.TestCase):
 
     def test_first_root_block_matches_page_theme(self) -> None:
         self.assertEqual(self.tokens, page_theme.THEME_TOKENS)
+        # Pin insertion order too, not just dict equality: the standalone pages
+        # emit the tokens in this exact order.
+        self.assertEqual(list(self.tokens), list(page_theme.THEME_TOKENS))
 
     def test_key_material_roles_and_color_scheme(self) -> None:
         for needle in (
@@ -155,6 +160,13 @@ class TestConsolePageShell(unittest.TestCase):
                 self.assertIn(f'<body data-page="{name}">', html)
                 self.assertIn('href="/static/console.css"', html)
                 self.assertIn(THEME_COLOR_META, html)
+
+
+class TestWebManifest(unittest.TestCase):
+    def test_manifest_colors_match_the_theme(self) -> None:
+        manifest = json.loads(WEB_MANIFEST.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["background_color"], "#161211")
+        self.assertEqual(manifest["theme_color"], "#161211")
 
 
 class TestStandaloneSurfaces(unittest.TestCase):

@@ -148,9 +148,9 @@ button:hover {
   background: var(--hover);
 }
 button.primary {
-  background: #a9bbd6;
-  border-color: #a9bbd6;
-  color: #17273b;
+  background: #a9bbd6; /* = PRIMARY_BG */
+  border-color: #a9bbd6; /* = PRIMARY_BORDER */
+  color: var(--md-on-primary);
 }
 button.primary:hover {
   background: color-mix(in srgb, var(--md-primary) 88%, white);
@@ -211,7 +211,7 @@ input[type="checkbox"] {
 .prices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .price-tag {
   font-size: 0.74rem; padding: 2px 8px; border-radius: 8px;
-  background: #2d2725; /* = --md-surface-container-high, the M3 control fill */
+  background: #2d2725; /* = CONTROL_BG (--md-surface-container-high) */
   border: 1px solid var(--md-outline-variant); color: var(--muted);
   font-family: var(--mono);
 }
