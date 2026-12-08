@@ -5,6 +5,7 @@ import { BoardPage } from "./BoardPage";
 import { BoardErrorBoundary } from "./components/BoardErrorBoundary";
 import "./styles/board.css";
 import "./styles/board-theme.css";
+import "./styles/material3.css";
 
 const queryClient = new QueryClient({
   defaultOptions: {
