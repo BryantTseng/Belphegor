@@ -46,9 +46,8 @@ RUN_TIMEOUT = int(ENV.get("BELPHEGOR_RUN_TIMEOUT", "3600"))
 MAX_CONCURRENT = int(ENV.get("BELPHEGOR_MAX_CONCURRENT", "2"))
 
 TRIGGER_LABEL = ENV.get("BELPHEGOR_TRIGGER_LABEL", "agy")
-PLAN_FIRST_LABEL = ENV.get("BELPHEGOR_PLAN_FIRST_LABEL", "plan-first")
-DIRECT_LABEL = "direct"
-ORCHESTRATOR_LABEL = ENV.get("BELPHEGOR_ORCHESTRATOR_LABEL", "orchestrator")
+# Execution mode and orchestration are implicit for every card (no label is
+# attached). ``just-do-it`` remains seeded as an optional legacy label.
 JUST_DO_IT_LABEL = ENV.get("BELPHEGOR_JUST_DO_IT_LABEL", "just-do-it")
 DEFAULT_AGY_ORCHESTRATOR_MODEL = "gemini-pro-orchestrator-neon"
 

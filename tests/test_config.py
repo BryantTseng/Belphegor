@@ -148,6 +148,18 @@ class TestSchemaMapping(unittest.TestCase):
                 self.assertEqual(schema.env_key_for_toml(section, toml_key), key)
                 self.assertIn((section, toml_key), schema.SETTINGS_BY_TOML)
 
+    def test_retired_mode_labels_are_not_settings(self):
+        for key in ("BELPHEGOR_PLAN_FIRST_LABEL", "BELPHEGOR_ORCHESTRATOR_LABEL"):
+            with self.subTest(key=key):
+                self.assertNotIn(key, schema.SETTINGS_BY_KEY)
+                self.assertFalse(
+                    any(s.key == key for s in schema.SETTINGS_BY_TOML.values())
+                )
+        just_do_it = setting("BELPHEGOR_JUST_DO_IT_LABEL")
+        self.assertEqual(just_do_it.default, "just-do-it")
+        self.assertEqual(schema.toml_section_for(just_do_it.key), "board")
+        self.assertEqual(schema.toml_key_for(just_do_it.key), "just_do_it_label")
+
     def test_flat_does_not_read_retired_planka_keys(self):
         flat = config.flatten_config(
             {"secrets": {"planka_api_key": "legacy"}, "runtime": {"max_concurrent": 2}}

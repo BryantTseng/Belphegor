@@ -168,9 +168,6 @@ class RunnerQueueTransitionTests(unittest.TestCase):
             mock.patch.object(runner, "needs_intake", return_value=False),
             mock.patch.object(runner, "is_plan_first", return_value=False),
             mock.patch.object(
-                runner.intake, "reconcile_default_labels", return_value=task
-            ),
-            mock.patch.object(
                 runner.prompt_build, "build_task_prompt", return_value="prompt"
             ),
             mock.patch.object(

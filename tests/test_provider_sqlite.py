@@ -77,8 +77,10 @@ class BuiltinProviderTest(unittest.TestCase):
         self.assertEqual(self.columns["To-Do"]["type"], "active")
 
         label_titles = {label["title"] for label in self.snapshot["labels"]}
-        for expected in ("agy", "plan-first", "worktree", "scratch"):
-            self.assertIn(expected, label_titles)
+        self.assertIn(self.board.trigger_label, label_titles)
+        self.assertIn("just-do-it", label_titles)
+        for retired in ("plan-first", "orchestrator", "worktree", "scratch", "direct"):
+            self.assertNotIn(retired, label_titles)
 
         # Idempotent: reconcile must not duplicate rows.
         self.board.ensure_setup()
@@ -86,6 +88,45 @@ class BuiltinProviderTest(unittest.TestCase):
         self.assertEqual(len(self.board.list_boards()), 1)
         self.assertEqual(len(after["columns"]), 7)
         self.assertEqual(len(after["labels"]), len(self.snapshot["labels"]))
+
+    def test_ensure_setup_purges_retired_builtin_labels(self) -> None:
+        card = self._card("Legacy labels")
+        self.board.add_label(card["id"], "plan-first", "#fbc02d")
+        self.board.add_label(card["id"], "scratch", "#9e9e9e")
+        self.board.add_label(card["id"], "just-do-it", "#ad1457")
+
+        before = self.board.board_snapshot(self.general["id"])
+        self.assertIn("plan-first", {label["title"] for label in before["labels"]})
+        self.assertIn("scratch", {label["title"] for label in before["labels"]})
+
+        self.board.ensure_setup()
+
+        after = self.board.board_snapshot(self.general["id"])
+        titles = {label["title"] for label in after["labels"]}
+        self.assertNotIn("plan-first", titles)
+        self.assertNotIn("scratch", titles)
+        self.assertIn("just-do-it", titles)
+        self.assertIn(self.board.trigger_label, titles)
+        by_id = {item["id"]: item for item in after["cards"]}
+        card_titles = {label["title"] for label in by_id[card["id"]]["labels"]}
+        self.assertEqual(card_titles, {"just-do-it"})
+        # No orphaned attachments remain for the purged labels.
+        orphans = self.board._conn().execute(
+            """
+            SELECT COUNT(*) FROM card_labels cl
+            LEFT JOIN labels lb ON lb.id = cl.label_id
+            WHERE lb.id IS NULL
+            """
+        ).fetchone()[0]
+        self.assertEqual(orphans, 0)
+
+        # Purging is idempotent and does not resurrect or duplicate labels.
+        self.board.ensure_setup()
+        again = self.board.board_snapshot(self.general["id"])
+        self.assertEqual(
+            {label["title"] for label in again["labels"]}, titles
+        )
+        self.assertEqual(len(again["labels"]), len(after["labels"]))
 
     def test_retired_auditing_and_flagged_lists_move_cards_to_need_action(self) -> None:
         self.assertEqual(RETIRED_LIST_NAMES, frozenset({"auditing", "flagged"}))
