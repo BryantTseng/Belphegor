@@ -1,0 +1,441 @@
+/* Material 3 dark theme — "Urban slate" palette.
+ * Palette source: #E9E6E7 light, #5E5653 dark warm gray, #6B7C98 blue,
+ * #AB978C taupe, #7B7F8A slate. Critical status colors stay unchanged:
+ * green (live/done), amber (needs), red (error).
+ */
+
+/* Self-hosted Noto Sans (variable 100-900), split by unicode range like
+ * Google Fonts so latin-ext glyphs load only when needed. */
+@font-face {
+  font-family: "Noto Sans";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/NotoSans-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+    U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Noto Sans";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/NotoSans-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB,
+    U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+body[data-page="kanban"] {
+  color-scheme: dark;
+  font-family: "Noto Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+
+  /* M3 color roles (dark) */
+  --md-primary: #a9bbd6;
+  --md-on-primary: #17273b;
+  --md-primary-container: #3a4c66;
+  --md-on-primary-container: #d6e3ff;
+  --md-secondary: #d8c3b5;
+  --md-on-secondary: #3c2e26;
+  --md-secondary-container: #54443b;
+  --md-on-secondary-container: #f4ded1;
+  --md-tertiary: #c3c7d1;
+  --md-on-tertiary: #2c3038;
+  --md-tertiary-container: #444851;
+  --md-on-tertiary-container: #e0e2ec;
+  --md-error: #ffb4ab;
+  --md-on-error: #690005;
+  --md-error-container: #93000a;
+  --md-on-error-container: #ffdad6;
+
+  --md-surface: #161211;
+  --md-surface-dim: #100d0c;
+  --md-surface-container-lowest: #0e0b0a;
+  --md-surface-container-low: #1d1817;
+  --md-surface-container: #221d1c;
+  --md-surface-container-high: #2d2725;
+  --md-surface-container-highest: #38312f;
+  --md-on-surface: #e9e6e7;
+  --md-on-surface-variant: #cac4c0;
+  --md-outline: #948a85;
+  --md-outline-variant: #4c4542;
+  --md-inverse-surface: #e9e6e7;
+  --md-inverse-on-surface: #322d2b;
+  --md-inverse-primary: #4f607c;
+  --md-scrim: #000000;
+  --md-shadow: #000000;
+
+  /* Dashboard shell tokens map onto M3 roles */
+  --bg: var(--md-surface);
+  --card: var(--md-surface-container-low);
+  --border: var(--md-outline-variant);
+  --text: var(--md-on-surface);
+  --muted: var(--md-on-surface-variant);
+  --accent: var(--md-primary);
+  --input: var(--md-surface-container-high);
+  --hover: color-mix(in srgb, var(--md-primary) 8%, transparent);
+  --page-accent: var(--md-primary);
+  --page-accent-soft: color-mix(in srgb, var(--md-primary) 12%, transparent);
+  --page-glow: color-mix(in srgb, var(--md-primary) 7%, transparent);
+}
+
+/* board.css pins a brighter local --muted on .kb-board; re-point it at the
+ * themed role so card meta and descriptions use the M3 warm gray. */
+.kb-board {
+  --muted: var(--md-on-surface-variant);
+}
+
+/* Top app bar ------------------------------------------------------------ */
+body[data-page="kanban"] .wrap > header {
+  background: var(--md-surface);
+  border: 0;
+  border-radius: 0;
+  padding: 8px 16px;
+  box-shadow: none;
+}
+body[data-page="kanban"] .wrap > header h1 {
+  color: var(--md-on-surface);
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+body[data-page="kanban"] .wrap > header h1::before {
+  background: var(--md-primary);
+}
+body[data-page="kanban"] .nav a {
+  border-radius: 20px;
+  border-color: transparent;
+  color: var(--md-on-surface-variant);
+  padding: 6px 14px;
+}
+body[data-page="kanban"] .nav a:hover {
+  color: var(--md-on-surface);
+  background: color-mix(in srgb, var(--md-on-surface) 8%, transparent);
+  border-color: transparent;
+}
+body[data-page="kanban"] .nav a.active {
+  color: var(--md-on-secondary-container);
+  background: var(--md-secondary-container);
+  border-color: transparent;
+}
+body[data-page="kanban"] .pill {
+  border-radius: 8px;
+  background: var(--md-surface-container-high);
+  border-color: var(--md-outline-variant);
+  color: var(--md-on-surface-variant);
+}
+body[data-page="kanban"] .pill.ok {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 55%, transparent);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+}
+body[data-page="kanban"] .pill.warn {
+  color: var(--yellow);
+  border-color: color-mix(in srgb, var(--yellow) 55%, transparent);
+  background: color-mix(in srgb, var(--yellow) 12%, transparent);
+}
+
+/* Navigation drawer ------------------------------------------------------ */
+.kb-board .kb-sidebar {
+  background: var(--md-surface-container-low);
+  border: 0;
+  border-radius: 16px;
+  padding: 12px;
+}
+.kb-board .kb-sidebar-title {
+  color: var(--md-on-surface-variant);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+.kb-board .kb-sidebar input {
+  background: var(--md-surface-container-high);
+  border: 1px solid var(--md-outline-variant);
+  /* Load-bearing: board.css pins .kb-board-filter's 7px radius with !important. */
+  border-radius: 28px !important;
+  color: var(--md-on-surface);
+}
+.kb-board .kb-board-row {
+  border: 0;
+  border-radius: 28px;
+  padding: 8px 12px;
+  color: var(--md-on-surface-variant);
+}
+.kb-board .kb-board-row:hover {
+  background: color-mix(in srgb, var(--md-on-surface) 8%, transparent);
+}
+.kb-board .kb-board-row-active:hover {
+  background: var(--md-secondary-container);
+}
+.kb-board .kb-board-row-active {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+.kb-board .kb-board-row-active::before {
+  display: none;
+}
+.kb-board .kb-board-row-active .kb-board-name {
+  color: inherit;
+}
+.kb-board .kb-board-count {
+  border: 0;
+  border-radius: 8px;
+  background: var(--md-surface-container-highest);
+  color: var(--md-on-surface-variant);
+}
+.kb-board .kb-board-count-needs {
+  background: color-mix(in srgb, var(--yellow) 18%, transparent);
+  color: var(--yellow);
+}
+.kb-board .kb-sidebar-link {
+  border-radius: 20px;
+}
+.kb-board .kb-sidebar-link:hover {
+  background: color-mix(in srgb, var(--md-on-surface) 8%, transparent);
+}
+
+/* Top bar / search app bar ----------------------------------------------- */
+.kb-board .kb-topbar {
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 16px;
+  padding: 12px 14px;
+  box-shadow: none;
+}
+.kb-board .kb-topbar-name {
+  color: var(--md-on-surface);
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: 0;
+  background-image: none;
+  padding-bottom: 0;
+}
+.kb-board .kb-topbar-sub {
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+}
+.kb-board .kb-board-count {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border-color: transparent;
+}
+.kb-board .kb-live-pill {
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--green) 55%, transparent);
+  color: var(--green);
+  border-radius: 8px;
+}
+.kb-board .kb-search input {
+  height: 44px;
+  background: var(--md-surface-container-high);
+  border: 1px solid transparent;
+  color: var(--md-on-surface);
+  /* Both overrides are load-bearing: board.css pins radius and icon padding with !important. */
+  border-radius: 28px !important;
+  padding-left: 40px !important;
+}
+.kb-board .kb-search input::placeholder {
+  color: var(--md-on-surface-variant);
+}
+.kb-board .kb-search input:focus {
+  border-color: var(--md-primary);
+  background: var(--md-surface-container-high);
+}
+.kb-board .kb-search-icon {
+  left: 14px;
+  color: var(--md-on-surface-variant);
+}
+.kb-board .kb-segment {
+  background: var(--md-surface-container-high);
+  border: 0;
+  border-radius: 20px;
+  padding: 3px;
+}
+.kb-board .kb-segment-btn {
+  border-radius: 18px;
+  color: var(--md-on-surface-variant);
+  padding: 6px 12px;
+}
+.kb-board .kb-segment-btn:hover {
+  color: var(--md-on-surface);
+}
+.kb-board .kb-segment-active {
+  background: var(--md-secondary-container);
+  border-color: transparent;
+  color: var(--md-on-secondary-container);
+}
+.kb-board .kb-select {
+  height: 40px;
+  border-radius: 8px;
+  background: var(--md-surface-container-high);
+  border-color: var(--md-outline-variant);
+  color: var(--md-on-surface);
+}
+.kb-board .kb-btn {
+  border-radius: 20px;
+  border-color: var(--md-outline-variant);
+  background: transparent;
+  color: var(--md-primary);
+  font-weight: 500;
+}
+.kb-board .kb-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-primary) 8%, transparent);
+  border-color: var(--md-outline);
+}
+.kb-board .kb-btn-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  padding: 0;
+  justify-content: center;
+}
+.kb-board .kb-new-card {
+  background: var(--md-primary);
+  border-color: var(--md-primary);
+  color: var(--md-on-primary);
+  border-radius: 20px;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+.kb-board .kb-new-card:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-primary) 88%, white);
+  border-color: transparent;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+.kb-board .kb-filter-chips {
+  border-top-color: var(--md-outline-variant);
+}
+.kb-board .kb-chip {
+  border-radius: 8px;
+  background: var(--md-surface-container-high);
+  border-color: var(--md-outline-variant);
+}
+
+/* Columns and cards ------------------------------------------------------ */
+.kb-board .kb-column {
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 16px;
+  box-shadow: none;
+}
+.kb-board .kb-column[data-stage] .kb-column-head {
+  background: color-mix(in srgb, var(--kb-stage) 10%, var(--md-surface-container));
+  border-bottom: 1px solid var(--md-outline-variant);
+}
+.kb-board .kb-column[data-stage] .kb-column-head h2 {
+  color: color-mix(in srgb, var(--kb-stage) 70%, var(--md-on-surface));
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.kb-board .kb-column[data-stage] .kb-count {
+  color: color-mix(in srgb, var(--kb-stage) 75%, var(--md-on-surface));
+  background: color-mix(in srgb, var(--kb-stage) 14%, transparent);
+  border-color: transparent;
+  border-radius: 8px;
+}
+.kb-board .kb-column-head .kb-btn {
+  border-radius: 50%;
+}
+/* Cards read as raised objects, not flat panel rows --------------------- */
+.kb-board .kb-card {
+  background: var(--md-surface-container-high);
+  border: 1px solid var(--md-outline);
+  border-radius: 12px;
+  padding: 12px 13px 10px;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    0 3px 8px rgba(0, 0, 0, 0.22);
+}
+.kb-board .kb-card:hover:not(.kb-card-active):not(.kb-card-queued),
+.kb-board .kb-column[data-stage] .kb-card:hover:not(.kb-card-active):not(.kb-card-queued) {
+  background: var(--md-surface-container-highest);
+  border-color: var(--md-primary);
+  box-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.4),
+    0 6px 16px rgba(0, 0, 0, 0.3);
+  transform: translateY(-1px);
+}
+.kb-board .kb-card-title,
+.kb-board .kb-column[data-stage] .kb-card-title {
+  color: var(--md-on-surface);
+  font-size: 0.87rem;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+}
+.kb-board .kb-card-meta,
+.kb-board .kb-card-branch,
+.kb-board .kb-column[data-stage] .kb-card-meta,
+.kb-board .kb-column[data-stage] .kb-card-branch {
+  color: var(--md-on-surface-variant);
+}
+.kb-board .kb-card-active {
+  border-color: color-mix(in srgb, var(--green) 78%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--green) 35%, transparent),
+    0 3px 10px rgba(0, 0, 0, 0.3);
+}
+.kb-board .kb-card-queued {
+  background: color-mix(in srgb, var(--yellow) 5%, var(--md-surface-container));
+  border-color: color-mix(in srgb, var(--yellow) 70%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--yellow) 28%, transparent),
+    0 3px 10px rgba(0, 0, 0, 0.3);
+}
+.kb-board .kb-empty {
+  border: 1px dashed var(--md-outline-variant);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--md-on-surface) 2%, transparent);
+  color: var(--md-on-surface-variant);
+}
+
+/* Portal surfaces -------------------------------------------------------- */
+body[data-page="kanban"] .kb-drawer {
+  background: var(--md-surface-container-low);
+  border-left: 1px solid var(--md-outline-variant);
+}
+body[data-page="kanban"] .kb-modal,
+body[data-page="kanban"] .kb-palette {
+  background: var(--md-surface-container-high);
+  border-color: var(--md-outline-variant);
+  border-radius: 28px;
+}
+body[data-page="kanban"] .kb-palette-item-active {
+  background: var(--md-secondary-container);
+}
+
+/* M3 role scoping: counts and a scrollable mobile tab row ----------------- */
+.kb-board .kb-sidebar .kb-board-count {
+  background: var(--md-surface-container-highest);
+  color: var(--md-on-surface-variant);
+}
+.kb-board .kb-sidebar .kb-board-count-needs {
+  background: color-mix(in srgb, var(--yellow) 18%, transparent);
+  color: var(--yellow);
+}
+.kb-board .kb-topbar .kb-board-count {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border-color: transparent;
+}
+@media (max-width: 720px) {
+  body[data-page="kanban"] .wrap > header .nav {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  body[data-page="kanban"] .wrap > header .nav::-webkit-scrollbar {
+    display: none;
+  }
+  body[data-page="kanban"] .wrap > header .nav a {
+    flex: 0 0 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-board .kb-card:hover:not(.kb-card-active):not(.kb-card-queued),
+  .kb-board .kb-column[data-stage] .kb-card:hover:not(.kb-card-active):not(.kb-card-queued) {
+    transform: none;
+  }
+}
