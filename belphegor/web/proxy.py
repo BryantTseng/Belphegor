@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import logging
 import ssl
 from http.server import BaseHTTPRequestHandler
 
@@ -10,6 +11,8 @@ from providers import is_valid_proxy_token
 
 from belphegor import runtime
 
+
+log = logging.getLogger("bridge.web.proxy")
 
 HOP_BY_HOP_HEADERS = {
     "connection",
@@ -54,10 +57,19 @@ class ProxyHandler(BaseHTTPRequestHandler):
                     self.send_header(k, v)
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
-            while chunk := resp.read1(65536):
-                self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
-                self.wfile.flush()
-            self.wfile.write(b"0\r\n\r\n")
+            try:
+                while chunk := resp.read1(65536):
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                # Client (Claude in the container) went away mid-stream: the socket is
+                # already gone, so there is nothing left to send and `finally` closes
+                # the upstream connection. Returning quietly keeps the traceback out
+                # of the journal. Other OSErrors (upstream read faults, TLS errors)
+                # keep propagating so they still surface as real failures.
+                log.debug("auth proxy: client disconnected mid-stream")
+                return
         finally:
             conn.close()
 
