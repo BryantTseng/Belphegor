@@ -6,6 +6,18 @@
     "isEntry": true,
     "css": [
       "assets/app.css"
+    ],
+    "assets": [
+      "assets/NotoSans-latin.woff2",
+      "assets/NotoSans-latin-ext.woff2"
     ]
+  },
+  "src/assets/fonts/NotoSans-latin-ext.woff2": {
+    "file": "assets/NotoSans-latin-ext.woff2",
+    "src": "src/assets/fonts/NotoSans-latin-ext.woff2"
+  },
+  "src/assets/fonts/NotoSans-latin.woff2": {
+    "file": "assets/NotoSans-latin.woff2",
+    "src": "src/assets/fonts/NotoSans-latin.woff2"
   }
 }

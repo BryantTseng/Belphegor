@@ -15,14 +15,6 @@ interface Props {
   onClose: () => void;
 }
 
-function boardInitials(name: string): string {
-  const words = name.trim().split(/\s+/).filter((word) => word.length > 0);
-  if (words.length === 0) return "•";
-  const [first = "", second] = words;
-  if (second) return (first.slice(0, 1) + second.slice(0, 1)).toUpperCase();
-  return first.slice(0, 2).toUpperCase();
-}
-
 export function Sidebar({
   boards,
   activeBoardId,
@@ -52,7 +44,7 @@ export function Sidebar({
   return (
     <>
       {open ? <div className="kb-sidebar-backdrop" onMouseDown={onClose} aria-hidden="true" /> : null}
-      <aside className={`kb-sidebar kb-rail${open ? " kb-sidebar-open" : ""}`} aria-label="Boards">
+      <aside className={`kb-sidebar${open ? " kb-sidebar-open" : ""}`} aria-label="Boards">
         <div className="kb-sidebar-head">
           <button
             type="button"
@@ -102,7 +94,6 @@ export function Sidebar({
                     aria-current={active ? "page" : undefined}
                     title={title}
                   >
-                    <span className="kb-board-avatar" aria-hidden="true">{boardInitials(board.name)}</span>
                     <span className="kb-board-state">
                       {live ? (
                         <Spinner label={`${board.name} has active cards`} />
