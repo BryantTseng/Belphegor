@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import sys
 import unittest
 from pathlib import Path
@@ -198,8 +197,9 @@ class TestSettingsCombobox(unittest.TestCase):
         self.assertIn("catalogRetryDeadline", js)
         self.assertIn("meta.available", js)
         self.assertIn("Loading model catalog", js)
-        # Remote search merges local opencode/agy catalogs per provider.
-        self.assertIn("agy_models", js)
+        # Remote search merges the local opencode catalog with OpenRouter pricing.
+        self.assertIn("opencode_models", js)
+        self.assertNotIn("agy_models", js)
 
     def test_console_css_styles_combobox(self):
         status, _content_type, css = resolve_static("/static/console.css")
@@ -242,18 +242,50 @@ class TestSettingsPageCoverage(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertIn(f'name="{key}"', html)
 
-    def test_read_only_fields_have_no_name_attribute(self):
+    def test_read_only_values_render_as_compact_summary(self):
         html = console.render("settings")
-        match = re.search(r"<input[^>]*id=\"ro-BELPHEGOR_PORT\"[^>]*>", html)
-        self.assertIsNotNone(match)
-        self.assertNotIn("name=", match.group(0))
-        self.assertIn('class="readonly-input"', match.group(0))
-        self.assertIn("Edit config.toml shown above and restart to change.", html)
-        # Board names and derived values use the same read-only pattern.
+        # One collapsed block per group that contains read-only settings:
+        # runtime, board, and derived.
+        self.assertEqual(html.count('class="readonly-block"'), 3)
+        # The old disabled input boxes are gone.
+        self.assertNotIn("readonly-input", html)
+        # Read-only values render as compact summary rows keyed by env var.
         self.assertIn('id="ro-BELPHEGOR_TRIGGER_LABEL"', html)
-        self.assertIn('id="ro-BELPHEGOR_CONFIG_FILE"', html)
+        self.assertIn('data-default="ai"', html)
+        self.assertIn('id="ro-BELPHEGOR_JUST_DO_IT_LABEL"', html)
+        self.assertIn('data-default="just-do-it"', html)
+        self.assertIn("[board] trigger_label", html)
+        self.assertIn("[board] queue_bucket", html)
+        # Derived rows show the env key rather than a TOML path.
+        self.assertIn("BELPHEGOR_VERSION", html)
+        # Config-file pointers no longer say "shown above".
+        self.assertNotIn("shown above", html)
         self.assertIn('id="settings-config-path"', html)
         self.assertIn("~/.config/belphegor/config.toml", html)
+        # The Board card is a pure summary: no inputs, no form grid.
+        board_card = html[
+            html.index('data-group="board"'):html.index('data-group="tools"')
+        ]
+        self.assertNotIn("name=", board_card)
+        self.assertNotIn("form-grid", board_card)
+        self.assertEqual(board_card.count('class="ro-row"'), 8)
+        # An empty schema default must render explicit text, never a blank box.
+        self.assertIn('data-default=""', html)
+        self.assertIn("(empty)", html)
+        self.assertEqual(board_card.count("(empty)"), 1)
+        # Hint text differentiates TOML-backed groups from the derived group.
+        self.assertIn(
+            "Derived at runtime; edit the config file above and restart the bridge"
+            " to change them.",
+            html,
+        )
+        self.assertEqual(
+            html.count("edit it and restart the bridge to change them."), 2
+        )
+        # Runtime lockout rows name their TOML key too.
+        self.assertIn("[runtime] port", html)
+        self.assertNotIn('name="BELPHEGOR_PORT"', html)
+        self.assertNotIn('name="BOT_USERNAME"', html)
 
     def test_secrets_are_status_only(self):
         html = console.render("settings")
@@ -262,7 +294,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
         self.assertIn("OpenCode Config JSON (may contain secrets)", html)
         self.assertIn('class="secret-badge"', html)
         self.assertIn(
-            "Edit config.toml shown above and restart the bridge to change one.",
+            "Edit the config file above and restart the bridge to change one.",
             html,
         )
         self.assertNotIn('name="OPENROUTER_API_KEY"', html)
@@ -293,13 +325,20 @@ class TestSettingsPageCoverage(unittest.TestCase):
         self.assertIn("effectiveModelValues", js)
         self.assertIn('el.getAttribute("data-default")', js)
         self.assertIn('el.value = stored === "" ? fallback : stored;', js)
+        # Read-only summary rows fall back to the schema default, then "(empty)".
+        self.assertIn("el.textContent", js)
+        self.assertIn("(empty)", js)
 
     def test_console_css_styles_settings_helpers(self):
         status, _content_type, css = resolve_static("/static/console.css")
         self.assertEqual(status, 200)
         for selector in (
             ".restart-badge",
-            ".readonly-input",
+            ".readonly-block",
+            ".ro-row",
+            ".ro-value",
+            ".ro-key",
+            ".ro-label",
             ".secret-badge",
             ".secret-badge.set",
             ".field-help",
@@ -309,6 +348,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
         ):
             with self.subTest(selector=selector):
                 self.assertIn(selector, css)
+        self.assertNotIn(".readonly-input", css)
 
 
 class TestPromptsConsole(unittest.TestCase):

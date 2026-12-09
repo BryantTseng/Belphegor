@@ -58,7 +58,7 @@ SETTINGS: tuple[Setting, ...] = (
     # --- Runtime ---------------------------------------------------------
     Setting(
         "BELPHEGOR_AGENT_PROVIDER", "Agent Provider", "runtime", "select",
-        default="agy", choices=("opencode", "agy", "claude"),
+        default="opencode", choices=("opencode", "claude"),
         help="Headless agent runtime used to run cards.",
     ),
     Setting(
@@ -147,33 +147,12 @@ SETTINGS: tuple[Setting, ...] = (
         "BELPHEGOR_ORCHESTRATOR_MODEL", "Orchestrator Model(s)", "models", "models",
         default="", provider=None,
         help="Model used by the orchestrator/coordinator; blank uses the "
-        "provider default (agy: gemini-pro-orchestrator-neon).",
+        "provider default.",
     ),
     Setting(
         "BELPHEGOR_AUDITOR_MODEL", "Auditor Model(s)", "models", "models",
         default="", provider=None,
         help="Model used by the read-only auditor; comma-separated fallbacks.",
-    ),
-    Setting(
-        "BELPHEGOR_AGY_MODEL", "Agy Model(s)", "models", "models",
-        default="", provider="agy",
-        help="Comma-separated fallback list for agy runs.",
-    ),
-    Setting(
-        "BELPHEGOR_AGY_EFFORT", "Agy Effort", "models", "select",
-        default="", choices=("", "minimal", "low", "medium", "high", "max"),
-        provider="agy",
-        help="Reasoning effort hint for agy (blank uses the provider default).",
-    ),
-    Setting(
-        "BELPHEGOR_AGY_DISABLE_SLASH_COMMANDS", "Disable Agy Slash Commands", "models", "bool",
-        default="0", provider="agy", advanced=True,
-        help="Disable slash commands/skills in agy runs.",
-    ),
-    Setting(
-        "AGY_BIN", "Agy Binary", "models", "path",
-        default="", provider="agy", advanced=True, placeholder="agy",
-        help="Path or command name for the agy binary.",
     ),
     Setting(
         "BELPHEGOR_CLAUDE_MODEL", "Claude Model(s)", "models", "models",
@@ -200,12 +179,12 @@ SETTINGS: tuple[Setting, ...] = (
     # --- Board & Workflow (read-only) -----------------------------------
     Setting(
         "BELPHEGOR_TRIGGER_LABEL", "Trigger Label", "board", "text",
-        default="agy", read_only=True,
+        default="ai", read_only=True,
         help="Label that starts a run; edit config.toml and restart.",
     ),
     Setting(
         "BOT_USERNAME", "Bot Username", "board", "text",
-        default="agy", read_only=True,
+        default="belphegor", read_only=True,
         help="Author name used for bot comments; edit config.toml and restart.",
     ),
     Setting(
@@ -452,7 +431,6 @@ TOML_KEY_OVERRIDES: dict[str, tuple[str, str]] = {
     "BELPHEGOR_AGENT_PROVIDER": ("runtime", "agent_provider"),
     "BELPHEGOR_BOARD_PROVIDER": ("runtime", "board_provider"),
     "BELPHEGOR_OPENCODE_MODEL": ("models", "opencode"),
-    "BELPHEGOR_AGY_MODEL": ("models", "agy"),
     "BELPHEGOR_CLAUDE_MODEL": ("models", "claude"),
     "BELPHEGOR_WORKER_MODEL": ("models", "worker"),
     "BELPHEGOR_REVIEWER_MODEL": ("models", "reviewer"),

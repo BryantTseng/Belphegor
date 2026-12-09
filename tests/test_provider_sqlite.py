@@ -498,7 +498,7 @@ class BuiltinProviderTest(unittest.TestCase):
     def test_remove_labels_skips_synthesized_session_label(self) -> None:
         card = self._card()
         self.board.attach_session_label(
-            card["id"], "sess-1", "session:", "9e9e9e", provider="agy"
+            card["id"], "sess-1", "session:", "9e9e9e", provider="opencode"
         )
         task = self.board.get_task(card["id"])
         self.assertIn("session:sess-1", task.label_titles)
@@ -813,7 +813,7 @@ class BuiltinProviderTest(unittest.TestCase):
     def test_session_footer_round_trip_and_edit_preserves_tag(self) -> None:
         card = self._card("Session", description="Original body")
         self.board.attach_session_label(
-            card["id"], "sess-abc", "session:", "9e9e9e", provider="agy"
+            card["id"], "sess-abc", "session:", "9e9e9e", provider="opencode"
         )
 
         task = self.board.get_task(card["id"])
@@ -857,12 +857,12 @@ class BuiltinProviderTest(unittest.TestCase):
     def test_list_triggered_tasks_and_webhook(self) -> None:
         first = self._card("First")
         self._card("Second")
-        self.board.add_label(first["id"], "agy", "4f7cff")
+        self.board.add_label(first["id"], "ai", "4f7cff")
         self.board.add_label(first["id"], "bug", "ff0000")
 
-        triggered = self.board.list_triggered_tasks("agy")
+        triggered = self.board.list_triggered_tasks("ai")
         self.assertEqual([task.id for task in triggered], [first["id"]])
-        self.assertEqual(self.board.list_triggered_tasks("AGY")[0].id, first["id"])
+        self.assertEqual(self.board.list_triggered_tasks("AI")[0].id, first["id"])
         self.assertEqual(self.board.list_triggered_tasks("missing"), [])
 
         # Done cards stay discoverable for recovery/reconcile.
@@ -870,7 +870,7 @@ class BuiltinProviderTest(unittest.TestCase):
             self.board.move_card(first["id"], self.columns["Done"]["id"])
         )
         self.assertEqual(
-            [task.id for task in self.board.list_triggered_tasks("agy")],
+            [task.id for task in self.board.list_triggered_tasks("ai")],
             [first["id"]],
         )
 
@@ -901,6 +901,76 @@ class BuiltinProviderTest(unittest.TestCase):
             "Shipped card",
         )
         self.assertTrue(self.board.get_task(closed_card["id"]).done)
+
+    # ------------------------------------------------------------- deletion
+
+    def test_delete_card_removes_row_children_and_attachment_files(self) -> None:
+        card = self._card("Delete me", description="goes away")
+        cid = card["id"]
+        self.board.add_label(cid, "agy", "4f7cff")
+        self.board.post_user_comment(cid, "a comment")
+        self.board.sync_checklist(cid, "Tasks", [("one", False), ("two", True)])
+        source = Path(self.tmp.name) / "gone.png"
+        source.write_bytes(b"\x89PNGDATA")
+        uploaded = self.board.upload_attachment(cid, source, name="gone.png")
+        assert uploaded is not None
+        stored = self.board.attachments_dir / uploaded.id[:2] / uploaded.id
+        self.assertTrue(stored.is_file())
+
+        # The card is discoverable through both the snapshot and trigger lookup.
+        self.assertIn(
+            cid,
+            [row["id"] for row in self.board.board_snapshot(self.general["id"])["cards"]],
+        )
+        self.assertEqual([task.id for task in self.board.list_triggered_tasks("agy")], [cid])
+
+        self.assertTrue(self.board.delete_card(cid))
+
+        with self.assertRaises(ValueError):
+            self.board.card_detail(cid)
+        with self.assertRaises(ValueError):
+            self.board.get_task(cid)
+        self.assertNotIn(
+            cid,
+            [row["id"] for row in self.board.board_snapshot(self.general["id"])["cards"]],
+        )
+        self.assertEqual(self.board.list_triggered_tasks("agy"), [])
+        self.assertFalse(stored.exists())
+
+        with self.board._write() as conn:  # noqa: SLF001 - assert child rows are gone
+            self.assertEqual(
+                int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM cards WHERE id = ?", (cid,)
+                    ).fetchone()[0]
+                ),
+                0,
+            )
+            for table in ("comments", "card_labels", "checklists", "attachments"):
+                count = conn.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE card_id = ?", (cid,)
+                ).fetchone()[0]
+                self.assertEqual(int(count), 0, table)
+            items = conn.execute(
+                """
+                SELECT COUNT(*) FROM checklist_items i
+                JOIN checklists c ON c.id = i.checklist_id
+                WHERE c.card_id = ?
+                """,
+                (cid,),
+            ).fetchone()[0]
+            self.assertEqual(int(items), 0)
+
+    def test_delete_card_is_idempotent_and_rejects_bad_ids(self) -> None:
+        card = self._card("Once")
+
+        self.assertTrue(self.board.delete_card(card["id"]))
+        self.assertFalse(self.board.delete_card(card["id"]))
+        self.assertFalse(self.board.delete_card("missing-card"))
+        with self.assertRaises(ValueError):
+            self.board.delete_card("")
+        with self.assertRaises(ValueError):
+            self.board.delete_card(None)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

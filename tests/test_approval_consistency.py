@@ -162,7 +162,7 @@ class PlanApprovalNoLabelMutationTests(unittest.TestCase):
         placeholder = SimpleNamespace(id="ph1")
         with (
             mock.patch.object(runtime, "BOARD", board, create=True),
-            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="claude"), create=True),
             mock.patch.object(
                 runner.run_events, "has_approved_plan", return_value=False
             ),
@@ -204,7 +204,7 @@ class PlanApprovalNoLabelMutationTests(unittest.TestCase):
         placeholder = SimpleNamespace(id="ph1")
         with (
             mock.patch.object(runtime, "BOARD", board, create=True),
-            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="claude"), create=True),
             mock.patch.object(runner.run_events, "has_approved_plan", return_value=True),
             mock.patch.object(runner.jobs, "acquire_slot", return_value=placeholder),
             mock.patch.object(runner, "run_task") as run_task,
@@ -246,7 +246,7 @@ class PlanKindSlotAcquireTests(unittest.TestCase):
                 placeholder = SimpleNamespace(id="ph1")
                 with (
                     mock.patch.object(runtime, "BOARD", board, create=True),
-                    mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
+                    mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
                     mock.patch.object(runner, "needs_intake", return_value=False),
                     mock.patch.object(runner, "is_plan_first", return_value=plan_only),
                     mock.patch.object(
@@ -578,7 +578,7 @@ class RunTaskConsistencyTests(unittest.TestCase):
         board.open_checklist_items.return_value = []
         board.publish = mock.Mock()
         agent = SimpleNamespace(
-            name="agy",
+            name="opencode",
             agent_workdir=lambda c: c,
             run_task=mock.Mock(
                 return_value=SimpleNamespace(

@@ -285,6 +285,15 @@ class BoardProvider(ABC):
     def delete_comment(self, task_id: str, comment_id: str) -> None:
         """Delete a comment (best-effort)."""
 
+    def delete_card(self, task_id: str) -> bool:
+        """Delete a card and its board-side children; return False when absent.
+
+        Backends that cannot delete cards keep this default, which raises
+        ``NotImplementedError`` so the service and the bundled CLI can report a
+        clear unsupported-provider error instead of pretending the card is gone.
+        """
+        raise NotImplementedError(f"{self.name} does not support deleting cards")
+
     @abstractmethod
     def publish(self, task_id: str, placeholder_id: str, md_text: str) -> None:
         """Replace a placeholder comment with final text, falling back safely if edit fails."""
@@ -299,7 +308,7 @@ class BoardProvider(ABC):
 
     @abstractmethod
     def attach_session_label(
-        self, task_id: str, session_id: str, prefix: str, color: str, provider: str = "agy"
+        self, task_id: str, session_id: str, prefix: str, color: str, provider: str = "opencode"
     ) -> None:
         """Persist the session/conversation ID on the card."""
 
@@ -396,7 +405,7 @@ class BoardProvider(ABC):
 
 
 class AgentProvider(ABC):
-    """Abstract interface for an AI coding agent runtime (Agy, Claude Code, etc.)."""
+    """Abstract interface for an AI coding agent runtime (Claude Code, OpenCode, etc.)."""
 
     name: str = "base"
     needs_auth_proxy: bool = False
@@ -507,11 +516,7 @@ def find_missing_executables(names: list[str]) -> list[str]:
 
 
 def load_agent_provider(name: str, env: dict[str, str]) -> AgentProvider:
-    key = (name or "agy").strip().lower()
-    if key == "agy":
-        from providers.agy import AgyAgent
-
-        return AgyAgent.from_env(env)
+    key = (name or "opencode").strip().lower()
     if key == "claude":
         from providers.claude import ClaudeAgent
 
@@ -520,4 +525,4 @@ def load_agent_provider(name: str, env: dict[str, str]) -> AgentProvider:
         from providers.opencode import OpenCodeAgent
 
         return OpenCodeAgent.from_env(env)
-    raise ValueError(f"Unknown agent provider {name!r}. Supported: agy, claude, opencode")
+    raise ValueError(f"Unknown agent provider {name!r}. Supported: claude, opencode")

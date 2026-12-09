@@ -33,7 +33,7 @@ os.environ.update(ENV)
 START_TIME = time.time()
 
 BOARD_NAME = ENV.get("BELPHEGOR_BOARD_PROVIDER", "builtin")
-AGENT_NAME = ENV.get("BELPHEGOR_AGENT_PROVIDER", "agy")
+AGENT_NAME = ENV.get("BELPHEGOR_AGENT_PROVIDER", "opencode")
 SECRET = ENV["WEBHOOK_SECRET"]
 PORT = int(ENV.get("BELPHEGOR_PORT", "8787"))
 BIND = ENV.get("BELPHEGOR_BIND", "127.0.0.1")
@@ -48,19 +48,16 @@ VERIFICATION_DIR = STATE_ROOT / "verification"
 RUN_TIMEOUT = int(ENV.get("BELPHEGOR_RUN_TIMEOUT", "3600"))
 MAX_CONCURRENT = int(ENV.get("BELPHEGOR_MAX_CONCURRENT", "2"))
 
-TRIGGER_LABEL = ENV.get("BELPHEGOR_TRIGGER_LABEL", "agy")
+TRIGGER_LABEL = ENV.get("BELPHEGOR_TRIGGER_LABEL", "ai")
 # Execution mode and orchestration are implicit for every card (no label is
 # attached). ``just-do-it`` remains seeded as an optional legacy label.
 JUST_DO_IT_LABEL = ENV.get("BELPHEGOR_JUST_DO_IT_LABEL", "just-do-it")
-DEFAULT_AGY_ORCHESTRATOR_MODEL = "gemini-pro-orchestrator-neon"
 
 
 def _default_orchestrator_model(agent_name: str, env: dict[str, str]) -> str | None:
     configured = (env.get("BELPHEGOR_ORCHESTRATOR_MODEL") or "").strip()
     if configured:
         return configured
-    if (agent_name or "").strip().lower() == "agy":
-        return DEFAULT_AGY_ORCHESTRATOR_MODEL
     return None
 
 

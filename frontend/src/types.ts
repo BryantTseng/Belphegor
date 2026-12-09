@@ -160,6 +160,13 @@ export interface UpdateCardResponse {
   workspace?: Workspace | null;
 }
 
+/** Response from POST /api/kanban/delete; a card that is already gone is a 404. */
+export interface DeleteCardResponse {
+  ok: boolean;
+  card_id: string;
+  deleted: boolean;
+}
+
 export interface Run {
   run_id: string;
   session_id?: string | null;

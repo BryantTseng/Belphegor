@@ -20,7 +20,7 @@ import bridge  # noqa: E402
 from belphegor import runtime
 from providers import Comment, Label, Task  # noqa: E402
 
-AGY_SID = "e4ccc07f-dd84-44dd-997a-9dd9436b935d"
+UUID_SID = "e4ccc07f-dd84-44dd-997a-9dd9436b935d"
 OPENCODE_SID = "ses_or_123"
 
 
@@ -35,35 +35,33 @@ def task_with_session(sid: str) -> Task:
 class TestSessionIdCompatibility(unittest.TestCase):
     def test_opencode_accepts_only_ses_ids(self):
         self.assertTrue(bridge.session_id_is_compatible("opencode", OPENCODE_SID))
-        self.assertFalse(bridge.session_id_is_compatible("opencode", AGY_SID))
+        self.assertFalse(bridge.session_id_is_compatible("opencode", UUID_SID))
 
-    def test_agy_and_claude_reject_opencode_ids(self):
-        for provider in ("agy", "claude"):
-            with self.subTest(provider=provider):
-                self.assertTrue(bridge.session_id_is_compatible(provider, AGY_SID))
-                self.assertFalse(bridge.session_id_is_compatible(provider, OPENCODE_SID))
+    def test_claude_rejects_opencode_ids(self):
+        self.assertTrue(bridge.session_id_is_compatible("claude", UUID_SID))
+        self.assertFalse(bridge.session_id_is_compatible("claude", OPENCODE_SID))
 
     def test_unknown_provider_is_left_alone(self):
-        self.assertTrue(bridge.session_id_is_compatible("kanban", AGY_SID))
+        self.assertTrue(bridge.session_id_is_compatible("kanban", UUID_SID))
         self.assertTrue(bridge.session_id_is_compatible("kanban", OPENCODE_SID))
 
 
 class TestSessionOf(unittest.TestCase):
-    def test_ignores_stale_agy_marker_when_running_opencode(self):
+    def test_ignores_stale_uuid_marker_when_running_opencode(self):
         with mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True):
-            self.assertIsNone(bridge.session_of(task_with_session(AGY_SID)))
+            self.assertIsNone(bridge.session_of(task_with_session(UUID_SID)))
 
     def test_returns_opencode_marker_when_running_opencode(self):
         with mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True):
             self.assertEqual(bridge.session_of(task_with_session(OPENCODE_SID)), OPENCODE_SID)
 
-    def test_ignores_stale_opencode_marker_when_running_agy(self):
-        with mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True):
+    def test_ignores_stale_opencode_marker_when_running_claude(self):
+        with mock.patch.object(runtime, "AGENT", SimpleNamespace(name="claude"), create=True):
             self.assertIsNone(bridge.session_of(task_with_session(OPENCODE_SID)))
 
-    def test_returns_agy_marker_when_running_agy(self):
-        with mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True):
-            self.assertEqual(bridge.session_of(task_with_session(AGY_SID)), AGY_SID)
+    def test_returns_claude_marker_when_running_claude(self):
+        with mock.patch.object(runtime, "AGENT", SimpleNamespace(name="claude"), create=True):
+            self.assertEqual(bridge.session_of(task_with_session(UUID_SID)), UUID_SID)
 
 
 class TestReportStillOpen(unittest.TestCase):

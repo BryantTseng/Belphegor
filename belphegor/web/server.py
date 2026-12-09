@@ -26,7 +26,6 @@ from ui_backend import (
     delete_task_dir,
     get_pricing_overview,
     get_settings_meta,
-    list_agy_models,
     list_opencode_models,
     list_pricing_models,
     list_recent_logs,
@@ -508,7 +507,6 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {
                     "models": list_pricing_models(runtime.ENV, query=q, limit=limit),
-                    "agy_models": list_agy_models(runtime.ENV),
                     "opencode_models": list_opencode_models(runtime.ENV),
                     "catalogs": model_catalog_info(runtime.ENV),
                 },
@@ -1024,6 +1022,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(500, {"error": "PR sync failed"})
         if path in (
             "/api/kanban/cards",
+            "/api/kanban/delete",
             "/api/kanban/edit",
             "/api/kanban/labels",
             "/api/kanban/move",
@@ -1079,6 +1078,18 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(result, dict):
                         result = {}
                     return self._send_json(200, {"ok": True, **result})
+                elif path == "/api/kanban/delete":
+                    card_id = str(data.get("card_id") or "").strip()
+                    if not card_id:
+                        raise ValueError("card_id is required")
+                    try:
+                        result = kanban.delete_card(card_id)
+                    except kanban.CardBusy as exc:
+                        return self._send_json(409, {"error": str(exc)})
+                    except KeyError:
+                        return self._send_json(
+                            404, {"error": f"card {card_id} not found"}
+                        )
                 elif path == "/api/kanban/labels":
                     card_id = str(data.get("card_id") or "").strip()
                     action = str(data.get("action") or "add").strip().lower()

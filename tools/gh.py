@@ -10,11 +10,9 @@ class GhTool(AccessTool):
     kind = "gh"
     description = "GitHub CLI as the user"
     workflow_hint = (
-        "Before the first `gh` command or `git push`, check the granted list above: if `gh` is not "
-        "granted, stop and emit `ACCESS_REQUEST: gh` with a one-line reason, and do not run `gh` or "
-        "push until the user approves. Local commits and tests are fine without access. (`gh` is "
-        "automatically unauthenticated when not granted via the GH_CONFIG_DIR fence, so do not try to "
-        "work around it.)"
+        "Before the first `gh` command or `git push`, the item must be in the granted list above "
+        "(the `GH_CONFIG_DIR` fence leaves `gh` unauthenticated otherwise); if it is missing, follow "
+        "the access protocol in the system prompt instead of working around the fence."
     )
 
     def available(self) -> bool:
