@@ -44,7 +44,38 @@ def subagent_tool_hint(agent_name: str | None, reviewer_model: str | None = None
     return "your provider's subagent/task tool"
 
 
-def build_task_prompt(task: Task, pending: list[str], *, resume: bool = False) -> str:
+STEER_HEADER = "⏹ The user interrupted the previous turn to say:"
+STEER_FOOTER = (
+    "Treat this as the current instruction and re-validate your last step if it "
+    "was cut off mid-tool-call."
+)
+
+
+def steer_block(steer: list[str] | None) -> str:
+    """Render queued interrupt-with-message text as a prompt preamble.
+
+    Every steering entry is one instruction from the user; multi-line entries are
+    bulleted line by line so the block stays readable. Returns ``""`` when there
+    is nothing to steer.
+    """
+    lines: list[str] = []
+    for raw in steer or ():
+        for line in str(raw or "").splitlines():
+            text = line.strip()
+            if text:
+                lines.append(f"- {text}")
+    if not lines:
+        return ""
+    return "\n".join([STEER_HEADER, *lines, STEER_FOOTER])
+
+
+def build_task_prompt(
+    task: Task,
+    pending: list[str],
+    *,
+    resume: bool = False,
+    steer: list[str] | None = None,
+) -> str:
     header = prompts.render(
         "task.header",
         {"title": task.title, "description": task.description_text},
@@ -55,9 +86,16 @@ def build_task_prompt(task: Task, pending: list[str], *, resume: bool = False) -
         comments = prompts.render(
             "task.comments", {"comments": "\n\n".join(pending)}, env=runtime.ENV
         )
+    steering = steer_block(steer)
     if resume:
-        return comments
-    return header + (f"\n\n{comments}" if comments else "")
+        # A resume turn normally carries only new comments; steering text from an
+        # interrupted turn goes first so it outranks whatever came before.
+        parts = [part for part in (steering, comments) if part]
+        return "\n\n".join(parts)
+    # New-session safety net: a steer can (rarely) arrive before any session
+    # exists, so it must still reach the agent ahead of the pending comments.
+    parts = [part for part in (header, steering, comments) if part]
+    return "\n\n".join(parts)
 
 
 def system_prompt(

@@ -17,6 +17,7 @@ import type {
   UpdateCardResponse,
   UploadResponse,
 } from "./types";
+import type { InterruptDelivery } from "./utils";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -148,6 +149,32 @@ export function addComment(cardId: string, text: string): Promise<{ comment: Car
   return request<{ comment: CardComment }>("/api/kanban/comments", {
     method: "POST",
     body: JSON.stringify({ card_id: cardId, text }),
+  });
+}
+
+/** How the bridge applied an interrupt request. */
+export interface InterruptRunResponse {
+  delivery: InterruptDelivery;
+  /** The comment created for the delivered text, when there is one. */
+  comment_id?: string | null;
+}
+
+/**
+ * Hand the main session a message while it is running. The bridge interrupts
+ * the current turn and delivers `text`, or queues it when the card is busy.
+ */
+export function interruptRun(cardId: string, text?: string): Promise<InterruptRunResponse> {
+  return request<InterruptRunResponse>("/api/kanban/interrupt", {
+    method: "POST",
+    body: JSON.stringify({ card_id: cardId, ...(text ? { text } : {}) }),
+  });
+}
+
+/** Stop the running turn; the bridge parks the card in Need Action. */
+export function stopRun(cardId: string): Promise<InterruptRunResponse> {
+  return request<InterruptRunResponse>("/api/kanban/stop", {
+    method: "POST",
+    body: JSON.stringify({ card_id: cardId }),
   });
 }
 

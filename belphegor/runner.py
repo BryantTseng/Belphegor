@@ -129,6 +129,81 @@ def _plan_approval_pending(pending: list[str]) -> bool:
     return bool(PLAN_APPROVE_RE.match(notes[-1]))
 
 
+def _peek_steer(card_id: str) -> list[dict]:
+    """Steering items queued by a user interrupt (``[{"comment_id","text"}]``)."""
+    try:
+        raw = runtime.peek_steer(card_id) or []
+    except Exception:  # noqa: BLE001 - steering must never break a run
+        log.warning("task %s: reading queued steering text failed", card_id, exc_info=True)
+        return []
+    items: list[dict] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        text = str(entry.get("text") or "").strip()
+        if not text:
+            continue
+        items.append({"comment_id": str(entry.get("comment_id") or ""), "text": text})
+    return items
+
+
+def _drop_steered_pending(pending: list[str], steer_items: list[dict]) -> list[str]:
+    """Drop the pending copy of steering text that has no comment id.
+
+    ``kanban.interrupt`` normally tags the steer comment by id so ``handle`` can
+    filter it out of the timeline. When the board does not report the created
+    comment's id, the same text still arrives as a pending comment; removing the
+    newest matching entry keeps the exactly-once delivery contract (the agent
+    gets it through the steering block, not twice).
+    """
+    remaining = list(pending)
+    for item in steer_items:
+        if item.get("comment_id"):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        for index in range(len(remaining) - 1, -1, -1):
+            if remaining[index].strip() == text:
+                del remaining[index]
+                break
+    return remaining
+
+
+def _take_steer(card_id: str, items: list[dict]) -> None:
+    """Drain exactly the steering items this turn put in its prompt."""
+    try:
+        runtime.take_steer(card_id, items)
+    except Exception:  # noqa: BLE001 - steering must never break a run
+        log.warning("task %s: draining steering text failed", card_id, exc_info=True)
+
+
+def _cancel_reason(card_id: str) -> str:
+    """User cancel reason for ``card_id`` (``""`` when the run was not cancelled)."""
+    try:
+        if not runtime.is_cancelled(card_id):
+            return ""
+        return str(runtime.cancel_reason(card_id) or "").strip().lower() or "stop"
+    except Exception:  # noqa: BLE001 - telemetry must never break a run
+        log.warning("task %s: checking the cancel flag failed", card_id, exc_info=True)
+        return ""
+
+
+def _clear_cancel(card_id: str) -> None:
+    """Forget the cancel flag once the interrupted turn has been handled."""
+    try:
+        runtime.clear_cancel(card_id)
+    except Exception:  # noqa: BLE001 - telemetry must never break a run
+        log.warning("task %s: clearing the cancel flag failed", card_id, exc_info=True)
+
+
+def _interrupt_reply(reason: str) -> str:
+    """The single bot reply published for an interrupted turn."""
+    return "⏹ Interrupted by user." + (
+        " Continuing with your message." if reason == "steer" else ""
+    )
+
+
 def _session_of(task: Task) -> str | None:
     return task_model.session_of(task, agent_name=runtime.AGENT.name)
 
@@ -174,7 +249,21 @@ def handle(task_id: str) -> None:
     session_id = _session_of(task)
     comments = runtime.BOARD.get_comments(task_id)
     seen_comment_ids = {c.id for c in comments}
+    # Text typed while interrupting a run is delivered as the prompt preamble of
+    # this turn. Drop those same comments from the pending list so the agent
+    # never receives the instruction twice.
+    steer_items = _peek_steer(task_id)
+    steer_texts = [item["text"] for item in steer_items]
+    steer_comment_ids = {item["comment_id"] for item in steer_items if item["comment_id"]}
+    if steer_comment_ids:
+        comments = [
+            c for c in comments if str(getattr(c, "id", "")) not in steer_comment_ids
+        ]
     pending = task_model.pending_user_comments(comments, is_from_bot=runtime.BOARD.is_from_bot)
+    # Without a readable comment id the steer text is still in `pending`; remove
+    # that copy so the turn delivers it exactly once (as the steering preamble).
+    if steer_items:
+        pending = _drop_steered_pending(pending, steer_items)
 
     # Explicit user comment command (`done`, `mark done`, `move to done`, `close`) -> move to Done
     # immediately with 0 agent tokens spent. Cards never auto-move to Done on their own.
@@ -236,7 +325,9 @@ def handle(task_id: str) -> None:
 
     plan_only = is_plan_first(task)
     plan_approved = False
-    if not new_session and plan_only and _plan_approval_pending(pending):
+    # Steering text is the user's latest instruction, so it counts as a note.
+    intent_pending = pending + steer_texts
+    if not new_session and plan_only and _plan_approval_pending(intent_pending):
         # Approval unlocks implementation for this run only; it is journaled as
         # an ``implement`` run, so the mode stays plan-first and no labels change.
         plan_only = False
@@ -246,11 +337,13 @@ def handle(task_id: str) -> None:
         ]
         log.info("task %s: run unlocked by plan approval (labels unchanged)", task_id)
 
+    steer = steer_texts or None
     if new_session:
-        prompt = prompt_build.build_task_prompt(task, pending)
+        prompt = prompt_build.build_task_prompt(task, pending, steer=steer)
         resume = False
-    elif pending:
-        prompt, resume = prompt_build.build_task_prompt(task, pending, resume=True), True
+    elif pending or steer:
+        prompt = prompt_build.build_task_prompt(task, pending, resume=True, steer=steer)
+        resume = True
     elif wants_audit(task):
         audit.maybe_audit(task, session_id)
         return
@@ -271,13 +364,26 @@ def handle(task_id: str) -> None:
 
     # Catch any human comment posted between initial read and posting our placeholder (e.g. while queued).
     try:
+        fresh_steer = _peek_steer(task_id)
+        fresh_steer_ids = {item["comment_id"] for item in fresh_steer if item["comment_id"]}
+        fresh_steer_texts = {item["text"] for item in fresh_steer}
         fresh_comments = runtime.BOARD.get_comments(task_id)
         missed: list[str] = []
         for c in fresh_comments:
             if c.id == placeholder.id:
                 break
-            if c.id not in seen_comment_ids and not runtime.BOARD.is_from_bot(c) and c.body_text:
-                missed.append(c.body_text)
+            if (
+                c.id in seen_comment_ids
+                or runtime.BOARD.is_from_bot(c)
+                or not c.body_text
+            ):
+                continue
+            # A steer comment posted while this turn waited for a slot already
+            # reaches the agent through its steering block (or stays queued for
+            # the next turn) — absorb it here would deliver it twice.
+            if c.id in fresh_steer_ids or c.body_text.strip() in fresh_steer_texts:
+                continue
+            missed.append(c.body_text)
         if missed:
             prompt = prompt + "\n\n" + "\n\n".join(missed)
             log.info("task %s: absorbed %d comment(s) posted before placeholder", task_id, len(missed))
@@ -286,14 +392,14 @@ def handle(task_id: str) -> None:
 
     run_kind, run_label = task_model.describe_run_intent(
         card_title=task.title,
-        pending=pending,
+        pending=intent_pending,
         new_session=new_session,
         plan_only=plan_only,
         plan_approved=plan_approved,
         resume=resume,
-        access_only=_access_only_pending(pending),
+        access_only=_access_only_pending(intent_pending),
     )
-    run_trigger = _latest_trigger(pending)
+    run_trigger = _latest_trigger(intent_pending)
 
     try:
         run_task(
@@ -310,6 +416,7 @@ def handle(task_id: str) -> None:
             run_kind=run_kind,
             run_label=run_label,
             run_trigger=run_trigger,
+            consume_steer=steer_items or None,
         )
     finally:
         jobs.finish_job(task_id)
@@ -329,6 +436,48 @@ def run_task(
     run_label: str | None = None,
     run_trigger: str | None = None,
     plan_approved: bool = False,
+    consume_steer: list[dict] | None = None,
+) -> None:
+    """Run one agent turn and make sure no user cancel outlives it."""
+    try:
+        _run_turn(
+            task=task,
+            task_id=task_id,
+            session_id=session_id,
+            new_session=new_session,
+            prompt=prompt,
+            resume=resume,
+            granted=granted,
+            placeholder=placeholder,
+            plan_only=plan_only,
+            run_kind=run_kind,
+            run_label=run_label,
+            run_trigger=run_trigger,
+            plan_approved=plan_approved,
+            consume_steer=consume_steer,
+        )
+    finally:
+        # A cancel that arrives after the last cancellation check (while the run
+        # is routing/publishing) must not survive the turn: it would abort the
+        # user's next comment turn with a bogus "interrupted by user".
+        _clear_cancel(task_id)
+
+
+def _run_turn(
+    task: Task,
+    task_id: str,
+    session_id: str | None,
+    new_session: bool,
+    prompt: str,
+    resume: bool,
+    granted: list[str],
+    placeholder: Comment,
+    plan_only: bool = False,
+    run_kind: str | None = None,
+    run_label: str | None = None,
+    run_trigger: str | None = None,
+    plan_approved: bool = False,
+    consume_steer: list[dict] | None = None,
 ) -> None:
     status, commit, reply = "NEEDS_INPUT", None, "⚠️ Bridge error before the run started."
     cwd: Path | None = None
@@ -346,6 +495,7 @@ def run_task(
     timed_out = False
     access_requested = False
     checklist_unreadable = False
+    cancel_reason: str = ""
 
     def _journal_start(sid: str | None) -> None:
         """Start the append-only run journal once per run (telemetry only)."""
@@ -366,7 +516,77 @@ def run_task(
         except Exception:  # noqa: BLE001 - telemetry must never break a run
             log.warning("task %s: starting run journal failed", task_id, exc_info=True)
 
+    def _handle_cancel() -> bool:
+        """Publish/journal/route a user cancel; True when this turn was cancelled.
+
+        Called when the turn starts, immediately before the provider call and
+        after it returns, so a stop or interrupt aimed at any phase of the turn
+        is consumed where it is observed instead of being silently ignored.
+        """
+        nonlocal cancel_reason, reply, status
+        reason = _cancel_reason(task_id)
+        if not reason:
+            return False
+        cancel_reason = reason
+        status = "NEEDS_INPUT"
+        reply = _interrupt_reply(reason)
+        decision = routing.decide_target_column(
+            routing.RunSignals(
+                status=status,
+                status_quality=status_quality,
+                raw_status=raw_status,
+                cancel_reason=reason,
+            )
+        )
+        if reason == "stop":
+            # A stop means "nothing may continue": drop a follow-up run forced by
+            # an earlier interrupt and the steering text it would deliver, or the
+            # card would come back to life in Doing.
+            try:
+                runtime.take_steer(task_id)
+            except Exception:  # noqa: BLE001 - cleanup must never break a run
+                log.warning("task %s: draining steering text failed", task_id, exc_info=True)
+            try:
+                jobs.cancel_queued(task_id)
+            except Exception:  # noqa: BLE001 - cleanup must never break a run
+                log.warning("task %s: draining queued run failed", task_id, exc_info=True)
+        if not journal_run_id:
+            _journal_start(attached_session_id or session_id or task_id)
+        if journal_run_id:
+            try:
+                run_events.append(journal_run_id, "run.interrupt", reason=reason)
+            except Exception:  # noqa: BLE001 - telemetry must never break a run
+                log.warning(
+                    "task %s: appending the interrupt to the run journal failed",
+                    task_id,
+                    exc_info=True,
+                )
+        runtime.BOARD.publish(task_id, placeholder.id, reply)
+        if decision.column == routing.COLUMN_NEED_ACTION:
+            kanban.move_to(task, runtime.BUCKET_NEEDS_ACTION)
+            try:
+                runtime.BOARD.post_comment(
+                    task_id,
+                    "⏹ _Stopped by user — the card stays in Need Action. "
+                    "Comment to continue._",
+                )
+            except Exception:  # noqa: BLE001 - board hiccups must never break a run
+                log.warning("task %s: posting the stop note failed", task_id, exc_info=True)
+            notifications.notify(task, f"⏹ {runtime.AGENT.name} run stopped by user", reply)
+        log.info("task %s: run interrupted by user (%s)", task_id, reason)
+        return True
+
     try:
+        # A cancel flag that predates this turn belongs to the turn that already
+        # ended. A stop still aborts this turn (the user wanted nothing to
+        # continue), but a steer flag must not: this turn's prompt is the one
+        # carrying that text, and aborting it would drop the message.
+        if consume_steer and _cancel_reason(task_id) == "steer":
+            log.info("task %s: ignoring a stale steer flag from the previous turn", task_id)
+            _clear_cancel(task_id)
+        if _handle_cancel():
+            return
+
         # Show the card in Doing immediately once the run slot is held: the
         # workspace/skills/attachment setup below can be slow, and a card that
         # sits in To-Do while it is actually running looks parked. Plan-only
@@ -467,6 +687,10 @@ def run_task(
                     run_env = dict(extra_env)
                     orch = is_orchestrator(task)
                     phase = "plan" if plan_only else "implement"
+                    if _handle_cancel():
+                        # Cancelled while this turn was still setting up: never
+                        # start the provider call (and never spend quota on it).
+                        return
                     result = runtime.AGENT.run_task(
                         task=task,
                         session_id=session_id,
@@ -492,7 +716,13 @@ def run_task(
                         on_subtask=on_subtask,
                         model_override=runtime.ORCHESTRATOR_MODEL if orch else None,
                         phase=phase,
+                        cancelled=lambda: bool(_cancel_reason(task_id)),
                     )
+                    if consume_steer:
+                        # The provider returned normally, so the steering text was
+                        # delivered: drain exactly those inbox items. An exception
+                        # before this point leaves them queued for the next turn.
+                        _take_steer(task_id, consume_steer)
             finally:
                 subtask_q.put(None)
                 subtask_thread.join(timeout=10)
@@ -539,6 +769,11 @@ def run_task(
         except Exception as e:
             log.exception("task %s failed", task_id)
             reply = f"⚠️ Bridge error: `{e}`"
+
+        # A cancel observed after the provider returns (or raised) is consumed
+        # here: one marker reply, the journal event, routing, and the flag clear.
+        if _handle_cancel():
+            return
 
         if runtime.FORCE.is_set():
             status = "NEEDS_INPUT"
