@@ -184,6 +184,12 @@ export interface Run {
   git_footer?: string | null;
   /** Number of journaled events for the run. */
   event_count?: number | null;
+  /** True when the turn was cancelled by Interrupt/Stop; never report it live. */
+  interrupted?: boolean;
+  /** How the turn was cancelled: steering text (`steer`) or a plain stop (`stop`). */
+  interrupt_reason?: string | null;
+  /** Unfinished run older than the run timeout; must never look live. */
+  stalled?: boolean;
 }
 
 export interface TokenCounts {
@@ -200,6 +206,7 @@ export interface ActivityNode {
   run_id?: string | null;
   name: string;
   kind?: string | null;
+  /** Lifecycle state; nodes of an interrupted run may report "cancelled". */
   state?: string | null;
   model?: string | null;
   started_at?: string | null;

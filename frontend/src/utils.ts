@@ -91,10 +91,62 @@ export function compareCardsByPosition(a: Card, b: Card): number {
   return a.title.localeCompare(b.title);
 }
 
-export function isRunLive(status: string | null | undefined, endedAt?: string | null): boolean {
-  if (endedAt) return false;
+/** Run fields that decide whether a turn can still be running. */
+export interface RunLiveFields {
+  status?: string | null;
+  ended_at?: string | null;
+  /** Cancelled by Interrupt/Stop; a cancelled turn is never live. */
+  interrupted?: boolean;
+  /** `steer` or `stop`; any non-empty reason means the turn was cancelled. */
+  interrupt_reason?: string | null;
+  /** Unfinished run past the timeout; must never look live. */
+  stalled?: boolean;
+}
+
+const CANCEL_RE = /cancel|stopped?\b|interrupt|abort|kill/i;
+const ERROR_RE = /fail|error|crash|timeout|broken/i;
+const OK_RE = /done|complete|finish|success/i;
+const NEEDS_RE = /need|input|action|wait|review|question|ask|blocked/i;
+
+/** True when the turn was cancelled by the user (or the backend says so). */
+export function isRunInterrupted(run: RunLiveFields): boolean {
+  if (run.interrupted) return true;
+  if ((run.interrupt_reason ?? "").trim()) return true;
+  return CANCEL_RE.test(run.status ?? "");
+}
+
+export function isRunLive(run: RunLiveFields): boolean {
+  if (run.ended_at) return false;
+  if (run.stalled || isRunInterrupted(run)) return false;
+  const status = run.status;
   if (!status) return false;
   return ACTIVE_RE.test(status) && !DONE_RE.test(status);
+}
+
+/** Dot/text tone for one run row, distinguishing ended states from live ones. */
+export type RunTone = "live" | "cancelled" | "stalled" | "ok" | "needs" | "error" | "idle";
+
+/**
+ * Derive a run's display tone. A run is only `live` while it is genuinely
+ * executing: ended runs are never live, and neither are cancelled or stalled
+ * turns (the backend may leave their status looking active). Every other status
+ * maps to a distinct terminal/non-live tone so two rows can never both read as
+ * the pulsing green "live" dot.
+ */
+export function runTone(run: RunLiveFields): RunTone {
+  if (isRunInterrupted(run)) return "cancelled";
+  if (run.stalled) return "stalled";
+  if (isRunLive(run)) return "live";
+  const status = (run.status ?? "").trim();
+  if (status) {
+    if (ERROR_RE.test(status)) return "error";
+    if (OK_RE.test(status)) return "ok";
+    if (NEEDS_RE.test(status)) return "needs";
+  }
+  // An ended run with an unrecognized status still finished: paint it done so
+  // it can never sit next to a genuinely running turn as a second live dot.
+  if (run.ended_at) return "ok";
+  return "idle";
 }
 
 export function isNodeLive(node: ActivityNode): boolean {
@@ -115,7 +167,10 @@ export interface CardStatus {
 }
 
 /** Fields of a run that decide live vs. queued. */
-type StatusRun = Pick<Run, "kind" | "status" | "ended_at">;
+type StatusRun = Pick<
+  Run,
+  "kind" | "status" | "ended_at" | "interrupted" | "interrupt_reason" | "stalled"
+>;
 
 function normalized(value: string | null | undefined): string {
   return (value ?? "").trim().toLowerCase();
@@ -205,7 +260,7 @@ export function resolveCardStatus({
   if (fromBoard) return liveStatus(fromBoard);
 
   const liveRun = (runs ?? []).find(
-    (run) => !isQueuedRun(run) && isRunLive(run.status, run.ended_at),
+    (run) => !isQueuedRun(run) && isRunLive(run),
   );
   if (liveRun) return liveStatus(kindFromRun(liveRun));
 

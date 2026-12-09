@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import sqlite3
+import time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -693,8 +694,13 @@ def _agy_build(card_id: str, session_id: str | None, agent_name: str, task_id: s
 # ---------------------------------------------------------------------------
 
 # Journal writes land just after a session is created, so a subagent can
-# legitimately start a few seconds before the recorded run window opens.
+# legitimately start a few seconds before the recorded run window opens. This
+# slack is a fallback only: containment in a run window always wins.
 _RUN_START_SLACK = 5.0
+# Same staleness bound as ``belphegor/liveness.py``: an unfinished run older
+# than ``RUN_TIMEOUT + grace`` can no longer be live.
+_STALE_GRACE_SECONDS = 300.0
+_DEFAULT_RUN_TIMEOUT = 3600.0
 _EPOCH_MS_THRESHOLD = 10_000_000_000
 
 
@@ -738,9 +744,45 @@ def _epoch_number(value: float) -> float | None:
     return value
 
 
+def _run_timeout() -> float:
+    """Return ``runtime.RUN_TIMEOUT`` defensively (no hard import cycle)."""
+    try:
+        from belphegor import runtime
+
+        return float(runtime.RUN_TIMEOUT)
+    except Exception:  # noqa: BLE001 - activity works while config loads
+        return _DEFAULT_RUN_TIMEOUT
+
+
+def _run_stalled(run: dict, now: float | None = None) -> bool:
+    """True when an unfinished run is too old to still be live.
+
+    A run summary may carry the journal's own ``stalled`` flag; recompute it
+    defensively so hand-built summaries and older payloads behave the same.
+    """
+    if not isinstance(run, dict):
+        return False
+    if run.get("stalled"):
+        return True
+    if run.get("ended_ts") is not None or run.get("ended_at") is not None:
+        return False
+    started = _epoch(run.get("started_ts"))
+    if started is None:
+        started = _epoch(run.get("started_at"))
+    if started is None:
+        return False
+    moment = time.time() if now is None else now
+    return started < moment - (_run_timeout() + _STALE_GRACE_SECONDS)
+
+
 def _run_windows(runs: list[dict] | None) -> list[dict]:
-    """Build ascending start/end windows from run-journal summaries."""
+    """Build ascending start/end windows from run-journal summaries.
+
+    A stalled unfinished run is not live: its window is bounded at the point it
+    went stale so a dead run can never swallow children of a later run.
+    """
     windows: list[dict] = []
+    now = time.time()
     for run in runs or []:
         if not isinstance(run, dict):
             continue
@@ -752,7 +794,18 @@ def _run_windows(runs: list[dict] | None) -> list[dict]:
         ended = _epoch(run.get("ended_ts"))
         if ended is None:
             ended = _epoch(run.get("ended_at"))
-        windows.append({"run_id": run.get("run_id"), "started": started, "ended": ended})
+        stalled = _run_stalled(run, now)
+        if ended is None and stalled:
+            ended = started + _run_timeout() + _STALE_GRACE_SECONDS
+        windows.append(
+            {
+                "run_id": run.get("run_id"),
+                "started": started,
+                "ended": ended,
+                "stalled": stalled,
+                "interrupted": bool(run.get("interrupted")),
+            }
+        )
     windows.sort(key=lambda window: window["started"])
     return windows
 
@@ -764,7 +817,21 @@ def _node_timestamp(node: dict) -> float | None:
     return ts
 
 
+def _window_contains(ts: float, window: dict, windows: list[dict], index: int) -> bool:
+    """Strict containment: no start slack, the window's own bounds apply."""
+    if ts < window["started"]:
+        return False
+    if window["ended"] is not None:
+        return ts <= window["ended"]
+    # An unfinished run is clamped to the next run's start so it cannot swallow
+    # children that belong to a later run. Only the newest run stays open-ended.
+    if index + 1 < len(windows):
+        return ts < windows[index + 1]["started"]
+    return True
+
+
 def _in_run_window(ts: float, window: dict, windows: list[dict], index: int) -> bool:
+    """Slack-tolerant containment, used only when no window contains *ts*."""
     if ts < window["started"] - _RUN_START_SLACK:
         return False
     if window["ended"] is not None:
@@ -782,7 +849,13 @@ def _attribute_runs(nodes: list[dict], runs: list[dict] | None) -> list[dict]:
     Root nodes (``kind == "main"`` or no parent) always stay ``None`` because
     they represent the card's shared, resumed session. Subagent nodes are
     matched by start (falling back to end) time against the journal's ascending
-    run windows; when windows overlap the latest matching one wins.
+    run windows.
+
+    Containment wins: a timestamp inside a run's own window belongs to that
+    run (overlaps keep the later start). The 5 s journal start slack is only a
+    fallback for a child that precedes every containing window, and then the
+    window with the nearest start owns it — never simply the latest one, which
+    would pull a child of an earlier run forward into the following run.
     """
     for node in nodes:
         if isinstance(node, dict):
@@ -800,10 +873,83 @@ def _attribute_runs(nodes: list[dict], runs: list[dict] | None) -> list[dict]:
             continue
         matched = None
         for index, window in enumerate(windows):
-            if _in_run_window(ts, window, windows, index):
+            if _window_contains(ts, window, windows, index):
                 matched = window
+        if matched is None:
+            nearest = None
+            for index, window in enumerate(windows):
+                if not _in_run_window(ts, window, windows, index):
+                    continue
+                distance = abs(ts - window["started"])
+                if nearest is None or distance <= nearest[0]:
+                    nearest = (distance, window)
+            if nearest is not None:
+                matched = nearest[1]
         if matched is not None:
             node["run_id"] = matched["run_id"]
+    return nodes
+
+
+def _run_end_iso(run: dict, node: dict) -> str | None:
+    """The terminal timestamp to stamp on a node of a closed run."""
+    ended = run.get("ended_ts")
+    if ended is not None:
+        iso = _iso(ended)
+        if iso:
+            return iso
+    iso = _iso_from_any(run.get("ended_at"))
+    if iso:
+        return iso
+    return node.get("ended_at") or node.get("started_at")
+
+
+def _settle_nodes(nodes: list[dict], runs: list[dict] | None) -> list[dict]:
+    """Terminalize nodes that can no longer be live.
+
+    Providers leave rows in a running state after their run closed: an opencode
+    child killed by an interrupt keeps ``time_idle = NULL`` forever, and
+    claude/agy nodes look live while the card has an active job. A node
+    attributed to a closed run (finished, or unfinished but stalled) must not
+    render as running while a later run is live: it becomes ``cancelled`` when
+    its run was interrupted and ``idle`` otherwise, stamped with that run's end.
+
+    The provider's idle fallback gets the same treatment: once the card is no
+    longer active an opencode child without a recorded outcome reports plain
+    ``"idle"`` with no end stamp, which hides the fact that its run was
+    interrupted. Such a node is upgraded to ``cancelled`` (only when nothing
+    recorded that it finished), while a recorded outcome stays authoritative.
+    """
+    summaries: dict[str, dict] = {}
+    for run in runs or []:
+        if not isinstance(run, dict):
+            continue
+        rid = str(run.get("run_id") or "")
+        if rid and rid not in summaries:
+            summaries[rid] = run
+    if not summaries:
+        return nodes
+    now = time.time()
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        state = node.get("state")
+        run = summaries.get(str(node.get("run_id") or ""))
+        if run is None:
+            # Unattributed (shared root session or pre-journal node): the
+            # card-level active logic already decided its state.
+            continue
+        if state not in ("running", "idle"):
+            continue
+        if run.get("ended_ts") is None and run.get("ended_at") is None:
+            if not _run_stalled(run, now):
+                # The run is still live; a running node may legitimately stay so.
+                continue
+        if state == "running":
+            node["state"] = "cancelled" if run.get("interrupted") else "idle"
+            node["ended_at"] = _run_end_iso(run, node)
+        elif run.get("interrupted") and not node.get("ended_at"):
+            node["state"] = "cancelled"
+            node["ended_at"] = _run_end_iso(run, node)
     return nodes
 
 
@@ -845,6 +991,7 @@ def build_activity(
         nodes, available = [], False
 
     _attribute_runs(nodes, runs)
+    _settle_nodes(nodes, runs)
 
     if not nodes:
         root = _empty_root(card_id, session_id, agent_name, available=False)
@@ -854,9 +1001,17 @@ def build_activity(
     active = bool(task_id and _active_jobs().get(task_id))
     if runs:
         latest = runs[0]
-        if active and latest.get("status") not in ("failed", "cancelled"):
+        # A stalled run is not live: never force its recorded status to
+        # "running" just because the card still looks active.
+        stalled = _run_stalled(latest)
+        if active and not stalled and latest.get("status") not in ("failed", "cancelled"):
             latest["status"] = "running"
-        elif nodes and nodes[0].get("state") == "running" and latest.get("status") in ("running", None):
+        elif (
+            not stalled
+            and nodes
+            and nodes[0].get("state") == "running"
+            and latest.get("status") in ("running", None)
+        ):
             latest["status"] = "running"
     if nodes and active:
         root = nodes[0]

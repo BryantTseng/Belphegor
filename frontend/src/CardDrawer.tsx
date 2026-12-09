@@ -42,6 +42,7 @@ import {
   runIndexLabel,
   runMetaLabel,
   runOptionLabel,
+  runStatusLabel,
   runTitle,
   subagentCountLabel,
 } from "./runLabel";
@@ -73,6 +74,7 @@ import {
   parseTs,
   reportLinkTarget,
   resolveCardStatus,
+  runTone,
   safeUrl,
   statusActivityInput,
 } from "./utils";
@@ -397,7 +399,7 @@ export function CardDrawer({
       const data = query.state.data;
       const live =
         active ||
-        !!data?.runs.some((run) => isRunLive(run.status, run.ended_at)) ||
+        !!data?.runs.some((run) => isRunLive(run)) ||
         !!data?.nodes.some((node) => isNodeLive(node));
       return live ? 2_000 : 10_000;
     },
@@ -1605,14 +1607,14 @@ function AgentsTab({
   onExpandedChange: (expanded: boolean) => void;
 }) {
   const now = useNow(
-    nodes.some((node) => isNodeLive(node)) || runs.some((run) => isRunLive(run.status, run.ended_at)),
+    nodes.some((node) => isNodeLive(node)) || runs.some((run) => isRunLive(run)),
   );
   const selectedCount = runCounts[scope] ?? 0;
   const runRows = useMemo(
     () =>
       runs.map((run) => {
         const count = runCounts[run.run_id] ?? 0;
-        const live = isRunLive(run.status, run.ended_at);
+        const live = isRunLive(run);
         const clock = live ? now : undefined;
         return {
           run,
@@ -1637,16 +1639,15 @@ function AgentsTab({
         ) : (
           <ul className="kb-run-list">
             {runRows.map(({ run, label, kind, index, meta, title }) => {
-              const live = isRunLive(run.status, run.ended_at);
               const opaqueId = run.session_id ?? run.run_id;
               return (
                 <li key={run.run_id} className="kb-run" title={title}>
-                  <StatusDot tone={live ? "live" : run.ended_at ? "ok" : "idle"} />
+                  <StatusDot tone={runTone(run)} />
                   <div className="kb-run-main">
                     <div className="kb-run-head">
                       <span className="kb-run-kind">{kind}</span>
                       {index ? <span className="kb-run-index kb-mono">{index}</span> : null}
-                      <strong className="kb-run-status">{run.status ?? "unknown"}</strong>
+                      <strong className="kb-run-status">{runStatusLabel(run)}</strong>
                       <span className="kb-muted">· {run.agent ?? "agent"}</span>
                     </div>
                     <div className="kb-run-label" title={opaqueId}>

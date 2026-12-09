@@ -98,6 +98,64 @@ function normalizeKind(kind: string | null | undefined): string {
   return clean(kind).toLowerCase().replace(/[\s_]+/g, "-");
 }
 
+/**
+ * Friendly copy for a run status. Keys are lowercased with `-`/space collapsed
+ * to `_` first. Interrupted/stopped states share one explicit badge so a turn
+ * cancelled by the user never looks like a fresh running one.
+ */
+const STATUS_TEXT: Record<string, string> = {
+  running: "Running",
+  in_progress: "Running",
+  inprogress: "Running",
+  queued: "Queued",
+  done: "Done",
+  completed: "Done",
+  complete: "Done",
+  finished: "Done",
+  success: "Done",
+  needs_input: "Needs input",
+  need_input: "Needs input",
+  needs_action: "Needs action",
+  needs_review: "Needs review",
+  blocked: "Blocked",
+  waiting: "Waiting",
+  failed: "Failed",
+  failure: "Failed",
+  error: "Error",
+  cancelled: "⏹ Interrupted",
+  canceled: "⏹ Interrupted",
+  interrupted: "⏹ Interrupted",
+  stopped: "⏹ Interrupted",
+  stalled: "Stalled",
+};
+
+const STATUS_CANCEL_RE = /cancel|stopped?\b|interrupt|abort|kill/i;
+
+/** Sentence-case an unrecognized status so a raw enum never reaches the UI. */
+function sentenceCase(value: string): string {
+  const words = clean(value).toLowerCase().replace(/[_-]+/g, " ").trim();
+  if (!words) return "Unknown";
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * Badge text for a run: `Done`, `Needs input`, `⏹ Interrupted`, `Stalled`, …
+ * The explicit interrupted/stalled flags win over a status that may still look
+ * active, and unknown statuses are sentence-cased instead of echoed verbatim.
+ */
+export function runStatusLabel(
+  run: Pick<Run, "status" | "interrupted" | "interrupt_reason" | "stalled">,
+): string {
+  if (run.interrupted || clean(run.interrupt_reason)) return STATUS_TEXT.cancelled;
+  if (run.stalled) return STATUS_TEXT.stalled;
+  const status = clean(run.status);
+  if (!status) return "Unknown";
+  const known = STATUS_TEXT[status.toLowerCase().replace(/[\s-]+/g, "_")];
+  if (known) return known;
+  if (STATUS_CANCEL_RE.test(status)) return STATUS_TEXT.cancelled;
+  return sentenceCase(status);
+}
+
 /** Human name for a run kind; unknown/missing kinds fall back to `Run`. */
 export function kindLabel(kind?: string | null): string {
   return KIND_LABELS[normalizeKind(kind)] ?? "Run";
@@ -162,7 +220,7 @@ function clipIntent(intent: string, max: number): string {
  * Only the intent is clipped; the index/time/status prefix stays readable.
  */
 export function runOptionLabel(run: Run): string {
-  const status = clean(run.status) || "unknown";
+  const status = runStatusLabel(run);
   const prefix = [runIndexLabel(run), formatClock(run.started_at), status]
     .filter(Boolean)
     .join(" · ");
@@ -213,7 +271,7 @@ export function runTitle(run: Run, count: number, now?: number | null): string {
   const parts: string[] = [];
   const index = runIndexLabel(run);
   if (index) parts.push(index);
-  parts.push(clean(run.status) || "unknown");
+  parts.push(runStatusLabel(run));
   parts.push(kindLabel(run.kind));
 
   const label = clean(run.label);

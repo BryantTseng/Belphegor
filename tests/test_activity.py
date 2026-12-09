@@ -6,6 +6,7 @@ import json
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -696,14 +697,18 @@ class TestRunAttribution(unittest.TestCase):
     def _iso(self, ts):
         return activity._iso(ts)
 
-    def _run(self, run_id, started_ts, ended_ts=None):
+    def _run(self, run_id, started_ts, ended_ts=None, *, status="succeeded", interrupted=False,
+             interrupt_reason=None, stalled=False):
         return {
             "run_id": run_id,
-            "status": "succeeded",
+            "status": status,
             "started_ts": started_ts,
             "ended_ts": ended_ts,
             "started_at": activity._iso(started_ts),
             "ended_at": activity._iso(ended_ts) if ended_ts is not None else None,
+            "interrupted": interrupted,
+            "interrupt_reason": interrupt_reason,
+            "stalled": stalled,
         }
 
     def _node(
@@ -734,10 +739,10 @@ class TestRunAttribution(unittest.TestCase):
     def _root(self, started_at=None):
         return self._node("ses_root", parent_id=None, kind="main", started_at=started_at)
 
-    def _build(self, nodes, runs, *, task_id="card-1"):
+    def _build(self, nodes, runs, *, task_id="card-1", active=None):
         with mock.patch.object(activity, "_oc_build", return_value=(nodes, True)), mock.patch.object(
             activity.run_events, "list_runs", return_value=runs
-        ), mock.patch.object(activity, "_active_jobs", return_value={}):
+        ), mock.patch.object(activity, "_active_jobs", return_value=active or {}):
             return activity.build_activity("card-1", "ses_root", "opencode", task_id=task_id)
 
     def _by_id(self, result):
@@ -917,6 +922,132 @@ class TestRunAttribution(unittest.TestCase):
         self.assertEqual(run["index"], 2)
         self.assertEqual(run["total"], 5)
         self.assertEqual(run["summary"], "Shipped the change.")
+
+    # ---- Regressions: interrupted runs and phantom live agents ------------
+
+    def test_child_starting_just_before_next_run_stays_with_previous_run(self):
+        # Real incident: the child started 4.2 s before run 6 opened, which is
+        # inside run 5's window and inside run 6's 5 s start slack. Containment
+        # must win, so the child belongs to run 5, never to run 6.
+        now = time.time()
+        run_6_start = now - 5.8
+        run_5 = self._run("run-5", run_6_start - 24.022, run_6_start - 0.021,
+                          status="NEEDS_INPUT", interrupted=True, interrupt_reason="steer")
+        run_6 = self._run("run-6", run_6_start, None, status="running")
+        nodes = [
+            self._root(self._iso(run_6_start - 24)),
+            self._node("child-before-run-6", started_at=self._iso(run_6_start - 4.2)),
+        ]
+        by_id = self._by_id(self._build(nodes, [run_6, run_5]))
+        self.assertEqual(by_id["child-before-run-6"]["run_id"], "run-5")
+
+    def test_zombie_child_of_interrupted_run_is_cancelled(self):
+        # An interrupted run leaves its opencode child with time_idle=NULL, so
+        # the provider still reports it "running" whenever the card is active.
+        # It belongs to a closed run and must render terminal, stamped with the
+        # interrupt time, while the next run is live.
+        now = time.time()
+        run_6_start = now - 5.8
+        run_5_end = run_6_start - 0.021
+        run_5 = self._run("run-5", run_6_start - 24.022, run_5_end,
+                          status="NEEDS_INPUT", interrupted=True, interrupt_reason="steer")
+        run_6 = self._run("run-6", run_6_start, None, status="running")
+        nodes = [
+            self._root(self._iso(run_6_start - 24)),
+            self._node("zombie", started_at=self._iso(run_6_start - 20), state="running"),
+            self._node("live-child", started_at=self._iso(now - 2), state="running"),
+        ]
+        by_id = self._by_id(self._build(nodes, [run_6, run_5], active={"card-1": "run-now"}))
+        self.assertEqual(by_id["zombie"]["run_id"], "run-5")
+        self.assertEqual(by_id["zombie"]["state"], "cancelled")
+        self.assertEqual(by_id["zombie"]["ended_at"], self._iso(run_5_end))
+        # The node attributed to the run that is genuinely live stays running.
+        self.assertEqual(by_id["live-child"]["run_id"], "run-6")
+        self.assertEqual(by_id["live-child"]["state"], "running")
+
+    def test_idle_provider_fallback_of_an_interrupted_run_is_cancelled(self):
+        # Once the card is idle the opencode builder reports a child with no
+        # recorded outcome as plain "idle" and no end stamp, which hides the
+        # interrupt. It belongs to the interrupted run, so it must render
+        # cancelled at that run's end; a recorded completed node stays completed.
+        now = time.time()
+        run_5_end = now - 60
+        run_5 = self._run("run-5", now - 200, run_5_end,
+                          status="NEEDS_INPUT", interrupted=True, interrupt_reason="steer")
+        nodes = [
+            self._root(self._iso(now - 200)),
+            self._node("no-outcome", started_at=self._iso(now - 180), state="idle"),
+            self._node("finished", started_at=self._iso(now - 170),
+                       ended_at=self._iso(now - 150), state="completed"),
+        ]
+        by_id = self._by_id(self._build(nodes, [run_5]))
+        self.assertEqual(by_id["no-outcome"]["state"], "cancelled")
+        self.assertEqual(by_id["no-outcome"]["ended_at"], self._iso(run_5_end))
+        self.assertEqual(by_id["finished"]["state"], "completed")
+        self.assertEqual(by_id["finished"]["ended_at"], self._iso(now - 150))
+
+    def test_zombie_child_of_finished_run_is_idle(self):
+        base = self.BASE
+        run_5 = self._run("run-5", base, base + 24.0, status="DONE")
+        nodes = [
+            self._root(self._iso(base + 1)),
+            self._node("zombie", started_at=self._iso(base + 5), state="running"),
+        ]
+        by_id = self._by_id(self._build(nodes, [run_5]))
+        self.assertEqual(by_id["zombie"]["state"], "idle")
+        self.assertEqual(by_id["zombie"]["ended_at"], self._iso(base + 24.0))
+
+    def test_stalled_unfinished_run_is_not_live(self):
+        # A run that started longer ago than RUN_TIMEOUT + grace can no longer
+        # be live: its recorded status is left untouched (never forced to
+        # "running") and its unfinished nodes go terminal.
+        now = time.time()
+        started = now - (activity._run_timeout() + activity._STALE_GRACE_SECONDS + 60)
+        runs = [self._run("run-old", started, None, status="active")]
+        nodes = [
+            self._root(self._iso(started)),
+            self._node("stuck-child", started_at=self._iso(started + 5), state="running"),
+        ]
+        result = self._build(nodes, runs, active={"card-1": "run-now"})
+        self.assertTrue(activity._run_stalled(result["runs"][0]))
+        self.assertEqual(result["runs"][0]["status"], "active")
+        by_id = self._by_id(result)
+        self.assertEqual(by_id["stuck-child"]["state"], "idle")
+        self.assertEqual(by_id["stuck-child"]["ended_at"], self._iso(started + 5))
+        self.assertIsNone(by_id["ses_root"]["run_id"])
+
+    def test_stalled_run_stops_swallowing_later_children(self):
+        # The stalled run's window ends when it went stale, so a child far after
+        # it is not attributed to the dead run.
+        now = time.time()
+        started = now - (activity._run_timeout() + activity._STALE_GRACE_SECONDS + 60)
+        runs = [self._run("run-old", started, None, status="running")]
+        nodes = [
+            self._root(self._iso(started)),
+            self._node("later-child", started_at=self._iso(now - 30)),
+        ]
+        by_id = self._by_id(self._build(nodes, runs))
+        self.assertIsNone(by_id["later-child"]["run_id"])
+        self.assertEqual(by_id["later-child"]["state"], "completed")
+
+    def test_subagent_counts_follow_the_run_id_mapping(self):
+        now = time.time()
+        run_5 = self._run("run-5", now - 30, now - 15.2, status="NEEDS_INPUT",
+                          interrupted=True, interrupt_reason="steer")
+        run_6 = self._run("run-6", now - 15, now - 5, status="DONE")
+        nodes = [
+            self._root(),
+            self._node("a", started_at=self._iso(now - 25)),
+            self._node("b", started_at=self._iso(now - 15.4)),  # 0.4 s before run 6
+            self._node("c", started_at=self._iso(now - 10)),
+        ]
+        result = self._build(nodes, [run_6, run_5])
+        counts = {"run-5": 0, "run-6": 0}
+        for node in result["nodes"]:
+            if node["run_id"] in counts:
+                counts[node["run_id"]] += 1
+        self.assertEqual(counts, {"run-5": 2, "run-6": 1})
+        self.assertEqual([n["run_id"] for n in result["nodes"] if n["id"] == "b"], ["run-5"])
 
 
 class TestOpenCodeSubagentToolNormalization(unittest.TestCase):

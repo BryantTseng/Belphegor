@@ -155,6 +155,21 @@ test("pickVisibleSelection prefers a live node when nothing is selected", () => 
   assert.equal(pickVisibleSelection([root, live], null), "live");
 });
 
+test("pickVisibleSelection never treats a settled or idle node as live", () => {
+  // The backend settles children of a closed run to "cancelled" (interrupted
+  // run) or "idle". The mirrored isNodeLive must read both as terminal, even
+  // when a stale row still looks busy.
+  const cancelled = makeNode({
+    id: "cancelled",
+    parent_id: "root",
+    run_id: "run-a",
+    state: "cancelled",
+    ended_at: "2026-01-02T09:10:00Z",
+  });
+  const idle = makeNode({ id: "idle", parent_id: "root", run_id: "run-a", state: "idle" });
+  assert.equal(pickVisibleSelection([root, cancelled, idle], null), "root");
+});
+
 test("pickVisibleSelection returns null for an empty list", () => {
   assert.equal(pickVisibleSelection([], "a1"), null);
   assert.equal(pickVisibleSelection([], null), null);

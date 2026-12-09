@@ -18,6 +18,7 @@ import {
   runIntent,
   runMetaLabel,
   runOptionLabel,
+  runStatusLabel,
   runTitle,
   shortCommit,
   subagentCountLabel,
@@ -56,12 +57,12 @@ test("runOptionLabel renders index, local time, status, and label", () => {
     label: "Fix comment author alignment",
     started_at: localIso(10, 11),
   });
-  assert.equal(runOptionLabel(run), "#4/7 · 10:11 · DONE — Fix comment author alignment");
+  assert.equal(runOptionLabel(run), "#4/7 · 10:11 · Done — Fix comment author alignment");
 });
 
 test("runOptionLabel falls back sanely for legacy runs without index or label", () => {
-  assert.equal(runOptionLabel(makeRun()), "09:05 · completed — Run");
-  assert.equal(runOptionLabel(makeRun({ index: 3, total: null })), "#3 · 09:05 · completed — Run");
+  assert.equal(runOptionLabel(makeRun()), "09:05 · Done — Run");
+  assert.equal(runOptionLabel(makeRun({ index: 3, total: null })), "#3 · 09:05 · Done — Run");
 });
 
 test("runOptionLabel clips only the intent and keeps the prefix readable", () => {
@@ -69,17 +70,17 @@ test("runOptionLabel clips only the intent and keeps the prefix readable", () =>
   const label = runOptionLabel(
     makeRun({ index: 1, total: 2, status: "done", started_at: localIso(10, 11), label: intent }),
   );
-  const prefix = "#1/2 · 10:11 · done";
+  const prefix = "#1/2 · 10:11 · Done";
   assert.equal(label.length, MAX_OPTION_LENGTH);
   assert.equal(label.startsWith(`${prefix} — `), true);
   assert.equal(label.endsWith("T…"), true);
 });
 
 test("runOptionLabel handles missing and invalid timestamps", () => {
-  assert.equal(runOptionLabel(makeRun({ started_at: null })), "— · completed — Run");
+  assert.equal(runOptionLabel(makeRun({ started_at: null })), "— · Done — Run");
   assert.equal(
     runOptionLabel(makeRun({ started_at: "not-a-date", status: null })),
-    "— · unknown — Run",
+    "— · Unknown — Run",
   );
 });
 
@@ -107,7 +108,7 @@ test("runOptionLabel includes a compact kind marker when it adds information", (
     kind: "plan",
     started_at: localIso(10, 11),
   });
-  assert.equal(runOptionLabel(run), "#4/7 · 10:11 · DONE — Plan — Fix alignment");
+  assert.equal(runOptionLabel(run), "#4/7 · 10:11 · Done — Plan — Fix alignment");
 });
 
 test("kindLabel normalizes known kinds and falls back to Run", () => {
@@ -217,7 +218,7 @@ test("runTitle includes the full run details and opaque session id", () => {
   const title = runTitle(run, 2);
   for (const part of [
     "#4/7",
-    "DONE",
+    "Done",
     "Plan",
     "Fix alignment",
     "10:11–10:23",
@@ -235,6 +236,35 @@ test("runTitle keeps a separate trigger when the label differs", () => {
   const title = runTitle(makeRun({ label: "Fix", trigger: "comment 42" }), 0);
   assert.equal(title.includes("Fix"), true);
   assert.equal(title.includes("trigger: comment 42"), true);
+});
+
+test("runStatusLabel humanizes every status and never echoes a raw enum", () => {
+  assert.equal(runStatusLabel(makeRun({ status: "DONE" })), "Done");
+  assert.equal(runStatusLabel(makeRun({ status: "completed" })), "Done");
+  assert.equal(runStatusLabel(makeRun({ status: "NEEDS_INPUT" })), "Needs input");
+  assert.equal(runStatusLabel(makeRun({ status: "running" })), "Running");
+  assert.equal(runStatusLabel(makeRun({ status: "in_progress" })), "Running");
+  assert.equal(runStatusLabel(makeRun({ status: "cancelled" })), "⏹ Interrupted");
+  assert.equal(runStatusLabel(makeRun({ status: "stopped" })), "⏹ Interrupted");
+  assert.equal(runStatusLabel(makeRun({ status: "failed" })), "Failed");
+  assert.equal(runStatusLabel(makeRun({ status: "WEIRD_STATE" })), "Weird state");
+  assert.equal(runStatusLabel(makeRun({ status: null })), "Unknown");
+});
+
+test("runStatusLabel prefers the explicit interrupted/stalled flags over status", () => {
+  assert.equal(runStatusLabel(makeRun({ status: "running", interrupted: true })), "⏹ Interrupted");
+  assert.equal(
+    runStatusLabel(makeRun({ status: "running", interrupt_reason: "steer" })),
+    "⏹ Interrupted",
+  );
+  assert.equal(runStatusLabel(makeRun({ status: "running", stalled: true })), "Stalled");
+});
+
+test("runOptionLabel shows the humanized status for a needs-input run", () => {
+  assert.equal(
+    runOptionLabel(makeRun({ status: "NEEDS_INPUT", ended_at: null, started_at: null })),
+    "— · Needs input — Run",
+  );
 });
 
 test("runBadgeShort prefers the run index and falls back to run", () => {

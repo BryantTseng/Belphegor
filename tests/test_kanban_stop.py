@@ -1,8 +1,8 @@
 """Service-level tests for stopping/interrupting a card's run.
 
 Covers ``kanban.interrupt`` (steer a live turn, force a queued turn, or stop for
-good) plus the ``jobs.enqueue_now`` / ``jobs.cancel_queued`` queue controls it
-builds on.
+good) plus the ``jobs.enqueue_now`` / ``jobs.enqueue_once_now`` /
+``jobs.cancel_queued`` queue controls it builds on.
 """
 
 from __future__ import annotations
@@ -89,6 +89,7 @@ class TestKanbanInterrupt(unittest.TestCase):
         self.board = _FakeBoard()
         self.patches = [
             mock.patch.object(runtime, "BOARD", self.board),
+            mock.patch.object(jobs, "enqueue_once_now"),
             mock.patch.object(jobs, "enqueue_now"),
             mock.patch.object(jobs, "cancel_queued", return_value=True),
             mock.patch.object(jobs, "queued_ids", return_value=set()),
@@ -99,6 +100,7 @@ class TestKanbanInterrupt(unittest.TestCase):
             mock.patch.object(liveness, "active_kinds", return_value={}),
             mock.patch.object(runtime, "queue_steer"),
             mock.patch.object(runtime, "cancel_card"),
+            mock.patch.object(runtime, "clear_cancel"),
             mock.patch.object(runtime, "kill_card_procs"),
             mock.patch.object(runtime, "take_steer"),
             mock.patch.object(runtime, "active_jobs", return_value={}),
@@ -106,6 +108,7 @@ class TestKanbanInterrupt(unittest.TestCase):
         ]
         (
             _board,
+            self.enqueue_once_now,
             self.enqueue_now,
             self.cancel_queued,
             self.queued_ids,
@@ -116,6 +119,7 @@ class TestKanbanInterrupt(unittest.TestCase):
             _active_kinds,
             self.queue_steer,
             self.cancel_card,
+            self.clear_cancel,
             self.kill_card_procs,
             self.take_steer,
             self.active_jobs,
@@ -161,7 +165,7 @@ class TestKanbanInterrupt(unittest.TestCase):
         )
         self.assertEqual(self.board.user_comments, [("c1", "please redo the migration")])
         self.queue_steer.assert_called_once_with("c1", "m1", "please redo the migration")
-        self.enqueue_now.assert_called_once_with("c1")
+        self.enqueue_once_now.assert_called_once_with("c1")
         self.cancel_card.assert_called_once_with("c1", reason="steer")
         self.kill_card_procs.assert_called_once_with("c1")
 
@@ -211,7 +215,7 @@ class TestKanbanInterrupt(unittest.TestCase):
 
         self.assertEqual(result["delivery"], "queued")
         self.assertEqual(result["comment_id"], "m1")
-        self.enqueue_now.assert_called_once_with("c1")
+        self.enqueue_once_now.assert_called_once_with("c1")
         self.cancel_card.assert_not_called()
         self.kill_card_procs.assert_not_called()
 
@@ -221,8 +225,56 @@ class TestKanbanInterrupt(unittest.TestCase):
         result = kanban.interrupt("c1", "when it starts, use postgres")
 
         self.assertEqual(result["delivery"], "queued")
-        self.enqueue_now.assert_called_once_with("c1")
+        self.enqueue_once_now.assert_called_once_with("c1")
         self.cancel_card.assert_not_called()
+
+    def test_steer_on_a_claimed_turn_without_procs_marks_it_cancelled(self):
+        # The worker claimed the item but is still blocked in acquire_slot: the
+        # journal has no live entry yet and no provider process exists, so the
+        # steer must cancel that turn instead of reporting a mere queue.
+        self._make_claimed()
+        self.kill_card_procs.return_value = 0
+
+        result = kanban.interrupt("c1", "use the other approach")
+
+        self.assertEqual(result["delivery"], "interrupted")
+        self.cancel_card.assert_called_once_with("c1", reason="steer")
+        self.enqueue_once_now.assert_called_once_with("c1")
+
+    def test_steer_with_nothing_live_or_claimed_reports_queued(self):
+        self.kill_card_procs.return_value = 0
+
+        result = kanban.interrupt("c1", "start from scratch")
+
+        self.assertEqual(result["delivery"], "queued")
+        self.cancel_card.assert_not_called()
+        self.kill_card_procs.assert_not_called()
+        self.enqueue_once_now.assert_called_once_with("c1")
+
+    def test_steer_with_a_slot_but_nothing_killed_still_interrupts(self):
+        # The run still owns a slot, so the turn is marked for cancellation even
+        # when the kill signalled no process.
+        self.active_jobs.return_value = {"c1": "run"}
+        self.kill_card_procs.return_value = 0
+
+        result = kanban.interrupt("c1", "redo it")
+
+        self.assertEqual(result["delivery"], "interrupted")
+        self.cancel_card.assert_called_once_with("c1", reason="steer")
+        self.clear_cancel.assert_not_called()
+
+    def test_steer_with_stale_journal_liveness_reports_queued(self):
+        # The journal still names a run, but no slot, claim or process is left:
+        # reporting a kill would be a lie, and the flag must not abort the
+        # follow-up turn that carries the message.
+        self.active_kind.return_value = "run"
+        self.kill_card_procs.return_value = 0
+
+        result = kanban.interrupt("c1", "again")
+
+        self.assertEqual(result["delivery"], "queued")
+        self.cancel_card.assert_called_once_with("c1", reason="steer")
+        self.clear_cancel.assert_called_once_with("c1")
 
     def test_blank_or_oversized_text_is_rejected_before_any_write(self):
         for text in ("", "   ", "\n\t", "x" * 20001):
@@ -232,7 +284,7 @@ class TestKanbanInterrupt(unittest.TestCase):
 
         self.assertEqual(self.board.user_comments, [])
         self.queue_steer.assert_not_called()
-        self.enqueue_now.assert_not_called()
+        self.enqueue_once_now.assert_not_called()
 
     def test_text_at_the_limit_is_accepted(self):
         result = kanban.interrupt("c1", "x" * 20000)
@@ -316,7 +368,7 @@ class TestKanbanInterrupt(unittest.TestCase):
 
         self.assertEqual(result["delivery"], "queued")
         self.queue_steer.assert_called_once()
-        self.enqueue_now.assert_called_once_with("c1")
+        self.enqueue_once_now.assert_called_once_with("c1")
         self.cancel_card.assert_not_called()
         self.kill_card_procs.assert_not_called()
 
@@ -387,7 +439,7 @@ class TestKanbanInterrupt(unittest.TestCase):
 
         kanban.interrupt("c1")
 
-        self.enqueue_now.assert_not_called()
+        self.enqueue_once_now.assert_not_called()
 
 
 class TestJobsQueueControls(unittest.TestCase):
@@ -459,6 +511,43 @@ class TestJobsQueueControls(unittest.TestCase):
 
     def test_cancel_queued_unknown_task_is_false(self):
         self.assertFalse(jobs.cancel_queued("missing"))
+
+    def test_enqueue_once_now_replaces_pending_items(self):
+        jobs.enqueue("c1")
+        jobs.enqueue_now("c1")
+        self.assertEqual(self._qsize("c1"), 2)
+
+        jobs.enqueue_once_now("c1")
+
+        self.assertEqual(self._qsize("c1"), 1)
+
+    def test_enqueue_once_now_is_a_noop_while_shutting_down(self):
+        runtime.SHUTDOWN.set()
+
+        jobs.enqueue_once_now("c1")
+
+        self.assertFalse(jobs.is_busy("c1"))
+
+    def test_two_rapid_interrupts_leave_one_pending_run(self):
+        board = _FakeBoard()
+        with (
+            mock.patch.object(runtime, "BOARD", board),
+            mock.patch.object(liveness, "active_kind", return_value=None),
+            mock.patch.object(jobs, "has_claimed", return_value=False),
+            mock.patch.object(runtime, "has_procs", return_value=False),
+            mock.patch.object(runtime, "queue_steer"),
+        ):
+            kanban.interrupt("c1", "first")
+            kanban.interrupt("c1", "second")
+
+        self.assertTrue(jobs.has_pending("c1"))
+        self.assertEqual(self._qsize("c1"), 1)
+        self.assertEqual(
+            board.user_comments, [("c1", "first"), ("c1", "second")]
+        )
+        # The single forced turn is the only thing left waiting.
+        self.assertTrue(jobs.cancel_queued("c1"))
+        self.assertFalse(jobs.has_pending("c1"))
 
 
 if __name__ == "__main__":
