@@ -180,7 +180,7 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
             )
         self.assertIn("## Skills pack 9.9.9", text)
         self.assertIn("plan-phase routing", text)
-        prompt_block.assert_called_once_with(pack, "opencode", "plan")
+        prompt_block.assert_called_once_with(pack, "opencode", "plan", inline_body=False)
 
     def test_system_prompt_skills_off_has_no_skill_block_or_paths(self):
         task = Task(id="33", title="T", labels=[Label(id="l1", title="direct")])
@@ -199,7 +199,7 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
         self.assertNotIn("skills/kb-", text)
         self.assertIn("STATUS: NEEDS_INPUT", text)
 
-    def test_phase_preload_is_inlined_once_per_system_prompt(self):
+    def test_phase_preload_is_a_pointer_not_an_inlined_body(self):
         task = Task(id="34", title="T", labels=[Label(id="l1", title="direct")])
         with mock.patch.object(
             runtime, "AGENT", SimpleNamespace(name="opencode"), create=True
@@ -207,23 +207,27 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
             fresh = bridge.system_prompt(
                 task, [], self.root, orchestrator=False, phase="plan"
             )
-            # A resume run rebuilds the system prompt; the preloaded skill body
-            # must still be inlined exactly once, not appended again.
+            # A resume run rebuilds the system prompt; the phase pointer must be
+            # identical (router only), never re-appending the skill body.
             resume = bridge.system_prompt(
-                task, [], self.root, orchestrator=False, phase="plan"
+                task, [], self.root, orchestrator=False, phase="plan", resume=True
             )
         for text in (fresh, resume):
-            self.assertEqual(text.count("### Already loaded: kb-investigation"), 1)
             self.assertEqual(
-                text.count("Use this skill before proposing a plan"), 1
+                text.count(
+                    "### Phase skill: kb-investigation — load it with the `skill` tool before you plan."
+                ),
+                1,
             )
+            self.assertNotIn("### Already loaded: kb-investigation", text)
+            # The SKILL.md body is loaded on demand, not inlined.
+            self.assertNotIn("Use this skill before proposing a plan", text)
             self.assertNotIn("Planning, unfamiliar repo, tracing code", text)
-        # Resume sends only new comments; it must not re-append the skill body.
-        combined = resume + "\n\n" + bridge.build_task_prompt(
-            task, ["new comment"], resume=True
-        )
+        # The skills block is identical on fresh and resume turns.
+        marker = "### Phase skill: kb-investigation"
         self.assertEqual(
-            combined.count("### Already loaded: kb-investigation"), 1
+            fresh[fresh.index(marker):],
+            resume[resume.index(marker):],
         )
 
     def test_system_prompt_defaults_skill_phase_to_implement(self):
@@ -238,7 +242,9 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
             mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
         ):
             bridge.system_prompt(task, [], self.root, orchestrator=False)
-        prompt_block.assert_called_once_with(pack, "opencode", "implement")
+        prompt_block.assert_called_once_with(
+            pack, "opencode", "implement", inline_body=False
+        )
 
     def test_prompt_contracts_document_exact_requirements(self):
         status = prompts.get_unit("system.status").default

@@ -39,6 +39,13 @@ PRELOAD_BY_PHASE: dict[str, str] = {
     "review": "kb-verification",
 }
 
+#: Phase -> verb used by the body-suppressed phase pointer line.
+_PHASE_VERBS: dict[str, str] = {
+    "plan": "plan",
+    "implement": "implement",
+    "review": "review",
+}
+
 #: Fallback version when ``skills/VERSION`` is missing or unreadable.
 DEFAULT_VERSION = "1"
 
@@ -393,9 +400,19 @@ _PROVIDER_HINTS: dict[str, str] = {
 
 
 def prompt_block(
-    pack: SkillSet | None, provider: str, phase: str | None = None
+    pack: SkillSet | None,
+    provider: str,
+    phase: str | None = None,
+    *,
+    inline_body: bool = True,
 ) -> str:
-    """Compact markdown ``## Skills`` block for the bridge system prompt."""
+    """Compact markdown ``## Skills`` block for the bridge system prompt.
+
+    ``inline_body=False`` is the default bridge path: the router list and a
+    phase-appropriate pointer are sent, while the preloaded ``SKILL.md`` body is
+    loaded on demand through the provider's skill tool. ``inline_body=True``
+    keeps the legacy fully inlined output for tests and manual overrides.
+    """
     if pack is None:
         return ""
     advertised = pack.advertised(phase)
@@ -418,16 +435,25 @@ def prompt_block(
         lines.extend(["", *[f"- {route}" for route in routes]])
 
     if preloaded is not None:
-        lines.extend(
-            [
-                "",
-                f"### Already loaded: {preloaded.name}",
-                "",
-                "This skill is already loaded for the current phase; do not load it again.",
-                "",
-                preloaded.body(),
-            ]
-        )
+        if inline_body:
+            lines.extend(
+                [
+                    "",
+                    f"### Already loaded: {preloaded.name}",
+                    "",
+                    "This skill is already loaded for the current phase; do not load it again.",
+                    "",
+                    preloaded.body(),
+                ]
+            )
+        else:
+            verb = _PHASE_VERBS.get(phase or "", "plan/implement")
+            lines.extend(
+                [
+                    "",
+                    f"### Phase skill: {preloaded.name} — load it with the `skill` tool before you {verb}.",
+                ]
+            )
     return "\n".join(lines).strip() + "\n"
 
 

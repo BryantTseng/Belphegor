@@ -75,6 +75,15 @@ PLAN_APPROVE_RE = re.compile(
 BRIDGE_NOTE_PREFIX = "[bridge]"
 ACCESS_CMD_RE = re.compile(r"^(approve|deny)\b", re.I)
 RUN_TRIGGER_MAX = 160
+# P2-2: a compact restatement of the reply contract, appended after the (also
+# appended) verification receipt so a long prompt cannot bury the markers the
+# runner parses. Keep it one line; the full contract stays in the system prompt.
+REPLY_CONTRACT_RECAP = (
+    "Reply contract recap: end with `STATUS: DONE` or `STATUS: NEEDS_INPUT`; "
+    "a `QUESTIONS:` block goes before the status line; keep `CHECKLIST:` item "
+    "text byte-identical; `ACCESS_REQUEST: <items>` on its own line, reason on "
+    "the next."
+)
 
 _TLDR_LABEL_RE = re.compile(r"^\**\s*TL;DR\s*:?\s*\**$", re.I)
 
@@ -116,6 +125,20 @@ def _latest_trigger(pending: list[str]) -> str | None:
     if not notes:
         return None
     return run_events.clean_run_label(notes[-1], RUN_TRIGGER_MAX) or None
+
+
+def _tracked_dirty_lines(porcelain: str) -> bool:
+    """True when ``git status --porcelain`` shows a tracked-file change.
+
+    Untracked entries (``?? path``) never count: agents produce untracked
+    deliverables (screenshots, `.kanban-generated/` output, mockups) that must
+    not park a finished card. Only modified/staged/deleted *tracked* files are
+    unfinished work, so the DONE gate uses this instead of "any output".
+    """
+    return any(
+        line.strip() and line[:2] != "??"
+        for line in (porcelain or "").splitlines()
+    )
 
 
 def _plan_approval_pending(pending: list[str]) -> bool:
@@ -497,6 +520,9 @@ def _run_turn(
     access_requested = False
     checklist_unreadable = False
     cancel_reason: str = ""
+    # Worktree dirtiness observed while building the git footer, reused by the
+    # bridge-side DONE gate so the gate never shells out to `git status` twice.
+    dirty_worktree = False
 
     def _journal_start(sid: str | None) -> None:
         """Start the append-only run journal once per run (telemetry only)."""
@@ -688,6 +714,9 @@ def _run_turn(
                     log.warning(
                         "task %s: injecting verification receipt failed", task_id, exc_info=True
                     )
+                # Appended after the receipt so the last thing the agent reads is
+                # the marker contract, not the receipt's check results.
+                run_prompt = f"{run_prompt}\n\n{REPLY_CONTRACT_RECAP}"
 
             runtime.BOARD.remove_labels(task, lambda t: t == audit.AUDITED_LABEL)
 
@@ -720,6 +749,7 @@ def _run_turn(
                             agent_cwd=agent_cwd,
                             orchestrator=orch,
                             phase=phase,
+                            resume=resume,
                         ),
                         resume=resume,
                         cwd=cwd,
@@ -828,7 +858,11 @@ def _run_turn(
                     wt = r["worktree"]
                     br = workspace.git(wt, "rev-parse", "--abbrev-ref", "HEAD") or r["branch"]
                     hd = workspace.git(wt, "rev-parse", "--short", "HEAD")
-                    dirty = bool(workspace.git(wt, "status", "--porcelain"))
+                    status_lines = workspace.git(wt, "status", "--porcelain")
+                    dirty = bool(status_lines)
+                    # The footer still flags any change (untracked included);
+                    # only the DONE gate ignores untracked artifacts.
+                    dirty_worktree = dirty_worktree or _tracked_dirty_lines(status_lines)
                     base_hd = workspace.git(wt, "rev-parse", "--short", r["base_ref"])
                     if dirty or (hd and base_hd and hd != base_hd):
                         tag = f"`{r['name']}` (`{br}`" + (f" · `{hd}`" if hd else "") + (", dirty" if dirty else "") + ")"
@@ -840,7 +874,11 @@ def _run_turn(
             elif repo_ctx:
                 branch = workspace.git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or repo_ctx["branch"]
                 head = workspace.git(cwd, "rev-parse", "--short", "HEAD")
-                dirty = bool(workspace.git(cwd, "status", "--porcelain"))
+                status_lines = workspace.git(cwd, "status", "--porcelain")
+                dirty = bool(status_lines)
+                # Gate signal: tracked modifications only (untracked artifacts
+                # such as screenshots are deliverables, not unfinished work).
+                dirty_worktree = _tracked_dirty_lines(status_lines)
                 parts = [f"repo `{repo_ctx['name']}`", f"branch `{branch}`"]
                 if head:
                     parts.append(f"HEAD `{head}`")
@@ -1127,6 +1165,44 @@ def _run_turn(
                 )
                 log.info("task %s: auto-requested gh access (%s)", task_id, auto_reason)
 
+    # Bridge-side DONE gate facts: commits that only exist locally (a merge of
+    # `origin/main`, local fixups) and uncommitted edits to *tracked* files mean
+    # the work is not actually delivered, even when the agent reports DONE.
+    # Untracked artifacts (screenshots, generated output) are deliverables, not
+    # unfinished work. Multi-repo workdirs
+    # sum every sub-repo that has a resolvable upstream, so one sub-repo with
+    # unpushed commits blocks the clean finish; `None` means "unknown" (branch
+    # never pushed, no `origin/<branch>`, or git failed) and never blocks.
+    # Plan-only runs are exempt: they make no production changes.
+    unpushed_commits: int | None = None
+    if repo_ctx and cwd is not None and not plan_only:
+        try:
+            if repo_ctx.get("multi_repo"):
+                counts = [
+                    workspace.unpushed_commits(r.get("worktree"), r.get("branch"))
+                    for r in repo_ctx.get("repos") or []
+                ]
+                known = [count for count in counts if count is not None]
+                unpushed_commits = sum(known) if known else None
+            else:
+                unpushed_commits = workspace.unpushed_commits(
+                    cwd, repo_ctx.get("branch")
+                )
+        except Exception:  # noqa: BLE001 - a git hiccup must never break routing
+            log.warning(
+                "task %s: counting unpushed commits failed", task_id, exc_info=True
+            )
+            unpushed_commits = None
+    if plan_only:
+        dirty_worktree = False
+    finish_gate_blocked = (
+        status == "DONE"
+        and repo_ctx is not None
+        and not plan_only
+        and not open_items
+        and ((unpushed_commits or 0) > 0 or dirty_worktree)
+    )
+
     decision = routing.decide_target_column(
         routing.RunSignals(
             status=status,
@@ -1141,6 +1217,8 @@ def _run_turn(
             open_checklist_items=tuple(open_items),
             followup_items=tuple(followups),
             pr_present=bool(links),
+            unpushed_commits=unpushed_commits,
+            dirty_worktree=dirty_worktree,
         )
     )
 
@@ -1220,6 +1298,10 @@ def _run_turn(
             "⚠️ Checklist items could not be read; keeping this card in Need Action "
             "so Follow-ups are not missed."
         )
+    if finish_gate_blocked:
+        # One sentence: the precise reason from routing, so the user knows the
+        # run reported DONE but the branch/remote is not actually finished.
+        notices.append(f"🚧 Not finished yet: {decision.reason}.")
     if notices:
         # Balance first, then append: ensure_balanced_fences only closes a
         # dangling fence at the very end, so appending afterwards keeps the
@@ -1266,6 +1348,12 @@ def _run_turn(
                 )
             elif reply.startswith("⚠️"):
                 notifications.notify(task, f"⚠️ {runtime.AGENT.name} run failed", notification_summary)
+            elif finish_gate_blocked:
+                notifications.notify(
+                    task,
+                    f"⏳ {runtime.AGENT.name} reported DONE with work still unpushed",
+                    notification_summary,
+                )
             else:
                 notifications.notify(task, f"❓ {runtime.AGENT.name} needs your input", notification_summary)
 
