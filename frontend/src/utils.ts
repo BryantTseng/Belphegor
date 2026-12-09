@@ -763,6 +763,11 @@ export function isFileDrag(types: readonly string[] | undefined): boolean {
   return Array.from(types ?? []).includes("Files");
 }
 
+/** True for Ctrl+Enter or Cmd+Enter (submit shortcut). */
+export function isModEnter(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey">): boolean {
+  return event.key === "Enter" && (event.ctrlKey || event.metaKey);
+}
+
 /**
  * Insert `markdown` over `[start, end)`, padding with newlines when the
  * adjoining text lacks one so uploaded blocks stay on their own lines. Returns
