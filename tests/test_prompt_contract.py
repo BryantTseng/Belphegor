@@ -25,6 +25,12 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 import bridge  # noqa: E402
 import prompts  # noqa: E402
 from belphegor import prompt_build, runner, runtime, workspace  # noqa: E402
+from belphegor.agent_output import StatusQuality  # noqa: E402
+from belphegor.routing import (  # noqa: E402
+    COLUMN_PENDING,
+    RunSignals,
+    decide_target_column,
+)
 from providers import Label, Task  # noqa: E402
 from tools.gh import GhTool  # noqa: E402
 
@@ -247,6 +253,39 @@ class UnpushedCommitsTests(unittest.TestCase):
         self.assertIsNone(
             workspace.unpushed_commits(self.root / "does-not-exist", "main")
         )
+
+
+class TrackedDirtyLinesTests(unittest.TestCase):
+    """The DONE gate ignores untracked artifacts but never tracked edits."""
+
+    def test_empty_or_missing_output_is_clean(self):
+        self.assertFalse(runner._tracked_dirty_lines(""))
+        self.assertFalse(runner._tracked_dirty_lines(None))
+
+    def test_untracked_artifacts_never_block(self):
+        self.assertFalse(runner._tracked_dirty_lines("?? screenshot.png"))
+        self.assertFalse(
+            runner._tracked_dirty_lines("?? a.png\n?? mockup.svg\n?? .kanban-generated/x")
+        )
+
+    def test_modified_tracked_file_is_dirty(self):
+        self.assertTrue(runner._tracked_dirty_lines(" M file.py"))
+        # A staged modification is still unfinished work.
+        self.assertTrue(runner._tracked_dirty_lines("M  file.py"))
+
+    def test_deletion_mixed_with_untracked_is_dirty(self):
+        self.assertTrue(runner._tracked_dirty_lines(" D old.py\n?? a.png"))
+
+    def test_blank_and_whitespace_lines_are_ignored(self):
+        self.assertFalse(runner._tracked_dirty_lines("\n  \n\t\n"))
+
+    def test_default_gate_signals_stay_pending(self):
+        # Plan-only runs are exempt by never setting the gate facts; unknown
+        # unpushed count and no dirty flag route a clean DONE to Pending.
+        decision = decide_target_column(
+            RunSignals(status="DONE", status_quality=StatusQuality.OK)
+        )
+        self.assertEqual(decision.column, COLUMN_PENDING)
 
 
 class ReplyContractRecapTests(unittest.TestCase):
