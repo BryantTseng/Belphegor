@@ -3,7 +3,6 @@
 /* Settings: provider + model fallback configuration. */
 let formDirty = false;
 let orModels = [];
-let agyModels = [];
 let opencodeModels = [];
 let currentSettings = {};
 let catalogMeta = {};
@@ -22,7 +21,6 @@ const MODEL_FIELDS = [
   "BELPHEGOR_REVIEWER_MODEL",
   "BELPHEGOR_ORCHESTRATOR_MODEL",
   "BELPHEGOR_AUDITOR_MODEL",
-  "BELPHEGOR_AGY_MODEL",
   "BELPHEGOR_CLAUDE_MODEL",
 ];
 const SINGLE_MODEL_FIELDS = new Set(["BELPHEGOR_WORKER_MODEL", "BELPHEGOR_REVIEWER_MODEL"]);
@@ -31,35 +29,6 @@ const STATIC_CATALOGS = {
   opencode: [
     "opencode-go/deepseek-v4.1-flash",
     "opencode/deepseek-v4.1-flash",
-  ],
-  agy: [
-    "gemini-4-neon-high",
-    "gemini-4-neon-xhigh",
-    "gemini-4-neon-medium",
-    "gemini-4-neon-low",
-    "gemini-4-carbon-medium",
-    "gemini-4-carbon-high",
-    "gemini-4-carbon-low",
-    "gemini-4-argon-medium",
-    "gemini-4-argon-high",
-    "gemini-4-argon-low",
-    "gemini-4-hydrogen-high",
-    "gemini-4-hydrogen-xhigh",
-    "gemini-4-hydrogen-medium",
-    "gemini-4-hydrogen-low",
-    "gemini-pro-orchestrator-neon",
-    "gemini-pro-orchestrator",
-    "gemini-pro-orchestrator-argon",
-    "gemini-3.8-flash-high",
-    "gemini-3.8-flash-medium",
-    "gemini-3.8-flash-low",
-    "claude-opus-5-5-low",
-    "claude-opus-5-5-medium",
-    "claude-opus-5-5-high",
-    "claude-sonnet-5-5-low",
-    "claude-sonnet-5-5-medium",
-    "claude-sonnet-5-5-high",
-    "gpt-oss-120b-medium",
   ],
   claude: [
     "claude-sonnet-4-6",
@@ -72,7 +41,6 @@ const STATIC_CATALOGS = {
 };
 
 function getFieldProvider(field) {
-  if (field === "BELPHEGOR_AGY_MODEL") return "agy";
   if (field === "BELPHEGOR_CLAUDE_MODEL") return "claude";
   if (field === "BELPHEGOR_OPENCODE_MODEL" || field === "BELPHEGOR_WORKER_MODEL") return "opencode";
   return document.getElementById("BELPHEGOR_AGENT_PROVIDER").value || "opencode";
@@ -80,7 +48,7 @@ function getFieldProvider(field) {
 
 function valueMatchesProvider(val, prov) {
   if (!val) return true;
-  if (prov === "opencode") return val.includes("/") || !val.includes("gemini-4-");
+  if (prov === "opencode") return val.includes("/");
   return !val.startsWith("openrouter/");
 }
 
@@ -111,11 +79,6 @@ function buildOptionsForField(field, selectedValues) {
       addOpt(m.openrouter_id, `${m.openrouter_id} ($${m.input_per_m}/M in · $${m.output_per_m}/M out)`);
     }
     for (const v of STATIC_CATALOGS.opencode) addOpt(v, v);
-  } else if (prov === "agy") {
-    for (const m of agyModels) {
-      addOpt(m.id, m.label ? `${m.id} — ${m.label}` : m.id);
-    }
-    for (const v of STATIC_CATALOGS.agy) addOpt(v, v);
   } else {
     for (const v of (STATIC_CATALOGS[prov] || [])) addOpt(v, v);
   }
@@ -218,22 +181,14 @@ function maybeRemoteComboSearch(input, field, query, seq) {
   if (q.length < 2) return;
   const prov = getFieldProvider(field);
   // Claude's catalog is small and fully cached client-side.
-  if (prov !== "opencode" && prov !== "agy") return;
+  if (prov !== "opencode") return;
   input._comboRemoteTimer = setTimeout(function () {
     Console.fetchJSON("/api/models?q=" + encodeURIComponent(q) + "&limit=50").then(function (data) {
       if (input._comboSeq !== seq || !input.isConnected) return; // stale response
       if (data.opencode_models) opencodeModels = data.opencode_models;
-      if (data.agy_models) agyModels = data.agy_models;
       if (data.catalogs) catalogMeta = data.catalogs;
       catalogFetchedAt = Date.now();
       refreshOpenCombos(); // a freshly loaded catalog may replace stale seed rows
-      if (prov === "agy") {
-        const agyOpts = filterCatalogModels(data.agy_models || agyModels, q).map(function (m) {
-          return { val: m.id, label: m.label ? `${m.id} — ${m.label}` : m.id };
-        });
-        if (agyOpts.length) renderComboOptions(input, agyOpts, false);
-        return;
-      }
       const seen = new Set();
       const opts = [];
       for (const m of filterCatalogModels(data.opencode_models || opencodeModels, q)) {
@@ -509,7 +464,6 @@ async function loadSettings() {
 
 function updateModelCaches(data) {
   orModels = data.models || [];
-  agyModels = data.agy_models || [];
   opencodeModels = data.opencode_models || [];
   catalogMeta = data.catalogs || {};
   catalogFetchedAt = Date.now();

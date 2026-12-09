@@ -11,7 +11,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from providers.common import (  # noqa: E402
-    AGY_SECRET_KEYS,
     CLAUDE_SECRET_KEYS,
     COMMON_SECRET_KEYS,
     OPENCODE_SECRET_KEYS,
@@ -22,7 +21,7 @@ from providers.transcripts import (  # noqa: E402
     parse_json_line,
 )
 
-# Everything in COMMON_SECRET_KEYS except the Vikunja token, which `agy` does not use.
+# Every remaining provider strips the common set plus the Vikunja token.
 EXPECTED_SHARED_KEYS = {
     "PLANKA_API_KEY",
     "PLANKA_BOT_API_KEY",
@@ -39,25 +38,22 @@ EXPECTED_SHARED_KEYS = {
 
 
 class TestSecretKeySets(unittest.TestCase):
-    def test_agy_excludes_vikunja_but_container_providers_include_it(self):
-        self.assertNotIn("VIKUNJA_TOKEN", AGY_SECRET_KEYS)
+    def test_container_providers_include_the_vikunja_token(self):
         self.assertIn("VIKUNJA_TOKEN", CLAUDE_SECRET_KEYS)
         self.assertIn("VIKUNJA_TOKEN", OPENCODE_SECRET_KEYS)
 
     def test_shared_sets_match_expected_keys(self):
-        self.assertEqual(AGY_SECRET_KEYS, EXPECTED_SHARED_KEYS)
-        self.assertEqual(CLAUDE_SECRET_KEYS, EXPECTED_SHARED_KEYS | {"VIKUNJA_TOKEN"})
-        self.assertEqual(OPENCODE_SECRET_KEYS, EXPECTED_SHARED_KEYS | {"VIKUNJA_TOKEN"})
         self.assertEqual(COMMON_SECRET_KEYS, EXPECTED_SHARED_KEYS | {"VIKUNJA_TOKEN"})
+        self.assertEqual(CLAUDE_SECRET_KEYS, COMMON_SECRET_KEYS)
+        self.assertEqual(OPENCODE_SECRET_KEYS, COMMON_SECRET_KEYS)
 
     def test_all_providers_share_the_common_overlap(self):
-        for keys in (AGY_SECRET_KEYS, CLAUDE_SECRET_KEYS, OPENCODE_SECRET_KEYS):
-            self.assertLessEqual(EXPECTED_SHARED_KEYS, keys)
+        for keys in (CLAUDE_SECRET_KEYS, OPENCODE_SECRET_KEYS):
+            self.assertLessEqual(COMMON_SECRET_KEYS, keys)
 
     def test_sets_are_independent_copies(self):
         self.assertIsNot(CLAUDE_SECRET_KEYS, OPENCODE_SECRET_KEYS)
         self.assertIsNot(CLAUDE_SECRET_KEYS, COMMON_SECRET_KEYS)
-        self.assertIsNot(AGY_SECRET_KEYS, COMMON_SECRET_KEYS)
 
 
 class TestParseJsonLine(unittest.TestCase):

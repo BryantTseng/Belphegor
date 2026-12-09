@@ -84,7 +84,7 @@ class TestReportApi(unittest.TestCase):
             "title": "Card one",
             "status": "NEEDS_INPUT",
             "mode": "direct",
-            "agent_name": "agy",
+            "agent_name": "opencode",
             "model": "gpt-test",
             "git_footer": "branch `main`",
             "raw_markdown": "## TL;DR\nHello **world**",
@@ -150,7 +150,7 @@ class TestReportApi(unittest.TestCase):
         self.assertEqual(detail["title"], "Card one")
         self.assertEqual(detail["mode"], "direct")
         self.assertEqual(detail["phase"], "")
-        self.assertEqual(detail["agent_name"], "agy")
+        self.assertEqual(detail["agent_name"], "opencode")
         self.assertEqual(detail["model"], "gpt-test")
         self.assertEqual(detail["git_footer"], "branch `main`")
         self.assertIn("<strong>world</strong>", detail["body_html"])

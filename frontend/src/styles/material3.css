@@ -434,7 +434,8 @@ body[data-page="kanban"] .pill.warn {
 /* Portal surfaces -------------------------------------------------------- */
 body[data-page="kanban"] .kb-drawer {
   background: var(--md-surface-container-low);
-  border-left: 1px solid var(--md-outline-variant);
+  border: 1px solid var(--md-outline-variant);
+  border-bottom: none;
 }
 body[data-page="kanban"] .kb-modal,
 body[data-page="kanban"] .kb-palette {

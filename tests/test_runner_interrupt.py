@@ -411,7 +411,11 @@ class RunTaskInterruptTests(unittest.TestCase):
         result = RunTaskHarness(consume_steer=[item]).run()
 
         result.take_steer.assert_called_once_with("t1", [item])
-        self.assertEqual(result.agent.prompts, ["test prompt"])
+        self.assertEqual(len(result.agent.prompts), 1)
+        # The reply-contract recap is appended after the receipt on every run.
+        self.assertTrue(
+            result.agent.prompts[0].startswith("test prompt\n\nReply contract recap:")
+        )
 
     def test_runs_without_steering_do_not_touch_the_inbox(self):
         result = RunTaskHarness().run()
@@ -442,7 +446,8 @@ class RunTaskInterruptTests(unittest.TestCase):
         item = steer_entry("c9", "ship it")
         result = RunTaskHarness(cancel_before="steer", consume_steer=[item]).run()
 
-        self.assertEqual(result.agent.prompts, ["test prompt"])
+        self.assertEqual(len(result.agent.prompts), 1)
+        self.assertIn("Reply contract recap:", result.agent.prompts[0])
         self.assertIn("All work is done.", result.published)
         self.assertFalse(any(t == "run.interrupt" for t, _ in result.journal_events))
         result.take_steer.assert_called_once_with("t1", [item])

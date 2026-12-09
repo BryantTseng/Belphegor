@@ -11,7 +11,7 @@ from pathlib import Path
 
 import prompts
 import skills_pack
-from providers import Task, parse_model_list
+from providers import Task
 from tools import load_access_tools
 
 from belphegor import run_events, runtime, task_model, workspace
@@ -25,16 +25,6 @@ def subagent_tool_hint(agent_name: str | None, reviewer_model: str | None = None
             "the `Agent` tool (issue independent `Agent` calls together to run children "
             "in parallel; use the read-only `reviewer` subagent for review)"
         )
-    if name == "agy":
-        hint = (
-            "`swarm` or `invoke_subagent` (fan out with `swarm ... n` or an "
-            "`invoke_subagent` list to run children in parallel"
-        )
-        models = parse_model_list(reviewer_model)
-        if models:
-            hint += f"; for the reviewer subagent, pass `model: {models[0]}`"
-        hint += ")"
-        return hint
     if name == "opencode":
         return (
             "the `subagent` tool (issue multiple `subagent` calls in one message to run "
@@ -107,6 +97,7 @@ def system_prompt(
     agent_cwd: Path | None = None,
     orchestrator: bool = False,
     phase: str | None = None,
+    resume: bool = False,
 ) -> str:
     view_cwd = agent_cwd or cwd
     tools = load_access_tools(runtime.ENV)
@@ -138,7 +129,11 @@ def system_prompt(
         hints = "".join(f"- {t.workflow_hint}\n" for t in tools.values() if t.workflow_hint).rstrip("\n")
         if hints:
             repo_part += "\n" + hints
-        if not plan_only:
+        if plan_only:
+            # Plan turns have no commit/push contract, but still need the
+            # "what your final comment must contain" bullet.
+            repo_part += "\n" + prompts.render("system.plan_summary", env=runtime.ENV)
+        else:
             repo_part += "\n" + prompts.get_text("system.repo_summary", env=runtime.ENV)
         parts.append(repo_part)
     else:
@@ -153,6 +148,10 @@ def system_prompt(
             env=runtime.ENV,
         )
     )
+
+    # The QUESTIONS grammar sits right before the first unit that mentions it so
+    # the format is adjacent to the instruction instead of ~190 lines later.
+    parts.append(prompts.render("system.questions", env=runtime.ENV))
 
     if plan_only:
         parts.append(prompts.get_text("system.plan_first", env=runtime.ENV))
@@ -175,7 +174,12 @@ def system_prompt(
         )
 
     if pack is not None:
-        parts.append(skills_pack.prompt_block(pack, agent_name, phase))
+        # The full SKILL.md body is loaded on demand through the provider's
+        # `skill` tool; only the router and the phase pointer are sent, on every
+        # turn (fresh or resume) and in every phase.
+        parts.append(
+            skills_pack.prompt_block(pack, agent_name, phase, inline_body=False)
+        )
 
     if tools:
         access_text = prompts.render(
@@ -260,7 +264,7 @@ def preview_prompts(card_id: str | None = None) -> dict:
         phase=phase,
     )
 
-    if runtime.AGENT.name in ("opencode", "agy"):
+    if runtime.AGENT.name == "opencode":
         wrapped = (
             f"<bridge_instructions>\n{system_prompt_text}\n</bridge_instructions>\n\n{task_prompt}"
         )

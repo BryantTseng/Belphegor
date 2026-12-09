@@ -68,8 +68,8 @@ class BuiltinProviderTest(unittest.TestCase):
                 "Backlog",
                 "To-Do",
                 "Queue",
-                "Planning",
                 "Need Action",
+                "Planning",
                 "Doing",
                 "Done",
             ],
@@ -259,6 +259,78 @@ class BuiltinProviderTest(unittest.TestCase):
         finally:
             board.close()
 
+    def test_ensure_setup_swaps_planning_and_need_action_positions(self) -> None:
+        root = Path(self.tmp.name) / "legacy-order"
+        board = BuiltinBoard(root / "board.sqlite3", root / "attachments")
+        try:
+            legacy = board.create_board(
+                "General",
+                [
+                    "Backlog",
+                    "To-Do",
+                    "Queue",
+                    "Planning",
+                    "Need Action",
+                    "Doing",
+                    "Done",
+                ],
+            )
+
+            def current() -> dict[str, tuple[str, float]]:
+                return {
+                    str(row["name"]): (str(row["id"]), float(row["position"]))
+                    for row in board._conn()
+                    .execute(
+                        "SELECT id, name, position FROM lists WHERE board_id = ?",
+                        (legacy["id"],),
+                    )
+                    .fetchall()
+                }
+
+            before = current()
+            planning_card = board.create_card(
+                legacy["id"], before["Planning"][0], "Plan it"
+            )
+            action_card = board.create_card(
+                legacy["id"], before["Need Action"][0], "Answer it"
+            )
+
+            board.ensure_setup()
+
+            after = current()
+            snapshot = board.board_snapshot(legacy["id"])
+            self.assertEqual(
+                [column["name"] for column in snapshot["columns"]],
+                [name for name, _ in STANDARD_COLUMNS],
+            )
+            # Rows are preserved by id; only the two positions trade places.
+            for name, (list_id, position) in before.items():
+                self.assertEqual(after[name][0], list_id)
+                if name == "Planning":
+                    self.assertEqual(after[name][1], before["Need Action"][1])
+                elif name == "Need Action":
+                    self.assertEqual(after[name][1], before["Planning"][1])
+                else:
+                    self.assertEqual(after[name][1], position)
+            self.assertLess(after["Need Action"][1], after["Planning"][1])
+
+            # Cards keep their original columns.
+            cards = {card["id"]: card for card in snapshot["cards"]}
+            self.assertEqual(cards[planning_card["id"]]["list_name"], "Planning")
+            self.assertEqual(
+                cards[planning_card["id"]]["list_id"], before["Planning"][0]
+            )
+            self.assertEqual(cards[action_card["id"]]["list_name"], "Need Action")
+            self.assertEqual(
+                cards[action_card["id"]]["list_id"], before["Need Action"][0]
+            )
+
+            # Swapping is idempotent: a second pass changes nothing.
+            board.ensure_setup()
+            self.assertEqual(current(), after)
+        finally:
+            board.close()
+
     def test_snapshot_and_list_boards_hide_leftover_retired_lists(self) -> None:
         legacy = self.board.create_board(
             "Legacy",
@@ -426,7 +498,7 @@ class BuiltinProviderTest(unittest.TestCase):
     def test_remove_labels_skips_synthesized_session_label(self) -> None:
         card = self._card()
         self.board.attach_session_label(
-            card["id"], "sess-1", "session:", "9e9e9e", provider="agy"
+            card["id"], "sess-1", "session:", "9e9e9e", provider="opencode"
         )
         task = self.board.get_task(card["id"])
         self.assertIn("session:sess-1", task.label_titles)
@@ -741,7 +813,7 @@ class BuiltinProviderTest(unittest.TestCase):
     def test_session_footer_round_trip_and_edit_preserves_tag(self) -> None:
         card = self._card("Session", description="Original body")
         self.board.attach_session_label(
-            card["id"], "sess-abc", "session:", "9e9e9e", provider="agy"
+            card["id"], "sess-abc", "session:", "9e9e9e", provider="opencode"
         )
 
         task = self.board.get_task(card["id"])
@@ -785,12 +857,12 @@ class BuiltinProviderTest(unittest.TestCase):
     def test_list_triggered_tasks_and_webhook(self) -> None:
         first = self._card("First")
         self._card("Second")
-        self.board.add_label(first["id"], "agy", "4f7cff")
+        self.board.add_label(first["id"], "ai", "4f7cff")
         self.board.add_label(first["id"], "bug", "ff0000")
 
-        triggered = self.board.list_triggered_tasks("agy")
+        triggered = self.board.list_triggered_tasks("ai")
         self.assertEqual([task.id for task in triggered], [first["id"]])
-        self.assertEqual(self.board.list_triggered_tasks("AGY")[0].id, first["id"])
+        self.assertEqual(self.board.list_triggered_tasks("AI")[0].id, first["id"])
         self.assertEqual(self.board.list_triggered_tasks("missing"), [])
 
         # Done cards stay discoverable for recovery/reconcile.
@@ -798,7 +870,7 @@ class BuiltinProviderTest(unittest.TestCase):
             self.board.move_card(first["id"], self.columns["Done"]["id"])
         )
         self.assertEqual(
-            [task.id for task in self.board.list_triggered_tasks("agy")],
+            [task.id for task in self.board.list_triggered_tasks("ai")],
             [first["id"]],
         )
 

@@ -542,6 +542,44 @@ def commits_ahead(path: Path, base_ref: str | None) -> int | None:
     return count if count >= 0 else None
 
 
+def unpushed_commits(path: Path, branch: str | None) -> int | None:
+    """Number of commits on ``HEAD`` that are not yet on the branch's own remote.
+
+    Never compares against a base branch: a task branch that tracks
+    ``origin/main`` (a common misconfiguration) must not report every pushed
+    commit as unpushed, so an ``@{upstream}`` is only accepted when its branch
+    component is the local branch itself (``origin/<branch>`` -> ``<branch>``);
+    upstreams pointing at ``main``/``master`` or any other branch are rejected.
+
+    Resolution order: the branch's own upstream, then ``origin/<branch>``
+    (task worktrees are usually created without an upstream), then ``None``.
+    Returns ``None`` when neither ref exists (a branch that was never pushed has
+    no remote ref to compare against) or when any git call fails, so callers
+    must read ``None`` as "unknown", never as "nothing to push".
+    """
+    try:
+        name = (branch or "").strip()
+        ref = ""
+        upstream = git(
+            path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
+        )
+        # Strip the remote prefix: ``origin/<branch>`` tracks ``<branch>``; a
+        # ref whose remaining path differs is a base branch, not this branch.
+        if name and upstream and upstream.split("/", 1)[-1] == name:
+            ref = upstream
+        if not ref and name:
+            candidate = f"origin/{name}"
+            if git(path, "rev-parse", "--verify", "--quiet", candidate):
+                ref = candidate
+        if not ref:
+            return None
+        count = int(git(path, "rev-list", "--count", f"{ref}..HEAD").strip())
+    except Exception:  # noqa: BLE001 - "unknown" must never break the caller
+        log.debug("unpushed commit count failed for %s (%s)", path, branch, exc_info=True)
+        return None
+    return count if count >= 0 else None
+
+
 def branch_pr_links(
     cwd: Path,
     branch: str,

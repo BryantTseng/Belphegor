@@ -131,7 +131,7 @@ class TestSetupFormStyle(unittest.TestCase):
                                   return_value=(None, None)), \
                 mock.patch.object(intake.workspace, "workspace_mode_of", return_value=None), \
                 mock.patch.object(runtime, "BOARD", board, create=True), \
-                mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True):
+                mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True):
             status, page = intake.handle_setup_click("GET", "t=c1&s=sig")
         self.assertEqual(status, 200)
         return page
@@ -150,7 +150,7 @@ class TestSetupFormStyle(unittest.TestCase):
         self.assertIn("The board decides the workspace", page)
         self.assertIn('<option value="repo">repo (/tmp/repo)</option>', page)
         self.assertIn('placeholder="Or custom git repo path (optional)"', page)
-        self.assertIn("Save &amp; Start Agy</button>", page)
+        self.assertIn("Save &amp; Start Opencode</button>", page)
 
     def test_setup_form_has_no_legacy_palette_values(self) -> None:
         page = self._render_setup()
