@@ -42,7 +42,7 @@ def page(*, title: str, active: str, body: str, scripts: tuple[str, ...]) -> str
 <link rel="icon" href="/static/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="manifest" href="/static/site.webmanifest">
-<meta name="theme-color" content="#0d1117">
+<meta name="theme-color" content="#161211">
 </head>
 <body data-page="{active}">
 <div class="wrap">

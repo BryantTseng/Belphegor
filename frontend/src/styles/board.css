@@ -758,11 +758,16 @@ body[data-page="kanban"] #version-pill {
   user-select: none;
 }
 /* No height cap: the column grows with its cards and the board area scrolls. */
+/* The frame owns the corner radius. The header derives its top corners from
+ * this property minus the 1px parent border, so the tint meets the border as
+ * one continuous edge. material3.css only overrides --kb-column-radius; never
+ * hardcode its value (16px) here. */
 .kb-column {
+  --kb-column-radius: 12px;
   flex: 0 0 280px;
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--kb-column-radius);
   display: flex;
   flex-direction: column;
   min-height: 180px;
@@ -781,7 +786,7 @@ body[data-page="kanban"] #version-pill {
   min-height: 40px;
   border-bottom: 1px solid var(--border);
   background: var(--card);
-  border-radius: 11px 11px 0 0;
+  border-radius: calc(var(--kb-column-radius) - 1px) calc(var(--kb-column-radius) - 1px) 0 0;
 }
 .kb-column-head h2 {
   font-size: 0.74rem;
@@ -1137,10 +1142,13 @@ body[data-page="kanban"] #version-pill {
   min-height: 0;
   overflow-y: auto;
 }
+/* Same contract for list groups: the frame owns the radius and the head
+ * derives its top corners from it minus the 1px border. */
 .kb-list-group {
+  --kb-group-radius: 10px;
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--kb-group-radius);
   min-width: 0;
 }
 .kb-list-group-head {
@@ -1153,7 +1161,7 @@ body[data-page="kanban"] #version-pill {
   padding: 9px 12px;
   background: var(--card);
   border-bottom: 1px solid var(--border);
-  border-radius: 10px 10px 0 0;
+  border-radius: calc(var(--kb-group-radius) - 1px) calc(var(--kb-group-radius) - 1px) 0 0;
 }
 .kb-list-group-head h2 {
   flex: 1;
