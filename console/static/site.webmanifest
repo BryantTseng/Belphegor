@@ -4,8 +4,8 @@
   "start_url": "/kanban",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#0d1117",
-  "theme_color": "#0d1117",
+  "background_color": "#161211",
+  "theme_color": "#161211",
   "icons": [
     {
       "src": "/static/icons/icon-192.png",

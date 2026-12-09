@@ -27,58 +27,12 @@
     U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
-body[data-page="kanban"] {
-  color-scheme: dark;
-  font-family: "Noto Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
-
-  /* M3 color roles (dark) */
-  --md-primary: #a9bbd6;
-  --md-on-primary: #17273b;
-  --md-primary-container: #3a4c66;
-  --md-on-primary-container: #d6e3ff;
-  --md-secondary: #d8c3b5;
-  --md-on-secondary: #3c2e26;
-  --md-secondary-container: #54443b;
-  --md-on-secondary-container: #f4ded1;
-  --md-tertiary: #c3c7d1;
-  --md-on-tertiary: #2c3038;
-  --md-tertiary-container: #444851;
-  --md-on-tertiary-container: #e0e2ec;
-  --md-error: #ffb4ab;
-  --md-on-error: #690005;
-  --md-error-container: #93000a;
-  --md-on-error-container: #ffdad6;
-
-  --md-surface: #161211;
-  --md-surface-dim: #100d0c;
-  --md-surface-container-lowest: #0e0b0a;
-  --md-surface-container-low: #1d1817;
-  --md-surface-container: #221d1c;
-  --md-surface-container-high: #2d2725;
-  --md-surface-container-highest: #38312f;
-  --md-on-surface: #e9e6e7;
-  --md-on-surface-variant: #cac4c0;
-  --md-outline: #948a85;
-  --md-outline-variant: #4c4542;
-  --md-inverse-surface: #e9e6e7;
-  --md-inverse-on-surface: #322d2b;
-  --md-inverse-primary: #4f607c;
-  --md-scrim: #000000;
-  --md-shadow: #000000;
-
-  /* Dashboard shell tokens map onto M3 roles */
-  --bg: var(--md-surface);
-  --card: var(--md-surface-container-low);
-  --border: var(--md-outline-variant);
-  --text: var(--md-on-surface);
-  --muted: var(--md-on-surface-variant);
-  --accent: var(--md-primary);
-  --input: var(--md-surface-container-high);
-  --hover: color-mix(in srgb, var(--md-primary) 8%, transparent);
-  --page-accent: var(--md-primary);
-  --page-accent-soft: color-mix(in srgb, var(--md-primary) 12%, transparent);
-  --page-glow: color-mix(in srgb, var(--md-primary) 7%, transparent);
-}
+/* The board no longer declares its own scoped token block: color-scheme, the
+ * "Noto Sans" font stack, every --md-* role, and the --bg/--card/--border/
+ * --text/--muted/--accent/--input/--hover/--page-accent/--page-accent-soft/
+ * --page-glow aliases now live in the global `:root` of
+ * console/static/console.css, which loads before this bundle on /kanban.
+ * Everything below consumes those tokens and only adds board-local rules. */
 
 /* board.css pins a brighter local --muted on .kb-board; re-point it at the
  * themed role so card meta and descriptions use the M3 warm gray. */
