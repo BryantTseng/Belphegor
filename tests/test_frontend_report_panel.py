@@ -32,18 +32,42 @@ def _normalized(body: str) -> str:
     return re.sub(r"\s+", "", body)
 
 
+def _brace_body(css: str, header_pattern: str) -> str:
+    """Raw body of the first block opened by ``header_pattern`` (brace matched)."""
+    match = re.search(header_pattern, css)
+    if match is None:
+        raise AssertionError(f"block not found: {header_pattern}")
+    start = match.end() - 1  # the header match ends on its opening brace
+    depth = 0
+    for index in range(start, len(css)):
+        char = css[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return css[start + 1 : index]
+    raise AssertionError(f"unbalanced block: {header_pattern}")
+
+
 class TestReportPanelStyles(unittest.TestCase):
-    def test_panel_slides_in_from_the_left(self) -> None:
+    def test_panel_is_a_centered_bottom_sheet(self) -> None:
         css = _normalized(BOARD_CSS.read_text(encoding="utf-8"))
-        self.assertIn(".kb-report-panel{position:fixed;left:0;top:0;bottom:0;", css)
-        self.assertIn("width:min(920px,100vw)", css)
+        self.assertIn(
+            ".kb-report-panel{position:fixed;left:0;right:0;top:0;bottom:0;margin:0auto;",
+            css,
+        )
+        self.assertIn("width:min(78vw,1400px)", css)
         self.assertIn("z-index:75", css)
         self.assertIn("animation:kb-report-in", css)
 
-    def test_left_slide_keyframes(self) -> None:
+    def test_bottom_sheet_keyframes(self) -> None:
         css = BOARD_CSS.read_text(encoding="utf-8")
         self.assertIn("@keyframes kb-report-in", css)
-        self.assertRegex(css, r"transform:\s*translateX\(-\d+px\)")
+        body = _normalized(_brace_body(css, r"@keyframes\s+kb-report-in\s*\{"))
+        self.assertIn("transform:translateY(100%)", body)
+        self.assertIn("transform:translateY(0)", body)
+        self.assertNotIn("translateX", body)
 
     def test_narrow_screens_use_full_width(self) -> None:
         css = BOARD_CSS.read_text(encoding="utf-8")

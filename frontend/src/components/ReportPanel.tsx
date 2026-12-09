@@ -93,7 +93,8 @@ function defaultSelection(question: ReportQuestion): string[] {
 }
 
 /**
- * Native report/Q&A slide-over opened from the card drawer. Mirrors the
+ * Native centered bottom-sheet report/Q&A panel opened from the card drawer:
+ * it slides up from the bottom edge on top of the drawer. Mirrors the
  * standalone /report page: renders the saved report HTML plus the same review
  * actions, and refreshes the card once an action is accepted.
  */

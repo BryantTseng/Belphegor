@@ -1607,8 +1607,7 @@ body[data-page="kanban"] #version-pill {
 }
 .kb-drawer {
   width: min(78vw, 1400px);
-  max-height: 86vh;
-  max-height: 86dvh;
+  height: 100%;
   background: var(--bg);
   border: 1px solid var(--border);
   border-bottom: none;
@@ -3536,30 +3535,35 @@ button.kb-run-legend-item:focus-visible {
   }
 }
 
-/* Report slide-over (native report/Q&A panel) --------------------------- */
+/* Report sheet (native report/Q&A panel) ------------------------------- */
 .kb-report-panel {
   position: fixed;
   left: 0;
+  right: 0;
   top: 0;
   bottom: 0;
-  width: min(920px, 100vw);
+  margin: 0 auto;
+  width: min(78vw, 1400px);
   z-index: 75;
   display: flex;
   flex-direction: column;
   background: var(--bg);
-  border-right: 1px solid var(--border);
-  box-shadow: 18px 0 50px color-mix(in srgb, var(--md-shadow) 55%, transparent);
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 16px 16px 0 0;
+  overflow: hidden;
+  box-shadow: 0 -18px 50px color-mix(in srgb, var(--md-shadow) 55%, transparent);
   animation: kb-report-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
   will-change: transform, opacity;
 }
 @keyframes kb-report-in {
   from {
     opacity: 0;
-    transform: translateX(-32px);
+    transform: translateY(100%);
   }
   to {
     opacity: 1;
-    transform: translateX(0);
+    transform: translateY(0);
   }
 }
 .kb-report-head {
@@ -3994,6 +3998,7 @@ button.kb-run-legend-item:focus-visible {
 @media (max-width: 1000px) {
   .kb-report-panel {
     width: 100vw;
+    border-radius: 12px 12px 0 0;
   }
   .kb-report-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -4136,8 +4141,6 @@ button.kb-run-legend-item:focus-visible {
   .kb-drawer,
   .kb-drawer-wide {
     width: 100vw;
-    max-height: 92vh;
-    max-height: 92dvh;
     border-radius: 12px 12px 0 0;
   }
 }
