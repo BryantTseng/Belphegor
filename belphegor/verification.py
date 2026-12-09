@@ -13,13 +13,19 @@ SHA-256 over four byte-exact inputs, truncated to the first 12 hex characters:
    ``git diff HEAD --binary --no-color --no-ext-diff`` (binary-safe, so an
    edit to an already-modified file changes the digest);
 4. a digest of every untracked, non-ignored path from
-   ``git ls-files -o --exclude-standard -z``: a file contributes its relative
-   path and bytes, a directory contributes its sorted files' relative paths
-   and bytes.
+   ``git ls-files -o --exclude-standard -z``: each entry contributes its
+   relative path, its ``lstat`` mode bits, and either its file bytes (regular
+   files, read in bounded windows), its link target string (symlinks, read
+   with ``os.readlink`` instead of following the link), or a marker.  A
+   directory contributes its sorted files the same way.
 
 Ignored files are excluded by git itself.  Because the digest covers file
-contents, editing an already-modifiable or already-untracked file invalidates
-an old receipt; reverting to the same content reproduces the same digest.
+contents *and* mode/symlink state, editing an already-modifiable or
+already-untracked file, ``chmod``-ing an untracked script, or repointing an
+untracked symlink invalidates an old receipt; reverting to the same content
+and state reproduces the same digest.  Reads are bounded
+(:data:`_UNTRACKED_READ_LIMIT`, :data:`_UNTRACKED_FILE_LIMIT`) so a
+pathological tree cannot stall the bridge.
 
 Receipts may optionally be HMAC-signed (see :func:`save` / :func:`load`) so a
 shell-capable agent cannot hand-write a green receipt.
@@ -34,6 +40,7 @@ import hashlib
 import hmac
 import json
 import os
+import stat
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -46,6 +53,8 @@ CHECK_TEXT_LIMIT = 200
 
 _TREE_LEN = 12
 _GIT_TIMEOUT = 10
+_UNTRACKED_READ_LIMIT = 8 * 1024 * 1024
+_UNTRACKED_FILE_LIMIT = 5000
 _SAFE_TASK_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
 )
@@ -116,8 +125,45 @@ def _relative_bytes(path: Path, base: Path) -> bytes:
     return str(rel).encode("utf-8", "surrogateescape")
 
 
+def _update_untracked_meta(digest, rel: bytes, mode: int) -> None:
+    """Fold one untracked entry's relative path and ``lstat`` mode into ``digest``."""
+    digest.update(rel)
+    digest.update(b"\0")
+    digest.update(str(mode).encode("ascii"))
+    digest.update(b"\0")
+
+
+def _update_regular_digest(digest, path: Path) -> None:
+    """Fold a regular file's bytes into ``digest`` without unbounded reads.
+
+    Files up to :data:`_UNTRACKED_READ_LIMIT` contribute their bytes.  Larger
+    files contribute their size plus a head and a tail window of that size,
+    which is deterministic, distinguishes both ends of the file, and never
+    reads the whole file.
+    """
+    with path.open("rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        if size <= _UNTRACKED_READ_LIMIT:
+            digest.update(handle.read(size))
+            digest.update(b"\0")
+            return
+        window = _UNTRACKED_READ_LIMIT
+        digest.update(str(size).encode("ascii"))
+        digest.update(b"\0")
+        digest.update(handle.read(window))
+        handle.seek(-window, os.SEEK_END)
+        digest.update(handle.read(window))
+    digest.update(b"\0")
+
+
 def _untracked_digest(cwd: Path) -> bytes | None:
-    """Digest every untracked, non-ignored file's path and bytes.
+    """Digest every untracked, non-ignored path's mode, target, and bytes.
+
+    Each entry contributes its relative path, its ``lstat`` mode bits, and
+    either its file bytes (regular files, read in bounded windows), its link
+    target string (symlinks, via ``os.readlink``), or a marker.  At most
+    :data:`_UNTRACKED_FILE_LIMIT` entries are processed; the remainder are
+    folded in as a ``truncated`` marker carrying the omitted count.
 
     Returns ``None`` when git fails or a listed path cannot be read.
     """
@@ -128,32 +174,58 @@ def _untracked_digest(cwd: Path) -> bytes | None:
         return None
     digest = hashlib.sha256()
     entries = sorted(part for part in listing.stdout.split(b"\0") if part)
-    for raw in entries:
+    omitted = max(0, len(entries) - _UNTRACKED_FILE_LIMIT)
+    for raw in entries[:_UNTRACKED_FILE_LIMIT]:
         rel = os.fsdecode(raw)
         target = cwd / rel
         try:
-            if target.is_dir():
+            info = os.lstat(target)
+        except FileNotFoundError:
+            # Vanished between listing and read; include a marker so the
+            # digest still distinguishes "present" from "absent".
+            digest.update(raw)
+            digest.update(b"\0missing\0")
+            continue
+        except OSError:
+            return None
+        try:
+            if stat.S_ISLNK(info.st_mode):
+                _update_untracked_meta(digest, raw, info.st_mode)
+                digest.update(
+                    os.readlink(target).encode("utf-8", "surrogateescape")
+                )
+                digest.update(b"\0")
+            elif stat.S_ISDIR(info.st_mode):
+                _update_untracked_meta(digest, raw, info.st_mode)
                 files = sorted(
                     (path for path in target.rglob("*") if path.is_file()),
                     key=lambda path: str(path.relative_to(cwd)),
                 )
                 for path in files:
-                    digest.update(_relative_bytes(path, cwd))
-                    digest.update(b"\0")
-                    digest.update(path.read_bytes())
-                    digest.update(b"\0")
-            elif target.is_file():
-                digest.update(raw)
-                digest.update(b"\0")
-                digest.update(target.read_bytes())
-                digest.update(b"\0")
+                    file_info = os.lstat(path)
+                    _update_untracked_meta(
+                        digest, _relative_bytes(path, cwd), file_info.st_mode
+                    )
+                    if stat.S_ISLNK(file_info.st_mode):
+                        digest.update(
+                            os.readlink(path).encode("utf-8", "surrogateescape")
+                        )
+                        digest.update(b"\0")
+                    else:
+                        _update_regular_digest(digest, path)
+            elif stat.S_ISREG(info.st_mode):
+                _update_untracked_meta(digest, raw, info.st_mode)
+                _update_regular_digest(digest, target)
             else:
-                # Vanished between listing and read; include a marker so the
-                # digest still distinguishes "present" from "absent".
-                digest.update(raw)
-                digest.update(b"\0missing\0")
+                _update_untracked_meta(digest, raw, info.st_mode)
+                digest.update(b"nonregular\0")
         except OSError:
             return None
+    if omitted:
+        digest.update(b"\0truncated\0")
+        digest.update(str(omitted).encode("ascii"))
+        digest.update(b"/")
+        digest.update(str(len(entries)).encode("ascii"))
     return digest.digest()
 
 
@@ -197,9 +269,9 @@ def tree_hash(cwd: Path) -> str | None:
     """Return a short content-aware hash of the working tree at ``cwd``.
 
     The hash covers the committed tree, the tracked-vs-``HEAD`` delta
-    (including binary content), and the paths and contents of untracked,
-    non-ignored files.  It returns ``None`` outside a git repository or when
-    any git command fails.
+    (including binary content), and the modes, link targets, and contents of
+    untracked, non-ignored files.  It returns ``None`` outside a git
+    repository or when any git command fails.
     """
     info = _tree_digest(cwd)
     return None if info is None else info[0]

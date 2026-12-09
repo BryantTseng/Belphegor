@@ -220,8 +220,13 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("at most two fix rounds", text)
         self.assertIn("you still do not edit code yourself", text)
         self.assertIn("working tree hash is unchanged", text)
-        self.assertIn("injected receipt is valid evidence", text)
+        self.assertIn("injected receipt", text)
+        self.assertIn("marked clean is valid evidence", text)
         self.assertIn("do not re-run a check whose command and inputs are unchanged", text)
+        # A dirty/provisional receipt must not be treated as valid evidence:
+        # the reviewer fails closed on it and checks have to be re-run.
+        self.assertIn("dirty or provisional receipt is not valid evidence", text)
+        self.assertIn("re-run the affected checks", text)
         self.assertEqual(unit.placeholders, ("subagent_hint",))
 
     def test_orchestrator_prompt_always_plans_and_blocks_instead_of_editing(self):

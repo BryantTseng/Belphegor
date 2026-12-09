@@ -205,6 +205,83 @@ def test_tree_hash_returns_none_outside_a_repo(other_dir: Path):
     assert verification.tree_hash(other_dir) is None
 
 
+def test_tree_hash_tracks_untracked_file_mode(repo: Path):
+    script = repo / "run.sh"
+    script.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+    baseline_mode = stat.S_IMODE(script.stat().st_mode)
+    baseline = verification.tree_hash(repo)
+    assert baseline is not None
+    assert verification.tree_hash(repo) == baseline
+
+    # Toggle a permission bit so the change holds for any umask.
+    script.chmod(baseline_mode ^ 0o100)
+    executable = verification.tree_hash(repo)
+    assert executable is not None
+    assert executable != baseline
+
+    script.chmod(baseline_mode)
+    assert verification.tree_hash(repo) == baseline
+
+
+def test_tree_hash_tracks_untracked_symlink_target(repo: Path):
+    (repo / "alpha.txt").write_text("same bytes\n", encoding="utf-8")
+    (repo / "beta.txt").write_text("same bytes\n", encoding="utf-8")
+    link = repo / "latest.txt"
+    link.symlink_to("alpha.txt")
+    baseline = verification.tree_hash(repo)
+    assert baseline is not None
+    assert verification.tree_hash(repo) == baseline
+
+    link.unlink()
+    link.symlink_to("beta.txt")
+    repointed = verification.tree_hash(repo)
+    assert repointed is not None
+    # Both targets hold identical bytes, so only the link target string (not
+    # the followed content) can distinguish the two trees.
+    assert repointed != baseline
+
+
+def test_tree_hash_bounds_oversize_untracked_file_reads(repo: Path):
+    limit = verification._UNTRACKED_READ_LIMIT
+    size = limit + 4096
+    big = repo / "big.bin"
+    with big.open("wb") as handle:
+        handle.write(b"HEADMARK")
+        handle.seek(size - 8)
+        handle.write(b"TAILMARK")
+
+    first = verification.tree_hash(repo)
+    assert first is not None
+    assert verification.tree_hash(repo) == first
+
+    with big.open("r+b") as handle:
+        handle.seek(size - 4)
+        handle.write(b"tail")
+    tail_changed = verification.tree_hash(repo)
+    assert tail_changed is not None
+    assert tail_changed != first
+
+    with big.open("r+b") as handle:
+        handle.seek(0)
+        handle.write(b"head")
+    assert verification.tree_hash(repo) != tail_changed
+
+
+def test_tree_hash_stays_stable_past_untracked_entry_cap(repo: Path, monkeypatch):
+    monkeypatch.setattr(verification, "_UNTRACKED_FILE_LIMIT", 3)
+    for index in range(6):
+        (repo / f"many-{index}.txt").write_text(f"content-{index}\n", encoding="utf-8")
+
+    first = verification.tree_hash(repo)
+    assert first is not None
+    assert verification.tree_hash(repo) == first
+
+    # Raising the cap folds more entries in, proving the rest were replaced by
+    # the truncated marker rather than skipped silently.
+    monkeypatch.setattr(verification, "_UNTRACKED_FILE_LIMIT", 6)
+    assert verification.tree_hash(repo) != first
+
+
 # ---------------------------------------------------------------------------
 # capture
 # ---------------------------------------------------------------------------
