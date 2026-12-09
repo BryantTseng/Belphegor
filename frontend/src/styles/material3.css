@@ -315,7 +315,8 @@ body[data-page="kanban"] .pill.warn {
 .kb-board .kb-column {
   background: var(--md-surface-container-low);
   border: 1px solid var(--md-outline-variant);
-  border-radius: 16px;
+  --kb-column-radius: 16px;
+  border-radius: var(--kb-column-radius);
   box-shadow: none;
 }
 .kb-board .kb-column[data-stage] .kb-column-head {
@@ -437,5 +438,85 @@ body[data-page="kanban"] .kb-palette-item-active {
   .kb-board .kb-card:hover:not(.kb-card-active):not(.kb-card-queued),
   .kb-board .kb-column[data-stage] .kb-card:hover:not(.kb-card-active):not(.kb-card-queued) {
     transform: none;
+  }
+}
+
+/* Native select popup ----------------------------------------------------
+ * `appearance: base-select` (Chromium/Edge 135+, Safari 27+) lets us style the
+ * option popup instead of the OS menu. Engines without support ignore the
+ * block and keep their native select, so this is a pure enhancement.
+ * The thin chevron replaces the UA `::picker-icon` triangle so all five board
+ * selects keep the theme's 1.5px stroke look.
+ */
+@supports (appearance: base-select) {
+  .kb-board select,
+  .kb-board select.kb-select,
+  .kb-board select::picker(select) {
+    appearance: base-select;
+  }
+  /* base-select wraps the selected label by default; keep triggers one line. */
+  .kb-board select,
+  .kb-board select.kb-select {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-right: 28px;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%23cac4c0' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+    background-size: 9px 5px;
+  }
+  .kb-board select::picker-icon {
+    display: none;
+  }
+  /* Borderless inline control in the card drawer keeps no chevron or inset. */
+  .kb-board .kb-prop-select {
+    padding-right: 0 !important;
+    background-image: none !important;
+  }
+  /* Compact variants: keep the chevron clear of their text. */
+  .kb-board .kb-list-move select {
+    padding-right: 18px;
+    background-position: right 5px center;
+    background-size: 8px 4px;
+  }
+  .kb-board .kb-run-scope-select {
+    padding-right: 26px;
+    background-position: right 9px center;
+  }
+  /* Popup surface: M3 menu, not the OS listbox. */
+  .kb-board select::picker(select) {
+    background: var(--md-surface-container-high);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: 12px;
+    padding: 4px;
+    margin-block: 6px;
+    min-inline-size: anchor-size(self-inline);
+    max-block-size: min(60vh, 420px);
+    overflow: auto;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+    font-family: inherit;
+    font-size: 0.84rem;
+    color: var(--md-on-surface);
+  }
+  .kb-board select option {
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--md-on-surface);
+    font-size: 0.84rem;
+  }
+  .kb-board select option:hover {
+    background: color-mix(in srgb, var(--md-primary) 14%, transparent);
+  }
+  .kb-board select option:checked {
+    background: var(--md-secondary-container);
+    color: var(--md-on-secondary-container);
+  }
+  .kb-board select option::checkmark {
+    display: none;
+  }
+  .kb-board select:open {
+    border-color: var(--md-primary);
   }
 }
