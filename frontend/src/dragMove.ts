@@ -64,6 +64,53 @@ export function resolveDropTarget(
   return index >= 0 ? { listId, index } : null;
 }
 
+export interface DropPreview {
+  listId: string;
+  /** Insertion index among the visible target cards, excluding the active card. */
+  index: number;
+}
+
+/**
+ * Resolve a hover target into a visual preview slot.
+ *
+ * Hovering only moves a CSS slot around; nothing in the cache or the
+ * SortableContexts changes, so dnd-kit's own same-list sorting stays the only
+ * thing moving real cards mid-drag.
+ *
+ * - Column surface (`col:<id>`): append at the end of that list.
+ * - Card in another list: insert before that card.
+ * - Card in the active card's own list: null (dnd-kit already previews same-list reorders).
+ * - Self / unknown ids: null.
+ * `visibleCards` must be the rendered (filtered) cards so search/label filters keep the slot aligned.
+ */
+export function previewDropTarget(
+  overId: string | null | undefined,
+  visibleCards: Card[],
+  activeId: string,
+  activeListId: string | null | undefined,
+): DropPreview | null {
+  if (!overId || overId === activeId) return null;
+
+  if (overId.startsWith(COLUMN_DROP_PREFIX)) {
+    const listId = overId.slice(COLUMN_DROP_PREFIX.length);
+    if (!listId) return null;
+    const index = visibleCards.filter(
+      (card) => card.list_id === listId && card.id !== activeId,
+    ).length;
+    return { listId, index };
+  }
+
+  const overCard = visibleCards.find((card) => card.id === overId);
+  if (!overCard) return null;
+  // Same-list hovers are already animated by verticalListSortingStrategy.
+  if (activeListId != null && overCard.list_id === activeListId) return null;
+
+  const index = visibleCards
+    .filter((card) => card.list_id === overCard.list_id && card.id !== activeId)
+    .findIndex((card) => card.id === overCard.id);
+  return index >= 0 ? { listId: overCard.list_id, index } : null;
+}
+
 /**
  * Convert a resolved target index into an insertion slot for
  * `moveCardInList`, which operates on the list with the active card removed.

@@ -48,7 +48,14 @@ import {
   writeOverrides,
   type CollapseOverrides,
 } from "./cardCollapse";
-import { COLUMN_DROP_PREFIX, moveCardInList, planDrop, resolveDropTarget } from "./dragMove";
+import {
+  COLUMN_DROP_PREFIX,
+  moveCardInList,
+  planDrop,
+  previewDropTarget,
+  resolveDropTarget,
+} from "./dragMove";
+import type { DropPreview } from "./dragMove";
 import { boardCollisionDetection } from "./dragCollision";
 import { isSyntheticLabel, selectableLabels } from "./labels";
 import type { SelectedLabelPayload } from "./labels";
@@ -139,6 +146,7 @@ export function BoardPage() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activeDragCard, setActiveDragCard] = useState<Card | null>(null);
   const [overListId, setOverListId] = useState<string | null>(null);
+  const [dropPreview, setDropPreview] = useState<DropPreview | null>(null);
   const [dragBusy, setDragBusy] = useState(false);
   const dragSnapshotRef: MutableRefObject<BoardData | null> = useRef<BoardData | null>(null);
   const [newCard, setNewCard] = useState<{ open: boolean; listId?: string }>({ open: false });
@@ -763,6 +771,7 @@ export function BoardPage() {
     }
     setActiveDragCard(card);
     setOverListId(card.list_id);
+    setDropPreview(null);
     setDragBusy(true);
   };
 
@@ -775,34 +784,45 @@ export function BoardPage() {
 
     if (!cache) {
       setOverListId(null);
+      setDropPreview(null);
       return;
     }
+
+    const liveCard = cache.cards.find((card) => card.id === activeId);
+    const activeListId = liveCard?.list_id ?? null;
 
     // over === active is dnd-kit's zero-displacement anchor (keyboard start, or
     // a drag that barely crossed activation). Keep the live position untouched.
     if (overId === activeId) {
-      const live = cache.cards.find((card) => card.id === activeId);
-      setOverListId(live?.list_id ?? null);
+      setOverListId(liveCard?.list_id ?? null);
+      setDropPreview(null);
       return;
     }
 
     const target = overId ? resolveDropTarget(overId, cache.cards, activeId) : null;
-    if (!target) {
-      setOverListId(null);
-      return;
-    }
+    setOverListId(target ? target.listId : null);
 
     // Hover only highlights the column. Never re-parent the active card here:
     // moving it between SortableContexts mid-drag makes dnd-kit's
     // useDerivedTransform loop until React throws "Maximum update depth
     // exceeded". The final placement is computed once in onDragEnd.
-    setOverListId((current) => (current === target.listId ? current : target.listId));
+    //
+    // The insertion preview below is visual only (React state + CSS
+    // transforms). The updater keeps an unchanged slot referentially stable so
+    // a jittering `over` target cannot schedule a pointless rerender.
+    const preview = overId
+      ? previewDropTarget(overId, filteredCards, activeId, activeListId)
+      : null;
+    setDropPreview((prev) =>
+      prev?.listId === preview?.listId && prev?.index === preview?.index ? prev : preview,
+    );
   };
 
   const clearDragState = () => {
     dragSnapshotRef.current = null;
     setActiveDragCard(null);
     setOverListId(null);
+    setDropPreview(null);
     setDragBusy(false);
   };
 
@@ -861,6 +881,7 @@ export function BoardPage() {
     });
     setActiveDragCard(null);
     setOverListId(null);
+    setDropPreview(null);
 
     // dragBusy stays true until the mutation settles (polling stays paused).
     moveMutation.mutate({
@@ -877,6 +898,16 @@ export function BoardPage() {
     }
     clearDragState();
   };
+
+  // The preview index excludes the active card, which still occupies its old
+  // slot in its own column: add one there so the slot lands after it.
+  const activeListId = activeDragCard?.list_id ?? null;
+  const previewIndex =
+    dropPreview == null
+      ? null
+      : dropPreview.listId === activeListId
+        ? dropPreview.index + 1
+        : dropPreview.index;
 
   return (
     <div className="kb-board kb-shell">
@@ -948,6 +979,8 @@ export function BoardPage() {
                   cards={filteredCards.filter((card) => card.list_id === column.id)}
                   activeCardId={activeDragCard?.id ?? null}
                   isDropTarget={overListId === column.id}
+                  previewIndex={dropPreview?.listId === column.id ? previewIndex : null}
+                  previewCard={activeDragCard}
                   overrides={collapseOverrides}
                   onToggleCard={(cardId, doneColumn) =>
                     commitCollapse(toggleCardOverride(collapseOverrides, cardId, doneColumn))
