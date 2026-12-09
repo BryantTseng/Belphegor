@@ -1615,15 +1615,27 @@ body[data-page="kanban"] #version-pill {
 }
 .kb-drawer-head {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
+  row-gap: 10px;
   align-items: flex-start;
   justify-content: space-between;
   padding: 16px 20px 12px;
   border-bottom: 1px solid var(--border);
 }
 .kb-drawer-title {
-  min-width: 0;
-  flex: 1;
+  min-width: min(240px, 100%);
+  flex: 1 1 240px;
+}
+.kb-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.kb-drawer-actions .kb-btn {
+  flex: 0 0 auto;
 }
 .kb-drawer-title h2 {
   font-size: 1rem;
@@ -1646,6 +1658,13 @@ body[data-page="kanban"] #version-pill {
   align-items: center;
   margin-top: 8px;
   min-width: 0;
+}
+.kb-drawer-propsband {
+  padding: 6px 20px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.kb-drawer-propsband .kb-drawer-props {
+  margin-top: 0;
 }
 .kb-prop {
   display: inline-flex;
