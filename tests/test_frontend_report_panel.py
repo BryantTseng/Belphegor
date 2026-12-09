@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from provider_test_helpers import ROOT  # noqa: E402  (sys.path bootstrap)
+from test_frontend_drawer_sheet import _media_blocks, _rule_body  # noqa: E402  (sibling)
 
 BOARD_CSS = ROOT / "frontend" / "src" / "styles" / "board.css"
 REPORT_PANEL = ROOT / "frontend" / "src" / "components" / "ReportPanel.tsx"
@@ -57,7 +58,9 @@ class TestReportPanelStyles(unittest.TestCase):
             ".kb-report-panel{position:fixed;left:0;right:0;top:0;bottom:0;margin:0auto;",
             css,
         )
-        self.assertIn("width:min(78vw,1400px)", css)
+        # Scoped to the report rule: .kb-drawer carries the same width, so a
+        # file-global assertion would pass even if this panel lost its own.
+        self.assertIn("width:min(78vw,1400px)", _rule_body(css, ".kb-report-panel"))
         self.assertIn("z-index:75", css)
         self.assertIn("animation:kb-report-in", css)
 
@@ -72,7 +75,18 @@ class TestReportPanelStyles(unittest.TestCase):
     def test_narrow_screens_use_full_width(self) -> None:
         css = BOARD_CSS.read_text(encoding="utf-8")
         self.assertIn("@media (max-width: 1000px)", css)
-        self.assertIn("width: 100vw", css)
+        # The drawer has its own narrow-screen 100vw rule, so assert the media
+        # block that actually covers the report panel, including its radius.
+        blocks = [
+            body
+            for _start, body in _media_blocks(css, r"\(\s*max-width:\s*1000px\s*\)")
+            if ".kb-report-panel" in body
+        ]
+        self.assertTrue(blocks, "no @media (max-width: 1000px) block covers .kb-report-panel")
+        self.assertIn(
+            ".kb-report-panel{width:100vw;border-radius:12px12px00;",
+            re.sub(r"\s+", "", blocks[-1]),
+        )
 
 
 class TestReportPanelSource(unittest.TestCase):
