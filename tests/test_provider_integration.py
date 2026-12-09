@@ -432,7 +432,7 @@ class TestOrchestratorMode(unittest.TestCase):
                     self.assertIn("first-class", prompt)
                     self.assertIn("kb-diagram", prompt)
                     self.assertIn("```svg", prompt)
-                    self.assertIn("self-contained inline `<svg>` element", prompt)
+                    self.assertIn("single self-contained `<svg>`", prompt)
                     self.assertNotIn("```mermaid", prompt)
                     self.assertNotIn("```diagram-design", prompt)
 
@@ -463,12 +463,16 @@ class TestOrchestratorMode(unittest.TestCase):
                 ),
             ):
                 bridge.system_prompt(task, [], Path(tmp), plan_only=True, orchestrator=False)
-                prompt_block.assert_called_once_with(pack, "opencode", "plan")
+                prompt_block.assert_called_once_with(
+                    pack, "opencode", "plan", inline_body=False
+                )
                 prompt_block.reset_mock()
                 bridge.system_prompt(
                     task, [], Path(tmp), phase="review", orchestrator=False
                 )
-                prompt_block.assert_called_once_with(pack, "opencode", "review")
+                prompt_block.assert_called_once_with(
+                    pack, "opencode", "review", inline_body=False
+                )
 
     def test_model_override_for_claude(self):
         from unittest import mock
