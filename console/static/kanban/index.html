@@ -5,6 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Belphegor · Board (dev)</title>
     <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+    <!-- Dev parity: the console's role tokens and theme helper come from the
+         bridge, proxied by vite so the board matches production. -->
+    <link rel="stylesheet" href="/static/console.css" />
+    <script src="/static/theme.js"></script>
     <script type="module" crossorigin src="/static/kanban/app.js"></script>
     <link rel="stylesheet" crossorigin href="/static/kanban/assets/app.css">
   </head>

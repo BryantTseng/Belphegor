@@ -1,4 +1,4 @@
-"""Guard the filled blue action pills for report/approval links in comment bubbles."""
+"""Guard the filled accent action pills for report/approval links in comments."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def _selector_present(css: str, selector: str) -> bool:
 
 
 class TestCommentActionLinks(unittest.TestCase):
-    def test_action_links_are_filled_blue_pills(self) -> None:
+    def test_action_links_are_filled_accent_pills(self) -> None:
         for path in (BOARD_CSS, BUNDLE_CSS):
             css = path.read_text(encoding="utf-8")
             for suffix in ACTION_PATHS:
@@ -49,11 +49,15 @@ class TestCommentActionLinks(unittest.TestCase):
                     f"{path.name} lost the comment action pill for {suffix}",
                 )
                 body = _body(css, selector, path)
-                self.assertIn("background:#1f6feb", body, f"{path.name} {suffix} pill is not blue")
+                self.assertIn("background:var(--accent)", body, f"{path.name} {suffix} pill is not accent-filled")
                 self.assertIn("border-radius:999px", body, f"{path.name} {suffix} pill is not rounded")
                 self.assertIn("text-decoration:none", body, f"{path.name} {suffix} pill is underlined")
-                self.assertIn("#58a6ff", body, f"{path.name} {suffix} pill border drifted")
-                self.assertIn("color:#fff", body, f"{path.name} {suffix} pill text is not white")
+                self.assertIn(
+                    "border:1pxsolidcolor-mix(insrgb,var(--accent)60%,var(--text))",
+                    body,
+                    f"{path.name} {suffix} pill border drifted",
+                )
+                self.assertIn("color:var(--md-on-primary)", body, f"{path.name} {suffix} pill text drifted")
 
     def test_action_links_have_hover_and_focus_states(self) -> None:
         for path in (BOARD_CSS, BUNDLE_CSS):
@@ -62,12 +66,20 @@ class TestCommentActionLinks(unittest.TestCase):
             focus = f'.kb-comment-body .kb-markdown a[href*="/report?"]:focus-visible'
             self.assertTrue(_selector_present(css, hover), f"{path.name} lost the action pill hover")
             self.assertTrue(_selector_present(css, focus), f"{path.name} lost the action pill focus ring")
-            self.assertIn("background:#2f81f7", _body(css, hover, path), f"{path.name} hover is not brighter")
+            self.assertIn(
+                "background:color-mix(insrgb,var(--accent)88%,var(--text))",
+                _body(css, hover, path),
+                f"{path.name} hover is not brighter",
+            )
             focus_body = _body(css, focus, path)
-            self.assertIn("outline:2pxsolid#79c0ff", focus_body, f"{path.name} focus outline drifted")
+            self.assertIn(
+                "outline:2pxsolidcolor-mix(insrgb,var(--accent)45%,var(--text))",
+                focus_body,
+                f"{path.name} focus outline drifted",
+            )
             self.assertIn("outline-offset:2px", focus_body, f"{path.name} focus offset drifted")
 
-    def test_deny_link_is_not_filled_blue(self) -> None:
+    def test_deny_link_is_not_filled_accent(self) -> None:
         for path in (BOARD_CSS, BUNDLE_CSS):
             css = path.read_text(encoding="utf-8")
             selector = '.kb-comment-body .kb-markdown a[href*="a=deny"]'
@@ -80,7 +92,9 @@ class TestCommentActionLinks(unittest.TestCase):
     def test_action_pills_stay_scoped_to_comment_bodies(self) -> None:
         for path in (BOARD_CSS, BUNDLE_CSS):
             css = _strip_comments(path.read_text(encoding="utf-8"))
-            for match in re.finditer(r"(?P<selectors>[^{}]+)\{[^{}]*background:#1f6feb[^{}]*\}", css):
+            for match in re.finditer(
+                r"(?P<selectors>[^{}]+)\{[^{}]*background:var\(--accent\)[^{}]*\}", css
+            ):
                 for part in match.group("selectors").split(","):
                     part = part.strip()
                     if "a[href*=" in part:

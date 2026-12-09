@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import { labelColorHex, labelStyle } from "../src/utils.ts";
 
@@ -49,7 +50,45 @@ const CANONICAL: Record<string, string> = {
   "pirate-gold": "#c08a12",
 };
 
-const CARD_BG: [number, number, number] = [0x16, 0x1b, 0x22];
+type Scheme = "light" | "dark";
+
+/** Pinned chip composite bases (not imported from utils) per scheme. */
+const CARD_BG: Record<Scheme, readonly [number, number, number]> = {
+  light: [0xe2, 0xe1, 0xeb],
+  dark: [0x32, 0x2d, 0x27],
+};
+
+/**
+ * Token each pinned literal mirrors. The light board constant was approved as
+ * the light *surface* (#E2E1EB), a slightly darker composite than the card
+ * (#EBEAF1), so the contrast check is conservative; the dark constant is the
+ * dark card (#322D27).
+ */
+const CARD_BG_TOKEN: Record<Scheme, string> = {
+  light: "md-surface",
+  dark: "md-surface-container-low",
+};
+
+const SCHEMES: Scheme[] = ["light", "dark"];
+
+const CONSOLE_CSS = readFileSync(
+  new URL("../../console/static/console.css", import.meta.url),
+  "utf8",
+);
+
+/** Extract `--token: #rrggbb` values from one console.css scheme block. */
+function consoleTokens(scheme: Scheme): Record<string, string> {
+  const block =
+    scheme === "light"
+      ? CONSOLE_CSS.match(/^:root\s*\{([^}]*)\}/m)
+      : CONSOLE_CSS.match(/^:root\[data-theme="dark"\]\s*\{([^}]*)\}/m);
+  assert.ok(block, `console.css is missing the ${scheme} token block`);
+  const tokens: Record<string, string> = {};
+  for (const match of block[1].matchAll(/--([\w-]+)\s*:\s*(#[0-9a-fA-F]{6});/g)) {
+    tokens[match[1]] = match[2].toLowerCase();
+  }
+  return tokens;
+}
 
 function parseRgb(hex: string): [number, number, number] {
   return [
@@ -69,13 +108,14 @@ function luminance(rgb: [number, number, number]): number {
   return 0.2126 * srgbChannel(r) + 0.7152 * srgbChannel(g) + 0.0722 * srgbChannel(b);
 }
 
-/** 28% label hex composited over the card background (#161b22). */
-function compositedBackground(hex: string): [number, number, number] {
+/** 28% label hex composited over the scheme's card surface. */
+function compositedBackground(hex: string, scheme: Scheme): [number, number, number] {
   const rgb = parseRgb(hex);
+  const card = CARD_BG[scheme];
   return [
-    0.28 * rgb[0] + 0.72 * CARD_BG[0],
-    0.28 * rgb[1] + 0.72 * CARD_BG[1],
-    0.28 * rgb[2] + 0.72 * CARD_BG[2],
+    0.28 * rgb[0] + 0.72 * card[0],
+    0.28 * rgb[1] + 0.72 * card[1],
+    0.28 * rgb[2] + 0.72 * card[2],
   ];
 }
 
@@ -95,6 +135,17 @@ test("canonical Planka v2 colors resolve to their exact hexes", () => {
 
 test("the palette covers all 42 canonical colors", () => {
   assert.equal(Object.keys(CANONICAL).length, 42);
+});
+
+test("pinned card backgrounds match the console.css scheme tokens", () => {
+  for (const scheme of SCHEMES) {
+    const tokens = consoleTokens(scheme);
+    assert.deepEqual(
+      CARD_BG[scheme],
+      parseRgb(tokens[CARD_BG_TOKEN[scheme]]),
+      `${scheme} chip background drifted from console/static/console.css --${CARD_BG_TOKEN[scheme]}`,
+    );
+  }
 });
 
 test("named color lookups are a few spot checks from the live board", () => {
@@ -132,41 +183,54 @@ test("hex normalization rejects unsupported lengths", () => {
 
 test("empty, null and unknown inputs yield no styling", () => {
   for (const value of ["", "   ", null, undefined, "not-a-real-color", "#12"]) {
-    assert.equal(labelColorHex(value), null);
-    assert.deepEqual(labelStyle(value), {});
+    for (const scheme of SCHEMES) {
+      assert.equal(labelColorHex(value), null);
+      assert.deepEqual(labelStyle(value, scheme), {});
+    }
   }
 });
 
-test("every canonical color produces a complete chip style", () => {
-  for (const [name, hex] of Object.entries(CANONICAL)) {
-    const style = labelStyle(name) as Record<string, string>;
-    assert.equal(style.borderColor, hex, `${name} borderColor`);
-    assert.equal(style.backgroundColor, `${hex}47`, `${name} backgroundColor`);
-    assert.equal(style.boxShadow, `inset 2px 0 0 ${hex}`, `${name} boxShadow`);
-    assert.match(style.color, /^#[0-9a-f]{6}$/, `${name} color must be a hex`);
+test("every canonical color produces a complete chip style in both schemes", () => {
+  for (const scheme of SCHEMES) {
+    for (const [name, hex] of Object.entries(CANONICAL)) {
+      const style = labelStyle(name, scheme) as Record<string, string>;
+      assert.equal(style.borderColor, hex, `${scheme} ${name} borderColor`);
+      assert.equal(style.backgroundColor, `${hex}47`, `${scheme} ${name} backgroundColor`);
+      assert.equal(style.boxShadow, `inset 2px 0 0 ${hex}`, `${scheme} ${name} boxShadow`);
+      assert.match(style.color, /^#[0-9a-f]{6}$/, `${scheme} ${name} color must be a hex`);
+    }
   }
 });
 
-test("every canonical chip text meets WCAG AA contrast (>= 4.5)", () => {
-  for (const [name, hex] of Object.entries(CANONICAL)) {
-    const style = labelStyle(name) as Record<string, string>;
-    const ratio = contrast(parseRgb(style.color), compositedBackground(hex));
-    assert.ok(
-      ratio >= 4.5,
-      `${name}: contrast ${ratio.toFixed(3)} < 4.5 (ink ${style.color})`,
+test("every canonical chip text meets WCAG AA contrast in both schemes (>= 4.5)", () => {
+  for (const scheme of SCHEMES) {
+    for (const [name, hex] of Object.entries(CANONICAL)) {
+      const style = labelStyle(name, scheme) as Record<string, string>;
+      const ratio = contrast(parseRgb(style.color), compositedBackground(hex, scheme));
+      assert.ok(
+        ratio >= 4.5,
+        `${scheme} ${name}: contrast ${ratio.toFixed(3)} < 4.5 (ink ${style.color})`,
+      );
+    }
+  }
+});
+
+test("ink moves toward the scheme's contrast pole", () => {
+  for (const scheme of SCHEMES) {
+    const style = labelStyle("deep-ocean", scheme) as Record<string, string>;
+    assert.notEqual(style.color, "#004c70", `${scheme} ink must be adjusted`);
+    const ratio = contrast(parseRgb(style.color), compositedBackground("#004c70", scheme));
+    assert.ok(ratio >= 4.5, `${scheme}: contrast ${ratio.toFixed(3)} < 4.5`);
+  }
+});
+
+test("labelStyle is deterministic per scheme", () => {
+  for (const scheme of SCHEMES) {
+    assert.deepEqual(
+      labelStyle("midnight-blue", scheme),
+      labelStyle("midnight-blue", scheme),
     );
   }
-});
-
-test("dark colors get lightened text ink", () => {
-  const style = labelStyle("deep-ocean") as Record<string, string>;
-  assert.notEqual(style.color, "#004c70");
-  const ratio = contrast(parseRgb(style.color), compositedBackground("#004c70"));
-  assert.ok(ratio >= 4.5);
-});
-
-test("labelStyle is deterministic", () => {
-  assert.deepEqual(labelStyle("midnight-blue"), labelStyle("midnight-blue"));
 });
 
 test("bare 6-digit hex (how the SQLite board stores colors) resolves", () => {
@@ -186,17 +250,21 @@ test("bare 8-digit hex strips the alpha channel", () => {
 test("invalid bare hex lengths and characters stay null", () => {
   for (const value of ["abcd", "12345", "abcdefa", "gggggg", "zzz"]) {
     assert.equal(labelColorHex(value), null, `expected ${value} -> null`);
-    assert.deepEqual(labelStyle(value), {});
+    for (const scheme of SCHEMES) {
+      assert.deepEqual(labelStyle(value, scheme), {});
+    }
   }
 });
 
 test("bare hex and #-prefixed hex produce identical chip styles", () => {
-  const bare = labelStyle("4f7cff") as Record<string, string>;
-  assert.deepEqual(bare, labelStyle("#4f7cff"));
-  assert.equal(bare.borderColor, "#4f7cff");
-  assert.equal(bare.backgroundColor, "#4f7cff47");
-  assert.equal(bare.boxShadow, "inset 2px 0 0 #4f7cff");
-  assert.match(bare.color, /^#[0-9a-f]{6}$/);
+  for (const scheme of SCHEMES) {
+    const bare = labelStyle("4f7cff", scheme) as Record<string, string>;
+    assert.deepEqual(bare, labelStyle("#4f7cff", scheme));
+    assert.equal(bare.borderColor, "#4f7cff");
+    assert.equal(bare.backgroundColor, "#4f7cff47");
+    assert.equal(bare.boxShadow, "inset 2px 0 0 #4f7cff");
+    assert.match(bare.color, /^#[0-9a-f]{6}$/);
+  }
 });
 
 test("every real live board color renders a non-empty chip style", () => {
@@ -211,20 +279,27 @@ test("every real live board color renders a non-empty chip style", () => {
     "ff9800",
     "4caf50",
   ];
-  for (const value of live) {
-    const style = labelStyle(value) as Record<string, string>;
-    assert.notDeepEqual(style, {}, `${value} must produce styling`);
-    assert.equal(style.borderColor, `#${value}`, `${value} borderColor`);
+  for (const scheme of SCHEMES) {
+    for (const value of live) {
+      const style = labelStyle(value, scheme) as Record<string, string>;
+      assert.notDeepEqual(style, {}, `${scheme} ${value} must produce styling`);
+      assert.equal(style.borderColor, `#${value}`, `${scheme} ${value} borderColor`);
+    }
   }
 });
 
-test("bare-hex chips meet WCAG AA contrast (>= 4.5)", () => {
-  for (const value of ["fbc02d", "7e57c2"]) {
-    const style = labelStyle(value) as Record<string, string>;
-    const ratio = contrast(parseRgb(style.color), compositedBackground(style.borderColor));
-    assert.ok(
-      ratio >= 4.5,
-      `${value}: contrast ${ratio.toFixed(3)} < 4.5 (ink ${style.color})`,
-    );
+test("bare-hex chips meet WCAG AA contrast in both schemes (>= 4.5)", () => {
+  for (const scheme of SCHEMES) {
+    for (const value of ["fbc02d", "7e57c2"]) {
+      const style = labelStyle(value, scheme) as Record<string, string>;
+      const ratio = contrast(
+        parseRgb(style.color),
+        compositedBackground(style.borderColor, scheme),
+      );
+      assert.ok(
+        ratio >= 4.5,
+        `${scheme} ${value}: contrast ${ratio.toFixed(3)} < 4.5 (ink ${style.color})`,
+      );
+    }
   }
 });
