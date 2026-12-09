@@ -31,6 +31,29 @@ class StreamProcess:
     timeout: int
 
 
+def register_proc(
+    procs, proc: subprocess.Popen, card_id: str | None, container: str | None
+) -> None:
+    """Register ``proc`` in ``procs`` (a ProcRegistry or a plain set)."""
+    add = getattr(procs, "add", None)
+    if add is None:
+        return
+    try:
+        add(proc, card_id=card_id, container=container)
+    except TypeError:
+        # Legacy plain-set call site: no per-card metadata to keep.
+        add(proc)
+
+
+def _discard_proc(procs, proc: subprocess.Popen) -> None:
+    discard = getattr(procs, "discard", None)
+    if discard is not None:
+        try:
+            discard(proc)
+        except Exception:
+            pass
+
+
 @contextmanager
 def stream_process(
     cmd: list[str],
@@ -41,12 +64,17 @@ def stream_process(
     procs: set,
     stdin_text: str | None = None,
     container: str | None = None,
+    card_id: str | None = None,
 ) -> Iterator[StreamProcess]:
     """Spawn `cmd` and yield its process handle, stderr buffer, and timeout flag.
 
     The stderr temp file stays open for the duration of the `with` block so callers
     can read the tail after the process exits. The timeout timer kills the process
     group (and container, when given) and sets `timed_out`; it never raises.
+
+    ``card_id`` attributes the process to a card so the bridge can interrupt just
+    that card's turn; ``procs`` may be a :class:`providers.common.ProcRegistry` or
+    a legacy plain set.
     """
     with tempfile.TemporaryFile("w+", encoding="utf-8") as err:
         # Own session: Ctrl-C in the bridge terminal must not kill running jobs directly.
@@ -60,7 +88,7 @@ def stream_process(
             stdin=subprocess.PIPE if stdin_text else subprocess.DEVNULL,
             start_new_session=True,
         )
-        procs.add(p)
+        register_proc(procs, p, card_id, container)
 
         timed_out = threading.Event()
 
@@ -84,6 +112,6 @@ def stream_process(
             )
         finally:
             timer.cancel()
-            procs.discard(p)
+            _discard_proc(procs, p)
             if p.stdout:
                 p.stdout.close()

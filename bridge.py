@@ -97,7 +97,6 @@ from belphegor.runtime import (
     CLAUDE_OAUTH_TOKEN,
     CONFIG_FILE_PATH,
     DEFAULT_AGY_ORCHESTRATOR_MODEL,
-    DIRECT_LABEL,
     ENV,
     ENV_FILE_PATH,
     EXIT_RELOAD,
@@ -110,13 +109,11 @@ from belphegor.runtime import (
     MAX_CONCURRENT,
     MODEL_LABEL_COLOR,
     MODEL_LABEL_PREFIX,
-    ORCHESTRATOR_LABEL,
     ORCHESTRATOR_MODEL,
     PH_AUDIT,
     PH_QUEUED,
     PH_QUEUED_AUDIT,
     PH_WORKING,
-    PLAN_FIRST_LABEL,
     PORT,
     PROXY_PORT,
     REPORTS_DIR,
@@ -214,8 +211,6 @@ handle_proceed_click = approvals.handle_proceed_click
 credentials_for = approvals.credentials_for
 
 # Pre-run intake lives in belphegor.intake.
-LABEL_COLORS = intake.LABEL_COLORS
-reconcile_default_labels = intake.reconcile_default_labels
 sign_setup = intake.sign_setup
 setup_link = intake.setup_link
 intake_comment_text = intake.intake_comment_text
@@ -255,14 +250,7 @@ def _slug(title: str) -> str:
 
 def execution_mode_of(task: Task) -> str:
     """Return the mandatory execution mode, which is always 'plan-first'."""
-    return task_model.execution_mode_of(
-        task,
-        current_bucket=lambda: runtime.BOARD.current_bucket(task),
-        plan_first_label=runtime.PLAN_FIRST_LABEL,
-        direct_label=runtime.DIRECT_LABEL,
-        just_do_it_label=runtime.JUST_DO_IT_LABEL,
-        planning_bucket=runtime.BUCKET_PLANNING,
-    )
+    return task_model.execution_mode_of(task)
 
 
 def needs_intake(task: Task) -> bool:
@@ -283,21 +271,11 @@ def has_intake_comment(comments: list[Comment]) -> Comment | None:
 
 
 def is_plan_first(task: Task) -> bool:
-    return task_model.is_plan_first(
-        task,
-        current_bucket=lambda: runtime.BOARD.current_bucket(task),
-        plan_first_label=runtime.PLAN_FIRST_LABEL,
-        direct_label=runtime.DIRECT_LABEL,
-        just_do_it_label=runtime.JUST_DO_IT_LABEL,
-        planning_bucket=runtime.BUCKET_PLANNING,
-        approved=run_events.has_approved_plan(task.id),
-    )
+    return task_model.is_plan_first(task, approved=run_events.has_approved_plan(task.id))
 
 
 def is_orchestrator(task: Task) -> bool:
-    return task_model.is_orchestrator(
-        task, orchestrator_label=runtime.ORCHESTRATOR_LABEL, just_do_it_label=runtime.JUST_DO_IT_LABEL
-    )
+    return task_model.is_orchestrator(task)
 
 
 def resolve_attachable_path(

@@ -59,14 +59,22 @@ _RETIRED_NAMES_SQL = "lower(trim(l.name)) IN ('auditing', 'flagged')"
 
 # Bridge label colors are stored as raw hex, which keeps the built-in board
 # independent of any named-color palette while the frontend accepts either.
+# Seed set for new/backfilled boards: the trigger label (added by _default_labels)
+# plus just-do-it. `repo:*`, `model:*`, and `audit*` labels are created on demand.
 DEFAULT_LABEL_COLORS: list[tuple[str, str]] = [
-    ("plan-first", "fbc02d"),
-    ("direct", "43a047"),
-    ("orchestrator", "7e57c2"),
     ("just-do-it", "ad1457"),
-    ("worktree", "4f7cff"),
-    ("scratch", "9e9e9e"),
 ]
+
+# Built-in labels that were retired from the seed set. Existing boards may still
+# carry the label rows and card attachments; ensure_setup purges them so every
+# boot/reconcile tick converges. The trigger label is never purged.
+RETIRED_LABEL_NAMES: tuple[str, ...] = (
+    "plan-first",
+    "orchestrator",
+    "worktree",
+    "scratch",
+    "direct",
+)
 
 INLINE_IMAGE_TYPES = frozenset(
     {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"}
@@ -678,6 +686,29 @@ class BuiltinBoard(BoardProvider):
             retired_ids,
         )
 
+    def _default_labels(self) -> list[tuple[str, str]]:
+        """Return the seed labels for a board: trigger label plus just-do-it."""
+        return [(self.trigger_label, "4f7cff"), *DEFAULT_LABEL_COLORS]
+
+    def _purge_retired_labels(self, conn: sqlite3.Connection) -> None:
+        """Delete retired built-in labels from every board, idempotently.
+
+        Boards seeded before the seed set shrank still carry these rows and
+        their card attachments. The trigger label is never deleted even if it
+        collides with a retired name, and unrelated labels are untouched.
+        """
+        trigger = str(self.trigger_label or "").strip().lower()
+        names = tuple(name for name in RETIRED_LABEL_NAMES if name != trigger)
+        if not names:
+            return
+        placeholders = ",".join("?" for _ in names)
+        matching = f"lower(trim(labels.title)) IN ({placeholders})"
+        conn.execute(
+            f"DELETE FROM card_labels WHERE label_id IN (SELECT id FROM labels WHERE {matching})",
+            names,
+        )
+        conn.execute(f"DELETE FROM labels WHERE {matching}", names)
+
     def _seed_labels(
         self,
         conn: sqlite3.Connection,
@@ -713,7 +744,7 @@ class BuiltinBoard(BoardProvider):
 
     def ensure_setup(self) -> None:
         """Idempotently seed the default board, standard columns, and labels."""
-        default_labels = [(self.trigger_label, "4f7cff"), *DEFAULT_LABEL_COLORS]
+        default_labels = self._default_labels()
         with self._write() as conn:
             now = _now()
             board = conn.execute(
@@ -775,6 +806,10 @@ class BuiltinBoard(BoardProvider):
             # every card and made labels impossible to add. Backfill all boards.
             for row in conn.execute("SELECT id FROM boards").fetchall():
                 self._seed_labels(conn, str(row["id"]), now, default_labels)
+
+            # Labels retired from the seed set may linger on existing boards and
+            # cards; purge them on every setup/reconcile tick (idempotent).
+            self._purge_retired_labels(conn)
 
             # Imported boards may still have the retired Auditing/Flagged
             # lists. Move their cards to Need Action and delete the lists.
@@ -873,7 +908,7 @@ class BuiltinBoard(BoardProvider):
                 conn,
                 board_id,
                 now,
-                [(self.trigger_label, "4f7cff"), *DEFAULT_LABEL_COLORS],
+                self._default_labels(),
             )
         return {
             "id": board_id,

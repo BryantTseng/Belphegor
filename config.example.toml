@@ -82,13 +82,8 @@ backlog_bucket = "backlog"
 queue_bucket = "queue"
 # Plan-first runs park here while the orchestrator gathers info and plans.
 planning_bucket = "planning"
-# Plan-first gate label.
-plan_first_label = "plan-first"
-# Orchestrator mode label.
-orchestrator_label = "orchestrator"
-# Retired label, kept for backward compatibility. Ignored for mode/orchestration
-# (every card is plan-first + orchestrated); it may still imply `worktree` when
-# resolving the workspace.
+# Optional legacy label with no effect on mode or orchestration
+# (every card is plan-first + orchestrated).
 just_do_it_label = "just-do-it"
 # Board created by the built-in backend on first start.
 default_board_name = "General"
