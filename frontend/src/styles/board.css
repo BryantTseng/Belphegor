@@ -553,6 +553,24 @@ body[data-page="kanban"] #version-pill {
   background: #1f6feb;
   border-color: #388bfd;
 }
+/* Destructive control (⏹ Stop / Interrupt & send): plain chrome with the
+ * theme error token for the accent, so it reads as "this ends the turn"
+ * without introducing a new palette. Also matched through ``.kb-board``
+ * because the drawer renders inside the board shell, where material3.css
+ * styles ``.kb-board .kb-btn`` more specifically than a bare ``.kb-btn-danger``. */
+.kb-btn-danger,
+.kb-board .kb-btn.kb-btn-danger {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--md-error, var(--red, #f85149)) 55%, var(--border));
+  color: var(--md-error, var(--red, #f85149));
+  font-weight: 600;
+}
+.kb-btn-danger:hover:not(:disabled),
+.kb-board .kb-btn.kb-btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-error, var(--red, #f85149)) 14%, transparent);
+  border-color: var(--md-error, var(--red, #f85149));
+  color: var(--text);
+}
 .kb-btn-ghost {
   background: transparent;
 }
@@ -1870,6 +1888,14 @@ body[data-page="kanban"] #version-pill {
   align-items: center;
   gap: 8px;
   font-size: 0.74rem;
+}
+/* Submit cluster: with a live turn the composer shows the secondary "Comment"
+ * next to the primary "⏹ Interrupt & send". */
+.kb-composer-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
 }
 .kb-composer-tools {
   display: flex;

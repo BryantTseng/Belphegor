@@ -143,8 +143,8 @@ class PlanApprovalNoLabelMutationTests(unittest.TestCase):
             labels=[
                 Label(id="1", title=runtime.TRIGGER_LABEL),
                 Label(id="2", title="session:abc-123"),
-                Label(id="3", title=runtime.PLAN_FIRST_LABEL),
-                Label(id="4", title=runtime.ORCHESTRATOR_LABEL),
+                Label(id="3", title="plan-first"),
+                Label(id="4", title="orchestrator"),
             ],
         )
 
@@ -175,8 +175,8 @@ class PlanApprovalNoLabelMutationTests(unittest.TestCase):
         # other label mutation.
         board.add_label.assert_not_called()
         board.remove_labels.assert_not_called()
-        self.assertIn(runtime.PLAN_FIRST_LABEL, task.label_titles)
-        self.assertNotIn(runtime.DIRECT_LABEL, task.label_titles)
+        self.assertIn("plan-first", task.label_titles)
+        self.assertNotIn("direct", task.label_titles)
 
         run_task.assert_called_once()
         args = run_task.call_args.args
@@ -213,8 +213,8 @@ class PlanApprovalNoLabelMutationTests(unittest.TestCase):
 
         board.add_label.assert_not_called()
         board.remove_labels.assert_not_called()
-        self.assertIn(runtime.PLAN_FIRST_LABEL, task.label_titles)
-        self.assertNotIn(runtime.DIRECT_LABEL, task.label_titles)
+        self.assertIn("plan-first", task.label_titles)
+        self.assertNotIn("direct", task.label_titles)
 
         run_task.assert_called_once()
         args = run_task.call_args.args
@@ -223,80 +223,6 @@ class PlanApprovalNoLabelMutationTests(unittest.TestCase):
         self.assertFalse(plan_only)
         self.assertFalse(kwargs.get("plan_approved"))
         self.assertNotEqual(kwargs.get("run_kind"), "plan")
-
-
-class LegacyModeReconcileTests(unittest.TestCase):
-    def test_mode_less_legacy_task_is_reconciled(self):
-        task = SimpleNamespace(id="c1", label_titles=["agy", "worktree"])
-        reconciled = SimpleNamespace(
-            id="c1", label_titles=["agy", "worktree", "plan-first", "orchestrator"]
-        )
-        with mock.patch.object(
-            runner.intake, "reconcile_default_labels", return_value=reconciled
-        ) as rec:
-            self.assertIs(runner._reconcile_legacy_mode(task), reconciled)
-        rec.assert_called_once_with(task)
-
-    def test_direct_legacy_task_is_not_reconciled(self):
-        task = SimpleNamespace(id="c1", label_titles=["agy", "direct"])
-        with mock.patch.object(runner.intake, "reconcile_default_labels") as rec:
-            self.assertIs(runner._reconcile_legacy_mode(task), task)
-        rec.assert_not_called()
-
-    def test_just_do_it_legacy_task_is_not_reconciled(self):
-        task = SimpleNamespace(id="c1", label_titles=["just-do-it"])
-        with mock.patch.object(runner.intake, "reconcile_default_labels") as rec:
-            self.assertIs(runner._reconcile_legacy_mode(task), task)
-        rec.assert_not_called()
-
-    def test_mode_label_match_is_case_insensitive(self):
-        for title in ("Plan-First", "DIRECT", "Just-Do-It"):
-            with self.subTest(title=title):
-                task = SimpleNamespace(id="c1", label_titles=[title])
-                with mock.patch.object(runner.intake, "reconcile_default_labels") as rec:
-                    self.assertIs(runner._reconcile_legacy_mode(task), task)
-                rec.assert_not_called()
-
-
-class LegacyModeHandleWiringTests(unittest.TestCase):
-    def test_handle_reconciles_mode_less_session_card_without_dispatching(self):
-        task = Task(
-            id="c1",
-            title="Legacy card",
-            labels=[
-                Label(id="1", title=runtime.TRIGGER_LABEL),
-                Label(id="2", title="session:abc-123"),
-            ],
-        )
-        reconciled = Task(
-            id="c1",
-            title="Legacy card",
-            labels=[
-                Label(id="1", title=runtime.TRIGGER_LABEL),
-                Label(id="2", title="session:abc-123"),
-                Label(id="3", title=runtime.PLAN_FIRST_LABEL),
-                Label(id="4", title=runtime.ORCHESTRATOR_LABEL),
-            ],
-        )
-        board = SimpleNamespace(
-            get_task=mock.Mock(return_value=task),
-            get_comments=mock.Mock(return_value=[]),
-            current_bucket=lambda t: "to-do",
-            is_from_bot=lambda c: False,
-        )
-        with (
-            mock.patch.object(runtime, "BOARD", board, create=True),
-            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
-            mock.patch.object(
-                runner.intake, "reconcile_default_labels", return_value=reconciled
-            ) as rec,
-            mock.patch.object(runner.jobs, "acquire_slot") as acquire,
-            mock.patch.object(runner, "run_task") as run_task,
-        ):
-            runner.handle("c1")
-        rec.assert_called_once_with(task)
-        acquire.assert_not_called()
-        run_task.assert_not_called()
 
 
 class PlanKindSlotAcquireTests(unittest.TestCase):
@@ -308,7 +234,7 @@ class PlanKindSlotAcquireTests(unittest.TestCase):
                     title="Card",
                     labels=[
                         Label(id="1", title=runtime.TRIGGER_LABEL),
-                        Label(id="2", title=runtime.PLAN_FIRST_LABEL),
+                        Label(id="2", title="plan-first"),
                     ],
                 )
                 board = SimpleNamespace(
@@ -323,7 +249,6 @@ class PlanKindSlotAcquireTests(unittest.TestCase):
                     mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
                     mock.patch.object(runner, "needs_intake", return_value=False),
                     mock.patch.object(runner, "is_plan_first", return_value=plan_only),
-                    mock.patch.object(runner.intake, "reconcile_default_labels", return_value=task),
                     mock.patch.object(
                         runner.prompt_build, "build_task_prompt", return_value="prompt"
                     ),

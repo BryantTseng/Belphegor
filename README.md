@@ -6,7 +6,7 @@ Belphegor connects a local **SQLite kanban board** to headless **`agy`**, **`cla
 
 - **Native React board** at `/kanban` — the app entry point (`/` and the legacy `/ui` redirect here): drag-and-drop columns, card drawers, comments, checklists, files, run activity, and agent transcripts.
 - **Multi-page console** — Board, Workspaces, Tools, Tasks, Settings, Prompts, Logs — sharing one nav, stylesheet, and script, including a full **prompt editor** with preview and reset.
-- **Plan-first + orchestrator** on every card: investigate, write a spec, then delegate implementation and review to subagents after explicit approval.
+- **Plan-first + orchestrator** on every card, automatically and without labels: investigate, write a spec, then delegate implementation and review to subagents after explicit approval.
 - **On-demand audit** of the run and every subagent with an estimated cost breakdown, plus live subagent tracking in a `Subagents & Tasks` checklist and streaming transcripts.
 - **Two-way attachments**, **core skills** (investigation, verification, diagrams), **model labels**, **fallback stacks**, and **reconciliation/liveness recovery** across restarts.
 
@@ -82,7 +82,7 @@ The pipeline has exactly seven columns:
 | **Doing** | Implementation run in progress, with periodic progress comments. |
 | **Done** | Closed and user-only; the bridge never moves a card here. |
 
-Applying the configured **trigger label** (`[board] trigger_label`, default `agy`) to an open card outside **Backlog** starts the pipeline. Every card carries `plan-first` + `orchestrator`; the bridge enforces both and the agent never chooses between planning and implementation. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and bundled CLI preserve it, and comments resume the same session.
+Applying the configured **trigger label** (`[board] trigger_label`, default `agy`) to an open card outside **Backlog** starts the pipeline. Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and bundled CLI preserve it, and comments resume the same session.
 
 Plan-first runs end in **Need Action** with numbered questions. Answer them on the card or use the Q&A **Do it** button. Implementation unlocks only on an explicit approval comment: `do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`. Bare replies such as `ok`, `yes`, `sounds good`, `ship it`, or `approved` are answers, not approval; the gate reads only the latest genuine user comment.
 
@@ -90,7 +90,7 @@ Audits are on demand, never a column move. Open the card drawer and click **🔍
 
 Attachments are two-way: card files are copied into `<task-dir>/.kanban-attachments/` before each run, and an agent can emit `ATTACH: <path>` (optionally `| <title>`) to publish a file back to the card. Uploads are capped by `[runtime] max_attachment_mb` (default 100 MB); images render inline, while other files — including SVG and HTML — stay download links.
 
-Workspace mode follows the board. A repo board gets `worktree`: an isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on a fresh `<slug>` branch from `origin/main` (from the card title; numeric `-2`, `-3`, … suffix on collision, no `kanban/` prefix), so parallel cards never collide. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. A general board gets `scratch`: a standalone git repo per card under the tasks root. Repo cards carry `repo:<name>` and resolve repos from `~/workspace/belphegor/repos/<name>`. The bridge also attaches a `model:<name>` label for the model each run used and attributes bot activity separately.
+Workspace mode follows the board; no `worktree`/`scratch` label is attached. A repo/workdir board gets an isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on a fresh `<slug>` branch from `origin/main` (from the card title; numeric `-2`, `-3`, … suffix on collision, no `kanban/` prefix), so parallel cards never collide. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. A general board gets a standalone scratch git repo per card under the tasks root. Legacy `worktree` / `scratch` / `in-place` / `just-do-it` labels on older cards are still honored for routing: `just-do-it` is an optional legacy label that maps a legacy card to worktree routing, does not change mode/orchestration, and is never attached to new cards. Repo cards carry `repo:<name>` and resolve repos from `~/workspace/belphegor/repos/<name>`. The bridge also attaches a `model:<name>` label for the model each run used and attributes bot activity separately.
 
 ## Native board
 

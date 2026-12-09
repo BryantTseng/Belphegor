@@ -212,6 +212,19 @@ def needs_work(task: Task) -> bool:
             if _has_intake_comment(comments) is None:
                 return True
             return bool(_pending_user_comments(comments))
+        # A sessionless card parked in Need Action was stopped by the user (or
+        # failed before it ever got a session id). The reconcile loop must not
+        # auto-restart it — that would undo the Stop within one interval. Only
+        # this background pickup is skipped: explicit starts (a drag into an
+        # action column, labels/webhooks, approvals) still go through.
+        if runtime.BUCKET_NEEDS_ACTION:
+            try:
+                bucket = runtime.BOARD.current_bucket(task)
+            except Exception:  # noqa: BLE001 - a board hiccup must not spawn a run
+                log.warning("task %s: reading the bucket failed", task.id, exc_info=True)
+                return False
+            if bucket == runtime.BUCKET_NEEDS_ACTION:
+                return False
         return True
     if _pending_user_comments(runtime.BOARD.get_comments(task.id)):
         return True

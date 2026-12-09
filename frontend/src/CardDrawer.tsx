@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getActivity, getCard, getReportSummary, queryKeys, submitAccess, submitReport } from "./api";
+import type { InterruptRunResponse } from "./api";
 import type {
   ActiveRun,
   ActivityNode,
@@ -57,6 +58,7 @@ import {
 import {
   attachmentThumbUrl,
   approvalLinkTarget,
+  canInterrupt,
   cardRef,
   commentRole,
   fmtBytes,
@@ -127,6 +129,12 @@ interface Props {
   movePending: boolean;
   onComment: (cardId: string, text: string) => Promise<unknown>;
   commentPending: boolean;
+  /** Deliver a message to the running turn (interrupts it when live). */
+  onInterrupt: (cardId: string, text: string) => Promise<InterruptRunResponse>;
+  interruptPending: boolean;
+  /** Stop the running turn; the bridge moves the card to Need Action. */
+  onStop: (cardId: string) => Promise<InterruptRunResponse>;
+  stopPending: boolean;
   onUpload: (cardId: string, file: File) => Promise<UploadResponse>;
   uploadPending: boolean;
   onEdit: (
@@ -152,6 +160,10 @@ export function CardDrawer({
   movePending,
   onComment,
   commentPending,
+  onInterrupt,
+  interruptPending,
+  onStop,
+  stopPending,
   onUpload,
   uploadPending,
   onEdit,
@@ -508,6 +520,8 @@ export function CardDrawer({
   const selectedNode = visibleNodes.find((node) => node.id === selectedNodeId) ?? null;
   const selectedBadge = selectedNode ? runBadgeForNode(runBadges, selectedNode) : null;
   const previewBadge = previewNode ? runBadgeForNode(runBadges, previewNode) : null;
+  // Stop/Interrupt only while a turn is actually live (not queued, not idle).
+  const interruptible = canInterrupt(status);
   const wide = tab === "agents" && agentView === "graph";
 
   return (
@@ -567,6 +581,22 @@ export function CardDrawer({
               onAudit={onAudit}
               auditPending={auditPending}
             />
+          ) : null}
+          {card && interruptible ? (
+            <button
+              type="button"
+              className="kb-btn kb-btn-sm kb-btn-danger"
+              onClick={() => {
+                onStop(card.id).catch((error: unknown) => {
+                  notify(error instanceof Error ? error.message : "Stop failed", true);
+                });
+              }}
+              disabled={stopPending || interruptPending}
+              aria-label="Stop the running turn"
+              title="Stop the running turn and move the card to Need Action"
+            >
+              ⏹ Stop
+            </button>
           ) : null}
           <button
             type="button"
@@ -638,6 +668,18 @@ export function CardDrawer({
                   summaryCommentId={reportSummary?.comment_id ?? null}
                   onOpenReport={openReport}
                   onApproval={handleApprovalLink}
+                  live={interruptible}
+                  interruptPending={interruptPending}
+                  onInterrupt={async () => {
+                    const text = commentText.trim();
+                    if (!text || interruptPending) return;
+                    try {
+                      await onInterrupt(cardId, text);
+                      setCommentText("");
+                    } catch (error) {
+                      notify(error instanceof Error ? error.message : "Interrupt failed", true);
+                    }
+                  }}
                   onSubmit={async () => {
                     const text = commentText.trim();
                     if (!text || commentPending) return;
@@ -1239,6 +1281,9 @@ function CommentsTab({
   text,
   setText,
   pending,
+  live,
+  onInterrupt,
+  interruptPending,
   onSubmit,
   onUpload,
   uploadPending,
@@ -1252,6 +1297,10 @@ function CommentsTab({
   text: string;
   setText: (value: string) => void;
   pending: boolean;
+  /** A turn is live, so the composer's primary action interrupts it. */
+  live: boolean;
+  onInterrupt: () => void;
+  interruptPending: boolean;
   onSubmit: () => void;
   onUpload: (cardId: string, file: File) => Promise<UploadResponse>;
   uploadPending: boolean;
@@ -1317,6 +1366,10 @@ function CommentsTab({
         onSubmit={(event) => {
           event.preventDefault();
           if (busy) return;
+          if (live) {
+            if (!interruptPending) onInterrupt();
+            return;
+          }
           onSubmit();
         }}
         onDragOver={onDragOver}
@@ -1331,7 +1384,11 @@ function CommentsTab({
           onChange={(e) => setText(e.target.value)}
           onPaste={onPaste}
           onSelect={onSelect}
-          placeholder="Post a comment as you — this can trigger a run…"
+          placeholder={
+            live
+              ? "Message the running turn — Interrupt & send takes over the current turn…"
+              : "Post a comment as you — this can trigger a run…"
+          }
           aria-label="New comment"
         />
         <input
@@ -1355,9 +1412,35 @@ function CommentsTab({
             </button>
             <span className="kb-muted">Posting as you</span>
           </span>
-          <button type="submit" className="kb-btn kb-btn-primary" disabled={pending || busy || !text.trim()}>
-            {pending ? "Posting…" : "Comment"}
-          </button>
+          <span className="kb-composer-submit">
+            {live ? (
+              <button
+                type="button"
+                className="kb-btn kb-btn-ghost"
+                onClick={onSubmit}
+                disabled={pending || interruptPending || busy || !text.trim()}
+                title="Post a comment without taking over the running turn"
+              >
+                {pending ? "Posting…" : "Comment"}
+              </button>
+            ) : null}
+            <button
+              type="submit"
+              className={live ? "kb-btn kb-btn-danger" : "kb-btn kb-btn-primary"}
+              disabled={pending || interruptPending || busy || !text.trim()}
+              title={
+                live ? "Interrupt the running turn and deliver this message" : "Post a comment"
+              }
+            >
+              {live
+                ? interruptPending
+                  ? "Interrupting…"
+                  : "⏹ Interrupt & send"
+                : pending
+                  ? "Posting…"
+                  : "Comment"}
+            </button>
+          </span>
         </div>
       </form>
 

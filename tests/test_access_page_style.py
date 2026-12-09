@@ -104,7 +104,8 @@ class TestSetupFormStyle(unittest.TestCase):
 
     def test_setup_form_keeps_options_placeholder_and_button(self) -> None:
         page = self._render_setup()
-        self.assertIn('<option value="" selected>None — new standalone scratch folder</option>', page)
+        self.assertIn('<option value="" selected>None — board default target</option>', page)
+        self.assertIn("The board decides the workspace", page)
         self.assertIn('<option value="repo">repo (/tmp/repo)</option>', page)
         self.assertIn('placeholder="Or custom git repo path (optional)"', page)
         self.assertIn("Save &amp; Start Agy</button>", page)
