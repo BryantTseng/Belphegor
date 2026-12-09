@@ -44,7 +44,38 @@ def subagent_tool_hint(agent_name: str | None, reviewer_model: str | None = None
     return "your provider's subagent/task tool"
 
 
-def build_task_prompt(task: Task, pending: list[str], *, resume: bool = False) -> str:
+STEER_HEADER = "⏹ The user interrupted the previous turn to say:"
+STEER_FOOTER = (
+    "Treat this as the current instruction and re-validate your last step if it "
+    "was cut off mid-tool-call."
+)
+
+
+def steer_block(steer: list[str] | None) -> str:
+    """Render queued interrupt-with-message text as a prompt preamble.
+
+    Every steering entry is one instruction from the user; multi-line entries are
+    bulleted line by line so the block stays readable. Returns ``""`` when there
+    is nothing to steer.
+    """
+    lines: list[str] = []
+    for raw in steer or ():
+        for line in str(raw or "").splitlines():
+            text = line.strip()
+            if text:
+                lines.append(f"- {text}")
+    if not lines:
+        return ""
+    return "\n".join([STEER_HEADER, *lines, STEER_FOOTER])
+
+
+def build_task_prompt(
+    task: Task,
+    pending: list[str],
+    *,
+    resume: bool = False,
+    steer: list[str] | None = None,
+) -> str:
     header = prompts.render(
         "task.header",
         {"title": task.title, "description": task.description_text},
@@ -55,9 +86,16 @@ def build_task_prompt(task: Task, pending: list[str], *, resume: bool = False) -
         comments = prompts.render(
             "task.comments", {"comments": "\n\n".join(pending)}, env=runtime.ENV
         )
+    steering = steer_block(steer)
     if resume:
-        return comments
-    return header + (f"\n\n{comments}" if comments else "")
+        # A resume turn normally carries only new comments; steering text from an
+        # interrupted turn goes first so it outranks whatever came before.
+        parts = [part for part in (steering, comments) if part]
+        return "\n\n".join(parts)
+    # New-session safety net: a steer can (rarely) arrive before any session
+    # exists, so it must still reach the agent ahead of the pending comments.
+    parts = [part for part in (header, steering, comments) if part]
+    return "\n\n".join(parts)
 
 
 def system_prompt(
@@ -189,19 +227,9 @@ def preview_prompts(card_id: str | None = None) -> dict:
         pending = task_model.pending_user_comments(comments, is_from_bot=runtime.BOARD.is_from_bot)
         task_prompt = build_task_prompt(task, pending)
         plan_only = task_model.is_plan_first(
-            task,
-            current_bucket=lambda: runtime.BOARD.current_bucket(task),
-            plan_first_label=runtime.PLAN_FIRST_LABEL,
-            direct_label=runtime.DIRECT_LABEL,
-            just_do_it_label=runtime.JUST_DO_IT_LABEL,
-            planning_bucket=runtime.BUCKET_PLANNING,
-            approved=run_events.has_approved_plan(task.id),
+            task, approved=run_events.has_approved_plan(task.id)
         )
-        orchestrator = task_model.is_orchestrator(
-            task,
-            orchestrator_label=runtime.ORCHESTRATOR_LABEL,
-            just_do_it_label=runtime.JUST_DO_IT_LABEL,
-        )
+        orchestrator = task_model.is_orchestrator(task)
     else:
         task = Task(id="123", title="Example task", description_text="Example description")
         task_prompt = build_task_prompt(task, [])

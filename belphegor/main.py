@@ -14,15 +14,13 @@ import threading
 import time
 from pathlib import Path
 
-from http.server import ThreadingHTTPServer
-
 from providers import find_missing_executables, load_agent_provider, load_board_provider
 from version import VERSION
 
 from belphegor import jobs, runner, runtime, workspace
 from belphegor.lifecycle import describe_jobs, force_stop, reconcile_loop
 from belphegor.web.proxy import ProxyHandler
-from belphegor.web.server import Handler
+from belphegor.web.server import DisconnectQuietHTTPServer, Handler
 
 log = logging.getLogger("bridge")
 
@@ -121,10 +119,10 @@ def main() -> None:
     if runtime.AGENT.needs_auth_proxy:
         if not runtime.CLAUDE_OAUTH_TOKEN:
             log.error("CLAUDE_OAUTH_TOKEN missing from config.toml; auth proxy will return 401")
-        proxy = ThreadingHTTPServer(("0.0.0.0", runtime.PROXY_PORT), ProxyHandler)
+        proxy = DisconnectQuietHTTPServer(("0.0.0.0", runtime.PROXY_PORT), ProxyHandler)
         threading.Thread(target=proxy.serve_forever, daemon=True).start()
 
-    server = ThreadingHTTPServer((runtime.BIND, runtime.PORT), Handler)
+    server = DisconnectQuietHTTPServer((runtime.BIND, runtime.PORT), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=reconcile_loop, daemon=True).start()
 

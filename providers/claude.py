@@ -409,7 +409,10 @@ class ClaudeAgent(AgentProvider):
         agents: dict[str, dict] = {}
         spec = {
             "description": "Independent read-only reviewer for diffs and test results",
-            "prompt": "Review the supplied diff and test evidence. Report findings in severity order with file and line references. Do not modify files or run shell commands.",
+            # Same contract as every other provider: read-only, no shell, never
+            # runs a command, and fails closed on a missing/dirty/stale receipt.
+            # skills_pack has no provider imports, so this reuse is cycle-free.
+            "prompt": skills_pack.REVIEWER_INSTRUCTIONS.strip(),
             "tools": ["Read", "Grep", "Glob"],
         }
         if self.reviewer_model:
@@ -482,6 +485,7 @@ class ClaudeAgent(AgentProvider):
             procs=procs,
             stdin_text=stdin_text,
             container=container,
+            card_id=card_id,
         ) as sp:
             p, err, timed_out = sp.proc, sp.stderr, sp.timed_out
 
@@ -753,6 +757,7 @@ class ClaudeAgent(AgentProvider):
         on_subtask: Callable[[str, str, bool], None] | None = None,
         model_override: str | None = None,
         phase: str | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> AgentResult:
         # `phase` only affects prompt pre-loading; the skills mount is static.
         sid = session_id or str(uuid.uuid4())
@@ -765,6 +770,12 @@ class ClaudeAgent(AgentProvider):
 
         try:
             for idx, effective_model in enumerate(candidates):
+                if idx and cancelled is not None and cancelled():
+                    # A stop landed between model-fallback attempts: return the
+                    # failed attempt instead of spawning another agent process.
+                    log.info("task %s: stop observed; skipping the model fallback", task.id)
+                    assert last_res is not None
+                    return last_res
                 if self.mode == "host":
                     cmd = self._build_host_cmd(sid, prompt, system_instructions, resume, model_override=effective_model)
                     env = {**self.base_env, "GIT_TERMINAL_PROMPT": "0", **env_extra}

@@ -399,7 +399,10 @@ class TestAttachmentDisposition(unittest.TestCase):
 
         fallback = header.split('filename="', 1)[1].split('"', 1)[0]
         self.assertTrue(fallback.isascii())
-        self.assertIn("?", fallback)
+        # The fallback folds non-ASCII away instead of substituting "?", so it
+        # stays readable and keeps the extension.
+        self.assertIn("Option A", fallback)
+        self.assertTrue(fallback.endswith(".png"), fallback)
 
         # http.server latin-1 encodes header values; this must never raise.
         header.encode("latin-1")

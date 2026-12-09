@@ -5,7 +5,6 @@ import {
   DragOverlay,
   KeyboardSensor,
   PointerSensor,
-  closestCorners,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
@@ -18,10 +17,12 @@ import {
   createCard,
   getBoard,
   getBoards,
+  interruptRun,
   moveCard,
   queryKeys,
   removeCardLabel,
   requestAudit,
+  stopRun,
   updateCard,
   uploadAttachment,
 } from "./api";
@@ -47,7 +48,8 @@ import {
   writeOverrides,
   type CollapseOverrides,
 } from "./cardCollapse";
-import { moveCardInList, planDrop, resolveDropTarget } from "./dragMove";
+import { COLUMN_DROP_PREFIX, moveCardInList, planDrop, resolveDropTarget } from "./dragMove";
+import { boardCollisionDetection } from "./dragCollision";
 import { isSyntheticLabel, selectableLabels } from "./labels";
 import type { SelectedLabelPayload } from "./labels";
 import { useBoardPan, useHashCardId, useNeedActionAlert } from "./hooks";
@@ -56,6 +58,7 @@ import {
   buildNeedsByBoard,
   cardRef,
   insertMarkdownAt,
+  interruptToast,
   isActiveHighLevel,
   isNeedsActionColumn,
   readBoardPref,
@@ -439,6 +442,35 @@ export function BoardPage() {
     },
   });
 
+  // Interrupt/Stop mutate the live turn, so the drawer, the run activity and the
+  // board spinners all need the same refresh the comment path does. The toast
+  // copy comes from the delivery reported by the bridge.
+  const refreshAfterInterrupt = (cardId: string) => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.card(cardId) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.activity(cardId) });
+    if (effectiveBoardId) void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+  };
+
+  const interruptMutation = useMutation({
+    mutationFn: ({ cardId, text }: { cardId: string; text: string }) =>
+      interruptRun(cardId, text),
+    onSuccess: (data, vars) => {
+      refreshAfterInterrupt(vars.cardId);
+      notify(interruptToast(data.delivery));
+    },
+  });
+
+  const stopMutation = useMutation({
+    mutationFn: (cardId: string) => stopRun(cardId),
+    onSuccess: (data, cardId) => {
+      refreshAfterInterrupt(cardId);
+      // The user ended the run, so the card landing in Need Action is expected:
+      // do not ring the needs-action alert for it.
+      suppress(cardId);
+      notify(interruptToast(data.delivery));
+    },
+  });
+
   const uploadMutation = useMutation({
     mutationFn: ({ cardId, file }: { cardId: string; file: File }) => uploadAttachment(cardId, file),
     onSuccess: (_data, vars) => {
@@ -790,7 +822,16 @@ export function BoardPage() {
     // Resolve the whole move once, against the drag-start snapshot: hovering no
     // longer re-parents the card, so the snapshot is the only stable base.
     const base = snapshot?.cards ?? cache.cards;
-    const plan = planDrop(base, overId, activeId);
+    let plan = planDrop(base, overId, activeId);
+
+    // On the top band of an empty lane dnd-kit can resolve `over` back to the
+    // source lane even though onDragOver highlighted the real target, so retry
+    // against the highlighted lane before treating the drop as a no-op.
+    const activeListId = base.find((card) => card.id === activeId)?.list_id;
+    if (overListId && activeListId && overListId !== activeListId && (!plan || plan.unchanged)) {
+      plan = planDrop(base, `${COLUMN_DROP_PREFIX}${overListId}`, activeId) ?? plan;
+    }
+
     if (!plan) {
       if (snapshot) queryClient.setQueryData(key, snapshot);
       clearDragState();
@@ -890,7 +931,7 @@ export function BoardPage() {
         ) : viewMode === "board" ? (
           <DndContext
             sensors={sensors}
-            collisionDetection={closestCorners}
+            collisionDetection={boardCollisionDetection}
             onDragStart={onDragStart}
             onDragOver={onDragOver}
             onDragEnd={onDragEnd}
@@ -975,6 +1016,10 @@ export function BoardPage() {
           movePending={moveMutation.isPending}
           onComment={(cardId, text) => commentMutation.mutateAsync({ cardId, text })}
           commentPending={commentMutation.isPending}
+          onInterrupt={(cardId, text) => interruptMutation.mutateAsync({ cardId, text })}
+          interruptPending={interruptMutation.isPending}
+          onStop={(cardId) => stopMutation.mutateAsync(cardId)}
+          stopPending={stopMutation.isPending}
           onUpload={(cardId, file) => uploadMutation.mutateAsync({ cardId, file })}
           uploadPending={uploadMutation.isPending}
           onEdit={(cardId, patch) => editMutation.mutateAsync({ card_id: cardId, ...patch })}
