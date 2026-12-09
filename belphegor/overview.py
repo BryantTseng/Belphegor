@@ -16,8 +16,8 @@ STANDARD_COLUMNS = [
     "Backlog",
     "To-Do",
     "Queue",
-    "Planning",
     "Need Action",
+    "Planning",
     "Doing",
     "Done",
 ]
