@@ -50,6 +50,8 @@ export interface Card {
   /** Total comments on the card, including bot/agent replies. */
   comment_count?: number;
   branch?: string | null;
+  /** Newest journaled run status, e.g. NEEDS_INPUT. */
+  last_run_status?: string | null;
 }
 
 /** Per-status counts for the sampled paths of a dirty workspace. */

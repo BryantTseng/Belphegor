@@ -524,6 +524,7 @@ export function CardDrawer({
     boardActive,
     runs: [...(cardQuery.data?.runs ?? []), ...activity.runs],
     nodes: activity.nodes,
+    lastRunStatus: card?.last_run_status ?? null,
   });
   const selectedNode = visibleNodes.find((node) => node.id === selectedNodeId) ?? null;
   const selectedBadge = selectedNode ? runBadgeForNode(runBadges, selectedNode) : null;

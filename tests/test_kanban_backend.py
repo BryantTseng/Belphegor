@@ -573,6 +573,41 @@ class TestKanbanService(unittest.TestCase):
             [{"id": "c1", "kind": "queued", "status": "queued", "active": True}],
         )
 
+    def test_card_exposes_newest_journaled_run_status(self):
+        # The drawer resolves status on every tab from the card payload, so the
+        # newest journaled run status rides along with the detail (``_runs_for``
+        # only knows pseudo-runs; the real journal is the source of truth).
+        newest = {"run_id": "c1/s2", "status": "NEEDS_INPUT", "started_ts": 20}
+        older = {"run_id": "c1/s1", "status": "DONE", "started_ts": 10}
+        cases = (
+            ("no runs", [], None),
+            ("newest wins", [newest, older], "NEEDS_INPUT"),
+        )
+        for label, runs, expected in cases:
+            with self.subTest(label=label):
+                with mock.patch.object(runtime, "active_jobs", return_value={}), mock.patch.object(
+                    jobs, "queued_ids", return_value=set()
+                ), mock.patch(
+                    "belphegor.kanban.run_events.list_runs", return_value=runs
+                ) as list_runs:
+                    out = kanban.card("c1")
+
+                self.assertEqual(out["card"]["last_run_status"], expected)
+                list_runs.assert_called_once_with("c1")
+
+    def test_card_degrades_when_journal_read_fails(self):
+        # The journal is a side channel: a read error must leave the payload
+        # usable (``None``) and only log a warning, never raise.
+        with mock.patch.object(runtime, "active_jobs", return_value={}), mock.patch.object(
+            jobs, "queued_ids", return_value=set()
+        ), mock.patch(
+            "belphegor.kanban.run_events.list_runs", side_effect=OSError("boom")
+        ), self.assertLogs("bridge.kanban", level="WARNING") as logs:
+            out = kanban.card("c1")
+
+        self.assertIsNone(out["card"]["last_run_status"])
+        self.assertTrue(any("run journal status lookup failed" in line for line in logs.output))
+
     def test_board_api_payload_carries_a_build_id(self):
         # The live board response is how a long-running tab notices a rebuilt
         # bundle, so the JSON (not just the internal dict) must carry the id.

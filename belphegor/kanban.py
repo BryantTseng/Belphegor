@@ -442,6 +442,23 @@ def _runs_for(card_id: str, session_id: str | None) -> list[dict[str, Any]]:
     return runs
 
 
+def _last_run_status(card_id: str) -> str | None:
+    """Return the newest journaled run status, or ``None`` when unknown.
+
+    The run journal is a diagnostic side channel: a read failure must never
+    break the card detail payload, so it degrades to ``None`` with a warning.
+    """
+    try:
+        runs = run_events.list_runs(card_id)
+        if not runs:
+            return None
+        status = runs[0].get("status") if isinstance(runs[0], dict) else None
+        return str(status) if status else None
+    except Exception:  # noqa: BLE001 - journal must never fail card detail
+        log.warning("card %s: run journal status lookup failed", card_id, exc_info=True)
+        return None
+
+
 def card(card_id: str) -> dict[str, Any]:
     """Return a card with rendered detail, runs, and workspace metadata."""
     cid = str(card_id or "").strip()
@@ -456,6 +473,7 @@ def card(card_id: str) -> dict[str, Any]:
     card_out["active"] = liveness.active_kind(cid) or (
         "queued" if cid in jobs.queued_ids() else None
     )
+    card_out["last_run_status"] = _last_run_status(cid)
     return {
         "card": card_out,
         "runs": _runs_for(cid, session_id),

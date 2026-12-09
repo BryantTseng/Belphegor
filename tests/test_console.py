@@ -251,7 +251,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
         self.assertNotIn("readonly-input", html)
         # Read-only values render as compact summary rows keyed by env var.
         self.assertIn('id="ro-BELPHEGOR_TRIGGER_LABEL"', html)
-        self.assertIn('data-default="agy"', html)
+        self.assertIn('data-default="ai"', html)
         self.assertIn('id="ro-BELPHEGOR_JUST_DO_IT_LABEL"', html)
         self.assertIn('data-default="just-do-it"', html)
         self.assertIn("[board] trigger_label", html)
