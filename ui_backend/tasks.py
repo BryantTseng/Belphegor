@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 _TASK_DIR_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
+_CARD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 def _dir_size_bytes(path: Path) -> int:
@@ -181,6 +182,35 @@ def delete_all_task_dirs(tasks_root: Path) -> dict[str, Any]:
         except Exception as e:
             failed.append({"name": child.name, "error": str(e)})
     return {"deleted": deleted, "freed_bytes": freed, "failed": failed}
+
+
+def task_dir_names_for_card(tasks_root: Path, card_id: str) -> list[str]:
+    """Return the immediate child dir names that belong to ``card_id`` (sorted).
+
+    A workspace dir belongs to a card when its name carries ``task-<id>`` on a
+    word boundary (``task-<id>-<suffix>`` for scratch dirs and
+    ``<repo>-task-<id>-<suffix>`` for worktrees). Symlinked children are never
+    followed, an invalid card id matches nothing, and filesystem errors yield an
+    empty list instead of raising.
+    """
+    cid = str(card_id or "").strip()
+    if not _CARD_ID_RE.match(cid):
+        return []
+    wanted = re.compile(rf"(?:^|-)task-{re.escape(cid)}(?:-|$)")
+    try:
+        children = list(tasks_root.expanduser().iterdir())
+    except OSError:
+        return []
+    names: list[str] = []
+    for child in children:
+        try:
+            if child.is_symlink() or not child.is_dir():
+                continue
+        except OSError:
+            continue
+        if wanted.search(child.name):
+            names.append(child.name)
+    return sorted(names)
 
 
 def task_dir_conflicts_active(name: str, active_task_ids: Iterable[str]) -> bool:

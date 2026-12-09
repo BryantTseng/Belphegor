@@ -6,6 +6,7 @@ import type {
   BoardsResponse,
   CardComment,
   CardResponse,
+  DeleteCardResponse,
   NewCardInput,
   PrSyncResponse,
   ReportActionInput,
@@ -102,6 +103,14 @@ export function updateCard(input: UpdateCardInput): Promise<UpdateCardResponse> 
   return request<UpdateCardResponse>("/api/kanban/edit", {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+/** Permanently delete a card (queued cards are drained by the bridge). */
+export function deleteCard(cardId: string): Promise<DeleteCardResponse> {
+  return request<DeleteCardResponse>("/api/kanban/delete", {
+    method: "POST",
+    body: JSON.stringify({ card_id: cardId }),
   });
 }
 

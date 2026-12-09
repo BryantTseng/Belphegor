@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -796,6 +797,32 @@ def finish_orphan_runs(
         return 0
 
 
+def delete_card_journal(task_id: str) -> bool:
+    """Delete every journal directory stored for a card.
+
+    The card's journal lives under ``STATE_ROOT/runs/<slug(task_id)>/`` with one
+    subdirectory per session, so the whole tree is removed.  Returns ``True``
+    when something was removed, ``False`` when the card had no journal.  Best
+    effort: an ``OSError`` is logged and reported as ``False``.
+    """
+    raw = str(task_id or "").strip()
+    if not raw:
+        return False
+    target = _runs_root() / _slug(raw, "task")
+    try:
+        if not target.is_dir():
+            return False
+        shutil.rmtree(target)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        log.warning(
+            "run journal: could not delete journal for task %s", task_id, exc_info=True
+        )
+        return False
+    return True
+
+
 def has_approved_plan(task_id: str) -> bool:
     """Return True when the card's run journal contains an ``implement`` run.
 
@@ -822,6 +849,7 @@ __all__ = [
     "unfinished_runs",
     "finish_orphan_runs",
     "read_events",
+    "delete_card_journal",
     "has_approved_plan",
     "clean_run_label",
 ]
