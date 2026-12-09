@@ -63,12 +63,12 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
         )
         task = Task(id="21", title="New", project_name="")
         with (
-            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="claude"), create=True),
             mock.patch.object(workspace, "discover_repos", return_value={}),
         ):
             text = bridge.intake_comment_text(task)
         self.assertTrue(text.startswith(f"### {bridge.INTAKE_HEAD}\n\n"))
-        self.assertIn("CUSTOM INTAKE for agy: http", text)
+        self.assertIn("CUSTOM INTAKE for claude: http", text)
 
     def test_auditor_prompt_override_is_used_by_helper(self):
         prompts.save_override("auditor.prompt", "AUDIT {{flags}}", env=bridge.ENV)
@@ -81,7 +81,7 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
         task = Task(id="22", title="New", project_name="")
         repos = {"alpha": Path("/alpha"), "beta": Path("/beta")}
         with (
-            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="claude"), create=True),
             mock.patch.object(workspace, "discover_repos", return_value=repos),
         ):
             text = bridge.intake_comment_text(task)
@@ -90,7 +90,7 @@ class PromptOverrideIntegrationTests(unittest.TestCase):
     def test_intake_empty_repos_shows_placeholder(self):
         task = Task(id="23", title="New", project_name="")
         with (
-            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="claude"), create=True),
             mock.patch.object(workspace, "discover_repos", return_value={}),
         ):
             text = bridge.intake_comment_text(task)
@@ -129,25 +129,6 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
             bridge.subagent_tool_hint("claude"),
             "the `Agent` tool (issue independent `Agent` calls together to run children "
             "in parallel; use the read-only `reviewer` subagent for review)",
-        )
-        agy_hint = bridge.subagent_tool_hint("agy")
-        self.assertEqual(
-            agy_hint,
-            "`swarm` or `invoke_subagent` (fan out with `swarm ... n` or an "
-            "`invoke_subagent` list to run children in parallel)",
-        )
-        self.assertIn("`swarm ... n`", agy_hint)
-        self.assertEqual(
-            bridge.subagent_tool_hint("agy", "gemini-4-neon-high"),
-            "`swarm` or `invoke_subagent` (fan out with `swarm ... n` or an "
-            "`invoke_subagent` list to run children in parallel; for the reviewer "
-            "subagent, pass `model: gemini-4-neon-high`)",
-        )
-        self.assertEqual(
-            bridge.subagent_tool_hint("agy", "gemini-4-neon-high, claude-sonnet-5-5-high"),
-            "`swarm` or `invoke_subagent` (fan out with `swarm ... n` or an "
-            "`invoke_subagent` list to run children in parallel; for the reviewer "
-            "subagent, pass `model: gemini-4-neon-high`)",
         )
         opencode_hint = bridge.subagent_tool_hint("opencode")
         self.assertEqual(

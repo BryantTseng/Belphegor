@@ -196,7 +196,7 @@ class NoSessionAuditGuardTests(unittest.TestCase):
         )
         with (
             mock.patch.object(runtime, "BOARD", board),
-            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy")),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode")),
             mock.patch.object(runner.audit, "maybe_audit") as maybe_audit,
             mock.patch.object(runner.jobs, "acquire_slot") as acquire_slot,
             mock.patch.object(runner.notifications, "notify") as notify,

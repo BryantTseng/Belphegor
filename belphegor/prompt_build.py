@@ -11,7 +11,7 @@ from pathlib import Path
 
 import prompts
 import skills_pack
-from providers import Task, parse_model_list
+from providers import Task
 from tools import load_access_tools
 
 from belphegor import run_events, runtime, task_model, workspace
@@ -25,16 +25,6 @@ def subagent_tool_hint(agent_name: str | None, reviewer_model: str | None = None
             "the `Agent` tool (issue independent `Agent` calls together to run children "
             "in parallel; use the read-only `reviewer` subagent for review)"
         )
-    if name == "agy":
-        hint = (
-            "`swarm` or `invoke_subagent` (fan out with `swarm ... n` or an "
-            "`invoke_subagent` list to run children in parallel"
-        )
-        models = parse_model_list(reviewer_model)
-        if models:
-            hint += f"; for the reviewer subagent, pass `model: {models[0]}`"
-        hint += ")"
-        return hint
     if name == "opencode":
         return (
             "the `subagent` tool (issue multiple `subagent` calls in one message to run "
@@ -260,7 +250,7 @@ def preview_prompts(card_id: str | None = None) -> dict:
         phase=phase,
     )
 
-    if runtime.AGENT.name in ("opencode", "agy"):
+    if runtime.AGENT.name == "opencode":
         wrapped = (
             f"<bridge_instructions>\n{system_prompt_text}\n</bridge_instructions>\n\n{task_prompt}"
         )

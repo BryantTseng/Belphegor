@@ -68,7 +68,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             current_bucket=lambda t: "to-do",
             list_boards=lambda: [],
         )
-        self.mock_agent = SimpleNamespace(name="agy")
+        self.mock_agent = SimpleNamespace(name="opencode")
         # Approval is journal-derived; keep these routing tests independent of
         # any real run journal on disk.
         self._approval = mock.patch.object(
@@ -82,7 +82,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             id="c1",
             title="Fix bug",
             project_name="clerk",
-            labels=[Label(id="1", title="agy"), Label(id="2", title="direct")],
+            labels=[Label(id="1", title="ai"), Label(id="2", title="direct")],
         )
         with (
             mock.patch.object(workspace, "discover_repos", return_value=self.repos),
@@ -101,7 +101,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             id="c2",
             title="Quick note about clerk",
             project_name="General",
-            labels=[Label(id="1", title="agy"), Label(id="2", title="plan-first"), Label(id="3", title="repo:clerk")],
+            labels=[Label(id="1", title="ai"), Label(id="2", title="plan-first"), Label(id="3", title="repo:clerk")],
         )
         with (
             mock.patch.object(workspace, "discover_repos", return_value=self.repos),
@@ -137,7 +137,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             self.assertEqual(bridge.resolve_workdir(task_inplace_on_repo)[0], "clerk")
 
     def test_missing_execution_mode_still_triggers_intake_with_board_hint(self):
-        task = Task(id="c5", title="New feature", project_name="clerk", labels=[Label(id="1", title="agy")])
+        task = Task(id="c5", title="New feature", project_name="clerk", labels=[Label(id="1", title="ai")])
         with (
             tempfile.TemporaryDirectory() as prompt_dir,
             mock.patch.object(workspace, "discover_repos", return_value=self.repos),
@@ -155,7 +155,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             self.assertIn("worktree", txt)
 
     def test_unknown_workspace_still_triggers_intake(self):
-        task = Task(id="c5b", title="New feature", project_name="", labels=[Label(id="1", title="agy")])
+        task = Task(id="c5b", title="New feature", project_name="", labels=[Label(id="1", title="ai")])
         with (
             mock.patch.object(workspace, "discover_repos", return_value=self.repos),
             mock.patch.object(workspace, "discover_workdirs", return_value=self.workdirs),
@@ -166,7 +166,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             self.assertTrue(bridge.needs_intake(task))
 
     def test_defaults_are_plan_first_and_orchestrated_without_labels(self):
-        task = Task(id="c6", title="New feature", project_name="clerk", labels=[Label(id="1", title="agy")])
+        task = Task(id="c6", title="New feature", project_name="clerk", labels=[Label(id="1", title="ai")])
         fake = _FakeBoard(task)
         with (
             mock.patch.object(workspace, "discover_repos", return_value=self.repos),
@@ -188,7 +188,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             id="c7",
             title="Quick fix",
             project_name="clerk",
-            labels=[Label(id="1", title="agy"), Label(id="2", title="just-do-it")],
+            labels=[Label(id="1", title="ai"), Label(id="2", title="just-do-it")],
         )
         fake = _FakeBoard(task)
         with (
@@ -214,7 +214,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             id="c8",
             title="Quick note",
             project_name="General",
-            labels=[Label(id="1", title="agy"), Label(id="2", title="just-do-it")],
+            labels=[Label(id="1", title="ai"), Label(id="2", title="just-do-it")],
         )
         fake = _FakeBoard(task)
         with (
@@ -240,7 +240,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             id="c9",
             title="Just code it",
             project_name="clerk",
-            labels=[Label(id="1", title="agy"), Label(id="2", title="direct")],
+            labels=[Label(id="1", title="ai"), Label(id="2", title="direct")],
         )
         fake = _FakeBoard(task)
         with (
@@ -257,10 +257,10 @@ class TestMultiBoardRouting(unittest.TestCase):
         self.assertNotIn("orchestrator", titles)
         # Historical mode labels are retained verbatim: nothing is auto-attached.
         self.assertIn("direct", titles)
-        self.assertIn("agy", titles)
+        self.assertIn("ai", titles)
 
     def test_comment_reply_just_do_it_does_not_override_mode(self):
-        task = Task(id="c10", title="Quick fix", project_name="clerk", labels=[Label(id="1", title="agy")])
+        task = Task(id="c10", title="Quick fix", project_name="clerk", labels=[Label(id="1", title="ai")])
         fake = _FakeBoard(task)
         with (
             mock.patch.object(workspace, "discover_repos", return_value=self.repos),
@@ -341,7 +341,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             title="Direct opt-out",
             project_name="clerk",
             labels=[
-                Label(id="1", title="agy"),
+                Label(id="1", title="ai"),
                 Label(id="2", title="plan-first"),
                 Label(id="3", title="direct"),
             ],
@@ -365,7 +365,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             id="c14",
             title="Direct setup",
             project_name="clerk",
-            labels=[Label(id="1", title="agy"), Label(id="2", title="direct")],
+            labels=[Label(id="1", title="ai"), Label(id="2", title="direct")],
         )
         fake = _FakeBoard(task)
         with (
@@ -397,7 +397,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             id="c15",
             title="Plan then implement",
             project_name="clerk",
-            labels=[Label(id="1", title="agy"), Label(id="2", title="plan-first")],
+            labels=[Label(id="1", title="ai"), Label(id="2", title="plan-first")],
         )
         fake = _FakeBoard(task)
         with (
@@ -416,7 +416,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             id="c16",
             title="Please implement",
             project_name="clerk",
-            labels=[Label(id="1", title="agy"), Label(id="2", title="plan-first")],
+            labels=[Label(id="1", title="ai"), Label(id="2", title="plan-first")],
         )
         fake = _FakeBoard(task)
         with (
@@ -435,7 +435,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             id="c17",
             title="Direct now",
             project_name="clerk",
-            labels=[Label(id="1", title="agy"), Label(id="2", title="plan-first")],
+            labels=[Label(id="1", title="ai"), Label(id="2", title="plan-first")],
         )
         fake = _FakeBoard(task)
         with (
@@ -464,7 +464,7 @@ class TestMultiBoardRouting(unittest.TestCase):
             id="c18",
             title="Direct swap",
             project_name="clerk",
-            labels=[Label(id="1", title="agy"), Label(id="2", title="plan-first")],
+            labels=[Label(id="1", title="ai"), Label(id="2", title="plan-first")],
         )
         fake = _FakeBoard(task)
         with (
@@ -551,7 +551,7 @@ class TestMultiRepoWorkdirWorktrees(unittest.TestCase):
                 mock.patch.object(runtime, "REPOS_ROOT", repos_root),
                 mock.patch.object(runtime, "TASKS_ROOT", tasks_root),
                 mock.patch.object(runtime, "EXPLICIT_REPOS", {}),
-                mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True),
+                mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
             ):
                 wds = workspace.discover_workdirs()
                 self.assertEqual([n for n, _ in wds["clerk"]], ["clerk"])

@@ -532,7 +532,8 @@ export function fmtTime(ts: string | null | undefined): string {
 }
 
 // Mirrors the board provider's SESSION_TAG_RE: a provider session footer is
-// only metadata when it sits at the very end of the description.
+// only metadata when it sits at the very end of the description. `agy` stays in
+// the alternation so legacy agy-era card footers are still stripped.
 const SESSION_TAG_RE =
   /\n*<!--\s*(?:agy|claude|opencode|kanban)-session:[A-Za-z0-9._-]+\s*-->\s*$/;
 

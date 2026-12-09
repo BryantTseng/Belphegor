@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,8 +49,8 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 #: Repo root (the directory that contains ``skills/``).
 _REPO_ROOT = Path(__file__).resolve().parent
 
-#: Reviewer prompt shared by every provider (agy markdown, OpenCode agent spec,
-#: Claude agent JSON).
+#: Reviewer prompt shared by every provider (OpenCode agent spec, Claude agent
+#: JSON).
 REVIEWER_INSTRUCTIONS = """\
 You are a read-only reviewer. You have no shell: you cannot run tests, builds,
 or lint, and you must never run tests, builds, lint, type-check, or any other
@@ -309,72 +308,8 @@ def opencode_config(
     return _add_skill_paths(cfg, paths)
 
 
-def _remove_child(path: Path) -> None:
-    try:
-        if path.is_symlink() or path.is_file():
-            path.unlink()
-        elif path.is_dir():
-            shutil.rmtree(path)
-    except OSError:
-        pass
-
-
 def reviewer_prompt() -> str:
     return REVIEWER_INSTRUCTIONS.strip() + "\n"
-
-
-def _reviewer_markdown() -> str:
-    description = "Independent read-only reviewer for diffs and test results"
-    return (
-        "---\n"
-        "name: reviewer\n"
-        f"description: {description}\n"
-        "---\n\n"
-        f"{reviewer_prompt()}"
-    )
-
-
-def materialize_agy(pack: SkillSet | None, cwd: Path) -> Path:
-    """Write ``cwd/.agents/{skills,agents}`` for the agy harness.
-
-    Skill directories are symlinked (copied on ``OSError``) so edits land in
-    the repo. Only bridge-owned children are refreshed; foreign entries in
-    ``.agents/`` are left untouched.
-
-    Every resolved core skill is materialised regardless of the run phase: agy
-    needs the files on disk to load a skill, and the phase pre-load only decides
-    which skill is already inlined in the prompt (so it is not advertised twice).
-    """
-    agents_root = Path(cwd) / ".agents"
-    skills_root = agents_root / "skills"
-    agents_dir = agents_root / "agents"
-    skills_root.mkdir(parents=True, exist_ok=True)
-    agents_dir.mkdir(parents=True, exist_ok=True)
-
-    skills = pack.skills if pack is not None else ()
-    owned_names = tuple(dict.fromkeys(CORE_SKILLS + pack.names())) if pack else CORE_SKILLS
-
-    # Refresh only entries this module owns; stale ones from a previous
-    # version are removed before the new links are created.
-    for name in owned_names:
-        if _valid_name(name):
-            _remove_child(skills_root / name)
-    _remove_child(agents_dir / "reviewer.md")
-
-    for skill in skills:
-        if not _valid_name(skill.name):
-            continue
-        target = skills_root / skill.name
-        try:
-            os.symlink(skill.path.resolve(), target, target_is_directory=True)
-        except OSError:
-            try:
-                shutil.copytree(skill.path, target)
-            except OSError:
-                pass
-
-    (agents_dir / "reviewer.md").write_text(_reviewer_markdown(), encoding="utf-8")
-    return agents_root
 
 
 #: One capability-map line per skill, kept short.
@@ -388,7 +323,6 @@ _CAPABILITY_LINES: dict[str, str] = {
 _PROVIDER_HINTS: dict[str, str] = {
     "opencode": "Use the `skill` tool to load a skill when a task matches.",
     "claude": "Use the `Skill` tool to load a skill when a task matches.",
-    "agy": "Use the matching skill from `.agents/skills` when a task matches.",
 }
 
 
@@ -471,7 +405,6 @@ __all__ = [
     "SkillSet",
     "describe",
     "enabled",
-    "materialize_agy",
     "opencode_config",
     "prompt_block",
     "resolve",

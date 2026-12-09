@@ -426,7 +426,7 @@ class BuiltinProviderTest(unittest.TestCase):
     def test_remove_labels_skips_synthesized_session_label(self) -> None:
         card = self._card()
         self.board.attach_session_label(
-            card["id"], "sess-1", "session:", "9e9e9e", provider="agy"
+            card["id"], "sess-1", "session:", "9e9e9e", provider="opencode"
         )
         task = self.board.get_task(card["id"])
         self.assertIn("session:sess-1", task.label_titles)
@@ -741,7 +741,7 @@ class BuiltinProviderTest(unittest.TestCase):
     def test_session_footer_round_trip_and_edit_preserves_tag(self) -> None:
         card = self._card("Session", description="Original body")
         self.board.attach_session_label(
-            card["id"], "sess-abc", "session:", "9e9e9e", provider="agy"
+            card["id"], "sess-abc", "session:", "9e9e9e", provider="opencode"
         )
 
         task = self.board.get_task(card["id"])
@@ -785,12 +785,12 @@ class BuiltinProviderTest(unittest.TestCase):
     def test_list_triggered_tasks_and_webhook(self) -> None:
         first = self._card("First")
         self._card("Second")
-        self.board.add_label(first["id"], "agy", "4f7cff")
+        self.board.add_label(first["id"], "ai", "4f7cff")
         self.board.add_label(first["id"], "bug", "ff0000")
 
-        triggered = self.board.list_triggered_tasks("agy")
+        triggered = self.board.list_triggered_tasks("ai")
         self.assertEqual([task.id for task in triggered], [first["id"]])
-        self.assertEqual(self.board.list_triggered_tasks("AGY")[0].id, first["id"])
+        self.assertEqual(self.board.list_triggered_tasks("AI")[0].id, first["id"])
         self.assertEqual(self.board.list_triggered_tasks("missing"), [])
 
         # Done cards stay discoverable for recovery/reconcile.
@@ -798,7 +798,7 @@ class BuiltinProviderTest(unittest.TestCase):
             self.board.move_card(first["id"], self.columns["Done"]["id"])
         )
         self.assertEqual(
-            [task.id for task in self.board.list_triggered_tasks("agy")],
+            [task.id for task in self.board.list_triggered_tasks("ai")],
             [first["id"]],
         )
 

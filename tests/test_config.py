@@ -183,7 +183,6 @@ class TestSchemaMapping(unittest.TestCase):
         self.assertEqual(schema.toml_key_for("BELPHEGOR_SKILLS"), "skills")
         self.assertEqual(schema.toml_section_for("BELPHEGOR_MAX_CONCURRENT"), "runtime")
         self.assertEqual(schema.toml_key_for("BELPHEGOR_MAX_CONCURRENT"), "max_concurrent")
-        self.assertEqual(schema.toml_key_for("BELPHEGOR_AGY_EFFORT"), "agy_effort")
         self.assertEqual(schema.toml_key_for("SSL_CERT_FILE"), "ssl_cert_file")
         self.assertEqual(
             schema.toml_section_for("BELPHEGOR_DEFAULT_BOARD_NAME"), "board"

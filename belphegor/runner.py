@@ -646,13 +646,6 @@ def _run_turn(
             # Bridge-created skill projections must never show up as dirty,
             # independent of which provider consumes them.
             workspace._ensure_git_exclude(cwd, ".agents/")
-            if runtime.AGENT.name == "agy" and skills_pack.enabled(runtime.ENV):
-                pack = skills_pack.resolve(runtime.ENV)
-                if pack is not None:
-                    try:
-                        skills_pack.materialize_agy(pack, cwd)
-                    except Exception:
-                        log.warning("task %s: skills materialisation failed", task_id, exc_info=True)
             try:
                 inbound_atts = runtime.BOARD.sync_attachments_in(
                     task_id, cwd / ATTACHMENTS_DIR_NAME, max_bytes=runtime.MAX_ATTACHMENT_BYTES
