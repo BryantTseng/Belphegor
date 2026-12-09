@@ -69,7 +69,10 @@ body[data-page="kanban"] #version-pill {
   /* Muted text follows the themed role so both schemes stay readable. */
   --muted: var(--md-on-surface-variant);
   --kb-live: var(--green);
-  --kb-idle: var(--yellow);
+  /* Idle is neutral (nothing pending), so it never reads as "needs action". */
+  --kb-idle: var(--muted);
+  /* Needs-action is amber, kept distinct from the neutral idle tone. */
+  --kb-needs: var(--yellow);
   /* Done/ok is green (complete), matching the green "finished" status tone. */
   --kb-done: var(--green);
 }
@@ -278,17 +281,17 @@ body[data-page="kanban"] #version-pill {
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 .kb-board-dot-needs {
-  background: var(--kb-idle);
+  background: var(--kb-needs);
 }
 .kb-board-count-needs {
-  color: var(--kb-idle);
+  color: var(--kb-needs);
   border-color: color-mix(in srgb, var(--yellow) 35%, transparent);
 }
 .kb-board-row-active .kb-board-dot-needs {
-  background: var(--kb-idle);
+  background: var(--kb-needs);
 }
 .kb-board-row-active .kb-board-count-needs {
-  color: var(--kb-idle);
+  color: var(--kb-needs);
   border-color: color-mix(in srgb, var(--yellow) 35%, transparent);
 }
 .kb-sidebar-link {
@@ -1467,7 +1470,7 @@ body[data-page="kanban"] #version-pill {
 /* Non-live terminal states. All static so a finished/interrupted run can never
  * be mistaken for the pulsing green live dot (only `.kb-dot-live` animates). */
 .kb-dot-needs {
-  background: var(--yellow);
+  background: var(--kb-needs);
 }
 .kb-dot-cancelled {
   background: var(--muted);
@@ -1700,6 +1703,9 @@ body[data-page="kanban"] #version-pill {
 }
 .kb-prop-status-idle {
   color: var(--kb-idle);
+}
+.kb-prop-status-needs {
+  color: var(--kb-needs);
 }
 .kb-prop-status-warn {
   color: var(--yellow);

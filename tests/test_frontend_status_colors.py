@@ -1,9 +1,10 @@
 """Guard the approved native /kanban status-tone colors.
 
-Live (running) is green with a pulse, idle is yellow, done is green. The
-hand-written stylesheet and the committed Vite bundle must agree, so the CSS
-assertions inspect whitespace-normalized rule bodies instead of raw text (the
-bundle is minified). Source assertions cover the React status mappings.
+Live (running) is green with a pulse, idle is neutral grey, needs-action is
+amber, done is green. The hand-written stylesheet and the committed Vite
+bundle must agree, so the CSS assertions inspect whitespace-normalized rule
+bodies instead of raw text (the bundle is minified). Source assertions cover
+the React status mappings.
 
 The palette is dual-scheme now: the console defines light ``--green`` /
 ``--yellow`` / ``--red`` and their dark counterparts, and board.css consumes
@@ -40,7 +41,7 @@ _DARK_RE = re.compile(
 
 # Token names plus the literal spellings minifiers may emit for them.
 GREEN_MARKERS = ("var(--green)", "var(--kb-live)", "var(--kb-done)", "63,185,80", "#3fb950")
-YELLOW_MARKERS = ("var(--yellow)", "var(--kb-idle)", "210,153,34", "#d29922")
+YELLOW_MARKERS = ("var(--yellow)", "var(--kb-needs)", "210,153,34", "#d29922")
 
 
 def _has_any(body: str, markers: tuple[str, ...]) -> bool:
@@ -99,7 +100,8 @@ class TestStatusToneColors(unittest.TestCase):
         for path, css in _css_sources():
             body = _require_body(css, ".kb-board", path)
             self.assertIn("--kb-live:var(--green)", body, f"{path.name} lost the live=green token")
-            self.assertIn("--kb-idle:var(--yellow)", body, f"{path.name} lost the idle=yellow token")
+            self.assertIn("--kb-idle:var(--muted)", body, f"{path.name} lost the idle=neutral token")
+            self.assertIn("--kb-needs:var(--yellow)", body, f"{path.name} lost the needs=amber token")
             self.assertIn("--kb-done:var(--green)", body, f"{path.name} lost the done=green token")
 
     def test_console_palette_defines_status_tokens_per_scheme(self) -> None:
@@ -120,12 +122,12 @@ class TestStatusToneColors(unittest.TestCase):
         self.assertNotIn("rgba(63, 185, 80", css, "green must be a token, not a literal")
         self.assertNotIn("rgba(210, 153, 34", css, "amber must be a token, not a literal")
 
-    def test_board_needs_indicator_uses_idle_tone(self) -> None:
+    def test_board_needs_indicator_uses_needs_tone(self) -> None:
         expectations = (
-            (".kb-board-dot-needs", "background:var(--kb-idle)"),
-            (".kb-board-row-active .kb-board-dot-needs", "background:var(--kb-idle)"),
-            (".kb-board-count-needs", "color:var(--kb-idle)"),
-            (".kb-board-row-active .kb-board-count-needs", "color:var(--kb-idle)"),
+            (".kb-board-dot-needs", "background:var(--kb-needs)"),
+            (".kb-board-row-active .kb-board-dot-needs", "background:var(--kb-needs)"),
+            (".kb-board-count-needs", "color:var(--kb-needs)"),
+            (".kb-board-row-active .kb-board-count-needs", "color:var(--kb-needs)"),
         )
         for path, css in _css_sources():
             for selector, expected in expectations:
@@ -145,7 +147,12 @@ class TestStatusToneColors(unittest.TestCase):
             self.assertIn(
                 "background:var(--kb-idle)",
                 _require_body(css, ".kb-dot-idle", path),
-                f"{path.name} idle dot is not yellow",
+                f"{path.name} idle dot is not neutral",
+            )
+            self.assertIn(
+                "background:var(--kb-needs)",
+                _require_body(css, ".kb-dot-needs", path),
+                f"{path.name} needs dot is not amber",
             )
 
     def test_property_status_tones(self) -> None:
@@ -153,6 +160,7 @@ class TestStatusToneColors(unittest.TestCase):
             (".kb-prop-status-live", "color:var(--kb-live)"),
             (".kb-prop-status-ok", "color:var(--kb-done)"),
             (".kb-prop-status-idle", "color:var(--kb-idle)"),
+            (".kb-prop-status-needs", "color:var(--kb-needs)"),
             (".kb-prop-status-warn", "color:var(--yellow)"),
         )
         for path, css in _css_sources():

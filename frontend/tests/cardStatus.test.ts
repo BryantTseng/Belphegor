@@ -190,6 +190,67 @@ test("everything settled reports Idle, never Running", () => {
   assert.deepEqual(status, { kind: null, title: "Idle", tone: "idle" });
 });
 
+test("a newest run that ended NEEDS_INPUT reports Needs input instead of Idle", () => {
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: null, last_run_status: "NEEDS_INPUT" }),
+      lastRunStatus: "NEEDS_INPUT",
+      runs: [makeRun("run-1", { status: "needs_input", ended_at: "2026-01-02T09:10:00Z" })],
+      nodes: [makeNode({ id: "agent-1", state: "done", ended_at: "2026-01-02T09:10:00Z" })],
+    }),
+    { kind: null, title: "Needs input", tone: "needs" },
+  );
+});
+
+test("a live run still wins over a NEEDS_INPUT last run status", () => {
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: null, last_run_status: "NEEDS_INPUT" }),
+      lastRunStatus: "NEEDS_INPUT",
+      runs: [makeRun("run-live", { kind: "plan", status: "running" })],
+    }),
+    { kind: "plan", title: "Planning", tone: "live" },
+  );
+  // The card's own live flag outranks it too.
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: "run", last_run_status: "NEEDS_INPUT" }),
+      lastRunStatus: "NEEDS_INPUT",
+    }),
+    { kind: "run", title: "Running", tone: "live" },
+  );
+});
+
+test("a queued card still wins over a NEEDS_INPUT last run status", () => {
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: "queued", last_run_status: "NEEDS_INPUT" }),
+      lastRunStatus: "NEEDS_INPUT",
+    }),
+    { kind: "queued", title: "Queued", tone: "queued" },
+  );
+});
+
+test("a done card stays Done even when the last run ended NEEDS_INPUT", () => {
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ done: true, active: null, last_run_status: "NEEDS_INPUT" }),
+      lastRunStatus: "NEEDS_INPUT",
+    }),
+    { kind: null, title: "Done", tone: "ok" },
+  );
+});
+
+test("a DONE last run status still resolves to Idle", () => {
+  assert.deepEqual(
+    resolveCardStatus({
+      card: makeCard({ active: null, last_run_status: "DONE" }),
+      lastRunStatus: "DONE",
+    }),
+    { kind: null, title: "Idle", tone: "idle" },
+  );
+});
+
 test("activeFlagLabel(null) returns Running, so the resolver must not call it with null", () => {
   // Documenting the trap: a naive `activeFlagLabel(card.active)` renders
   // "Running" for an idle card.

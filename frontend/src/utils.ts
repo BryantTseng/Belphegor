@@ -200,7 +200,7 @@ export function isNodeLive(node: ActivityNode): boolean {
 
 /** One resolved drawer status shared by the header pill, properties row and Details tab. */
 export type CardStatusKind = "run" | "plan" | "audit" | "queued" | null;
-export type CardStatusTone = "live" | "queued" | "ok" | "idle";
+export type CardStatusTone = "live" | "queued" | "ok" | "idle" | "needs";
 
 export interface CardStatus {
   kind: CardStatusKind;
@@ -252,6 +252,8 @@ export interface CardStatusInput {
   /** Card-query runs (queued marker) plus activity runs, when available. */
   runs?: ReadonlyArray<StatusRun>;
   nodes?: ReadonlyArray<ActivityNode>;
+  /** Newest journaled run status; a NEEDS_INPUT run asks for user input. */
+  lastRunStatus?: string | null;
 }
 
 /** Activity data the drawer may use for the status. */
@@ -283,14 +285,17 @@ export function statusActivityInput(
  * `done`, so a live run on a Done card still reads live), then a finished card,
  * then the fresh board flag, then live runs, then queued (the card/board flag or
  * a queued run), then live nodes. With nothing live, a queued card wins over
- * plain idle. `card.done` deliberately beats the board and activity fallbacks so
- * a finished card never inherits a stale live flag.
+ * plain idle. When everything is settled, a newest run that ended NEEDS_INPUT
+ * reports "Needs input" (`needs`); only an unrecognized/DONE history reads
+ * plain Idle. `card.done` deliberately beats the board, activity and needs
+ * fallbacks so a finished card never inherits a stale live flag.
  */
 export function resolveCardStatus({
   card,
   boardActive,
   runs,
   nodes,
+  lastRunStatus,
 }: CardStatusInput): CardStatus {
   // A run still going on a card already in Done must keep showing live.
   const direct = liveKind(card?.active ?? null);
@@ -317,6 +322,12 @@ export function resolveCardStatus({
     return { kind: "queued", title: "Queued", tone: "queued" };
   }
   if ((nodes ?? []).some(isNodeLive)) return liveStatus("run");
+
+  // Nothing is live or queued: a newest run that ended NEEDS_INPUT is still
+  // waiting on the user, so it must not be flattened into Idle.
+  if (NEEDS_RE.test((lastRunStatus ?? "").trim())) {
+    return { kind: null, title: "Needs input", tone: "needs" };
+  }
 
   return { kind: null, title: "Idle", tone: "idle" };
 }
