@@ -49,7 +49,9 @@ function nearest(hits: DropHit[]): DropHit | null {
 /**
  * Pure decision function (no DOM, unit-testable).
  *
- * - `pointer === null` (keyboard drag): nearest card, else nearest column.
+ * - `pointer === null` (keyboard drag): nearest droppable overall by corner
+ *   distance (dnd-kit `closestCorners` parity, so cards and lanes both stay
+ *   reachable).
  * - Pointer inside a column: a card under the pointer wins; else below the
  *   column's last card the column wins (append); else the nearest card in that
  *   column wins; an empty column wins.
@@ -62,7 +64,7 @@ export function pickDropHit(
   const cards = hits.filter((hit) => hit.kind === "card");
 
   if (!pointer) {
-    return nearest(cards) ?? nearest(hits.filter((hit) => hit.kind === "column"));
+    return nearest(hits);
   }
 
   const hoveredColumns = hits.filter((hit) => hit.kind === "column" && hit.underPointer);

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { pickDropHit } from "../src/dragCollision.ts";
+import { boardCollisionDetection, pickDropHit } from "../src/dragCollision.ts";
 import type { DropHit } from "../src/dragCollision.ts";
 
 function hit(init: Omit<DropHit, "underPointer"> & { underPointer?: boolean }): DropHit {
@@ -188,4 +188,89 @@ test("two columns under the pointer: nearest wins, ties break by id", () => {
     hit({ id: "col:a", kind: "column", listId: "a", top: 300, bottom: 900, distance: 30, underPointer: true }),
   ];
   assert.equal(pickDropHit(tied, { x: 420, y: 400 })?.id, "col:a");
+});
+
+/** Average distance between the corners of two rects, like dnd-kit closestCorners. */
+function cornerDistance(
+  a: { left: number; top: number; width: number; height: number },
+  b: { left: number; top: number; width: number; height: number },
+): number {
+  const corners = (rect: typeof a) => [
+    { x: rect.left, y: rect.top },
+    { x: rect.left + rect.width, y: rect.top },
+    { x: rect.left + rect.width, y: rect.top + rect.height },
+    { x: rect.left, y: rect.top + rect.height },
+  ];
+  const ac = corners(a);
+  const bc = corners(b);
+  const sum = ac.reduce(
+    (total, corner, index) => total + Math.hypot(corner.x - bc[index].x, corner.y - bc[index].y),
+    0,
+  );
+  return sum / ac.length;
+}
+
+test("boardCollisionDetection: pointer on an empty lane beats corner distance", () => {
+  const rect = (top: number, bottom: number, left: number, right: number) => ({
+    top,
+    bottom,
+    left,
+    right,
+    width: right - left,
+    height: bottom - top,
+  });
+  const rects = {
+    backlog: rect(120, 720, 0, 280),
+    todo: rect(120, 720, 300, 580),
+    "card-1": rect(140, 320, 8, 272),
+  };
+
+  const backlogContainer = {
+    id: "col:backlog",
+    data: { current: { type: "column", listId: "backlog" } },
+  };
+  const todoContainer = {
+    id: "col:todo",
+    data: { current: { type: "column", listId: "todo" } },
+  };
+  const cardContainer = {
+    id: "card-1",
+    data: { current: { type: "card", listId: "backlog" } },
+  };
+  const droppableContainers = [backlogContainer, todoContainer, cardContainer];
+  const droppableRects = new Map([
+    ["col:backlog", rects.backlog],
+    ["col:todo", rects.todo],
+    ["card-1", rects["card-1"]],
+  ]);
+  const collisionRect = rects["card-1"];
+  const args = {
+    active: { id: "card-1" },
+    collisionRect,
+    droppableContainers,
+    droppableRects,
+    pointerCoordinates: { x: 440, y: 150 },
+  };
+
+  // The plain corner metric prefers the dragged card / source side of the board.
+  const cornerDistances = [
+    ["col:backlog", cornerDistance(collisionRect, rects.backlog)],
+    ["col:todo", cornerDistance(collisionRect, rects.todo)],
+    ["card-1", cornerDistance(collisionRect, rects["card-1"])],
+  ] as const;
+  const cornerNearest = cornerDistances.reduce((best, entry) =>
+    entry[1] < best[1] ? entry : best,
+  )[0];
+  assert.notEqual(cornerNearest, "col:todo");
+
+  // The pointer-aware strategy still lands on the empty lane under the pointer,
+  // and returns the original Collision object (container identity preserved).
+  const collisions = boardCollisionDetection(args as never);
+  assert.ok(collisions.length > 0);
+  assert.equal(collisions[0].id, "col:todo");
+  assert.equal(collisions[0].data?.droppableContainer, todoContainer);
+
+  // Keyboard drags have no pointer: the strategy must still return a hit.
+  const keyboard = boardCollisionDetection({ ...args, pointerCoordinates: null } as never);
+  assert.ok(keyboard.length > 0);
 });
