@@ -80,8 +80,12 @@ $BELPHEGOR checklist <card_id> add "Build Docker image" --list "Implementation"
 $BELPHEGOR checklist <card_id> check "Build Docker image"
 $BELPHEGOR checklist <card_id> uncheck "Build Docker image"
 
-# Permanently delete a card: the row, its workspace/worktree, run journal, reports,
-# and attachment files are removed (session logs are kept; a live/audited card is refused)
+# Permanently delete a card through the same guard and full purge as the drawer's
+# Delete: the row, workspace/worktree, run journal, reports, verification receipt,
+# prompt extra and attachment files go (session logs are kept). A live/plan/audit or
+# claimed card is refused; a queued card is drained. The CLI sees journal-backed runs
+# but not the bridge's in-memory queue claim, so stop a just-queued card first when
+# the bridge is busy.
 $BELPHEGOR delete <card_id>
 ```
 

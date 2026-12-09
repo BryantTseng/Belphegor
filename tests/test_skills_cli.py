@@ -1,7 +1,8 @@
-"""Hermetic tests for the bundled skill CLI's ``create`` label behavior.
+"""Hermetic tests for the bundled skill CLI's ``create`` and ``delete`` behavior.
 
 The CLI is loaded by file path and driven against an in-memory fake board, so
-nothing touches the host's config, SQLite store, or repo discovery.
+nothing touches the host's config, SQLite store, repo discovery, state root, or
+task workspaces.
 """
 
 from __future__ import annotations
@@ -22,6 +23,11 @@ if str(ROOT) not in sys.path:
 
 CLI_PATH = ROOT / "skills" / "belphegor" / "scripts" / "belphegor.py"
 RETIRED_LABELS = frozenset({"plan-first", "orchestrator", "worktree", "scratch", "direct"})
+
+# ``belphegor.runtime`` reads the webhook secret at import time; tests never use it.
+os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
+
+from belphegor import jobs, kanban, liveness, runtime  # noqa: E402
 
 
 def _load_cli_module():
@@ -187,62 +193,114 @@ class SkillCliCreateLabelsTest(unittest.TestCase):
 
 
 class SkillCliDeleteTest(unittest.TestCase):
-    def _run(self, board: _FakeBoard) -> tuple[str, str]:
-        module = _load_cli_module()
+    """``delete`` goes through ``belphegor.kanban.delete_card``, not the provider.
+
+    The service's guards, queue operations and artifact purge are patched so the
+    test stays hermetic (no host state root, journal or task workspace touched)
+    while still exercising the real dispatch, error mapping and success message.
+    """
+
+    def setUp(self) -> None:
+        self.module = _load_cli_module()
+        previous_board = runtime.BOARD
+        self.addCleanup(setattr, runtime, "BOARD", previous_board)
+        self.exit_error: SystemExit | None = None
+
+    def _run(
+        self, board: _FakeBoard, *, active_kind: str | None = None
+    ) -> tuple[str, str]:
         client = _FakeClient(board)
         stdout, stderr = io.StringIO(), io.StringIO()
-        with (
-            mock.patch.object(module, "BoardClient", lambda: client),
-            mock.patch.object(sys, "argv", ["belphegor.py", "delete", "c1"]),
-            contextlib.redirect_stdout(stdout),
-            contextlib.redirect_stderr(stderr),
-        ):
-            module.main()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(
+                mock.patch.object(self.module, "BoardClient", lambda: client)
+            )
+            stack.enter_context(
+                mock.patch.object(sys, "argv", ["belphegor.py", "delete", "c1"])
+            )
+            stack.enter_context(
+                mock.patch.object(liveness, "active_kind", return_value=active_kind)
+            )
+            stack.enter_context(
+                mock.patch.object(jobs, "has_claimed", return_value=False)
+            )
+            stack.enter_context(
+                mock.patch.object(runtime, "has_procs", return_value=False)
+            )
+            stack.enter_context(mock.patch.object(jobs, "cancel_queued"))
+            stack.enter_context(mock.patch.object(runtime, "take_steer"))
+            stack.enter_context(mock.patch.object(runtime, "clear_cancel"))
+            stack.enter_context(mock.patch.object(kanban, "invalidate"))
+            self.purge = stack.enter_context(
+                mock.patch.object(kanban, "_purge_card_artifacts")
+            )
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                try:
+                    self.module.main()
+                except SystemExit as exc:
+                    self.exit_error = exc
         return stdout.getvalue(), stderr.getvalue()
 
-    def test_delete_card_prints_success(self) -> None:
+    def test_delete_card_runs_the_guarded_service_and_purges(self) -> None:
         board = _DeleteBoard(result=True)
 
         out, _stderr = self._run(board)
 
+        self.assertIsNone(self.exit_error)
+        self.assertIs(runtime.BOARD, board)
         self.assertEqual(board.deleted, ["c1"])
+        self.purge.assert_called_once_with("c1")
         self.assertIn("Deleted card c1", out)
 
-    def test_missing_card_exits_non_zero(self) -> None:
+    def test_missing_card_exits_non_zero_without_purging(self) -> None:
         board = _DeleteBoard(result=False)
 
-        with self.assertRaises(SystemExit) as ctx:
-            self._run(board)
+        self._run(board)
 
-        self.assertNotEqual(ctx.exception.code, 0)
-        self.assertIn("not found", str(ctx.exception))
+        assert self.exit_error is not None
+        self.assertNotEqual(self.exit_error.code, 0)
+        self.assertIn("not found", str(self.exit_error))
         self.assertEqual(board.deleted, ["c1"])
+        self.purge.assert_not_called()
+
+    def test_busy_card_is_refused_before_deleting(self) -> None:
+        board = _DeleteBoard(result=True)
+
+        self._run(board, active_kind="run")
+
+        assert self.exit_error is not None
+        self.assertNotEqual(self.exit_error.code, 0)
+        self.assertIn("stop the running turn", str(self.exit_error))
+        self.assertEqual(board.deleted, [])
+        self.purge.assert_not_called()
+
+    def test_audited_card_is_refused_before_deleting(self) -> None:
+        board = _DeleteBoard(result=True)
+
+        self._run(board, active_kind="audit")
+
+        assert self.exit_error is not None
+        self.assertIn("audit is running", str(self.exit_error))
+        self.assertEqual(board.deleted, [])
+        self.purge.assert_not_called()
 
     def test_board_without_delete_support_explains_itself(self) -> None:
-        with self.assertRaises(SystemExit) as ctx:
-            self._run(_FakeBoard())
+        self._run(_FakeBoard())
 
-        self.assertNotEqual(ctx.exception.code, 0)
-        self.assertIn("not supported", str(ctx.exception))
+        assert self.exit_error is not None
+        self.assertNotEqual(self.exit_error.code, 0)
+        self.assertIn("does not support", str(self.exit_error))
+        self.assertNotIn("not found", str(self.exit_error))
 
-    def test_not_implemented_delete_falls_back_to_legacy_method(self) -> None:
-        class _LegacyBoard(_DeleteBoard):
-            def __init__(self) -> None:
-                super().__init__(result=True)
-                self.legacy_deleted: list[str] = []
+    def test_provider_default_not_implemented_maps_to_unsupported(self) -> None:
+        board = _DeleteBoard(error=NotImplementedError("base provider"))
 
-            def delete_card(self, card_id: str) -> bool:
-                raise NotImplementedError
+        self._run(board)
 
-            def delete_task(self, card_id: str) -> bool:
-                self.legacy_deleted.append(card_id)
-                return True
-
-        board = _LegacyBoard()
-        out, _stderr = self._run(board)
-
-        self.assertEqual(board.legacy_deleted, ["c1"])
-        self.assertIn("Deleted card c1", out)
+        assert self.exit_error is not None
+        self.assertIn("does not support deleting cards", str(self.exit_error))
+        self.assertEqual(board.deleted, ["c1"])
+        self.purge.assert_not_called()
 
 
 if __name__ == "__main__":
