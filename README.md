@@ -104,7 +104,7 @@ Comments render newest first. The composer supports **Attach**, paste, and drag-
 | `opencode` *(default)* | Host `opencode` | `[models] opencode` fallback list, `opencode_agent`, `opencode_bin`, `opencode_config`. |
 | `claude` | Docker container + OAuth proxy, or host CLI | `[containers] claude_mode = "docker" \| "host"`, list `[models] claude`. |
 
-Select one with `[runtime] agent_provider` and restart. Provider model lists are tried in order. `[models] worker` is the model for built-in `general`/`explore` subagents; `[models] reviewer` is the read-only reviewer (blank falls back to the worker/parent model); `[models] orchestrator` and `[models] auditor` override those roles.
+Select one with `[runtime] agent_provider` and restart. Upgrading from a config that still sets `agent_provider = "agy"`: change it to `opencode` or `claude`, because the bridge refuses to start with the removed provider. Stale `agy_*` / `[models] agy*` keys are ignored. Provider model lists are tried in order. `[models] worker` is the model for built-in `general`/`explore` subagents; `[models] reviewer` is the read-only reviewer (blank falls back to the worker/parent model); `[models] orchestrator` and `[models] auditor` override those roles.
 
 Agents get no credentials by default. They request them with `ACCESS_REQUEST: <items>`; the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served at `/access`. Approving attaches `access:<item>` for the run (`aws-elevated:*` is removed after one run). When a repo run finishes DONE with unpushed commits and no PR, the bridge automatically posts the `gh` access request with the same Approve/Deny links, at most one automatic request per card; approving resumes the run so the next turn pushes the branch and opens the PR. Only tools enabled in `[tools] enabled` (or every available tool when empty) are offered; each tool is one module under `tools/`: `gh`, `azure`, and `aws` (`aws`, `aws-elevated`).
 
@@ -148,7 +148,7 @@ This uses your local `claude` login in the task directory and strips bridge secr
 
 ## Core skills
 
-The core pack ships in-tree under `skills/`: `belphegor`, `kb-investigation`, `kb-verification`, and `kb-diagram`. `BELPHEGOR_SKILLS` is the single switch (`[skills] skills`); `"off"` disables projection for a bare run. With skills on, the bridge preloads by phase: planning pulls in `kb-investigation`, implement/review pulls in `kb-verification`. The pack is projected per provider — OpenCode gets skill paths in its task config, and Claude mounts the skills directory. Prompts carry a provenance footer naming the skills used, and architecture/flow work defaults to diagrams. Check `GET /api/skills/status` for the active state.
+The core pack ships in-tree under `skills/`: `belphegor`, `kb-investigation`, `kb-verification`, and `kb-diagram`. `BELPHEGOR_SKILLS` is the single switch (`[skills] skills`); `"off"` disables projection for a bare run. With skills on, the bridge preloads by phase: planning pulls in `kb-investigation`, implement/review pulls in `kb-verification`. The pack is projected per provider — OpenCode gets skill paths in its task config, and Claude mounts the skills directory in container mode. Prompts carry a provenance footer naming the skills used, and architecture/flow work defaults to diagrams. Check `GET /api/skills/status` for the active state.
 
 ## Versioning
 
