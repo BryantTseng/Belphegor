@@ -195,10 +195,38 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn(
             "integrator is the only child allowed to edit reserved files and commit", text
         )
+        self.assertIn("runs the full relevant test suite once", text)
+        self.assertIn("re-runs only the **affected** checks", text)
+        self.assertIn("re-runs the full suite only when the tree changed materially", text)
+        self.assertIn("machine-readable line", text)
+        self.assertIn("VERIFICATION:", text)
+        self.assertIn('{"checks": [["pytest -q", "142 passed, 0 failed"]', text)
+        self.assertIn("max ~12 checks", text)
+        self.assertIn("bridge stamps and validates the tree sha itself", text)
+        self.assertIn("never invent a tree hash", text)
         self.assertIn("Reviewer aggregation gate", text)
         self.assertIn("one-line verdict per workstream", text)
+        self.assertIn("`VERIFICATION:` receipt (not raw logs)", text)
+        # The reviewer cannot compute the tree sha (no shell), so the diff it is
+        # handed must be labelled with the receipt's sha by the orchestrator.
+        self.assertIn("under a header that names that same receipt's short tree", text)
+        self.assertIn("## Diff for tree <tree-sha>", text)
+        self.assertIn("read-only with no shell", text)
+        self.assertIn("must never run tests/build/lint", text)
+        self.assertIn("fails closed", text)
+        self.assertIn("the receipt is absent", text)
+        self.assertIn("a claimed check has no command", text)
+        self.assertIn("tree sha does not match the diff", text)
         self.assertIn("at most two fix rounds", text)
         self.assertIn("you still do not edit code yourself", text)
+        self.assertIn("working tree hash is unchanged", text)
+        self.assertIn("injected receipt", text)
+        self.assertIn("marked clean is valid evidence", text)
+        self.assertIn("do not re-run a check whose command and inputs are unchanged", text)
+        # A dirty/provisional receipt must not be treated as valid evidence:
+        # the reviewer fails closed on it and checks have to be re-run.
+        self.assertIn("dirty or provisional receipt is not valid evidence", text)
+        self.assertIn("re-run the affected checks", text)
         self.assertEqual(unit.placeholders, ("subagent_hint",))
 
     def test_orchestrator_prompt_always_plans_and_blocks_instead_of_editing(self):

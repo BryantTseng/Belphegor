@@ -393,6 +393,16 @@ class TestClaudeSkillsProjection(unittest.TestCase):
             spec = json.loads(agent._agents_json())
         self.assertEqual(list(spec), ["reviewer"])
         self.assertEqual(spec["reviewer"]["model"], "sonnet")
+        # Claude imports the shared contract, so its prompt must match exactly.
+        self.assertEqual(
+            spec["reviewer"]["prompt"], skills_pack.REVIEWER_INSTRUCTIONS.strip()
+        )
+        prompt = spec["reviewer"]["prompt"]
+        self.assertIn("no shell", prompt.lower())
+        self.assertIn("never run", prompt.lower())
+        self.assertIn("fails closed", prompt.lower())
+        self.assertNotIn("git status --porcelain", prompt)
+        self.assertEqual(spec["reviewer"]["tools"], ["Read", "Grep", "Glob"])
 
 
 class TestClaudeLiveStreaming(unittest.TestCase):
