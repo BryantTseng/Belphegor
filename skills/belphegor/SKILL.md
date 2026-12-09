@@ -80,7 +80,8 @@ $BELPHEGOR checklist <card_id> add "Build Docker image" --list "Implementation"
 $BELPHEGOR checklist <card_id> check "Build Docker image"
 $BELPHEGOR checklist <card_id> uncheck "Build Docker image"
 
-# Delete a card (the built-in provider reports a clear error; use the /kanban UI)
+# Permanently delete a card: the row, its workspace/worktree, run journal, reports,
+# and attachment files are removed (session logs are kept; a live/audited card is refused)
 $BELPHEGOR delete <card_id>
 ```
 

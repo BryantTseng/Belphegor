@@ -47,6 +47,11 @@ the bridge's own `/api/kanban/*` endpoints. Build output is committed to
 The card drawer opens saved agent reports in a native left slide-over panel backed by
 `/api/kanban/report`, and report links inside comments open that panel instead of navigating
 away.
+Card deletion is `POST /api/kanban/delete` (`{card_id}`): the drawer's **Delete** action asks for
+confirmation, then hard-deletes the row plus its comments/labels/checklists/attachments and purges
+the card's workspace/worktree, run journal, reports, verification receipt, and prompt extra
+(session logs are kept). The route is guarded: `409` while a run/plan/audit is live or claimed
+(queued runs are drained), `404` for a missing card, and `400` for an invalid id.
 
 ### Stopping or Interrupting a Running Card
 

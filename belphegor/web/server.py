@@ -1024,6 +1024,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(500, {"error": "PR sync failed"})
         if path in (
             "/api/kanban/cards",
+            "/api/kanban/delete",
             "/api/kanban/edit",
             "/api/kanban/labels",
             "/api/kanban/move",
@@ -1079,6 +1080,18 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(result, dict):
                         result = {}
                     return self._send_json(200, {"ok": True, **result})
+                elif path == "/api/kanban/delete":
+                    card_id = str(data.get("card_id") or "").strip()
+                    if not card_id:
+                        raise ValueError("card_id is required")
+                    try:
+                        result = kanban.delete_card(card_id)
+                    except kanban.CardBusy as exc:
+                        return self._send_json(409, {"error": str(exc)})
+                    except KeyError:
+                        return self._send_json(
+                            404, {"error": f"card {card_id} not found"}
+                        )
                 elif path == "/api/kanban/labels":
                     card_id = str(data.get("card_id") or "").strip()
                     action = str(data.get("action") or "add").strip().lower()

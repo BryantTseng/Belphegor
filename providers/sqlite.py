@@ -1012,6 +1012,35 @@ class BuiltinBoard(BoardProvider):
                 (str(comment_id or ""), str(task_id or "")),
             )
 
+    def delete_card(self, task_id: str) -> bool:
+        """Delete a card together with its rows and attachment files.
+
+        Card labels, comments, checklists and attachment rows go away through
+        the schema's ``ON DELETE CASCADE``. Attachment files are collected
+        inside the same transaction (before the row disappears) and unlinked
+        only after it commits, so a failed delete never loses file bytes.
+        Returns ``False`` when the card does not exist.
+        """
+        tid = str(task_id or "").strip()
+        if not tid:
+            raise ValueError("invalid card id")
+        with self._write() as conn:
+            rows = conn.execute(
+                """
+                SELECT storage_path FROM attachments
+                WHERE card_id = ? AND storage_path != ''
+                """,
+                (tid,),
+            ).fetchall()
+            storage_paths = [str(row["storage_path"] or "") for row in rows]
+            cursor = conn.execute("DELETE FROM cards WHERE id = ?", (tid,))
+            deleted = cursor.rowcount > 0
+        if not deleted:
+            return False
+        for storage_path in storage_paths:
+            self._unlink_attachment_file(storage_path)
+        return True
+
     def publish(self, task_id: str, placeholder_id: str, md_text: str) -> None:
         """Replace the placeholder comment body, keeping its id stable."""
         tid = str(task_id or "").strip()
@@ -1399,6 +1428,40 @@ class BuiltinBoard(BoardProvider):
     def _attachment_path(self, storage_path: str) -> Path:
         path = Path(storage_path or "")
         return path if path.is_absolute() else self.attachments_dir / path
+
+    def _unlink_attachment_file(self, storage_path: str) -> None:
+        """Delete one stored attachment file, refusing paths outside the store.
+
+        A missing file is fine (already cleaned up or never written); any other
+        ``OSError`` is logged at warning level so a delete never fails on it.
+        Empty values and paths that resolve outside ``attachments_dir`` are
+        skipped so a malformed row cannot remove an unrelated file.
+        """
+        raw = str(storage_path or "").strip()
+        if not raw:
+            return
+        try:
+            base = self.attachments_dir.resolve()
+            path = self._attachment_path(raw).resolve()
+        except (OSError, ValueError):
+            log.warning("attachment cleanup: could not resolve %r", raw, exc_info=True)
+            return
+        if path == base or base not in path.parents:
+            log.warning("attachment cleanup: refusing path outside %s: %s", base, path)
+            return
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return
+        except OSError:
+            log.warning("attachment cleanup: could not remove %s", path, exc_info=True)
+            return
+        try:
+            # Per-attachment prefix dirs usually hold siblings; rmdir is a no-op
+            # (ENOTEMPTY) unless this attachment was the last one in it.
+            path.parent.rmdir()
+        except OSError:
+            pass
 
     def _attachment_ui_url(self, attachment_id: str) -> str:
         return (

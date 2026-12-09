@@ -39,6 +39,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import stat
 import subprocess
@@ -58,6 +59,8 @@ _UNTRACKED_FILE_LIMIT = 5000
 _SAFE_TASK_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
 )
+
+log = logging.getLogger("bridge.verification")
 
 
 def _one_line(text: str) -> str:
@@ -504,6 +507,25 @@ def load(
     if info is None or info[0] != tree:
         return None
     return Receipt(tree=tree, checks=checks, at=at, clean=clean)
+
+
+def clear(root: Path, task_id: str) -> bool:
+    """Remove the stored receipt for ``task_id`` from ``root``.
+
+    Returns ``True`` when a receipt file was removed and ``False`` when there
+    was nothing to remove.  Best effort: a missing file is ignored and any
+    other ``OSError`` is logged instead of raised, so card cleanup can call
+    this unconditionally.
+    """
+    path = Path(root) / _receipt_filename(str(task_id or ""))
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        log.warning("verification: could not remove receipt %s", path, exc_info=True)
+        return False
+    return True
 
 
 def prompt_block(receipt: Receipt | None) -> str:

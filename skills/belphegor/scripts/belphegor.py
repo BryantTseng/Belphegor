@@ -415,14 +415,19 @@ def cmd_label(client: BoardClient, args) -> None:
 def cmd_delete(client: BoardClient, args) -> None:
     for method_name in ("delete_card", "delete_task"):
         method = getattr(client.board, method_name, None)
-        if callable(method):
-            method(args.card_id)
+        if not callable(method):
+            continue
+        try:
+            deleted = method(args.card_id)
+        except NotImplementedError:
+            # A provider may expose the attribute but not implement it yet.
+            continue
+        if deleted is False:
+            raise SystemExit(f"Card {args.card_id} not found")
+        if deleted:
             print(f"Deleted card {args.card_id}")
-            return
-    raise SystemExit(
-        "Deleting cards is not supported by the built-in board provider; "
-        "delete the card from the /kanban board instead."
-    )
+        return
+    raise SystemExit("Deleting cards is not supported by this board provider.")
 
 
 def _find_checklist(checklists: list[dict], name_or_id: str) -> dict | None:
@@ -616,7 +621,10 @@ def main() -> None:
         "--done", action="store_true", help="Mark newly added item completed"
     )
 
-    p_delete = sub.add_parser("delete", help="Delete a card")
+    p_delete = sub.add_parser(
+        "delete",
+        help="Permanently delete a card, its workspace, journal, reports and files",
+    )
     p_delete.add_argument("card_id")
 
     args = parser.parse_args()

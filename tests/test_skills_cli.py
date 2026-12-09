@@ -65,6 +65,22 @@ class _FakeBoard:
         return [title for _card_id, title, _color in self.attached]
 
 
+class _DeleteBoard(_FakeBoard):
+    """Board fake with a configurable ``delete_card`` result or failure."""
+
+    def __init__(self, result: bool = True, error: Exception | None = None) -> None:
+        super().__init__()
+        self.result = result
+        self.error = error
+        self.deleted: list[str] = []
+
+    def delete_card(self, card_id: str) -> bool:
+        self.deleted.append(card_id)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
 class _FakeClient:
     """Stand-in for the CLI's ``BoardClient`` wrapper."""
 
@@ -168,6 +184,65 @@ class SkillCliCreateLabelsTest(unittest.TestCase):
                 self.board.attached.clear()
                 self._create("Feature", *argv)
                 self.assertFalse(set(self.board.titles) & RETIRED_LABELS)
+
+
+class SkillCliDeleteTest(unittest.TestCase):
+    def _run(self, board: _FakeBoard) -> tuple[str, str]:
+        module = _load_cli_module()
+        client = _FakeClient(board)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(module, "BoardClient", lambda: client),
+            mock.patch.object(sys, "argv", ["belphegor.py", "delete", "c1"]),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            module.main()
+        return stdout.getvalue(), stderr.getvalue()
+
+    def test_delete_card_prints_success(self) -> None:
+        board = _DeleteBoard(result=True)
+
+        out, _stderr = self._run(board)
+
+        self.assertEqual(board.deleted, ["c1"])
+        self.assertIn("Deleted card c1", out)
+
+    def test_missing_card_exits_non_zero(self) -> None:
+        board = _DeleteBoard(result=False)
+
+        with self.assertRaises(SystemExit) as ctx:
+            self._run(board)
+
+        self.assertNotEqual(ctx.exception.code, 0)
+        self.assertIn("not found", str(ctx.exception))
+        self.assertEqual(board.deleted, ["c1"])
+
+    def test_board_without_delete_support_explains_itself(self) -> None:
+        with self.assertRaises(SystemExit) as ctx:
+            self._run(_FakeBoard())
+
+        self.assertNotEqual(ctx.exception.code, 0)
+        self.assertIn("not supported", str(ctx.exception))
+
+    def test_not_implemented_delete_falls_back_to_legacy_method(self) -> None:
+        class _LegacyBoard(_DeleteBoard):
+            def __init__(self) -> None:
+                super().__init__(result=True)
+                self.legacy_deleted: list[str] = []
+
+            def delete_card(self, card_id: str) -> bool:
+                raise NotImplementedError
+
+            def delete_task(self, card_id: str) -> bool:
+                self.legacy_deleted.append(card_id)
+                return True
+
+        board = _LegacyBoard()
+        out, _stderr = self._run(board)
+
+        self.assertEqual(board.legacy_deleted, ["c1"])
+        self.assertIn("Deleted card c1", out)
 
 
 if __name__ == "__main__":

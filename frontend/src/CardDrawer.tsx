@@ -7,6 +7,7 @@ import type {
   ActiveRun,
   ActivityNode,
   BoardColumn,
+  Card,
   CardComment,
   CardDetail,
   CardLabel,
@@ -17,6 +18,7 @@ import type {
 import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
 import { AgentGraph } from "./AgentGraph";
+import { canDeleteCard } from "./cardDelete";
 import { ReportPanel } from "./components/ReportPanel";
 import { UploadChips } from "./components/UploadChips";
 import { reportBadgeState } from "./reportBadge";
@@ -146,6 +148,8 @@ interface Props {
   editPending: boolean;
   onAudit: (cardId: string) => Promise<unknown>;
   auditPending: boolean;
+  /** Ask the board page to open the delete confirmation for this card. */
+  onRequestDelete: (card: Card) => void;
   notify: (text: string, error?: boolean) => void;
 }
 
@@ -172,6 +176,7 @@ export function CardDrawer({
   editPending,
   onAudit,
   auditPending,
+  onRequestDelete,
   notify,
 }: Props) {
   const [tab, setTab] = useState<Tab>(DEFAULT_TAB);
@@ -524,6 +529,14 @@ export function CardDrawer({
   const previewBadge = previewNode ? runBadgeForNode(runBadges, previewNode) : null;
   // Stop/Interrupt only while a turn is actually live (not queued, not idle).
   const interruptible = canInterrupt(status);
+  // Deleting is refused while a turn runs or an audit is in flight; explain the
+  // exact reason in the disabled button's tooltip.
+  const deleteDisabledReason =
+    status.kind === "audit"
+      ? "Wait for the audit to finish"
+      : status.tone === "live"
+        ? "Stop the running turn first"
+        : null;
   const wide = tab === "agents" && agentView === "graph";
 
   return (
@@ -598,6 +611,18 @@ export function CardDrawer({
               title="Stop the running turn and move the card to Need Action"
             >
               ⏹ Stop
+            </button>
+          ) : null}
+          {card ? (
+            <button
+              type="button"
+              className="kb-btn kb-btn-sm kb-btn-danger"
+              onClick={() => onRequestDelete(card)}
+              disabled={!canDeleteCard(status)}
+              aria-label="Delete card"
+              title={deleteDisabledReason ?? "Delete this card permanently"}
+            >
+              Delete
             </button>
           ) : null}
           <button

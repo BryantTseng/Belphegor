@@ -285,6 +285,15 @@ class BoardProvider(ABC):
     def delete_comment(self, task_id: str, comment_id: str) -> None:
         """Delete a comment (best-effort)."""
 
+    def delete_card(self, task_id: str) -> bool:
+        """Delete a card and its board-side children; return False when absent.
+
+        Backends that cannot delete cards keep this default, which raises
+        ``NotImplementedError`` so the service and the bundled CLI can report a
+        clear unsupported-provider error instead of pretending the card is gone.
+        """
+        raise NotImplementedError(f"{self.name} does not support deleting cards")
+
     @abstractmethod
     def publish(self, task_id: str, placeholder_id: str, md_text: str) -> None:
         """Replace a placeholder comment with final text, falling back safely if edit fails."""

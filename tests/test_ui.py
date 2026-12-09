@@ -56,6 +56,7 @@ from ui_backend import (  # noqa: E402
     update_config_file,
     validate_settings_updates,
 )
+from ui_backend.tasks import task_dir_names_for_card  # noqa: E402
 
 
 def write_toml(path: Path, flat: dict[str, str]) -> None:
@@ -871,6 +872,22 @@ class TestUiTaskDirs(unittest.TestCase):
             root.mkdir()
             with self.assertRaises(FileNotFoundError):
                 delete_task_dir(root, "task-does-not-exist")
+
+    def test_task_dir_names_for_card_matches_only_card_workspaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tasks"
+            owned = ("task-9-xyz", "clerk-task-9-fix", "task-9")
+            lookalikes = ("task-90-other", "task-9x-other", "task-19-other")
+            for name in (*owned, *lookalikes):
+                (root / name).mkdir(parents=True)
+            (root / "task-9-file").write_text("not a dir", encoding="utf-8")
+
+            self.assertEqual(task_dir_names_for_card(root, "9"), sorted(owned))
+            self.assertEqual(task_dir_names_for_card(root, "90"), ["task-90-other"])
+            self.assertEqual(task_dir_names_for_card(root, "missing"), [])
+            self.assertEqual(task_dir_names_for_card(root, ""), [])
+            self.assertEqual(task_dir_names_for_card(root, "../9"), [])
+            self.assertEqual(task_dir_names_for_card(root / "absent", "9"), [])
 
     def test_delete_all_task_dirs_keeps_root(self):
         with tempfile.TemporaryDirectory() as tmp:

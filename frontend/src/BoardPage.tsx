@@ -14,7 +14,9 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import {
   addCardLabel,
   addComment,
+  ApiError,
   createCard,
+  deleteCard,
   getBoard,
   getBoards,
   interruptRun,
@@ -30,6 +32,7 @@ import type { BoardData, BoardViewMode, Card, CardResponse } from "./types";
 import { BoardColumn } from "./components/BoardColumn";
 import { CardTileView } from "./components/CardTile";
 import { CommandPalette } from "./components/CommandPalette";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ListView } from "./components/ListView";
 import { NewCardModal } from "./components/NewCardModal";
 import { Sidebar } from "./components/Sidebar";
@@ -37,6 +40,7 @@ import { TopBar } from "./components/TopBar";
 import { EmptyState, ErrorNotice, Skeleton } from "./components/Shared";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { CardDrawer } from "./CardDrawer";
+import { deleteCardPrompt } from "./cardDelete";
 import { nextBuildState } from "./buildWatch";
 import {
   isDoneColumn,
@@ -153,6 +157,7 @@ export function BoardPage() {
   const dragSnapshotRef: MutableRefObject<BoardData | null> = useRef<BoardData | null>(null);
   const [newCard, setNewCard] = useState<{ open: boolean; listId?: string }>({ open: false });
   const [newCardError, setNewCardError] = useState<unknown>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Card | null>(null);
   const [createUploading, setCreateUploading] = useState(false);
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
   // Manual refresh only: never derived from isFetching, so background polling
@@ -481,6 +486,53 @@ export function BoardPage() {
     },
   });
 
+  /**
+   * Drop every cached trace of a deleted card and refresh the board. An
+   * already-absent card (404) ends in exactly the same state, so both paths
+   * share this cleanup.
+   */
+  const finishDelete = (cardId: string) => {
+    suppress(cardId);
+    queryClient.removeQueries({ queryKey: queryKeys.card(cardId) });
+    queryClient.removeQueries({ queryKey: queryKeys.activity(cardId) });
+    queryClient.removeQueries({ queryKey: queryKeys.reportSummary(cardId) });
+    // Report payloads are keyed ["kanban", "report", cardId, commentId]; the
+    // summary key occupies its own slot, so this predicate only hits details.
+    queryClient.removeQueries({
+      predicate: (query) =>
+        query.queryKey.length >= 3 &&
+        query.queryKey[0] === "kanban" &&
+        query.queryKey[1] === "report" &&
+        query.queryKey[2] === cardId,
+    });
+    if (effectiveBoardId) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+    }
+    void queryClient.invalidateQueries({ queryKey: queryKeys.boards });
+    setCardHash(null);
+    notify("Card deleted");
+    setDeleteTarget(null);
+  };
+
+  const deleteMutation = useMutation({
+    mutationFn: deleteCard,
+    onSuccess: (_data, cardId) => finishDelete(cardId),
+    onError: (error, cardId) => {
+      // A card that is already gone is a success from the user's point of view.
+      if (error instanceof ApiError && error.status === 404) {
+        finishDelete(cardId);
+        return;
+      }
+      // Keep the dialog open so the failure stays attached to the action.
+      notify(error instanceof Error ? error.message : "Delete failed", true);
+    },
+  });
+
+  const closeDeleteDialog = () => {
+    setDeleteTarget(null);
+    deleteMutation.reset();
+  };
+
   const uploadMutation = useMutation({
     mutationFn: ({ cardId, file }: { cardId: string; file: File }) => uploadAttachment(cardId, file),
     onSuccess: (_data, vars) => {
@@ -727,6 +779,9 @@ export function BoardPage() {
   };
 
   const showUpdateBanner = !!staleBuildId && staleBuildId !== dismissedBuildId;
+
+  // Copy for the delete confirmation tracks whichever card was requested.
+  const deletePrompt = deleteCardPrompt(deleteTarget?.title ?? "");
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1061,9 +1116,27 @@ export function BoardPage() {
           editPending={editMutation.isPending}
           onAudit={(cardId) => auditMutation.mutateAsync(cardId)}
           auditPending={auditMutation.isPending}
+          onRequestDelete={(card) => {
+            // Clear any stale error/success from a previous delete attempt.
+            deleteMutation.reset();
+            setDeleteTarget(card);
+          }}
           notify={notify}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title={deletePrompt.heading}
+        body={deletePrompt.body}
+        confirmLabel={deletePrompt.confirm}
+        pending={deleteMutation.isPending}
+        error={deleteMutation.error}
+        onConfirm={() => {
+          if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
+        }}
+        onClose={closeDeleteDialog}
+      />
 
       <CommandPalette
         open={paletteOpen}
