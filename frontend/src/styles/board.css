@@ -2014,6 +2014,7 @@ body[data-page="kanban"] #version-pill {
 .kb-composer-tools {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
 }

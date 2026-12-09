@@ -70,6 +70,7 @@ import {
   labelStyle,
   isCardLive,
   isImageAttachment,
+  isModEnter,
   isNodeLive,
   isQueuedRun,
   isRunLive,
@@ -1417,6 +1418,12 @@ function CommentsTab({
           onChange={(e) => setText(e.target.value)}
           onPaste={onPaste}
           onSelect={onSelect}
+          onKeyDown={(event) => {
+            if (!isModEnter(event)) return;
+            event.preventDefault();
+            if (busy || pending || interruptPending || !text.trim()) return;
+            event.currentTarget.form?.requestSubmit();
+          }}
           placeholder={
             live
               ? "Message the running turn — Interrupt & send takes over the current turn…"
@@ -1444,6 +1451,7 @@ function CommentsTab({
               Attach
             </button>
             <span className="kb-muted">Posting as you</span>
+            <span className="kb-muted kb-small">Ctrl/Cmd+Enter to send</span>
           </span>
           <span className="kb-composer-submit">
             {live ? (
