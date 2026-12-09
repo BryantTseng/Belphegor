@@ -372,6 +372,30 @@ class TestKanbanInterrupt(unittest.TestCase):
         self.cancel_card.assert_not_called()
         self.kill_card_procs.assert_not_called()
 
+    def test_steer_during_a_claimed_and_slotted_audit_still_only_queues(self):
+        # An audit runs inside the jobs worker, so it really is claimed and
+        # really owns a slot. Neither may be mistaken for an interruptible run:
+        # nothing is cancelled or killed, the cancel flag is not cleared, and
+        # the message waits for the audit to finish.
+        text = "after the audit, fix the flaky test"
+        self.active_kind.return_value = "audit"
+        self._make_claimed()
+        self.active_jobs.return_value = {"c1": "audit"}
+        self.kill_card_procs.return_value = 3  # must never be reached
+
+        result = kanban.interrupt("c1", text)
+
+        self.assertEqual(result["delivery"], "queued")
+        self.assertEqual(result["comment_id"], "m1")
+        # The message is posted as a user comment and queued in the steer inbox.
+        self.assertEqual(self.board.user_comments, [("c1", text)])
+        self.queue_steer.assert_called_once_with("c1", "m1", text)
+        self.cancel_card.assert_not_called()
+        self.kill_card_procs.assert_not_called()
+        self.clear_cancel.assert_not_called()
+        # Exactly one forced run is still queued for after the audit.
+        self.enqueue_once_now.assert_called_once_with("c1")
+
     def test_stop_on_queued_card_drains_queue_notes_and_moves(self):
         self._make_queued()
 

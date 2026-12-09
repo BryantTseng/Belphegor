@@ -834,9 +834,12 @@ def interrupt(card_id: str, text: str | None = None) -> dict[str, Any]:
     (``delivery="queued"``). A turn counts as live when the run journal says so
     or while the worker holds a claimed item, the run owns a slot, or tagged
     processes are still registered; journal-only liveness with nothing left to
-    signal is reported as ``queued`` instead of a kill nobody performed. Without
-    ``text`` the run is only stopped (``delivery="stopped"``) and
-    :class:`NoLiveRun` is raised when there is nothing to stop.
+    signal is reported as ``queued`` instead of a kill nobody performed. An
+    audit is never interrupted or killed (it runs inside the jobs worker, but
+    its processes are not tagged per card and it ignores the cancel flag), so
+    with ``text`` it only queues for after the audit. Without ``text`` the run
+    is only stopped (``delivery="stopped"``) and :class:`NoLiveRun` is raised
+    when there is nothing to stop.
     """
     cid = str(card_id or "").strip()
     if not _ID_RE.fullmatch(cid):
@@ -865,10 +868,13 @@ def interrupt(card_id: str, text: str | None = None) -> dict[str, Any]:
     # the steer. The journal lags behind reality, so a card also counts as live
     # while the worker holds a claimed item it has not slotted yet, while the
     # run still owns a slot, or while tagged processes are still registered.
-    journal_live = kind is not None and kind != "audit"
-    claimed = jobs.has_claimed(cid)
-    active = cid in runtime.active_jobs()
-    has_procs = runtime.has_procs(cid)
+    # An audit runs inside the same worker (so it is claimed and occupies a
+    # slot) but it cannot be cancelled or killed, so it never counts as live.
+    in_audit = kind == "audit"
+    journal_live = kind is not None and not in_audit
+    claimed = jobs.has_claimed(cid) and not in_audit
+    active = cid in runtime.active_jobs() and not in_audit
+    has_procs = runtime.has_procs(cid) and not in_audit
     was_live = journal_live or claimed or active or has_procs
 
     _require("post_user_comment")(cid, body)
@@ -888,8 +894,9 @@ def interrupt(card_id: str, text: str | None = None) -> dict[str, Any]:
     # marked for cancellation, is an interrupt. Journal-only liveness with
     # nothing left to signal is a stale entry: report a queued run instead of
     # pretending something was killed, and drop the flag so the follow-up turn
-    # is not aborted by a cancellation nobody consumed.
-    interrupted = bool(signalled) or claimed or active
+    # is not aborted by a cancellation nobody consumed. An audit never reports
+    # an interrupt: its message simply queues until the audit finishes.
+    interrupted = not in_audit and (bool(signalled) or claimed or active)
     if was_live and not interrupted:
         runtime.clear_cancel(cid)
     # An Interrupt & send subsumes any run that was already queued: the forced
