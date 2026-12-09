@@ -14,8 +14,8 @@
 config_version = 1
 
 [runtime]
-# 'agy', 'claude', or 'opencode'.
-agent_provider = "agy"
+# 'opencode' or 'claude'.
+agent_provider = "opencode"
 # Board backend: "builtin" is the bundled in-process SQLite board.
 board_provider = "builtin"
 # Maximum number of task directories running at once (1-16).
@@ -52,14 +52,6 @@ reviewer = ""
 orchestrator = []
 # Auditor model(s); comma-separated fallbacks.
 auditor = []
-# Agy model fallback list.
-agy = []
-# Agy reasoning effort: "", "minimal", "low", "medium", "high", or "max".
-agy_effort = ""
-# Disable slash commands/skills in agy runs.
-agy_disable_slash_commands = false
-# Path or command name for the agy binary (blank auto-detects).
-agy_bin = ""
 # Claude Code fallback list.
 claude = []
 # Blank auto-detects claude on PATH or ~/.local/bin/claude.
@@ -71,9 +63,9 @@ opencode_config = ""
 
 [board]
 # Label that starts a run.
-trigger_label = "agy"
+trigger_label = "ai"
 # Author name used for bot comments.
-bot_username = "agy"
+bot_username = "belphegor"
 # Prefix used on bot comments.
 bot_marker = ""
 # Cards here stay parked until moved out.

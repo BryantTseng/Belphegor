@@ -258,5 +258,89 @@ class TestReportPanelImageZoom(unittest.TestCase):
         self.assertIn(".report-body img", source)
 
 
+class TestReportReplyShortcut(unittest.TestCase):
+    """Ctrl/Cmd+Enter sends a free reply from the panel and the standalone page."""
+
+    HINT = "Ctrl/Cmd+Enter to send"
+
+    def test_panel_uses_the_shared_helper(self) -> None:
+        source = _normalized(REPORT_PANEL.read_text(encoding="utf-8"))
+        self.assertIn("isModEnter,", source)
+        # Both free-reply handlers must keep the in-flight guard: asserting the
+        # count catches a regression where only one of them drops it.
+        self.assertEqual(
+            source.count("if(!isModEnter(event)||mutation.isPending)return;"),
+            2,
+            "both free-reply handlers need the isModEnter + isPending guard",
+        )
+
+    def test_both_panel_textareas_route_to_free_reply(self) -> None:
+        source = _normalized(REPORT_PANEL.read_text(encoding="utf-8"))
+        # DONE review and reply-and-resume each render one textarea.
+        self.assertEqual(source.count('className="kb-report-textarea"'), 2)
+        handlers = re.findall(r"onKeyDown=\{\(event\)=>\{([^}]*)\}", source)
+        free_reply = [
+            body
+            for body in handlers
+            if "isModEnter" in body and 'runAction("free_reply"' in body
+        ]
+        self.assertEqual(
+            len(free_reply),
+            2,
+            "both report textareas need a Ctrl/Cmd+Enter -> free_reply handler",
+        )
+
+    def test_panel_shows_the_hint_next_to_both_primary_buttons(self) -> None:
+        source = REPORT_PANEL.read_text(encoding="utf-8")
+        self.assertEqual(
+            source.count(self.HINT),
+            2,
+            "the shortcut hint should appear once per free-reply composer",
+        )
+        self.assertIn(f'<span className="kb-muted kb-small">{self.HINT}</span>', source)
+
+    def test_report_page_handles_the_shortcut_for_free_replies(self) -> None:
+        source = _normalized(REPORT_PAGE.read_text(encoding="utf-8"))
+        self.assertIn("addEventListener('keydown'", source)
+        marker = "getAttribute('name')!=='free_reply_text'"
+        self.assertIn(marker, source)
+        # Plain Enter keeps inserting newlines.
+        guard = "if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey))return;"
+        self.assertIn(guard, source)
+        self.assertIn('form.querySelector(\'button[name="action"][value="free_reply"]\')', source)
+        self.assertIn("form.requestSubmit(", source)
+        # Slice the delegated listener itself and check the order inside it: the
+        # key modifier bail must run before preventDefault, or plain Enter stops
+        # inserting newlines. A missing preventDefault would let the keystroke
+        # through and submit twice.
+        start = source.rfind("addEventListener('keydown'", 0, source.index(marker))
+        self.assertGreaterEqual(start, 0, "free-reply keydown listener is missing")
+        listener = source[start : source.index("form.requestSubmit(", start)]
+        self.assertIn(guard, listener)
+        self.assertIn("e.preventDefault();", listener)
+        self.assertLess(
+            listener.index(guard),
+            listener.index("e.preventDefault();"),
+            "the key modifier bail must run before e.preventDefault()",
+        )
+
+    def test_report_page_hints_follow_each_textarea(self) -> None:
+        source = REPORT_PAGE.read_text(encoding="utf-8")
+        self.assertEqual(source.count(self.HINT), 2)
+        textareas = [m.end() for m in re.finditer(r'<textarea name="free_reply_text"', source)]
+        hints = [
+            m.start()
+            for m in re.finditer(
+                r'<p class="panel-hint below-field">Ctrl/Cmd\+Enter to send\.</p>', source
+            )
+        ]
+        self.assertEqual(len(textareas), 2)
+        self.assertEqual(len(hints), 2)
+        for end in textareas:
+            following = [h for h in hints if h > end]
+            self.assertTrue(following, "no shortcut hint after the free-reply textarea")
+            self.assertLess(following[0] - end, 400, "hint is not directly below its textarea")
+
+
 if __name__ == "__main__":
     unittest.main()

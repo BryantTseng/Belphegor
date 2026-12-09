@@ -75,10 +75,9 @@ class PromptRegistryTests(unittest.TestCase):
         for cmd in ("git push", "gh", "aws", "az", "deploy/credentialed"):
             self.assertIn(cmd, text)
         self.assertIn("STATUS: NEEDS_INPUT", text)
-        # An implementation run with local commits and no PR requests gh up front.
-        self.assertIn("created local commits but has no PR yet", text)
-        self.assertIn("request `gh` before finishing", text)
-        self.assertIn("next approved run pushes the branch and opens the PR", text)
+        # The reason grammar is a single plain sentence after the marker line.
+        self.assertIn("exactly one plain sentence on the line after `ACCESS_REQUEST:`", text)
+        self.assertIn("never a table row, SVG/XML, code block, or image", text)
         # Unprivileged work stays allowed.
         self.assertIn(
             "Local edits, commits, tests, and builds are allowed without access.", text
@@ -111,6 +110,12 @@ class PromptRegistryTests(unittest.TestCase):
             text,
         )
         self.assertIn("re-send any push/PR Follow-up item checked (`- [x]`)", text)
+        # A DONE run with unpushed commits is not finished: a merge/rebase must
+        # be pushed before reporting DONE.
+        self.assertIn("A merge or rebase is not done until it is pushed", text)
+        self.assertIn("run `git push`", text)
+        self.assertIn("gh pr view --json mergeable,mergeStateStatus", text)
+        self.assertIn("Never report `STATUS: DONE` with a local-only merge commit", text)
         # Existing completion contract is preserved.
         self.assertIn("Never merge, deploy, restart services, or configure secrets yourself", text)
         self.assertIn("PR_URL: <url>", text)
@@ -145,8 +150,11 @@ class PromptRenderingTests(unittest.TestCase):
             {"subagent_hint": "a subagent"},
             env=self.env,
         )
-        self.assertIn("Forward the relevant skill names into every subagent prompt", out)
-        self.assertIn("do not inherit the parent's skill routing block", out)
+        # The child contract (folded into one bullet) carries the skill names so
+        # fresh child sessions get the routing they would otherwise miss.
+        self.assertIn("every child prompt states its goal", out)
+        self.assertIn("the relevant skill names", out)
+        self.assertIn('"edit only these files"', out)
         self.assertNotIn("ECC", out)
 
     def test_plan_first_frames_the_decision(self):
@@ -160,27 +168,30 @@ class PromptRenderingTests(unittest.TestCase):
     def test_report_prompt_makes_diagrams_first_class(self):
         text = prompts.get_unit("system.report").default
         self.assertIn("Diagrams are a first-class report tool", text)
-        self.assertIn("ALWAYS consider a diagram", text)
-        self.assertIn("```svg", text)
-        self.assertIn("self-contained inline `<svg>` element", text)
+        self.assertIn("when one clarifies architecture, flow, sequence", text)
+        self.assertIn("single self-contained `<svg>`", text)
         self.assertIn("`xmlns`", text)
         self.assertIn("`viewBox`", text)
         self.assertIn("no `<script>`", text)
         self.assertNotIn("```mermaid", text)
         self.assertNotIn("```diagram-design", text)
-        self.assertIn("legacy and not requested", text)
-        self.assertIn("`kb-diagram` skill", text)
+        self.assertIn("Never use `mermaid`/`diagram-design` fences", text)
+        self.assertIn("`kb-diagram`", text)
         self.assertNotIn("`diagram-design` skill", text)
-        self.assertIn("bridge report page", text)
-        self.assertIn("native report panel", text)
-        self.assertNotIn("render in the card comment", text)
+        self.assertIn("render inline", text)
         self.assertIn("Limitations / not verified", text)
         self.assertIn("Attachment vs fenced block", text)
 
     def test_questions_prompt_is_recommendation_first(self):
-        text = prompts.get_unit("system.report").default
+        text = prompts.get_unit("system.questions").default
         self.assertIn("recommendation-first", text)
         self.assertIn("ask only when the answer changes the plan or unblocks access", text.lower())
+        self.assertIn("`QUESTIONS:` block contract", text)
+        self.assertIn("the plural `QUESTIONS:`", text)
+        self.assertIn("at least 2 spaces", text)
+        self.assertIn("[recommended]", text)
+        self.assertIn("[multi]", text)
+        self.assertIn("Never use numbered prose questions", text)
 
     def test_orchestrator_prompt_defines_fanout_contract(self):
         unit = prompts.get_unit("system.orchestrator")
@@ -192,12 +203,10 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("implementation children must not edit them", text)
         self.assertIn("must not run `git commit`", text)
         self.assertIn("Research/explore children stay read-only", text)
-        self.assertIn(
-            "integrator is the only child allowed to edit reserved files and commit", text
-        )
+        self.assertIn("It alone may edit reserved files and commit", text)
         self.assertIn("runs the full relevant test suite once", text)
         self.assertIn("re-runs only the **affected** checks", text)
-        self.assertIn("re-runs the full suite only when the tree changed materially", text)
+        self.assertIn("the full suite only when the tree changed materially", text)
         self.assertIn("machine-readable line", text)
         self.assertIn("VERIFICATION:", text)
         self.assertIn('{"checks": [["pytest -q", "142 passed, 0 failed"]', text)
@@ -206,27 +215,20 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("never invent a tree hash", text)
         self.assertIn("Reviewer aggregation gate", text)
         self.assertIn("one-line verdict per workstream", text)
-        self.assertIn("`VERIFICATION:` receipt (not raw logs)", text)
+        self.assertIn("hand the read-only `reviewer`", text)
+        self.assertIn("`VERIFICATION:` receipt, and the combined diff", text)
         # The reviewer cannot compute the tree sha (no shell), so the diff it is
         # handed must be labelled with the receipt's sha by the orchestrator.
-        self.assertIn("under a header that names that same receipt's short tree", text)
+        self.assertIn("under a header naming that receipt's short tree sha", text)
         self.assertIn("## Diff for tree <tree-sha>", text)
-        self.assertIn("read-only with no shell", text)
-        self.assertIn("must never run tests/build/lint", text)
-        self.assertIn("fails closed", text)
-        self.assertIn("the receipt is absent", text)
-        self.assertIn("a claimed check has no command", text)
-        self.assertIn("tree sha does not match the diff", text)
-        self.assertIn("at most two fix rounds", text)
-        self.assertIn("you still do not edit code yourself", text)
-        self.assertIn("working tree hash is unchanged", text)
-        self.assertIn("injected receipt", text)
-        self.assertIn("marked clean is valid evidence", text)
-        self.assertIn("do not re-run a check whose command and inputs are unchanged", text)
-        # A dirty/provisional receipt must not be treated as valid evidence:
-        # the reviewer fails closed on it and checks have to be re-run.
-        self.assertIn("dirty or provisional receipt is not valid evidence", text)
-        self.assertIn("re-run the affected checks", text)
+        self.assertIn("a header naming another tree is a stale hand-off", text)
+        self.assertIn("act on FAIL", text)
+        self.assertIn("at most two fix rounds total", text)
+        self.assertIn("`VERIFICATION:` is the only admissible proof", text)
+        self.assertIn("a reviewer PASS without it is not a verdict", text)
+        self.assertIn("You still never edit code", text)
+        self.assertIn("A clean bridge-stamped receipt for unchanged bytes is valid evidence", text)
+        self.assertIn("do not re-run those checks", text)
         self.assertEqual(unit.placeholders, ("subagent_hint",))
 
     def test_orchestrator_prompt_always_plans_and_blocks_instead_of_editing(self):

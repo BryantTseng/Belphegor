@@ -71,8 +71,8 @@ class BoardClient:
         ).rstrip("/")
         self.trigger_label = (
             self.env.get("BELPHEGOR_TRIGGER_LABEL")
-            or getattr(self.board, "trigger_label", "agy")
-            or "agy"
+            or getattr(self.board, "trigger_label", "ai")
+            or "ai"
         )
         self.default_board_name = getattr(self.board, "board_name", "General") or "General"
         self.bridge_port = int(self.env.get("BELPHEGOR_PORT", "8787") or 8787)
@@ -111,7 +111,7 @@ def _board_meta(client: BoardClient, board_arg: str | None) -> dict:
         "general",
         "scratch",
         client.trigger_label.lower(),
-        "agy",
+        "ai",
     ):
         for board in boards:
             if str(board.get("name") or "").lower() == preferred:
@@ -413,16 +413,22 @@ def cmd_label(client: BoardClient, args) -> None:
 
 
 def cmd_delete(client: BoardClient, args) -> None:
-    for method_name in ("delete_card", "delete_task"):
-        method = getattr(client.board, method_name, None)
-        if callable(method):
-            method(args.card_id)
-            print(f"Deleted card {args.card_id}")
-            return
-    raise SystemExit(
-        "Deleting cards is not supported by the built-in board provider; "
-        "delete the card from the /kanban board instead."
-    )
+    # Route through the guarded service so the CLI gets exactly the drawer's
+    # behaviour: live/plan/audit/claimed cards are refused, a queued card is
+    # drained, and the workspace/journal/report/verification purge runs. The
+    # service reads ``runtime.BOARD``, so hand it the CLI's configured board.
+    from belphegor import kanban, runtime
+
+    runtime.BOARD = client.board
+    try:
+        kanban.delete_card(args.card_id)
+    except kanban.CardBusy as exc:
+        raise SystemExit(str(exc) or "card is busy") from None
+    except KeyError:
+        raise SystemExit(f"Card {args.card_id} not found") from None
+    except ValueError as exc:
+        raise SystemExit(str(exc) or "could not delete card") from None
+    print(f"Deleted card {args.card_id}")
 
 
 def _find_checklist(checklists: list[dict], name_or_id: str) -> dict | None:
@@ -616,7 +622,16 @@ def main() -> None:
         "--done", action="store_true", help="Mark newly added item completed"
     )
 
-    p_delete = sub.add_parser("delete", help="Delete a card")
+    p_delete = sub.add_parser(
+        "delete",
+        help="Permanently delete a card, its workspace, journal, reports and files",
+        description=(
+            "Same guard and full purge as the drawer's Delete: a live, planned, "
+            "audited or claimed card is refused and a queued card is drained. The "
+            "CLI process sees journal-backed runs but not the bridge's in-memory "
+            "queue claim, so stop a just-queued card first when the bridge is busy."
+        ),
+    )
     p_delete.add_argument("card_id")
 
     args = parser.parse_args()

@@ -50,6 +50,8 @@ export interface Card {
   /** Total comments on the card, including bot/agent replies. */
   comment_count?: number;
   branch?: string | null;
+  /** Newest journaled run status, e.g. NEEDS_INPUT. */
+  last_run_status?: string | null;
 }
 
 /** Per-status counts for the sampled paths of a dirty workspace. */
@@ -156,6 +158,13 @@ export interface UpdateCardResponse {
   card: CardDetail;
   runs?: Run[];
   workspace?: Workspace | null;
+}
+
+/** Response from POST /api/kanban/delete; a card that is already gone is a 404. */
+export interface DeleteCardResponse {
+  ok: boolean;
+  card_id: string;
+  deleted: boolean;
 }
 
 export interface Run {

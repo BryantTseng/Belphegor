@@ -7,6 +7,7 @@ import type {
   ActiveRun,
   ActivityNode,
   BoardColumn,
+  Card,
   CardComment,
   CardDetail,
   CardLabel,
@@ -17,6 +18,7 @@ import type {
 import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
 import { AgentGraph } from "./AgentGraph";
+import { canDeleteCard } from "./cardDelete";
 import { ReportPanel } from "./components/ReportPanel";
 import { UploadChips } from "./components/UploadChips";
 import { reportBadgeState } from "./reportBadge";
@@ -68,6 +70,7 @@ import {
   labelStyle,
   isCardLive,
   isImageAttachment,
+  isModEnter,
   isNodeLive,
   isQueuedRun,
   isRunLive,
@@ -146,6 +149,8 @@ interface Props {
   editPending: boolean;
   onAudit: (cardId: string) => Promise<unknown>;
   auditPending: boolean;
+  /** Ask the board page to open the delete confirmation for this card. */
+  onRequestDelete: (card: Card) => void;
   notify: (text: string, error?: boolean) => void;
 }
 
@@ -172,6 +177,7 @@ export function CardDrawer({
   editPending,
   onAudit,
   auditPending,
+  onRequestDelete,
   notify,
 }: Props) {
   const [tab, setTab] = useState<Tab>(DEFAULT_TAB);
@@ -518,12 +524,21 @@ export function CardDrawer({
     boardActive,
     runs: [...(cardQuery.data?.runs ?? []), ...activity.runs],
     nodes: activity.nodes,
+    lastRunStatus: card?.last_run_status ?? null,
   });
   const selectedNode = visibleNodes.find((node) => node.id === selectedNodeId) ?? null;
   const selectedBadge = selectedNode ? runBadgeForNode(runBadges, selectedNode) : null;
   const previewBadge = previewNode ? runBadgeForNode(runBadges, previewNode) : null;
   // Stop/Interrupt only while a turn is actually live (not queued, not idle).
   const interruptible = canInterrupt(status);
+  // Deleting is refused while a turn runs or an audit is in flight; explain the
+  // exact reason in the disabled button's tooltip.
+  const deleteDisabledReason =
+    status.kind === "audit"
+      ? "Wait for the audit to finish"
+      : status.tone === "live"
+        ? "Stop the running turn first"
+        : null;
   const wide = tab === "agents" && agentView === "graph";
 
   return (
@@ -552,65 +567,82 @@ export function CardDrawer({
               ) : null}
             </div>
             <h2>{card?.title ?? "Loading card…"}</h2>
+          </div>
+          <div className="kb-drawer-actions">
+            {reportSummary && reportBadge ? (
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm kb-report-btn"
+                onClick={() => openReport(reportSummary.comment_id)}
+                title={reportBadge.title}
+                aria-label={reportBadge.title}
+              >
+                <span>📊 Report</span>
+                <span className="kb-report-state" data-status={reportBadge.status}>
+                  {reportBadge.text}
+                </span>
+              </button>
+            ) : null}
             {card ? (
-              <CardProperties
-                card={card}
+              <AuditButton
+                cardId={card.id}
                 status={status}
-                columns={columns}
-                onMove={onMove}
-                movePending={movePending}
+                onAudit={onAudit}
+                auditPending={auditPending}
               />
             ) : null}
+            {card && interruptible ? (
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm kb-btn-danger"
+                onClick={() => {
+                  onStop(card.id).catch((error: unknown) => {
+                    notify(error instanceof Error ? error.message : "Stop failed", true);
+                  });
+                }}
+                disabled={stopPending || interruptPending}
+                aria-label="Stop the running turn"
+                title="Stop the running turn and move the card to Need Action"
+              >
+                ⏹ Stop
+              </button>
+            ) : null}
+            {card ? (
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm kb-btn-danger"
+                onClick={() => onRequestDelete(card)}
+                disabled={!canDeleteCard(status)}
+                aria-label="Delete card"
+                title={deleteDisabledReason ?? "Delete this card permanently"}
+              >
+                Delete
+              </button>
+            ) : null}
+            <button
+              type="button"
+              ref={closeRef}
+              className="kb-btn kb-btn-ghost"
+              onClick={onClose}
+              aria-label="Close card"
+              title="Close (Esc)"
+            >
+              ✕
+            </button>
           </div>
-          {reportSummary && reportBadge ? (
-            <button
-              type="button"
-              className="kb-btn kb-btn-sm kb-report-btn"
-              onClick={() => openReport(reportSummary.comment_id)}
-              title={reportBadge.title}
-              aria-label={reportBadge.title}
-            >
-              <span>📊 Report</span>
-              <span className="kb-report-state" data-status={reportBadge.status}>
-                {reportBadge.text}
-              </span>
-            </button>
-          ) : null}
-          {card ? (
-            <AuditButton
-              cardId={card.id}
-              status={status}
-              onAudit={onAudit}
-              auditPending={auditPending}
-            />
-          ) : null}
-          {card && interruptible ? (
-            <button
-              type="button"
-              className="kb-btn kb-btn-sm kb-btn-danger"
-              onClick={() => {
-                onStop(card.id).catch((error: unknown) => {
-                  notify(error instanceof Error ? error.message : "Stop failed", true);
-                });
-              }}
-              disabled={stopPending || interruptPending}
-              aria-label="Stop the running turn"
-              title="Stop the running turn and move the card to Need Action"
-            >
-              ⏹ Stop
-            </button>
-          ) : null}
-          <button
-            type="button"
-            ref={closeRef}
-            className="kb-btn kb-btn-ghost"
-            onClick={onClose}
-            aria-label="Close card"
-            title="Close (Esc)"
-          >
-            ✕
-          </button>
         </header>
+
+        {card ? (
+          <div className="kb-drawer-propsband">
+            <CardProperties
+              card={card}
+              status={status}
+              columns={columns}
+              onMove={onMove}
+              movePending={movePending}
+            />
+          </div>
+        ) : null}
 
         <div className="kb-drawer-tabs" role="tablist" aria-label="Card sections">
           {TABS.map((item) => {
@@ -1386,6 +1418,12 @@ function CommentsTab({
           onChange={(e) => setText(e.target.value)}
           onPaste={onPaste}
           onSelect={onSelect}
+          onKeyDown={(event) => {
+            if (!isModEnter(event)) return;
+            event.preventDefault();
+            if (busy || pending || interruptPending || !text.trim()) return;
+            event.currentTarget.form?.requestSubmit();
+          }}
           placeholder={
             live
               ? "Message the running turn — Interrupt & send takes over the current turn…"
@@ -1413,6 +1451,7 @@ function CommentsTab({
               Attach
             </button>
             <span className="kb-muted">Posting as you</span>
+            <span className="kb-muted kb-small">Ctrl/Cmd+Enter to send</span>
           </span>
           <span className="kb-composer-submit">
             {live ? (

@@ -69,7 +69,10 @@ body[data-page="kanban"] #version-pill {
   /* Muted text follows the themed role so both schemes stay readable. */
   --muted: var(--md-on-surface-variant);
   --kb-live: var(--green);
-  --kb-idle: var(--yellow);
+  /* Idle is neutral (nothing pending), so it never reads as "needs action". */
+  --kb-idle: var(--muted);
+  /* Needs-action is amber, kept distinct from the neutral idle tone. */
+  --kb-needs: var(--yellow);
   /* Done/ok is green (complete), matching the green "finished" status tone. */
   --kb-done: var(--green);
 }
@@ -278,17 +281,17 @@ body[data-page="kanban"] #version-pill {
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 .kb-board-dot-needs {
-  background: var(--kb-idle);
+  background: var(--kb-needs);
 }
 .kb-board-count-needs {
-  color: var(--kb-idle);
+  color: var(--kb-needs);
   border-color: color-mix(in srgb, var(--yellow) 35%, transparent);
 }
 .kb-board-row-active .kb-board-dot-needs {
-  background: var(--kb-idle);
+  background: var(--kb-needs);
 }
 .kb-board-row-active .kb-board-count-needs {
-  color: var(--kb-idle);
+  color: var(--kb-needs);
   border-color: color-mix(in srgb, var(--yellow) 35%, transparent);
 }
 .kb-sidebar-link {
@@ -1467,7 +1470,7 @@ body[data-page="kanban"] #version-pill {
 /* Non-live terminal states. All static so a finished/interrupted run can never
  * be mistaken for the pulsing green live dot (only `.kb-dot-live` animates). */
 .kb-dot-needs {
-  background: var(--yellow);
+  background: var(--kb-needs);
 }
 .kb-dot-cancelled {
   background: var(--muted);
@@ -1619,15 +1622,28 @@ body[data-page="kanban"] #version-pill {
 }
 .kb-drawer-head {
   display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
   gap: 12px;
+  row-gap: 10px;
   align-items: flex-start;
   justify-content: space-between;
   padding: 16px 20px 12px;
   border-bottom: 1px solid var(--border);
 }
 .kb-drawer-title {
-  min-width: 0;
-  flex: 1;
+  min-width: min(240px, 100%);
+  flex: 1 1 240px;
+}
+.kb-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.kb-drawer-actions .kb-btn {
+  flex: 0 0 auto;
 }
 .kb-drawer-title h2 {
   font-size: 1rem;
@@ -1650,6 +1666,14 @@ body[data-page="kanban"] #version-pill {
   align-items: center;
   margin-top: 8px;
   min-width: 0;
+}
+.kb-drawer-propsband {
+  flex: 0 0 auto;
+  padding: 6px 20px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.kb-drawer-propsband .kb-drawer-props {
+  margin-top: 0;
 }
 .kb-prop {
   display: inline-flex;
@@ -1700,6 +1724,9 @@ body[data-page="kanban"] #version-pill {
 .kb-prop-status-idle {
   color: var(--kb-idle);
 }
+.kb-prop-status-needs {
+  color: var(--kb-needs);
+}
 .kb-prop-status-warn {
   color: var(--yellow);
 }
@@ -1717,6 +1744,7 @@ body[data-page="kanban"] #version-pill {
 }
 .kb-drawer-tabs {
   display: flex;
+  flex: 0 0 auto;
   gap: 2px;
   padding: 7px 16px 0;
   border-bottom: 1px solid var(--border);
@@ -1985,6 +2013,7 @@ body[data-page="kanban"] #version-pill {
 .kb-composer-tools {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
 }
@@ -3095,6 +3124,16 @@ button.kb-run-legend-item:focus-visible {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+/* Destructive-action confirmation (shares the modal chrome above). */
+.kb-confirm-body {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+.kb-confirm .kb-field-error {
+  margin: -4px 0 12px;
 }
 .kb-toast {
   position: fixed;

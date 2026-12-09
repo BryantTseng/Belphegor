@@ -511,29 +511,6 @@ class TestFallbackTranscripts(unittest.TestCase):
         self.assertTrue(page["available"])
         self.assertEqual([e["text"] for e in page["entries"]], ["second"])
 
-    def test_agy_cursor_keeps_tool_calls_on_the_same_line(self):
-        transcript = self.tmp / "transcript_cursor.jsonl"
-        transcript.write_text(
-            "\n".join(
-                [
-                    json.dumps({"type": "USER_REQUEST", "content": "go"}),
-                    json.dumps(
-                        {
-                            "type": "PLANNER_RESPONSE",
-                            "content": "working",
-                            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}],
-                        }
-                    ),
-                ]
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        with mock.patch.object(activity, "_agy_transcript", return_value=transcript):
-            page = activity.read_transcript("card-a", "conv", "agy", after=2000)
-        self.assertTrue(page["available"])
-        self.assertEqual([(e["kind"], e["tool"]) for e in page["entries"]], [("tool", "run_command")])
-
     def test_claude_subagent_transcript_uses_card_session(self):
         sub = self.tmp / "agent-x.jsonl"
         sub.write_text(
@@ -628,65 +605,6 @@ class TestFallbackTranscripts(unittest.TestCase):
             )
         self.assertEqual([e["text"] for e in page["entries"]], ["working"])
         self.assertFalse(page["done"])
-
-    def test_agy_tail_returns_newest_entries(self):
-        transcript = self.tmp / "transcript_tail.jsonl"
-        transcript.write_text(
-            "\n".join(
-                [
-                    json.dumps({"type": "USER_REQUEST", "content": "go"}),
-                    json.dumps(
-                        {
-                            "type": "PLANNER_RESPONSE",
-                            "content": "working",
-                            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}],
-                        }
-                    ),
-                ]
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        with mock.patch.object(activity, "_agy_transcript", return_value=transcript):
-            page = activity.read_transcript("card-a", "conv", "agy", after=0, limit=2, tail=True)
-        self.assertTrue(page["available"])
-        self.assertEqual([(e["seq"], e["kind"], e["tool"]) for e in page["entries"]], [
-            (2000, "text", None),
-            (2001, "tool", "run_command"),
-        ])
-        self.assertEqual(page["next_cursor"], 2001)
-        self.assertTrue(page["done"])
-
-    def test_agy_root_and_child_nodes(self):
-        transcript = self.tmp / "transcript.jsonl"
-        transcript.write_text(
-            "\n".join(
-                [
-                    json.dumps({"type": "USER_REQUEST", "content": "do it"}),
-                    json.dumps(
-                        {
-                            "type": "PLANNER_RESPONSE",
-                            "model": "gemini",
-                            "content": "working",
-                            "input_tokens": 7,
-                            "output_tokens": 3,
-                            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}],
-                        }
-                    ),
-                ]
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        with mock.patch.object(activity, "_agy_transcript", return_value=transcript), mock.patch.object(
-            activity, "_agy_discovered_children", return_value=[{"id": "conv-child", "name": "worker"}]
-        ), mock.patch.object(activity, "_active_jobs", return_value={}):
-            result = activity.build_activity("card-a", "conv", "agy")
-            self.assertEqual(len(result["nodes"]), 2)
-            self.assertEqual(result["nodes"][1]["parent_id"], "conv")
-            page = activity.read_transcript("card-a", "conv", "agy")
-            self.assertTrue(page["available"])
-            self.assertEqual([e["kind"] for e in page["entries"]], ["text", "text", "tool"])
 
 
 class TestRunAttribution(unittest.TestCase):
@@ -1253,7 +1171,7 @@ class TestLiveTranscriptMerge(unittest.TestCase):
 
 
 class TestLiveDedupe(unittest.TestCase):
-    """Claude/agy live rows that already exist canonically are not duplicated."""
+    """Claude live rows that already exist canonically are not duplicated."""
 
     @staticmethod
     def _canonical(seq, kind, text):
@@ -1272,12 +1190,12 @@ class TestLiveDedupe(unittest.TestCase):
         self.assertEqual(len(merged), 1)
         self.assertFalse(merged[0]["live"])
 
-    def test_agy_canonical_prefix_is_suppressed(self):
+    def test_claude_canonical_prefix_is_suppressed(self):
         canonical = [self._canonical(1, "reasoning", "I will list")]
         merged = self._merge(
             canonical,
-            _live_part("agy:0", 10**12, "I will list the files", kind="reasoning"),
-            "agy",
+            _live_part("claude:0", 10**12, "I will list the files", kind="reasoning"),
+            "claude",
         )
         self.assertEqual(len(merged), 1)
         self.assertFalse(merged[0]["live"])
@@ -1306,7 +1224,7 @@ class TestLiveDedupe(unittest.TestCase):
 
 
 class TestFileTranscriptKeys(unittest.TestCase):
-    """Claude and agy entries carry stable ``{agent}:{seq}`` keys."""
+    """Claude entries carry stable ``{agent}:{seq}`` keys."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -1340,30 +1258,6 @@ class TestFileTranscriptKeys(unittest.TestCase):
             page = activity.read_transcript("card-c", "ses_keys", "claude", session_id="ses_keys")
         self.assertEqual([e["key"] for e in page["entries"]], ["claude:1000", "claude:1001"])
         self.assertFalse(page["live"])
-
-    def test_agy_keys_are_stable(self):
-        transcript = self.tmp / "transcript_keys.jsonl"
-        transcript.write_text(
-            "\n".join(
-                [
-                    json.dumps({"type": "USER_REQUEST", "content": "go"}),
-                    json.dumps(
-                        {
-                            "type": "PLANNER_RESPONSE",
-                            "content": "working",
-                            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}],
-                        }
-                    ),
-                ]
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        with mock.patch.object(activity, "_agy_transcript", return_value=transcript), mock.patch.object(
-            activity, "STORE", None
-        ):
-            page = activity.read_transcript("card-a", "conv", "agy")
-        self.assertEqual([e["key"] for e in page["entries"]], ["agy:1000", "agy:2000", "agy:2001"])
 
 
 if __name__ == "__main__":

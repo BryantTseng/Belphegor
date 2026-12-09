@@ -25,7 +25,7 @@ function renderBoards(bo) {
   } else if (!boardsList.length) {
     body.innerHTML = '<tr><td colspan="5" class="hint">No boards found</td></tr>';
   } else {
-    const totalCols = (bo.standard_columns || []).length || 8;
+    const totalCols = (bo.standard_columns || []).length || 7;
     body.innerHTML = boardsList.map(b => {
       const isWt = b.mode === "worktree";
       const subRepos = b.repos || [];
@@ -56,7 +56,7 @@ function renderBoards(bo) {
     unlinkedEl.innerHTML =
       "Repos without a matching board: " +
       unlinked.map(r => `<code>${Console.escapeHtml(r.name)}</code> (${Console.escapeHtml(r.path)})`).join(", ") +
-      " — create a board with the same name and the 8 standard columns to route worktree tasks there.";
+      " — create a board with the same name and the 7 standard columns to route worktree tasks there.";
   } else {
     unlinkedEl.textContent = "";
   }

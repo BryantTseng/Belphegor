@@ -1,6 +1,6 @@
 # Belphegor
 
-Belphegor connects a local **SQLite kanban board** to headless **`agy`**, **`claude`**, or **`opencode`** sessions. One Python service hosts the board, web console, prompt editor, run scheduler, on-demand audits, and live agent transcripts from a single process. The board and attachments are local files — there is no external board service, database server, or Docker requirement for the board itself. Board and agent runtimes are pluggable through `BoardProvider` and `AgentProvider` interfaces.
+Belphegor connects a local **SQLite kanban board** to headless **`claude`** or **`opencode`** sessions. One Python service hosts the board, web console, prompt editor, run scheduler, on-demand audits, and live agent transcripts from a single process. The board and attachments are local files — there is no external board service, database server, or Docker requirement for the board itself. Board and agent runtimes are pluggable through `BoardProvider` and `AgentProvider` interfaces.
 
 ## Features
 
@@ -14,7 +14,7 @@ Belphegor connects a local **SQLite kanban board** to headless **`agy`**, **`cla
 
 - Linux with a `systemd` user session, or macOS with the bundled `run.sh`.
 - Python **3.11+** (stdlib `tomllib`), [`uv`](https://docs.astral.sh/uv/), and `git`.
-- An authenticated provider CLI: `agy` (default), `claude`, or `opencode`.
+- An authenticated provider CLI: `opencode` (default) or `claude`.
 - Optional **Docker** only for containerized Claude runs; optional `gh`/`aws`/`az` access CLIs and `notify-send` notifications.
 
 ## Install
@@ -33,7 +33,7 @@ Edit **`~/.config/belphegor/config.toml`** — the only configuration file. Secr
 ```toml
 config_version = 1
 [runtime]
-agent_provider = "agy"          # "agy", "claude", or "opencode"
+agent_provider = "opencode"     # "opencode" or "claude"
 board_provider = "builtin"      # built-in SQLite board
 max_concurrent = 2
 run_timeout = 3600
@@ -41,11 +41,10 @@ port = 8787
 bind = "127.0.0.1"
 public_url = "http://localhost:8787"
 [board]
-trigger_label = "agy"           # label that starts a run
+trigger_label = "ai"            # label that starts a run
 default_board_name = "General"
 [models]
-agy = []                        # provider fallback list, tried in order
-opencode = ["openrouter/anthropic/claude-haiku-5.5"]
+opencode = ["openrouter/anthropic/claude-haiku-5.5"]  # provider fallback list, tried in order
 worker = "openrouter/mistralai/devstral-2512"
 reviewer = ""                   # blank falls back to the worker/parent model
 orchestrator = []
@@ -77,12 +76,12 @@ The pipeline has exactly seven columns:
 | **Backlog** | Parked drafts; ignored even with the trigger label until moved out. |
 | **To-Do** | Ready to run; moves to **Queue** when every run slot is busy. |
 | **Queue** | Waiting for a free slot; moves onward automatically when one frees. |
-| **Planning** | Plan-first phase: gather information and write the spec, no production changes. |
 | **Need Action** | Question, approval, access request, setup need, failure, finished run, or audit result awaiting you. |
+| **Planning** | Plan-first phase: gather information and write the spec, no production changes. |
 | **Doing** | Implementation run in progress, with periodic progress comments. |
 | **Done** | Closed and user-only; the bridge never moves a card here. |
 
-Applying the configured **trigger label** (`[board] trigger_label`, default `agy`) to an open card outside **Backlog** starts the pipeline. Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and bundled CLI preserve it, and comments resume the same session.
+Applying the configured **trigger label** (`[board] trigger_label`, default `ai`) to an open card outside **Backlog** starts the pipeline. Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and bundled CLI preserve it, and comments resume the same session.
 
 Plan-first runs end in **Need Action** with numbered questions. Answer them on the card or use the Q&A **Do it** button. Implementation unlocks only on an explicit approval comment: `do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`. Bare replies such as `ok`, `yes`, `sounds good`, `ship it`, or `approved` are answers, not approval; the gate reads only the latest genuine user comment.
 
@@ -94,7 +93,7 @@ Workspace mode follows the board; no `worktree`/`scratch` label is attached. A r
 
 ## Native board
 
-The board (`/kanban`) is the app entry point — `/`, `/board`, and the legacy `/ui` route redirect here — and it is a React + Vite app under `frontend/` that calls Belphegor's own `/api/kanban/*` endpoints. The card drawer's **Details** tab shows the full description rendered as Markdown, with an **Edit** button that swaps in a textarea and saves through `POST /api/kanban/edit`; the hidden `<!-- <provider>-session:<uuid> -->` session tag is preserved automatically. The **Comments** tab opens first, the **Agents** tab shows a spawn graph with a Graph/Tree toggle, per-node live transcripts, and a run selector, and the **Files** tab lists attachments.
+The board (`/kanban`) is the app entry point — `/`, `/board`, and the legacy `/ui` route redirect here — and it is a React + Vite app under `frontend/` that calls Belphegor's own `/api/kanban/*` endpoints. The card drawer's **Details** tab shows the full description rendered as Markdown, with an **Edit** button that swaps in a textarea and saves through `POST /api/kanban/edit`; the hidden `<!-- <provider>-session:<uuid> -->` session tag is preserved automatically. The drawer header also offers **Delete**, which asks for confirmation and then hard-deletes the card through `POST /api/kanban/delete`, purging its workspace/worktree, run journal, reports, verification receipt, prompt extra, and attachments (session logs are kept); a live, planned, audited, or claimed run is refused with a 409. The **Comments** tab opens first, the **Agents** tab shows a spawn graph with a Graph/Tree toggle, per-node live transcripts, and a run selector, and the **Files** tab lists attachments.
 
 Comments render newest first. The composer supports **Attach**, paste, and drag-and-drop; uploaded files become native attachments and are inserted into the Markdown you are writing. The board chimes when a card enters **Need Action**, with a persisted mute toggle and background polling. Build output is committed under `console/static/kanban/`, so the bridge serves it with **no Node.js at runtime**; rebuild with `cd frontend && npm ci && npm run build`.
 
@@ -102,11 +101,10 @@ Comments render newest first. The composer supports **Attach**, paste, and drag-
 
 | Provider | Runtime | Notes |
 | --- | --- | --- |
-| `agy` *(default)* | Host `agy --sandbox` | `[models] agy` fallback list, `agy_effort`, optional `agy_bin`. |
+| `opencode` *(default)* | Host `opencode` | `[models] opencode` fallback list, `opencode_agent`, `opencode_bin`, `opencode_config`. |
 | `claude` | Docker container + OAuth proxy, or host CLI | `[containers] claude_mode = "docker" \| "host"`, list `[models] claude`. |
-| `opencode` | Host `opencode` | `[models] opencode` fallback list, `opencode_agent`, `opencode_bin`, `opencode_config`. |
 
-Select one with `[runtime] agent_provider` and restart. Provider model lists are tried in order. `[models] worker` is the model for built-in `general`/`explore` subagents; `[models] reviewer` is the read-only reviewer (blank falls back to the worker/parent model); `[models] orchestrator` and `[models] auditor` override those roles.
+Select one with `[runtime] agent_provider` and restart. Upgrading from a config that still sets `agent_provider = "agy"`: change it to `opencode` or `claude`, because the bridge refuses to start with the removed provider. Stale `agy_*` / `[models] agy*` keys are ignored. Provider model lists are tried in order. `[models] worker` is the model for built-in `general`/`explore` subagents; `[models] reviewer` is the read-only reviewer (blank falls back to the worker/parent model); `[models] orchestrator` and `[models] auditor` override those roles.
 
 Agents get no credentials by default. They request them with `ACCESS_REQUEST: <items>`; the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served at `/access`. Approving attaches `access:<item>` for the run (`aws-elevated:*` is removed after one run). When a repo run finishes DONE with unpushed commits and no PR, the bridge automatically posts the `gh` access request with the same Approve/Deny links, at most one automatic request per card; approving resumes the run so the next turn pushes the branch and opens the PR. Only tools enabled in `[tools] enabled` (or every available tool when empty) are offered; each tool is one module under `tools/`: `gh`, `azure`, and `aws` (`aws`, `aws-elevated`).
 
@@ -150,7 +148,7 @@ This uses your local `claude` login in the task directory and strips bridge secr
 
 ## Core skills
 
-The core pack ships in-tree under `skills/`: `belphegor`, `kb-investigation`, `kb-verification`, and `kb-diagram`. `BELPHEGOR_SKILLS` is the single switch (`[skills] skills`); `"off"` disables projection for a bare run. With skills on, the bridge preloads by phase: planning pulls in `kb-investigation`, implement/review pulls in `kb-verification`. The pack is projected per provider — OpenCode gets skill paths in its task config, Claude Docker mode mounts the skills directory, and `agy` gets `.agents` symlinks in the task worktree. Prompts carry a provenance footer naming the skills used, and architecture/flow work defaults to diagrams. Check `GET /api/skills/status` for the active state.
+The core pack ships in-tree under `skills/`: `belphegor`, `kb-investigation`, `kb-verification`, and `kb-diagram`. `BELPHEGOR_SKILLS` is the single switch (`[skills] skills`); `"off"` disables projection for a bare run. With skills on, the bridge preloads by phase: planning pulls in `kb-investigation`, implement/review pulls in `kb-verification`. The pack is projected per provider — OpenCode gets skill paths in its task config, and Claude mounts the skills directory in container mode. Prompts carry a provenance footer naming the skills used, and architecture/flow work defaults to diagrams. Check `GET /api/skills/status` for the active state.
 
 ## Versioning
 
@@ -212,7 +210,7 @@ belphegor/
 ├── frontend/                     # React + Vite source for the native board
 ├── providers/                    # __init__, common, transcripts, streaming, pricing
 │   ├── sqlite.py                 # built-in board backend
-│   ├── agy.py / claude.py / opencode.py
+│   ├── claude.py / opencode.py
 │   └── opencode_live.py          # SSE live transcript bridge
 ├── report/                       # markdown, questions, page, store
 ├── ui_backend/                   # settings, pricing, catalog, tasks, logs
@@ -245,5 +243,5 @@ The Python suite is offline-safe: no network or live board service is required. 
 
 - **Service down:** `lsof -iTCP:8787 -sTCP:LISTEN`, `curl -sf http://127.0.0.1:8787/health`, then `journalctl --user -u belphegor -n 200 --no-pager`.
 - **Run diagnostics:** inspect `~/.local/share/belphegor/logs/`, `runs/`, and `reports/`, plus the card drawer's **Agents** tab for live and historical transcripts.
-- **Settings are read-only:** `port`, `bind`, `public_url`, and board/label/column names are lockout-risk values; edit `config.toml` and restart instead of changing them in the console.
+- **Settings are read-only:** `port`, `bind`, `public_url`, and board/label/column names are lockout-risk values; edit `config.toml` and restart instead of changing them in the console. Each card's **Read-only values** summary lists them with their effective value and owning `[section] key`.
 - **Skills not applied:** check `GET /api/skills/status`, then confirm `[skills] skills = "on"`.

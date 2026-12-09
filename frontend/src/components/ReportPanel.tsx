@@ -13,7 +13,7 @@ import { useEscape, useColorScheme } from "../hooks";
 import { ErrorNotice, SafeHtml, Skeleton } from "./Shared";
 import { ImageLightbox } from "./ImageLightbox";
 import type { ImageLightboxTarget } from "./ImageLightbox";
-import { attachmentThumbUrl, isImageAttachment, safeUrl } from "../utils";
+import { attachmentThumbUrl, isImageAttachment, isModEnter, safeUrl } from "../utils";
 
 interface Props {
   cardId: string;
@@ -632,6 +632,11 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                     placeholder="Optional feedback or follow-up instructions…"
                     disabled={mutation.isPending}
                     onChange={(event) => setReplyText(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (!isModEnter(event) || mutation.isPending) return;
+                      event.preventDefault();
+                      runAction("free_reply", { reply_text: replyText.trim() });
+                    }}
                   />
                   {mutation.isError ? <ErrorNotice error={mutation.error} /> : null}
                   <div className="kb-report-action-row">
@@ -645,6 +650,7 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                     >
                       Post Follow-up
                     </button>
+                    <span className="kb-muted kb-small">Ctrl/Cmd+Enter to send</span>
                     <button
                       type="button"
                       className="kb-btn"
@@ -689,6 +695,11 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                     placeholder="Type your reply (or leave blank to proceed)…"
                     disabled={mutation.isPending}
                     onChange={(event) => setReplyText(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (!isModEnter(event) || mutation.isPending) return;
+                      event.preventDefault();
+                      runAction("free_reply", { reply_text: replyText.trim() });
+                    }}
                   />
                   {mutation.isError ? <ErrorNotice error={mutation.error} /> : null}
                   <div className="kb-report-action-row">
@@ -702,6 +713,7 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                     >
                       {mutation.isPending ? "Sending…" : "Send Reply & Resume"}
                     </button>
+                    <span className="kb-muted kb-small">Ctrl/Cmd+Enter to send</span>
                   </div>
                 </div>
               )}

@@ -65,6 +65,48 @@ export function buildNeedsByBoard(
   return needs;
 }
 
+const BACKLOG_RE = /backlog/i;
+
+/** "Backlog" is a board convention: the column name is the source of truth. */
+export function isBacklogColumn(columnName: string | null | undefined): boolean {
+  return BACKLOG_RE.test(columnName ?? "");
+}
+
+/** Minimal board shape the sidebar needs to count open cards. */
+export interface BoardOpenSource {
+  id: string;
+  cards: ReadonlyArray<Pick<Card, "done" | "list_name">>;
+}
+
+/**
+ * Count open cards: not done and not parked in a Backlog column.
+ * `done` is optional on `Card`, so `undefined` counts as not done.
+ */
+export function openCardCount(
+  cards: ReadonlyArray<Pick<Card, "done" | "list_name">>,
+): number {
+  let total = 0;
+  for (const card of cards) {
+    if (card.done) continue;
+    if (isBacklogColumn(card.list_name)) continue;
+    total += 1;
+  }
+  return total;
+}
+
+/** Per-board open counts; boards with none are omitted. */
+export function buildOpenByBoard(
+  boards: ReadonlyArray<BoardOpenSource | null | undefined>,
+): Map<string, number> {
+  const open = new Map<string, number>();
+  for (const board of boards) {
+    if (!board) continue;
+    const count = openCardCount(board.cards);
+    if (count > 0) open.set(board.id, count);
+  }
+  return open;
+}
+
 function numericIndex(index: Card["index"]): number | null {
   if (typeof index === "number") return Number.isFinite(index) ? index : null;
   if (typeof index === "string" && index.trim()) {
@@ -158,7 +200,7 @@ export function isNodeLive(node: ActivityNode): boolean {
 
 /** One resolved drawer status shared by the header pill, properties row and Details tab. */
 export type CardStatusKind = "run" | "plan" | "audit" | "queued" | null;
-export type CardStatusTone = "live" | "queued" | "ok" | "idle";
+export type CardStatusTone = "live" | "queued" | "ok" | "idle" | "needs";
 
 export interface CardStatus {
   kind: CardStatusKind;
@@ -210,6 +252,8 @@ export interface CardStatusInput {
   /** Card-query runs (queued marker) plus activity runs, when available. */
   runs?: ReadonlyArray<StatusRun>;
   nodes?: ReadonlyArray<ActivityNode>;
+  /** Newest journaled run status; a NEEDS_INPUT run asks for user input. */
+  lastRunStatus?: string | null;
 }
 
 /** Activity data the drawer may use for the status. */
@@ -241,14 +285,17 @@ export function statusActivityInput(
  * `done`, so a live run on a Done card still reads live), then a finished card,
  * then the fresh board flag, then live runs, then queued (the card/board flag or
  * a queued run), then live nodes. With nothing live, a queued card wins over
- * plain idle. `card.done` deliberately beats the board and activity fallbacks so
- * a finished card never inherits a stale live flag.
+ * plain idle. When everything is settled, a newest run that ended NEEDS_INPUT
+ * reports "Needs input" (`needs`); only an unrecognized/DONE history reads
+ * plain Idle. `card.done` deliberately beats the board, activity and needs
+ * fallbacks so a finished card never inherits a stale live flag.
  */
 export function resolveCardStatus({
   card,
   boardActive,
   runs,
   nodes,
+  lastRunStatus,
 }: CardStatusInput): CardStatus {
   // A run still going on a card already in Done must keep showing live.
   const direct = liveKind(card?.active ?? null);
@@ -275,6 +322,12 @@ export function resolveCardStatus({
     return { kind: "queued", title: "Queued", tone: "queued" };
   }
   if ((nodes ?? []).some(isNodeLive)) return liveStatus("run");
+
+  // Nothing is live or queued: a newest run that ended NEEDS_INPUT is still
+  // waiting on the user, so it must not be flattened into Idle.
+  if (NEEDS_RE.test((lastRunStatus ?? "").trim())) {
+    return { kind: null, title: "Needs input", tone: "needs" };
+  }
 
   return { kind: null, title: "Idle", tone: "idle" };
 }
@@ -532,7 +585,8 @@ export function fmtTime(ts: string | null | undefined): string {
 }
 
 // Mirrors the board provider's SESSION_TAG_RE: a provider session footer is
-// only metadata when it sits at the very end of the description.
+// only metadata when it sits at the very end of the description. `agy` stays in
+// the alternation so legacy agy-era card footers are still stripped.
 const SESSION_TAG_RE =
   /\n*<!--\s*(?:agy|claude|opencode|kanban)-session:[A-Za-z0-9._-]+\s*-->\s*$/;
 
@@ -718,6 +772,11 @@ export function collectClipboardFiles(clipboard: DataTransfer | null): File[] {
 /** Drag events only carry the `Files` type when the OS is dragging files. */
 export function isFileDrag(types: readonly string[] | undefined): boolean {
   return Array.from(types ?? []).includes("Files");
+}
+
+/** True for Ctrl+Enter or Cmd+Enter (submit shortcut). */
+export function isModEnter(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey">): boolean {
+  return event.key === "Enter" && (event.ctrlKey || event.metaKey);
 }
 
 /**

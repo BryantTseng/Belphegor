@@ -33,7 +33,6 @@ from settings_schema import (  # noqa: E402
     toml_section_for,
 )
 from ui_backend import (  # noqa: E402
-    DEFAULT_AGY_MODELS,
     DEFAULT_OPENCODE_MODELS,
     _git_worktree_mainrepo,
     _model_catalog_timeout,
@@ -42,7 +41,6 @@ from ui_backend import (  # noqa: E402
     delete_task_dir,
     get_pricing_overview,
     get_settings_meta,
-    list_agy_models,
     list_opencode_models,
     list_pricing_models,
     list_recent_logs,
@@ -56,6 +54,7 @@ from ui_backend import (  # noqa: E402
     update_config_file,
     validate_settings_updates,
 )
+from ui_backend.tasks import task_dir_names_for_card  # noqa: E402
 
 
 def write_toml(path: Path, flat: dict[str, str]) -> None:
@@ -261,6 +260,15 @@ class TestSettingsSchema(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_settings_updates({key: "x"})
 
+    def test_bot_username_default_matches_schema_and_example(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        setting = SETTINGS_BY_KEY["BOT_USERNAME"]
+        self.assertEqual(setting.default, "belphegor")
+        self.assertTrue(setting.read_only)
+        self.assertEqual(setting.group, "board")
+        example = (repo_root / "config.example.toml").read_text(encoding="utf-8")
+        self.assertIn('bot_username = "belphegor"', example)
+
     def test_read_settings_values_includes_read_only_and_hides_secrets(self):
         with tempfile.TemporaryDirectory() as tmp:
             config_path = Path(tmp) / "config.toml"
@@ -383,7 +391,7 @@ class TestUiEnvSettings(unittest.TestCase):
                 {
                     "WEBHOOK_SECRET": "super-secret-webhook",
                     "OPENROUTER_API_KEY": "sk-or-secret",
-                    "BELPHEGOR_AGENT_PROVIDER": "agy",
+                    "BELPHEGOR_AGENT_PROVIDER": "claude",
                     "BELPHEGOR_OPENCODE_MODEL": "openrouter/anthropic/claude-haiku-5.5",
                 },
             )
@@ -655,24 +663,11 @@ class TestModelCatalog(unittest.TestCase):
         "no-slash-line\n"
         "\n"
     )
-    AGY_CATALOG_OUT = (
-        "Fetching models...\n"
-        "gemini-4-neon-high  Gemini 4 Neon (High)\n"
-        "gemini-4-carbon-low  Gemini 4 Carbon (Low)\n"
-    )
-
     def _patch_opencode_state(self, cache, refreshing=False, retry_after=0.0):
         return (
             mock.patch("ui_backend.catalog._opencode_models_cache", cache),
             mock.patch("ui_backend.catalog._opencode_models_refreshing", refreshing),
             mock.patch("ui_backend.catalog._opencode_models_retry_after", retry_after),
-        )
-
-    def _patch_agy_state(self, cache, refreshing=False, retry_after=0.0):
-        return (
-            mock.patch("ui_backend.catalog._agy_models_cache", cache),
-            mock.patch("ui_backend.catalog._agy_models_refreshing", refreshing),
-            mock.patch("ui_backend.catalog._agy_models_retry_after", retry_after),
         )
 
     def test_cold_cache_returns_full_catalog_on_first_call(self):
@@ -724,54 +719,6 @@ class TestModelCatalog(unittest.TestCase):
         self.assertEqual(models, known)
         bg_mock.assert_not_called()
 
-    def test_agy_cold_cache_returns_full_catalog_on_first_call(self):
-        fake = mock.Mock(returncode=0, stdout=self.AGY_CATALOG_OUT, stderr="")
-        patches = self._patch_agy_state(None)
-        with mock.patch("ui_backend.catalog.subprocess.run", return_value=fake) as run_mock, \
-                patches[0], patches[1], patches[2]:
-            models = list_agy_models({"AGY_BIN": "/usr/bin/agy"})
-
-        run_mock.assert_called_once_with(
-            ["/usr/bin/agy", "models"],
-            capture_output=True,
-            text=True,
-            timeout=10.0,
-            check=False,
-        )
-        self.assertEqual(
-            models,
-            [
-                {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"},
-                {"id": "gemini-4-carbon-low", "label": "Gemini 4 Carbon (Low)"},
-            ],
-        )
-
-    def test_agy_refresh_failure_without_last_good_falls_back_to_default(self):
-        patches = self._patch_agy_state(None)
-        with mock.patch(
-            "ui_backend.catalog.subprocess.run",
-            side_effect=subprocess.TimeoutExpired("agy", 10),
-        ), mock.patch("ui_backend.catalog._start_agy_refresh_bg") as bg_mock, \
-                patches[0], patches[1], patches[2]:
-            models = list_agy_models({"AGY_BIN": "/usr/bin/agy"})
-
-        self.assertEqual([m["id"] for m in models],
-                         [m["id"] for m in DEFAULT_AGY_MODELS])
-        bg_mock.assert_called_once_with("/usr/bin/agy", reserved=True)
-
-    def test_agy_refresh_failure_keeps_last_known_good_catalog(self):
-        known = [{"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (High)"}]
-        patches = self._patch_agy_state((time.time() - 4000, known))
-        with mock.patch(
-            "ui_backend.catalog.subprocess.run",
-            return_value=mock.Mock(returncode=1, stdout="", stderr=""),
-        ), mock.patch("ui_backend.catalog._start_agy_refresh_bg") as bg_mock, \
-                patches[0], patches[1], patches[2]:
-            models = list_agy_models({"AGY_BIN": "/usr/bin/agy"})
-
-        self.assertEqual(models, known)
-        bg_mock.assert_not_called()
-
     def test_model_catalog_timeout_clamps(self):
         cases = [
             ({}, 10.0),
@@ -791,12 +738,10 @@ class TestModelCatalog(unittest.TestCase):
         with mock.patch("ui_backend.catalog.subprocess.run") as run_mock, \
                 mock.patch("ui_backend.catalog.shutil.which", return_value=None), \
                 mock.patch("ui_backend.catalog._opencode_models_cache", (fetched_at, known)), \
-                mock.patch("ui_backend.catalog._opencode_models_refreshing", False), \
-                mock.patch("ui_backend.catalog._agy_models_cache", None), \
-                mock.patch("ui_backend.catalog._agy_models_refreshing", False):
+                mock.patch("ui_backend.catalog._opencode_models_refreshing", False):
             info = model_catalog_info({})
             info_with_bins = model_catalog_info(
-                {"BELPHEGOR_OPENCODE_BIN": "/usr/bin/opencode", "AGY_BIN": "/usr/bin/agy"}
+                {"BELPHEGOR_OPENCODE_BIN": "/usr/bin/opencode"}
             )
 
         run_mock.assert_not_called()
@@ -805,11 +750,8 @@ class TestModelCatalog(unittest.TestCase):
         self.assertEqual(info["opencode"]["fetched_at"], fetched_at)
         self.assertFalse(info["opencode"]["refreshing"])
         self.assertFalse(info["opencode"]["available"])
-        self.assertEqual(info["agy"]["source"], "default")
-        self.assertIsNone(info["agy"]["fetched_at"])
-        self.assertFalse(info["agy"]["available"])
+        self.assertNotIn("agy", info)
         self.assertTrue(info_with_bins["opencode"]["available"])
-        self.assertTrue(info_with_bins["agy"]["available"])
 
 
 class TestUiTaskDirs(unittest.TestCase):
@@ -871,6 +813,22 @@ class TestUiTaskDirs(unittest.TestCase):
             root.mkdir()
             with self.assertRaises(FileNotFoundError):
                 delete_task_dir(root, "task-does-not-exist")
+
+    def test_task_dir_names_for_card_matches_only_card_workspaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tasks"
+            owned = ("task-9-xyz", "clerk-task-9-fix", "task-9")
+            lookalikes = ("task-90-other", "task-9x-other", "task-19-other")
+            for name in (*owned, *lookalikes):
+                (root / name).mkdir(parents=True)
+            (root / "task-9-file").write_text("not a dir", encoding="utf-8")
+
+            self.assertEqual(task_dir_names_for_card(root, "9"), sorted(owned))
+            self.assertEqual(task_dir_names_for_card(root, "90"), ["task-90-other"])
+            self.assertEqual(task_dir_names_for_card(root, "missing"), [])
+            self.assertEqual(task_dir_names_for_card(root, ""), [])
+            self.assertEqual(task_dir_names_for_card(root, "../9"), [])
+            self.assertEqual(task_dir_names_for_card(root / "absent", "9"), [])
 
     def test_delete_all_task_dirs_keeps_root(self):
         with tempfile.TemporaryDirectory() as tmp:

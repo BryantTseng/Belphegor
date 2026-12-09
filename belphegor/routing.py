@@ -18,6 +18,10 @@ Policy summary
   attached to the decision for messaging.
 * Only a clean ``DONE`` with a readable, fully checked-off checklist goes to
   Pending.
+* A clean ``DONE`` that still has unpushed commits (local-only merges, fixups)
+  or uncommitted edits to tracked files keeps the card in Need Action: work the
+  bridge cannot see on the remote must not look finished. Untracked artifacts
+  (screenshots, generated output) are deliverables and never block.
 * A pull request existing never changes the destination.
 """
 
@@ -62,6 +66,12 @@ class RunSignals:
     # User interrupt: "" (not cancelled), "steer" (interrupt with a message) or
     # "stop" (plain stop). Never a failure signal.
     cancel_reason: str = ""
+    # Commits on HEAD that are not on the branch's upstream/remote ref; ``None``
+    # means unknown (no upstream, no ``origin/<branch>``, or a git failure).
+    unpushed_commits: int | None = None
+    # Tracked files modified but not committed; untracked artifacts (screenshots,
+    # generated output) are deliverables and never dirty the gate.
+    dirty_worktree: bool = False
 
 
 @dataclass(frozen=True)
@@ -147,6 +157,20 @@ def decide_target_column(signals: RunSignals) -> RoutingDecision:
     if open_items:
         return need_action(
             f"{len(open_items)} open checklist item(s) remaining"
+        )
+
+    # Bridge-side DONE gate: an agent that merged ``origin/main`` locally (or
+    # left fixups uncommitted) and reported DONE has not actually delivered the
+    # work. Only a truly clean, pushed finish goes to Pending.
+    try:
+        unpushed = int(signals.unpushed_commits or 0)
+    except (TypeError, ValueError):
+        unpushed = 0
+    if unpushed > 0:
+        return need_action(f"{unpushed} unpushed commit(s); push before finishing")
+    if signals.dirty_worktree:
+        return need_action(
+            "uncommitted changes present; commit and push before finishing"
         )
 
     return RoutingDecision(COLUMN_PENDING, "clean DONE")

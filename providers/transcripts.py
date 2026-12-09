@@ -30,6 +30,6 @@ def iter_jsonl_lines(lines: Iterable[str]) -> Iterator[dict]:
 
 
 def format_tool_call(name: str, detail: str, is_error: bool = False) -> str:
-    """Format one tool call the way `agy`/`claude` audit dossiers render it."""
+    """Format one tool call the way `claude`/`opencode` audit dossiers render it."""
     flag = " [ERROR/DENIED]" if is_error else ""
     return f"- {name}{flag}: {detail}"

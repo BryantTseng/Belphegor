@@ -12,7 +12,6 @@ from pathlib import Path
 
 from provider_test_helpers import ROOT  # noqa: F401  (sys.path bootstrap)
 
-from providers.agy import AgyAgent
 from providers.claude import ClaudeAgent
 
 
@@ -42,7 +41,6 @@ class TestCwdEnvPinning(unittest.TestCase):
         import io
         from unittest import mock
 
-        from providers.agy import AgyAgent
         from providers.claude import ClaudeAgent
         from providers.opencode import OpenCodeAgent
 
@@ -69,7 +67,6 @@ class TestCwdEnvPinning(unittest.TestCase):
                 "OLDPWD": "/home/btsg/workspace/dotfiles",
             }
             agents = [
-                AgyAgent(agy_bin=sys.executable, base_env={}),
                 ClaudeAgent(claude_bin=sys.executable, mode="host", base_env={}),
                 OpenCodeAgent(opencode_bin=sys.executable, base_env={}),
             ]
