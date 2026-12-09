@@ -49,7 +49,6 @@ def get_pricing_overview(env: dict[str, str], settings: dict[str, str]) -> dict[
         "BELPHEGOR_REVIEWER_MODEL",
         "BELPHEGOR_ORCHESTRATOR_MODEL",
         "BELPHEGOR_AUDITOR_MODEL",
-        "BELPHEGOR_AGY_MODEL",
         "BELPHEGOR_CLAUDE_MODEL",
     )
     configured: dict[str, list[dict[str, Any]]] = {}

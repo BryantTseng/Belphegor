@@ -565,77 +565,82 @@ export function CardDrawer({
               ) : null}
             </div>
             <h2>{card?.title ?? "Loading card…"}</h2>
+          </div>
+          <div className="kb-drawer-actions">
+            {reportSummary && reportBadge ? (
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm kb-report-btn"
+                onClick={() => openReport(reportSummary.comment_id)}
+                title={reportBadge.title}
+                aria-label={reportBadge.title}
+              >
+                <span>📊 Report</span>
+                <span className="kb-report-state" data-status={reportBadge.status}>
+                  {reportBadge.text}
+                </span>
+              </button>
+            ) : null}
             {card ? (
-              <CardProperties
-                card={card}
+              <AuditButton
+                cardId={card.id}
                 status={status}
-                columns={columns}
-                onMove={onMove}
-                movePending={movePending}
+                onAudit={onAudit}
+                auditPending={auditPending}
               />
             ) : null}
+            {card && interruptible ? (
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm kb-btn-danger"
+                onClick={() => {
+                  onStop(card.id).catch((error: unknown) => {
+                    notify(error instanceof Error ? error.message : "Stop failed", true);
+                  });
+                }}
+                disabled={stopPending || interruptPending}
+                aria-label="Stop the running turn"
+                title="Stop the running turn and move the card to Need Action"
+              >
+                ⏹ Stop
+              </button>
+            ) : null}
+            {card ? (
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm kb-btn-danger"
+                onClick={() => onRequestDelete(card)}
+                disabled={!canDeleteCard(status)}
+                aria-label="Delete card"
+                title={deleteDisabledReason ?? "Delete this card permanently"}
+              >
+                Delete
+              </button>
+            ) : null}
+            <button
+              type="button"
+              ref={closeRef}
+              className="kb-btn kb-btn-ghost"
+              onClick={onClose}
+              aria-label="Close card"
+              title="Close (Esc)"
+            >
+              ✕
+            </button>
           </div>
-          {reportSummary && reportBadge ? (
-            <button
-              type="button"
-              className="kb-btn kb-btn-sm kb-report-btn"
-              onClick={() => openReport(reportSummary.comment_id)}
-              title={reportBadge.title}
-              aria-label={reportBadge.title}
-            >
-              <span>📊 Report</span>
-              <span className="kb-report-state" data-status={reportBadge.status}>
-                {reportBadge.text}
-              </span>
-            </button>
-          ) : null}
-          {card ? (
-            <AuditButton
-              cardId={card.id}
-              status={status}
-              onAudit={onAudit}
-              auditPending={auditPending}
-            />
-          ) : null}
-          {card && interruptible ? (
-            <button
-              type="button"
-              className="kb-btn kb-btn-sm kb-btn-danger"
-              onClick={() => {
-                onStop(card.id).catch((error: unknown) => {
-                  notify(error instanceof Error ? error.message : "Stop failed", true);
-                });
-              }}
-              disabled={stopPending || interruptPending}
-              aria-label="Stop the running turn"
-              title="Stop the running turn and move the card to Need Action"
-            >
-              ⏹ Stop
-            </button>
-          ) : null}
-          {card ? (
-            <button
-              type="button"
-              className="kb-btn kb-btn-sm kb-btn-danger"
-              onClick={() => onRequestDelete(card)}
-              disabled={!canDeleteCard(status)}
-              aria-label="Delete card"
-              title={deleteDisabledReason ?? "Delete this card permanently"}
-            >
-              Delete
-            </button>
-          ) : null}
-          <button
-            type="button"
-            ref={closeRef}
-            className="kb-btn kb-btn-ghost"
-            onClick={onClose}
-            aria-label="Close card"
-            title="Close (Esc)"
-          >
-            ✕
-          </button>
         </header>
+
+        {card ? (
+          <div className="kb-drawer-propsband">
+            <CardProperties
+              card={card}
+              status={status}
+              columns={columns}
+              onMove={onMove}
+              movePending={movePending}
+            />
+          </div>
+        ) : null}
 
         <div className="kb-drawer-tabs" role="tablist" aria-label="Card sections">
           {TABS.map((item) => {

@@ -335,7 +335,7 @@ class RunnerFenceWiringTests(unittest.TestCase):
         board.get_task.return_value = task
         board.open_checklist_items.return_value = []
         agent = SimpleNamespace(
-            name="agy",
+            name="opencode",
             agent_workdir=lambda c: c,
             run_task=mock.Mock(
                 return_value=SimpleNamespace(

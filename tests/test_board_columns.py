@@ -21,12 +21,13 @@ class StandardColumnsTests(unittest.TestCase):
     def test_standard_columns_are_the_seven_active_pipeline_columns(self):
         self.assertEqual(
             overview.STANDARD_COLUMNS,
-            ["Backlog", "To-Do", "Queue", "Planning", "Need Action", "Doing", "Done"],
+            ["Backlog", "To-Do", "Queue", "Need Action", "Planning", "Doing", "Done"],
         )
 
-    def test_queue_sits_between_todo_and_planning(self):
+    def test_need_action_sits_between_queue_and_planning(self):
         self.assertEqual(
-            overview.STANDARD_COLUMNS[:4], ["Backlog", "To-Do", "Queue", "Planning"]
+            overview.STANDARD_COLUMNS[:5],
+            ["Backlog", "To-Do", "Queue", "Need Action", "Planning"],
         )
 
     def test_runtime_bucket_queue_defaults_to_queue(self):

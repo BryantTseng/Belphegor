@@ -1,7 +1,7 @@
 """In-memory live transcript store for streaming agent output.
 
 The bridge persists finished transcripts in provider stores (OpenCode SQLite,
-Claude/agy JSONL), but those only become readable *after* a turn is written.
+Claude JSONL), but those only become readable *after* a turn is written.
 This module keeps the in-flight reasoning/text/tool deltas in memory so the
 board can render them text-by-text while the agent is still running.
 

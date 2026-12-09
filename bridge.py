@@ -7,8 +7,8 @@
 Architecture:
 - Board layer is pluggable via `providers.BoardProvider` (built-in SQLite board;
   Trello/Linear later).
-- Agent layer is pluggable via `providers.AgentProvider` (Agy with `--sandbox` now; Claude later).
-- A card labelled with `BELPHEGOR_TRIGGER_LABEL` (default `agy`) starts a session in
+- Agent layer is pluggable via `providers.AgentProvider` (Claude and OpenCode).
+- A card labelled with `BELPHEGOR_TRIGGER_LABEL` (default `ai`) starts a session in
   ~/workspace/kanban-tasks/task-<id>-<slug>/ (a git repo, one commit per run).
 - The session/conversation ID is persisted on the card (invisible description tag).
 - Your comments resume that session; replies are posted back as the bot user.
@@ -96,7 +96,6 @@ from belphegor.runtime import (
     BUCKET_QUEUE,
     CLAUDE_OAUTH_TOKEN,
     CONFIG_FILE_PATH,
-    DEFAULT_AGY_ORCHESTRATOR_MODEL,
     ENV,
     ENV_FILE_PATH,
     EXIT_RELOAD,

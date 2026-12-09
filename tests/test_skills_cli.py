@@ -92,7 +92,7 @@ class _FakeClient:
 
     def __init__(self, board: _FakeBoard) -> None:
         self.board = board
-        self.trigger_label = "agy"
+        self.trigger_label = "ai"
         self.default_board_name = "General"
         self.public_url = "http://localhost:8787"
         self.closed = False
@@ -134,8 +134,8 @@ class SkillCliCreateLabelsTest(unittest.TestCase):
 
     def test_trigger_label_is_attached_only_with_trigger_flag(self) -> None:
         out, _stderr = self._create("Feature", "--repo", "clerk", "--trigger")
-        self.assertEqual(self.board.titles, ["repo:clerk", "agy"])
-        self.assertEqual(out["labels"], ["repo:clerk", "agy"])
+        self.assertEqual(self.board.titles, ["repo:clerk", "ai"])
+        self.assertEqual(out["labels"], ["repo:clerk", "ai"])
         self.assertTrue(out["triggered"])
 
     def test_plain_card_attaches_no_labels(self) -> None:

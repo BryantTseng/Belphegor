@@ -26,7 +26,6 @@ from ui_backend import (
     delete_task_dir,
     get_pricing_overview,
     get_settings_meta,
-    list_agy_models,
     list_opencode_models,
     list_pricing_models,
     list_recent_logs,
@@ -508,7 +507,6 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {
                     "models": list_pricing_models(runtime.ENV, query=q, limit=limit),
-                    "agy_models": list_agy_models(runtime.ENV),
                     "opencode_models": list_opencode_models(runtime.ENV),
                     "catalogs": model_catalog_info(runtime.ENV),
                 },

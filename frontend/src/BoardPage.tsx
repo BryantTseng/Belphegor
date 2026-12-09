@@ -67,6 +67,7 @@ import { useBoardPan, useColorScheme, useHashCardId, useNeedActionAlert } from "
 import { playNeedActionChime } from "./sound";
 import {
   buildNeedsByBoard,
+  buildOpenByBoard,
   cardRef,
   insertMarkdownAt,
   interruptToast,
@@ -361,6 +362,11 @@ export function BoardPage() {
 
   const needsByBoard = useMemo(
     () => buildNeedsByBoard([board, ...livenessQueries.map((query) => query.data)]),
+    [board, livenessQueries],
+  );
+
+  const openByBoard = useMemo(
+    () => buildOpenByBoard([board, ...livenessQueries.map((query) => query.data)]),
     [board, livenessQueries],
   );
 
@@ -971,9 +977,9 @@ export function BoardPage() {
       <Sidebar
         boards={boardsQuery.data?.boards ?? []}
         activeBoardId={effectiveBoardId}
-        activeBoardCardCount={board?.cards.length}
         liveBoardIds={liveBoardIds}
         needsByBoard={needsByBoard}
+        openByBoard={openByBoard}
         loading={boardsQuery.isLoading}
         open={sidebarOpen}
         onSelectBoard={selectBoard}

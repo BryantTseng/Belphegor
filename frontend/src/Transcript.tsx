@@ -176,7 +176,7 @@ function TranscriptView({
     refetchOnMount: "always",
     refetchInterval: (query) => {
       const data = query.state.data;
-      // Tail responses (e.g. agy) are marked done even while the node is live,
+      // Tail responses are marked done even while the node is live,
       // so only stop polling once the node is finished AND the transcript is.
       if (!live && data?.done) return false;
       // SSE owns the live updates; polling resumes from the stream's error

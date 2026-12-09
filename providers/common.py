@@ -1,7 +1,7 @@
 """Cross-provider constants and helpers shared by the agent runtimes.
 
 This module only holds plumbing that is identical (or safely parameterizable)
-across `agy`, `claude`, and `opencode`; provider-specific behavior stays in the
+across `claude` and `opencode`; provider-specific behavior stays in the
 provider modules so patch targets and public names remain stable.
 """
 
@@ -35,7 +35,7 @@ HEX_TO_PLANKA_COLOR = {
     "e53935": "berry-red",       # audit:*
     "7e57c2": "lilac-eyes",      # access:*
     "9e9e9e": "muddy-grey",      # session:* / scratch
-    "4f7cff": "lagoon-blue",     # agy trigger / worktree
+    "4f7cff": "lagoon-blue",     # trigger / worktree
     "fbc02d": "egg-yellow",      # plan-first
     "1e88e5": "antique-blue",    # repo:*
     "fb8c00": "pumpkin-orange",  # in-place
@@ -44,8 +44,7 @@ HEX_TO_PLANKA_COLOR = {
     "ad1457": "pink-tulip",      # just-do-it
 }
 
-# Union of secrets stripped by the container/CLI providers. `agy` omits
-# `VIKUNJA_TOKEN`; `claude`/`opencode` strip it as well.
+# Union of secrets stripped by the container/CLI providers.
 COMMON_SECRET_KEYS = {
     "PLANKA_API_KEY",
     "PLANKA_BOT_API_KEY",
@@ -61,7 +60,6 @@ COMMON_SECRET_KEYS = {
     "OPENROUTER_API_KEY",
 }
 
-AGY_SECRET_KEYS = COMMON_SECRET_KEYS - {"VIKUNJA_TOKEN"}
 CLAUDE_SECRET_KEYS = set(COMMON_SECRET_KEYS)
 OPENCODE_SECRET_KEYS = set(COMMON_SECRET_KEYS)
 
@@ -230,8 +228,8 @@ def describe_tool(tool: str, detail: str | None = None) -> str:
 def subagent_label(role: str, description: str = "") -> str:
     """Render a subagent checklist label as `[subagent] <role> · <description>`.
 
-    The `[subagent] ` prefix is load-bearing (agy's `kill_all` checks it), so
-    it is always kept literally. The role comes first
+    The `[subagent] ` prefix is load-bearing (the provider checklists key on
+    it), so it is always kept literally. The role comes first
     and stays intact; only the description tail is capped at 160 characters.
     """
     role = str(role or "").strip() or "subagent"

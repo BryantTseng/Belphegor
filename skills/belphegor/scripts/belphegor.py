@@ -71,8 +71,8 @@ class BoardClient:
         ).rstrip("/")
         self.trigger_label = (
             self.env.get("BELPHEGOR_TRIGGER_LABEL")
-            or getattr(self.board, "trigger_label", "agy")
-            or "agy"
+            or getattr(self.board, "trigger_label", "ai")
+            or "ai"
         )
         self.default_board_name = getattr(self.board, "board_name", "General") or "General"
         self.bridge_port = int(self.env.get("BELPHEGOR_PORT", "8787") or 8787)
@@ -111,7 +111,7 @@ def _board_meta(client: BoardClient, board_arg: str | None) -> dict:
         "general",
         "scratch",
         client.trigger_label.lower(),
-        "agy",
+        "ai",
     ):
         for board in boards:
             if str(board.get("name") or "").lower() == preferred:

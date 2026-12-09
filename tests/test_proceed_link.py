@@ -54,7 +54,7 @@ class TestProceedLink(unittest.TestCase):
         last = SimpleNamespace(id="m9")
         board = fake_board([last])
         with mock.patch.object(runtime, "BOARD", board, create=True), \
-                mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy"), create=True), \
+                mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True), \
                 mock.patch.object(jobs, "enqueue") as enq:
             status, page = bridge.handle_proceed_click("GET", f"t=c1&c=m9&s={sig}")
         self.assertEqual(status, 200)

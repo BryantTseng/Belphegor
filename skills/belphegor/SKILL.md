@@ -3,8 +3,8 @@ name: belphegor
 description: >-
   Operate, inspect, debug, modify, and back up the built-in local kanban board
   (SQLite) and the local Belphegor service (default install at
-  `~/workspace/belphegor/`; adjust if installed elsewhere). Supports Agy,
-  Claude Code, and OpenCode (`BELPHEGOR_AGENT_PROVIDER=agy|claude|opencode`). Trigger
+  `~/workspace/belphegor/`; adjust if installed elsewhere). Supports Claude
+  Code and OpenCode (`BELPHEGOR_AGENT_PROVIDER=claude|opencode`). Trigger
   whenever listing/creating/moving/
   commenting on kanban cards, checking board or Belphegor status, managing the
   Belphegor systemd service, inspecting kanban task directories, or adding
@@ -13,16 +13,16 @@ description: >-
 
 # Belphegor (default install at `~/workspace/belphegor/`; adjust if installed elsewhere)
 
-A **built-in local board** (stdlib SQLite + on-disk attachments; no board server, PostgreSQL, or Docker) bridged to headless **Agy (`agy --sandbox`)**, **Claude Code (`claude`)**, or **OpenCode** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`BELPHEGOR_AGENT_PROVIDER=agy|claude|opencode`). The UI is the native React board at `/kanban`, and opening `[runtime] public_url` lands there.
+A **built-in local board** (stdlib SQLite + on-disk attachments; no board server, PostgreSQL, or Docker) bridged to headless **Claude Code (`claude`)** or **OpenCode** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`BELPHEGOR_AGENT_PROVIDER=claude|opencode`). The UI is the native React board at `/kanban`, and opening `[runtime] public_url` lands there.
 
 ## Critical Safety Rules
 
 1. **Always ask before creating/triggering cards:** Whenever the user asks you to create a kanban card (and didn't already specify these), explicitly ask:
    - **Target:** which repo (`--repo clerk` / `--repo dotfiles`) or board? The CLI only tags the repo (`repo:<name>`); the board decides the workspace — a repo/workdir board gets an isolated worktree *(safe for parallel cards)*, a general board gets a standalone scratch folder.
-   - **Start now?** Attach **`--trigger`** (`agy`) immediately or leave unstarted in Backlog/To-Do?
+   - **Start now?** Attach **`--trigger`** (`ai`) immediately or leave unstarted in Backlog/To-Do?
    Every card runs **plan-first + orchestrated** automatically — no `plan-first`/`orchestrator`/`worktree`/`scratch` labels are attached, and explicit approval unlocks implementation.
-2. **Trigger label starts real runs:** Adding the configured trigger label (`BELPHEGOR_TRIGGER_LABEL`, e.g. `agy` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). Every card runs plan-first + orchestrated automatically (no labels) and takes its workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
-3. **Never touch session metadata:** Cards persist their conversation ID as an invisible Markdown comment `<!-- <provider>-session:<conversation-id> -->` (`agy-session` or `claude-session`) at the bottom of the card description. Never add, edit, or delete it manually (`scripts/belphegor.py edit` preserves whichever marker exists automatically).
+2. **Trigger label starts real runs:** Adding the configured trigger label (`BELPHEGOR_TRIGGER_LABEL`, e.g. `ai` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). Every card runs plan-first + orchestrated automatically (no labels) and takes its workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
+3. **Never touch session metadata:** Cards persist their conversation ID as an invisible Markdown comment `<!-- <provider>-session:<conversation-id> -->` (`claude-session` or `opencode-session`) at the bottom of the card description. Never add, edit, or delete it manually (`scripts/belphegor.py edit` preserves whichever marker exists automatically).
 4. **Never grant access or click approvals:** `access:*` labels (e.g. `access:gh`, `access:azure`, `access:aws:<profile>`, `access:aws-elevated:<profile>`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access`. Which items exist depends on the machine: only tools listed in `[tools] enabled` (or all available when empty) are offered (see **Access Tools** below).
 5. **Never print secrets:** `~/.config/belphegor/config.toml` (the `[secrets]` section) holds tokens/secrets (`chmod 600`). Never echo or log its contents.
 
@@ -65,13 +65,13 @@ $BELPHEGOR move <card_id> "To-Do"
 # click "🔍 Audit" in the drawer header or Details tab, or "🔍 Run Audit" in the report panel.
 # This CLI has no audit command - never simulate an audit by moving a card between columns.
 
-# Edit title/description (automatically preserves <!-- agy-session:... -->)
+# Edit title/description (automatically preserves <!-- opencode-session:... -->)
 $BELPHEGOR edit <card_id> --desc "Updated details"
 
 # Post a comment (resumes the card's agent session if triggered)
 $BELPHEGOR comment <card_id> "Please also add unit tests."
 
-# Manage non-access labels (--confirm-trigger required for 'agy')
+# Manage non-access labels (--confirm-trigger required for the trigger label)
 $BELPHEGOR label <card_id> add <label>
 $BELPHEGOR label <card_id> remove <label>
 
@@ -113,8 +113,8 @@ The CLI stores the board in a local SQLite database and resolves lists/labels dy
 | 1 | Backlog | **Parked / drafts** — ignored by the bridge even with the trigger label until moved out (`[board] backlog_bucket`) |
 | 2 | To-Do | Ready to run; moves to **Queue** when every run slot is busy |
 | 3 | Queue | **Waiting for a free run slot** (`[runtime] max_concurrent` / `BELPHEGOR_MAX_CONCURRENT`); auto-moved onward when a slot frees (`[board] queue_bucket` / `BELPHEGOR_QUEUE_BUCKET`). On restart: a queued audit returns to Need Action, a queued run/plan returns to To-Do, and an unmarked Queue card goes to Need Action for a re-drag. |
-| 4 | Planning | **Plan-first / orchestrator phase** — gather info, write the spec, ask clarifying questions; no production changes yet. Dragging a trigger-labeled card here enqueues a plan run (like Doing / Need Action). |
-| 5 | Need Action | Question, approval, access request, `/setup`, or failure — **and** finished runs (`STATUS: DONE`) plus every audit result (clean or flagged) awaiting user review |
+| 4 | Need Action | Question, approval, access request, `/setup`, or failure — **and** finished runs (`STATUS: DONE`) plus every audit result (clean or flagged) awaiting user review |
+| 5 | Planning | **Plan-first / orchestrator phase** — gather info, write the spec, ask clarifying questions; no production changes yet. Dragging a trigger-labeled card here enqueues a plan run (like Doing / Need Action). |
 | 6 | Doing | Actively running the implementation (30s progress updates) |
 | 7 | Done | **Closed** column — cards here count as completed; **user-only** (drag manually or comment `done` / `mark done`). The bridge creates it as `closed` and repairs existing `Done` lists that are still `active` at startup. |
 
@@ -128,7 +128,7 @@ The CLI stores the board in a local SQLite database and resolves lists/labels dy
   - Scratch cards: `~/workspace/kanban-tasks/task-<id>-<slug>/`
   - Repo-backed cards (`repo:<name>`; worktree chosen by the board): isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on branch `<slug>` (from the card title; numeric suffix on collision, no `kanban/` prefix) with shared `CARGO_TARGET_DIR`. New cards never carry a `worktree`/`scratch` label; legacy `worktree` / `scratch` / `in-place` / `just-do-it` labels on older cards are still honored for routing. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. Clean up after PR merge with `git -C ~/workspace/belphegor/repos/<repo> worktree remove <path>`. Legacy `in-place` cards still run directly inside the repo.
 - **Plan-first workflow:** Every card runs **plan-first + orchestrated** automatically (no labels attached); the **bridge** enforces both before each run and the agent never chooses plan vs implement. The agent explores the codebase and writes the spec/Q&A without touching production code; only an explicit approval command (`do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`) unlocks implementation. Approval is recorded in the run journal and does **not** change the mode. Bare `ok` / `yes` / `approved` are Q&A answers, not approval, and the gate reads only the latest genuine user comment. `just-do-it` remains an accepted optional legacy label that maps a legacy card to `worktree` routing; it does not change mode/orchestration and is never attached to new cards. `direct` is retired. The orchestrator never edits code itself and reports the task blocked (`NEEDS_INPUT`) if subagents fail.
-- **Live Checklists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands (`agy`), and `Agent`/`Task`/`TodoWrite` calls (`claude`) automatically stream live into a native `Subagents & Tasks` checklist on the card and check off when finished; on `opencode`/`claude`, subagent items appear as `[subagent] <role> · <description>` (role = agent type, e.g. `general` / `explore` / `reviewer`), while `agy` labels are already role-first, e.g. `[subagent] API Auditor (self)`.
+- **Live Checklists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands, and `Agent`/`Task`/`TodoWrite` calls automatically stream live into a native `Subagents & Tasks` checklist on the card and check off when finished; on `opencode`/`claude`, subagent items appear as `[subagent] <role> · <description>` (role = agent type, e.g. `general` / `explore` / `reviewer`).
 - **Two-Way Card Attachments:** Card attachments are copied into `<task-dir>/.kanban-attachments/` (git-excluded) before each run so agents can inspect images/PDFs/files; agents can emit `ATTACH: <path>` to upload generated images/files directly onto the card.
 - **Host audit logs:** `~/.local/share/belphegor/logs/<conversation-id>.jsonl`
 - **Bridge service commands** (the bridge always runs on this machine):
