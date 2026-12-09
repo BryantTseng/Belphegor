@@ -1620,6 +1620,7 @@ body[data-page="kanban"] #version-pill {
 }
 .kb-drawer-head {
   display: flex;
+  flex: 0 0 auto;
   flex-wrap: wrap;
   gap: 12px;
   row-gap: 10px;
@@ -1665,6 +1666,7 @@ body[data-page="kanban"] #version-pill {
   min-width: 0;
 }
 .kb-drawer-propsband {
+  flex: 0 0 auto;
   padding: 6px 20px 10px;
   border-bottom: 1px solid var(--border);
 }
@@ -1737,6 +1739,7 @@ body[data-page="kanban"] #version-pill {
 }
 .kb-drawer-tabs {
   display: flex;
+  flex: 0 0 auto;
   gap: 2px;
   padding: 7px 16px 0;
   border-bottom: 1px solid var(--border);
