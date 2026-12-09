@@ -139,6 +139,48 @@ class TestModelFallbackList(unittest.TestCase):
         self.assertEqual(out, "AUDIT_PASS")
         self.assertEqual(seen_audit, ["openrouter/google/gemini-2.5-pro", "openrouter/z-ai/glm-5.3"])
 
+    def test_stop_between_model_fallback_attempts_skips_the_next_attempt(self):
+        from unittest import mock
+        from providers import AgentResult
+        from providers.opencode import OpenCodeAgent
+
+        agent = OpenCodeAgent(
+            opencode_bin="opencode",
+            model="openrouter/google/gemini-2.5-flash, openrouter/anthropic/claude-haiku-5.5",
+            base_env={},
+        )
+        seen: list[str | None] = []
+        cancelled = {"value": False}
+
+        def fake_streaming(**kwargs):
+            seen.append(kwargs.get("default_model"))
+            # The user stops the turn right after this attempt fails.
+            cancelled["value"] = True
+            return AgentResult(text="429 rate limit exceeded", is_error=True)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Task(id="c4", title="Stopped")
+            with mock.patch.object(agent, "_run_streaming", side_effect=fake_streaming):
+                res = agent.run_task(
+                    task=t,
+                    session_id=None,
+                    prompt="hi",
+                    system_instructions="sys",
+                    resume=False,
+                    cwd=Path(tmp),
+                    env_extra={},
+                    on_progress=None,
+                    on_session_id=None,
+                    log_dir=Path(tmp),
+                    timeout=30,
+                    procs=set(),
+                    cancelled=lambda: cancelled["value"],
+                )
+
+        # A stop never spawns a second agent process for the same turn.
+        self.assertTrue(res.is_error)
+        self.assertEqual(seen, ["openrouter/google/gemini-2.5-flash"])
+
 
 if __name__ == "__main__":
     unittest.main()

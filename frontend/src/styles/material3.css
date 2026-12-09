@@ -27,58 +27,12 @@
     U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
-body[data-page="kanban"] {
-  color-scheme: dark;
-  font-family: "Noto Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
-
-  /* M3 color roles (dark) */
-  --md-primary: #a9bbd6;
-  --md-on-primary: #17273b;
-  --md-primary-container: #3a4c66;
-  --md-on-primary-container: #d6e3ff;
-  --md-secondary: #d8c3b5;
-  --md-on-secondary: #3c2e26;
-  --md-secondary-container: #54443b;
-  --md-on-secondary-container: #f4ded1;
-  --md-tertiary: #c3c7d1;
-  --md-on-tertiary: #2c3038;
-  --md-tertiary-container: #444851;
-  --md-on-tertiary-container: #e0e2ec;
-  --md-error: #ffb4ab;
-  --md-on-error: #690005;
-  --md-error-container: #93000a;
-  --md-on-error-container: #ffdad6;
-
-  --md-surface: #161211;
-  --md-surface-dim: #100d0c;
-  --md-surface-container-lowest: #0e0b0a;
-  --md-surface-container-low: #1d1817;
-  --md-surface-container: #221d1c;
-  --md-surface-container-high: #2d2725;
-  --md-surface-container-highest: #38312f;
-  --md-on-surface: #e9e6e7;
-  --md-on-surface-variant: #cac4c0;
-  --md-outline: #948a85;
-  --md-outline-variant: #4c4542;
-  --md-inverse-surface: #e9e6e7;
-  --md-inverse-on-surface: #322d2b;
-  --md-inverse-primary: #4f607c;
-  --md-scrim: #000000;
-  --md-shadow: #000000;
-
-  /* Dashboard shell tokens map onto M3 roles */
-  --bg: var(--md-surface);
-  --card: var(--md-surface-container-low);
-  --border: var(--md-outline-variant);
-  --text: var(--md-on-surface);
-  --muted: var(--md-on-surface-variant);
-  --accent: var(--md-primary);
-  --input: var(--md-surface-container-high);
-  --hover: color-mix(in srgb, var(--md-primary) 8%, transparent);
-  --page-accent: var(--md-primary);
-  --page-accent-soft: color-mix(in srgb, var(--md-primary) 12%, transparent);
-  --page-glow: color-mix(in srgb, var(--md-primary) 7%, transparent);
-}
+/* The board no longer declares its own scoped token block: color-scheme, the
+ * "Noto Sans" font stack, every --md-* role, and the --bg/--card/--border/
+ * --text/--muted/--accent/--input/--hover/--page-accent/--page-accent-soft/
+ * --page-glow aliases now live in the global `:root` of
+ * console/static/console.css, which loads before this bundle on /kanban.
+ * Everything below consumes those tokens and only adds board-local rules. */
 
 /* board.css pins a brighter local --muted on .kb-board; re-point it at the
  * themed role so card meta and descriptions use the M3 warm gray. */
@@ -315,7 +269,8 @@ body[data-page="kanban"] .pill.warn {
 .kb-board .kb-column {
   background: var(--md-surface-container-low);
   border: 1px solid var(--md-outline-variant);
-  border-radius: 16px;
+  --kb-column-radius: 16px;
+  border-radius: var(--kb-column-radius);
   box-shadow: none;
 }
 .kb-board .kb-column[data-stage] .kb-column-head {
@@ -437,5 +392,91 @@ body[data-page="kanban"] .kb-palette-item-active {
   .kb-board .kb-card:hover:not(.kb-card-active):not(.kb-card-queued),
   .kb-board .kb-column[data-stage] .kb-card:hover:not(.kb-card-active):not(.kb-card-queued) {
     transform: none;
+  }
+}
+
+/* Native select popup ----------------------------------------------------
+ * `appearance: base-select` (Chromium/Edge 135+, Safari 27+) lets us style the
+ * option popup instead of the OS menu. Engines without support ignore the
+ * block and keep their native select, so this is a pure enhancement.
+ * The thin chevron replaces the UA `::picker-icon` triangle so all five board
+ * selects keep the theme's 1.5px stroke look.
+ */
+@supports (appearance: base-select) {
+  .kb-board select,
+  .kb-board select.kb-select {
+    appearance: base-select;
+  }
+  /* Kept apart from the trigger rule: an engine that understands base-select
+   * but not the picker pseudo-element must not drop the whole selector list. */
+  .kb-board select::picker(select) {
+    appearance: base-select;
+  }
+  /* base-select wraps the selected label by default; keep triggers one line. */
+  .kb-board select,
+  .kb-board select.kb-select {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-right: 28px;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%23cac4c0' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+    background-size: 9px 5px;
+  }
+  .kb-board select::picker-icon {
+    display: none;
+  }
+  /* Borderless inline control in the card drawer keeps no chevron or inset. */
+  .kb-board .kb-prop-select {
+    padding-right: 0 !important;
+    background-image: none !important;
+  }
+  /* Compact variants: keep the chevron clear of their text. */
+  .kb-board .kb-list-move select {
+    padding-right: 18px;
+    background-position: right 5px center;
+    background-size: 8px 4px;
+  }
+  .kb-board .kb-run-scope-select {
+    padding-right: 26px;
+    background-position: right 9px center;
+  }
+  /* Popup surface: M3 menu, not the OS listbox. */
+  .kb-board select::picker(select) {
+    background: var(--md-surface-container-high);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: 12px;
+    padding: 4px;
+    margin-block: 6px;
+    min-inline-size: anchor-size(self-inline);
+    max-block-size: min(60vh, 420px);
+    overflow: auto;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+    font-family: inherit;
+    font-size: 0.84rem;
+    color: var(--md-on-surface);
+  }
+  .kb-board select option {
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--md-on-surface);
+    font-size: 0.84rem;
+  }
+  /* Keyboard navigation focuses the active option; highlight it like hover. */
+  .kb-board select option:hover,
+  .kb-board select option:focus {
+    background: color-mix(in srgb, var(--md-primary) 14%, transparent);
+  }
+  .kb-board select option:checked {
+    background: var(--md-secondary-container);
+    color: var(--md-on-secondary-container);
+  }
+  .kb-board select option::checkmark {
+    display: none;
+  }
+  .kb-board select:open {
+    border-color: var(--md-primary);
   }
 }

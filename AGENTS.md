@@ -13,8 +13,8 @@ Operational notes for AI agents (`agy`, `claudecode`, etc.) working in this repo
 ## Active Board (built-in SQLite)
 - **UI & IDs:** Opening `[runtime] public_url` lands on the native board: `GET /` redirects to `/kanban` (default `http://localhost:8787/kanban`), and `/board` and the legacy `/ui` route also redirect there. Read `[board] trigger_label` from `~/.config/belphegor/config.toml` (or run `belphegor.py board`) — never hardcode machine-specific board/list/label IDs in shared docs/code.
 - **Storage:** `~/.local/share/belphegor/board/board.sqlite3` plus attachments under `~/.local/share/belphegor/board/attachments/` (override with `[paths] board_db` / `board_attachments` or `BELPHEGOR_BOARD_DB` / `BELPHEGOR_BOARD_ATTACHMENTS`). Take backups with SQLite's backup API (for example `python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d)' SRC DST`), not by copying a live database file.
-- **Columns (7):** `Backlog` *(parked/ignored)*, `To-Do`, `Queue` *(waiting for a free run slot; configurable via `[board] queue_bucket` / `BELPHEGOR_QUEUE_BUCKET`; auto-moved onward when a slot frees)*, `Planning` *(plan-first/orchestrator gathers info + plans; no production changes)*, `Need Action` *(question/approval/access/setup/failure, plus finished-run and audit review)*, `Doing` *(implementation run)*, `Done` *(closed, user-only)*
-- **Labels:** `<BELPHEGOR_TRIGGER_LABEL>` (e.g. `agy`/`claude`), `plan-first` + `orchestrator` *(mandatory for every card)*, `worktree` / `scratch`, `repo:<name>`, `model:<model-name>` (auto-attached), `audited` / `audit:<flag>` *(bridge-managed audit status; never attach by hand)*, `audit-request` *(transient on-demand audit trigger; removed when the audit completes; not user-attachable)*. Approval is recorded in the run journal without swapping labels.
+- **Columns (7):** `Backlog` *(parked/ignored)*, `To-Do`, `Queue` *(waiting for a free run slot; configurable via `[board] queue_bucket` / `BELPHEGOR_QUEUE_BUCKET`; auto-moved onward when a slot frees)*, `Planning` *(plan-first phase gathers info + plans; no production changes)*, `Need Action` *(question/approval/access/setup/failure, plus finished-run and audit review)*, `Doing` *(implementation run)*, `Done` *(closed, user-only)*
+- **Labels:** `<BELPHEGOR_TRIGGER_LABEL>` (e.g. `agy`/`claude`), `repo:<name>`, `model:<model-name>` (auto-attached), `audited` / `audit:<flag>` *(bridge-managed audit status; never attach by hand)*, `audit-request` *(transient on-demand audit trigger; removed when the audit completes; not user-attachable)*. Plan-first + orchestration are implicit for every card (no label is attached), and workspace mode follows the board: a repo/workdir board runs in an isolated worktree, a general board in a standalone scratch folder. `just-do-it` remains an optional legacy label that maps a legacy card to `worktree` routing; it does not change mode/orchestration and is never attached to new cards. Older cards still carrying `worktree` / `scratch` / `in-place` / `just-do-it` are honored read-only for workspace routing. A convergent purge runs on every `ensure_setup`/reconcile tick and deletes the retired built-in labels (`plan-first`, `orchestrator`, `worktree`, `scratch`, `direct`) from every board — including a user-created label that uses one of those exact names — while never deleting the trigger label. Approval is recorded in the run journal without swapping labels.
 - **Done & Audit policy:** Cards **never** move to **Done** automatically — finished runs (`STATUS: DONE`) and **every** audit result (clean or flagged) land in **Need Action** for user review until the user drags the card to **Done** or comments `done` / `mark done` / `move to done` / `close` (0 tokens). Audits are triggered on demand, never by a column move: open the card detail drawer and click **🔍 Audit** in the drawer header or on the **Details** tab, or click **🔍 Run Audit** in the report panel. Each audit is read-only, covers the parent run **and** every spawned subagent, appends a `💰 Estimated Cost` breakdown to the audit comment, and always returns the card to **Need Action**. A clean pass attaches the `audited` label; findings appear as red `audit:<flag>` labels on the card plus the audit comment — there is **no Flagged column**. Re-auditing is allowed any time from the same button.
 
 ## Architecture
@@ -30,7 +30,7 @@ Operational notes for AI agents (`agy`, `claudecode`, etc.) working in this repo
 - `providers/sqlite.py`: Built-in SQLite board backend (stdlib `sqlite3`, WAL, on-disk attachments, boards/lists/cards/labels/comments/checklists, description session footer). Default provider; no server or Docker.
 - `providers/agy.py`: Host `agy --sandbox` backend (`stream-json`, immediate session capture, live `Subagents & Tasks` checklist emission with role-first `[subagent] <role> (<type>)` labels, subagent transcript audit extraction, host audit log, read-only `--mode plan` auditor).
 - `providers/claude.py`: Claude Code backend (isolated `belphegor:latest` Docker containers + `:8788` OAuth proxy, or `BELPHEGOR_CLAUDE_MODE=host`, container workdir mapping, live `Subagents & Tasks` checklist emission with `[subagent] <role> · <description>` labels via the shared `subagent_label` helper (also used by `opencode`), subagent audit extraction, plus host read-only `--allowedTools Read,Grep,Glob` auditor).
-- **Reviewer subagent (`BELPHEGOR_REVIEWER_MODEL`):** read-only reviewer that verifies diffs/test results inside normal task turns (distinct from the manually triggered Auditor). Pinned natively on `opencode` (dedicated `reviewer` agent, falling back to `BELPHEGOR_WORKER_MODEL`), via `--agents` on `claude`, and via a prompt hint on `agy`.
+- **Reviewer subagent (`BELPHEGOR_REVIEWER_MODEL`):** read-only reviewer that judges the diff plus a bridge-stamped, HMAC-signed verification receipt (short tree sha + clean/dirty marker) instead of re-executing checks, failing closed on a missing, dirty, or stale receipt (distinct from the manually triggered Auditor). Pinned natively on `opencode` (dedicated `reviewer` agent, falling back to `BELPHEGOR_WORKER_MODEL`), via `--agents` on `claude`, and via a prompt hint on `agy`.
 - **Orchestrator fan-out contract (applies to every card):** the orchestrator partitions work with one writer per file (shared/hot files reserved for a dedicated integrator child), runs 2–4 parallel children only when workstreams are independent (3+ files or 2+ modules, at least two independent workstreams), gates the combined diff through one aggregated read-only `reviewer` pass before reporting, and never edits files itself.
 - `agent/Dockerfile`: Debian bookworm-slim image for containerized Claude Code runs (`claude`, `gh`, `aws`, `az>=2.70`, `uv`, `git`, `ripgrep`, `nodejs`, optional gitignored `ca-bundle.pem`).
 - `skills_pack.py`: Repo-owned core skills pack in `skills/` (`belphegor`, `kb-investigation`, `kb-verification`, `kb-diagram`; versioned by `skills/VERSION`). `BELPHEGOR_SKILLS` (default on) is the single switch. `prompt_block()` injects a compact skill router plus the phase-preloaded skill (`plan` → `kb-investigation`, `implement`/`review` → `kb-verification`; preloaded skills are excluded from the advertised list), and providers project the pack without copying it: OpenCode gets skill paths via `opencode_config`, `agy` gets `.agents` symlinks via `materialize_agy`, and Claude mounts the repo `skills/` dir once. Architecture/flow work defaults to diagrams (`kb-diagram`).
@@ -47,6 +47,35 @@ the bridge's own `/api/kanban/*` endpoints. Build output is committed to
 The card drawer opens saved agent reports in a native left slide-over panel backed by
 `/api/kanban/report`, and report links inside comments open that panel instead of navigating
 away.
+
+### Stopping or Interrupting a Running Card
+
+The card drawer exposes two run controls while a run/plan turn is actually live (a queued card has
+nothing to stop yet, and audits are excluded): the header **⏹ Stop** button and, in the comment
+composer, the primary **⏹ Interrupt & send** action next to a secondary **Comment** (which posts
+without taking over the turn). Both go through `POST /api/kanban/interrupt` (`{card_id, text?}`);
+the legacy `POST /api/kanban/stop` delegates to the same `kanban.interrupt(card_id, text=None)`
+service call and always ignores any supplied `text`. `text` steers a fresh turn, no `text` is a
+plain stop, and `409` means nothing was live (an audit can never be interrupted: the bridge
+answers `an audit cannot be interrupted` and a message posted during one only queues).
+
+* **Interrupt + resume with a message** (`delivery: "interrupted"`): the bridge posts the
+  message as a user comment, queues it in the runtime steer inbox, cancels the current turn,
+  kills that card's process group (`SIGTERM`, 5 s grace, then `SIGKILL`) plus its Docker
+  container (`docker kill`), and forces one follow-up run (`jobs.enqueue_now`). The interrupted
+  turn publishes `⏹ Interrupted by user.` and the follow-up prompt carries the message **exactly
+  once** as a steering preamble (`prompt_build.steer_block`); the card keeps its current column.
+  The text is only drained from the inbox once the provider accepts the prompt, so a provider
+  failure leaves it queued for the next turn.
+* **Stop** (`delivery: "stopped"`): the same kill without a follow-up run. It also drains a
+  queued follow-up run and any steering text left by an earlier Interrupt & send, so the card
+  cannot resurrect in Doing. The card lands in **Need Action** with a "stopped by user" note; a
+  card that was only queued has its queued item drained and gets the note immediately. Nothing
+  is ever moved to Done.
+* A cancel is consumed **when the turn actually starts** (at `run_task` entry and again right
+  before the provider call), so a stop aimed at a turn that had not yet spawned the agent costs
+  one immediately-aborted turn instead of being silently ignored.
+* Each interrupt is recorded in the run journal as a `run.interrupt` event (`reason: steer|stop`).
 
 ## Running & Checking
 - **Linux (`systemd`):** `~/.config/systemd/user/belphegor.service` (`systemctl --user status belphegor`, `journalctl --user -u belphegor -f`).

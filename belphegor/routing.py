@@ -10,9 +10,12 @@ Policy summary
 * Provider error, timeout, forced stop, access request, parsed questions, an
   unreadable checklist, and a missing/malformed ``STATUS:`` line all require the
   user -> Need Action.
-* Any status other than a clean ``DONE`` -> Need Action.
-* Any open checklist item (including ``Follow-ups``) -> Need Action. Open
-  ``Follow-ups`` items are attached to the decision for messaging.
+* A user interrupt is not a failure: ``cancel_reason == "steer"`` keeps the card
+  where it is (the follow-up turn is already queued), any other cancel reason
+  surfaces it in Need Action as "stopped by user".
+* Any status other than a clean ``DONE`` -> Need Action. Any open checklist item
+  (including ``Follow-ups``) -> Need Action. Open ``Follow-ups`` items are
+  attached to the decision for messaging.
 * Only a clean ``DONE`` with a readable, fully checked-off checklist goes to
   Pending.
 * A pull request existing never changes the destination.
@@ -30,6 +33,9 @@ from belphegor.agent_output import StatusQuality
 # aliases the "need action" bucket so finished runs are reviewed there.
 COLUMN_NEED_ACTION = "need action"
 COLUMN_PENDING = "pending"
+# Interrupt-with-message: the next turn is already queued, so the card keeps the
+# column it is in (no move at all).
+COLUMN_UNCHANGED = "unchanged"
 
 
 @dataclass(frozen=True)
@@ -53,6 +59,9 @@ class RunSignals:
     open_checklist_items: tuple[str, ...] = ()
     followup_items: tuple[str, ...] = ()
     pr_present: bool = False
+    # User interrupt: "" (not cancelled), "steer" (interrupt with a message) or
+    # "stop" (plain stop). Never a failure signal.
+    cancel_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -98,6 +107,17 @@ def decide_target_column(signals: RunSignals) -> RoutingDecision:
 
     def need_action(reason: str) -> RoutingDecision:
         return RoutingDecision(COLUMN_NEED_ACTION, reason, manual_followups)
+
+    # A user interrupt outranks every other signal: it is deliberate, not a
+    # failure, and either queues a follow-up turn (steer) or parks the card for
+    # review (plain stop / any other reason).
+    cancel = (signals.cancel_reason or "").strip().lower()
+    if cancel == "steer":
+        return RoutingDecision(
+            COLUMN_UNCHANGED, "interrupted by user; follow-up turn queued"
+        )
+    if cancel:
+        return need_action(f"stopped by user ({cancel})")
 
     # Hard failures first: these are always visible and never infer DONE.
     if signals.forced_stop:

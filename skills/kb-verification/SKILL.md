@@ -11,6 +11,38 @@ description: >-
 Use this skill whenever you are about to claim that work is correct. A claim
 without command output is a guess, not verification.
 
+## 0. Reuse valid evidence
+
+A verification receipt is the `VERIFICATION:` JSON block emitted after a green
+run. **The bridge, never you, computes and stamps the tree hash.** It hashes the
+committed tree plus the working-tree state (`git status --porcelain`,
+`git diff HEAD --binary`, and untracked file contents) down to a short
+`sha256[:12]` digest, and records that digest together with a clean/dirty marker
+and the `Check | Result` rows from the run. Never compute, guess, or quote a
+tree hash yourself; only the bridge-stamped value counts.
+
+A receipt is valid evidence only when all of these hold:
+
+1. The bridge stamped it — you did not write a tree hash into it.
+2. It is marked clean.
+3. It is for the current tree, i.e. the injector handed it to you for this
+   turn's working tree and the tree has not changed since.
+
+A dirty or provisional receipt means the checks ran against bytes that no longer
+match the tree. Do not claim green from it: re-run the affected checks and
+re-emit a `VERIFICATION:` line so the bridge stamps the current tree.
+
+Re-run only when:
+
+- files changed since the receipt (the bridge marks the tree different or dirty);
+- a check you need is missing from the receipt;
+- a failure needs reproduction, narrowing, or post-fix confirmation.
+
+Never carry a receipt across different bytes. Never invent, edit, or quote a
+receipt you did not see printed. "Never claim a build works because it worked
+before your change" (§6) is about a *changed* tree: identical bytes covered by
+a matching, clean receipt are not "before your change", they are the same tree.
+
 ## 1. Choose the exact commands
 
 Take commands from the repo, not from memory:

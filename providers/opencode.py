@@ -51,7 +51,7 @@ from providers import (
 )
 from providers.common import OPENCODE_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool, subagent_label
 from providers.opencode_live import OpenCodeLiveServer, OpenCodeLiveStream, end_live_sessions
-from providers.streaming import stream_process
+from providers.streaming import register_proc, stream_process
 from providers.transcripts import iter_jsonl, parse_json_line
 
 log = logging.getLogger("bridge.opencode")
@@ -99,6 +99,17 @@ AUDIT_PERMISSION_CONFIG = json.dumps(
         },
     }
 )
+
+
+#: Reviewer permissions: read-only tools only, same canonical dict shape as the
+#: auditor baseline (a list-style ``permissions`` key is not honoured reliably).
+REVIEWER_PERMISSION = {
+    "*": "deny",
+    "read": "allow",
+    "glob": "allow",
+    "grep": "allow",
+    "list": "allow",
+}
 
 
 _PERMISSION_PROMPT_RE = re.compile(
@@ -318,12 +329,11 @@ class OpenCodeAgent(AgentProvider):
         reviewer: dict = {
             "description": "Independent read-only reviewer for diffs and test results",
             "mode": "subagent",
-            "permissions": [
-                {"action": "*", "resource": "*", "effect": "deny"},
-                {"action": "read", "resource": "*", "effect": "allow"},
-                {"action": "glob", "resource": "*", "effect": "allow"},
-                {"action": "grep", "resource": "*", "effect": "allow"},
-            ],
+            # Shared prompt: read-only, never runs commands, judges the diff plus
+            # the verification receipt only. skills_pack has no provider imports,
+            # so reusing the constant here cannot create a circular import.
+            "prompt": skills_pack.REVIEWER_INSTRUCTIONS.strip(),
+            "permission": dict(REVIEWER_PERMISSION),
         }
         if self.reviewer_model:
             reviewer["model"] = self.reviewer_model
@@ -375,6 +385,7 @@ class OpenCodeAgent(AgentProvider):
         log_dir: Path | None = None,
         known_session_id: str | None = None,
         default_model: str | None = None,
+        card_id: str | None = None,
     ) -> AgentResult:
         session_id = known_session_id
         log_file = None
@@ -396,7 +407,9 @@ class OpenCodeAgent(AgentProvider):
         if session_id and log_dir:
             open_log(session_id)
 
-        with stream_process(cmd, cwd=cwd, env=env, timeout=timeout, procs=procs) as sp:
+        with stream_process(
+            cmd, cwd=cwd, env=env, timeout=timeout, procs=procs, card_id=card_id
+        ) as sp:
             p, err, timed_out = sp.proc, sp.stderr, sp.timed_out
 
             started = time.time()
@@ -607,6 +620,7 @@ class OpenCodeAgent(AgentProvider):
         on_subtask: Callable[[str, str, bool], None] | None = None,
         model_override: str | None = None,
         phase: str | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> AgentResult:
         if resume:
             full_prompt = (
@@ -647,7 +661,7 @@ class OpenCodeAgent(AgentProvider):
                     if live_server.proc is not None:
                         # Register the server too so a forced stop/cancel takes
                         # down the private server along with the run process.
-                        procs.add(live_server.proc)
+                        register_proc(procs, live_server.proc, task.id, None)
                     live_stream = OpenCodeLiveStream(
                         server_url, live_server.password, task_id=task.id
                     )
@@ -672,6 +686,12 @@ class OpenCodeAgent(AgentProvider):
                     live_stream.track(attempt_session_id)
 
             for idx, effective_model in enumerate(candidates):
+                if idx and cancelled is not None and cancelled():
+                    # A stop landed between model-fallback attempts: return the
+                    # failed attempt instead of spawning another agent process.
+                    log.info("task %s: stop observed; skipping the model fallback", task.id)
+                    assert last_res is not None
+                    return last_res
                 cmd = self._build_cmd(
                     full_prompt,
                     session_id=attempt_session_id,
@@ -699,6 +719,7 @@ class OpenCodeAgent(AgentProvider):
                     log_dir=log_dir,
                     known_session_id=attempt_session_id if attempt_resume else None,
                     default_model=effective_model,
+                    card_id=task.id,
                 )
                 if res.session_id:
                     touched_sessions.add(res.session_id)

@@ -17,7 +17,25 @@ CONSOLE_CSS = ROOT / "console" / "static" / "console.css"
 ROOT_BLOCK_RE = re.compile(r":root\s*\{(?P<body>[^}]*)\}", re.DOTALL)
 TOKEN_RE = re.compile(r"--(?P<name>[\w-]+)\s*:\s*(?P<value>[^;]+);")
 
-LEGACY_VALUES = ("#151822", "#1e2331", "#252b3b", "#333b50", "#5b82ff")
+LEGACY_VALUES = (
+    "#151822",
+    "#1e2331",
+    "#252b3b",
+    "#333b50",
+    "#5b82ff",
+    # Retired GitHub-dark palette replaced by the Material 3 "Urban slate" roles.
+    "#0d1117",
+    "#161b22",
+    "#30363d",
+    "#58a6ff",
+    "#8b949e",
+    "#e6edf3",
+    "#0b0f14",
+    "#1f2937",
+    "#1f6feb",
+    "#388bfd",
+    "#21262d",
+)
 
 
 def _console_css() -> str:
@@ -53,9 +71,12 @@ class TestPageThemeTokens(unittest.TestCase):
     def test_theme_css_honors_separator_and_indent(self) -> None:
         compact = page_theme.theme_css(indent="  ", separator=" ")
         self.assertNotIn("\n", compact)
-        self.assertTrue(compact.startswith("  --bg: #0d1117;"))
-        self.assertTrue(compact.endswith("  --hover: #1f2937;"))
-        self.assertIn("  --card: #161b22;", compact)
+        first_name, first_value = next(iter(page_theme.THEME_TOKENS.items()))
+        last_name, last_value = next(reversed(page_theme.THEME_TOKENS.items()))
+        self.assertTrue(compact.startswith(f"  --{first_name}: {first_value};"))
+        self.assertTrue(compact.endswith(f"  --{last_name}: {last_value};"))
+        self.assertIn("  --bg: var(--md-surface);", compact)
+        self.assertIn("  --md-shadow: #000000;", compact)
 
         wrapped = page_theme.theme_css(indent="    ", separator="\n")
         lines = wrapped.split("\n")

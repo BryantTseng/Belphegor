@@ -423,11 +423,14 @@ class AgentProvider(ABC):
         on_subtask: Callable[[str, str, bool], None] | None = None,
         model_override: str | None = None,
         phase: str | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> AgentResult:
         """Run one agent turn on `task` inside `cwd`.
 
         `phase` (plan/implement/review) selects the prompt-preloaded skill;
-        providers keep that skill out of any advertised skill paths.
+        providers keep that skill out of any advertised skill paths. `cancelled`
+        is polled between model-fallback attempts so a user stop never spawns
+        another agent process for the same turn.
         """
 
     @abstractmethod

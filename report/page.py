@@ -6,7 +6,14 @@ import html
 import re
 from typing import Any
 
-from page_theme import BODY_FONT, CONTROL_BG, PRIMARY_BG, PRIMARY_BORDER, theme_css
+from page_theme import (
+    BODY_FONT,
+    CONTROL_BG,
+    FONT_FACE_CSS,
+    PRIMARY_BG,
+    PRIMARY_BORDER,
+    theme_css,
+)
 from report.markdown import (
     _render_inline,
     markdown_to_html,
@@ -223,9 +230,11 @@ def render_report_page(
 <link rel="icon" href="/static/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="manifest" href="/static/site.webmanifest">
-<meta name="theme-color" content="#0d1117">
+<meta name="theme-color" content="#161211">
 <style>
+{FONT_FACE_CSS}
   :root {{
+    color-scheme: dark;
 {theme_css(indent='    ')}
   }}
   * {{ box-sizing: border-box; }}
@@ -236,8 +245,8 @@ def render_report_page(
   h1 {{ margin: 0 0 .5rem; font-size: 1.25rem; }}
   .meta {{ display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }}
   .badge, .pill {{ font-size: .72rem; padding: 2px 9px; border-radius: 999px; font-weight: 600; }}
-  .badge-input {{ background: rgba(210,153,34,.18); color: #f2c96d; border: 1px solid rgba(210,153,34,.4); }}
-  .badge-done {{ background: rgba(46,160,67,.18); color: #6fe387; border: 1px solid rgba(46,160,67,.4); }}
+  .badge-input {{ background: color-mix(in srgb, var(--yellow) 18%, transparent); color: var(--yellow); border: 1px solid color-mix(in srgb, var(--yellow) 45%, transparent); }}
+  .badge-done {{ background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); border: 1px solid color-mix(in srgb, var(--green) 45%, transparent); }}
   .pill {{ background: var(--input); color: var(--muted); border: 1px solid var(--border); font-weight: 500; }}
   .btn-link {{ color: var(--accent); text-decoration: none; font-weight: 600; white-space: nowrap; }}
   .grid {{ display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(280px, 1fr); gap: 20px; align-items: start; }}
@@ -257,7 +266,7 @@ def render_report_page(
                       max-height: 420px; overflow: auto; }}
   .report-body pre code {{ background: none; padding: 0; }}
   .report-body blockquote {{ margin: .6rem 0; padding: .4rem .9rem; border-left: 3px solid var(--accent);
-                             background: rgba(88,166,255,.08); color: var(--muted); }}
+                             background: color-mix(in srgb, var(--md-primary) 8%, transparent); color: var(--muted); }}
   .report-body hr {{ border: 0; border-top: 1px solid var(--border); margin: 1rem 0; }}
   .table-wrap {{ overflow-x: auto; margin: .75rem 0; }}
   table {{ width: 100%; border-collapse: collapse; font-size: .82rem; }}
@@ -268,14 +277,14 @@ def render_report_page(
   .panel-hint {{ color: var(--muted); font-size: .82rem; margin: -.25rem 0 .7rem; }}
   .q-card {{ background: var(--input); border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 10px; }}
   .q-title {{ display: flex; gap: .6rem; align-items: flex-start; font-weight: 600; margin-bottom: .5rem; }}
-  .q-num {{ flex: 0 0 auto; width: 1.4rem; height: 1.4rem; border-radius: 999px; background: var(--accent); color: #fff;
+  .q-num {{ flex: 0 0 auto; width: 1.4rem; height: 1.4rem; border-radius: 999px; background: var(--accent); color: var(--md-on-primary);
             display: inline-grid; place-items: center; font-size: .76rem; }}
   .q-opts {{ display: flex; flex-direction: column; gap: .4rem; }}
   .opt {{ display: flex; gap: .5rem; align-items: flex-start; cursor: pointer; padding: .35rem .45rem; border-radius: 6px; }}
-  .opt:hover {{ background: rgba(255,255,255,.04); }}
+  .opt:hover {{ background: color-mix(in srgb, var(--md-on-surface) 6%, transparent); }}
   .opt input {{ margin-top: 3px; }}
   .opt input[type="radio"], .opt input[type="checkbox"] {{ width: auto; padding: 0; accent-color: var(--accent); }}
-  .rec-tag {{ font-size: .66rem; background: rgba(46,160,67,.2); color: #7ee787; padding: 1px 6px;
+  .rec-tag {{ font-size: .66rem; background: color-mix(in srgb, var(--green) 20%, transparent); color: var(--green); padding: 1px 6px;
               border-radius: 999px; margin-left: .35rem; font-weight: 600; }}
   .note-input, textarea {{ width: 100%; margin-top: .3rem; background: var(--input); color: var(--text);
                            border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px;
@@ -286,11 +295,11 @@ def render_report_page(
             border-radius: 8px; background: {CONTROL_BG}; color: var(--text); cursor: pointer; }}
   button:hover {{ border-color: var(--accent); }}
   button:focus-visible, a:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 1px; }}
-  .btn-primary {{ background: {PRIMARY_BG}; border-color: {PRIMARY_BORDER}; color: #fff; }}
+  .btn-primary {{ background: {PRIMARY_BG}; border-color: {PRIMARY_BORDER}; color: var(--md-on-primary); }}
   .btn-secondary {{ background: {CONTROL_BG}; }}
-  .btn-success {{ background: var(--green); border-color: var(--green); color: #fff; }}
-  .flash {{ margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(46,160,67,.45);
-            background: rgba(46,160,67,.18); color: #8af09e; font-size: .84rem; }}
+  .btn-success {{ background: var(--green); border-color: var(--green); color: var(--md-on-primary); }}
+  .flash {{ margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--green) 45%, transparent);
+            background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); font-size: .84rem; }}
   .mermaid-wrap {{ background: var(--input); border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin: .85rem 0; overflow-x: auto; }}
   .mermaid-wrap pre.mermaid {{ background: none; border: 0; margin: 0; padding: 0; }}
   .diagram-wrap {{ background: var(--input); border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin: .85rem 0; overflow-x: auto; }}
@@ -320,7 +329,7 @@ def render_report_page(
                background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .28); }}
   #lightbox-close:hover {{ background: rgba(255, 255, 255, .24); }}
   #lightbox-hint {{ position: absolute; bottom: 1rem; left: 50%; transform: translateX(-50%); z-index: 2;
-               color: #cbd4ea; font-size: .82rem; padding: .35rem .8rem; border-radius: 999px;
+               color: var(--md-on-surface); font-size: .82rem; padding: .35rem .8rem; border-radius: 999px;
                background: rgba(0, 0, 0, .45); pointer-events: none; white-space: nowrap; }}
 </style>
 </head>

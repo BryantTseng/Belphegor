@@ -229,20 +229,10 @@ SETTINGS: tuple[Setting, ...] = (
         help="Plan-first runs park here while the orchestrator gathers info and plans.",
     ),
     Setting(
-        "BELPHEGOR_PLAN_FIRST_LABEL", "Plan-First Label", "board", "text",
-        default="plan-first", read_only=True,
-        help="Plan-first gate label; edit config.toml and restart.",
-    ),
-    Setting(
-        "BELPHEGOR_ORCHESTRATOR_LABEL", "Orchestrator Label", "board", "text",
-        default="orchestrator", read_only=True,
-        help="Orchestrator mode label; edit config.toml and restart.",
-    ),
-    Setting(
         "BELPHEGOR_JUST_DO_IT_LABEL", "Just-Do-It Label", "board", "text",
         default="just-do-it", read_only=True,
-        help="Retired label, ignored for mode/orchestration (all cards are "
-        "plan-first + orchestrated); edit config.toml and restart.",
+        help="Optional legacy label with no effect on mode or orchestration "
+        "(every card is plan-first + orchestrated); edit config.toml and restart.",
     ),
     Setting(
         "BELPHEGOR_DEFAULT_BOARD_NAME", "Default Board Name", "board", "text",

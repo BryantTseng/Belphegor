@@ -550,6 +550,24 @@ body[data-page="kanban"] #version-pill {
   background: #1f6feb;
   border-color: #388bfd;
 }
+/* Destructive control (⏹ Stop / Interrupt & send): plain chrome with the
+ * theme error token for the accent, so it reads as "this ends the turn"
+ * without introducing a new palette. Also matched through ``.kb-board``
+ * because the drawer renders inside the board shell, where material3.css
+ * styles ``.kb-board .kb-btn`` more specifically than a bare ``.kb-btn-danger``. */
+.kb-btn-danger,
+.kb-board .kb-btn.kb-btn-danger {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--md-error, var(--red, #f85149)) 55%, var(--border));
+  color: var(--md-error, var(--red, #f85149));
+  font-weight: 600;
+}
+.kb-btn-danger:hover:not(:disabled),
+.kb-board .kb-btn.kb-btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-error, var(--red, #f85149)) 14%, transparent);
+  border-color: var(--md-error, var(--red, #f85149));
+  color: var(--text);
+}
 .kb-btn-ghost {
   background: transparent;
 }
@@ -737,11 +755,16 @@ body[data-page="kanban"] #version-pill {
   user-select: none;
 }
 /* No height cap: the column grows with its cards and the board area scrolls. */
+/* The frame owns the corner radius. The header derives its top corners from
+ * this property minus the 1px parent border, so the tint meets the border as
+ * one continuous edge. material3.css only overrides --kb-column-radius; never
+ * hardcode its value (16px) here. */
 .kb-column {
+  --kb-column-radius: 12px;
   flex: 0 0 280px;
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--kb-column-radius);
   display: flex;
   flex-direction: column;
   min-height: 180px;
@@ -760,7 +783,7 @@ body[data-page="kanban"] #version-pill {
   min-height: 40px;
   border-bottom: 1px solid var(--border);
   background: var(--card);
-  border-radius: 11px 11px 0 0;
+  border-radius: calc(var(--kb-column-radius) - 1px) calc(var(--kb-column-radius) - 1px) 0 0;
 }
 .kb-column-head h2 {
   font-size: 0.74rem;
@@ -861,6 +884,9 @@ body[data-page="kanban"] #version-pill {
   position: relative;
   cursor: default;
   line-height: 1.35;
+  /* The whole card is a dnd-kit drag activator, so keep touch gestures with the
+   * card instead of letting the browser scroll; the drag handle already does this. */
+  touch-action: none;
 }
 .kb-card-head {
   display: grid;
@@ -1138,10 +1164,13 @@ body[data-page="kanban"] #version-pill {
   min-height: 0;
   overflow-y: auto;
 }
+/* Same contract for list groups: the frame owns the radius and the head
+ * derives its top corners from it minus the 1px border. */
 .kb-list-group {
+  --kb-group-radius: 10px;
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--kb-group-radius);
   min-width: 0;
 }
 .kb-list-group-head {
@@ -1154,7 +1183,7 @@ body[data-page="kanban"] #version-pill {
   padding: 9px 12px;
   background: var(--card);
   border-bottom: 1px solid var(--border);
-  border-radius: 10px 10px 0 0;
+  border-radius: calc(var(--kb-group-radius) - 1px) calc(var(--kb-group-radius) - 1px) 0 0;
 }
 .kb-list-group-head h2 {
   flex: 1;
@@ -1892,6 +1921,14 @@ body[data-page="kanban"] #version-pill {
   align-items: center;
   gap: 8px;
   font-size: 0.74rem;
+}
+/* Submit cluster: with a live turn the composer shows the secondary "Comment"
+ * next to the primary "⏹ Interrupt & send". */
+.kb-composer-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
 }
 .kb-composer-tools {
   display: flex;

@@ -315,30 +315,21 @@ def cmd_create(client: BoardClient, args) -> None:
         client.board.add_label(card_id, label_name, color)
 
     attached: list[str] = []
-    workspace = (args.workspace or "").strip().lower()
-    workspace_label = "worktree" if args.just_do_it and args.repo else workspace
+    # Workspace is decided by the board type at run time (repo/workdir board ->
+    # isolated worktree, general board -> scratch dir), so no workspace label is
+    # attached here. ``--workspace`` is accepted for back-compat only.
     if args.repo:
         repo_label = f"repo:{args.repo.strip().lower()}"
         attach(repo_label, "antique-blue")
         attached.append(repo_label)
-        if workspace_label == "worktree":
-            attach("worktree", "lagoon-blue")
-            attached.append("worktree")
-    elif workspace_label == "scratch":
-        attach("scratch", "muddy-grey")
-        attached.append("scratch")
 
     if args.direct or args.just_do_it:
         print(
-            "warning: --direct/--just-do-it are retired and ignored; every card is "
+            "warning: --direct/--just-do-it are retired and ignored; every run is "
             "plan-first + orchestrated.",
             file=sys.stderr,
         )
-    # Every card is plan-first + orchestrated; mode labels are never optional.
-    attach("plan-first", "egg-yellow")
-    attached.append("plan-first")
-    attach("orchestrator", "lilac-eyes")
-    attached.append("orchestrator")
+    # Mode/workspace are implicit at run time; no plan-first/orchestrator labels.
     if args.trigger:
         attach(client.trigger_label, "lagoon-blue")
         attached.append(client.trigger_label)
@@ -561,12 +552,13 @@ def main() -> None:
     p_create.add_argument(
         "--workspace",
         choices=["worktree", "scratch"],
-        help="Workspace mode: isolated git worktree or standalone scratch dir",
+        help="No-op: workspace is decided by the board "
+        "(repo board -> worktree, general board -> scratch)",
     )
     p_create.add_argument(
         "--plan-first",
         action="store_true",
-        help="No-op: every card is plan-first (spec/Q&A before coding)",
+        help="No-op: every card is plan-first + orchestrated",
     )
     p_create.add_argument(
         "--direct",
@@ -576,10 +568,12 @@ def main() -> None:
     p_create.add_argument(
         "--just-do-it",
         action="store_true",
-        help="Deprecated/no-op: every card is plan-first + orchestrated (still implies worktree when --repo is given)",
+        help="Deprecated/no-op: every card is plan-first + orchestrated",
     )
     p_create.add_argument(
-        "--orchestrator", action="store_true", help="No-op: every card is orchestrated"
+        "--orchestrator",
+        action="store_true",
+        help="No-op: every card is plan-first + orchestrated",
     )
     p_create.add_argument(
         "--trigger",
