@@ -6,9 +6,10 @@ import { Spinner } from "./Shared";
 interface Props {
   boards: BoardSummary[];
   activeBoardId: string | null;
-  activeBoardCardCount?: number;
   liveBoardIds: ReadonlySet<string>;
   needsByBoard: ReadonlyMap<string, number>;
+  /** Per-board open (non-Done, non-Backlog) counts; boards with none are omitted. */
+  openByBoard: ReadonlyMap<string, number>;
   loading: boolean;
   open: boolean;
   onSelectBoard: (boardId: string) => void;
@@ -18,9 +19,9 @@ interface Props {
 export function Sidebar({
   boards,
   activeBoardId,
-  activeBoardCardCount,
   liveBoardIds,
   needsByBoard,
+  openByBoard,
   loading,
   open,
   onSelectBoard,
@@ -79,8 +80,10 @@ export function Sidebar({
               visibleBoards.map((board) => {
                 const active = board.id === activeBoardId;
                 const live = liveBoardIds.has(board.id);
-                const count = active ? (activeBoardCardCount ?? board.card_count) : board.card_count;
                 const needs = needsByBoard.get(board.id) ?? 0;
+                const openCount = openByBoard.get(board.id) ?? 0;
+                // Actionable signal first: cards needing action outrank the open backlog.
+                const count = needs > 0 ? needs : openCount;
                 const title =
                   needs > 0
                     ? `${board.name} — ${needs} ${needs === 1 ? "card needs" : "cards need"} action`
@@ -104,15 +107,26 @@ export function Sidebar({
                       )}
                     </span>
                     <span className="kb-board-name">{board.name}</span>
-                    <span
-                      className={`kb-board-count${needs > 0 ? " kb-board-count-needs" : ""}`}
-                      title={`${count} cards`}
-                    >
-                      {count}
-                    </span>
+                    {count > 0 ? (
+                      <span
+                        className={`kb-board-count${needs > 0 ? " kb-board-count-needs" : ""}`}
+                        aria-hidden="true"
+                        title={
+                          needs > 0
+                            ? `${needs} card${needs === 1 ? "" : "s"} need${needs === 1 ? "s" : ""} action`
+                            : `${openCount} open card${openCount === 1 ? "" : "s"} (Done and Backlog excluded)`
+                        }
+                      >
+                        {count}
+                      </span>
+                    ) : null}
                     {needs > 0 ? (
                       <span className="kb-sr-only">
                         {needs} {needs === 1 ? "card needs action" : "cards need action"}
+                      </span>
+                    ) : openCount > 0 ? (
+                      <span className="kb-sr-only">
+                        {openCount} open {openCount === 1 ? "card" : "cards"}
                       </span>
                     ) : null}
                   </button>

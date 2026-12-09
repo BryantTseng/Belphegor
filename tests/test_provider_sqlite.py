@@ -68,8 +68,8 @@ class BuiltinProviderTest(unittest.TestCase):
                 "Backlog",
                 "To-Do",
                 "Queue",
-                "Planning",
                 "Need Action",
+                "Planning",
                 "Doing",
                 "Done",
             ],
@@ -256,6 +256,78 @@ class BuiltinProviderTest(unittest.TestCase):
                 len([card for card in after["cards"] if card["id"] in {audit_card["id"], flagged_card["id"]}]),
                 2,
             )
+        finally:
+            board.close()
+
+    def test_ensure_setup_swaps_planning_and_need_action_positions(self) -> None:
+        root = Path(self.tmp.name) / "legacy-order"
+        board = BuiltinBoard(root / "board.sqlite3", root / "attachments")
+        try:
+            legacy = board.create_board(
+                "General",
+                [
+                    "Backlog",
+                    "To-Do",
+                    "Queue",
+                    "Planning",
+                    "Need Action",
+                    "Doing",
+                    "Done",
+                ],
+            )
+
+            def current() -> dict[str, tuple[str, float]]:
+                return {
+                    str(row["name"]): (str(row["id"]), float(row["position"]))
+                    for row in board._conn()
+                    .execute(
+                        "SELECT id, name, position FROM lists WHERE board_id = ?",
+                        (legacy["id"],),
+                    )
+                    .fetchall()
+                }
+
+            before = current()
+            planning_card = board.create_card(
+                legacy["id"], before["Planning"][0], "Plan it"
+            )
+            action_card = board.create_card(
+                legacy["id"], before["Need Action"][0], "Answer it"
+            )
+
+            board.ensure_setup()
+
+            after = current()
+            snapshot = board.board_snapshot(legacy["id"])
+            self.assertEqual(
+                [column["name"] for column in snapshot["columns"]],
+                [name for name, _ in STANDARD_COLUMNS],
+            )
+            # Rows are preserved by id; only the two positions trade places.
+            for name, (list_id, position) in before.items():
+                self.assertEqual(after[name][0], list_id)
+                if name == "Planning":
+                    self.assertEqual(after[name][1], before["Need Action"][1])
+                elif name == "Need Action":
+                    self.assertEqual(after[name][1], before["Planning"][1])
+                else:
+                    self.assertEqual(after[name][1], position)
+            self.assertLess(after["Need Action"][1], after["Planning"][1])
+
+            # Cards keep their original columns.
+            cards = {card["id"]: card for card in snapshot["cards"]}
+            self.assertEqual(cards[planning_card["id"]]["list_name"], "Planning")
+            self.assertEqual(
+                cards[planning_card["id"]]["list_id"], before["Planning"][0]
+            )
+            self.assertEqual(cards[action_card["id"]]["list_name"], "Need Action")
+            self.assertEqual(
+                cards[action_card["id"]]["list_id"], before["Need Action"][0]
+            )
+
+            # Swapping is idempotent: a second pass changes nothing.
+            board.ensure_setup()
+            self.assertEqual(current(), after)
         finally:
             board.close()
 
