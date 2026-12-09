@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ActivityNode } from "./types";
+import type { ActivityNode, Run } from "./types";
 import { EmptyState } from "./components/Shared";
 import { buildGraphLayout, graphTopologySignature } from "./graphLayout";
 import type { GraphLayout, PositionedNode } from "./graphLayout";
@@ -10,6 +10,10 @@ import {
   fitScale,
 } from "./graphScale";
 import { useEscape } from "./hooks";
+import { ALL_RUNS } from "./runScope";
+import type { RunScope } from "./runScope";
+import { buildRunBadges, runBadgeAria, runBadgeForNode } from "./runLabel";
+import type { RunBadge, RunBadgeIndex } from "./runLabel";
 import {
   elapsedMs,
   fmtCost,
@@ -51,9 +55,14 @@ function truncate(value: string, max: number): string {
   return `${text.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
 }
 
-function nodeMeta(node: ActivityNode, now: number): string {
+/** Visible budget for the meta line, shared by the plain and badged variants. */
+const META_MAX = 24;
+/** ` · ` between the run chip and the rest of the meta line. */
+const RUN_CHIP_GAP = 3;
+
+function nodeMeta(node: ActivityNode, now: number, withKind = true): string {
   const parts: string[] = [];
-  parts.push(node.kind?.trim() || "agent");
+  if (withKind) parts.push(node.kind?.trim() || "agent");
 
   const model = node.model?.trim();
   if (model) parts.push(model);
@@ -89,9 +98,21 @@ function GraphSvg(props: {
   onHover?: GraphHover;
   now: number;
   scale: number;
+  badges: RunBadgeIndex;
+  showRuns: boolean;
 }) {
-  const { layout, latest, selectedId, previewId, onSelect, onHover, now, scale } =
-    props;
+  const {
+    layout,
+    latest,
+    selectedId,
+    previewId,
+    onSelect,
+    onHover,
+    now,
+    scale,
+    badges,
+    showRuns,
+  } = props;
 
   return (
     <svg
@@ -124,7 +145,33 @@ function GraphSvg(props: {
           const state = activity.state?.trim() || "unknown";
           const model = activity.model?.trim();
           const title = truncate(name, 18);
-          const meta = truncate(nodeMeta(activity, now), 24);
+          const badge = showRuns ? runBadgeForNode(badges, activity) : null;
+          // The chip takes the front of the line; keep the whole label clipped
+          // to the same visible budget so badged nodes still fit the box.
+          const meta = badge
+            ? truncate(
+                nodeMeta(activity, now, false),
+                Math.max(6, META_MAX - badge.short.length - RUN_CHIP_GAP),
+              )
+            : truncate(nodeMeta(activity, now), META_MAX);
+          const tooltip = [
+            name,
+            badge ? badge.title : "",
+            kind,
+            state,
+            model ?? "",
+            fmtElapsed(elapsedMs(activity.started_at, activity.ended_at, now)),
+            `${fmtTokens(totalTokens(activity))} tokens`,
+            activity.cost_usd != null ? fmtCost(activity.cost_usd) : "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          const ariaParts = [name, kind, state];
+          if (badge) {
+            ariaParts.push(runBadgeAria(badge));
+          }
+          if (model) ariaParts.push(model);
+          const ariaLabel = ariaParts.join(", ");
           const classes = [
             "kb-graph-node",
             tone === "live" ? "kb-graph-node-live" : "",
@@ -143,7 +190,7 @@ function GraphSvg(props: {
               role="button"
               tabIndex={0}
               aria-pressed={selected}
-              aria-label={`${name}, ${kind}, ${state}${model ? `, ${model}` : ""}`}
+              aria-label={ariaLabel}
               onMouseEnter={(event) =>
                 onHover?.(positioned.node.id, event.currentTarget.getBoundingClientRect())
               }
@@ -158,6 +205,7 @@ function GraphSvg(props: {
                 }
               }}
             >
+              <title>{tooltip}</title>
               <rect
                 className="kb-graph-node-rect"
                 width={positioned.width}
@@ -177,7 +225,16 @@ function GraphSvg(props: {
                 {title}
               </text>
               <text className="kb-graph-node-meta" x={12} y={35}>
-                {meta}
+                {badge ? (
+                  <>
+                    <tspan fill={badge.color} fontWeight={700}>
+                      {badge.short}
+                    </tspan>
+                    <tspan>{` · ${meta}`}</tspan>
+                  </>
+                ) : (
+                  meta
+                )}
               </text>
             </g>
           );
@@ -187,7 +244,39 @@ function GraphSvg(props: {
   );
 }
 
-function GraphLegend() {
+function agentCountLabel(count: number): string {
+  const safe = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+  return `${safe} agent${safe === 1 ? "" : "s"}`;
+}
+
+function RunLegendItem(props: { badge: RunBadge }) {
+  const { badge } = props;
+  const label = `${badge.short} · ${truncate(badge.intent, 28)}`;
+  return (
+    <>
+      <span
+        className="kb-run-legend-swatch"
+        style={{ background: badge.color }}
+        aria-hidden="true"
+      />
+      <span className="kb-run-legend-name">{label}</span>
+      <span className="kb-run-legend-count">{badge.count}</span>
+    </>
+  );
+}
+
+/**
+ * Status swatches plus, while every run is shown, a row of run chips so nodes
+ * carrying `#4` can be traced back to the run that spawned them.
+ */
+function GraphLegend(props: {
+  badges: RunBadgeIndex;
+  showRuns: boolean;
+  scope?: RunScope;
+  onSelectRun?: (runId: string) => void;
+}) {
+  const { badges, showRuns, scope, onSelectRun } = props;
+
   return (
     <div className="kb-graph-legend" aria-label="Graph legend">
       <span className="kb-graph-legend-item">
@@ -206,6 +295,46 @@ function GraphLegend() {
         <span className="kb-dot kb-dot-idle" aria-hidden="true" />
         Idle
       </span>
+      {showRuns && (badges.legend.length > 0 || badges.unattributed) ? (
+        <div className="kb-run-legend" data-scope={scope} aria-label="Runs">
+          {badges.legend.map((badge) =>
+            onSelectRun ? (
+              <button
+                key={badge.runId}
+                type="button"
+                className="kb-run-legend-item"
+                title={badge.title}
+                aria-label={`${badge.indexLabel || badge.short} ${badge.intent} · ${agentCountLabel(badge.count)} · show this run`}
+                onClick={(event) => {
+                  // Scope changes must not also select a graph node.
+                  event.stopPropagation();
+                  onSelectRun(badge.runId);
+                }}
+              >
+                <RunLegendItem badge={badge} />
+              </button>
+            ) : (
+              <span
+                key={badge.runId}
+                className="kb-run-legend-item"
+                title={badge.title}
+                aria-label={`${badge.indexLabel || badge.short} ${badge.intent} · ${agentCountLabel(badge.count)}`}
+              >
+                <RunLegendItem badge={badge} />
+              </span>
+            ),
+          )}
+          {badges.unattributed ? (
+            <span
+              className="kb-run-legend-item kb-run-legend-muted"
+              title={badges.unattributed.title}
+              aria-label={`${badges.unattributed.intent || "Unattributed"} · ${agentCountLabel(badges.unattributed.count)}`}
+            >
+              <RunLegendItem badge={badges.unattributed} />
+            </span>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -219,6 +348,9 @@ export function AgentGraph(props: {
   previewId?: string | null;
   onHover?: GraphHover;
   onExpandedChange?: (expanded: boolean) => void;
+  runs?: Run[];
+  scope?: RunScope;
+  onScopeChange?: (scope: RunScope) => void;
 }) {
   const {
     nodes,
@@ -229,11 +361,19 @@ export function AgentGraph(props: {
     previewId = null,
     onHover,
     onExpandedChange,
+    runs,
+    scope,
+    onScopeChange,
   } = props;
 
   const signature = graphTopologySignature(nodes);
   // Layout depends only on topology; label-only polling rerenders below.
   const layout = useMemo(() => buildGraphLayout(nodes), [signature]);
+
+  const showRuns = scope === ALL_RUNS;
+  // Badges read the fresh node list (not the stale layout objects), so a poll
+  // that changes run attribution updates chips without a relayout.
+  const badges = useMemo(() => buildRunBadges(runs ?? [], nodes), [runs, nodes]);
 
   const [scale, setScale] = useState(1);
   const [expanded, setExpanded] = useState(false);
@@ -398,6 +538,12 @@ export function AgentGraph(props: {
                 <h2>Agent graph</h2>
                 <span className="kb-graph-overlay-meta">
                   {layout.nodes.length} nodes
+                  {showRuns
+                    ? ` · ${badges.legend.length} run${badges.legend.length === 1 ? "" : "s"}`
+                    : ""}
+                  {showRuns && badges.unattributed
+                    ? ` · ${badges.unattributed.count} unattributed`
+                    : ""}
                 </span>
               </div>
               <button
@@ -425,11 +571,18 @@ export function AgentGraph(props: {
                   onHover={onHover}
                   now={now}
                   scale={expandedScale}
+                  badges={badges}
+                  showRuns={showRuns}
                 />
               </div>
             </div>
             <div className="kb-graph-overlay-foot">
-              <GraphLegend />
+              <GraphLegend
+                badges={badges}
+                showRuns={showRuns}
+                scope={scope}
+                onSelectRun={onScopeChange ? (runId) => onScopeChange(runId) : undefined}
+              />
             </div>
           </div>
         </div>,
@@ -463,10 +616,17 @@ export function AgentGraph(props: {
           onHover={onHover}
           now={now}
           scale={scale}
+          badges={badges}
+          showRuns={showRuns}
         />
       </div>
 
-      <GraphLegend />
+      <GraphLegend
+        badges={badges}
+        showRuns={showRuns}
+        scope={scope}
+        onSelectRun={onScopeChange ? (runId) => onScopeChange(runId) : undefined}
+      />
 
       {overlay}
     </div>

@@ -3,10 +3,16 @@ import assert from "node:assert/strict";
 
 import {
   MAX_OPTION_LENGTH,
+  RUN_BADGE_COLORS,
+  buildRunBadges,
   formatClock,
   formatDuration,
   formatLiveDuration,
   kindLabel,
+  runBadgeColor,
+  runBadgeAria,
+  runBadgeForNode,
+  runBadgeShort,
   runHeadline,
   runIndexLabel,
   runIntent,
@@ -16,7 +22,7 @@ import {
   shortCommit,
   subagentCountLabel,
 } from "../src/runLabel.ts";
-import type { Run } from "../src/types.ts";
+import type { ActivityNode, Run } from "../src/types.ts";
 
 /** ISO instant whose local wall clock is exactly hh:mm on 2026-01-02. */
 function localIso(hours: number, minutes: number): string {
@@ -28,6 +34,16 @@ function makeRun(overrides: Partial<Run> = {}): Run {
     run_id: "run-1",
     status: "completed",
     started_at: localIso(9, 5),
+    ...overrides,
+  };
+}
+
+function makeNode(overrides: Partial<ActivityNode> = {}): ActivityNode {
+  return {
+    id: "node-1",
+    parent_id: "root",
+    name: "child",
+    kind: "subagent",
     ...overrides,
   };
 }
@@ -219,4 +235,132 @@ test("runTitle keeps a separate trigger when the label differs", () => {
   const title = runTitle(makeRun({ label: "Fix", trigger: "comment 42" }), 0);
   assert.equal(title.includes("Fix"), true);
   assert.equal(title.includes("trigger: comment 42"), true);
+});
+
+test("runBadgeShort prefers the run index and falls back to run", () => {
+  assert.equal(runBadgeShort(makeRun({ index: 4 })), "#4");
+  assert.equal(runBadgeShort(makeRun({ index: 12 })), "#12");
+  assert.equal(runBadgeShort(makeRun({ index: null })), "run");
+  assert.equal(runBadgeShort(makeRun()), "run");
+});
+
+test("runBadgeColor is deterministic, palette-bound, and distinct for indices 1..8", () => {
+  assert.equal(runBadgeColor(makeRun({ index: 1 })), runBadgeColor(makeRun({ index: 1 })));
+  assert.equal(
+    runBadgeColor(makeRun({ run_id: "run-a" })),
+    runBadgeColor(makeRun({ run_id: "run-a", label: "different label" })),
+  );
+
+  const indexed = Array.from({ length: 8 }, (_, i) =>
+    runBadgeColor(makeRun({ run_id: `run-${i + 1}`, index: i + 1 })),
+  );
+  assert.equal(new Set(indexed).size, 8);
+  for (const color of indexed) {
+    assert.equal(RUN_BADGE_COLORS.includes(color), true, `unexpected color ${color}`);
+  }
+
+  const fallback = runBadgeColor(makeRun({ run_id: "no-index-run" }));
+  assert.equal(fallback, runBadgeColor(makeRun({ run_id: "no-index-run" })));
+  assert.equal(RUN_BADGE_COLORS.includes(fallback), true);
+});
+
+test("buildRunBadges counts attributed non-root nodes and skips roots", () => {
+  const runs = [
+    makeRun({ run_id: "run-1", index: 1, total: 3 }),
+    makeRun({ run_id: "run-2", index: 2, total: 3 }),
+    makeRun({ run_id: "run-3", index: 3, total: 3 }),
+  ];
+  const nodes: ActivityNode[] = [
+    // Root/main nodes never count, even when they carry a run id.
+    makeNode({ id: "main", parent_id: null, kind: "main", run_id: "run-1" }),
+    // `parent_id == null` is a root even without kind "main".
+    makeNode({ id: "orphan", parent_id: null, run_id: "run-1" }),
+    makeNode({ id: "c1", run_id: "run-1" }),
+    makeNode({ id: "c2", run_id: "run-1" }),
+    makeNode({ id: "c3", run_id: "run-2" }),
+    // Empty/whitespace run ids join the unattributed bucket.
+    makeNode({ id: "u1", run_id: null }),
+    makeNode({ id: "u2", run_id: "  " }),
+  ];
+
+  const index = buildRunBadges(runs, nodes);
+
+  assert.equal(index.byRun["run-1"].count, 2);
+  assert.equal(index.byRun["run-2"].count, 1);
+  assert.equal(index.byRun["run-3"].count, 0);
+
+  // Legend only lists runs with members and preserves the runs[] order.
+  assert.deepEqual(
+    index.legend.map((badge) => badge.runId),
+    ["run-1", "run-2"],
+  );
+
+  assert.notEqual(index.unattributed, null);
+  assert.equal(index.unattributed?.runId, "");
+  assert.equal(index.unattributed?.short, "—");
+  assert.equal(index.unattributed?.intent, "Unattributed");
+  assert.equal(index.unattributed?.count, 2);
+  assert.equal(index.unattributed?.title, "Unattributed · 2 subagents");
+});
+
+test("buildRunBadges omits the unattributed bucket when everything is attributed", () => {
+  const index = buildRunBadges(
+    [makeRun({ run_id: "run-1", index: 1 })],
+    [makeNode({ run_id: "run-1" })],
+  );
+  assert.equal(index.unattributed, null);
+  assert.equal(index.legend.length, 1);
+});
+
+test("runBadgeForNode returns badges for children and null for roots/unknown runs", () => {
+  const runs = [makeRun({ run_id: "run-1", index: 1, label: "Fix alignment" })];
+  const child = makeNode({ id: "c1", run_id: "run-1" });
+  const index = buildRunBadges(runs, [child, makeNode({ id: "u1", run_id: null })]);
+
+  assert.equal(runBadgeForNode(index, child), index.byRun["run-1"]);
+  assert.equal(runBadgeForNode(index, makeNode({ id: "main", parent_id: null, kind: "main", run_id: "run-1" })), null);
+  assert.equal(runBadgeForNode(index, makeNode({ id: "x", run_id: "run-unknown" })), null);
+  assert.equal(runBadgeForNode(index, makeNode({ id: "u1", run_id: null })), index.unattributed);
+});
+
+test("run badges expose index, label, color, and tooltip detail", () => {
+  const run = makeRun({
+    run_id: "run-4",
+    index: 4,
+    total: 7,
+    status: "DONE",
+    kind: "plan",
+    label: "Fix alignment",
+    started_at: localIso(10, 11),
+  });
+  const index = buildRunBadges([run], [makeNode({ run_id: "run-4" })]);
+  const badge = index.byRun["run-4"];
+
+  assert.equal(badge.short, "#4");
+  assert.equal(badge.indexLabel, "#4/7");
+  assert.equal(badge.intent.includes("Fix alignment"), true, badge.intent);
+  assert.equal(badge.title.includes("#4/7"), true, badge.title);
+  assert.equal(badge.title.includes("Fix alignment"), true, badge.title);
+  assert.equal(badge.title.includes("1 subagent"), true, badge.title);
+  assert.equal(RUN_BADGE_COLORS.includes(badge.color), true);
+});
+
+test("runBadgeAria never says run run and labels the unattributed bucket", () => {
+  const indexed = buildRunBadges(
+    [makeRun({ run_id: "run-4", index: 4, total: 7, label: "Fix alignment" })],
+    [makeNode({ run_id: "run-4" })],
+  ).byRun["run-4"];
+  assert.equal(runBadgeAria(indexed).startsWith("run #4/7 ("), true);
+  assert.equal(runBadgeAria(indexed).includes("Fix alignment"), true);
+
+  const legacy = buildRunBadges(
+    [makeRun({ run_id: "run-legacy", index: null, label: "Old run" })],
+    [makeNode({ run_id: "run-legacy" })],
+  ).byRun["run-legacy"];
+  assert.equal(runBadgeAria(legacy).startsWith("run ("), true);
+  assert.equal(runBadgeAria(legacy).includes("run run"), false);
+
+  const bucket = buildRunBadges([], [makeNode({ run_id: null })]).unattributed;
+  assert.equal(bucket != null, true);
+  assert.equal(runBadgeAria(bucket!), "unattributed agent");
 });

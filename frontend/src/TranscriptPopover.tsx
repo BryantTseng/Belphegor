@@ -3,6 +3,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Transcript } from "./Transcript";
 import type { ActivityNode } from "./types";
+import type { RunBadge } from "./runLabel";
 import { placePreview } from "./hoverIntent";
 import type { RectLike } from "./hoverIntent";
 
@@ -23,6 +24,8 @@ interface Props {
   onRectChange?: (rect: DOMRect | null) => void;
   /** Render above the expanded graph overlay (z-index 1300). */
   elevated?: boolean;
+  /** Run attribution chip shown in the preview header (Agents view only). */
+  runBadge?: RunBadge | null;
 }
 
 /**
@@ -39,6 +42,7 @@ export function TranscriptPopover({
   onPointerLeave,
   onRectChange,
   elevated = false,
+  runBadge = null,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(0);
@@ -104,13 +108,14 @@ export function TranscriptPopover({
   });
 
   const label = node.name?.trim() || node.id;
+  const runSuffix = runBadge ? `, run ${runBadge.short}` : "";
 
   return createPortal(
     <div
       ref={ref}
       className={`kb-transcript-popover${elevated ? " kb-transcript-popover-elevated" : ""}`}
       role="region"
-      aria-label={`Live preview for ${label} (${node.id})`}
+      aria-label={`Live preview for ${label} (${node.id})${runSuffix}`}
       data-side={placement.side}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
@@ -122,7 +127,13 @@ export function TranscriptPopover({
         maxHeight: `${placement.maxHeight}px`,
       }}
     >
-      <Transcript cardId={cardId} boardId={boardId} node={node} variant="preview" />
+      <Transcript
+        cardId={cardId}
+        boardId={boardId}
+        node={node}
+        variant="preview"
+        runBadge={runBadge}
+      />
     </div>,
     document.body,
   );

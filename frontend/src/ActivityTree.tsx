@@ -1,6 +1,9 @@
 import { useMemo } from "react";
-import type { ActivityNode } from "./types";
+import type { ActivityNode, Run } from "./types";
 import { EmptyState } from "./components/Shared";
+import { ALL_RUNS } from "./runScope";
+import type { RunScope } from "./runScope";
+import { buildRunBadges, runBadgeAria, runBadgeForNode } from "./runLabel";
 import {
   elapsedMs,
   fmtCost,
@@ -51,6 +54,8 @@ export function ActivityTree({
   now,
   previewId = null,
   onHover,
+  runs,
+  scope,
 }: {
   nodes: ActivityNode[];
   selectedId: string | null;
@@ -62,8 +67,14 @@ export function ActivityTree({
     anchor?: DOMRect | null,
     point?: { x: number; y: number } | null,
   ) => void;
+  /** Card runs, used to attribute subagent nodes to a run in the all-runs view. */
+  runs?: Run[];
+  /** Current run scope; run chips only render when this is `ALL_RUNS`. */
+  scope?: RunScope;
 }) {
   const items = useMemo(() => buildTree(nodes), [nodes]);
+  const showRuns = scope === ALL_RUNS;
+  const badges = useMemo(() => buildRunBadges(runs ?? [], nodes), [runs, nodes]);
 
   if (nodes.length === 0) {
     return <EmptyState>No subagent activity for this card yet.</EmptyState>;
@@ -75,6 +86,7 @@ export function ActivityTree({
         const live = isNodeLive(node);
         const tone = live ? "live" : isNodeError(node) ? "error" : isNodeSuccess(node) ? "ok" : "idle";
         const tokens = totalTokens(node);
+        const badge = showRuns ? runBadgeForNode(badges, node) : null;
         return (
           <li key={node.id}>
             <button
@@ -83,6 +95,7 @@ export function ActivityTree({
                 previewId === node.id ? " kb-tree-node-preview" : ""
               }`}
               style={{ paddingLeft: `${8 + depth * 16}px` }}
+              title={badge?.title}
               onMouseEnter={(event) => onHover?.(node.id, event.currentTarget.getBoundingClientRect())}
               onMouseLeave={(event) =>
                 onHover?.(null, undefined, { x: event.clientX, y: event.clientY })
@@ -90,10 +103,22 @@ export function ActivityTree({
               onClick={() => onSelect(node.id)}
               aria-pressed={selectedId === node.id}
             >
+              {badge ? (
+                <span className="kb-sr-only">{runBadgeAria(badge)}</span>
+              ) : null}
               <span className={`kb-dot kb-dot-${tone}`} aria-hidden="true" />
               <span className="kb-tree-main">
                 <span className="kb-tree-name">{node.name}</span>
                 <span className="kb-tree-meta">
+                  {badge ? (
+                    <span
+                      className="kb-run-chip"
+                      style={{ color: badge.color, borderColor: badge.color }}
+                      title={badge.title}
+                    >
+                      {badge.short}
+                    </span>
+                  ) : null}
                   {node.kind ? <span className="kb-tree-kind">{node.kind}</span> : null}
                   {node.model ? <span className="kb-mono">{node.model}</span> : null}
                   <span>{fmtElapsed(elapsedMs(node.started_at, node.ended_at, now))}</span>
