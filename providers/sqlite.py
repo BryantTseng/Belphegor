@@ -47,8 +47,8 @@ STANDARD_COLUMNS: list[tuple[str, str]] = [
     ("Backlog", "active"),
     ("To-Do", "active"),
     ("Queue", "active"),
-    ("Planning", "active"),
     ("Need Action", "active"),
+    ("Planning", "active"),
     ("Doing", "active"),
     ("Done", "closed"),
 ]
@@ -686,6 +686,41 @@ class BuiltinBoard(BoardProvider):
             retired_ids,
         )
 
+    def _swap_planning_need_action(
+        self, conn: sqlite3.Connection, board_id: str, now: str
+    ) -> None:
+        """Swap the Planning/Need Action positions on a legacy board.
+
+        Older boards seed Planning before Need Action. The standard pipeline now
+        puts Need Action first, so the two rows trade positions in place. The
+        rows (and their ids) are preserved and nothing is created or deleted.
+        Idempotent: once Need Action precedes Planning this is a no-op.
+        """
+        rows = conn.execute(
+            """
+            SELECT id, name, position FROM lists
+            WHERE board_id = ? ORDER BY position, id
+            """,
+            (board_id,),
+        ).fetchall()
+        by_name = {str(row["name"]).strip().lower(): row for row in rows}
+        planning = by_name.get("planning")
+        need_action = by_name.get("need action")
+        if planning is None or need_action is None:
+            return
+        planning_pos = float(planning["position"])
+        need_action_pos = float(need_action["position"])
+        if planning_pos >= need_action_pos:
+            return
+        conn.execute(
+            "UPDATE lists SET position = ?, updated_at = ? WHERE id = ?",
+            (need_action_pos, now, str(planning["id"])),
+        )
+        conn.execute(
+            "UPDATE lists SET position = ?, updated_at = ? WHERE id = ?",
+            (planning_pos, now, str(need_action["id"])),
+        )
+
     def _default_labels(self) -> list[tuple[str, str]]:
         """Return the seed labels for a board: trigger label plus just-do-it."""
         return [(self.trigger_label, "4f7cff"), *DEFAULT_LABEL_COLORS]
@@ -805,7 +840,12 @@ class BuiltinBoard(BoardProvider):
             # UI (create_board) used to get none, which hid the label picker on
             # every card and made labels impossible to add. Backfill all boards.
             for row in conn.execute("SELECT id FROM boards").fetchall():
-                self._seed_labels(conn, str(row["id"]), now, default_labels)
+                board_row_id = str(row["id"])
+                self._seed_labels(conn, board_row_id, now, default_labels)
+                # Existing boards may still seed Planning before Need Action;
+                # swap the two positions so every board converges on the new
+                # pipeline order (idempotent, in place).
+                self._swap_planning_need_action(conn, board_row_id, now)
 
             # Labels retired from the seed set may linger on existing boards and
             # cards; purge them on every setup/reconcile tick (idempotent).

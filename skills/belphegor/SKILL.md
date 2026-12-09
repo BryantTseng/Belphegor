@@ -108,8 +108,8 @@ The CLI stores the board in a local SQLite database and resolves lists/labels dy
 | 1 | Backlog | **Parked / drafts** — ignored by the bridge even with the trigger label until moved out (`[board] backlog_bucket`) |
 | 2 | To-Do | Ready to run; moves to **Queue** when every run slot is busy |
 | 3 | Queue | **Waiting for a free run slot** (`[runtime] max_concurrent` / `BELPHEGOR_MAX_CONCURRENT`); auto-moved onward when a slot frees (`[board] queue_bucket` / `BELPHEGOR_QUEUE_BUCKET`). On restart: a queued audit returns to Need Action, a queued run/plan returns to To-Do, and an unmarked Queue card goes to Need Action for a re-drag. |
-| 4 | Planning | **Plan-first / orchestrator phase** — gather info, write the spec, ask clarifying questions; no production changes yet. Dragging a trigger-labeled card here enqueues a plan run (like Doing / Need Action). |
-| 5 | Need Action | Question, approval, access request, `/setup`, or failure — **and** finished runs (`STATUS: DONE`) plus every audit result (clean or flagged) awaiting user review |
+| 4 | Need Action | Question, approval, access request, `/setup`, or failure — **and** finished runs (`STATUS: DONE`) plus every audit result (clean or flagged) awaiting user review |
+| 5 | Planning | **Plan-first / orchestrator phase** — gather info, write the spec, ask clarifying questions; no production changes yet. Dragging a trigger-labeled card here enqueues a plan run (like Doing / Need Action). |
 | 6 | Doing | Actively running the implementation (30s progress updates) |
 | 7 | Done | **Closed** column — cards here count as completed; **user-only** (drag manually or comment `done` / `mark done`). The bridge creates it as `closed` and repairs existing `Done` lists that are still `active` at startup. |
 

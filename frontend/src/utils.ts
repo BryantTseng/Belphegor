@@ -65,6 +65,48 @@ export function buildNeedsByBoard(
   return needs;
 }
 
+const BACKLOG_RE = /backlog/i;
+
+/** "Backlog" is a board convention: the column name is the source of truth. */
+export function isBacklogColumn(columnName: string | null | undefined): boolean {
+  return BACKLOG_RE.test(columnName ?? "");
+}
+
+/** Minimal board shape the sidebar needs to count open cards. */
+export interface BoardOpenSource {
+  id: string;
+  cards: ReadonlyArray<Pick<Card, "done" | "list_name">>;
+}
+
+/**
+ * Count open cards: not done and not parked in a Backlog column.
+ * `done` is optional on `Card`, so `undefined` counts as not done.
+ */
+export function openCardCount(
+  cards: ReadonlyArray<Pick<Card, "done" | "list_name">>,
+): number {
+  let total = 0;
+  for (const card of cards) {
+    if (card.done) continue;
+    if (isBacklogColumn(card.list_name)) continue;
+    total += 1;
+  }
+  return total;
+}
+
+/** Per-board open counts; boards with none are omitted. */
+export function buildOpenByBoard(
+  boards: ReadonlyArray<BoardOpenSource | null | undefined>,
+): Map<string, number> {
+  const open = new Map<string, number>();
+  for (const board of boards) {
+    if (!board) continue;
+    const count = openCardCount(board.cards);
+    if (count > 0) open.set(board.id, count);
+  }
+  return open;
+}
+
 function numericIndex(index: Card["index"]): number | null {
   if (typeof index === "number") return Number.isFinite(index) ? index : null;
   if (typeof index === "string" && index.trim()) {

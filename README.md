@@ -76,8 +76,8 @@ The pipeline has exactly seven columns:
 | **Backlog** | Parked drafts; ignored even with the trigger label until moved out. |
 | **To-Do** | Ready to run; moves to **Queue** when every run slot is busy. |
 | **Queue** | Waiting for a free slot; moves onward automatically when one frees. |
-| **Planning** | Plan-first phase: gather information and write the spec, no production changes. |
 | **Need Action** | Question, approval, access request, setup need, failure, finished run, or audit result awaiting you. |
+| **Planning** | Plan-first phase: gather information and write the spec, no production changes. |
 | **Doing** | Implementation run in progress, with periodic progress comments. |
 | **Done** | Closed and user-only; the bridge never moves a card here. |
 
