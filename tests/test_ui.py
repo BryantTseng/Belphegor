@@ -261,6 +261,15 @@ class TestSettingsSchema(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_settings_updates({key: "x"})
 
+    def test_bot_username_default_matches_schema_and_example(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        setting = SETTINGS_BY_KEY["BOT_USERNAME"]
+        self.assertEqual(setting.default, "belphegor")
+        self.assertTrue(setting.read_only)
+        self.assertEqual(setting.group, "board")
+        example = (repo_root / "config.example.toml").read_text(encoding="utf-8")
+        self.assertIn('bot_username = "belphegor"', example)
+
     def test_read_settings_values_includes_read_only_and_hides_secrets(self):
         with tempfile.TemporaryDirectory() as tmp:
             config_path = Path(tmp) / "config.toml"

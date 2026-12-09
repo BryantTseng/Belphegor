@@ -205,7 +205,7 @@ SETTINGS: tuple[Setting, ...] = (
     ),
     Setting(
         "BOT_USERNAME", "Bot Username", "board", "text",
-        default="agy", read_only=True,
+        default="belphegor", read_only=True,
         help="Author name used for bot comments; edit config.toml and restart.",
     ),
     Setting(

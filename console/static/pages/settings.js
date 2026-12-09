@@ -476,7 +476,7 @@ async function loadSettingsMeta() {
   const values = meta.values || {};
   for (const [key, val] of Object.entries(values)) {
     const el = document.getElementById("ro-" + key);
-    if (el) el.value = val == null ? "" : String(val);
+    if (el) el.textContent = val || el.getAttribute("data-default") || "(empty)";
   }
   const secrets = meta.secrets || {};
   for (const [key, isSet] of Object.entries(secrets)) {

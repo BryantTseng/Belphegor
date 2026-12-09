@@ -245,5 +245,5 @@ The Python suite is offline-safe: no network or live board service is required. 
 
 - **Service down:** `lsof -iTCP:8787 -sTCP:LISTEN`, `curl -sf http://127.0.0.1:8787/health`, then `journalctl --user -u belphegor -n 200 --no-pager`.
 - **Run diagnostics:** inspect `~/.local/share/belphegor/logs/`, `runs/`, and `reports/`, plus the card drawer's **Agents** tab for live and historical transcripts.
-- **Settings are read-only:** `port`, `bind`, `public_url`, and board/label/column names are lockout-risk values; edit `config.toml` and restart instead of changing them in the console.
+- **Settings are read-only:** `port`, `bind`, `public_url`, and board/label/column names are lockout-risk values; edit `config.toml` and restart instead of changing them in the console. Each card's **Read-only values** summary lists them with their effective value and owning `[section] key`.
 - **Skills not applied:** check `GET /api/skills/status`, then confirm `[skills] skills = "on"`.

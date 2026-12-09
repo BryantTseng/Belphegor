@@ -73,7 +73,7 @@ opencode_config = ""
 # Label that starts a run.
 trigger_label = "agy"
 # Author name used for bot comments.
-bot_username = "agy"
+bot_username = "belphegor"
 # Prefix used on bot comments.
 bot_marker = ""
 # Cards here stay parked until moved out.
