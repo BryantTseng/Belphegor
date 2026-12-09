@@ -211,6 +211,23 @@ class TestEditorialCardSkin(unittest.TestCase):
             f"{MATERIAL3.name} must not add an unscoped .kb-card-active rule",
         )
 
+    def test_chips_and_accents_stay_scoped(self) -> None:
+        """Chips skip the drag overlay; the queued ring is the only amber cue."""
+        css = MATERIAL3.read_text(encoding="utf-8")
+        self.assertIn(
+            ".kb-board .kb-column[data-stage] .kb-card .kb-label.kb-tag {", css
+        )
+        self.assertNotRegex(
+            css,
+            r"(?m)^\.kb-board \.kb-card \.kb-label\.kb-tag\s*\{",
+            "the chip rule must not reach non-column surfaces (drag overlay)",
+        )
+        self.assertNotRegex(
+            css,
+            r"\.kb-card-queued[^{]*\.kb-card-head\s*\{",
+            "the queued amber ring already marks the card; no header rail stub",
+        )
+
     def test_bundle_ships_the_band_and_chips(self) -> None:
         css = BUNDLE_CSS.read_text(encoding="utf-8")
         self.assertIn(".kb-column[data-stage] .kb-card-head", css)
@@ -218,7 +235,11 @@ class TestEditorialCardSkin(unittest.TestCase):
         for label in self.STAGE_LABELS.values():
             self.assertIn(f'content:"{label}"', css, f"bundle lost the {label} kicker")
         self.assertIn(
-            ".kb-board .kb-card .kb-label.kb-tag{", css, "bundle lost the label chips"
+            ".kb-board .kb-column[data-stage] .kb-card .kb-label.kb-tag{", css,
+            "bundle lost the label chips",
+        )
+        self.assertNotIn(
+            ".kb-card-queued .kb-card-head", css, "bundle regained the header rail stub"
         )
         self.assertIn(
             ".kb-column[data-stage] .kb-card-foot{border-top-color:", css,

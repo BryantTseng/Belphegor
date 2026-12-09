@@ -342,13 +342,14 @@ body[data-page="kanban"] .pill.warn {
     0 3px 10px color-mix(in srgb, var(--md-shadow) 30%, transparent);
 }
 
-/* Editorial Bold card skin (column view only) ---------------------------
+/* Editorial Bold card skin (stage columns) ------------------------------
  * Board tiles get a firmer frame, a stage-tinted header band with a mono
- * micro-label, and bordered label/footer chips. Every rule below is scoped to
- * `.kb-column[data-stage]`, so nothing leaks into the list view (which puts
- * `data-stage` on `.kb-list-group`), the drawer, or the card palette.
+ * micro-label, and bordered label/footer chips. The shell rule just below is
+ * board-wide; the rest of the skin is scoped to `.kb-column[data-stage]`, so
+ * nothing leaks into the list view (which puts `data-stage` on
+ * `.kb-list-group`), the drag overlay, the drawer, or the card palette.
  * The tint lives inside the card, so the live (green) ring and the queued
- * (amber) border/rail stay the only status accents. */
+ * (amber) border/ring stay the only status accents. */
 .kb-board .kb-column[data-stage] .kb-card:not(.kb-card-active):not(.kb-card-queued) {
   border-color: color-mix(in srgb, var(--md-outline) 72%, var(--md-on-surface) 28%);
 }
@@ -398,16 +399,12 @@ body[data-page="kanban"] .pill.warn {
 .kb-board .kb-column[data-stage="done"] .kb-card-head::before {
   content: "DONE";
 }
-/* The opaque band would hide board.css's inset amber rail across the header;
- * redraw that one segment so the queued cue reads as a continuous rail. */
-.kb-board .kb-column[data-stage] .kb-card-queued .kb-card-head {
-  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--yellow) 75%, transparent);
-}
 /* Label chips read as pills; the hue dot and ellipsis from board.css survive
  * (this rule adds no overflow or height cap to the label strip). The fill is
  * the recessed container-low role, not a translucent wash: a 5% on-surface
- * wash dropped the muted chip ink to 4.06:1 in dark mode. */
-.kb-board .kb-card .kb-label.kb-tag {
+ * wash dropped the muted chip ink to 4.06:1 in dark mode. Stage-column scoped
+ * so the drag overlay and other card surfaces keep the base tag style. */
+.kb-board .kb-column[data-stage] .kb-card .kb-label.kb-tag {
   padding: 1px 7px;
   border: 1px solid var(--md-outline-variant);
   border-radius: 999px;
