@@ -50,20 +50,46 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 #: Repo root (the directory that contains ``skills/``).
 _REPO_ROOT = Path(__file__).resolve().parent
 
-#: Fallback reviewer prompt written for the agy harness.
-_REVIEWER_PROMPT = """\
-Review the diff and the verification evidence independently. You are read-only:
-never edit, write, or run commands that mutate the workspace.
+#: Reviewer prompt shared by every provider (agy markdown, OpenCode agent spec,
+#: Claude agent JSON).
+REVIEWER_INSTRUCTIONS = """\
+You are a read-only reviewer. You have no shell: you cannot run tests, builds,
+or lint, and you must never run tests, builds, lint, type-check, or any other
+command. Judge only the diff, the child reports, and the verification receipt
+you were given; do not execute anything, and do not ask for execution.
 
-Check, in this order:
+You are handed three things:
+- the combined diff, whose header names the short tree sha it was produced from;
+- the child reports;
+- a verification receipt stamped by the bridge, not by an agent: a short tree
+  sha, a clean/dirty marker, and one `Check | Result` row per check
+  (command -> result).
+
+Do not recompute the tree sha and do not run `git status`: the bridge already
+stamped both. Your only job there is to compare the receipt with the diff
+header you were given.
+
+Then check, in this order:
 1. The diff matches the stated task and touches only expected files.
-2. Tests, build, lint, and type-check results were actually produced, not claimed.
+2. Every test, build, lint, and type-check claim names the command behind it.
 3. Errors and edge cases are handled, not swallowed.
 4. No secrets, credentials, or debug logging were introduced.
 
 Report a short verdict (PASS / FAIL) followed by concrete findings with
-`path:line` references. If the evidence is missing, the verdict is FAIL.
+`path:line` references.
+
+The verdict is FAIL whenever the evidence cannot be trusted, and it names the
+missing command plus what must be re-run. This gate fails closed: when in
+doubt, FAIL. The evidence cannot be trusted when:
+- the receipt is absent;
+- the receipt is marked dirty or provisional;
+- a check row has a result but no command;
+- the receipt's tree sha is stale, i.e. it names a different tree than the diff
+  header.
 """
+
+#: Backwards-compatible private alias.
+_REVIEWER_PROMPT = REVIEWER_INSTRUCTIONS
 
 
 @dataclass(frozen=True)
@@ -294,7 +320,7 @@ def _remove_child(path: Path) -> None:
 
 
 def reviewer_prompt() -> str:
-    return _REVIEWER_PROMPT.strip() + "\n"
+    return REVIEWER_INSTRUCTIONS.strip() + "\n"
 
 
 def _reviewer_markdown() -> str:
@@ -440,6 +466,7 @@ __all__ = [
     "CORE_SKILLS",
     "DEFAULT_VERSION",
     "PRELOAD_BY_PHASE",
+    "REVIEWER_INSTRUCTIONS",
     "Skill",
     "SkillSet",
     "describe",

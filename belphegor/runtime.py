@@ -42,6 +42,8 @@ TASKS_ROOT = Path(ENV.get("BELPHEGOR_TASKS_ROOT", "~/workspace/kanban-tasks")).e
 STATE_ROOT = Path(ENV.get("BELPHEGOR_STATE_ROOT", "~/.local/share/belphegor")).expanduser()
 LOGS_DIR = STATE_ROOT / "logs"
 REPORTS_DIR = STATE_ROOT / "reports"
+# Per-task verification receipts (green checks bound to a working-tree hash).
+VERIFICATION_DIR = STATE_ROOT / "verification"
 
 RUN_TIMEOUT = int(ENV.get("BELPHEGOR_RUN_TIMEOUT", "3600"))
 MAX_CONCURRENT = int(ENV.get("BELPHEGOR_MAX_CONCURRENT", "2"))

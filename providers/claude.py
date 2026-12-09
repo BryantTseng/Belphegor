@@ -409,7 +409,10 @@ class ClaudeAgent(AgentProvider):
         agents: dict[str, dict] = {}
         spec = {
             "description": "Independent read-only reviewer for diffs and test results",
-            "prompt": "Review the supplied diff and test evidence. Report findings in severity order with file and line references. Do not modify files or run shell commands.",
+            # Same contract as every other provider: read-only, no shell, never
+            # runs a command, and fails closed on a missing/dirty/stale receipt.
+            # skills_pack has no provider imports, so this reuse is cycle-free.
+            "prompt": skills_pack.REVIEWER_INSTRUCTIONS.strip(),
             "tools": ["Read", "Grep", "Glob"],
         }
         if self.reviewer_model:
