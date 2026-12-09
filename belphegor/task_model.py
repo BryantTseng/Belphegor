@@ -154,6 +154,11 @@ def workspace_mode_of(
 
     Cards on a non-workdir (general) board always use 'scratch'. On workdir
     boards, explicit labels take precedence and default to 'worktree'.
+
+    The label parameters are legacy read-compat names: ``scratch``,
+    ``worktree``, ``in-place`` and ``just-do-it`` are no longer seeded or
+    auto-attached, but older cards that still carry them continue to drive
+    workspace routing.
     """
     low = {l.strip().lower() for l in task.label_titles}
     board_key = (task.project_name or "").strip().lower()
@@ -174,55 +179,27 @@ def workspace_mode_of(
     return None
 
 
-def execution_mode_of(
-    task: Task,
-    *,
-    current_bucket: Callable[[], str | None],
-    plan_first_label: str,
-    direct_label: str,
-    just_do_it_label: str,
-    planning_bucket: str,
-) -> str:
+def execution_mode_of(task: Task) -> str:
     """Return the mandatory execution mode, which is always ``plan-first``.
 
-    The ``current_bucket``/``direct_label``/``just_do_it_label``/``planning_bucket``
-    parameters are kept for call-site compatibility. The historical ``direct``
-    and ``just-do-it`` labels are retired and ignored: they no longer change the
-    execution mode (they are intentionally not removed from cards).
+    Plan-first is implicit for every card; it is no longer a label and cannot
+    be opted out of. The historical ``direct`` and ``just-do-it`` labels are
+    retired and ignored (they are intentionally not removed here).
     """
-    return plan_first_label
+    return "plan-first"
 
 
-def is_plan_first(
-    task: Task,
-    *,
-    current_bucket: Callable[[], str | None],
-    plan_first_label: str,
-    direct_label: str,
-    just_do_it_label: str,
-    planning_bucket: str,
-    approved: bool = False,
-) -> bool:
+def is_plan_first(task: Task, *, approved: bool = False) -> bool:
     """Return True when this run must stay plan-only.
 
     Every card is plan-first, so a run is plan-only until the run journal shows
-    an ``implement`` run. ``approved`` carries that journal-derived signal; all
-    other parameters are kept for call-site compatibility.
+    an ``implement`` run. ``approved`` carries that journal-derived signal.
     """
     return not approved
 
 
-def is_orchestrator(
-    task: Task,
-    *,
-    orchestrator_label: str,
-    just_do_it_label: str,
-) -> bool:
-    """Orchestration is mandatory for every card, so always return True.
-
-    Parameters are kept for call-site compatibility; ``orchestrator_label`` and
-    the retired ``just-do-it`` label no longer influence the result.
-    """
+def is_orchestrator(task: Task) -> bool:
+    """Orchestration is mandatory for every card, so always return True."""
     return True
 
 

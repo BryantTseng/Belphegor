@@ -564,9 +564,6 @@ class HandleSteerTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(runner, "needs_intake", return_value=False))
             stack.enter_context(mock.patch.object(runner, "is_plan_first", return_value=False))
             stack.enter_context(
-                mock.patch.object(runner.intake, "reconcile_default_labels", side_effect=lambda t: t)
-            )
-            stack.enter_context(
                 mock.patch.object(runner.jobs, "acquire_slot", return_value=Comment(id="ph1", body_text=""))
             )
             stack.enter_context(mock.patch.object(runner.jobs, "finish_job"))

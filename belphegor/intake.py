@@ -17,16 +17,6 @@ from belphegor import approvals, jobs, runtime, task_model, workspace
 
 log = logging.getLogger("bridge")
 
-LABEL_COLORS = {
-    runtime.WORKTREE_LABEL: "4f7cff",
-    runtime.INPLACE_LABEL: "fb8c00",
-    runtime.SCRATCH_LABEL: "9e9e9e",
-    runtime.PLAN_FIRST_LABEL: "fbc02d",
-    runtime.DIRECT_LABEL: "43a047",
-    runtime.ORCHESTRATOR_LABEL: "7e57c2",
-    runtime.JUST_DO_IT_LABEL: "ad1457",
-}
-
 
 def _session_of(task: Task) -> str | None:
     return task_model.session_of(task, agent_name=runtime.AGENT.name)
@@ -36,52 +26,6 @@ def _has_intake_comment(comments: list[Comment]) -> Comment | None:
     return task_model.has_intake_comment(
         comments, is_from_bot=runtime.BOARD.is_from_bot, intake_head=runtime.INTAKE_HEAD
     )
-
-
-def _execution_mode_of(task: Task) -> str:
-    return task_model.execution_mode_of(
-        task,
-        current_bucket=lambda: runtime.BOARD.current_bucket(task),
-        plan_first_label=runtime.PLAN_FIRST_LABEL,
-        direct_label=runtime.DIRECT_LABEL,
-        just_do_it_label=runtime.JUST_DO_IT_LABEL,
-        planning_bucket=runtime.BUCKET_PLANNING,
-    )
-
-
-def _is_orchestrator(task: Task) -> bool:
-    return task_model.is_orchestrator(
-        task,
-        orchestrator_label=runtime.ORCHESTRATOR_LABEL,
-        just_do_it_label=runtime.JUST_DO_IT_LABEL,
-    )
-
-
-def reconcile_default_labels(task: Task) -> Task:
-    """Ensure every card carries the mandatory ``plan-first`` + ``orchestrator`` labels.
-
-    Execution mode and orchestration are no longer optional: every card runs
-    plan-first and orchestrated. Historical ``direct``/``just-do-it`` labels are
-    left in place (never removed here) but no longer change behavior. A
-    ``just-do-it`` card still gets the ``worktree`` hint when a repo resolves.
-    """
-    task = runtime.BOARD.get_task(task.id)
-    low = {l.strip().lower() for l in task.label_titles}
-    if runtime.PLAN_FIRST_LABEL.lower() not in low:
-        runtime.BOARD.add_label(
-            task.id, runtime.PLAN_FIRST_LABEL, LABEL_COLORS[runtime.PLAN_FIRST_LABEL]
-        )
-    if runtime.ORCHESTRATOR_LABEL.lower() not in low:
-        runtime.BOARD.add_label(
-            task.id, runtime.ORCHESTRATOR_LABEL, LABEL_COLORS[runtime.ORCHESTRATOR_LABEL]
-        )
-    if (
-        runtime.JUST_DO_IT_LABEL.lower() in low
-        and runtime.WORKTREE_LABEL not in low
-        and workspace.workspace_mode_of(task) == runtime.WORKTREE_LABEL
-    ):
-        runtime.BOARD.add_label(task.id, runtime.WORKTREE_LABEL, LABEL_COLORS[runtime.WORKTREE_LABEL])
-    return runtime.BOARD.get_task(task.id)
 
 
 def sign_setup(task_id: str) -> str:
@@ -118,10 +62,6 @@ def intake_comment_text(task: Task) -> str:
             "agent": runtime.AGENT.name,
             "setup_link": setup_link(task.id),
             "target_hint": target_hint,
-            "plan_label": runtime.PLAN_FIRST_LABEL,
-            "orchestrator_label": runtime.ORCHESTRATOR_LABEL,
-            "just_do_it_label": runtime.JUST_DO_IT_LABEL,
-            "direct_label": runtime.DIRECT_LABEL,
             "repo_examples": repo_examples,
         },
         env=runtime.ENV,
@@ -134,17 +74,18 @@ def apply_intake_selection(
     repo_choice: str,
     custom_path: str,
 ) -> str:
-    """Apply the chosen target (repo worktree or scratch) plus default mode labels."""
+    """Apply the chosen target repo/custom path (or the board default).
+
+    Workspace mode is board-driven, so no ``worktree``/``scratch`` label is
+    attached. An explicit repo/custom path gets a ``repo:<name|path>`` label;
+    an empty (or ``scratch``) choice means "board default" and attaches no
+    repo or mode label. Legacy mode labels are left untouched; the board
+    migration is responsible for cleanup.
+    """
     repos = workspace.discover_repos()
     runtime.BOARD.remove_labels(
         task,
-        lambda t: t.strip().lower()
-        in (
-            runtime.WORKTREE_LABEL,
-            runtime.INPLACE_LABEL,
-            runtime.SCRATCH_LABEL,
-        )
-        or t.strip().lower().startswith(runtime.REPO_LABEL_PREFIX),
+        lambda t: t.strip().lower().startswith(runtime.REPO_LABEL_PREFIX),
     )
 
     custom_path = (custom_path or "").strip()
@@ -158,46 +99,36 @@ def apply_intake_selection(
         matched = next((k for k, v in repos.items() if v == p), None)
         label_val = matched if matched else str(p)
         runtime.BOARD.add_label(task.id, f"{runtime.REPO_LABEL_PREFIX}{label_val}", "1e88e5")
-        runtime.BOARD.add_label(task.id, runtime.WORKTREE_LABEL, LABEL_COLORS[runtime.WORKTREE_LABEL])
-        ws_desc = f"{p.name} ({runtime.WORKTREE_LABEL})"
+        ws_desc = f"custom repository `{label_val}`"
     elif not repo_choice or repo_choice == runtime.SCRATCH_LABEL:
-        runtime.BOARD.add_label(task.id, runtime.SCRATCH_LABEL, LABEL_COLORS[runtime.SCRATCH_LABEL])
-        ws_desc = "scratch"
+        ws_desc = "board default target"
     else:
         if repo_choice not in repos:
             raise ValueError(f"Unknown repository: {repo_choice!r}")
         runtime.BOARD.add_label(task.id, f"{runtime.REPO_LABEL_PREFIX}{repo_choice}", "1e88e5")
-        runtime.BOARD.add_label(task.id, runtime.WORKTREE_LABEL, LABEL_COLORS[runtime.WORKTREE_LABEL])
-        ws_desc = f"{repo_choice} ({runtime.WORKTREE_LABEL})"
+        ws_desc = f"repo `{repo_choice}`"
 
-    task = reconcile_default_labels(task)
-    mode = _execution_mode_of(task)
-    orch = f" · {runtime.ORCHESTRATOR_LABEL}" if _is_orchestrator(task) else ""
-    return f"{ws_desc} · {mode}{orch}"
+    return ws_desc
 
 
 def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
-    """Parse repo/workspace intake keywords; returns non-config comments.
+    """Parse repo intake keywords; returns non-config comments.
 
     Execution mode and orchestration are not configurable: every card always runs
-    plan-first + orchestrated. Mode/orchestrator tokens are therefore ignored
-    (never applied as labels); only the target repo/workspace is parsed here.
+    plan-first + orchestrated. Workspace mode follows the board, so
+    ``worktree``/``scratch`` tokens are no longer meaningful and are treated as
+    unrecognized. Only target repo tokens are parsed here.
     """
     repos = workspace.discover_repos()
     remaining: list[str] = []
     chosen_repo, _ = workspace.resolve_repo(task)
-    chosen_ws = workspace.workspace_mode_of(task)
     changed = False
 
     for text in pending:
         tokens = [t.strip("`,.;:()[]").lower() for t in re.split(r"\s+", text.strip()) if t.strip()]
         recognized = 0
         for tok in tokens:
-            if tok == runtime.SCRATCH_LABEL:
-                chosen_ws, chosen_repo, recognized = runtime.SCRATCH_LABEL, None, recognized + 1
-            elif tok == runtime.WORKTREE_LABEL:
-                chosen_ws, recognized = runtime.WORKTREE_LABEL, recognized + 1
-            elif (
+            if (
                 tok.startswith(runtime.REPO_LABEL_PREFIX)
                 and tok[len(runtime.REPO_LABEL_PREFIX):] in repos
             ):
@@ -214,40 +145,14 @@ def apply_intake_reply(task: Task, pending: list[str]) -> list[str]:
             remaining.append(text)
 
     if changed:
-        if chosen_ws == runtime.SCRATCH_LABEL:
+        if chosen_repo:
             runtime.BOARD.remove_labels(
                 task,
-                lambda t: t.strip().lower() in (runtime.WORKTREE_LABEL, runtime.INPLACE_LABEL)
-                or t.strip().lower().startswith(runtime.REPO_LABEL_PREFIX),
+                lambda t: t.strip().lower().startswith(runtime.REPO_LABEL_PREFIX)
+                and t.strip().lower() != f"{runtime.REPO_LABEL_PREFIX}{chosen_repo}",
             )
-            runtime.BOARD.add_label(task.id, runtime.SCRATCH_LABEL, LABEL_COLORS[runtime.SCRATCH_LABEL])
-        else:
-            if chosen_repo:
-                runtime.BOARD.remove_labels(
-                    task,
-                    lambda t: t.strip().lower() == runtime.SCRATCH_LABEL
-                    or (
-                        t.strip().lower().startswith(runtime.REPO_LABEL_PREFIX)
-                        and t.strip().lower() != f"{runtime.REPO_LABEL_PREFIX}{chosen_repo}"
-                    ),
-                )
-                runtime.BOARD.add_label(task.id, f"{runtime.REPO_LABEL_PREFIX}{chosen_repo}", "1e88e5")
-            if chosen_ws in (runtime.WORKTREE_LABEL, runtime.INPLACE_LABEL):
-                other = (
-                    runtime.INPLACE_LABEL
-                    if chosen_ws == runtime.WORKTREE_LABEL
-                    else runtime.WORKTREE_LABEL
-                )
-                runtime.BOARD.remove_labels(
-                    task, lambda t: t.strip().lower() in (other, runtime.SCRATCH_LABEL)
-                )
-                runtime.BOARD.add_label(task.id, chosen_ws, LABEL_COLORS[chosen_ws])
-        log.info(
-            "task %s: applied intake reply (repo=%s ws=%s)",
-            task.id,
-            chosen_repo,
-            chosen_ws,
-        )
+            runtime.BOARD.add_label(task.id, f"{runtime.REPO_LABEL_PREFIX}{chosen_repo}", "1e88e5")
+        log.info("task %s: applied intake reply (repo=%s)", task.id, chosen_repo)
     return remaining
 
 
@@ -285,7 +190,7 @@ def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple
             default_repo = _guess_repo_from_text(task, repos) or ""
 
         repo_opts = [
-            f'<option value=""{" selected" if not default_repo else ""}>None — new standalone scratch folder</option>'
+            f'<option value=""{" selected" if not default_repo else ""}>None — board default target</option>'
         ]
         for rname, rpath in sorted(repos.items()):
             sel = " selected" if rname == default_repo else ""
@@ -304,7 +209,9 @@ def handle_setup_click(method: str, query: str, post_body: bytes = b"") -> tuple
             '<input id="custom_path" name="custom_path" class="access-input" '
             'placeholder="Or custom git repo path (optional)">'
             "</fieldset>"
-            f'<p class="access-note">Every card always runs <code>{html.escape(runtime.PLAN_FIRST_LABEL)}</code> + <code>{html.escape(runtime.ORCHESTRATOR_LABEL)}</code>. '
+            f'<p class="access-note">Every card always runs plan-first + orchestrated. '
+            "The board decides the workspace: repo/workdir boards use an isolated worktree, "
+            "the general board runs standalone scratch. "
             "There is no direct/just-do-it opt-out; comment to approve the plan and unlock implementation.</p>"
             + f'<button type="submit">Save &amp; Start {html.escape(runtime.AGENT.name.capitalize())}</button>'
             "</form>"

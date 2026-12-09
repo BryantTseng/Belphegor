@@ -227,19 +227,9 @@ def preview_prompts(card_id: str | None = None) -> dict:
         pending = task_model.pending_user_comments(comments, is_from_bot=runtime.BOARD.is_from_bot)
         task_prompt = build_task_prompt(task, pending)
         plan_only = task_model.is_plan_first(
-            task,
-            current_bucket=lambda: runtime.BOARD.current_bucket(task),
-            plan_first_label=runtime.PLAN_FIRST_LABEL,
-            direct_label=runtime.DIRECT_LABEL,
-            just_do_it_label=runtime.JUST_DO_IT_LABEL,
-            planning_bucket=runtime.BUCKET_PLANNING,
-            approved=run_events.has_approved_plan(task.id),
+            task, approved=run_events.has_approved_plan(task.id)
         )
-        orchestrator = task_model.is_orchestrator(
-            task,
-            orchestrator_label=runtime.ORCHESTRATOR_LABEL,
-            just_do_it_label=runtime.JUST_DO_IT_LABEL,
-        )
+        orchestrator = task_model.is_orchestrator(task)
     else:
         task = Task(id="123", title="Example task", description_text="Example description")
         task_prompt = build_task_prompt(task, [])

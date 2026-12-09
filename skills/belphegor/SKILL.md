@@ -18,10 +18,10 @@ A **built-in local board** (stdlib SQLite + on-disk attachments; no board server
 ## Critical Safety Rules
 
 1. **Always ask before creating/triggering cards:** Whenever the user asks you to create a kanban card (and didn't already specify these), explicitly ask:
-   - **Workspace mode:** existing repo (`--repo clerk` / `--repo dotfiles`) in **`--workspace worktree`** *(isolated branch, safe for parallel cards, the default)* or **`--workspace scratch`** *(standalone folder)*?
+   - **Target:** which repo (`--repo clerk` / `--repo dotfiles`) or board? The CLI only tags the repo (`repo:<name>`); the board decides the workspace — a repo/workdir board gets an isolated worktree *(safe for parallel cards)*, a general board gets a standalone scratch folder.
    - **Start now?** Attach **`--trigger`** (`agy`) immediately or leave unstarted in Backlog/To-Do?
-   Every card is **`plan-first` + orchestrated** — the CLI always attaches both labels; explicit approval unlocks implementation without swapping labels.
-2. **Trigger label starts real runs:** Adding the configured trigger label (`BELPHEGOR_TRIGGER_LABEL`, e.g. `agy` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). Every card is `plan-first` + `orchestrator` and infers its workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
+   Every card runs **plan-first + orchestrated** automatically — no `plan-first`/`orchestrator`/`worktree`/`scratch` labels are attached, and explicit approval unlocks implementation.
+2. **Trigger label starts real runs:** Adding the configured trigger label (`BELPHEGOR_TRIGGER_LABEL`, e.g. `agy` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). Every card runs plan-first + orchestrated automatically (no labels) and takes its workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
 3. **Never touch session metadata:** Cards persist their conversation ID as an invisible Markdown comment `<!-- <provider>-session:<conversation-id> -->` (`agy-session` or `claude-session`) at the bottom of the card description. Never add, edit, or delete it manually (`scripts/belphegor.py edit` preserves whichever marker exists automatically).
 4. **Never grant access or click approvals:** `access:*` labels (e.g. `access:gh`, `access:azure`, `access:aws:<profile>`, `access:aws-elevated:<profile>`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access`. Which items exist depends on the machine: only tools listed in `[tools] enabled` (or all available when empty) are offered (see **Access Tools** below).
 5. **Never print secrets:** `~/.config/belphegor/config.toml` (the `[secrets]` section) holds tokens/secrets (`chmod 600`). Never echo or log its contents.
@@ -46,17 +46,17 @@ $BELPHEGOR show <card_id>
 # Create a card (defaults to Backlog, does NOT start an agent run)
 $BELPHEGOR create "Task title" --desc "Details..." --list "To-Do"
 
-# Create a repo-backed card (isolated git worktree of clerk; every card is plan-first + orchestrated)
-$BELPHEGOR create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree
-
-# Create a card with the defaults (plan-first + orchestrator; worktree inferred from the board)
+# Create a repo-backed card (isolated git worktree of clerk; every card runs plan-first + orchestrated automatically)
 $BELPHEGOR create "Backtest feature" --desc "Details..." --list "To-Do" --repo clerk
 
+# Create a general-board card (standalone scratch workspace; plan-first + orchestrated automatically)
+$BELPHEGOR create "Backtest feature" --desc "Details..." --list "To-Do"
+
 # Create a multi-module refactor card (the agent acts as orchestrator, delegating coding & review to subagents)
-$BELPHEGOR create "Multi-module refactor" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree
+$BELPHEGOR create "Multi-module refactor" --desc "Details..." --list "To-Do" --repo clerk
 
 # Create AND immediately start an agent run (ONLY when user explicitly asks!)
-$BELPHEGOR create "Task title" --desc "Details..." --list "To-Do" --repo clerk --workspace worktree --trigger
+$BELPHEGOR create "Task title" --desc "Details..." --list "To-Do" --repo clerk --trigger
 
 # Move a card between columns (e.g. back to To-Do for a re-run)
 $BELPHEGOR move <card_id> "To-Do"
@@ -121,8 +121,8 @@ The CLI stores the board in a local SQLite database and resolves lists/labels dy
 - **Task repos & worktrees:**
   - Dedicated bridge repos dir: `~/workspace/belphegor/repos/<name>` (auto-discovered via `BELPHEGOR_REPOS_ROOT`; keeps the user's personal `~/workspace` untouched).
   - Scratch cards: `~/workspace/kanban-tasks/task-<id>-<slug>/`
-  - Repo-backed cards (`repo:<name>` + `worktree`): isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on branch `<slug>` (from the card title; numeric suffix on collision, no `kanban/` prefix) with shared `CARGO_TARGET_DIR`. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. Clean up after PR merge with `git -C ~/workspace/belphegor/repos/<repo> worktree remove <path>`. Legacy `in-place` cards still run directly inside the repo.
-- **Plan-first workflow:** Every card runs **`plan-first` + `orchestrator`**; the **bridge** enforces both before each run and the agent never chooses plan vs implement. The agent explores the codebase and writes the spec/Q&A without touching production code; only an explicit approval command (`do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`) unlocks implementation. Approval is recorded in the run journal and does **not** swap any label — `plan-first` + `orchestrator` stay attached. Bare `ok` / `yes` / `approved` are Q&A answers, not approval, and the gate reads only the latest genuine user comment. `direct` / `just-do-it` are retired and ignored. The orchestrator never edits code itself and reports the task blocked (`NEEDS_INPUT`) if subagents fail.
+  - Repo-backed cards (`repo:<name>`; worktree chosen by the board): isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on branch `<slug>` (from the card title; numeric suffix on collision, no `kanban/` prefix) with shared `CARGO_TARGET_DIR`. New cards never carry a `worktree`/`scratch` label; legacy `worktree` / `scratch` / `in-place` / `just-do-it` labels on older cards are still honored for routing. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. Clean up after PR merge with `git -C ~/workspace/belphegor/repos/<repo> worktree remove <path>`. Legacy `in-place` cards still run directly inside the repo.
+- **Plan-first workflow:** Every card runs **plan-first + orchestrated** automatically (no labels attached); the **bridge** enforces both before each run and the agent never chooses plan vs implement. The agent explores the codebase and writes the spec/Q&A without touching production code; only an explicit approval command (`do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`) unlocks implementation. Approval is recorded in the run journal and does **not** change the mode. Bare `ok` / `yes` / `approved` are Q&A answers, not approval, and the gate reads only the latest genuine user comment. `just-do-it` remains an accepted optional legacy label that maps a legacy card to `worktree` routing; it does not change mode/orchestration and is never attached to new cards. `direct` is retired. The orchestrator never edits code itself and reports the task blocked (`NEEDS_INPUT`) if subagents fail.
 - **Live Checklists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands (`agy`), and `Agent`/`Task`/`TodoWrite` calls (`claude`) automatically stream live into a native `Subagents & Tasks` checklist on the card and check off when finished; on `opencode`/`claude`, subagent items appear as `[subagent] <role> · <description>` (role = agent type, e.g. `general` / `explore` / `reviewer`), while `agy` labels are already role-first, e.g. `[subagent] API Auditor (self)`.
 - **Two-Way Card Attachments:** Card attachments are copied into `<task-dir>/.kanban-attachments/` (git-excluded) before each run so agents can inspect images/PDFs/files; agents can emit `ATTACH: <path>` to upload generated images/files directly onto the card.
 - **Host audit logs:** `~/.local/share/belphegor/logs/<conversation-id>.jsonl`

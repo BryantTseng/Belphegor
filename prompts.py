@@ -420,18 +420,18 @@ _UNITS: tuple[PromptUnit, ...] = (
             "Pick a target before `{{agent}}` starts (0 tokens used):\n\n"
             "👉 **[⚙️ Configure & Start]({{setup_link}})**\n\n"
             "{{target_hint}}"
-            "- **Target (override if needed):** `<repo>` (`worktree`) or `scratch`\n"
-            "- **Every card runs plan-first + orchestrated:** `{{plan_label}}` is always attached and the "
-            "`{{orchestrator_label}}` always delegates implementation — the old `direct` / `just-do-it` "
-            "fast paths are retired.\n\n"
-            "*or reply with keywords like `<repo> worktree` (available repos: {{repo_examples}}) or attach labels on this card*"
+            "- **Target (override if needed):** `<repo>` or leave blank for the board default\n"
+            "- **Every card runs plan-first + orchestrated:** both are built in, not labels — the agent "
+            "plans first, and once you approve the plan it delegates implementation. The old `direct` / "
+            "`just-do-it` fast paths are retired.\n"
+            "- **Workspace follows the board:** repo/workdir boards use an isolated worktree; the general "
+            "board runs in a standalone scratch folder.\n\n"
+            "*or reply with a repo keyword like `<repo>` (available repos: {{repo_examples}}) or attach a repo label on this card*"
         ),
         placeholders=(
             "agent",
             "setup_link",
             "target_hint",
-            "plan_label",
-            "orchestrator_label",
             "repo_examples",
         ),
     ),

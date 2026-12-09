@@ -204,32 +204,8 @@ def _interrupt_reply(reason: str) -> str:
     )
 
 
-def _has_mode_label(task: Task) -> bool:
-    """True when the card already carries an explicit execution-mode label."""
-    low = {l.strip().lower() for l in task.label_titles}
-    return any(
-        label.lower() in low
-        for label in (
-            runtime.PLAN_FIRST_LABEL,
-            runtime.DIRECT_LABEL,
-            runtime.JUST_DO_IT_LABEL,
-        )
-    )
-
-
-def _reconcile_legacy_mode(task: Task) -> Task:
-    """Give a legacy card (existing session, no mode label) a visible mode label."""
-    if _has_mode_label(task):
-        return task
-    return intake.reconcile_default_labels(task)
-
-
 def _session_of(task: Task) -> str | None:
     return task_model.session_of(task, agent_name=runtime.AGENT.name)
-
-
-def _current_bucket(task: Task):
-    return lambda: runtime.BOARD.current_bucket(task)
 
 
 def needs_intake(task: Task) -> bool:
@@ -244,23 +220,11 @@ def needs_intake(task: Task) -> bool:
 
 
 def is_plan_first(task: Task) -> bool:
-    return task_model.is_plan_first(
-        task,
-        current_bucket=_current_bucket(task),
-        plan_first_label=runtime.PLAN_FIRST_LABEL,
-        direct_label=runtime.DIRECT_LABEL,
-        just_do_it_label=runtime.JUST_DO_IT_LABEL,
-        planning_bucket=runtime.BUCKET_PLANNING,
-        approved=run_events.has_approved_plan(task.id),
-    )
+    return task_model.is_plan_first(task, approved=run_events.has_approved_plan(task.id))
 
 
 def is_orchestrator(task: Task) -> bool:
-    return task_model.is_orchestrator(
-        task,
-        orchestrator_label=runtime.ORCHESTRATOR_LABEL,
-        just_do_it_label=runtime.JUST_DO_IT_LABEL,
-    )
+    return task_model.is_orchestrator(task)
 
 
 def wants_audit(task: Task) -> bool:
@@ -353,15 +317,11 @@ def handle(task_id: str) -> None:
                     notifications.notify(
                         task,
                         "⚙️ Configure new card",
-                        "Pick a target repo or scratch before starting.",
+                        "Pick a target repo or leave the board default before starting.",
                     )
                     log.info("task %s: posted intake prompt (0 tokens)", task_id)
                 return
-        task = intake.reconcile_default_labels(task)
-    elif not _has_mode_label(task):
-        # Legacy cards (existing session, no mode label) run plan-first invisibly.
-        # Surface the enforced mode once so the user can see/change it.
-        task = _reconcile_legacy_mode(task)
+        task = runtime.BOARD.get_task(task_id)
 
     plan_only = is_plan_first(task)
     plan_approved = False
@@ -984,7 +944,7 @@ def _run_turn(
         log.warning("task %s: NEEDS_INPUT report has no parsed QUESTIONS block", task_id)
     # Execution mode is mandatory and never changes; the phase describes which
     # stage this particular run represented.
-    mode_label = runtime.PLAN_FIRST_LABEL
+    mode_label = "plan-first"
     phase = "plan" if plan_only else ("implement" if plan_approved else "follow-up")
     report_url = ""
 
