@@ -483,7 +483,10 @@ def render_report_page(
     if (!form) return;
     e.preventDefault();
     const primary = form.querySelector('button[name="action"][value="free_reply"]');
-    if (primary) form.requestSubmit(primary); else form.requestSubmit();
+    // No primary free-reply button, no shortcut: falling back to a bare
+    // requestSubmit() would post a blank `action=submit` on a future form.
+    if (!primary) return;
+    form.requestSubmit(primary);
   }});
 
   // ---- theme toggle (mirrors console/static/theme.js) ----

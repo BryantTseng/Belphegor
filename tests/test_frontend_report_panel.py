@@ -242,7 +242,13 @@ class TestReportReplyShortcut(unittest.TestCase):
     def test_panel_uses_the_shared_helper(self) -> None:
         source = _normalized(REPORT_PANEL.read_text(encoding="utf-8"))
         self.assertIn("isModEnter,", source)
-        self.assertIn("if(!isModEnter(event)||mutation.isPending)return;", source)
+        # Both free-reply handlers must keep the in-flight guard: asserting the
+        # count catches a regression where only one of them drops it.
+        self.assertEqual(
+            source.count("if(!isModEnter(event)||mutation.isPending)return;"),
+            2,
+            "both free-reply handlers need the isModEnter + isPending guard",
+        )
 
     def test_both_panel_textareas_route_to_free_reply(self) -> None:
         source = _normalized(REPORT_PANEL.read_text(encoding="utf-8"))
@@ -272,11 +278,27 @@ class TestReportReplyShortcut(unittest.TestCase):
     def test_report_page_handles_the_shortcut_for_free_replies(self) -> None:
         source = _normalized(REPORT_PAGE.read_text(encoding="utf-8"))
         self.assertIn("addEventListener('keydown'", source)
-        self.assertIn("getAttribute('name')!=='free_reply_text'", source)
+        marker = "getAttribute('name')!=='free_reply_text'"
+        self.assertIn(marker, source)
         # Plain Enter keeps inserting newlines.
-        self.assertIn("if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey))return;", source)
+        guard = "if(e.key!=='Enter'||!(e.ctrlKey||e.metaKey))return;"
+        self.assertIn(guard, source)
         self.assertIn('form.querySelector(\'button[name="action"][value="free_reply"]\')', source)
         self.assertIn("form.requestSubmit(", source)
+        # Slice the delegated listener itself and check the order inside it: the
+        # key modifier bail must run before preventDefault, or plain Enter stops
+        # inserting newlines. A missing preventDefault would let the keystroke
+        # through and submit twice.
+        start = source.rfind("addEventListener('keydown'", 0, source.index(marker))
+        self.assertGreaterEqual(start, 0, "free-reply keydown listener is missing")
+        listener = source[start : source.index("form.requestSubmit(", start)]
+        self.assertIn(guard, listener)
+        self.assertIn("e.preventDefault();", listener)
+        self.assertLess(
+            listener.index(guard),
+            listener.index("e.preventDefault();"),
+            "the key modifier bail must run before e.preventDefault()",
+        )
 
     def test_report_page_hints_follow_each_textarea(self) -> None:
         source = REPORT_PAGE.read_text(encoding="utf-8")

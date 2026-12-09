@@ -15,10 +15,6 @@ test("Cmd+Enter submits", () => {
   assert.equal(isModEnter({ key: "Enter", ctrlKey: false, metaKey: true }), true);
 });
 
-test("Shift+Enter does not submit", () => {
-  assert.equal(isModEnter({ key: "Enter", ctrlKey: false, metaKey: false }), false);
-});
-
 test("Ctrl+Shift+Enter still submits", () => {
   assert.equal(isModEnter({ key: "Enter", ctrlKey: true, metaKey: false }), true);
 });

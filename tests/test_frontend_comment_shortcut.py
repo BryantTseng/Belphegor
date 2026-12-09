@@ -58,16 +58,28 @@ class TestCommentComposerShortcut(unittest.TestCase):
         # Imported from the shared utils module.
         self.assertIn("isModEnter,", source)
         # The composer textarea (marked by its ref/aria-label) owns the handler,
-        # which bails on plain keys and then submits its form.
-        start = source.find("ref={textareaRef}")
+        # which bails on plain keys and then submits its form. ``textareaRef`` is
+        # shared with the description editor, so anchor on the last ref before
+        # the comment textarea's aria-label.
         end = source.find('aria-label="Newcomment"')
+        self.assertGreater(end, 0, "comment textarea aria-label is missing")
+        start = source.rfind("ref={textareaRef}", 0, end)
         self.assertGreater(start, 0, "comment textarea ref is missing")
-        self.assertGreater(end, start, "comment textarea aria-label is missing")
         textarea = source[start:end]
         self.assertIn("onKeyDown={(event)=>{", textarea)
-        self.assertIn("if(!isModEnter(event))return;", textarea)
-        self.assertIn("event.preventDefault();", textarea)
+        bail = "if(!isModEnter(event))return;"
+        prevent = "event.preventDefault();"
+        self.assertIn(bail, textarea)
+        self.assertIn(prevent, textarea)
         self.assertIn("event.currentTarget.form?.requestSubmit()", textarea)
+        # Order matters: a plain Enter (or Shift+Enter) must bail before
+        # preventDefault runs, otherwise newlines stop working in the composer.
+        # A regression that swaps these two statements fails here.
+        self.assertLess(
+            textarea.index(bail),
+            textarea.index(prevent),
+            "the isModEnter bail must run before event.preventDefault()",
+        )
 
     def test_drawer_skips_submit_while_unavailable(self) -> None:
         source = _normalized(CARD_DRAWER.read_text(encoding="utf-8"))
