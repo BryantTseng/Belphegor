@@ -164,7 +164,7 @@ class RunnerQueueTransitionTests(unittest.TestCase):
         placeholder = SimpleNamespace(id="ph1")
         with (
             mock.patch.object(runtime, "BOARD", board),
-            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="agy")),
+            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode")),
             mock.patch.object(runner, "needs_intake", return_value=False),
             mock.patch.object(runner, "is_plan_first", return_value=False),
             mock.patch.object(
@@ -278,7 +278,7 @@ class LifecycleQueueRecoveryTests(unittest.TestCase):
             mock.patch.object(
                 runtime,
                 "AGENT",
-                SimpleNamespace(name="agy", force_cleanup=mock.Mock()),
+                SimpleNamespace(name="opencode", force_cleanup=mock.Mock()),
             ),
             mock.patch.object(lifecycle.kanban, "move_to", move_to),
             mock.patch.object(lifecycle.notifications, "notify") as notify,

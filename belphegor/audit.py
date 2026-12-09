@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import re
-import shutil
 from pathlib import Path
 
 import prompts
@@ -191,10 +190,6 @@ def audit_task(
     verdict, flags = "FLAGGED", []
     usage_summary = runtime.AGENT.extract_usage_summary(session_id, runtime.LOGS_DIR, task_id=task.id)
     usage_md = format_usage_summary(usage_summary)
-    if getattr(runtime.AGENT, "name", None) == "agy":
-        # skills_pack materialises agents/skills into cwd/.agents for the task run;
-        # the auditor must not see them (read-only isolation, no skills prompt surface).
-        shutil.rmtree(Path(cwd) / ".agents", ignore_errors=True)
     try:
         body = runtime.AGENT.run_audit(
             task=task,
@@ -241,6 +236,8 @@ def audit_task(
     for f in flags:
         runtime.BOARD.add_label(task.id, FLAG_PREFIX + f, FLAG_COLOR)
     for mu in usage_summary.models:
+        # "agy" is kept only as legacy tolerance: model labels with that exact
+        # name are still skipped on old cards.
         if mu.model and mu.model not in ("agy", "claude", "opencode"):
             mlbl = f"{runtime.MODEL_LABEL_PREFIX}{mu.model}"
             if mlbl not in task.label_titles:

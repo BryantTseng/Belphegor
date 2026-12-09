@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import shutil
 import sys
 import tempfile
 import unittest
@@ -188,29 +187,7 @@ class TestOpencodeConfig(unittest.TestCase):
         self.assertEqual(skills_pack.describe(None), "")
 
 
-class TestMaterializeAgy(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.pack = skills_pack.resolve()
-        assert self.pack is not None
-
-    def test_creates_symlinks_and_reviewer(self):
-        cwd = self.tmp / "work"
-        root = skills_pack.materialize_agy(self.pack, cwd)
-        self.assertEqual(root, cwd / ".agents")
-        for name in skills_pack.CORE_SKILLS:
-            link = cwd / ".agents" / "skills" / name
-            self.assertTrue(link.is_symlink(), name)
-            self.assertTrue(link.is_dir(), name)
-            self.assertTrue((link / "SKILL.md").is_file(), name)
-        rendered = (cwd / ".agents" / "agents" / "reviewer.md").read_text()
-        self.assertIn("name: reviewer", rendered)
-        self.assertIn("description:", rendered)
-        self.assertIn("read-only", rendered)
-        self.assertIn("no shell", rendered.lower())
-        self.assertIn("never run", rendered.lower())
-
+class TestReviewerPrompt(unittest.TestCase):
     def test_reviewer_prompt_forbids_running_commands(self):
         prompt = skills_pack.REVIEWER_INSTRUCTIONS
         self.assertIn("no shell", prompt.lower())
@@ -238,30 +215,6 @@ class TestMaterializeAgy(unittest.TestCase):
             skills_pack.reviewer_prompt(), prompt.strip() + "\n"
         )
 
-    def test_prunes_stale_bridge_children_only(self):
-        cwd = self.tmp / "work"
-        _write(cwd / ".agents" / "skills" / "kb-verification" / "stale.txt", "old\n")
-        _write(cwd / ".agents" / "skills" / "user-skill" / "SKILL.md", "# keep\n")
-        _write(cwd / ".agents" / "agents" / "reviewer.md", "stale reviewer\n")
-
-        skills_pack.materialize_agy(self.pack, cwd)
-
-        verification = cwd / ".agents" / "skills" / "kb-verification"
-        self.assertTrue(verification.is_symlink())
-        self.assertFalse((verification / "stale.txt").exists())
-        self.assertTrue((cwd / ".agents" / "skills" / "user-skill" / "SKILL.md").is_file())
-        self.assertIn(
-            "read-only", (cwd / ".agents" / "agents" / "reviewer.md").read_text()
-        )
-
-    def test_none_pack_creates_reviewer_without_skills(self):
-        cwd = self.tmp / "work"
-        skills_pack.materialize_agy(None, cwd)
-        self.assertEqual(
-            list((cwd / ".agents" / "skills").iterdir()), []
-        )
-        self.assertTrue((cwd / ".agents" / "agents" / "reviewer.md").is_file())
-
 
 class TestPromptBlock(unittest.TestCase):
     def setUp(self):
@@ -277,10 +230,7 @@ class TestPromptBlock(unittest.TestCase):
         claude = skills_pack.prompt_block(self.pack, "claude")
         self.assertIn("`Skill` tool", claude)
 
-        agy = skills_pack.prompt_block(self.pack, "agy")
-        self.assertIn(".agents/skills", agy)
-
-        for block in (opencode, claude, agy):
+        for block in (opencode, claude):
             self.assertNotIn("E" + "CC", block)
 
     def test_preloaded_body_inline_and_not_advertised(self):

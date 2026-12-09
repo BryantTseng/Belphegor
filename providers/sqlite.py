@@ -352,7 +352,7 @@ class BuiltinBoard(BoardProvider):
         public_url: str = "",
         *,
         board_name: str = "General",
-        trigger_label: str = "agy",
+        trigger_label: str = "ai",
         bot_username: str = "belphegor",
         user_username: str = "you",
         reconcile_interval: int = 60,
@@ -361,7 +361,7 @@ class BuiltinBoard(BoardProvider):
         self.attachments_dir = Path(attachments_dir).expanduser()
         self.public_url = (public_url or "").strip().rstrip("/")
         self.board_name = (board_name or "General").strip() or "General"
-        self.trigger_label = trigger_label or "agy"
+        self.trigger_label = trigger_label or "ai"
         self.bot_username = bot_username or "belphegor"
         self.user_username = user_username or "you"
         self.reconcile_interval = int(reconcile_interval or 60)
@@ -407,7 +407,7 @@ class BuiltinBoard(BoardProvider):
             attachments_dir,
             public_url=public_url,
             board_name=env.get("BELPHEGOR_DEFAULT_BOARD_NAME", "General"),
-            trigger_label=env.get("BELPHEGOR_TRIGGER_LABEL", "agy"),
+            trigger_label=env.get("BELPHEGOR_TRIGGER_LABEL", "ai"),
             bot_username=env.get("BOT_USERNAME", "belphegor"),
             reconcile_interval=int(env.get("BELPHEGOR_RECONCILE_EVERY", "60") or 60),
         )
@@ -1167,7 +1167,7 @@ class BuiltinBoard(BoardProvider):
         session_id: str,
         prefix: str,
         color: str,
-        provider: str = "agy",
+        provider: str = "opencode",
     ) -> None:
         """Persist the session ID as an invisible Markdown footer."""
         sid = str(session_id or "").strip()

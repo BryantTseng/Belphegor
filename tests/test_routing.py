@@ -35,6 +35,37 @@ class RoutingMatrixTests(unittest.TestCase):
         self.assertIn("clean DONE", decision.reason)
         self.assertEqual(decision.manual_followups, ())
 
+    def test_done_with_unpushed_commits_goes_to_need_action(self):
+        decision = decide_target_column(signals(unpushed_commits=3))
+        self.assertEqual(decision.column, COLUMN_NEED_ACTION)
+        self.assertIn("3 unpushed commit(s)", decision.reason)
+        self.assertIn("push before finishing", decision.reason)
+
+    def test_done_with_a_dirty_worktree_goes_to_need_action(self):
+        decision = decide_target_column(signals(dirty_worktree=True))
+        self.assertEqual(decision.column, COLUMN_NEED_ACTION)
+        self.assertIn("uncommitted changes", decision.reason)
+
+    def test_unknown_unpushed_count_does_not_block_a_clean_done(self):
+        # None means "no upstream / never pushed": unknown, never "unpushed".
+        decision = decide_target_column(signals(unpushed_commits=None))
+        self.assertEqual(decision.column, COLUMN_PENDING)
+        self.assertIn("clean DONE", decision.reason)
+
+    def test_gate_signals_do_not_affect_a_non_done_status(self):
+        decision = decide_target_column(
+            signals(
+                status="NEEDS_INPUT",
+                status_quality=StatusQuality.OK,
+                unpushed_commits=3,
+                dirty_worktree=True,
+            )
+        )
+        self.assertEqual(decision.column, COLUMN_NEED_ACTION)
+        self.assertIn("NEEDS_INPUT", decision.reason)
+        self.assertNotIn("unpushed", decision.reason)
+        self.assertNotIn("uncommitted", decision.reason)
+
     def test_done_with_any_open_checklist_item_goes_to_need_action(self):
         decision = decide_target_column(
             signals(open_checklist_items=("Deploy to staging",))
@@ -220,7 +251,16 @@ class PromptRoutingContractTests(unittest.TestCase):
         text = prompts.get_unit("system.plan_first").default
         self.assertNotIn("merged PR", text)
         self.assertNotIn("deployed stack", text)
-        self.assertIn("Follow-ups", text)
+        # Zero writes: plan turns never touch production files.
+        self.assertIn("Zero writes", text)
+        # Human-only follow-ups are delegated to the checklist contract, which
+        # still defines `CHECKLIST: Follow-ups`; plan-first only points at it.
+        self.assertIn("reconcile the checklist first", text)
+        self.assertIn("rules in the checklist block", text)
+        self.assertIn(
+            "`CHECKLIST: Follow-ups`",
+            prompts.get_unit("system.checklist").default,
+        )
         self.assertIn("STATUS: DONE", text)
 
     def test_status_prompt_explains_open_items_keep_need_action(self):
