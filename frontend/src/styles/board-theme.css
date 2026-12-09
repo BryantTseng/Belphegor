@@ -22,21 +22,23 @@
  * dark palette is re-declared for an explicit data-theme="dark" and for an OS
  * dark preference when the user has not chosen a theme. */
 .kb-board {
-  --kb-stage-backlog: #5f6b63;
-  --kb-stage-todo: #0b6e99;
-  --kb-stage-queue: #6d4aa6;
-  --kb-stage-planning: #0f766e;
-  --kb-stage-needs: #8a5a00;
-  --kb-stage-doing: #1d4ed8;
+  /* Light hues are darkened so the .kb-count ink clears AA on its 10% soft
+   * tint (backlog/todo/planning/needs were ~4.0-4.4:1 before). */
+  --kb-stage-backlog: #4b544d;
+  --kb-stage-todo: #085573;
+  --kb-stage-queue: #634294;
+  --kb-stage-planning: #0b5852;
+  --kb-stage-needs: #744c00;
+  --kb-stage-doing: #1b46c3;
   --kb-stage-done: var(--kb-done);
 
-  --kb-stage-backlog-soft: rgba(95, 107, 99, 0.1);
-  --kb-stage-todo-soft: rgba(11, 110, 153, 0.1);
-  --kb-stage-queue-soft: rgba(109, 74, 166, 0.1);
-  --kb-stage-planning-soft: rgba(15, 118, 110, 0.1);
-  --kb-stage-needs-soft: rgba(138, 90, 0, 0.1);
-  --kb-stage-doing-soft: rgba(29, 78, 216, 0.1);
-  --kb-stage-done-soft: color-mix(in srgb, var(--green) 10%, transparent);
+  --kb-stage-backlog-soft: rgba(75, 84, 77, 0.1);
+  --kb-stage-todo-soft: rgba(8, 85, 115, 0.1);
+  --kb-stage-queue-soft: rgba(99, 66, 148, 0.1);
+  --kb-stage-planning-soft: rgba(11, 88, 82, 0.1);
+  --kb-stage-needs-soft: rgba(116, 76, 0, 0.1);
+  --kb-stage-doing-soft: rgba(27, 70, 195, 0.1);
+  --kb-stage-done-soft: color-mix(in srgb, var(--green) 8%, transparent);
 }
 
 /* Explicit dark choice. */

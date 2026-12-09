@@ -579,7 +579,9 @@ body[data-page="kanban"] #version-pill {
   font-size: 0.76rem;
 }
 /* Drawer "📊 Report" action: intentionally louder than the ghost controls so a
- * saved report is obvious without hijacking the default Comments tab. */
+ * saved report is obvious without hijacking the default Comments tab. The board
+ * skin's `.kb-board .kb-btn` rule is more specific than a lone `.kb-report-btn`,
+ * so the filled treatment is restated with the board scope to win. */
 .kb-report-btn {
   display: inline-flex;
   align-items: center;
@@ -590,7 +592,17 @@ body[data-page="kanban"] #version-pill {
   font-weight: 700;
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--md-on-primary) 12%, transparent);
 }
+.kb-board .kb-btn.kb-report-btn {
+  background: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--text));
+  color: var(--md-on-primary);
+}
 .kb-report-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--text));
+  color: var(--md-on-primary);
+}
+.kb-board .kb-btn.kb-report-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 88%, var(--text));
   border-color: color-mix(in srgb, var(--accent) 45%, var(--text));
   color: var(--md-on-primary);
@@ -599,13 +611,21 @@ body[data-page="kanban"] #version-pill {
   outline: 2px solid color-mix(in srgb, var(--accent) 45%, var(--text));
   outline-offset: 2px;
 }
+.kb-board .kb-btn.kb-report-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, var(--text));
+  outline-offset: 2px;
+}
+/* Status chip sits on the filled accent (the board-scoped rule above wins), so
+ * every state mixes its tint with --accent instead of transparent and uses the
+ * on-primary ink. The old shadow/transparent tints put light ink on a light
+ * card in light mode and failed WCAG; all four states now clear 4.5:1. */
 .kb-report-state {
   display: inline-flex;
   align-items: center;
   padding: 1px 6px;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--md-on-primary) 40%, transparent);
-  background: color-mix(in srgb, var(--md-shadow) 22%, transparent);
+  background: color-mix(in srgb, var(--text) 22%, var(--accent));
   color: var(--md-on-primary);
   font-size: 0.6rem;
   font-weight: 700;
@@ -614,18 +634,19 @@ body[data-page="kanban"] #version-pill {
   text-transform: uppercase;
 }
 .kb-report-state[data-status="NEEDS_INPUT"] {
-  background: color-mix(in srgb, var(--yellow) 24%, transparent);
+  background: color-mix(in srgb, var(--yellow) 24%, var(--accent));
   border-color: color-mix(in srgb, var(--yellow) 75%, transparent);
   color: var(--md-on-primary);
 }
 .kb-report-state[data-status="DONE"] {
-  background: color-mix(in srgb, var(--green) 28%, transparent);
+  background: color-mix(in srgb, var(--green) 28%, var(--accent));
   border-color: color-mix(in srgb, var(--green) 75%, transparent);
   color: var(--md-on-primary);
 }
-/* Live run: neutral blue-grey, distinct from the amber NEEDS_INPUT and green DONE. */
+/* Live run: keep the accent fill (the chip border separates it from the
+ * button), distinct from the amber NEEDS_INPUT and green DONE. */
 .kb-report-state[data-status="LIVE"] {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
   color: var(--md-on-primary);
 }
@@ -1905,11 +1926,22 @@ body[data-page="kanban"] #version-pill {
   display: grid;
   gap: 14px;
   max-width: 100%;
-  /* Scoped agent accent, scheme-aware: tertiary flips with the M3 role set so
-   * agent bubbles keep their violet/warm identity in both light and dark. */
-  --kb-comment-agent: var(--md-tertiary);
+  /* Agent ink is scheme-aware AA text; the tertiary role only supplies the
+   * 12% tint / 42% border so the warm identity survives the flip. Using
+   * --md-tertiary as text failed on the light tint (2.4:1). */
+  --kb-comment-agent: #6b4a1a;
   --kb-comment-agent-bg: color-mix(in srgb, var(--md-tertiary) 12%, transparent);
   --kb-comment-agent-border: color-mix(in srgb, var(--md-tertiary) 42%, transparent);
+}
+/* Explicit dark choice: keep the agent ink light (7.6:1 on the dark tint). */
+:root[data-theme="dark"] .kb-comments {
+  --kb-comment-agent: #e2e1eb;
+}
+/* OS dark preference with no explicit choice. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .kb-comments {
+    --kb-comment-agent: #e2e1eb;
+  }
 }
 .kb-composer {
   display: grid;

@@ -26,6 +26,61 @@ BOARD_CSS = ROOT / "frontend" / "src" / "styles" / "board.css"
 MATERIAL3 = ROOT / "frontend" / "src" / "styles" / "material3.css"
 BOARD_COLUMN = ROOT / "frontend" / "src" / "components" / "BoardColumn.tsx"
 LIST_VIEW = ROOT / "frontend" / "src" / "components" / "ListView.tsx"
+CONSOLE_CSS = ROOT / "console" / "static" / "console.css"
+
+_TOKEN_RE = re.compile(r"--(?P<name>[\w-]+)\s*:\s*(?P<value>[^;]+);")
+_CONSOLE_LIGHT_RE = re.compile(r"(?m)^:root\s*\{(?P<body>[^}]*)\}", re.DOTALL)
+_CONSOLE_DARK_RE = re.compile(
+    r'(?m)^:root\[data-theme="dark"\]\s*\{(?P<body>[^}]*)\}', re.DOTALL
+)
+
+
+def _console_tokens(scheme: str) -> dict[str, str]:
+    css = CONSOLE_CSS.read_text(encoding="utf-8")
+    match = (_CONSOLE_LIGHT_RE if scheme == "light" else _CONSOLE_DARK_RE).search(css)
+    if match is None:
+        raise AssertionError(f"console.css has no {scheme} token block")
+    return {
+        item.group("name"): item.group("value").strip()
+        for item in _TOKEN_RE.finditer(match.group("body"))
+    }
+
+
+def _rgb(hex_color: str) -> tuple[int, int, int]:
+    value = hex_color.lstrip("#")
+    return tuple(int(value[index : index + 2], 16) for index in (0, 2, 4))
+
+
+def _resolve_color(tokens: dict[str, str], name: str) -> str:
+    """Follow one level (or more) of ``var(--alias)`` indirection."""
+    value = tokens[name].strip()
+    match = re.fullmatch(r"var\(--([\w-]+)\)", value)
+    if match is not None:
+        return _resolve_color(tokens, match.group(1))
+    return value
+
+
+def _blend(
+    foreground: tuple[int, int, int],
+    alpha: float,
+    background: tuple[int, int, int],
+) -> tuple[float, float, float]:
+    return tuple(alpha * fg + (1 - alpha) * bg for fg, bg in zip(foreground, background))
+
+
+def _luminance(rgb: tuple[float, float, float]) -> float:
+    def linearize(channel: float) -> float:
+        channel /= 255.0
+        return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (linearize(channel) for channel in rgb)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    light, dark = _luminance(a), _luminance(b)
+    hi, lo = max(light, dark), min(light, dark)
+    return (hi + 0.05) / (lo + 0.05)
 
 STAGES = (
     "backlog",
@@ -289,12 +344,90 @@ class TestBoardThemeStylesheet(unittest.TestCase):
                 self.assertIn(token, media_dark)
         # The light palette is AA-legible on light cards; the dark palette keeps
         # the brighter approved hues in both dark paths.
-        self.assertIn("--kb-stage-backlog:#5f6b63;", light)
-        self.assertIn("--kb-stage-todo:#0b6e99;", light)
+        self.assertIn("--kb-stage-backlog:#4b544d;", light)
+        self.assertIn("--kb-stage-todo:#085573;", light)
         for dark in (explicit_dark, media_dark):
             self.assertIn("--kb-stage-backlog:#8fa79d;", dark)
             self.assertIn("--kb-stage-todo:#7dd3fc;", dark)
             self.assertIn("--kb-stage-needs:#fbbf24;", dark)
+
+    def test_light_stage_counts_reach_wcag_aa(self) -> None:
+        css = _read(BOARD_THEME)
+        light = _rule_body(css, ".kb-board")
+        tokens = _console_tokens("light")
+        card = _rgb(tokens["md-surface-container-low"])
+        for stage in STAGES:
+            if stage == "done":
+                hue = _rgb(tokens["green"])
+                match = re.search(
+                    r"--kb-stage-done-soft:color-mix\(in srgb, var\(--green\) ([\d.]+)%",
+                    light,
+                )
+            else:
+                hue_match = re.search(
+                    rf"--kb-stage-{stage}:(#[0-9a-fA-F]{{6}});", light
+                )
+                self.assertIsNotNone(hue_match, f"missing light {stage} hue")
+                assert hue_match is not None
+                hue = _rgb(hue_match.group(1))
+                match = re.search(
+                    rf"--kb-stage-{stage}-soft:rgba\([^)]*,\s*([\d.]+)\);", light
+                )
+            self.assertIsNotNone(match, f"missing light {stage} soft tint")
+            assert match is not None
+            alpha = float(match.group(1))
+            if alpha > 1:  # rgba alpha can be written as a percentage
+                alpha /= 100
+            # .kb-count paints the soft tint over the column head, which already
+            # carries the same wash; assert the double-composite case.
+            head = _blend(hue, alpha, card)
+            count_bg = _blend(hue, alpha, head)
+            ratio = _contrast(hue, count_bg)
+            with self.subTest(stage=stage):
+                self.assertGreaterEqual(
+                    ratio,
+                    4.5,
+                    f"light {stage} count ink is {ratio:.2f}:1 on its tint",
+                )
+
+    def test_report_state_chip_ink_reaches_wcag_aa_in_both_schemes(self) -> None:
+        css = _read(BOARD_CSS)
+        filled = _rule_body(css, ".kb-board .kb-btn.kb-report-btn")
+        self.assertIn("background:var(--accent)", filled, "filled report button lost its accent fill")
+        self.assertIn("color:var(--md-on-primary)", filled, "filled report button lost its ink")
+
+        selectors = (
+            ".kb-report-state",
+            '.kb-report-state[data-status="NEEDS_INPUT"]',
+            '.kb-report-state[data-status="DONE"]',
+            '.kb-report-state[data-status="LIVE"]',
+        )
+        for scheme, tokens in (("light", _console_tokens("light")), ("dark", _console_tokens("dark"))):
+            ink = _rgb(_resolve_color(tokens, "md-on-primary"))
+            accent = _rgb(_resolve_color(tokens, "accent"))
+            for selector in selectors:
+                body = _rule_body(css, selector)
+                mix = re.search(
+                    r"background:color-mix\(in srgb, var\(--([\w-]+)\) ([\d.]+)%, var\(--([\w-]+)\)\)",
+                    body,
+                )
+                if mix is not None:
+                    alpha = float(mix.group(2)) / 100
+                    background = _blend(
+                        _rgb(_resolve_color(tokens, mix.group(1))),
+                        alpha,
+                        _rgb(_resolve_color(tokens, mix.group(3))),
+                    )
+                else:
+                    self.assertIn("background:var(--accent)", body, f"{selector} lost its fill")
+                    background = accent
+                ratio = _contrast(ink, background)
+                with self.subTest(scheme=scheme, selector=selector):
+                    self.assertGreaterEqual(
+                        ratio,
+                        4.5,
+                        f"{scheme} {selector} ink is {ratio:.2f}:1 on its composite",
+                    )
 
     def test_forbidden_status_selectors_are_absent(self) -> None:
         css = _read(BOARD_THEME)

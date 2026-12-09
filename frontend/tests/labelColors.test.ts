@@ -1,12 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
-import {
-  CARD_BG_DARK,
-  CARD_BG_LIGHT,
-  labelColorHex,
-  labelStyle,
-} from "../src/utils.ts";
+import { labelColorHex, labelStyle } from "../src/utils.ts";
 
 /** Canonical Planka v2 label palette (name -> expected lowercase hex). */
 const CANONICAL: Record<string, string> = {
@@ -56,13 +52,43 @@ const CANONICAL: Record<string, string> = {
 
 type Scheme = "light" | "dark";
 
-/** The card surface each scheme's chips are composited over. */
+/** Pinned chip composite bases (not imported from utils) per scheme. */
 const CARD_BG: Record<Scheme, readonly [number, number, number]> = {
-  light: CARD_BG_LIGHT,
-  dark: CARD_BG_DARK,
+  light: [0xe2, 0xe1, 0xeb],
+  dark: [0x32, 0x2d, 0x27],
+};
+
+/**
+ * Token each pinned literal mirrors. The light board constant was approved as
+ * the light *surface* (#E2E1EB), a slightly darker composite than the card
+ * (#EBEAF1), so the contrast check is conservative; the dark constant is the
+ * dark card (#322D27).
+ */
+const CARD_BG_TOKEN: Record<Scheme, string> = {
+  light: "md-surface",
+  dark: "md-surface-container-low",
 };
 
 const SCHEMES: Scheme[] = ["light", "dark"];
+
+const CONSOLE_CSS = readFileSync(
+  new URL("../../console/static/console.css", import.meta.url),
+  "utf8",
+);
+
+/** Extract `--token: #rrggbb` values from one console.css scheme block. */
+function consoleTokens(scheme: Scheme): Record<string, string> {
+  const block =
+    scheme === "light"
+      ? CONSOLE_CSS.match(/^:root\s*\{([^}]*)\}/m)
+      : CONSOLE_CSS.match(/^:root\[data-theme="dark"\]\s*\{([^}]*)\}/m);
+  assert.ok(block, `console.css is missing the ${scheme} token block`);
+  const tokens: Record<string, string> = {};
+  for (const match of block[1].matchAll(/--([\w-]+)\s*:\s*(#[0-9a-fA-F]{6});/g)) {
+    tokens[match[1]] = match[2].toLowerCase();
+  }
+  return tokens;
+}
 
 function parseRgb(hex: string): [number, number, number] {
   return [
@@ -109,6 +135,17 @@ test("canonical Planka v2 colors resolve to their exact hexes", () => {
 
 test("the palette covers all 42 canonical colors", () => {
   assert.equal(Object.keys(CANONICAL).length, 42);
+});
+
+test("pinned card backgrounds match the console.css scheme tokens", () => {
+  for (const scheme of SCHEMES) {
+    const tokens = consoleTokens(scheme);
+    assert.deepEqual(
+      CARD_BG[scheme],
+      parseRgb(tokens[CARD_BG_TOKEN[scheme]]),
+      `${scheme} chip background drifted from console/static/console.css --${CARD_BG_TOKEN[scheme]}`,
+    );
+  }
 });
 
 test("named color lookups are a few spot checks from the live board", () => {

@@ -175,6 +175,23 @@ class ReportPageStyleTests(unittest.TestCase):
         self.assertEqual(_decl(_rule(self.css, ".q-card"), "background"), "var(--input)")
         self.assertEqual(_decl(_rule(self.css, ".att-card"), "background"), "var(--input)")
 
+    def test_mermaid_render_restores_source_as_text(self) -> None:
+        # Agent-authored markdown must never be re-parsed as HTML on re-render.
+        self.assertIn("node.textContent = node.dataset.src;", self.page)
+        self.assertNotIn("node.innerHTML = node.dataset.src", self.page)
+        self.assertIn("removeAttribute('data-processed')", self.page)
+        self.assertIn("mermaid.run(", self.page)
+
+    def test_lightbox_uses_a_fixed_white_matte(self) -> None:
+        stage = _rule(self.css, "#lightbox-stage img, #lightbox-stage svg")
+        self.assertEqual(_decl(stage, "background"), "#fff")
+        self.assertIn(
+            "background: color-mix(in srgb, var(--md-scrim) 90%, transparent);",
+            self.css,
+            "the always-dark lightbox scrim must stay on the shared scrim token",
+        )
+        self.assertIn("intentionally always dark", self.css)
+
     def test_required_contracts_are_preserved(self) -> None:
         # Lightbox CSS + markup + delegated JS selector.
         for needle in (

@@ -330,10 +330,10 @@ def render_report_page(
   #lightbox-stage {{ position: absolute; inset: 0; display: grid; place-items: center; cursor: grab; }}
   #lightbox-stage.dragging {{ cursor: grabbing; }}
   #lightbox-stage img, #lightbox-stage svg {{ max-width: 92vw; max-height: 88vh; transform-origin: center center;
-               user-select: none; -webkit-user-drag: none; background: var(--md-surface-container-lowest); border-radius: 8px; }}
-  /* The scrim is ``--md-scrim`` (black in both schemes), so the overlay chrome
-     below stays light/glass on purpose; a theme token would drop it to near
-     black in dark mode and make the controls unreadable. */
+               user-select: none; -webkit-user-drag: none; background: #fff; border-radius: 8px; }}
+  /* The viewer is intentionally always dark: a fixed white matte keeps
+     transparent PNGs/SVGs visible inside the always-black scrim, matching the
+     board lightbox. The scrim itself stays the --md-scrim token. */
   #lightbox-close {{ position: absolute; top: 1rem; right: 1.2rem; z-index: 2; font-size: 1.5rem; line-height: 1;
                width: 2.6rem; height: 2.6rem; padding: 0; color: #fff; cursor: pointer; border-radius: 50%;
                background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .28); }}
@@ -512,7 +512,9 @@ def render_report_page(
       const render = async () => {{
         for (const node of nodes) {{
           node.removeAttribute('data-processed');
-          node.innerHTML = node.dataset.src;
+          // The saved source is escaped text; use textContent so agent-authored
+          // markdown cannot be re-parsed as HTML (and entities/`<br>` stay intact).
+          node.textContent = node.dataset.src;
         }}
         await mermaid.run({{ querySelector: 'pre.mermaid' }});
       }};
