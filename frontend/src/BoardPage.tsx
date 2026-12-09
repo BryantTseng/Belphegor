@@ -5,7 +5,6 @@ import {
   DragOverlay,
   KeyboardSensor,
   PointerSensor,
-  closestCorners,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
@@ -49,7 +48,8 @@ import {
   writeOverrides,
   type CollapseOverrides,
 } from "./cardCollapse";
-import { moveCardInList, planDrop, resolveDropTarget } from "./dragMove";
+import { COLUMN_DROP_PREFIX, moveCardInList, planDrop, resolveDropTarget } from "./dragMove";
+import { boardCollisionDetection } from "./dragCollision";
 import { isSyntheticLabel, selectableLabels } from "./labels";
 import type { SelectedLabelPayload } from "./labels";
 import { useBoardPan, useHashCardId, useNeedActionAlert } from "./hooks";
@@ -822,7 +822,16 @@ export function BoardPage() {
     // Resolve the whole move once, against the drag-start snapshot: hovering no
     // longer re-parents the card, so the snapshot is the only stable base.
     const base = snapshot?.cards ?? cache.cards;
-    const plan = planDrop(base, overId, activeId);
+    let plan = planDrop(base, overId, activeId);
+
+    // On the top band of an empty lane dnd-kit can resolve `over` back to the
+    // source lane even though onDragOver highlighted the real target, so retry
+    // against the highlighted lane before treating the drop as a no-op.
+    const activeListId = base.find((card) => card.id === activeId)?.list_id;
+    if (overListId && activeListId && overListId !== activeListId && (!plan || plan.unchanged)) {
+      plan = planDrop(base, `${COLUMN_DROP_PREFIX}${overListId}`, activeId) ?? plan;
+    }
+
     if (!plan) {
       if (snapshot) queryClient.setQueryData(key, snapshot);
       clearDragState();
@@ -922,7 +931,7 @@ export function BoardPage() {
         ) : viewMode === "board" ? (
           <DndContext
             sensors={sensors}
-            collisionDetection={closestCorners}
+            collisionDetection={boardCollisionDetection}
             onDragStart={onDragStart}
             onDragOver={onDragOver}
             onDragEnd={onDragEnd}
