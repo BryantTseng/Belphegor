@@ -516,7 +516,7 @@ class TestBoardsOverview(unittest.TestCase):
         self.assertEqual(ov["boards"][1]["repos"], ["clerk"])
         self.assertEqual(
             ov["boards"][1]["missing_columns"],
-            ["Queue", "Planning", "Need Action"],
+            ["Queue", "Need Action", "Planning"],
         )
         self.assertEqual(
             ov["unlinked_repos"],
