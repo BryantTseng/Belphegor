@@ -298,7 +298,9 @@ body[data-page="kanban"] .pill.warn {
 .kb-board .kb-card {
   background: var(--md-surface-container-high);
   border: 1px solid var(--md-outline);
-  border-radius: 12px;
+  /* Editorial Bold shell: 8px corners (the stage head band derives its 7px
+   * inner radius from this minus the 1px border). */
+  border-radius: 8px;
   padding: 12px 13px 10px;
   box-shadow:
     0 1px 2px color-mix(in srgb, var(--md-shadow) 35%, transparent),
@@ -316,9 +318,9 @@ body[data-page="kanban"] .pill.warn {
 .kb-board .kb-card-title,
 .kb-board .kb-column[data-stage] .kb-card-title {
   color: var(--md-on-surface);
-  font-size: 0.87rem;
-  font-weight: 600;
-  letter-spacing: -0.005em;
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
 }
 .kb-board .kb-card-meta,
 .kb-board .kb-card-branch,
@@ -338,6 +340,92 @@ body[data-page="kanban"] .pill.warn {
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--yellow) 28%, transparent),
     0 3px 10px color-mix(in srgb, var(--md-shadow) 30%, transparent);
+}
+
+/* Editorial Bold card skin (column view only) ---------------------------
+ * Board tiles get a firmer frame, a stage-tinted header band with a mono
+ * micro-label, and bordered label/footer chips. Every rule below is scoped to
+ * `.kb-column[data-stage]`, so nothing leaks into the list view (which puts
+ * `data-stage` on `.kb-list-group`), the drawer, or the card palette.
+ * The tint lives inside the card, so the live (green) ring and the queued
+ * (amber) border/rail stay the only status accents. */
+.kb-board .kb-column[data-stage] .kb-card:not(.kb-card-active):not(.kb-card-queued) {
+  border-color: color-mix(in srgb, var(--md-outline) 72%, var(--md-on-surface) 28%);
+}
+/* Header band bleeds to the card edges by cancelling the 12px/13px padding. */
+.kb-board .kb-column[data-stage] .kb-card-head {
+  margin: -12px -13px 8px;
+  padding: 8px 13px 9px;
+  background: color-mix(in srgb, var(--kb-stage) 12%, var(--md-surface-container-high));
+  border-bottom: 1px solid color-mix(in srgb, var(--kb-stage) 22%, var(--md-outline-variant));
+  border-radius: 7px 7px 0 0;
+  row-gap: 2px;
+}
+/* Micro stage kicker. It spans both head columns (title + collapse control)
+ * so the two-item grid keeps its original 1fr/auto rows underneath. The ink
+ * stays at a 60% stage mix: 70% measured 4.28:1 on the dark Done/Backlog band,
+ * under the 4.5:1 AA floor for 10px bold text. */
+.kb-board .kb-column[data-stage] .kb-card-head::before {
+  grid-column: 1 / -1;
+  content: "";
+  display: block;
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--kb-stage) 60%, var(--md-on-surface));
+}
+.kb-board .kb-column[data-stage="backlog"] .kb-card-head::before {
+  content: "BACKLOG";
+}
+.kb-board .kb-column[data-stage="todo"] .kb-card-head::before {
+  content: "TO-DO";
+}
+.kb-board .kb-column[data-stage="queue"] .kb-card-head::before {
+  content: "QUEUE";
+}
+.kb-board .kb-column[data-stage="planning"] .kb-card-head::before {
+  content: "PLANNING";
+}
+.kb-board .kb-column[data-stage="needs"] .kb-card-head::before {
+  content: "NEED ACTION";
+}
+.kb-board .kb-column[data-stage="doing"] .kb-card-head::before {
+  content: "DOING";
+}
+.kb-board .kb-column[data-stage="done"] .kb-card-head::before {
+  content: "DONE";
+}
+/* The opaque band would hide board.css's inset amber rail across the header;
+ * redraw that one segment so the queued cue reads as a continuous rail. */
+.kb-board .kb-column[data-stage] .kb-card-queued .kb-card-head {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--yellow) 75%, transparent);
+}
+/* Label chips read as pills; the hue dot and ellipsis from board.css survive
+ * (this rule adds no overflow or height cap to the label strip). The fill is
+ * the recessed container-low role, not a translucent wash: a 5% on-surface
+ * wash dropped the muted chip ink to 4.06:1 in dark mode. */
+.kb-board .kb-card .kb-label.kb-tag {
+  padding: 1px 7px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 999px;
+  background: var(--md-surface-container-low);
+}
+.kb-board .kb-column[data-stage] .kb-card-foot {
+  border-top-color: color-mix(in srgb, var(--kb-stage) 22%, var(--md-outline-variant));
+}
+/* Footer #ref becomes a small bordered chip on the same recessed fill (skipped
+ * when collapsed, so the compact single-row tile keeps its height). */
+.kb-board .kb-column[data-stage] .kb-card:not(.kb-card-collapsed) .kb-card-index {
+  padding: 0 5px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 999px;
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface-variant);
+  font-size: 0.66rem;
+  line-height: 1.5;
 }
 .kb-board .kb-empty {
   border: 1px dashed var(--md-outline-variant);

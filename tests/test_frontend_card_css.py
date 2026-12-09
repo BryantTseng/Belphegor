@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import re
+import sys
 import unittest
+from pathlib import Path
+
+# Allow ``python3 -m unittest tests.test_frontend_card_css`` from the repo root;
+# the sibling frontend test modules bootstrap the shared helper the same way.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from provider_test_helpers import ROOT  # noqa: F401  (sys.path bootstrap)
 
 BOARD_CSS = ROOT / "frontend" / "src" / "styles" / "board.css"
+MATERIAL3 = ROOT / "frontend" / "src" / "styles" / "material3.css"
 BUNDLE_CSS = ROOT / "console" / "static" / "kanban" / "assets" / "app.css"
 BUNDLE_JS = ROOT / "console" / "static" / "kanban" / "app.js"
 CARD_TILE = ROOT / "frontend" / "src" / "components" / "CardTile.tsx"
@@ -148,6 +155,75 @@ class TestLiveCardRing(unittest.TestCase):
         js = BUNDLE_JS.read_text(encoding="utf-8")
         self.assertIn("kb-live-pill", js)
         self.assertIn("kb-spinner", js)
+
+
+class TestEditorialCardSkin(unittest.TestCase):
+    """The "Editorial Bold" column-view skin stays scoped to board cards."""
+
+    STAGE_LABELS = {
+        "backlog": "BACKLOG",
+        "todo": "TO-DO",
+        "queue": "QUEUE",
+        "planning": "PLANNING",
+        "needs": "NEED ACTION",
+        "doing": "DOING",
+        "done": "DONE",
+    }
+
+    def test_material3_keeps_the_card_shell_and_band(self) -> None:
+        css = MATERIAL3.read_text(encoding="utf-8")
+        self.assertIn("border-radius: 8px", _rule_body(css, ".kb-board .kb-card"))
+        band = _rule_body(css, ".kb-board .kb-column[data-stage] .kb-card-head")
+        self.assertIn("margin: -12px -13px 8px", band)
+        self.assertIn(
+            "background: color-mix(in srgb, var(--kb-stage) 12%, var(--md-surface-container-high))",
+            band,
+        )
+        self.assertIn("border-radius: 7px 7px 0 0", band)
+
+    def test_stage_kicker_is_declared_per_stage(self) -> None:
+        """Seven ancestor rules, each scoped to a stage column: no list rows."""
+        css = MATERIAL3.read_text(encoding="utf-8")
+        for stage, label in self.STAGE_LABELS.items():
+            selector = f'.kb-board .kb-column[data-stage="{stage}"] .kb-card-head::before'
+            self.assertEqual(
+                f'content: "{label}";',
+                _rule_body(css, selector).strip(),
+                f"missing the {label} kicker",
+            )
+        self.assertNotRegex(
+            css,
+            r"(?m)^\.kb-card-head::?before\s*\{",
+            "the kicker must never be declared globally",
+        )
+        self.assertNotRegex(
+            css,
+            r"\.kb-list-group[^{]*\.kb-card-head",
+            "list rows must not grow a card head band",
+        )
+
+    def test_no_bare_status_rule_is_added(self) -> None:
+        """test_frontend_status_colors counts exactly two .kb-card-active bodies."""
+        css = MATERIAL3.read_text(encoding="utf-8")
+        self.assertNotRegex(
+            css,
+            r"(?m)^\.kb-card-active\s*\{",
+            f"{MATERIAL3.name} must not add an unscoped .kb-card-active rule",
+        )
+
+    def test_bundle_ships_the_band_and_chips(self) -> None:
+        css = BUNDLE_CSS.read_text(encoding="utf-8")
+        self.assertIn(".kb-column[data-stage] .kb-card-head", css)
+        self.assertIn("--kb-stage) 12%", css)
+        for label in self.STAGE_LABELS.values():
+            self.assertIn(f'content:"{label}"', css, f"bundle lost the {label} kicker")
+        self.assertIn(
+            ".kb-board .kb-card .kb-label.kb-tag{", css, "bundle lost the label chips"
+        )
+        self.assertIn(
+            ".kb-column[data-stage] .kb-card-foot{border-top-color:", css,
+            "bundle lost the stage-tinted footer rule",
+        )
 
 
 if __name__ == "__main__":
