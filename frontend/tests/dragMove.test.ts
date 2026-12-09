@@ -8,6 +8,7 @@ import {
   moveCardInList,
   planDrop,
   positionBetween,
+  previewDropTarget,
   resolveDropTarget,
 } from "../src/dragMove.ts";
 import type { Card } from "../src/types.ts";
@@ -351,4 +352,83 @@ test("planDrop is deterministic and idempotent across alternating over ids", () 
 
   // The base array is untouched, so repeated drops are safe.
   assert.deepEqual(ids(cards), ["a", "x", "y"]);
+});
+
+test("previewDropTarget slots a cross-list card hover before the hovered card", () => {
+  const cards = [
+    card("a", "l1", 1),
+    card("x", "l2", 1),
+    card("y", "l2", 2),
+    card("z", "l2", 3),
+  ];
+
+  assert.deepEqual(previewDropTarget("y", cards, "a", "l1"), { listId: "l2", index: 1 });
+  assert.deepEqual(previewDropTarget("x", cards, "a", "l1"), { listId: "l2", index: 0 });
+});
+
+test("previewDropTarget ignores card hovers inside the active card's own list", () => {
+  const cards = [card("a", "l1", 1), card("b", "l1", 2), card("c", "l1", 3)];
+
+  // dnd-kit's verticalListSortingStrategy already animates same-list reorders.
+  assert.equal(previewDropTarget("b", cards, "a", "l1"), null);
+  assert.equal(previewDropTarget("c", cards, "a", "l1"), null);
+});
+
+test("previewDropTarget appends on a column surface excluding the active card", () => {
+  const cards = [card("a", "l1", 1), card("x", "l2", 1), card("y", "l2", 2)];
+
+  assert.deepEqual(previewDropTarget("col:l2", cards, "a", "l1"), { listId: "l2", index: 2 });
+  assert.deepEqual(previewDropTarget("col:l3", cards, "a", "l1"), { listId: "l3", index: 0 });
+  // The active card's own column still previews an append, minus the active card.
+  assert.deepEqual(previewDropTarget("col:l1", cards, "a", "l1"), { listId: "l1", index: 0 });
+});
+
+test("previewDropTarget returns null for self, missing and unknown over ids", () => {
+  const cards = [card("a", "l1", 1), card("b", "l1", 2)];
+
+  assert.equal(previewDropTarget("a", cards, "a", "l1"), null);
+  assert.equal(previewDropTarget(null, cards, "a", "l1"), null);
+  assert.equal(previewDropTarget(undefined, cards, "a", "l1"), null);
+  assert.equal(previewDropTarget("missing", cards, "a", "l1"), null);
+  assert.equal(previewDropTarget("col:", cards, "a", "l1"), null);
+});
+
+test("previewDropTarget indexes the visible (filtered) cards only", () => {
+  // `h` exists in the list but is hidden by a search/label filter.
+  const full = [card("a", "l1", 1), card("h", "l1", 2), card("b", "l1", 3)];
+  const visible = [card("a", "l1", 1), card("b", "l1", 3)];
+
+  // Slots are counted against the rendered list, so the preview stays aligned.
+  assert.deepEqual(previewDropTarget("b", visible, "x", "l2"), { listId: "l1", index: 1 });
+  assert.deepEqual(previewDropTarget("col:l1", visible, "x", "l2"), { listId: "l1", index: 2 });
+  // The unfiltered list would have reported a different (misaligned) index.
+  assert.deepEqual(previewDropTarget("col:l1", full, "x", "l2"), { listId: "l1", index: 3 });
+});
+
+test("previewDropTarget is idempotent across alternating over ids", () => {
+  const cards = [card("a", "l1", 1), card("x", "l2", 1), card("y", "l2", 2)];
+
+  const overX = previewDropTarget("x", cards, "a", "l1");
+  const overY = previewDropTarget("y", cards, "a", "l1");
+  const backToX = previewDropTarget("x", cards, "a", "l1");
+
+  // Near a boundary dnd-kit can flip A -> B -> A; each resolution must match
+  // the first one for that target (no drift from hover history).
+  assert.deepEqual(backToX, overX);
+  assert.deepEqual(previewDropTarget("y", cards, "a", "l1"), overY);
+  assert.notDeepEqual(overX, overY);
+  assert.deepEqual(ids(cards), ["a", "x", "y"]);
+});
+
+test("previewDropTarget never mutates the input cards", () => {
+  const cards = [card("a", "l1", 1), card("b", "l1", 2), card("c", "l2", 1)];
+  const before = structuredClone(cards);
+
+  // Freezing would throw on any attempted mutation.
+  for (const entry of cards) Object.freeze(entry);
+  Object.freeze(cards);
+
+  assert.deepEqual(previewDropTarget("c", cards, "a", "l1"), { listId: "l2", index: 0 });
+  assert.deepEqual(cards, before);
+  assert.deepEqual(ids(cards), ["a", "b", "c"]);
 });

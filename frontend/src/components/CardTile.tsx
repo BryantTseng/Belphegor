@@ -311,16 +311,31 @@ interface Props {
   onToggleCollapse?: () => void;
   dragging?: boolean;
   overlay?: boolean;
+  /** Extra downward offset (px) from the cross-column insertion preview. */
+  previewShift?: number;
 }
 
 /** Sortable wrapper used inside board columns. */
-export function CardTile({ card, onOpen, collapsed, onToggleCollapse, dragging, overlay }: Props) {
+export function CardTile({
+  card,
+  onOpen,
+  collapsed,
+  onToggleCollapse,
+  dragging,
+  overlay,
+  previewShift,
+}: Props) {
   const sortable = useSortable({ id: card.id, data: { type: "card", listId: card.list_id } });
+  const previewTransform =
+    !overlay && previewShift ? `translate3d(0, ${previewShift}px, 0)` : undefined;
+  const sortableTransform = overlay ? undefined : CSS.Transform.toString(sortable.transform);
+  const transform = [sortableTransform, previewTransform].filter(Boolean).join(" ") || undefined;
   const style = overlay
     ? undefined
     : {
-        transform: CSS.Transform.toString(sortable.transform),
-        transition: sortable.transition,
+        transform,
+        transition:
+          previewTransform && !sortable.transition ? "transform 160ms ease" : sortable.transition,
       };
 
   const { onKeyDown: dragKeyDown, onPointerDown: dragPointerDown } = sortable.listeners ?? {};
