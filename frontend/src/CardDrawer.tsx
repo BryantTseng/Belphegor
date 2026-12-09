@@ -35,7 +35,9 @@ import {
 } from "./runScope";
 import type { RunScope } from "./runScope";
 import {
+  buildRunBadges,
   kindLabel,
+  runBadgeForNode,
   runHeadline,
   runIndexLabel,
   runMetaLabel,
@@ -43,6 +45,7 @@ import {
   runTitle,
   subagentCountLabel,
 } from "./runLabel";
+import type { RunBadge } from "./runLabel";
 import {
   EmptyState,
   ErrorNotice,
@@ -411,6 +414,7 @@ export function CardDrawer({
     () => resolveRunScope(runScopeChoice, runs, nodes),
     [runScopeChoice, runs, nodes],
   );
+  const runBadges = useMemo(() => buildRunBadges(runs, nodes), [runs, nodes]);
 
   const visibleNodes = useMemo(() => filterNodesForRun(nodes, runScope), [nodes, runScope]);
   const previewNode = visibleNodes.find((node) => node.id === hovered?.nodeId) ?? null;
@@ -514,6 +518,8 @@ export function CardDrawer({
     nodes: activity.nodes,
   });
   const selectedNode = visibleNodes.find((node) => node.id === selectedNodeId) ?? null;
+  const selectedBadge = selectedNode ? runBadgeForNode(runBadges, selectedNode) : null;
+  const previewBadge = previewNode ? runBadgeForNode(runBadges, previewNode) : null;
   // Stop/Interrupt only while a turn is actually live (not queued, not idle).
   const interruptible = canInterrupt(status);
   const wide = tab === "agents" && agentView === "graph";
@@ -701,6 +707,7 @@ export function CardDrawer({
                   selectedNodeId={selectedNodeId}
                   onSelect={selectNode}
                   selectedNode={selectedNode}
+                  selectedBadge={selectedBadge}
                   loading={activityQuery.isLoading}
                   error={activityQuery.error}
                   onRetry={() => void activityQuery.refetch()}
@@ -727,6 +734,7 @@ export function CardDrawer({
           onPointerLeave={handlePopoverLeave}
           onRectChange={handlePopoverRect}
           elevated={graphExpanded}
+          runBadge={previewBadge}
         />
       ) : null}
       </div>
@@ -1559,6 +1567,7 @@ function AgentsTab({
   onScopeChange,
   selectedNodeId,
   selectedNode,
+  selectedBadge,
   onSelect,
   loading,
   error,
@@ -1579,6 +1588,7 @@ function AgentsTab({
   onScopeChange: (scope: RunScope) => void;
   selectedNodeId: string | null;
   selectedNode: ActivityNode | null;
+  selectedBadge: RunBadge | null;
   onSelect: (nodeId: string) => void;
   loading: boolean;
   error: unknown;
@@ -1711,6 +1721,9 @@ function AgentsTab({
                   previewId={previewId}
                   onHover={onHover}
                   onExpandedChange={onExpandedChange}
+                  runs={runs}
+                  scope={scope}
+                  onScopeChange={onScopeChange}
                 />
               ) : (
                 <ActivityTree
@@ -1720,9 +1733,16 @@ function AgentsTab({
                   now={now}
                   previewId={previewId}
                   onHover={onHover}
+                  runs={runs}
+                  scope={scope}
                 />
               )}
-              <Transcript cardId={cardId} node={selectedNode} boardId={boardId} />
+              <Transcript
+                cardId={cardId}
+                node={selectedNode}
+                boardId={boardId}
+                runBadge={selectedBadge}
+              />
             </div>
           </>
 

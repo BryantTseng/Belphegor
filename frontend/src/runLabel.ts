@@ -1,4 +1,4 @@
-import type { Run } from "./types";
+import type { ActivityNode, Run } from "./types";
 
 /**
  * Pure formatting helpers for run labels. Kept free of runtime imports from
@@ -234,4 +234,174 @@ export function runTitle(run: Run, count: number, now?: number | null): string {
   const session = clean(run.session_id);
   if (session) parts.push(`session ${session}`);
   return parts.join(" · ");
+}
+
+// ---------------------------------------------------------------------------
+// Run badges (Agents view)
+// ---------------------------------------------------------------------------
+
+/**
+ * Distinguishable accent colors for run badges. Deliberately avoids the status
+ * greens/reds/ambers so a badge never reads as a health signal.
+ */
+export const RUN_BADGE_COLORS: string[] = [
+  "#7dd3fc",
+  "#c4b5fd",
+  "#f472b6",
+  "#5eead4",
+  "#a5b4fc",
+  "#e879f9",
+  "#93c5fd",
+  "#2dd4bf",
+];
+
+/** Neutral color for subagents the backend could not attribute to a run. */
+const UNATTRIBUTED_COLOR = "#8b949e";
+
+/** A run badge: one per run, plus an optional unattributed bucket. */
+export interface RunBadge {
+  /** Run id, or "" for the unattributed bucket. */
+  runId: string;
+  /** "#4" when the run has an index, "run" otherwise, "—" unattributed. */
+  short: string;
+  /** Hex color, stable for a given run. */
+  color: string;
+  /** `runIndexLabel(run)` e.g. "#4/7"; "" when unknown. */
+  indexLabel: string;
+  /** `runIntent(run)`, or "Unattributed" for the bucket. */
+  intent: string;
+  /** Full tooltip text. */
+  title: string;
+  /** Attributed non-root subagent nodes for this run. */
+  count: number;
+}
+
+/** Badges for every run plus the unattributed bucket and legend order. */
+export interface RunBadgeIndex {
+  byRun: Record<string, RunBadge>;
+  unattributed: RunBadge | null;
+  /** Runs with count > 0, in the same order as the `runs[]` input. */
+  legend: RunBadge[];
+}
+
+/**
+ * Mirrors `runScope.isRootNode` locally: `runLabel` stays free of runtime
+ * imports so `node --test` can import it directly.
+ */
+function isRootNode(node: ActivityNode): boolean {
+  return node.kind === "main" || node.parent_id == null;
+}
+
+/** Non-empty, trimmed run id, or "" when the node is unattributed. */
+function badgeRunId(node: ActivityNode): string {
+  return clean(node.run_id);
+}
+
+/**
+ * FNV-1a 32-bit hash. Used as the fallback color seed for runs without an
+ * index so the same `run_id` always lands on the same palette entry.
+ */
+function stableHash(text: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+/** Deterministic color: by run index when positive, else by `run_id` hash. */
+export function runBadgeColor(run: Run): string {
+  const index = positiveInt(run.index);
+  if (index != null) {
+    return RUN_BADGE_COLORS[(index - 1) % RUN_BADGE_COLORS.length];
+  }
+  return RUN_BADGE_COLORS[stableHash(clean(run.run_id)) % RUN_BADGE_COLORS.length];
+}
+
+/** Compact badge label: "#4" when indexed, otherwise "run". */
+export function runBadgeShort(run: Run): string {
+  const index = positiveInt(run.index);
+  return index == null ? "run" : `#${index}`;
+}
+
+function runBadge(run: Run, count: number): RunBadge {
+  return {
+    runId: run.run_id,
+    short: runBadgeShort(run),
+    color: runBadgeColor(run),
+    indexLabel: runIndexLabel(run),
+    intent: runIntent(run),
+    title: runTitle(run, count),
+    count,
+  };
+}
+
+function unattributedBadge(count: number): RunBadge {
+  return {
+    runId: "",
+    short: "—",
+    color: UNATTRIBUTED_COLOR,
+    indexLabel: "",
+    intent: "Unattributed",
+    title: `Unattributed · ${subagentCountLabel(count)}`,
+    count,
+  };
+}
+
+/**
+ * Spoken/ARIA text for a badge: `run #4/7 (…)` for an indexed run, `run (…)`
+ * for a legacy run without an index, and `unattributed agent` for the bucket.
+ * The prefix never doubles up as "run run …".
+ */
+export function runBadgeAria(badge: RunBadge): string {
+  if (!badge.runId || badge.intent === "Unattributed") return "unattributed agent";
+  const suffix = badge.intent ? ` (${badge.intent})` : "";
+  return badge.indexLabel ? `run ${badge.indexLabel}${suffix}` : `run${suffix}`;
+}
+
+/**
+ * Build the Agents-view badge index from the card runs and activity nodes.
+ * Only non-root nodes with a non-empty `run_id` count toward a run; the rest
+ * form the unattributed bucket (present only when it has members).
+ */
+export function buildRunBadges(runs: Run[], nodes: ActivityNode[]): RunBadgeIndex {
+  const counts: Record<string, number> = {};
+  let unattributedCount = 0;
+
+  for (const node of nodes) {
+    if (isRootNode(node)) continue;
+    const runId = badgeRunId(node);
+    if (runId) {
+      counts[runId] = (counts[runId] ?? 0) + 1;
+    } else {
+      unattributedCount += 1;
+    }
+  }
+
+  const byRun: Record<string, RunBadge> = {};
+  const legend: RunBadge[] = [];
+  for (const run of runs) {
+    const count = counts[run.run_id] ?? 0;
+    const badge = runBadge(run, count);
+    byRun[run.run_id] = badge;
+    if (count > 0) legend.push(badge);
+  }
+
+  return {
+    byRun,
+    unattributed: unattributedCount > 0 ? unattributedBadge(unattributedCount) : null,
+    legend,
+  };
+}
+
+/**
+ * The badge for an activity node: null for roots/main nodes (they belong to no
+ * run badge) and unknown run ids; the unattributed bucket for empty run ids.
+ */
+export function runBadgeForNode(index: RunBadgeIndex, node: ActivityNode): RunBadge | null {
+  if (isRootNode(node)) return null;
+  const runId = badgeRunId(node);
+  if (!runId) return index.unattributed;
+  return index.byRun[runId] ?? null;
 }
