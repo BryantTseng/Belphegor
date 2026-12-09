@@ -23,7 +23,7 @@ from typing import Any, Iterable
 
 from providers import Label, Task
 
-from belphegor import jobs, liveness, runtime, workspace
+from belphegor import jobs, liveness, run_events, runtime, verification, workspace
 
 log = logging.getLogger("bridge.kanban")
 
@@ -555,6 +555,109 @@ def edit_card(
     return card(cid)
 
 
+class CardBusy(ValueError):
+    """Raised when a card still has a live/claimed turn or audit to stop first."""
+
+
+def _purge_card_artifacts(cid: str) -> None:
+    """Best-effort removal of every bridge-side artifact stored for a card.
+
+    Each step is isolated: the board row is already gone, so a leftover file
+    (locked, vanished, permission denied) is logged and never turns a completed
+    delete into a failure.
+    """
+    reports_dir = Path(runtime.REPORTS_DIR)
+    try:
+        for pattern in (f"{cid}_*.json", f"{cid}.prs.json"):
+            for path in reports_dir.glob(pattern):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    continue
+    except OSError:
+        log.warning("card %s: report cleanup failed", cid, exc_info=True)
+
+    try:
+        verification.clear(Path(runtime.VERIFICATION_DIR), cid)
+    except Exception:  # noqa: BLE001 - purge must never fail the delete
+        log.warning("card %s: verification receipt cleanup failed", cid, exc_info=True)
+
+    try:
+        # ``prompts`` is a root module; imported lazily so kanban stays cheap
+        # to import for a board read.
+        import prompts
+
+        prompts.set_card_extra(cid, "")
+    except Exception:  # noqa: BLE001
+        log.warning("card %s: prompt extra cleanup failed", cid, exc_info=True)
+
+    try:
+        run_events.delete_card_journal(cid)
+    except Exception:  # noqa: BLE001
+        log.warning("card %s: run journal cleanup failed", cid, exc_info=True)
+
+    try:
+        from ui_backend import tasks as task_dirs
+
+        root = Path(runtime.TASKS_ROOT)
+        for name in task_dirs.task_dir_names_for_card(root, cid):
+            try:
+                task_dirs.delete_task_dir(root, name)
+            except FileNotFoundError:
+                # Another actor removed the dir between the scan and the delete.
+                continue
+    except Exception:  # noqa: BLE001
+        log.warning("card %s: workspace cleanup failed", cid, exc_info=True)
+
+    try:
+        liveness.reset_cache()
+    except Exception:  # noqa: BLE001
+        log.warning("card %s: liveness cache reset failed", cid, exc_info=True)
+
+
+def delete_card(card_id: str) -> dict[str, Any]:
+    """Delete a card and purge the artifacts the bridge stored for it.
+
+    Refuses while a turn or audit is live or claimed (:class:`CardBusy`), so a
+    delete can never race a writer. A merely queued card has its queued item
+    drained and is then deleted. The provider row goes first; the artifact
+    purge afterwards is best effort.
+    """
+    cid = str(card_id or "").strip()
+    if not _ID_RE.fullmatch(cid):
+        raise ValueError("invalid card_id")
+
+    kind = liveness.active_kind(cid)
+    if kind == "audit":
+        raise CardBusy("an audit is running; wait for it to finish")
+    if kind is not None or jobs.has_claimed(cid) or runtime.has_procs(cid):
+        raise CardBusy("stop the running turn before deleting this card")
+
+    # A queued entry has no turn to stop: drain it, then re-check that nothing
+    # became live in between (a worker may claim the item while we drain).
+    jobs.cancel_queued(cid)
+    if (
+        liveness.active_kind(cid) is not None
+        or jobs.has_claimed(cid)
+        or runtime.has_procs(cid)
+    ):
+        raise CardBusy("stop the running turn before deleting this card")
+
+    runtime.take_steer(cid)
+    runtime.clear_cancel(cid)
+
+    try:
+        deleted = _require("delete_card")(cid)
+    except NotImplementedError:
+        raise ValueError("board provider does not support deleting cards") from None
+    if deleted is False:
+        raise KeyError(f"card {cid} not found")
+
+    _purge_card_artifacts(cid)
+    invalidate()
+    return {"card_id": cid, "deleted": True}
+
+
 # Labels the bridge owns (run metadata and audit state). They must never be
 # attachable/detachable from the board UI, or a user could fake a session and
 # hijack approvals, or clear an audit finding without re-auditing.
@@ -1008,12 +1111,14 @@ def upload_attachment(
 
 __all__ = [
     "CACHE_TTL_SECONDS",
+    "CardBusy",
     "NoLiveRun",
     "board",
     "boards",
     "card",
     "comment",
     "create_card",
+    "delete_card",
     "edit_card",
     "interrupt",
     "invalidate",

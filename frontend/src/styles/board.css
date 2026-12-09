@@ -3120,6 +3120,16 @@ button.kb-run-legend-item:focus-visible {
   justify-content: flex-end;
   gap: 8px;
 }
+/* Destructive-action confirmation (shares the modal chrome above). */
+.kb-confirm-body {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+.kb-confirm .kb-field-error {
+  margin: -4px 0 12px;
+}
 .kb-toast {
   position: fixed;
   right: 18px;
