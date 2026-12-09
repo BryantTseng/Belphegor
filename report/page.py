@@ -200,6 +200,7 @@ def render_report_page(
             '<form method="post" class="panel">'
             "<h3>Review Actions</h3>"
             '<textarea name="free_reply_text" rows="3" placeholder="Optional feedback or follow-up instructions..."></textarea>'
+            '<p class="panel-hint below-field">Ctrl/Cmd+Enter to send.</p>'
             '<div class="actions">'
             '<button type="submit" name="action" value="free_reply" class="btn-primary">Post Follow-up</button>'
             '<button type="submit" name="action" value="audit" class="btn-secondary">🔍 Run Audit</button>'
@@ -213,6 +214,7 @@ def render_report_page(
             '<p class="panel-hint">No structured <code>QUESTIONS:</code> block was found in this report, '
             "so there are no quick options. Reply below and the agent will resume.</p>"
             '<textarea name="free_reply_text" rows="4" placeholder="Type your reply (or leave blank to proceed)..."></textarea>'
+            '<p class="panel-hint below-field">Ctrl/Cmd+Enter to send.</p>'
             '<div class="actions">'
             '<button type="submit" name="action" value="free_reply" class="btn-primary">Send Reply &amp; Resume</button>'
             "</div></form>"
@@ -281,6 +283,7 @@ def render_report_page(
   .panel {{ position: sticky; top: 1rem; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }}
   .panel h3 {{ margin: 0 0 .8rem; font-size: 1rem; }}
   .panel-hint {{ color: var(--muted); font-size: .82rem; margin: -.25rem 0 .7rem; }}
+  .panel-hint.below-field {{ margin: .35rem 0 .7rem; }}
   .q-card {{ background: var(--input); border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 10px; }}
   .q-title {{ display: flex; gap: .6rem; align-items: flex-start; font-weight: 600; margin-bottom: .5rem; }}
   .q-num {{ flex: 0 0 auto; width: 1.4rem; height: 1.4rem; border-radius: 999px; background: var(--accent); color: var(--md-on-primary);
@@ -468,6 +471,20 @@ def render_report_page(
       stage.classList.remove('dragging');
     }});
   }})();
+
+  // ---- Ctrl/Cmd+Enter in a free-reply textarea sends the primary action ----
+  // Delegated on document: the panel is static today, but this keeps working
+  // if the report page ever re-renders its form. Plain Enter is untouched.
+  document.addEventListener('keydown', (e) => {{
+    const el = e.target;
+    if (!el || el.tagName !== 'TEXTAREA' || el.getAttribute('name') !== 'free_reply_text') return;
+    if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+    const form = el.form;
+    if (!form) return;
+    e.preventDefault();
+    const primary = form.querySelector('button[name="action"][value="free_reply"]');
+    if (primary) form.requestSubmit(primary); else form.requestSubmit();
+  }});
 
   // ---- theme toggle (mirrors console/static/theme.js) ----
   (() => {{
