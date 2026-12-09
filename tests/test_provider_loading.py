@@ -16,8 +16,8 @@ from providers import (
     register_proxy_token,
     unregister_proxy_token,
 )
-from providers.agy import AgyAgent
 from providers.claude import ClaudeAgent
+from providers.opencode import OpenCodeAgent
 
 
 class TestProviderLoadingAndRegistry(unittest.TestCase):
@@ -35,11 +35,7 @@ class TestProviderLoadingAndRegistry(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_board_provider("planka", {})
 
-    def test_load_agy_and_claude_providers(self):
-        agy = load_agent_provider("agy", {"AGY_BIN": "/usr/bin/agy"})
-        self.assertIsInstance(agy, AgyAgent)
-        self.assertFalse(agy.needs_auth_proxy)
-
+    def test_load_claude_and_opencode_providers(self):
         claude_docker = load_agent_provider("claude", {"BELPHEGOR_CLAUDE_MODE": "docker"})
         self.assertIsInstance(claude_docker, ClaudeAgent)
         self.assertTrue(claude_docker.needs_auth_proxy)
@@ -47,6 +43,17 @@ class TestProviderLoadingAndRegistry(unittest.TestCase):
         claude_host = load_agent_provider("claude", {"BELPHEGOR_CLAUDE_MODE": "host"})
         self.assertIsInstance(claude_host, ClaudeAgent)
         self.assertFalse(claude_host.needs_auth_proxy)
+
+        opencode = load_agent_provider("opencode", {})
+        self.assertIsInstance(opencode, OpenCodeAgent)
+
+    def test_removed_agy_provider_is_rejected(self):
+        with self.assertRaises(ValueError) as raised:
+            load_agent_provider("agy", {})
+        self.assertEqual(
+            str(raised.exception),
+            "Unknown agent provider 'agy'. Supported: claude, opencode",
+        )
 
     def test_proxy_token_lifecycle(self):
         tok = "ephemeral-test-token-123"
@@ -82,16 +89,15 @@ class TestProviderLoadingAndRegistry(unittest.TestCase):
             "TEAMS_WEBHOOK_URL",
             "OPENROUTER_API_KEY",
         )
-        for name in ("agy", "claude"):
-            agent = load_agent_provider(name, dirty_env)
-            for secret_key in secret_keys:
-                self.assertNotIn(secret_key, agent.base_env)
-            self.assertEqual(agent.base_env.get("SAFE_VAR"), "keep-me")
+        agent = load_agent_provider("claude", dirty_env)
+        for secret_key in secret_keys:
+            self.assertNotIn(secret_key, agent.base_env)
+        self.assertEqual(agent.base_env.get("SAFE_VAR"), "keep-me")
 
         from unittest import mock
 
         with mock.patch.dict(os.environ, dirty_env, clear=True):
-            for name in ("agy", "claude"):
+            for name in ("claude", "opencode"):
                 agent = load_agent_provider(name, {})
                 for secret_key in secret_keys:
                     self.assertNotIn(secret_key, agent.base_env)

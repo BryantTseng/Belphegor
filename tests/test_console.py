@@ -198,8 +198,9 @@ class TestSettingsCombobox(unittest.TestCase):
         self.assertIn("catalogRetryDeadline", js)
         self.assertIn("meta.available", js)
         self.assertIn("Loading model catalog", js)
-        # Remote search merges local opencode/agy catalogs per provider.
-        self.assertIn("agy_models", js)
+        # Remote search merges the local opencode catalog with OpenRouter pricing.
+        self.assertIn("opencode_models", js)
+        self.assertNotIn("agy_models", js)
 
     def test_console_css_styles_combobox(self):
         status, _content_type, css = resolve_static("/static/console.css")

@@ -6,7 +6,7 @@ The public surface is intentionally small:
 - ``read_transcript(card_id, node_id, agent_name, after=0, limit=200, task_id=None, tail=False)``
 
 OpenCode is the live runtime: sessions and parts come from its persistent
-SQLite store, opened strictly read-only. Claude and agy use their JSONL
+SQLite store, opened strictly read-only. Claude uses its JSONL
 transcripts. Provider failures degrade to an empty root node instead of a 500.
 """
 
@@ -554,142 +554,6 @@ def _claude_build(card_id: str, session_id: str | None, agent_name: str, task_id
 
 
 # ---------------------------------------------------------------------------
-# agy (best effort)
-# ---------------------------------------------------------------------------
-
-
-def _agy_agent():
-    from providers.agy import AgyAgent
-
-    return AgyAgent
-
-
-def _agy_transcript(session_id: str | None) -> Path | None:
-    if not session_id:
-        return None
-    try:
-        cls = _agy_agent()
-        return cls._transcript_path(session_id)
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _agy_usage(path: Path | None) -> tuple[dict, str | None]:
-    tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
-    model = None
-    if path is None:
-        return tokens, model
-    try:
-        cls = _agy_agent()
-        by_model = cls._usage_from_transcript(path)
-    except Exception:  # noqa: BLE001
-        return tokens, model
-    total_input = total_output = total_read = total_write = 0
-    for name, usage in (by_model or {}).items():
-        model = model or name
-        total_input += _int(getattr(usage, "input_tokens", 0))
-        total_output += _int(getattr(usage, "output_tokens", 0))
-        total_read += _int(getattr(usage, "cache_read_tokens", 0))
-        total_write += _int(getattr(usage, "cache_write_tokens", 0))
-    tokens.update(input=total_input, output=total_output, cache_read=total_read, cache_write=total_write)
-    return tokens, model
-
-
-def _agy_discovered_children(session_id: str, task_id: str | None) -> list[dict]:
-    """Return best-effort child descriptors from stream events and transcripts."""
-    found: dict[str, dict] = {}
-    log_file = _logs_dir() / f"{session_id}.jsonl"
-    for obj in _jsonl_objects(log_file):
-        if obj.get("event") != "step_update":
-            continue
-        step = obj.get("step_update") if isinstance(obj.get("step_update"), dict) else {}
-        step_type = str(step.get("step_type") or "").lower()
-        tool_name = str(step.get("tool_name") or "").lower()
-        if step_type == "subagent":
-            subs = (step.get("subagent_info") or {}).get("subagents") or []
-            for sub in subs if isinstance(subs, list) else []:
-                if not isinstance(sub, dict):
-                    continue
-                cid = str(sub.get("conversation_id") or "").strip()
-                if not cid:
-                    continue
-                role = str(sub.get("role") or sub.get("type_name") or "subagent").strip()
-                ttype = str(sub.get("type_name") or "").strip()
-                found[cid] = {
-                    "id": cid,
-                    "name": role + (f" ({ttype})" if ttype and ttype.lower() not in role.lower() else ""),
-                }
-        elif step_type == "tool" and tool_name in ("invoke_subagent", "swarm"):
-            info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
-            params = info.get("parameters") if isinstance(info.get("parameters"), dict) else {}
-            cid = str(params.get("conversation_id") or info.get("conversation_id") or "").strip()
-            if cid:
-                found.setdefault(cid, {"id": cid, "name": f"{tool_name} {cid[:8]}"})
-    parent = _agy_transcript(session_id)
-    if parent is not None:
-        try:
-            cls = _agy_agent()
-            for cid, name, _path in cls._discover_child_agents_in_transcript(parent):
-                found.setdefault(cid, {"id": cid, "name": name})
-        except Exception:  # noqa: BLE001
-            pass
-    return list(found.values())
-
-
-def _agy_node(
-    node_id: str,
-    *,
-    parent_id: str | None,
-    name: str,
-    kind: str,
-    active: bool,
-) -> dict:
-    path = _agy_transcript(node_id)
-    tokens, model = _agy_usage(path)
-    started = ended = None
-    state = "running" if active else "idle"
-    if path is not None:
-        try:
-            started = _iso(path.stat().st_ctime)
-            ended = _iso(path.stat().st_mtime)
-        except OSError:
-            pass
-    return {
-        "id": node_id,
-        "parent_id": parent_id,
-        "name": name,
-        "kind": kind,
-        "state": state,
-        "model": model,
-        "started_at": started,
-        "ended_at": ended,
-        "tokens": tokens,
-        "cost_usd": None,
-        "has_transcript": path is not None,
-        "available": path is not None,
-    }
-
-
-def _agy_build(card_id: str, session_id: str | None, agent_name: str, task_id: str | None) -> tuple[list[dict], bool]:
-    if not session_id:
-        return [], False
-    active = bool(task_id and _active_jobs().get(task_id))
-    main = _agy_node(session_id, parent_id=None, name="main session", kind="main", active=active)
-    nodes = [main]
-    for child in _agy_discovered_children(session_id, task_id):
-        nodes.append(
-            _agy_node(
-                child["id"],
-                parent_id=session_id,
-                name=child.get("name") or "subagent",
-                kind="subagent",
-                active=active,
-            )
-        )
-    return nodes, main["has_transcript"]
-
-
-# ---------------------------------------------------------------------------
 # Run attribution
 # ---------------------------------------------------------------------------
 
@@ -908,7 +772,7 @@ def _settle_nodes(nodes: list[dict], runs: list[dict] | None) -> list[dict]:
 
     Providers leave rows in a running state after their run closed: an opencode
     child killed by an interrupt keeps ``time_idle = NULL`` forever, and
-    claude/agy nodes look live while the card has an active job. A node
+    claude nodes look live while the card has an active job. A node
     attributed to a closed run (finished, or unfinished but stalled) must not
     render as running while a later run is live: it becomes ``cancelled`` when
     its run was interrupted and ``idle`` otherwise, stamped with that run's end.
@@ -984,8 +848,6 @@ def build_activity(
             nodes, available = _oc_build(card_id, session_id, agent, task_id)
         elif agent == "claude":
             nodes, available = _claude_build(card_id, session_id, agent, task_id)
-        elif agent == "agy":
-            nodes, available = _agy_build(card_id, session_id, agent, task_id)
     except Exception:  # noqa: BLE001 - activity must never 500
         log.warning("activity: %s provider failed for card %s", agent or "unknown", card_id, exc_info=True)
         nodes, available = [], False
@@ -1059,7 +921,7 @@ def _live_entry(item: dict) -> dict:
 
 # Providers whose live stream keys are unrelated to their persisted file keys,
 # so a finished live row can duplicate the canonical row until a full refetch.
-_DEDUPE_LIVE_AGENTS = frozenset({"claude", "agy"})
+_DEDUPE_LIVE_AGENTS = frozenset({"claude"})
 
 
 def _normalize_live_text(value: Any) -> str:
@@ -1072,7 +934,7 @@ def _live_duplicates_canonical(
 ) -> bool:
     """True when a live entry already exists as a canonical file row.
 
-    Claude/agy live keys never match the persisted ``{agent}:{seq}`` keys, so
+    Claude live keys never match the persisted ``{agent}:{seq}`` keys, so
     compare by kind + normalized text instead: an exact match, or a canonical
     text that is a prefix of the (still growing) live text, means the file row
     already covers it. Entries whose kind/text do not match are kept, and an
@@ -1102,7 +964,7 @@ def _merge_live(
 
     Live entries replace the stored row bearing the same ``key`` (the text is
     still growing), new keys are appended, and the result is ordered by
-    ascending ``seq``. For Claude/agy a live row that already has an equivalent
+    ascending ``seq``. For Claude a live row that already has an equivalent
     canonical file row is skipped (their keys differ). Without a live store the
     page is returned unchanged.
     """
@@ -1143,7 +1005,7 @@ def _with_live(page: dict, node_id: str, agent: str | None = None) -> dict:
 
     While a session is live the in-memory deltas are folded in so the UI can
     render text-by-text. Once the session has finished we prefer the canonical
-    provider rows: live keys differ from the file-based keys (Claude/agy), so
+    provider rows: live keys differ from the file-based keys (Claude), so
     merging a lingering snapshot into a non-empty canonical page would show a
     duplicate row until the next full refetch. The lingering snapshot is still
     used when the provider has not flushed any rows yet.
@@ -1493,88 +1355,6 @@ def _claude_transcript(
     }
 
 
-def _agy_entries(path: Path, cursor: int):
-    """Yield agy transcript entries older cursors skip, in file order."""
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        for line_no, raw in enumerate(fh, 1):
-            try:
-                obj = json.loads(raw)
-            except (json.JSONDecodeError, TypeError):
-                continue
-            if not isinstance(obj, dict):
-                continue
-            kind = str(obj.get("type") or "")
-            ts = obj.get("timestamp") or obj.get("time_created")
-            if kind == "PLANNER_RESPONSE":
-                text = obj.get("content")
-                if text:
-                    seq = line_no * 1000
-                    if seq > cursor:
-                        yield _entry(seq, ts, "assistant", "text", text, key=f"agy:{seq}")
-                for idx, call in enumerate(obj.get("tool_calls") or []):
-                    if not isinstance(call, dict):
-                        continue
-                    seq = line_no * 1000 + idx + 1
-                    if seq <= cursor:
-                        continue
-                    tool = str(call.get("name") or "tool")
-                    args = call.get("args") if isinstance(call.get("args"), dict) else {}
-                    yield _entry(
-                        seq,
-                        ts,
-                        "tool",
-                        "tool",
-                        args,
-                        tool=tool,
-                        status="completed",
-                        summary=f"{tool}: {_tool_input_hint(args)}",
-                        key=f"agy:{seq}",
-                    )
-            elif kind in ("USER_REQUEST", "USER_MESSAGE") and obj.get("content"):
-                seq = line_no * 1000
-                if seq > cursor:
-                    yield _entry(seq, ts, "user", "text", obj["content"], key=f"agy:{seq}")
-
-
-def _agy_transcript_entries(node_id: str, after: int, limit: int, *, tail: bool = False) -> dict:
-    path = _agy_transcript(node_id)
-    if path is None:
-        return _empty_transcript(node_id, after)
-    cursor = max(0, _int(after))
-    try:
-        if tail:
-            recent: deque[dict] = deque(maxlen=limit)
-            for entry in _agy_entries(path, cursor):
-                recent.append(entry)
-            visible = list(recent)
-            return {
-                "node_id": node_id,
-                "entries": visible,
-                "next_cursor": visible[-1]["seq"] if visible else cursor,
-                "next_updated_at": None,
-                "done": True,
-                "available": True,
-            }
-        entries: list[dict] = []
-        has_more = False
-        for entry in _agy_entries(path, cursor):
-            if len(entries) >= limit:
-                has_more = True
-                break
-            entries.append(entry)
-    except OSError:
-        return _empty_transcript(node_id, after)
-    next_cursor = entries[-1]["seq"] if entries else cursor
-    return {
-        "node_id": node_id,
-        "entries": entries,
-        "next_cursor": next_cursor,
-        "next_updated_at": None,
-        "done": not has_more,
-        "available": True,
-    }
-
-
 def _latest_run_session(task_id: str | None, card_id: str) -> str | None:
     """Resolve the card's parent session id from its run journal (best effort)."""
     try:
@@ -1635,13 +1415,11 @@ def read_transcript(
         elif agent == "claude":
             parent_session = session_id or _latest_run_session(task_id, card_id)
             page = _claude_transcript(node, parent_session, task_id, after, page_limit, tail=tail)
-        elif agent == "agy":
-            page = _agy_transcript_entries(node, after, page_limit, tail=tail)
     except Exception:  # noqa: BLE001 - never 500 a live poll
         log.warning("activity: transcript read failed for %s/%s", agent, node, exc_info=True)
     if page is None:
         page = _empty_transcript(node, after)
-    # Merge in-memory live text (OpenCode/Claude/Agy adapters) so polling
+    # Merge in-memory live text (OpenCode/Claude adapters) so polling
     # clients see deltas before the persistent store is flushed. Cursor fields
     # were already computed from stored rows, so live seq values cannot move
     # them forward.

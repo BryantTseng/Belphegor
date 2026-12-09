@@ -4,10 +4,10 @@
 #   2. Creates ~/.config/belphegor/config.toml (config_bootstrap.py init; a
 #      legacy env file at ~/.config/belphegor/env stays a read-only fallback)
 #   3. Installs & enables ~/.config/systemd/user/belphegor.service (does NOT start it)
-#   4. Links every skill (skills/<skill>/SKILL.md) into the workspace skill dirs
-#      (~/workspace/.agents & ~/workspace/.claude, when present) and into the
-#      tool-global dirs ~/.config/opencode/skills (OpenCode) and ~/.claude/skills
-#      (Claude Code personal), creating the latter two if missing.
+#   4. Links every skill (skills/<skill>/SKILL.md) into the workspace skill dir
+#      (~/workspace/.claude, when present) and into the tool-global dirs
+#      ~/.config/opencode/skills (OpenCode) and ~/.claude/skills (Claude Code
+#      personal), creating the latter two if missing.
 # The built-in SQLite board needs no external service and is provisioned by the
 # bridge on first start.
 set -euo pipefail
@@ -62,7 +62,7 @@ cp "$SRC_DIR/belphegor.service" "$SYSTEMD_USER_DIR/belphegor.service"
 systemctl --user daemon-reload
 systemctl --user enable belphegor.service
 
-# 4. Link every skill into the workspace skill dirs, when those dirs exist.
+# 4. Link every skill into the workspace skill dir, when it exists.
 #    Remove stale links left behind by the former kanban-bridge repo and the
 #    previous kb-agent skill name.
 link_skills_into() {
@@ -82,7 +82,7 @@ link_skills_into() {
   done
 }
 
-for target_root in "${HOME}/workspace/.agents/skills" "${HOME}/workspace/.claude/skills"; do
+for target_root in "${HOME}/workspace/.claude/skills"; do
   [ -d "$target_root" ] || continue
   link_skills_into "$target_root"
 done

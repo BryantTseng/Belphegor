@@ -19,12 +19,11 @@ from providers import (
     estimate_model_cost_usd,
     format_usage_summary,
 )
-from providers.agy import AgyAgent
 from providers.claude import ClaudeAgent
 
 
 class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
-    def test_agent_workdir_for_agy_and_claude_modes(self):
+    def test_agent_workdir_for_claude_modes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             scratch = root / "scratch"
@@ -40,9 +39,6 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
             )
             wt = root / "wt"
             subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", "feat/wt", str(wt)], capture_output=True, check=True)
-
-            agy = AgyAgent(agy_bin=sys.executable, base_env={})
-            self.assertEqual(agy.agent_workdir(scratch), scratch)
 
             claude_host = ClaudeAgent(claude_bin=sys.executable, mode="host", base_env={})
             self.assertEqual(claude_host.agent_workdir(scratch), scratch)
@@ -172,63 +168,6 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
             self.assertIn("- Bash [ERROR/DENIED]:", subs[0].tool_calls[0])
             self.assertEqual(subs[0].final_report, "No risky deps found.")
 
-    def test_agy_subagent_audit_extraction_reads_child_transcript(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            child_log = root / "child-transcript.jsonl"
-            child_steps = [
-                {
-                    "step_index": 1,
-                    "type": "PLANNER_RESPONSE",
-                    "status": "DONE",
-                    "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls -la"}}],
-                },
-                {"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "ok"},
-                {
-                    "step_index": 3,
-                    "type": "PLANNER_RESPONSE",
-                    "status": "DONE",
-                    "tool_calls": [
-                        {"name": "send_message", "args": {"Message": '"Only .git exists."', "Recipient": '"parent"'}}
-                    ],
-                },
-            ]
-            child_log.write_text("\n".join(json.dumps(s) for s in child_steps), encoding="utf-8")
-
-            parent_events = [
-                {
-                    "event": "step_update",
-                    "step_update": {
-                        "conversation_id": "parent-1",
-                        "step_index": 2,
-                        "state": "DONE",
-                        "step_type": "subagent",
-                        "tool_name": "invoke_subagent",
-                        "subagent_info": {
-                            "subagents": [
-                                {
-                                    "type_name": "research",
-                                    "role": "Smoke Test Researcher",
-                                    "initial_prompt": "Inspect scratch dir",
-                                    "conversation_id": "child-1",
-                                    "log_uri": f"file://{child_log}",
-                                }
-                            ]
-                        },
-                    },
-                }
-            ]
-            (root / "parent-1.jsonl").write_text("\n".join(json.dumps(e) for e in parent_events), encoding="utf-8")
-
-            agent = AgyAgent(agy_bin=sys.executable, base_env={})
-            subs = agent.extract_subagent_audits("parent-1", root)
-            self.assertEqual(len(subs), 1)
-            self.assertEqual(subs[0].name, "Smoke Test Researcher")
-            self.assertEqual(subs[0].prompt, "Inspect scratch dir")
-            self.assertEqual(len(subs[0].tool_calls), 2)
-            self.assertIn("- run_command:", subs[0].tool_calls[0])
-            self.assertEqual(subs[0].final_report, "Only .git exists.")
-
     def test_claude_model_detection_and_reported_cost_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
             log_dir = Path(tmp)
@@ -293,91 +232,6 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
             self.assertIn("💰 **Estimated Cost:** **$0.0425**", md)
             self.assertIn("`claude-sonnet-4-6`", md)
             self.assertIn("reported by Claude Code", md)
-
-    def test_agy_model_detection_and_usage_cost_estimation_with_subagents(self):
-        from unittest import mock
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            parent_transcript = root / "parent-transcript.jsonl"
-            parent_transcript.write_text(
-                "\n".join(
-                    json.dumps(x)
-                    for x in [
-                        {
-                            "type": "PLANNER_RESPONSE",
-                            "model": "gemini-4-hydrogen-medium",
-                            "input_tokens": 10000,
-                            "cache_read_tokens": 20000,
-                            "output_tokens": 1000,
-                        }
-                    ]
-                ),
-                encoding="utf-8",
-            )
-            child_transcript = root / "child-transcript.jsonl"
-            child_transcript.write_text(
-                "\n".join(
-                    json.dumps(x)
-                    for x in [
-                        {
-                            "type": "PLANNER_RESPONSE",
-                            "model": "gemini-3.5-flash-lite",
-                            "input_tokens": 5000,
-                            "cache_read_tokens": 0,
-                            "output_tokens": 500,
-                        }
-                    ]
-                ),
-                encoding="utf-8",
-            )
-            parent_log = root / "agy-s1.jsonl"
-            parent_log.write_text(
-                json.dumps(
-                    {
-                        "event": "step_update",
-                        "step_update": {
-                            "step_type": "subagent",
-                            "step_index": 2,
-                            "state": "DONE",
-                            "subagent_info": {
-                                "subagents": [
-                                    {"role": "Researcher", "conversation_id": "c1", "log_uri": f"file://{child_transcript}"}
-                                ]
-                            },
-                        },
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            agent = AgyAgent(
-                agy_bin=sys.executable,
-                base_env={
-                    "BELPHEGOR_STATE_ROOT": str(root),
-                    "BELPHEGOR_PRICING_URL": "off",
-                    "BELPHEGOR_MODEL_PRICING": json.dumps(
-                        {
-                            "gemini-4-hydrogen": [1.50, 7.50, 0.075, 0.0],
-                            "gemini-3.5-flash-lite": [0.30, 2.50, 0.03, 0.0],
-                        }
-                    ),
-                },
-            )
-            with mock.patch.object(AgyAgent, "_transcript_path", return_value=parent_transcript):
-                self.assertEqual(agent._detect_model("agy-s1"), "gemini-4-hydrogen-medium")
-                summary = agent.extract_usage_summary("agy-s1", root)
-
-            self.assertEqual([u.model for u in summary.models], ["gemini-4-hydrogen-medium"])
-            self.assertEqual([u.model for u in summary.subagent_models], ["gemini-3.5-flash-lite"])
-            self.assertIsNotNone(summary.estimated_cost_usd)
-            assert summary.estimated_cost_usd is not None
-            # 10k*1.5/1M + 20k*0.075/1M + 1k*7.5/1M + 5k*0.3/1M + 500*2.5/1M = 0.015 + 0.0015 + 0.0075 + 0.0015 + 0.00125 = 0.02675
-            self.assertAlmostEqual(summary.estimated_cost_usd, 0.02675, places=6)
-            md = format_usage_summary(summary, env=agent.base_env)
-            self.assertIn("💰 **Estimated Cost:** **~$0.0268**", md)
-            self.assertIn("`gemini-4-hydrogen-medium`", md)
-            self.assertIn("subagent `gemini-3.5-flash-lite`", md)
 
     def test_openrouter_pricing_6hr_cache_and_slug_matching(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -520,76 +374,6 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
         self.assertEqual(_count_pricing_models({"custom-model": rate}), 1)
         self.assertEqual(_count_pricing_models({}), 0)
 
-    def test_agy_swarm_worker_cost_rollup_from_transcript(self):
-        from unittest import mock
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            coord_t = root / "coord.jsonl"
-            worker_t = root / "worker.jsonl"
-            worker_t.write_text(
-                json.dumps(
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "model": "gemini-4-hydrogen-medium",
-                        "input_tokens": 20000,
-                        "cache_read_tokens": 40000,
-                        "output_tokens": 2000,
-                    }
-                ),
-                encoding="utf-8",
-            )
-            coord_t.write_text(
-                "\n".join(
-                    [
-                        json.dumps(
-                            {
-                                "type": "PLANNER_RESPONSE",
-                                "model": "gemini-4-neon-high",
-                                "input_tokens": 10000,
-                                "cache_read_tokens": 0,
-                                "output_tokens": 500,
-                            }
-                        ),
-                        json.dumps(
-                            {
-                                "type": "GENERIC",
-                                "content": 'Created At: ...\n{"status":"added","name":"dev","model":"gemini-4-hydrogen-medium","conversation_id":"worker-cid-1"}',
-                            }
-                        ),
-                    ]
-                ),
-                encoding="utf-8",
-            )
-
-            def fake_tpath(cid):
-                return {"coord-cid": coord_t, "worker-cid-1": worker_t}.get(cid)
-
-            agent = AgyAgent(
-                agy_bin=sys.executable,
-                base_env={
-                    "BELPHEGOR_STATE_ROOT": str(root),
-                    "BELPHEGOR_PRICING_URL": "off",
-                    "BELPHEGOR_MODEL_PRICING": json.dumps(
-                        {
-                            "gemini-4-neon": [3.0, 15.0, 0.15, 0.0],
-                            "gemini-4-hydrogen": [1.5, 7.5, 0.075, 0.0],
-                        }
-                    ),
-                },
-            )
-            with mock.patch.object(AgyAgent, "_transcript_path", side_effect=fake_tpath):
-                summary = agent.extract_usage_summary("coord-cid", root)
-
-            self.assertEqual([u.model for u in summary.models], ["gemini-4-neon-high"])
-            self.assertEqual([u.model for u in summary.subagent_models], ["gemini-4-hydrogen-medium"])
-            self.assertEqual(summary.subagent_models[0].input_tokens, 20000)
-            self.assertEqual(summary.subagent_models[0].cache_read_tokens, 40000)
-            self.assertIsNotNone(summary.estimated_cost_usd)
-            # coord: 10k*3/1M + 500*15/1M = 0.0375; worker: 20k*1.5/1M + 40k*0.075/1M + 2k*7.5/1M = 0.048 => 0.0855
-            self.assertAlmostEqual(summary.estimated_cost_usd or 0.0, 0.0855, places=6)
-
-
 class TestOrchestratorMode(unittest.TestCase):
     def test_is_orchestrator_and_system_prompt(self):
         import os
@@ -614,20 +398,16 @@ class TestOrchestratorMode(unittest.TestCase):
         self.assertTrue(bridge.is_orchestrator(plain))
         self.assertTrue(bridge.is_orchestrator(jdi))
         self.assertTrue(bridge.is_orchestrator(orch))
-        self.assertEqual(bridge._default_orchestrator_model("agy", {}), "gemini-pro-orchestrator-neon")
         self.assertIsNone(bridge._default_orchestrator_model("claude", {}))
-        self.assertEqual(
-            bridge._default_orchestrator_model("agy", {"BELPHEGOR_ORCHESTRATOR_MODEL": "gemini-pro-orchestrator-argon"}),
-            "gemini-pro-orchestrator-argon",
-        )
-        self.assertEqual(
-            bridge._default_orchestrator_model("agy", {"BELPHEGOR_ORCHESTRATOR_MODEL": ""}),
-            "gemini-pro-orchestrator-neon",
-        )
+        self.assertIsNone(bridge._default_orchestrator_model("opencode", {"BELPHEGOR_ORCHESTRATOR_MODEL": ""}))
         self.assertIsNone(bridge._default_orchestrator_model("claude", {"BELPHEGOR_ORCHESTRATOR_MODEL": "   "}))
         self.assertEqual(
             bridge._default_orchestrator_model("claude", {"BELPHEGOR_ORCHESTRATOR_MODEL": "opus"}),
             "opus",
+        )
+        self.assertEqual(
+            bridge._default_orchestrator_model("opencode", {"BELPHEGOR_ORCHESTRATOR_MODEL": "custom-orch"}),
+            "custom-orch",
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -641,14 +421,9 @@ class TestOrchestratorMode(unittest.TestCase):
                     runtime, "AGENT", SimpleNamespace(name="claude"), create=True
                 ):
                     p_orch = bridge.system_prompt(orch, [], cwd, orchestrator=True)
-                with mock.patch.object(
-                    runtime, "AGENT", SimpleNamespace(name="agy"), create=True
-                ):
-                    p_orch_agy = bridge.system_prompt(orch, [], cwd, orchestrator=True)
                 self.assertNotIn("ORCHESTRATOR / COORDINATOR MODE IS ACTIVE", p_plain)
                 self.assertIn("ORCHESTRATOR / COORDINATOR MODE IS ACTIVE", p_orch)
                 self.assertIn("`Agent` tool", p_orch)
-                self.assertIn("`swarm` or `invoke_subagent`", p_orch_agy)
 
                 # Diagram policy: diagrams are a first-class report tool in the
                 # single supported format — one self-contained inline SVG block.
@@ -695,7 +470,7 @@ class TestOrchestratorMode(unittest.TestCase):
                 )
                 prompt_block.assert_called_once_with(pack, "opencode", "review")
 
-    def test_model_override_for_claude_and_agy(self):
+    def test_model_override_for_claude(self):
         from unittest import mock
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -735,210 +510,6 @@ class TestOrchestratorMode(unittest.TestCase):
                 model_override="opus",
             )
             self.assertEqual(host_cmd[host_cmd.index("--model") + 1], "opus")
-
-            agy = AgyAgent(agy_bin="/usr/bin/agy", model="gemini-4-hydrogen-medium", base_env={})
-            captured: dict = {}
-
-            def fake_stream(cmd, **kwargs):
-                captured["cmd"] = cmd
-                captured["default_model"] = kwargs.get("default_model")
-                from providers import AgentResult
-
-                return AgentResult(text="ok", session_id="cid-1", model=kwargs.get("default_model"))
-
-            with mock.patch.object(agy, "_run_streaming", side_effect=fake_stream):
-                res = agy.run_task(
-                    task=task,
-                    session_id=None,
-                    prompt="Plan and delegate",
-                    system_instructions="Be coordinator.",
-                    resume=False,
-                    cwd=cwd,
-                    env_extra={},
-                    on_progress=None,
-                    on_session_id=None,
-                    log_dir=tmp_path,
-                    timeout=60,
-                    procs=set(),
-                    model_override="gemini-4-neon-high",
-                )
-            self.assertEqual(captured["cmd"][captured["cmd"].index("--model") + 1], "gemini-4-neon-high")
-            self.assertEqual(captured["default_model"], "gemini-4-neon-high")
-            self.assertEqual(res.model, "gemini-4-neon-high")
-
-    def test_agy_model_override_falls_back_on_invalid_model_selection(self):
-        from unittest import mock
-        from providers import AgentResult
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            cwd = tmp_path / "repo"
-            cwd.mkdir()
-            task = Task(id="card-fb", title="Fallback test")
-            agy = AgyAgent(agy_bin="/usr/bin/agy", model="gemini-4-hydrogen-medium", base_env={})
-            calls: list[tuple[list[str], str | None]] = []
-
-            def fake_stream(cmd, **kwargs):
-                dm = kwargs.get("default_model")
-                calls.append((list(cmd), dm))
-                if dm in ("gemini-pro-orchestrator-neon", "gemini-4-hydrogen-medium"):
-                    return AgentResult(
-                        text=f'⚠️ Agy ended with status `ERROR`:\n\ninvalid model selection (--model "{dm}" --effort "")',
-                        session_id=None,
-                        is_error=True,
-                        model=dm,
-                    )
-                return AgentResult(text="Succeeded on default\nSTATUS: DONE", session_id="cid-ok", is_error=False, model=None)
-
-            with mock.patch.object(agy, "_run_streaming", side_effect=fake_stream):
-                res = agy.run_task(
-                    task=task,
-                    session_id=None,
-                    prompt="Go",
-                    system_instructions="Sys",
-                    resume=False,
-                    cwd=cwd,
-                    env_extra={},
-                    on_progress=None,
-                    on_session_id=None,
-                    log_dir=tmp_path,
-                    timeout=60,
-                    procs=set(),
-                    model_override="gemini-pro-orchestrator-neon",
-                )
-            self.assertFalse(res.is_error)
-            self.assertEqual([dm for _, dm in calls], ["gemini-pro-orchestrator-neon", "gemini-4-hydrogen-medium", None])
-            self.assertNotIn("--model", calls[-1][0])
-
-            # Non-model errors must NOT retry
-            calls.clear()
-
-            def fake_other_error(cmd, **kwargs):
-                calls.append((list(cmd), kwargs.get("default_model")))
-                return AgentResult(text="⚠️ Agy ended with status `ERROR`:\n\nquota exceeded", is_error=True)
-
-            with mock.patch.object(agy, "_run_streaming", side_effect=fake_other_error):
-                res2 = agy.run_task(
-                    task=task,
-                    session_id=None,
-                    prompt="Go",
-                    system_instructions="Sys",
-                    resume=False,
-                    cwd=cwd,
-                    env_extra={},
-                    on_progress=None,
-                    on_session_id=None,
-                    log_dir=tmp_path,
-                    timeout=60,
-                    procs=set(),
-                    model_override="gemini-pro-orchestrator-neon",
-                )
-            self.assertTrue(res2.is_error)
-            self.assertEqual(len(calls), 1)
-
-    def test_agy_ignores_stale_error_on_resumed_completed_turn(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            agent = AgyAgent(agy_bin=sys.executable, base_env={})
-
-            # Case 1: Resumed turn completed final agent_response (state=DONE) cleanly,
-            # but agy's result event still carries a stale ERROR from an earlier turn.
-            stale_events = [
-                {
-                    "event": "step_update",
-                    "step_update": {
-                        "conversation_id": "conv-resumed",
-                        "step_index": 36,
-                        "state": "ACTIVE",
-                        "step_type": "agent_response",
-                        "text_delta": "Here is the real reply.\nSTATUS: NEEDS_INPUT",
-                    },
-                },
-                {
-                    "event": "step_update",
-                    "step_update": {
-                        "conversation_id": "conv-resumed",
-                        "step_index": 36,
-                        "state": "DONE",
-                        "step_type": "agent_response",
-                        "text_delta": "\n",
-                    },
-                },
-                {
-                    "event": "result",
-                    "result": {
-                        "conversation_id": "conv-resumed",
-                        "status": "ERROR",
-                        "response": "Here is the real reply.\nSTATUS: NEEDS_INPUT\n",
-                        "error": "NOT_FOUND (code 404): Requested entity was not found.",
-                    },
-                },
-            ]
-            fake_cmd_stale = [
-                sys.executable,
-                "-c",
-                "print(" + repr("\n".join(json.dumps(e) for e in stale_events)) + ")",
-            ]
-            res = agent._run_streaming(
-                cmd=fake_cmd_stale,
-                cwd=tmp_path,
-                env={},
-                timeout=30,
-                procs=set(),
-                log_dir=tmp_path,
-                known_session_id="conv-resumed",
-            )
-            self.assertFalse(res.is_error)
-            self.assertEqual(res.text, "Here is the real reply.\nSTATUS: NEEDS_INPUT")
-
-            # Case 2: Genuine mid-turn failure (tool ran after text, then crashed with 404).
-            real_err_events = [
-                {
-                    "event": "step_update",
-                    "step_update": {
-                        "conversation_id": "conv-resumed",
-                        "step_index": 28,
-                        "state": "DONE",
-                        "step_type": "agent_response",
-                        "text_delta": "Checking...",
-                    },
-                },
-                {
-                    "event": "step_update",
-                    "step_update": {
-                        "conversation_id": "conv-resumed",
-                        "step_index": 29,
-                        "state": "DONE",
-                        "step_type": "tool",
-                        "tool_name": "run_command",
-                    },
-                },
-                {
-                    "event": "result",
-                    "result": {
-                        "conversation_id": "conv-resumed",
-                        "status": "ERROR",
-                        "response": "Checking...",
-                        "error": "NOT_FOUND (code 404): Requested entity was not found.",
-                    },
-                },
-            ]
-            fake_cmd_err = [
-                sys.executable,
-                "-c",
-                "print(" + repr("\n".join(json.dumps(e) for e in real_err_events)) + ")",
-            ]
-            res2 = agent._run_streaming(
-                cmd=fake_cmd_err,
-                cwd=tmp_path,
-                env={},
-                timeout=30,
-                procs=set(),
-                log_dir=tmp_path,
-                known_session_id="conv-resumed",
-            )
-            self.assertTrue(res2.is_error)
-            self.assertIn("NOT_FOUND (code 404)", res2.text)
 
 
 if __name__ == "__main__":
