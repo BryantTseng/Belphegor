@@ -450,7 +450,11 @@ body[data-page="kanban"] .kb-palette-item-active {
  */
 @supports (appearance: base-select) {
   .kb-board select,
-  .kb-board select.kb-select,
+  .kb-board select.kb-select {
+    appearance: base-select;
+  }
+  /* Kept apart from the trigger rule: an engine that understands base-select
+   * but not the picker pseudo-element must not drop the whole selector list. */
   .kb-board select::picker(select) {
     appearance: base-select;
   }
@@ -506,7 +510,9 @@ body[data-page="kanban"] .kb-palette-item-active {
     color: var(--md-on-surface);
     font-size: 0.84rem;
   }
-  .kb-board select option:hover {
+  /* Keyboard navigation focuses the active option; highlight it like hover. */
+  .kb-board select option:hover,
+  .kb-board select option:focus {
     background: color-mix(in srgb, var(--md-primary) 14%, transparent);
   }
   .kb-board select option:checked {

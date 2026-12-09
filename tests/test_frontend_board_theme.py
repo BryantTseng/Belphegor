@@ -23,6 +23,7 @@ from provider_test_helpers import ROOT  # noqa: E402  (sys.path bootstrap)
 STAGE_TONE = ROOT / "frontend" / "src" / "stageTone.ts"
 BOARD_THEME = ROOT / "frontend" / "src" / "styles" / "board-theme.css"
 BOARD_CSS = ROOT / "frontend" / "src" / "styles" / "board.css"
+MATERIAL3 = ROOT / "frontend" / "src" / "styles" / "material3.css"
 BOARD_COLUMN = ROOT / "frontend" / "src" / "components" / "BoardColumn.tsx"
 LIST_VIEW = ROOT / "frontend" / "src" / "components" / "ListView.tsx"
 
@@ -474,14 +475,69 @@ class TestStageColoredColumns(unittest.TestCase):
         body = _rule_body(_read(BOARD_CSS), ".kb-column-head")
         self.assertIn("min-height:40px", body, "the column header keeps its 40px lane")
         self.assertIn(
-            "border-radius:11px 11px 0 0",
+            "border-radius:calc(var(--kb-column-radius) - 1px) "
+            "calc(var(--kb-column-radius) - 1px) 0 0",
             body,
-            "the header radius follows the 11px column frame",
+            "the header follows the frame radius minus the 1px parent border",
         )
         self.assertIn(
             "padding-right:52px",
             body,
             "the header reserves room for the pinned \"+\" button",
+        )
+
+    def test_column_radius_stays_derived_from_the_frame(self) -> None:
+        """The M3 frame used to be 16px while the header stayed at the base
+        12px frame's 11px corners, so the tint arc sat inside the border and
+        the corner read as a dark seam. The frame owns the radius and every
+        inner surface derives from it; literal radii must not creep back."""
+        frame = _rule_body(_read(BOARD_CSS), ".kb-column")
+        self.assertIn(
+            "--kb-column-radius:12px",
+            frame,
+            "board.css declares the base frame radius as one token",
+        )
+        self.assertIn(
+            "border-radius:var(--kb-column-radius)",
+            frame,
+            "the frame paints the token instead of a literal radius",
+        )
+        head = _rule_body(_read(BOARD_CSS), ".kb-column-head")
+        self.assertIn(
+            "calc(var(--kb-column-radius) - 1px)",
+            head,
+            "the header keeps deriving its top corners from the frame radius",
+        )
+        self.assertNotIn(
+            "border-radius:11px",
+            head,
+            "the header must not hardcode the old 11px corners",
+        )
+        self.assertNotIn(
+            "border-radius:16px",
+            head,
+            "the header must not hardcode the M3 frame's 16px corners",
+        )
+        theme_frame = _rule_body(_read(MATERIAL3), ".kb-board .kb-column")
+        self.assertIn(
+            "--kb-column-radius:16px",
+            theme_frame,
+            "material3.css may only retune the frame radius token",
+        )
+        self.assertIn(
+            "border-radius:var(--kb-column-radius)",
+            theme_frame,
+            "the M3 frame still paints the shared token",
+        )
+        self.assertNotIn(
+            "border-radius:16px",
+            theme_frame,
+            "the M3 frame must not paint a literal radius beside the token",
+        )
+        self.assertNotIn(
+            "border-radius:12px",
+            theme_frame,
+            "the M3 frame must not fork from the board.css base radius",
         )
 
     def test_header_controls_share_one_24px_row(self) -> None:
