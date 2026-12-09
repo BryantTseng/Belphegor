@@ -1,7 +1,9 @@
-/* Material 3 dark theme — "Urban slate" palette.
+/* Material 3 board skin (light + dark).
  * Palette source: #E9E6E7 light, #5E5653 dark warm gray, #6B7C98 blue,
  * #AB978C taupe, #7B7F8A slate. Critical status colors stay unchanged:
- * green (live/done), amber (needs), red (error).
+ * green (live/done), amber (needs), red (error). Every role token flips with
+ * :root[data-theme] in console.css; rules here consume them and avoid
+ * scheme-specific literals (the select chevron is the one data-URI exception).
  */
 
 /* Self-hosted Noto Sans (variable 100-900), split by unicode range like
@@ -249,12 +251,12 @@ body[data-page="kanban"] .pill.warn {
   color: var(--md-on-primary);
   border-radius: 20px;
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--md-shadow) 30%, transparent);
 }
 .kb-board .kb-new-card:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--md-primary) 88%, white);
+  background: color-mix(in srgb, var(--md-primary) 88%, var(--md-on-surface));
   border-color: transparent;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--md-shadow) 35%, transparent);
 }
 .kb-board .kb-filter-chips {
   border-top-color: var(--md-outline-variant);
@@ -299,16 +301,16 @@ body[data-page="kanban"] .pill.warn {
   border-radius: 12px;
   padding: 12px 13px 10px;
   box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.35),
-    0 3px 8px rgba(0, 0, 0, 0.22);
+    0 1px 2px color-mix(in srgb, var(--md-shadow) 35%, transparent),
+    0 3px 8px color-mix(in srgb, var(--md-shadow) 22%, transparent);
 }
 .kb-board .kb-card:hover:not(.kb-card-active):not(.kb-card-queued),
 .kb-board .kb-column[data-stage] .kb-card:hover:not(.kb-card-active):not(.kb-card-queued) {
   background: var(--md-surface-container-highest);
   border-color: var(--md-primary);
   box-shadow:
-    0 2px 4px rgba(0, 0, 0, 0.4),
-    0 6px 16px rgba(0, 0, 0, 0.3);
+    0 2px 4px color-mix(in srgb, var(--md-shadow) 40%, transparent),
+    0 6px 16px color-mix(in srgb, var(--md-shadow) 30%, transparent);
   transform: translateY(-1px);
 }
 .kb-board .kb-card-title,
@@ -328,14 +330,14 @@ body[data-page="kanban"] .pill.warn {
   border-color: color-mix(in srgb, var(--green) 78%, transparent);
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--green) 35%, transparent),
-    0 3px 10px rgba(0, 0, 0, 0.3);
+    0 3px 10px color-mix(in srgb, var(--md-shadow) 30%, transparent);
 }
 .kb-board .kb-card-queued {
   background: color-mix(in srgb, var(--yellow) 5%, var(--md-surface-container));
   border-color: color-mix(in srgb, var(--yellow) 70%, transparent);
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--yellow) 28%, transparent),
-    0 3px 10px rgba(0, 0, 0, 0.3);
+    0 3px 10px color-mix(in srgb, var(--md-shadow) 30%, transparent);
 }
 .kb-board .kb-empty {
   border: 1px dashed var(--md-outline-variant);
@@ -419,10 +421,23 @@ body[data-page="kanban"] .kb-palette-item-active {
     overflow: hidden;
     text-overflow: ellipsis;
     padding-right: 28px;
-    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%23cac4c0' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%236b6b6b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
     background-repeat: no-repeat;
     background-position: right 9px center;
     background-size: 9px 5px;
+  }
+  /* Chevron is a data-URI stroke, so it cannot consume a CSS custom property:
+   * swap the encoded color per scheme instead (light ink on light surfaces,
+   * light gray ink on the dark warm surface). */
+  :root[data-theme="dark"] .kb-board select,
+  :root[data-theme="dark"] .kb-board select.kb-select {
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%23cac4c0' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) .kb-board select,
+    :root:not([data-theme]) .kb-board select.kb-select {
+      background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%23cac4c0' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+    }
   }
   .kb-board select::picker-icon {
     display: none;
@@ -452,7 +467,7 @@ body[data-page="kanban"] .kb-palette-item-active {
     min-inline-size: anchor-size(self-inline);
     max-block-size: min(60vh, 420px);
     overflow: auto;
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 16px 40px color-mix(in srgb, var(--md-shadow) 55%, transparent);
     font-family: inherit;
     font-size: 0.84rem;
     color: var(--md-on-surface);

@@ -13,9 +13,8 @@ import urllib.parse
 from page_theme import (
     BODY_FONT,
     FONT_FACE_CSS,
-    PRIMARY_BG,
-    PRIMARY_BORDER,
-    theme_css,
+    THEME_COLOR,
+    theme_css_all,
 )
 from providers import Comment, Task
 from tools import load_access_tools
@@ -349,14 +348,13 @@ def _access_page_css() -> str:
 
     primary_button = (
         "font:inherit;font-size:.88rem;font-weight:500;padding:8px 14px;"
-        f"border:1px solid {PRIMARY_BORDER};border-radius:8px;background:{PRIMARY_BG};"
+        "border:1px solid var(--md-primary);border-radius:8px;background:var(--md-primary);"
         "color:var(--md-on-primary);cursor:pointer"
     )
     return (
         FONT_FACE_CSS
-        + ":root{" + theme_css(separator=" ") + "}"
-        f"body{{font:16px/1.5 {BODY_FONT};background:var(--bg);color:var(--text);"
-        "color-scheme:dark;"
+        + theme_css_all(indent="  ")
+        + f"body{{font:16px/1.5 {BODY_FONT};background:var(--bg);color:var(--text);"
         "display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;"
         "box-sizing:border-box}"
         "main{width:min(28rem,100%);padding:24px;background:var(--card);"
@@ -406,8 +404,9 @@ def access_page(
 <link rel="icon" href="/static/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="manifest" href="/static/site.webmanifest">
-<meta name="theme-color" content="#161211">
+<meta name="theme-color" content="{THEME_COLOR['light']}">
 <title>{html.escape(title)}</title>
+<script src="/static/theme.js"></script>
 <style>{_access_page_css()}</style>
 <main><h2>{html.escape(title)}</h2>{body}{form}</main>{script}"""
 

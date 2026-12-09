@@ -314,7 +314,30 @@ export const RUN_BADGE_COLORS: string[] = [
 ];
 
 /** Neutral color for subagents the backend could not attribute to a run. */
-const UNATTRIBUTED_COLOR = "#8b949e";
+const UNATTRIBUTED_COLOR_DARK = "#8b949e";
+const UNATTRIBUTED_COLOR_LIGHT = "#57606a";
+
+/**
+ * Scheme-aware neutral for the unattributed bucket. Mirrors the board scheme
+ * detection without importing utils, so this module stays node-test-safe.
+ */
+function unattributedColor(): string {
+  if (typeof document !== "undefined") {
+    const theme = document.documentElement?.dataset?.theme;
+    if (theme === "dark") return UNATTRIBUTED_COLOR_DARK;
+    if (theme === "light") return UNATTRIBUTED_COLOR_LIGHT;
+  }
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    try {
+      return window.matchMedia("(prefers-color-scheme: dark)").matches
+        ? UNATTRIBUTED_COLOR_DARK
+        : UNATTRIBUTED_COLOR_LIGHT;
+    } catch {
+      // Fall through to the dark default.
+    }
+  }
+  return UNATTRIBUTED_COLOR_DARK;
+}
 
 /** A run badge: one per run, plus an optional unattributed bucket. */
 export interface RunBadge {
@@ -399,7 +422,7 @@ function unattributedBadge(count: number): RunBadge {
   return {
     runId: "",
     short: "—",
-    color: UNATTRIBUTED_COLOR,
+    color: unattributedColor(),
     indexLabel: "",
     intent: "Unattributed",
     title: `Unattributed · ${subagentCountLabel(count)}`,

@@ -1,10 +1,11 @@
 /* ==========================================================================
-   Belphegor console - Material 3 "Urban slate" dark theme.
+   Belphegor console - Material 3 "Autumn luxe" theme (light + dark).
 
-   One primary accent (--md-primary, #a9bbd6) is shared by every console page.
-   The old GitHub-dark palette and the per-page rainbow accents are gone; the
-   React board ships its own bundle (console/static/kanban/assets/app.css) and
-   only shares these tokens.
+   One primary accent (--md-primary) is shared by every console page. Light is
+   the default; `:root[data-theme="dark"]` is set by /static/theme.js before the
+   first paint, and the prefers-color-scheme block below keeps the console
+   readable when JavaScript never runs. The React board ships its own bundle
+   (console/static/kanban/assets/app.css) but reads these same tokens.
    ========================================================================== */
 
 /* Self-hosted Noto Sans (variable 100-900), split by unicode range so latin-ext
@@ -32,6 +33,55 @@
 
 /* Legacy aliases first, then the M3 colour roles they resolve to. */
 :root {
+  color-scheme: light;
+  --bg: var(--md-surface);
+  --card: var(--md-surface-container-low);
+  --border: var(--md-outline-variant);
+  --text: var(--md-on-surface);
+  --muted: var(--md-on-surface-variant);
+  --accent: var(--md-primary);
+  --green: #17662F;
+  --yellow: #7A4F00;
+  --red: #B3261E;
+  --danger: #B3261E;
+  --input: var(--md-surface-container-high);
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --hover: color-mix(in srgb, var(--md-primary) 8%, transparent);
+  --md-primary: #8A5A22;
+  --md-on-primary: #FFF7EC;
+  --md-primary-container: #F0DCBE;
+  --md-on-primary-container: #2E2214;
+  --md-secondary: #7F7265;
+  --md-on-secondary: #FFF7EC;
+  --md-secondary-container: #E5DED4;
+  --md-on-secondary-container: #322D27;
+  --md-tertiary: #BF8440;
+  --md-on-tertiary: #241F19;
+  --md-tertiary-container: #F3D9B7;
+  --md-on-tertiary-container: #322D27;
+  --md-error: #B3261E;
+  --md-on-error: #FFFFFF;
+  --md-error-container: #F9DEDC;
+  --md-on-error-container: #410E0B;
+  --md-surface: #E2E1EB;
+  --md-surface-dim: #D5D4DF;
+  --md-surface-container-lowest: #F5F4F8;
+  --md-surface-container-low: #EBEAF1;
+  --md-surface-container: #E2E1EB;
+  --md-surface-container-high: #D8D7E2;
+  --md-surface-container-highest: #CECDD8;
+  --md-on-surface: #322D27;
+  --md-on-surface-variant: #5E564C;
+  --md-outline: #7F7265;
+  --md-outline-variant: #B4B3BF;
+  --md-inverse-surface: #322D27;
+  --md-inverse-on-surface: #E2E1EB;
+  --md-inverse-primary: #BF8440;
+  --md-scrim: #000000;
+  --md-shadow: #000000;
+}
+
+:root[data-theme="dark"] {
   color-scheme: dark;
   --bg: var(--md-surface);
   --card: var(--md-surface-container-low);
@@ -39,45 +89,98 @@
   --text: var(--md-on-surface);
   --muted: var(--md-on-surface-variant);
   --accent: var(--md-primary);
-  --green: #3fb950;
-  --yellow: #d29922;
-  --red: #f85149;
-  --danger: #f87171;
+  --green: #3FB950;
+  --yellow: #D29922;
+  --red: #FF7B72;
+  --danger: #FFB4AB;
   --input: var(--md-surface-container-high);
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
   --hover: color-mix(in srgb, var(--md-primary) 8%, transparent);
-  --md-primary: #a9bbd6;
-  --md-on-primary: #17273b;
-  --md-primary-container: #3a4c66;
-  --md-on-primary-container: #d6e3ff;
-  --md-secondary: #d8c3b5;
-  --md-on-secondary: #3c2e26;
-  --md-secondary-container: #54443b;
-  --md-on-secondary-container: #f4ded1;
-  --md-tertiary: #c3c7d1;
-  --md-on-tertiary: #2c3038;
-  --md-tertiary-container: #444851;
-  --md-on-tertiary-container: #e0e2ec;
-  --md-error: #ffb4ab;
+  --md-primary: #BF8440;
+  --md-on-primary: #241F19;
+  --md-primary-container: #5A3D17;
+  --md-on-primary-container: #F3D9B7;
+  --md-secondary: #AAAAAE;
+  --md-on-secondary: #241F19;
+  --md-secondary-container: #4A4540;
+  --md-on-secondary-container: #E2E1EB;
+  --md-tertiary: #E2E1EB;
+  --md-on-tertiary: #322D27;
+  --md-tertiary-container: #4A4540;
+  --md-on-tertiary-container: #E2E1EB;
+  --md-error: #FFB4AB;
   --md-on-error: #690005;
-  --md-error-container: #93000a;
-  --md-on-error-container: #ffdad6;
-  --md-surface: #161211;
-  --md-surface-dim: #100d0c;
-  --md-surface-container-lowest: #0e0b0a;
-  --md-surface-container-low: #1d1817;
-  --md-surface-container: #221d1c;
-  --md-surface-container-high: #2d2725;
-  --md-surface-container-highest: #38312f;
-  --md-on-surface: #e9e6e7;
-  --md-on-surface-variant: #cac4c0;
-  --md-outline: #948a85;
-  --md-outline-variant: #4c4542;
-  --md-inverse-surface: #e9e6e7;
-  --md-inverse-on-surface: #322d2b;
-  --md-inverse-primary: #4f607c;
+  --md-error-container: #93000A;
+  --md-on-error-container: #FFDAD6;
+  --md-surface: #241F1B;
+  --md-surface-dim: #1C1814;
+  --md-surface-container-lowest: #17130F;
+  --md-surface-container-low: #322D27;
+  --md-surface-container: #3A342D;
+  --md-surface-container-high: #443D35;
+  --md-surface-container-highest: #4F473E;
+  --md-on-surface: #E2E1EB;
+  --md-on-surface-variant: #AAAAAE;
+  --md-outline: #7F7265;
+  --md-outline-variant: #4F473E;
+  --md-inverse-surface: #E2E1EB;
+  --md-inverse-on-surface: #322D27;
+  --md-inverse-primary: #8A5A22;
   --md-scrim: #000000;
   --md-shadow: #000000;
+}
+
+/* No-JS fallback: honour the OS preference until theme.js stamps data-theme.
+   The declarations are intentionally repeated rather than aliased. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --bg: var(--md-surface);
+    --card: var(--md-surface-container-low);
+    --border: var(--md-outline-variant);
+    --text: var(--md-on-surface);
+    --muted: var(--md-on-surface-variant);
+    --accent: var(--md-primary);
+    --green: #3FB950;
+    --yellow: #D29922;
+    --red: #FF7B72;
+    --danger: #FFB4AB;
+    --input: var(--md-surface-container-high);
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --hover: color-mix(in srgb, var(--md-primary) 8%, transparent);
+    --md-primary: #BF8440;
+    --md-on-primary: #241F19;
+    --md-primary-container: #5A3D17;
+    --md-on-primary-container: #F3D9B7;
+    --md-secondary: #AAAAAE;
+    --md-on-secondary: #241F19;
+    --md-secondary-container: #4A4540;
+    --md-on-secondary-container: #E2E1EB;
+    --md-tertiary: #E2E1EB;
+    --md-on-tertiary: #322D27;
+    --md-tertiary-container: #4A4540;
+    --md-on-tertiary-container: #E2E1EB;
+    --md-error: #FFB4AB;
+    --md-on-error: #690005;
+    --md-error-container: #93000A;
+    --md-on-error-container: #FFDAD6;
+    --md-surface: #241F1B;
+    --md-surface-dim: #1C1814;
+    --md-surface-container-lowest: #17130F;
+    --md-surface-container-low: #322D27;
+    --md-surface-container: #3A342D;
+    --md-surface-container-high: #443D35;
+    --md-surface-container-highest: #4F473E;
+    --md-on-surface: #E2E1EB;
+    --md-on-surface-variant: #AAAAAE;
+    --md-outline: #7F7265;
+    --md-outline-variant: #4F473E;
+    --md-inverse-surface: #E2E1EB;
+    --md-inverse-on-surface: #322D27;
+    --md-inverse-primary: #8A5A22;
+    --md-scrim: #000000;
+    --md-shadow: #000000;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -148,13 +251,13 @@ button:hover {
   background: var(--hover);
 }
 button.primary {
-  background: #a9bbd6; /* = PRIMARY_BG */
-  border-color: #a9bbd6; /* = PRIMARY_BORDER */
+  background: var(--md-primary);
+  border-color: var(--md-primary);
   color: var(--md-on-primary);
 }
 button.primary:hover {
-  background: color-mix(in srgb, var(--md-primary) 88%, white);
-  border-color: color-mix(in srgb, var(--md-primary) 88%, white);
+  background: color-mix(in srgb, var(--md-primary) 88%, var(--md-on-primary));
+  border-color: color-mix(in srgb, var(--md-primary) 88%, var(--md-on-primary));
 }
 button.danger {
   background: color-mix(in srgb, var(--md-error-container) 45%, transparent);
@@ -173,7 +276,7 @@ button.mini { padding: 5px 10px; font-size: 0.78rem; }
   border: 1px solid var(--md-outline-variant);
   border-radius: 16px;
   padding: 16px 20px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--md-shadow) 28%, transparent);
 }
 .card h2 { margin: 0 0 12px; font-size: 1rem; color: var(--text); }
 .stat-label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
@@ -211,7 +314,7 @@ input[type="checkbox"] {
 .prices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .price-tag {
   font-size: 0.74rem; padding: 2px 8px; border-radius: 8px;
-  background: #2d2725; /* = CONTROL_BG (--md-surface-container-high) */
+  background: var(--md-surface-container-high);
   border: 1px solid var(--md-outline-variant); color: var(--muted);
   font-family: var(--mono);
 }
@@ -229,7 +332,7 @@ input[type="checkbox"] {
   max-height: 260px; overflow-y: auto;
   background: var(--md-surface-container);
   border: 1px solid var(--md-outline-variant); border-radius: 12px; padding: 4px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--md-shadow) 45%, transparent);
 }
 .combo-list.hidden { display: none; }
 .combo-option {
@@ -252,7 +355,7 @@ input[type="checkbox"] {
   border-left: 3px solid var(--md-primary);
   border-radius: 12px;
   padding: 10px 14px; font-size: 0.85rem; color: var(--green); max-width: 420px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--md-shadow) 45%, transparent);
 }
 #toast-float.err { color: var(--red); border-left-color: var(--md-error); }
 
@@ -270,6 +373,31 @@ input[type="checkbox"] {
   color: var(--md-on-secondary-container);
   background: var(--md-secondary-container);
   border-color: transparent;
+}
+
+/* Theme toggle: 32px icon button in the header; sun in light, moon in dark. */
+.theme-toggle {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; width: 32px; height: 32px; padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.theme-toggle:hover {
+  background: var(--hover);
+  border-color: var(--md-primary);
+}
+.theme-toggle svg {
+  display: block; width: 18px; height: 18px;
+}
+.theme-toggle .icon-moon { display: none; }
+:root[data-theme="dark"] .theme-toggle .icon-sun { display: none; }
+:root[data-theme="dark"] .theme-toggle .icon-moon { display: block; }
+/* Before theme.js runs (or without JS) follow the OS preference. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .theme-toggle .icon-sun { display: none; }
+  :root:not([data-theme]) .theme-toggle .icon-moon { display: block; }
 }
 
 .logs-layout { display: grid; grid-template-columns: 280px 1fr; gap: 14px; }
@@ -516,7 +644,7 @@ body[data-page="kanban"] #subtitle {
 }
 .card:hover {
   border-color: color-mix(in srgb, var(--md-primary) 42%, var(--md-outline-variant));
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--md-shadow) 35%, transparent);
 }
 
 /* Stat values carry the single accent; labels stay quiet. */

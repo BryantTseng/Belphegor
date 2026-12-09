@@ -901,9 +901,33 @@ const HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
  */
 const BARE_HEX_RE = /^(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
-const CARD_BG: readonly [number, number, number] = [0x16, 0x1b, 0x22];
+export const CARD_BG_LIGHT: readonly [number, number, number] = [0xe2, 0xe1, 0xeb];
+export const CARD_BG_DARK: readonly [number, number, number] = [0x32, 0x2d, 0x27];
+/** @deprecated Use CARD_BG_LIGHT / CARD_BG_DARK (kept for older callers). */
+export const CARD_BG = CARD_BG_DARK;
 const LABEL_TINT_ALPHA = 0.28;
 const MIN_CONTRAST = 4.5;
+
+export type ColorScheme = "light" | "dark";
+
+/**
+ * Active board color scheme. An explicit `data-theme` on <html> wins, then the
+ * OS preference, then dark (the historical default and the SSR/node default).
+ */
+export function currentScheme(): ColorScheme {
+  if (typeof document !== "undefined") {
+    const theme = document.documentElement?.dataset?.theme;
+    if (theme === "light" || theme === "dark") return theme;
+  }
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    try {
+      return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    } catch {
+      // Fall through to the historical default when matchMedia is unusable.
+    }
+  }
+  return "dark";
+}
 
 function normalizeHex(value: string): string | null {
   if (!HEX_RE.test(value)) return null;
@@ -962,12 +986,16 @@ function contrastRatio(
   return (hi + 0.05) / (lo + 0.05);
 }
 
-/** The visible chip background: 28% label hex over the dark card surface. */
-function tintedBackground(rgb: readonly [number, number, number]): [number, number, number] {
+/** The visible chip background: 28% label hex over the active card surface. */
+function tintedBackground(
+  rgb: readonly [number, number, number],
+  scheme: ColorScheme,
+): [number, number, number] {
+  const card = scheme === "light" ? CARD_BG_LIGHT : CARD_BG_DARK;
   return [
-    LABEL_TINT_ALPHA * rgb[0] + (1 - LABEL_TINT_ALPHA) * CARD_BG[0],
-    LABEL_TINT_ALPHA * rgb[1] + (1 - LABEL_TINT_ALPHA) * CARD_BG[1],
-    LABEL_TINT_ALPHA * rgb[2] + (1 - LABEL_TINT_ALPHA) * CARD_BG[2],
+    LABEL_TINT_ALPHA * rgb[0] + (1 - LABEL_TINT_ALPHA) * card[0],
+    LABEL_TINT_ALPHA * rgb[1] + (1 - LABEL_TINT_ALPHA) * card[1],
+    LABEL_TINT_ALPHA * rgb[2] + (1 - LABEL_TINT_ALPHA) * card[2],
   ];
 }
 
@@ -977,30 +1005,39 @@ function rgbToHex([r, g, b]: readonly [number, number, number]): string {
   return `#${channel(r)}${channel(g)}${channel(b)}`;
 }
 
-/** Start at the label hex and lighten toward white until text hits WCAG AA. */
+/**
+ * Walk the label ink toward the scheme's contrast pole (white on dark cards,
+ * black on light cards) until it clears WCAG AA. Same 4.5:1 loop and step size
+ * as before; only the direction of travel depends on the card surface.
+ */
 function readableInk(
   base: readonly [number, number, number],
   background: readonly [number, number, number],
+  scheme: ColorScheme,
 ): string {
+  const target = scheme === "light" ? 0 : 255;
   for (let step = 0; step <= 50; step += 1) {
     const t = Math.min(1, step * 0.02);
     const ink: [number, number, number] = [
-      Math.round(base[0] + (255 - base[0]) * t),
-      Math.round(base[1] + (255 - base[1]) * t),
-      Math.round(base[2] + (255 - base[2]) * t),
+      Math.round(base[0] + (target - base[0]) * t),
+      Math.round(base[1] + (target - base[1]) * t),
+      Math.round(base[2] + (target - base[2]) * t),
     ];
     if (contrastRatio(ink, background) >= MIN_CONTRAST) return rgbToHex(ink);
   }
-  return "#ffffff";
+  return scheme === "light" ? "#000000" : "#ffffff";
 }
 
 /** Build a label chip style from an API color without trusting arbitrary CSS. */
-export function labelStyle(color: string | null | undefined): CSSProperties {
+export function labelStyle(
+  color: string | null | undefined,
+  scheme: ColorScheme = currentScheme(),
+): CSSProperties {
   const hex = labelColorHex(color);
   if (!hex) return {};
   const base = hexToRgb(hex);
-  const background = tintedBackground(base);
-  const ink = readableInk(base, background);
+  const background = tintedBackground(base, scheme);
+  const ink = readableInk(base, background, scheme);
   return {
     borderColor: hex,
     backgroundColor: `${hex}47`,

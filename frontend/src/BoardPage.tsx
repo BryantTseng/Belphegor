@@ -59,7 +59,7 @@ import type { DropPreview } from "./dragMove";
 import { boardCollisionDetection } from "./dragCollision";
 import { isSyntheticLabel, selectableLabels } from "./labels";
 import type { SelectedLabelPayload } from "./labels";
-import { useBoardPan, useHashCardId, useNeedActionAlert } from "./hooks";
+import { useBoardPan, useColorScheme, useHashCardId, useNeedActionAlert } from "./hooks";
 import { playNeedActionChime } from "./sound";
 import {
   buildNeedsByBoard,
@@ -136,6 +136,8 @@ function LoadingColumns({ count, lines }: { count: number; lines: number }) {
 
 export function BoardPage() {
   const queryClient = useQueryClient();
+  // Subscribe to theme toggles so inline label-chip colors recompute.
+  useColorScheme();
   const hashCardId = useHashCardId();
   const { onPointerDown: onBoardPointerDown, panning } = useBoardPan();
   const [boardId, setBoardId] = useState<string | null>(() => readBoardPref());

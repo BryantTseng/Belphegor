@@ -139,6 +139,28 @@
     });
   }
 
+  // Header theme toggle: reflects the applied theme in aria-pressed/label.
+  function syncThemeToggle() {
+    const btn = document.getElementById("theme-toggle");
+    if (!btn) return;
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    btn.setAttribute("aria-pressed", isDark ? "true" : "false");
+    btn.setAttribute(
+      "aria-label",
+      isDark ? "Switch to light theme" : "Switch to dark theme"
+    );
+  }
+
+  function initThemeToggle() {
+    const btn = document.getElementById("theme-toggle");
+    const theme = window.belphegorTheme;
+    if (btn && theme && typeof theme.toggle === "function") {
+      btn.addEventListener("click", function () { theme.toggle(); });
+    }
+    window.addEventListener("belphegor:theme", syncThemeToggle);
+    syncThemeToggle();
+  }
+
   window.Console = {
     fmtDur: fmtDur,
     fmtBytes: fmtBytes,
@@ -156,6 +178,7 @@
 
   document.addEventListener("DOMContentLoaded", function () {
     markActiveNav();
+    initThemeToggle();
     refreshStatus();
     setInterval(refreshStatus, 5000);
   });
