@@ -854,6 +854,9 @@ body[data-page="kanban"] #version-pill {
   position: relative;
   cursor: default;
   line-height: 1.35;
+  /* The whole card is a dnd-kit drag activator, so keep touch gestures with the
+   * card instead of letting the browser scroll; the drag handle already does this. */
+  touch-action: none;
 }
 .kb-card-head {
   display: grid;

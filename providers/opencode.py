@@ -101,6 +101,17 @@ AUDIT_PERMISSION_CONFIG = json.dumps(
 )
 
 
+#: Reviewer permissions: read-only tools only, same canonical dict shape as the
+#: auditor baseline (a list-style ``permissions`` key is not honoured reliably).
+REVIEWER_PERMISSION = {
+    "*": "deny",
+    "read": "allow",
+    "glob": "allow",
+    "grep": "allow",
+    "list": "allow",
+}
+
+
 _PERMISSION_PROMPT_RE = re.compile(
     r"Cancelled a request for input this run cannot answer:\s*(.+)",
     re.IGNORECASE,
@@ -318,12 +329,11 @@ class OpenCodeAgent(AgentProvider):
         reviewer: dict = {
             "description": "Independent read-only reviewer for diffs and test results",
             "mode": "subagent",
-            "permissions": [
-                {"action": "*", "resource": "*", "effect": "deny"},
-                {"action": "read", "resource": "*", "effect": "allow"},
-                {"action": "glob", "resource": "*", "effect": "allow"},
-                {"action": "grep", "resource": "*", "effect": "allow"},
-            ],
+            # Shared prompt: read-only, never runs commands, judges the diff plus
+            # the verification receipt only. skills_pack has no provider imports,
+            # so reusing the constant here cannot create a circular import.
+            "prompt": skills_pack.REVIEWER_INSTRUCTIONS.strip(),
+            "permission": dict(REVIEWER_PERMISSION),
         }
         if self.reviewer_model:
             reviewer["model"] = self.reviewer_model
