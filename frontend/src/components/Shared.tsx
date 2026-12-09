@@ -134,6 +134,17 @@ export function SafeHtml({ html, text }: { html?: string | null; text?: string |
   return <div className="kb-muted">No description.</div>;
 }
 
-export function StatusDot({ tone }: { tone: "live" | "queued" | "ok" | "error" | "idle" }) {
+/** Tones a status dot can render; the CSS defines one static color per tone. */
+export type StatusTone =
+  | "live"
+  | "queued"
+  | "ok"
+  | "error"
+  | "idle"
+  | "needs"
+  | "cancelled"
+  | "stalled";
+
+export function StatusDot({ tone }: { tone: StatusTone }) {
   return <span className={`kb-dot kb-dot-${tone}`} aria-hidden="true" />;
 }

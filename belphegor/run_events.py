@@ -36,6 +36,10 @@ from typing import Any
 log = logging.getLogger("bridge.run_events")
 
 MAX_META_RUNS = 50
+# A still-unfinished run whose start is older than ``RUN_TIMEOUT + grace`` can
+# no longer be live (same bound as ``belphegor/liveness.py``).
+STALE_GRACE_SECONDS = 300.0
+_DEFAULT_RUN_TIMEOUT = 3600.0
 _SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _LOCK = threading.RLock()
 _SEQ_CACHE: dict[str, int] = {}
@@ -111,6 +115,26 @@ def _state_root() -> Path:
 
 def _runs_root() -> Path:
     return _state_root() / "runs"
+
+
+def _run_timeout() -> float:
+    """Return ``runtime.RUN_TIMEOUT`` defensively (no hard import cycle)."""
+    try:
+        from belphegor import runtime
+
+        return float(runtime.RUN_TIMEOUT)
+    except Exception:  # noqa: BLE001 - journal summaries work without config
+        return _DEFAULT_RUN_TIMEOUT
+
+
+def _is_stale(started_ts: Any, now: float | None = None) -> bool:
+    """True when an unfinished run started too long ago to still be live."""
+    try:
+        started = float(started_ts)
+    except (TypeError, ValueError):
+        return False
+    moment = time.time() if now is None else now
+    return started < moment - (_run_timeout() + STALE_GRACE_SECONDS)
 
 
 def _slug(value: Any, default: str = "run") -> str:
@@ -489,6 +513,9 @@ def _summaries_from_events(events: list[dict]) -> dict[str, dict]:
                 "trigger": event.get("trigger"),
                 "comment_id": event.get("comment_id"),
                 "summary": None,
+                "interrupted": False,
+                "interrupt_reason": None,
+                "stalled": False,
                 "event_count": 0,
             }
         if summary is None:
@@ -511,9 +538,19 @@ def _summaries_from_events(events: list[dict]) -> dict[str, dict]:
                 "trigger": None,
                 "comment_id": None,
                 "summary": None,
+                "interrupted": False,
+                "interrupt_reason": None,
+                "stalled": False,
                 "event_count": 0,
             }
         summary["event_count"] = int(summary.get("event_count") or 0) + 1
+        if kind == "run.interrupt":
+            # User interrupts are recorded in the run's own journal: "steer"
+            # resumes with a follow-up turn, "stop" ends the card's activity.
+            summary["interrupted"] = True
+            reason = str(event.get("reason") or "").strip()
+            if reason:
+                summary["interrupt_reason"] = reason
         if kind == "run.finished":
             summary["status"] = str(event.get("status") or "unknown")
             summary["model"] = event.get("model") or summary.get("model")
@@ -523,6 +560,12 @@ def _summaries_from_events(events: list[dict]) -> dict[str, dict]:
             ended = event.get("ended_at") or event.get("ts")
             summary["ended_at"] = _iso(ended)
             summary["ended_ts"] = ended
+    now = time.time()
+    for summary in runs.values():
+        if summary.get("ended_ts") is not None or summary.get("ended_at") is not None:
+            summary["stalled"] = False
+        else:
+            summary["stalled"] = _is_stale(summary.get("started_ts"), now)
     return runs
 
 

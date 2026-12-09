@@ -124,14 +124,20 @@ def _worker(task_id: str, q: queue.Queue) -> None:
                     return
 
 
+def _ensure_queue_locked(task_id: str) -> queue.Queue:
+    """Return the card's queue, starting its worker; caller must hold ``_qlock``."""
+    q = _queues.get(task_id)
+    if q is None:
+        q = _queues[task_id] = queue.Queue()
+        threading.Thread(target=_worker, args=(task_id, q), daemon=True).start()
+    return q
+
+
 def enqueue(task_id: str) -> None:
     if runtime.SHUTDOWN.is_set():
         return
     with _qlock:
-        q = _queues.get(task_id)
-        if q is None:
-            q = _queues[task_id] = queue.Queue()
-            threading.Thread(target=_worker, args=(task_id, q), daemon=True).start()
+        q = _ensure_queue_locked(task_id)
         if q.empty():
             q.put(True)
 
@@ -149,10 +155,28 @@ def enqueue_now(task_id: str) -> None:
     if runtime.SHUTDOWN.is_set():
         return
     with _qlock:
-        q = _queues.get(task_id)
-        if q is None:
-            q = _queues[task_id] = queue.Queue()
-            threading.Thread(target=_worker, args=(task_id, q), daemon=True).start()
+        q = _ensure_queue_locked(task_id)
+        q.put(True)
+
+
+def enqueue_once_now(task_id: str) -> None:
+    """Force exactly one follow-up run, dropping any pending unclaimed run.
+
+    Used by an Interrupt & send: the new turn already carries the user's latest
+    message, so a run that was queued before the click is subsumed by it and
+    leaving it behind would only start a redundant second turn. Draining and
+    enqueueing under one lock keeps rapid repeat interrupts from stacking N
+    forced runs. Only items the worker has not claimed yet are discarded.
+    """
+    if runtime.SHUTDOWN.is_set():
+        return
+    with _qlock:
+        q = _ensure_queue_locked(task_id)
+        while True:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                break
         q.put(True)
 
 

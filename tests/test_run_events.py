@@ -8,6 +8,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -224,6 +225,53 @@ class TestRunEvents(unittest.TestCase):
         self.assertEqual(run_events.read_events("missing/run"), [])
         self.assertEqual(run_events.list_runs("missing"), [])
         self.assertFalse(run_events.append("missing/run", "x"))
+
+    # ---- interrupt and staleness markers ---------------------------------
+
+    def test_interrupt_event_marks_the_run_summary(self):
+        run_id = run_events.start_run("card-int", "ses_i", "opencode")
+        run_events.append(run_id, "run.interrupt", reason="steer")
+        # Unrelated events must not touch the interrupt markers.
+        run_events.append(run_id, "step", text="hello")
+        run_events.finish_run(run_id, "NEEDS_INPUT")
+        run = run_events.list_runs("card-int")[0]
+        self.assertTrue(run["interrupted"])
+        self.assertEqual(run["interrupt_reason"], "steer")
+        self.assertFalse(run["stalled"])
+        self.assertEqual(run["status"], "NEEDS_INPUT")
+        # Interrupts never renumber runs.
+        self.assertEqual(run["index"], 1)
+        self.assertEqual(run["total"], 1)
+
+    def test_stop_interrupt_reason_is_preserved(self):
+        run_id = run_events.start_run("card-stop", "ses_s", "opencode")
+        run_events.append(run_id, "run.interrupt", reason="stop")
+        run = run_events.list_runs("card-stop")[0]
+        self.assertTrue(run["interrupted"])
+        self.assertEqual(run["interrupt_reason"], "stop")
+
+    def test_runs_without_an_interrupt_are_not_marked(self):
+        run_id = run_events.start_run("card-quiet", "ses_q", "opencode")
+        run_events.finish_run(run_id, "DONE")
+        run = run_events.list_runs("card-quiet")[0]
+        self.assertFalse(run["interrupted"])
+        self.assertIsNone(run["interrupt_reason"])
+
+    def test_unfinished_stale_run_is_marked_stalled(self):
+        old = time.time() - (run_events._run_timeout() + run_events.STALE_GRACE_SECONDS + 60)
+        with mock.patch.object(run_events.time, "time", return_value=old):
+            run_id = run_events.start_run("card-stale", "ses_s", "opencode")
+        run = run_events.list_runs("card-stale")[0]
+        self.assertTrue(run["stalled"])
+        # The recorded status is left untouched; ``stalled`` carries liveness.
+        self.assertEqual(run["status"], "running")
+        self.assertIsNone(run["ended_ts"])
+        run_events.finish_run(run_id, "interrupted")
+        self.assertFalse(run_events.list_runs("card-stale")[0]["stalled"])
+
+    def test_recent_unfinished_run_is_not_stalled(self):
+        run_events.start_run("card-fresh", "ses_f", "opencode")
+        self.assertFalse(run_events.list_runs("card-fresh")[0]["stalled"])
 
     # ---- has_approved_plan ----------------------------------------------
 

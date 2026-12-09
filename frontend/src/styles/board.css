@@ -1464,6 +1464,18 @@ body[data-page="kanban"] #version-pill {
 .kb-dot-queued {
   background: var(--yellow);
 }
+/* Non-live terminal states. All static so a finished/interrupted run can never
+ * be mistaken for the pulsing green live dot (only `.kb-dot-live` animates). */
+.kb-dot-needs {
+  background: var(--yellow);
+}
+.kb-dot-cancelled {
+  background: var(--muted);
+}
+.kb-dot-stalled {
+  background: var(--yellow);
+  opacity: 0.6;
+}
 .kb-spinner {
   width: 12px;
   height: 12px;

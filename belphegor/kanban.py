@@ -831,9 +831,15 @@ def interrupt(card_id: str, text: str | None = None) -> dict[str, Any]:
     runtime steer inbox, and one run is forced: a live turn is cancelled and
     its processes are killed (``delivery="interrupted"``) so the forced turn
     picks the steer up, while an idle/queued card just gets the new run
-    (``delivery="queued"``). Without ``text`` the run is only stopped
-    (``delivery="stopped"``) and :class:`NoLiveRun` is raised when there is
-    nothing to stop.
+    (``delivery="queued"``). A turn counts as live when the run journal says so
+    or while the worker holds a claimed item, the run owns a slot, or tagged
+    processes are still registered; journal-only liveness with nothing left to
+    signal is reported as ``queued`` instead of a kill nobody performed. An
+    audit is never interrupted or killed (it runs inside the jobs worker, but
+    its processes are not tagged per card and it ignores the cancel flag), so
+    with ``text`` it only queues for after the audit. Without ``text`` the run
+    is only stopped (``delivery="stopped"``) and :class:`NoLiveRun` is raised
+    when there is nothing to stop.
     """
     cid = str(card_id or "").strip()
     if not _ID_RE.fullmatch(cid):
@@ -857,9 +863,19 @@ def interrupt(card_id: str, text: str | None = None) -> dict[str, Any]:
     if len(body) > _STEER_TEXT_LIMIT:
         raise ValueError("text is too long")
 
-    # Read liveness *before* forcing the run: the forced worker can acquire a
-    # slot immediately, and killing that fresh turn would only delay the steer.
-    was_live = kind is not None and kind != "audit"
+    # Read every liveness signal *before* forcing the run: the forced worker can
+    # acquire a slot immediately, and killing that fresh turn would only delay
+    # the steer. The journal lags behind reality, so a card also counts as live
+    # while the worker holds a claimed item it has not slotted yet, while the
+    # run still owns a slot, or while tagged processes are still registered.
+    # An audit runs inside the same worker (so it is claimed and occupies a
+    # slot) but it cannot be cancelled or killed, so it never counts as live.
+    in_audit = kind == "audit"
+    journal_live = kind is not None and not in_audit
+    claimed = jobs.has_claimed(cid) and not in_audit
+    active = cid in runtime.active_jobs() and not in_audit
+    has_procs = runtime.has_procs(cid) and not in_audit
+    was_live = journal_live or claimed or active or has_procs
 
     _require("post_user_comment")(cid, body)
     invalidate()
@@ -867,15 +883,28 @@ def interrupt(card_id: str, text: str | None = None) -> dict[str, Any]:
     runtime.queue_steer(cid, comment_id, body)
 
     # Stop the old turn *before* queueing the follow-up: the worker may already
-    # be idle-exiting, and a kill that ran after `enqueue_now` could hit the new
+    # be idle-exiting, and a kill that ran after the enqueue could hit the new
     # turn's process instead of the one the user interrupted.
+    signalled = 0
     if was_live:
         runtime.cancel_card(cid, reason="steer")
-        runtime.kill_card_procs(cid)
-    jobs.enqueue_now(cid)
+        killed = runtime.kill_card_procs(cid)
+        signalled = killed if isinstance(killed, int) else 0
+    # Only a process we actually signalled, or a claimed/active turn we just
+    # marked for cancellation, is an interrupt. Journal-only liveness with
+    # nothing left to signal is a stale entry: report a queued run instead of
+    # pretending something was killed, and drop the flag so the follow-up turn
+    # is not aborted by a cancellation nobody consumed. An audit never reports
+    # an interrupt: its message simply queues until the audit finishes.
+    interrupted = not in_audit and (bool(signalled) or claimed or active)
+    if was_live and not interrupted:
+        runtime.clear_cancel(cid)
+    # An Interrupt & send subsumes any run that was already queued: the forced
+    # turn carries this message, and N rapid clicks must leave exactly one item.
+    jobs.enqueue_once_now(cid)
     return {
         "card_id": cid,
-        "delivery": "interrupted" if was_live else "queued",
+        "delivery": "interrupted" if interrupted else "queued",
         "comment_id": comment_id,
     }
 
