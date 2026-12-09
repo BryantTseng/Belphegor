@@ -1029,6 +1029,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/kanban/move",
             "/api/kanban/audit",
             "/api/kanban/comments",
+            "/api/kanban/interrupt",
             "/api/kanban/stop",
         ):
             if self._cross_origin_write():
@@ -1129,13 +1130,25 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("card_id and text are required")
                     result = kanban.comment(card_id, text)
                 else:
+                    # ``/api/kanban/interrupt`` and the legacy stop endpoint
+                    # share one service call: text steers a fresh run, no text
+                    # stops the run (or the queued item) for good.
                     card_id = str(data.get("card_id") or "").strip()
                     if not card_id:
                         raise ValueError("card_id is required")
-                    stop_run = getattr(kanban, "stop_run", None)
-                    if stop_run is None:
-                        raise ValueError("stop_run is not supported by this board")
-                    result = stop_run(card_id)
+                    text = data.get("text")
+                    if text is not None and not isinstance(text, str):
+                        raise ValueError("text must be a string")
+                    if path == "/api/kanban/stop":
+                        # A stop route never steers: ignore any supplied text.
+                        text = None
+                    try:
+                        result = kanban.interrupt(card_id, text)
+                    except kanban.NoLiveRun as exc:
+                        return self._send_json(
+                            409,
+                            {"error": str(exc) or "no live run for this card"},
+                        )
                 payload = {"ok": True}
                 if path == "/api/kanban/cards" and isinstance(result, dict):
                     payload["card"] = result

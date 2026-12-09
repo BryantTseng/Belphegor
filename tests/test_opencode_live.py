@@ -279,6 +279,84 @@ class TestSseStream(unittest.TestCase):
         self.assertEqual(len(stream.sessions), 400)  # callers get an independent copy
 
 
+class TestLiveServerCardRegistration(unittest.TestCase):
+    """The private server must be killable together with the card's turn."""
+
+    def test_private_server_is_registered_under_the_card_id(self):
+        from providers.common import ProcRegistry
+
+        class FakeProc:
+            pid = 4242
+
+            def poll(self):
+                return None
+
+        class FakeServer:
+            def __init__(self, *args, **kwargs):
+                self.proc = FakeProc()
+                self.url = "http://127.0.0.1:45678"
+                self.password = "pw"
+                self.env = {"PATH": "/bin"}
+                self.stopped = False
+
+            def start(self):
+                return True
+
+            def stop(self):
+                self.stopped = True
+
+        class FakeStream:
+            sessions = ()
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def start(self):
+                pass
+
+            def track(self, session_id):
+                pass
+
+            def stop(self):
+                pass
+
+        agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+        registry = ProcRegistry()
+        seen: dict = {}
+
+        def fake_streaming(**kwargs):
+            # The live server is registered while the run process is running.
+            seen["registered"] = registry.has_card("card-1")
+            seen["container"] = next(iter(registry._procs.values()))[2]
+            return AgentResult(text="done", session_id="ses_1", is_error=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch("providers.opencode.OpenCodeLiveServer", FakeServer),
+                mock.patch("providers.opencode.OpenCodeLiveStream", FakeStream),
+                mock.patch.object(agent, "_run_streaming", side_effect=fake_streaming),
+            ):
+                agent.run_task(
+                    task=Task(id="card-1", title="Card"),
+                    session_id=None,
+                    prompt="hi",
+                    system_instructions="sys",
+                    resume=False,
+                    cwd=Path(tmp),
+                    env_extra={},
+                    on_progress=None,
+                    on_session_id=None,
+                    log_dir=Path(tmp),
+                    timeout=30,
+                    procs=registry,
+                    cancelled=lambda: False,
+                )
+
+        self.assertTrue(seen["registered"], "live server was not tagged with the card id")
+        self.assertIsNone(seen["container"], "live server must not be treated as a container")
+        # The per-run registration is dropped again when the turn ends.
+        self.assertFalse(registry.has_card("card-1"))
+
 class TestServerLifecycle(unittest.TestCase):
     def test_start_spawns_loopback_server_with_password(self):
         captured: dict = {}

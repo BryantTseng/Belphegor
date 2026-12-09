@@ -319,7 +319,9 @@ class AgyAgent(AgentProvider):
         if session_id and log_dir:
             open_log(session_id)
 
-        with stream_process(cmd, cwd=cwd, env=env, timeout=timeout, procs=procs) as sp:
+        with stream_process(
+            cmd, cwd=cwd, env=env, timeout=timeout, procs=procs, card_id=card_id
+        ) as sp:
             p, err, timed_out = sp.proc, sp.stderr, sp.timed_out
 
             started = time.time()
@@ -623,6 +625,7 @@ class AgyAgent(AgentProvider):
         on_subtask: Callable[[str, str, bool], None] | None = None,
         model_override: str | None = None,
         phase: str | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> AgentResult:
         # `phase` only affects prompt pre-loading; `.agents/skills` always holds
         # every core skill because agy loads them from disk.
@@ -668,6 +671,12 @@ class AgyAgent(AgentProvider):
         res: AgentResult | None = None
         try:
             for idx, effective_model in enumerate(model_candidates):
+                if idx and cancelled is not None and cancelled():
+                    # A stop landed between model-fallback attempts: return the
+                    # failed attempt instead of spawning another agent process.
+                    log.info("task %s: stop observed; skipping the model fallback", task.id)
+                    assert res is not None
+                    return res
                 cmd = list(base_cmd)
                 if effective_model:
                     cmd += ["--model", effective_model]

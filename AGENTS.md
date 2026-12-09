@@ -48,6 +48,35 @@ The card drawer opens saved agent reports in a native left slide-over panel back
 `/api/kanban/report`, and report links inside comments open that panel instead of navigating
 away.
 
+### Stopping or Interrupting a Running Card
+
+The card drawer exposes two run controls while a run/plan turn is actually live (a queued card has
+nothing to stop yet, and audits are excluded): the header **⏹ Stop** button and, in the comment
+composer, the primary **⏹ Interrupt & send** action next to a secondary **Comment** (which posts
+without taking over the turn). Both go through `POST /api/kanban/interrupt` (`{card_id, text?}`);
+the legacy `POST /api/kanban/stop` delegates to the same `kanban.interrupt(card_id, text=None)`
+service call and always ignores any supplied `text`. `text` steers a fresh turn, no `text` is a
+plain stop, and `409` means nothing was live (an audit can never be interrupted: the bridge
+answers `an audit cannot be interrupted` and a message posted during one only queues).
+
+* **Interrupt + resume with a message** (`delivery: "interrupted"`): the bridge posts the
+  message as a user comment, queues it in the runtime steer inbox, cancels the current turn,
+  kills that card's process group (`SIGTERM`, 5 s grace, then `SIGKILL`) plus its Docker
+  container (`docker kill`), and forces one follow-up run (`jobs.enqueue_now`). The interrupted
+  turn publishes `⏹ Interrupted by user.` and the follow-up prompt carries the message **exactly
+  once** as a steering preamble (`prompt_build.steer_block`); the card keeps its current column.
+  The text is only drained from the inbox once the provider accepts the prompt, so a provider
+  failure leaves it queued for the next turn.
+* **Stop** (`delivery: "stopped"`): the same kill without a follow-up run. It also drains a
+  queued follow-up run and any steering text left by an earlier Interrupt & send, so the card
+  cannot resurrect in Doing. The card lands in **Need Action** with a "stopped by user" note; a
+  card that was only queued has its queued item drained and gets the note immediately. Nothing
+  is ever moved to Done.
+* A cancel is consumed **when the turn actually starts** (at `run_task` entry and again right
+  before the provider call), so a stop aimed at a turn that had not yet spawned the agent costs
+  one immediately-aborted turn instead of being silently ignored.
+* Each interrupt is recorded in the run journal as a `run.interrupt` event (`reason: steer|stop`).
+
 ## Running & Checking
 - **Linux (`systemd`):** `~/.config/systemd/user/belphegor.service` (`systemctl --user status belphegor`, `journalctl --user -u belphegor -f`).
 - **macOS (`run.sh`):** `~/workspace/belphegor/run.sh` (set `BELPHEGOR_NOTIFY=off` to suppress desktop notifications).
