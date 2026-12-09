@@ -8,11 +8,9 @@ from typing import Any
 
 from page_theme import (
     BODY_FONT,
-    CONTROL_BG,
     FONT_FACE_CSS,
-    PRIMARY_BG,
-    PRIMARY_BORDER,
-    theme_css,
+    THEME_COLOR,
+    theme_css_all,
 )
 from report.markdown import (
     _render_inline,
@@ -230,18 +228,26 @@ def render_report_page(
 <link rel="icon" href="/static/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="manifest" href="/static/site.webmanifest">
-<meta name="theme-color" content="#161211">
+<meta name="theme-color" content="{THEME_COLOR['light']}">
+<script src="/static/theme.js"></script>
 <style>
 {FONT_FACE_CSS}
-  :root {{
-    color-scheme: dark;
-{theme_css(indent='    ')}
-  }}
+{theme_css_all(indent='  ')}
   * {{ box-sizing: border-box; }}
   body {{ margin: 0; font: 16px/1.5 {BODY_FONT}; background: var(--bg); color: var(--text); }}
   .wrap {{ max-width: 1120px; margin: 0 auto; padding: 24px; }}
   header {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 1rem;
             background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 20px; margin-bottom: 20px; }}
+  .header-actions {{ display: flex; align-items: center; gap: .6rem; }}
+  .theme-toggle {{ display: inline-grid; place-items: center; width: 2rem; height: 2rem; padding: 0;
+                   border-radius: 999px; background: var(--input); border: 1px solid var(--border);
+                   color: var(--muted); cursor: pointer; }}
+  .theme-toggle:hover {{ border-color: var(--accent); color: var(--text); }}
+  .theme-toggle:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 1px; }}
+  .theme-toggle svg {{ width: 1.05rem; height: 1.05rem; }}
+  .theme-toggle .icon-moon {{ display: none; }}
+  .theme-toggle.is-dark .icon-sun {{ display: none; }}
+  .theme-toggle.is-dark .icon-moon {{ display: block; }}
   h1 {{ margin: 0 0 .5rem; font-size: 1.25rem; }}
   .meta {{ display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }}
   .badge, .pill {{ font-size: .72rem; padding: 2px 9px; border-radius: 999px; font-weight: 600; }}
@@ -292,11 +298,11 @@ def render_report_page(
   .note-input:focus, textarea:focus {{ outline: none; border-color: var(--accent); }}
   .actions {{ display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }}
   button {{ font: inherit; font-size: .88rem; font-weight: 500; padding: 8px 14px; border: 1px solid var(--border);
-            border-radius: 8px; background: {CONTROL_BG}; color: var(--text); cursor: pointer; }}
+            border-radius: 8px; background: var(--input); color: var(--text); cursor: pointer; }}
   button:hover {{ border-color: var(--accent); }}
   button:focus-visible, a:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 1px; }}
-  .btn-primary {{ background: {PRIMARY_BG}; border-color: {PRIMARY_BORDER}; color: var(--md-on-primary); }}
-  .btn-secondary {{ background: {CONTROL_BG}; }}
+  .btn-primary {{ background: var(--md-primary); border-color: var(--md-primary); color: var(--md-on-primary); }}
+  .btn-secondary {{ background: var(--md-surface-container-high); }}
   .btn-success {{ background: var(--green); border-color: var(--green); color: var(--md-on-primary); }}
   .flash {{ margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--green) 45%, transparent);
             background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); font-size: .84rem; }}
@@ -318,19 +324,23 @@ def render_report_page(
   .report-body img, .diagram-img, .mermaid-wrap svg, .att-card img {{ cursor: zoom-in; }}
   .report-body img:hover, .diagram-img:hover, .mermaid-wrap svg:hover, .att-card img:hover {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
   #lightbox {{ position: fixed; inset: 0; z-index: 1000; display: none; overflow: hidden;
-               background: rgba(5, 7, 12, .9); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); touch-action: none; }}
+               background: color-mix(in srgb, var(--md-scrim) 90%, transparent);
+               -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); touch-action: none; }}
   #lightbox.open {{ display: block; }}
   #lightbox-stage {{ position: absolute; inset: 0; display: grid; place-items: center; cursor: grab; }}
   #lightbox-stage.dragging {{ cursor: grabbing; }}
   #lightbox-stage img, #lightbox-stage svg {{ max-width: 92vw; max-height: 88vh; transform-origin: center center;
-               user-select: none; -webkit-user-drag: none; background: #fff; border-radius: 8px; }}
+               user-select: none; -webkit-user-drag: none; background: var(--md-surface-container-lowest); border-radius: 8px; }}
+  /* The scrim is ``--md-scrim`` (black in both schemes), so the overlay chrome
+     below stays light/glass on purpose; a theme token would drop it to near
+     black in dark mode and make the controls unreadable. */
   #lightbox-close {{ position: absolute; top: 1rem; right: 1.2rem; z-index: 2; font-size: 1.5rem; line-height: 1;
                width: 2.6rem; height: 2.6rem; padding: 0; color: #fff; cursor: pointer; border-radius: 50%;
                background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .28); }}
   #lightbox-close:hover {{ background: rgba(255, 255, 255, .24); }}
   #lightbox-hint {{ position: absolute; bottom: 1rem; left: 50%; transform: translateX(-50%); z-index: 2;
-               color: var(--md-on-surface); font-size: .82rem; padding: .35rem .8rem; border-radius: 999px;
-               background: rgba(0, 0, 0, .45); pointer-events: none; white-space: nowrap; }}
+               color: #fff; font-size: .82rem; padding: .35rem .8rem; border-radius: 999px;
+               background: color-mix(in srgb, var(--md-scrim) 45%, transparent); pointer-events: none; white-space: nowrap; }}
 </style>
 </head>
 <body>
@@ -340,7 +350,13 @@ def render_report_page(
       <h1>{html.escape(title)}</h1>
       <div class="meta">{"".join(meta_bits)}</div>
     </div>
-    <a class="btn-link" href="{html.escape(card_url, quote=True)}">← Back to card</a>
+    <div class="header-actions">
+      <a class="btn-link" href="{html.escape(card_url, quote=True)}">← Back to card</a>
+      <button id="report-theme-toggle" class="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false">
+        <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+      </button>
+    </div>
   </header>
   {flash_html}
   <div class="grid">
@@ -453,11 +469,67 @@ def render_report_page(
     }});
   }})();
 
+  // ---- theme toggle (mirrors console/static/theme.js) ----
+  (() => {{
+    const btn = document.getElementById('report-theme-toggle');
+    if (!btn) return;
+    const sync = () => {{
+      const dark = document.documentElement.dataset.theme === 'dark';
+      btn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+      btn.setAttribute('aria-label', dark ? 'Switch to light theme' : 'Switch to dark theme');
+      btn.classList.toggle('is-dark', dark);
+    }};
+    sync();
+    btn.addEventListener('click', () => {{
+      if (window.belphegorTheme && typeof window.belphegorTheme.toggle === 'function') {{
+        window.belphegorTheme.toggle();
+      }} else {{
+        // Fallback when /static/theme.js did not load: mirror its contract.
+        const root = document.documentElement;
+        const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+        root.dataset.theme = next;
+        root.style.colorScheme = next;
+        try {{ localStorage.setItem('belphegor.theme', next); }} catch (_) {{}}
+        window.dispatchEvent(new CustomEvent('belphegor:theme', {{
+          detail: {{ theme: next }},
+        }}));
+      }}
+      sync();
+    }});
+    window.addEventListener('belphegor:theme', sync);
+  }})();
+
   if (document.querySelector('.mermaid')) {{
     try {{
       const {{ default: mermaid }} = await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs');
-      mermaid.initialize({{ startOnLoad: false, theme: 'dark' }});
-      await mermaid.run({{ querySelector: '.mermaid' }});
+      const themeFor = () => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default');
+      mermaid.initialize({{ startOnLoad: false, theme: themeFor() }});
+      const nodes = Array.from(document.querySelectorAll('pre.mermaid'));
+      // Keep the original diagram source so a scheme change can re-render it.
+      for (const node of nodes) {{
+        if (node.dataset.src === undefined) node.dataset.src = node.textContent;
+      }}
+      const render = async () => {{
+        for (const node of nodes) {{
+          node.removeAttribute('data-processed');
+          node.innerHTML = node.dataset.src;
+        }}
+        await mermaid.run({{ querySelector: 'pre.mermaid' }});
+      }};
+      // Serialize renders and coalesce bursty theme events into one re-render.
+      let chain = Promise.resolve();
+      let queued = false;
+      const queueRender = () => {{
+        if (queued) return;
+        queued = true;
+        chain = chain.then(() => {{
+          queued = false;
+          mermaid.initialize({{ startOnLoad: false, theme: themeFor() }});
+          return render();
+        }}).catch(() => {{}});
+      }};
+      queueRender();
+      window.addEventListener('belphegor:theme', queueRender);
     }} catch (_) {{ /* offline fallback: raw <pre class="mermaid"> stays visible */ }}
   }}
 </script>

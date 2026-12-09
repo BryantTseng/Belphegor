@@ -77,8 +77,18 @@ class TestAccessPageStyle(unittest.TestCase):
         self.page = approvals.access_page("Title", "<p>Body</p>", button="Approve")
 
     def test_renders_every_shared_theme_token(self) -> None:
-        for name, value in page_theme.THEME_TOKENS.items():
-            self.assertIn(f"--{name}: {value};", self.page)
+        for scheme, tokens in page_theme.THEME_SCHEMES.items():
+            for name, value in tokens.items():
+                with self.subTest(scheme=scheme, token=name):
+                    self.assertIn(f"--{name}: {value};", self.page)
+
+    def test_declares_both_schemes_and_the_theme_bootstrap(self) -> None:
+        self.assertIn("color-scheme: light;", self.page)
+        self.assertIn("color-scheme: dark;", self.page)
+        self.assertIn(':root[data-theme="dark"] {', self.page)
+        self.assertIn("@media (prefers-color-scheme: dark) {", self.page)
+        self.assertIn('<script src="/static/theme.js"></script>', self.page)
+        self.assertIn('<meta name="theme-color" content="#E2E1EB">', self.page)
 
     def test_uses_shared_primary_control_colors(self) -> None:
         self.assertIn(page_theme.PRIMARY_BG, self.page)
@@ -98,7 +108,8 @@ class TestAccessPageStyle(unittest.TestCase):
 
     def test_self_hosted_noto_faces_and_m3_primary(self) -> None:
         self.assertEqual(self.page.count("@font-face"), 2)
-        self.assertIn("--md-primary: #a9bbd6;", self.page)
+        self.assertIn("--md-primary: #8A5A22;", self.page)
+        self.assertIn("--md-primary: #BF8440;", self.page)
 
     def test_keeps_action_markup_and_auto_close_behavior(self) -> None:
         self.assertIn('<form method="post"><button type="submit">Approve</button></form>', self.page)

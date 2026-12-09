@@ -14,6 +14,7 @@ from page_theme import (  # noqa: E402
     BODY_FONT,
     CONTROL_BG,
     PRIMARY_BG,
+    THEME_SCHEMES,
     THEME_TOKENS,
 )
 from report import render_report_page  # noqa: E402
@@ -28,7 +29,7 @@ LEGACY_VALUES = (
     "#5b82ff",
     "#e8ecf4",
     "#9aa4bd",
-    # Retired GitHub-dark palette replaced by the Material 3 "Urban slate" roles.
+    # Retired GitHub-dark palette replaced by the Material 3 roles.
     "#0d1117",
     "#161b22",
     "#30363d",
@@ -40,6 +41,14 @@ LEGACY_VALUES = (
     "#1f6feb",
     "#388bfd",
     "#21262d",
+    # Retired "Urban slate" Material 3 palette.
+    "#161211",
+    "#a9bbd6",
+    "#17273b",
+    "#3a4c66",
+    "#d6e3ff",
+    "#54443b",
+    "#2d2725",
 )
 
 STYLE_RE = re.compile(r"<style>(?P<css>.*?)</style>", re.DOTALL)
@@ -100,15 +109,25 @@ class ReportPageStyleTests(unittest.TestCase):
         cls.css = _css(cls.page)
 
     def test_shared_theme_tokens_are_all_declared(self) -> None:
-        for name, value in THEME_TOKENS.items():
-            with self.subTest(token=name):
-                self.assertIn(f"--{name}: {value};", self.css)
+        for scheme, tokens in THEME_SCHEMES.items():
+            for name, value in tokens.items():
+                with self.subTest(scheme=scheme, token=name):
+                    self.assertIn(f"--{name}: {value};", self.css)
 
     def test_every_var_reference_resolves(self) -> None:
-        defined = set(THEME_TOKENS) | set(VAR_DEF_RE.findall(self.css))
+        defined = set(THEME_TOKENS) | set(THEME_SCHEMES["dark"])
+        defined |= set(VAR_DEF_RE.findall(self.css))
         used = set(VAR_USE_RE.findall(self.css))
         self.assertTrue(used, "expected the page to use CSS variables")
         self.assertEqual(sorted(used - defined), [])
+
+    def test_declares_both_schemes_and_the_theme_bootstrap(self) -> None:
+        self.assertIn("color-scheme: light;", self.css)
+        self.assertIn("color-scheme: dark;", self.css)
+        self.assertIn(':root[data-theme="dark"] {', self.css)
+        self.assertIn("@media (prefers-color-scheme: dark) {", self.css)
+        self.assertIn('<script src="/static/theme.js"></script>', self.page)
+        self.assertIn('<meta name="theme-color" content="#E2E1EB">', self.page)
 
     def test_legacy_palette_is_gone(self) -> None:
         for legacy in LEGACY_VALUES:
@@ -119,7 +138,8 @@ class ReportPageStyleTests(unittest.TestCase):
 
     def test_self_hosted_noto_faces_and_m3_primary(self) -> None:
         self.assertEqual(self.page.count("@font-face"), 2)
-        self.assertIn("--md-primary: #a9bbd6;", self.css)
+        self.assertIn("--md-primary: #8A5A22;", self.css)
+        self.assertIn("--md-primary: #BF8440;", self.css)
 
     def test_body_uses_shared_noto_font_stack(self) -> None:
         self.assertIn(f"font: 16px/1.5 {BODY_FONT};", self.css)

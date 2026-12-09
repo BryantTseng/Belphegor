@@ -9,7 +9,7 @@ import type {
   ReportAttachment,
   ReportQuestion,
 } from "../types";
-import { useEscape } from "../hooks";
+import { useEscape, useColorScheme } from "../hooks";
 import { ErrorNotice, SafeHtml, Skeleton } from "./Shared";
 import { ImageLightbox } from "./ImageLightbox";
 import type { ImageLightboxTarget } from "./ImageLightbox";
@@ -101,6 +101,9 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
   const closeRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const initialisedRef = useRef<string | null>(null);
+  /** Original Mermaid sources so a theme flip can re-render from scratch. */
+  const mermaidSourcesRef = useRef<WeakMap<Element, string>>(new WeakMap());
+  const scheme = useColorScheme();
   const queryClient = useQueryClient();
   const [selections, setSelections] = useState<Record<string, string[]>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -135,6 +138,9 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
 
   // Render mermaid diagrams when the report body contains them. Failures are
   // swallowed so the raw <pre class="mermaid"> text remains readable offline.
+  // Re-runs on a scheme flip: the saved source is restored first, since Mermaid
+  // replaces the node content with an SVG and would otherwise skip processed
+  // nodes. The CDN import is cached by the browser after the first pass.
   useEffect(() => {
     const host = bodyRef.current;
     if (!host || !report?.body_html?.includes("mermaid")) return;
@@ -144,8 +150,21 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
         const mod = await import(/* @vite-ignore */ MERMAID_URL);
         if (cancelled) return;
         const mermaid = mod?.default ?? mod;
-        mermaid?.initialize?.({ startOnLoad: false, theme: "dark" });
-        await mermaid?.run?.({ nodes: host.querySelectorAll(".mermaid") });
+        const nodes = host.querySelectorAll(".mermaid");
+        for (const node of nodes) {
+          const saved = mermaidSourcesRef.current.get(node);
+          if (saved == null) {
+            mermaidSourcesRef.current.set(node, node.textContent ?? "");
+          } else {
+            node.textContent = saved;
+            node.removeAttribute("data-processed");
+          }
+        }
+        mermaid?.initialize?.({
+          startOnLoad: false,
+          theme: scheme === "dark" ? "dark" : "default",
+        });
+        await mermaid?.run?.({ nodes });
       } catch {
         /* offline / CDN failure: leave the raw diagram text in place */
       }
@@ -153,7 +172,7 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
     return () => {
       cancelled = true;
     };
-  }, [report?.body_html]);
+  }, [report?.body_html, scheme]);
 
   // Delegated zoom handling for every visual in the report body: body markdown
   // images, attachment thumbnails, fenced diagram images and Mermaid SVGs.

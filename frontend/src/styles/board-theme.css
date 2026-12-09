@@ -16,8 +16,31 @@
 /* Stage tokens ----------------------------------------------------------- */
 /* Color carries meaning: gray=parked, sky blue=ready, violet=waiting for a
  * slot, cyan=plan/research, amber=human attention, blue=in progress,
- * green=complete. Tints stay at 6-10% alpha per the rules above. */
+ * green=complete. Tints stay at 6-10% alpha per the rules above.
+ *
+ * The default palette is the light scheme (AA text on the light card); the
+ * dark palette is re-declared for an explicit data-theme="dark" and for an OS
+ * dark preference when the user has not chosen a theme. */
 .kb-board {
+  --kb-stage-backlog: #5f6b63;
+  --kb-stage-todo: #0b6e99;
+  --kb-stage-queue: #6d4aa6;
+  --kb-stage-planning: #0f766e;
+  --kb-stage-needs: #8a5a00;
+  --kb-stage-doing: #1d4ed8;
+  --kb-stage-done: var(--kb-done);
+
+  --kb-stage-backlog-soft: rgba(95, 107, 99, 0.1);
+  --kb-stage-todo-soft: rgba(11, 110, 153, 0.1);
+  --kb-stage-queue-soft: rgba(109, 74, 166, 0.1);
+  --kb-stage-planning-soft: rgba(15, 118, 110, 0.1);
+  --kb-stage-needs-soft: rgba(138, 90, 0, 0.1);
+  --kb-stage-doing-soft: rgba(29, 78, 216, 0.1);
+  --kb-stage-done-soft: color-mix(in srgb, var(--green) 10%, transparent);
+}
+
+/* Explicit dark choice. */
+:root[data-theme="dark"] .kb-board {
   --kb-stage-backlog: #8fa79d;
   --kb-stage-todo: #7dd3fc;
   --kb-stage-queue: #c4b5fd;
@@ -32,7 +55,28 @@
   --kb-stage-planning-soft: rgba(94, 234, 212, 0.08);
   --kb-stage-needs-soft: rgba(251, 191, 36, 0.08);
   --kb-stage-doing-soft: rgba(56, 189, 248, 0.08);
-  --kb-stage-done-soft: rgba(63, 185, 80, 0.08);
+  --kb-stage-done-soft: color-mix(in srgb, var(--green) 8%, transparent);
+}
+
+/* OS dark preference with no explicit choice. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .kb-board {
+    --kb-stage-backlog: #8fa79d;
+    --kb-stage-todo: #7dd3fc;
+    --kb-stage-queue: #c4b5fd;
+    --kb-stage-planning: #5eead4;
+    --kb-stage-needs: #fbbf24;
+    --kb-stage-doing: #38bdf8;
+    --kb-stage-done: var(--kb-done);
+
+    --kb-stage-backlog-soft: rgba(143, 167, 157, 0.08);
+    --kb-stage-todo-soft: rgba(125, 211, 252, 0.08);
+    --kb-stage-queue-soft: rgba(196, 181, 253, 0.09);
+    --kb-stage-planning-soft: rgba(94, 234, 212, 0.08);
+    --kb-stage-needs-soft: rgba(251, 191, 36, 0.08);
+    --kb-stage-doing-soft: rgba(56, 189, 248, 0.08);
+    --kb-stage-done-soft: color-mix(in srgb, var(--green) 8%, transparent);
+  }
 }
 
 /* Stage resolver: columns, list groups, and list rows inherit the pair. */
@@ -135,54 +179,74 @@
  * neither status treatment is clobbered. */
 .kb-board .kb-column[data-stage] .kb-card:hover:not([class~="kb-card-active"]):not([class~="kb-card-queued"]) {
   transform: translateY(-1px);
-  border-color: #3a434e;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+  border-color: color-mix(in srgb, var(--border) 70%, var(--text) 30%);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--md-shadow) 28%, transparent);
 }
 .kb-board .kb-column[data-stage] .kb-card-title {
-  color: #e9f0f7;
+  color: var(--text);
 }
 .kb-board .kb-column[data-stage] .kb-card-meta,
 .kb-board .kb-column[data-stage] .kb-card-branch {
-  color: #8d99a6;
+  color: var(--muted);
 }
 
 /* Top bar ---------------------------------------------------------------- */
 .kb-board .kb-topbar {
   background:
-    linear-gradient(180deg, rgba(88, 166, 255, 0.055), transparent 62%),
+    linear-gradient(180deg, color-mix(in srgb, var(--accent) 6%, transparent), transparent 62%),
     var(--card);
-  border-color: #2a313a;
+  border-color: var(--border);
 }
 .kb-board .kb-topbar-name {
   padding-bottom: 2px;
-  background-image: linear-gradient(90deg, rgba(88, 166, 255, 0.55), rgba(88, 166, 255, 0));
+  background-image: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 55%, transparent),
+    transparent
+  );
   background-repeat: no-repeat;
   background-position: 0 100%;
   background-size: 100% 1px;
 }
 .kb-board .kb-topbar .kb-board-count {
   color: var(--accent);
-  border-color: rgba(88, 166, 255, 0.35);
-  background: rgba(88, 166, 255, 0.08);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 .kb-board .kb-new-card {
-  background: linear-gradient(135deg, #1f6feb, #388bfd);
-  border-color: #58a6ff;
-  box-shadow: 0 2px 10px rgba(31, 111, 235, 0.3);
+  background: linear-gradient(
+    135deg,
+    var(--accent),
+    color-mix(in srgb, var(--accent) 78%, var(--text))
+  );
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--text));
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .kb-board .kb-new-card:hover:not(:disabled) {
-  background: linear-gradient(135deg, #2f81f7, #58a6ff);
-  border-color: #79c0ff;
-  box-shadow: 0 4px 16px rgba(47, 129, 247, 0.4);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 88%, var(--text)),
+    color-mix(in srgb, var(--accent) 60%, var(--text))
+  );
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--text));
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
 /* Sidebar ---------------------------------------------------------------- */
 .kb-board .kb-board-row:hover {
-  background: linear-gradient(90deg, rgba(88, 166, 255, 0.08), rgba(88, 166, 255, 0.02));
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 8%, transparent),
+    color-mix(in srgb, var(--accent) 2%, transparent)
+  );
 }
 .kb-board .kb-board-row-active {
-  background: linear-gradient(90deg, rgba(88, 166, 255, 0.16), rgba(88, 166, 255, 0.04));
-  border-color: rgba(88, 166, 255, 0.28);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 16%, transparent),
+    color-mix(in srgb, var(--accent) 4%, transparent)
+  );
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 /* List view -------------------------------------------------------------- */
@@ -217,7 +281,7 @@
 }
 /* Queued row: keep board.css's amber hover wash above the stage tint. */
 .kb-board .kb-list-group[data-stage] .kb-list-row[class~="kb-list-row-queued"]:hover {
-  background: rgba(210, 153, 34, 0.09);
+  background: color-mix(in srgb, var(--yellow) 9%, transparent);
 }
 .kb-board .kb-list-group[data-stage] .kb-list-empty {
   border-left: 2px solid var(--kb-stage-soft);

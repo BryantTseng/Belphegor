@@ -256,15 +256,45 @@ class TestBoardThemeStylesheet(unittest.TestCase):
         soft_tints = re.findall(
             r"--kb-stage-[a-z]+-soft:\s*rgba\([^)]*?,\s*0\.(\d+)\);", css
         )
+        # One rgba tint per stage for each of the three scheme blocks (light,
+        # explicit dark, OS-dark fallback); --kb-stage-done-soft uses color-mix.
         self.assertEqual(
-            len(STAGES),
+            len(STAGES) * 3 - 3,
             len(soft_tints),
-            "expected one -soft token per stage",
+            "expected one rgba -soft token per stage per scheme block",
         )
         for alpha in soft_tints:
-            value = int(alpha)
+            value = round(float(f"0.{alpha}") * 100)
             self.assertGreaterEqual(value, 6, "stage tints must be at least 6% alpha")
             self.assertLessEqual(value, 10, "stage tints must be at most 10% alpha")
+        self.assertEqual(
+            css.count("--kb-stage-done-soft: color-mix(in srgb, var(--green)"),
+            3,
+            "done keeps the green complete tint in every scheme",
+        )
+
+    def test_declares_light_dark_and_media_stage_palettes(self) -> None:
+        css = _read(BOARD_THEME)
+        light = _rule_body(css, ".kb-board")
+        explicit_dark = _rule_body(css, ':root[data-theme="dark"] .kb-board')
+        media_dark = _rule_body(css, ":root:not([data-theme]) .kb-board")
+        for stage in STAGES:
+            token = f"--kb-stage-{stage}:"
+            with self.subTest(stage=stage):
+                self.assertEqual(
+                    css.count(token), 3, f"expected {token} in all three scheme blocks"
+                )
+                self.assertIn(token, light)
+                self.assertIn(token, explicit_dark)
+                self.assertIn(token, media_dark)
+        # The light palette is AA-legible on light cards; the dark palette keeps
+        # the brighter approved hues in both dark paths.
+        self.assertIn("--kb-stage-backlog:#5f6b63;", light)
+        self.assertIn("--kb-stage-todo:#0b6e99;", light)
+        for dark in (explicit_dark, media_dark):
+            self.assertIn("--kb-stage-backlog:#8fa79d;", dark)
+            self.assertIn("--kb-stage-todo:#7dd3fc;", dark)
+            self.assertIn("--kb-stage-needs:#fbbf24;", dark)
 
     def test_forbidden_status_selectors_are_absent(self) -> None:
         css = _read(BOARD_THEME)
@@ -300,18 +330,20 @@ class TestBoardThemeStylesheet(unittest.TestCase):
             r"\.kb-column\[data-stage\]\s+\.kb-card\s*\{[^}]*background(?:-image)?\s*:[^}]*--kb-stage",
             "the stage layer must not tint card surfaces (cards stay neutral)",
         )
-        # The queued tone moved onto board.css itself.
+        # The queued tone moved onto board.css itself; the color literals are now
+        # token-based so the amber follows both schemes.
         board_css = _read(BOARD_CSS)
         self.assertIn(
-            "border-color: rgba(210, 153, 34, 0.5);",
+            "border-color: color-mix(in srgb, var(--yellow) 50%, transparent);",
             board_css,
             "queued cards must keep the amber border in board.css",
         )
         self.assertIn(
-            "inset 3px 0 0 rgba(210, 153, 34, 0.75);",
+            "box-shadow: inset 3px 0 0 color-mix(in srgb, var(--yellow) 75%, transparent);",
             board_css,
             "queued cards must keep the amber inset rail in board.css",
         )
+        self.assertNotIn("rgba(210, 153, 34", board_css, "queued amber must use --yellow")
         self.assertIn(
             '.kb-board .kb-column[data-stage="done"] .kb-column-head h2',
             css,

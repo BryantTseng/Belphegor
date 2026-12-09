@@ -63,8 +63,14 @@ class TestChatStyleComments(unittest.TestCase):
     def test_agent_lane_uses_scoped_violet(self) -> None:
         for path in (BOARD_CSS, BUNDLE_CSS):
             css = path.read_text(encoding="utf-8")
-            self.assertIn("#a78bfa", css, f"{path.name} lost the agent violet")
             self.assertIn("--kb-comment-agent", css, f"{path.name} lost the scoped agent token")
+            # The scoped accent resolves to the scheme-aware tertiary role, so the
+            # violet/warm agent identity flips with the light/dark palette.
+            self.assertRegex(
+                css,
+                r"--kb-comment-agent:\s*var\(--md-tertiary\)",
+                f"{path.name} agent accent is not scheme-aware",
+            )
             bubble_bodies = _selector_bodies(css, ".kb-comment--agent .kb-comment-bubble")
             self.assertTrue(bubble_bodies, f"{path.name} has no agent bubble rule")
             combined = _normalized("".join(bubble_bodies))

@@ -28,7 +28,7 @@ export default defineConfig({
     // locally running Belphegor (http://127.0.0.1:8787).
     proxy: {
       "/api": "http://127.0.0.1:8787",
-      "/static/favicon": "http://127.0.0.1:8787",
+      "/static": "http://127.0.0.1:8787",
     },
   },
 });

@@ -13,8 +13,10 @@ BUNDLE_JS = ROOT / "console" / "static" / "kanban" / "app.js"
 CARD_TILE = ROOT / "frontend" / "src" / "components" / "CardTile.tsx"
 LIST_VIEW = ROOT / "frontend" / "src" / "components" / "ListView.tsx"
 
-# `var(--kb-live)` in source; minifiers inline it to a green literal.
-GREEN = re.compile(r"var\(--kb-live\)|#3fb9(?:50|58)|rgba?\(\s*63\s*,\s*185\s*,\s*80")
+# `var(--kb-live)` / `var(--green)` in source; minifiers may inline a green literal.
+GREEN = re.compile(
+    r"var\(--(?:kb-live|green)\)|#3fb9(?:50|58)|rgba?\(\s*63\s*,\s*185\s*,\s*80"
+)
 
 
 def _rule_body(css: str, selector: str) -> str:

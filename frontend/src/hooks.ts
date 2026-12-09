@@ -4,7 +4,46 @@ import { diffNeedsActionBoards } from "./needActionAlert";
 import { canStartBoardPan, exceedsPanThreshold } from "./pan";
 import { installAudioUnlock, playNeedActionChime } from "./sound";
 import type { Card } from "./types";
-import { readCardHash } from "./utils";
+import { currentScheme, readCardHash } from "./utils";
+import type { ColorScheme } from "./utils";
+
+/** Live board color scheme; re-renders consumers on theme toggles. */
+export function useColorScheme(): ColorScheme {
+  const [scheme, setScheme] = useState<ColorScheme>(() => currentScheme());
+
+  useEffect(() => {
+    const sync = () => setScheme(currentScheme());
+    window.addEventListener("belphegor:theme", sync);
+
+    // Follow the OS preference only while the user has not made an explicit
+    // choice. theme.js always stamps data-theme, so the choice lives in the
+    // same localStorage key it reads.
+    const hasExplicitChoice = (): boolean => {
+      try {
+        const stored = window.localStorage.getItem("belphegor.theme");
+        return stored === "light" || stored === "dark";
+      } catch {
+        return false;
+      }
+    };
+    let query: MediaQueryList | null = null;
+    const onMediaChange = () => {
+      if (hasExplicitChoice()) return;
+      sync();
+    };
+    if (typeof window.matchMedia === "function") {
+      query = window.matchMedia("(prefers-color-scheme: dark)");
+      query.addEventListener("change", onMediaChange);
+    }
+
+    return () => {
+      window.removeEventListener("belphegor:theme", sync);
+      query?.removeEventListener("change", onMediaChange);
+    };
+  }, []);
+
+  return scheme;
+}
 
 /** Deep link <-> drawer state. Listens to both pushState-ish changes and hashchange. */
 export function useHashCardId(): string | null {
