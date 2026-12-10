@@ -1,11 +1,12 @@
-"""Guard the centered bottom-sheet card drawer.
+"""Guard the centered bottom-sheet card drawer and report panel.
 
 The drawer used to be a right-side slide-over; it is now a centered sheet
-anchored to the bottom edge that slides up, with the report panel keeping its
-left slide-over stacking. Structure is asserted against the stylesheet source
-so the suite passes before the integrator rebuilds ``console/static/kanban``;
-the committed bundle is asserted only for the base-rule prefix, which changes
-when that rebuild happens.
+anchored to the bottom edge that slides up and takes the full viewport height.
+The report panel uses the same centered bottom-sheet geometry as the drawer
+and slides up from the bottom edge above it. Structure is asserted
+against the stylesheet source so the suite passes before the integrator
+rebuilds ``console/static/kanban``; the committed bundle is asserted only for
+the base-rule prefix, which changes when that rebuild happens.
 
 Every match is normalized (comments, whitespace and quotes stripped), so the
 minified bundle and the pretty-printed source agree.
@@ -31,7 +32,7 @@ BUNDLE_CSS = ROOT / "console" / "static" / "kanban" / "assets" / "app.css"
 _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _RULE_RE = re.compile(r"(?P<selectors>[^{}]+)\{(?P<body>[^{}]*)\}")
 
-DRAWER_SHEET_PREFIX = "width:min(78vw,1400px);max-height:86vh;"
+DRAWER_SHEET_PREFIX = "width:min(78vw,1400px);height:100%;"
 
 
 def _strip_comments(css: str) -> str:
@@ -119,15 +120,17 @@ class TestDrawerSheetStructure(unittest.TestCase):
         self.assertIn("justify-content:center", body)
         self.assertIn("align-items:flex-end", body)
 
-    def test_drawer_is_a_capped_bottom_sheet(self) -> None:
+    def test_drawer_is_a_full_height_bottom_sheet(self) -> None:
         body = _rule_body(self.css, ".kb-drawer")
         self.assertTrue(
             body.startswith(DRAWER_SHEET_PREFIX),
             f"base .kb-drawer must start with {DRAWER_SHEET_PREFIX!r}, got {body!r}",
         )
+        self.assertIn("height:100%", body)
+        # The sheet owns the full viewport height; a height cap would leave a gap.
+        self.assertNotIn("max-height", body)
         self.assertIn("border-radius:16px16px00", body)
         self.assertIn("border-bottom:none", body)
-        self.assertIn("max-height:86dvh", body)
         self.assertIn("display:flex", body)
         self.assertIn("flex-direction:column", body)
 
@@ -149,10 +152,11 @@ class TestDrawerSheetStructure(unittest.TestCase):
         start, raw_block = sheet_blocks[-1]
         body = _normalized(raw_block)
         self.assertIn(
-            ".kb-drawer,.kb-drawer-wide{width:100vw;max-height:92vh;", body
+            ".kb-drawer,.kb-drawer-wide{width:100vw;border-radius:12px12px00;",
+            body,
         )
-        self.assertIn("max-height:92dvh", body)
-        self.assertIn("border-radius:12px12px00", body)
+        # Full-height sheet on narrow screens too: no height cap in this block.
+        self.assertNotIn("max-height", body)
         # Anchor on the base RULE, not on the bare class token: comments above
         # other blocks mention ``.kb-drawer-wide``, and indexing the token would
         # resolve to the first textual occurrence while the cascade breaks.
@@ -181,16 +185,21 @@ class TestDrawerSheetMaterialScope(unittest.TestCase):
 
 
 class TestReportPanelStackingUnchanged(unittest.TestCase):
-    """The report panel keeps its left slide-over above the drawer."""
+    """The report panel uses the same centered bottom sheet above the drawer."""
 
-    def test_report_panel_still_slides_in_from_the_left_above_the_drawer(self) -> None:
+    def test_report_panel_slides_up_above_the_drawer(self) -> None:
         css = BOARD_CSS.read_text(encoding="utf-8")
         self.assertIn(
-            ".kb-report-panel{position:fixed;left:0;top:0;bottom:0;",
+            ".kb-report-panel{position:fixed;left:0;right:0;top:0;bottom:0;"
+            "margin:0auto;",
             _normalized(css),
         )
         self.assertIn("z-index:75", _rule_body(css, ".kb-report-panel"))
         self.assertIn("z-index:60", _rule_body(css, ".kb-drawer-backdrop"))
+        # The panel rises from the bottom edge, unlike the old left slide-over.
+        keyframes = _normalized(_brace_body(css, r"@keyframes\s+kb-report-in\s*\{"))
+        self.assertIn("translateY", keyframes)
+        self.assertNotIn("translateX", keyframes)
 
 
 class TestDrawerSheetBundle(unittest.TestCase):
