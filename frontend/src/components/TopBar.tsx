@@ -1,6 +1,7 @@
 import type { BoardViewMode } from "../types";
 import { labelColorHex } from "../utils";
 import { Spinner } from "./Shared";
+import { SelectMenu } from "./SelectMenu";
 
 interface Props {
   boardName?: string;
@@ -224,22 +225,20 @@ export function TopBar({
             />
           </label>
 
-          <label className="kb-select-wrap">
-            <span className="kb-sr-only">Filter by label</span>
-            <select
-              className="kb-select"
+          <div className="kb-select-wrap">
+            <SelectMenu
+              className="kb-filter-menu"
+              align="end"
               value={labelFilter}
-              onChange={(event) => onLabelFilterChange(event.target.value)}
-              aria-label="Filter by label"
-            >
-              <option value="all">All labels</option>
-              {labels.map((label) => (
-                <option key={label.id} value={label.id}>
-                  {label.title}
-                </option>
-              ))}
-            </select>
-          </label>
+              options={[
+                { id: "all", label: "All labels" },
+                ...labels.map((label) => ({ id: label.id, label: label.title, color: labelColorHex(label.color) })),
+              ]}
+              onChange={onLabelFilterChange}
+              ariaLabel="Filter by label"
+              title="Filter by label"
+            />
+          </div>
 
           <button
             type="button"
