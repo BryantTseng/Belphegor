@@ -936,12 +936,36 @@ body[data-page="kanban"] #version-pill {
 }
 .kb-card-active {
   border-color: color-mix(in srgb, var(--green) 55%, transparent);
-  animation: kb-card-blink 1.8s ease-in-out infinite;
+  animation: kb-card-blink 1.8s ease-in-out infinite, kb-card-run 3s linear infinite;
 }
 /* Full-card live ring: a 2px green outline plus a soft glow layered over the
- * card. The pseudo-element draws no fill of its own and only pulses opacity
+ * card. The ::after layer draws no fill of its own and only pulses opacity
  * (never box-shadow), so the card's calm 3% green wash and text contrast stay
- * intact. */
+ * intact. It stays unmasked so its ring and glow paint in full.
+ *
+ * The running beam lives on ::before, a conic gradient painted into the 2px
+ * padding rim: the mask keeps only the padding box minus the content box, so
+ * the gradient is clipped to the rounded border. Both the 0deg and 360deg
+ * stops are fully transparent, which hides the seam when the registered
+ * --kb-ring-angle completes a revolution. */
+.kb-card-active::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  padding: 2px;
+  background: conic-gradient(
+    from var(--kb-ring-angle),
+    transparent 0deg 240deg,
+    color-mix(in srgb, var(--green) 80%, transparent) 300deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
 .kb-card-active::after {
   content: "";
   position: absolute;
@@ -1516,6 +1540,13 @@ body[data-page="kanban"] #version-pill {
   inherits: true;
   initial-value: 1;
 }
+/* Registered so the conic beam's start angle can interpolate linearly from
+ * 0deg to 360deg; unregistered custom properties would snap instead. */
+@property --kb-ring-angle {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 0deg;
+}
 /* Pulse only the ring's opacity; a single status accent lives on the card,
  * so never animate box-shadow or border-color here. */
 @keyframes kb-card-blink {
@@ -1525,6 +1556,12 @@ body[data-page="kanban"] #version-pill {
   }
   50% {
     --kb-ring-alpha: 0.70;
+  }
+}
+/* One full revolution per cycle, linear so the beam never eases at the seam. */
+@keyframes kb-card-run {
+  to {
+    --kb-ring-angle: 360deg;
   }
 }
 @keyframes kb-list-row-blink {
@@ -3436,7 +3473,7 @@ button.kb-run-legend-item:focus-visible {
 .kb-card-active {
   border-color: color-mix(in srgb, var(--green) 28%, transparent);
   background: color-mix(in srgb, var(--green) 3%, transparent);
-  animation: kb-card-blink 2.4s ease-in-out infinite;
+  animation: kb-card-blink 2.4s ease-in-out infinite, kb-card-run 3s linear infinite;
 }
 .kb-card-active:hover {
   border-color: color-mix(in srgb, var(--green) 45%, transparent);

@@ -60,6 +60,11 @@ def _live_ring_body(css: str) -> str:
     return _balanced_body(css, r"\.kb-card-active::?after\s*\{")
 
 
+def _live_beam_body(css: str) -> str:
+    """Body of `.kb-card-active::before` / `.kb-card-active:before`."""
+    return _balanced_body(css, r"\.kb-card-active::?before\s*\{")
+
+
 class TestAdaptiveCardSizing(unittest.TestCase):
     def test_label_container_does_not_clamp_height(self) -> None:
         for path in (BOARD_CSS, BUNDLE_CSS):
@@ -94,10 +99,30 @@ class TestLiveCardRing(unittest.TestCase):
         self.assertRegex(body, r"0\s+0\s+0\s+2px", message)
         self.assertRegex(body, r"pointer-events\s*:\s*none", message)
         self.assertRegex(body, r"opacity\s*:\s*var\(--kb-ring-alpha", message)
+        # The unmasked ring/glow layer must not carry the clipped beam paint.
+        compact = _normalized(body)
+        self.assertNotIn("mask-composite", compact, message)
+        self.assertNotIn("conic-gradient", compact, message)
+
+    def _assert_beam_body(self, body: str, label: str) -> None:
+        message = f"{label}: missing travelling ring beam"
+        compact = _normalized(body)
+        self.assertIn("conic-gradient", compact, message)
+        self.assertIn("var(--kb-ring-angle", compact, message)
+        self.assertIn("padding:2px", compact, message)
+        self.assertIn("mask-composite:exclude", compact, message)
+        self.assertIn("-webkit-mask-composite:xor", compact, message)
+        self.assertIn("border-radius:inherit", compact, message)
+        self.assertIn("pointer-events:none", compact, message)
 
     def test_source_has_full_card_ring(self) -> None:
         self._assert_ring_body(
             _live_ring_body(BOARD_CSS.read_text(encoding="utf-8")), BOARD_CSS.name
+        )
+
+    def test_source_beam_paints_the_ring_rim(self) -> None:
+        self._assert_beam_body(
+            _live_beam_body(BOARD_CSS.read_text(encoding="utf-8")), BOARD_CSS.name
         )
 
     def test_ring_alpha_property_is_registered(self) -> None:
@@ -107,6 +132,29 @@ class TestLiveCardRing(unittest.TestCase):
         self.assertIn('syntax:"<number>"', compact)
         self.assertIn("initial-value:1", compact)
         self.assertIn("inherits:true", compact)
+
+    def test_ring_angle_property_is_registered(self) -> None:
+        css = BOARD_CSS.read_text(encoding="utf-8")
+        body = _balanced_body(css, r"@property\s+--kb-ring-angle\s*\{")
+        compact = _normalized(body)
+        self.assertIn('syntax:"<angle>"', compact)
+        self.assertIn("initial-value:0deg", compact)
+        self.assertIn("inherits:true", compact)
+
+    def test_run_animates_only_the_ring_angle(self) -> None:
+        body = _balanced_body(
+            BOARD_CSS.read_text(encoding="utf-8"), r"@keyframes\s+kb-card-run\s*\{"
+        )
+        self.assertIn("--kb-ring-angle", body)
+        self.assertNotIn("box-shadow", body)
+        self.assertNotIn("border-color", body)
+
+    def test_active_card_animation_drives_blink_and_run(self) -> None:
+        body = _normalized(
+            _rule_body(BOARD_CSS.read_text(encoding="utf-8"), ".kb-card-active")
+        )
+        self.assertIn("animation:kb-card-blink", body)
+        self.assertIn("kb-card-run", body)
 
     def test_blink_animates_only_the_ring_alpha(self) -> None:
         body = _balanced_body(
@@ -136,6 +184,34 @@ class TestLiveCardRing(unittest.TestCase):
         self._assert_ring_body(_live_ring_body(css), BUNDLE_CSS.name)
         self.assertIn("--kb-ring-alpha", css)
         self.assertIn("--kb-live", css)
+
+    def test_bundle_beam_paints_the_ring_rim(self) -> None:
+        self._assert_beam_body(
+            _live_beam_body(BUNDLE_CSS.read_text(encoding="utf-8")), BUNDLE_CSS.name
+        )
+
+    def test_bundle_registers_the_ring_angle_property(self) -> None:
+        css = BUNDLE_CSS.read_text(encoding="utf-8")
+        body = _balanced_body(css, r"@property\s+--kb-ring-angle\s*\{")
+        compact = _normalized(body)
+        self.assertIn('syntax:"<angle>"', compact)
+        self.assertIn("initial-value:0deg", compact)
+        self.assertIn("inherits:true", compact)
+
+    def test_bundle_run_animation_animates_only_the_angle(self) -> None:
+        body = _balanced_body(
+            BUNDLE_CSS.read_text(encoding="utf-8"), r"@keyframes\s+kb-card-run\s*\{"
+        )
+        self.assertIn("--kb-ring-angle", body)
+        self.assertNotIn("box-shadow", body)
+        self.assertNotIn("border-color", body)
+
+    def test_bundle_active_card_animation_drives_blink_and_run(self) -> None:
+        body = _normalized(
+            _rule_body(BUNDLE_CSS.read_text(encoding="utf-8"), ".kb-card-active")
+        )
+        self.assertIn("animation:kb-card-blink", body)
+        self.assertIn("kb-card-run", body)
 
     def test_bundle_registers_the_ring_alpha_property(self) -> None:
         css = BUNDLE_CSS.read_text(encoding="utf-8")
