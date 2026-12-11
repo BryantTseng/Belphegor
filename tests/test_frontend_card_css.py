@@ -33,6 +33,63 @@ def _rule_body(css: str, selector: str) -> str:
     return match.group("body")
 
 
+_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_RULE_RE = re.compile(r"(?P<selectors>[^{}]+)\{(?P<body>[^{}]*)\}")
+
+
+def _rule_bodies(css: str, selector: str) -> list[str]:
+    """Bodies of EVERY rule whose comma-separated selector list contains ``selector``.
+
+    Selector-list parsing (not substring search) keeps ancestor variants such as
+    ``.kb-board .kb-card-active`` out, and works for source and minified CSS.
+    """
+    bodies: list[str] = []
+    for match in _RULE_RE.finditer(_COMMENT_RE.sub("", css)):
+        selectors = [
+            _normalized(part) for part in match.group("selectors").split(",")
+        ]
+        if selector in selectors:
+            bodies.append(match.group("body"))
+    return bodies
+
+
+def _without_media_blocks(css: str) -> str:
+    """Drop ``@media``/``@supports`` wrappers so only top-level rules remain."""
+    pattern = re.compile(r"@(?:media|supports)\b[^{]*\{")
+    out: list[str] = []
+    index = 0
+    while index < len(css):
+        match = pattern.search(css, index)
+        if match is None:
+            out.append(css[index:])
+            break
+        out.append(css[index : match.start()])
+        body = _brace_body(css, match.end() - 1)
+        index = match.end() + len(body) + 1
+    return "".join(out)
+
+
+def _brace_body(css: str, open_index: int) -> str:
+    start = open_index + 1
+    depth = 1
+    for index in range(start, len(css)):
+        char = css[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return css[start:index]
+    raise AssertionError("unterminated block")
+
+
+def _reduced_motion_blocks(css: str) -> list[str]:
+    pattern = re.compile(
+        r"@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)\s*\{"
+    )
+    return [_brace_body(css, match.end() - 1) for match in pattern.finditer(css)]
+
+
 def _normalized(body: str) -> str:
     return re.sub(r"\s+", "", body)
 
@@ -150,11 +207,47 @@ class TestLiveCardRing(unittest.TestCase):
         self.assertNotIn("border-color", body)
 
     def test_active_card_animation_drives_blink_and_run(self) -> None:
-        body = _normalized(
-            _rule_body(BOARD_CSS.read_text(encoding="utf-8"), ".kb-card-active")
+        bodies = [
+            _normalized(body)
+            for body in _rule_bodies(
+                BOARD_CSS.read_text(encoding="utf-8"), ".kb-card-active"
+            )
+        ]
+        # Two bodies exist and the later override wins the cascade, so guard both.
+        self.assertGreaterEqual(len(bodies), 2, "expected both .kb-card-active rules")
+        for body in bodies:
+            self.assertIn("animation:kb-card-blink", body)
+            self.assertIn("kb-card-run", body)
+
+    def test_drag_overlay_never_animates(self) -> None:
+        bodies = _rule_bodies(
+            _without_media_blocks(BOARD_CSS.read_text(encoding="utf-8")),
+            ".kb-card-overlay",
         )
-        self.assertIn("animation:kb-card-blink", body)
-        self.assertIn("kb-card-run", body)
+        self.assertGreaterEqual(len(bodies), 1, ".kb-card-overlay rule not found")
+        self.assertIn(
+            "animation:none",
+            _normalized(bodies[-1]),
+            "the last .kb-card-overlay override must cancel the live card animation",
+        )
+
+    def test_reduced_motion_shows_only_the_static_ring(self) -> None:
+        blocks = [
+            _normalized(body)
+            for body in _reduced_motion_blocks(
+                BOARD_CSS.read_text(encoding="utf-8")
+            )
+        ]
+        card_blocks = [body for body in blocks if ".kb-card-active" in body]
+        self.assertTrue(card_blocks, "reduced motion must target .kb-card-active")
+        self.assertTrue(
+            # Minifiers collapse `::before` to `:before`, so accept both forms.
+            any(
+                re.search(r"\.kb-card-active::?before\{display:none", body)
+                for body in card_blocks
+            ),
+            "reduced motion must hide the beam arc and keep the static ring",
+        )
 
     def test_blink_animates_only_the_ring_alpha(self) -> None:
         body = _balanced_body(
@@ -207,11 +300,42 @@ class TestLiveCardRing(unittest.TestCase):
         self.assertNotIn("border-color", body)
 
     def test_bundle_active_card_animation_drives_blink_and_run(self) -> None:
-        body = _normalized(
-            _rule_body(BUNDLE_CSS.read_text(encoding="utf-8"), ".kb-card-active")
+        bodies = [
+            _normalized(body)
+            for body in _rule_bodies(
+                BUNDLE_CSS.read_text(encoding="utf-8"), ".kb-card-active"
+            )
+        ]
+        self.assertGreaterEqual(len(bodies), 2, "expected both .kb-card-active rules")
+        for body in bodies:
+            self.assertIn("animation:kb-card-blink", body)
+            self.assertIn("kb-card-run", body)
+
+    def test_bundle_drag_overlay_never_animates(self) -> None:
+        bodies = _rule_bodies(
+            _without_media_blocks(BUNDLE_CSS.read_text(encoding="utf-8")),
+            ".kb-card-overlay",
         )
-        self.assertIn("animation:kb-card-blink", body)
-        self.assertIn("kb-card-run", body)
+        self.assertGreaterEqual(len(bodies), 1, ".kb-card-overlay rule not found")
+        self.assertIn("animation:none", _normalized(bodies[-1]))
+
+    def test_bundle_reduced_motion_shows_only_the_static_ring(self) -> None:
+        blocks = [
+            _normalized(body)
+            for body in _reduced_motion_blocks(
+                BUNDLE_CSS.read_text(encoding="utf-8")
+            )
+        ]
+        card_blocks = [body for body in blocks if ".kb-card-active" in body]
+        self.assertTrue(card_blocks, "reduced motion must target .kb-card-active")
+        self.assertTrue(
+            # Minifiers collapse `::before` to `:before`, so accept both forms.
+            any(
+                re.search(r"\.kb-card-active::?before\{display:none", body)
+                for body in card_blocks
+            ),
+            "reduced motion must hide the beam arc and keep the static ring",
+        )
 
     def test_bundle_registers_the_ring_alpha_property(self) -> None:
         css = BUNDLE_CSS.read_text(encoding="utf-8")

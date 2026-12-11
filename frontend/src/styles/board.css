@@ -3493,6 +3493,9 @@ button.kb-run-legend-item:focus-visible {
   box-shadow: 0 20px 56px color-mix(in srgb, var(--md-shadow) 55%, transparent);
   transform: scale(1.02);
   cursor: grabbing;
+  /* Overrides the live card's blink/run when a running card is dragged: the
+   * detached preview must stay static (it never carries the beam state). */
+  animation: none;
 }
 .kb-card-title {
   transition: color 120ms ease;
@@ -3519,6 +3522,11 @@ button.kb-run-legend-item:focus-visible {
   .kb-board .kb-card-active,
   .kb-board .kb-list-row-active {
     animation: none;
+  }
+  /* Reduced motion keeps the plain static ring/glow; hide the beam arc so it
+   * cannot freeze mid-revolution. */
+  .kb-board .kb-card-active::before {
+    display: none;
   }
   .kb-card-overlay {
     transform: none;
