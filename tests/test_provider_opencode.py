@@ -117,9 +117,9 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertIn("no shell", prompt.lower())
         self.assertIn("never run", prompt.lower())
         self.assertIn("verification receipt", prompt.lower())
-        import skills_pack
+        from belphegor.agent_prompts import REVIEWER_INSTRUCTIONS
 
-        self.assertEqual(prompt, skills_pack.REVIEWER_INSTRUCTIONS.strip())
+        self.assertEqual(prompt, REVIEWER_INSTRUCTIONS.strip())
         # Canonical permission dict (same shape as the auditor), never the
         # unverified list form, and no bash/shell allowance for a reviewer.
         from providers.opencode import REVIEWER_PERMISSION
@@ -165,51 +165,36 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertEqual(cfg["agents"]["general"]["description"], "existing general")
         self.assertEqual(cfg["agents"]["general"]["model"], "openrouter/worker")
 
-    def test_opencode_config_projects_skills_pack(self):
-        import skills_pack
+    def test_opencode_config_injects_no_skills_paths(self):
+        # Skills are discovered natively (user-global + project), so the bridge
+        # never projects pack paths into the OpenCode config.
+        from providers.opencode import AUDIT_PERMISSION_CONFIG, TASK_PERMISSION_CONFIG, OpenCodeAgent
+
+        agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
+        for base in (TASK_PERMISSION_CONFIG, AUDIT_PERMISSION_CONFIG):
+            cfg = json.loads(agent._config_content(base))
+            self.assertNotIn("skills", cfg)
+            self.assertIn("reviewer", cfg["agents"])
+
+    def test_opencode_config_leaves_user_skills_untouched(self):
         from providers.opencode import TASK_PERMISSION_CONFIG, OpenCodeAgent
 
         agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
-        cfg = json.loads(agent._config_content(TASK_PERMISSION_CONFIG))
-        pack = skills_pack.resolve({})
-        self.assertIsNotNone(pack)
-        skills = cfg.get("skills")
-        paths = skills.get("paths") if isinstance(skills, dict) else skills
-        self.assertTrue(paths, "core skills pack must advertise at least one skill")
-        core_dir = skills_pack.skills_dir(pack).resolve()
-        for path in paths:
-            resolved = Path(path).resolve()
-            self.assertTrue(resolved.is_dir(), path)
-            self.assertIn(core_dir, resolved.parents)
+        base = json.dumps(
+            {
+                "skills": {"paths": ["/home/me/my-skills"]},
+                "agents": {"custom": {"model": "openrouter/custom"}},
+            }
+        )
+        cfg = json.loads(agent._config_content(base))
+        self.assertEqual(cfg["skills"], {"paths": ["/home/me/my-skills"]})
+        self.assertEqual(cfg["agents"]["custom"]["model"], "openrouter/custom")
 
-    def test_opencode_config_phase_excludes_preloaded_skill(self):
-        import skills_pack
-        from providers.opencode import TASK_PERMISSION_CONFIG, OpenCodeAgent
-
-        pack = skills_pack.resolve({})
-        self.assertIsNotNone(pack)
-        root = skills_pack.skills_dir(pack).resolve()
-        agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
-
-        for phase, preloaded, advertised in (
-            ("plan", "kb-investigation", "kb-verification"),
-            ("implement", "kb-verification", "kb-investigation"),
-        ):
-            with self.subTest(phase=phase):
-                cfg = json.loads(agent._config_content(TASK_PERMISSION_CONFIG, phase))
-                paths = {Path(p).resolve() for p in cfg["skills"]["paths"]}
-                self.assertNotIn(root / preloaded, paths)
-                self.assertIn(root / advertised, paths)
-
-    def test_opencode_run_task_forwards_phase_to_skill_paths(self):
-        import skills_pack
+    def test_opencode_run_task_injects_no_skills_paths(self):
         from unittest import mock
         from providers import AgentResult
         from providers.opencode import OpenCodeAgent
 
-        pack = skills_pack.resolve({})
-        self.assertIsNotNone(pack)
-        root = skills_pack.skills_dir(pack).resolve()
         agent = OpenCodeAgent(opencode_bin="opencode", base_env={})
         captured: dict = {}
 
@@ -236,22 +221,8 @@ class TestOpenCodeAgent(unittest.TestCase):
                     phase="plan",
                 )
         cfg = json.loads(captured["env"]["OPENCODE_CONFIG_CONTENT"])
-        paths = {Path(p).resolve() for p in cfg["skills"]["paths"]}
-        self.assertNotIn(root / "kb-investigation", paths)
-        self.assertIn(root / "kb-verification", paths)
-
-    def test_opencode_with_skills_false_omits_pack(self):
-        from providers.opencode import AUDIT_PERMISSION_CONFIG, OpenCodeAgent
-
-        agent = OpenCodeAgent(
-            opencode_bin="opencode", base_env={}, worker_model="openrouter/worker"
-        )
-        cfg = json.loads(
-            agent._config_content(AUDIT_PERMISSION_CONFIG, with_skills=False)
-        )
         self.assertNotIn("skills", cfg)
-        self.assertEqual(cfg["permission"]["*"], "deny")
-        self.assertEqual(cfg["agents"]["general"]["model"], "openrouter/worker")
+        self.assertIn("reviewer", cfg["agents"])
 
     def test_opencode_run_task_merges_existing_config_content(self):
         from unittest import mock
@@ -359,10 +330,10 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertEqual(spec["reviewer"]["model"], "sonnet")
         self.assertEqual(spec["reviewer"]["tools"], ["Read", "Grep", "Glob"])
         self.assertIn("read-only reviewer", spec["reviewer"]["description"])
-        import skills_pack
+        from belphegor.agent_prompts import REVIEWER_INSTRUCTIONS
 
         self.assertEqual(
-            spec["reviewer"]["prompt"], skills_pack.REVIEWER_INSTRUCTIONS.strip()
+            spec["reviewer"]["prompt"], REVIEWER_INSTRUCTIONS.strip()
         )
 
     def test_claude_reviewer_subagent_in_docker_command(self):
@@ -396,10 +367,10 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertIn("read-only reviewer", spec["reviewer"]["description"])
         # The docker reviewer carries the same read-only, never-run, fail-closed
         # contract as every other provider.
-        import skills_pack
+        from belphegor.agent_prompts import REVIEWER_INSTRUCTIONS
 
         self.assertEqual(
-            spec["reviewer"]["prompt"], skills_pack.REVIEWER_INSTRUCTIONS.strip()
+            spec["reviewer"]["prompt"], REVIEWER_INSTRUCTIONS.strip()
         )
 
     def test_opencode_streaming_subtasks_audit_and_usage(self):

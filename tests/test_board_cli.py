@@ -1,4 +1,4 @@
-"""Hermetic tests for the bundled skill CLI's ``create`` and ``delete`` behavior.
+"""Hermetic tests for the board CLI's ``create`` and ``delete`` behavior.
 
 The CLI is loaded by file path and driven against an in-memory fake board, so
 nothing touches the host's config, SQLite store, repo discovery, state root, or
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-CLI_PATH = ROOT / "skills" / "belphegor" / "scripts" / "belphegor.py"
+CLI_PATH = ROOT / "scripts" / "belphegor.py"
 RETIRED_LABELS = frozenset({"plan-first", "orchestrator", "worktree", "scratch", "direct"})
 
 # ``belphegor.runtime`` reads the webhook secret at import time; tests never use it.
@@ -107,7 +107,7 @@ class _FakeClient:
         self.closed = True
 
 
-class SkillCliCreateLabelsTest(unittest.TestCase):
+class BoardCliCreateLabelsTest(unittest.TestCase):
     def setUp(self) -> None:
         self.module = _load_cli_module()
         self.board = _FakeBoard()
@@ -192,7 +192,7 @@ class SkillCliCreateLabelsTest(unittest.TestCase):
                 self.assertFalse(set(self.board.titles) & RETIRED_LABELS)
 
 
-class SkillCliDeleteTest(unittest.TestCase):
+class BoardCliDeleteTest(unittest.TestCase):
     """``delete`` goes through ``belphegor.kanban.delete_card``, not the provider.
 
     The service's guards, queue operations and artifact purge are patched so the

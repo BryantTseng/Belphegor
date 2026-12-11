@@ -22,7 +22,6 @@ class TestWatchedSources(unittest.TestCase):
             "bridge.py",
             "config.py",
             "prompts.py",
-            "skills_pack.py",
             "page_theme.py",
             "settings_schema.py",
             "version.py",
@@ -30,6 +29,13 @@ class TestWatchedSources(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue((ROOT / name).is_file(), f"missing source {name}")
                 self.assertIn(ROOT / name, watched)
+
+    def test_includes_agent_prompts_module(self):
+        # Reviewer prompt text lives in belphegor/agent_prompts.py; the package
+        # tree is watched recursively, so an edit reloads the bridge.
+        path = ROOT / "belphegor" / "agent_prompts.py"
+        self.assertTrue(path.is_file())
+        self.assertIn(path, watched_sources())
 
     def test_retired_facades_are_not_watched(self):
         names = {path.name for path in watched_sources()}

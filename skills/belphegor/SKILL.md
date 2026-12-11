@@ -15,6 +15,16 @@ description: >-
 
 A **built-in local board** (stdlib SQLite + on-disk attachments; no board server, PostgreSQL, or Docker) bridged to headless **Claude Code (`claude`)** or **OpenCode** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`BELPHEGOR_AGENT_PROVIDER=claude|opencode`). The UI is the native React board at `/kanban`, and opening `[runtime] public_url` lands there.
 
+## Installing this skill
+
+Belphegor does **not** install, copy, or symlink this skill — `install.sh` never touches any provider skill directory. To let agents load it, add this directory yourself:
+
+- Claude Code: copy or symlink `skills/belphegor/` into `~/.claude/skills/`.
+- OpenCode: copy or symlink it into `~/.config/opencode/skills/`.
+- Per repo: copy or symlink it into that repo's `.claude/skills/`.
+
+The `kb-investigation` / `kb-verification` / `kb-diagram` skills are not shipped here; add your own globals if you want them. The board CLI itself lives at `scripts/belphegor.py` in this checkout (or through the `~/workspace/belphegor` symlink).
+
 ## Critical Safety Rules
 
 1. **Always ask before creating/triggering cards:** Whenever the user asks you to create a kanban card (and didn't already specify these), explicitly ask:
@@ -28,10 +38,10 @@ A **built-in local board** (stdlib SQLite + on-disk attachments; no board server
 
 ## Operating the Board (`scripts/belphegor.py`)
 
-Always prefer the bundled helper CLI. It reads `~/.config/belphegor/config.toml`, opens the built-in SQLite provider directly (the bridge does **not** need to be running), and enforces all safety guardrails in code:
+Always prefer the board CLI. It reads `~/.config/belphegor/config.toml`, opens the built-in SQLite provider directly (the bridge does **not** need to be running), and enforces all safety guardrails in code:
 
 ```bash
-BELPHEGOR=~/workspace/belphegor/skills/belphegor/scripts/belphegor.py  # adjust if installed elsewhere
+BELPHEGOR=~/workspace/belphegor/scripts/belphegor.py  # adjust if installed elsewhere
 
 # Check the local board store + bridge health (bridge may be down)
 $BELPHEGOR health

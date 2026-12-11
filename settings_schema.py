@@ -47,7 +47,6 @@ SETTINGS_GROUPS: tuple[tuple[str, str, str], ...] = (
     ("tools", "Access Tools", "Optional credential/access tools offered to agents."),
     ("paths", "Paths & Storage", "Workspace, task, state, and repository locations."),
     ("containers", "Containers & Proxy", "Docker/nerdctl execution and auth proxy settings."),
-    ("skills", "Skills", "Core-skill projection and phase pre-load settings."),
     ("pricing", "Pricing & Catalog", "Model catalog refresh and pricing overrides."),
     ("secrets", "Secrets", "Secret values are never displayed; edit them in config.toml."),
     ("derived", "Derived & Setup", "Values derived from the config or setup wizard."),
@@ -166,9 +165,10 @@ SETTINGS: tuple[Setting, ...] = (
         help="Blank auto-detects claude on PATH or ~/.local/bin/claude.",
     ),
     Setting(
-        "BELPHEGOR_SKILLS_DIR", "Skills Directory", "models", "path",
-        default="", provider="claude", advanced=True,
-        help="Directory mounted into the Claude container as skills.",
+        "BELPHEGOR_SKILLS_DIR", "Host Skills Directory", "models", "path",
+        default="~/.claude/skills", provider="claude", advanced=True,
+        help="Host skills directory mounted read-only into the Claude container "
+        "at /home/agent/.claude/skills; blank falls back to ~/.claude/skills.",
     ),
     Setting(
         "OPENCODE_CONFIG", "OpenCode Config Path", "models", "path",
@@ -320,14 +320,6 @@ SETTINGS: tuple[Setting, ...] = (
         "BELPHEGOR_DOCKER_USER", "Docker User", "containers", "text",
         default="", advanced=True,
         help="Optional container user/group mapping.",
-    ),
-
-    # --- Skills ----------------------------------------------------------
-    Setting(
-        "BELPHEGOR_SKILLS", "Core Skills", "skills", "select",
-        default="on", choices=("on", "off"),
-        help="Project the in-tree core skills into prompts/providers; "
-        "off runs bare with no core-skill projection.",
     ),
 
     # --- Pricing & Catalog ----------------------------------------------

@@ -11,11 +11,11 @@ Runs `opencode run --format json` in headless mode on the host:
     `BELPHEGOR_REVIEWER_MODEL` pin the coordinator, auditor, built-in subagent and
     read-only reviewer models independently (`BELPHEGOR_REVIEWER_MODEL` falls back to
     `BELPHEGOR_WORKER_MODEL`).
-  - Uses `OPENCODE_CONFIG_CONTENT` to auto-allow tool execution headlessly in `run_task`,
-    enforce strict read-only permissions (`edit`/`write`/`bash` denied) in `run_audit`, and
-    merge the first-party core skills pack (`skills_pack`). Those env files only take effect
-    under a private server (`--standalone` or the bridge-managed `--server`), because the
-    shared background service ignores `OPENCODE_CONFIG`/`OPENCODE_CONFIG_CONTENT`.
+  - Uses `OPENCODE_CONFIG_CONTENT` to auto-allow tool execution headlessly in `run_task`
+    and enforce strict read-only permissions (`edit`/`write`/`bash` denied) in `run_audit`.
+    Those env files only take effect under a private server (`--standalone` or the
+    bridge-managed `--server`), because the shared background service ignores
+    `OPENCODE_CONFIG`/`OPENCODE_CONFIG_CONTENT`.
   - Starts one loopback `opencode serve` per task and streams its SSE reasoning/text/tool
     events into the in-memory live transcript store (`--server <url>`); if the server
     cannot start it falls back to `--standalone` with no live streaming.
@@ -36,7 +36,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-import skills_pack
+from belphegor.agent_prompts import REVIEWER_INSTRUCTIONS
 from providers import (
     AgentProvider,
     AgentResult,
@@ -297,22 +297,9 @@ class OpenCodeAgent(AgentProvider):
         self,
         base: str | dict,
         phase: str | None = None,
-        *,
-        with_skills: bool = True,
     ) -> str:
-        """Build OPENCODE_CONFIG_CONTENT, merging skills and model pins into any agents."""
+        """Build OPENCODE_CONFIG_CONTENT, merging model pins into any agents."""
         cfg = json.loads(base) if isinstance(base, str) else dict(base)
-        if with_skills:
-            try:
-                if skills_pack.enabled(self.config_env):
-                    pack = skills_pack.resolve(self.config_env)
-                    if pack is not None:
-                        cfg = skills_pack.opencode_config(pack, cfg, phase)
-            except Exception:  # noqa: BLE001 - the skill pack must never break a task
-                log.warning(
-                    "OpenCode: failed to apply skills pack; continuing without it",
-                    exc_info=True,
-                )
         raw_agents = cfg.get("agents")
         agents = dict(raw_agents) if isinstance(raw_agents, dict) else {}
         cfg["agents"] = agents
@@ -330,9 +317,9 @@ class OpenCodeAgent(AgentProvider):
             "description": "Independent read-only reviewer for diffs and test results",
             "mode": "subagent",
             # Shared prompt: read-only, never runs commands, judges the diff plus
-            # the verification receipt only. skills_pack has no provider imports,
-            # so reusing the constant here cannot create a circular import.
-            "prompt": skills_pack.REVIEWER_INSTRUCTIONS.strip(),
+            # the verification receipt only. agent_prompts has no provider
+            # imports, so reusing the constant here cannot create a circular import.
+            "prompt": REVIEWER_INSTRUCTIONS.strip(),
             "permission": dict(REVIEWER_PERMISSION),
         }
         if self.reviewer_model:
@@ -352,8 +339,8 @@ class OpenCodeAgent(AgentProvider):
     ) -> list[str]:
         # OpenCode v2 only honours OPENCODE_CONFIG / OPENCODE_CONFIG_CONTENT in a
         # private server. Attached to the shared background service those vars are
-        # ignored, silently dropping the skills pack, the reviewer subagent and the
-        # agent model pins — so always run against a private server.
+        # ignored, silently dropping the reviewer subagent and the agent model
+        # pins — so always run against a private server.
         #
         # ``--standalone`` lets the CLI own a throwaway server. When the bridge
         # started one itself (to stream live SSE events) it points the run at that
@@ -771,9 +758,7 @@ class OpenCodeAgent(AgentProvider):
         env = {
             **self.base_env,
             "GIT_TERMINAL_PROMPT": "0",
-            "OPENCODE_CONFIG_CONTENT": self._config_content(
-                AUDIT_PERMISSION_CONFIG, with_skills=False
-            ),
+            "OPENCODE_CONFIG_CONTENT": self._config_content(AUDIT_PERMISSION_CONFIG),
         }
         candidates: list[str | None] = list(self.auditor_models) or [None]
         last_res: AgentResult | None = None

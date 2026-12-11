@@ -195,46 +195,29 @@ def format_inbound_attachments(
     return intro + "\n" + "\n".join(lines)
 
 
-def _pack_skill_names(pack) -> set[str]:
-    """Skill names advertised by a resolved skills pack (``SkillSet`` or compat pack)."""
-    if pack is None:
-        return set()
-    names = getattr(pack, "names", None)
-    if callable(names):
-        try:
-            return {str(name) for name in names()}
-        except Exception:  # pragma: no cover - defensive against exotic packs
-            pass
-    available: set[str] = set()
-    for skill in getattr(pack, "skills", ()) or ():
-        name = getattr(skill, "name", None)
-        if name is None:
-            name = getattr(skill, "path", None) or skill
-        name = Path(str(name)).name if name is not None else ""
-        if name:
-            available.add(name)
-    return available
+def filter_skills_used(skills: list[str], pack=None) -> list[str]:
+    """Deduplicate reported skills, preserving order.
 
-
-def filter_skills_used(skills: list[str], pack) -> list[str]:
-    """Keep only skills provided by the resolved pack, preserving order."""
-    if pack is None:
-        return []
-    available = _pack_skill_names(pack)
+    ``pack`` is accepted for backwards compatibility only and ignored: the
+    bridge no longer gates skills through an in-tree pack, so whatever the
+    provider reports is kept.
+    """
     kept: list[str] = []
     seen: set[str] = set()
     for skill in skills:
-        if skill in available and skill not in seen:
-            seen.add(skill)
-            kept.append(skill)
+        name = str(skill or "").strip()
+        if name and name not in seen:
+            seen.add(name)
+            kept.append(name)
     return kept
 
 
 def skills_footer(skills: list[str]) -> str:
     """Report which skills the agent loaded (report-only, never gates status)."""
-    if not skills:
+    used = filter_skills_used(skills)[:12]
+    if not used:
         return "\n\n*Skills used: none*"
-    return "\n\n*Skills used: " + ", ".join(skills) + "*"
+    return "\n\n*Skills used: " + ", ".join(used) + "*"
 
 
 def _is_ignorable_status_trailer(line: str) -> bool:

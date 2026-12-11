@@ -10,7 +10,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import prompts
-import skills_pack
 from providers import Task
 from tools import load_access_tools
 
@@ -99,6 +98,8 @@ def system_prompt(
     phase: str | None = None,
     resume: bool = False,
 ) -> str:
+    # ``phase`` is kept in the public signature for callers/tests that still pass
+    # it; the prompt no longer varies by phase (the provider picks its own skills).
     view_cwd = agent_cwd or cwd
     tools = load_access_tools(runtime.ENV)
     parts = [prompts.render("system.identity", {"task_id": task.id}, env=runtime.ENV)]
@@ -157,29 +158,23 @@ def system_prompt(
         parts.append(prompts.get_text("system.plan_first", env=runtime.ENV))
 
     agent = runtime.AGENT
-    agent_name = getattr(agent, "name", None) or runtime.AGENT_NAME
-    phase = phase or ("plan" if plan_only else "implement")
-    pack = skills_pack.resolve(runtime.ENV) if skills_pack.enabled(runtime.ENV) else None
     if orchestrator:
         parts.append(
             prompts.render(
                 "system.orchestrator",
                 {
                     "subagent_hint": subagent_tool_hint(
-                        agent_name, runtime.ENV.get("BELPHEGOR_REVIEWER_MODEL")
+                        getattr(agent, "name", None) or runtime.AGENT_NAME,
+                        runtime.ENV.get("BELPHEGOR_REVIEWER_MODEL"),
                     )
                 },
                 env=runtime.ENV,
             )
         )
 
-    if pack is not None:
-        # The full SKILL.md body is loaded on demand through the provider's
-        # `skill` tool; only the router and the phase pointer are sent, on every
-        # turn (fresh or resume) and in every phase.
-        parts.append(
-            skills_pack.prompt_block(pack, agent_name, phase, inline_body=False)
-        )
+    # Point at the provider's native skills (user-global plus this
+    # repository/worktree's project skills) instead of shipping an in-tree pack.
+    parts.append(prompts.get_text("system.skills", env=runtime.ENV))
 
     if tools:
         access_text = prompts.render(

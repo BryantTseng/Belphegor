@@ -430,49 +430,44 @@ class TestOrchestratorMode(unittest.TestCase):
                 p_plan = bridge.system_prompt(plain, [], cwd, plan_only=True)
                 for prompt in (p_plan, p_plain):
                     self.assertIn("first-class", prompt)
-                    self.assertIn("kb-diagram", prompt)
+                    self.assertIn("clear short labels", prompt)
                     self.assertIn("```svg", prompt)
                     self.assertIn("single self-contained `<svg>`", prompt)
                     self.assertNotIn("```mermaid", prompt)
                     self.assertNotIn("```diagram-design", prompt)
 
-    def test_system_prompt_passes_derived_phase_to_skills_pack(self):
+    def test_system_prompt_carries_the_native_skills_pointer(self):
         from types import SimpleNamespace
         from unittest import mock
 
         from providers import Label
 
         import bridge
-        from belphegor import prompt_build, runtime
+        import prompts
+        from belphegor import runtime
 
         task = Task(id="9", title="T", labels=[Label(id="l1", title="direct")])
-        pack = SimpleNamespace(version="9.9.9")
+        pointer = prompts.get_text("system.skills")
         with tempfile.TemporaryDirectory() as tmp:
             with (
                 mock.patch.dict(
                     bridge.ENV,
                     {"BELPHEGOR_PROMPTS_FILE": str(Path(tmp) / "prompt-overrides.json")},
                 ),
-                mock.patch.object(prompt_build.skills_pack, "enabled", return_value=True),
-                mock.patch.object(prompt_build.skills_pack, "resolve", return_value=pack),
-                mock.patch.object(
-                    prompt_build.skills_pack, "prompt_block", return_value="SKILLS"
-                ) as prompt_block,
                 mock.patch.object(
                     runtime, "AGENT", SimpleNamespace(name="opencode"), create=True
                 ),
             ):
-                bridge.system_prompt(task, [], Path(tmp), plan_only=True, orchestrator=False)
-                prompt_block.assert_called_once_with(
-                    pack, "opencode", "plan", inline_body=False
+                plan = bridge.system_prompt(
+                    task, [], Path(tmp), plan_only=True, orchestrator=False
                 )
-                prompt_block.reset_mock()
-                bridge.system_prompt(
-                    task, [], Path(tmp), phase="review", orchestrator=False
+                implement = bridge.system_prompt(
+                    task, [], Path(tmp), orchestrator=False
                 )
-                prompt_block.assert_called_once_with(
-                    pack, "opencode", "review", inline_body=False
-                )
+        for text in (plan, implement):
+            self.assertIn(pointer, text)
+            self.assertEqual(text.count("## Skills"), 1)
+            self.assertNotIn("kb-investigation", text)
 
     def test_model_override_for_claude(self):
         from unittest import mock
