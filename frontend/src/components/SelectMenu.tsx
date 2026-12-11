@@ -102,7 +102,9 @@ export function SelectMenu({
   const choose = (index: number) => {
     const option = options[index];
     if (!option) return;
-    onChange(option.id);
+    // Picking the current value again must not reissue the change (a card move
+    // would reorder the card); just dismiss the menu.
+    if (option.id !== value) onChange(option.id);
     closeMenu(true);
   };
 
@@ -182,9 +184,14 @@ export function SelectMenu({
         ref={triggerRef}
         type="button"
         className="kb-menu-trigger"
+        role="combobox"
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={popupId}
+        aria-label={ariaLabel}
+        aria-activedescendant={
+          open && active >= 0 && active < options.length ? `${popupId}-${active}` : undefined
+        }
         disabled={disabled}
         title={title}
         onClick={() => (open ? closeMenu(false) : openMenu(false))}
@@ -223,9 +230,6 @@ export function SelectMenu({
           role="listbox"
           aria-label={ariaLabel}
           id={popupId}
-          aria-activedescendant={
-            active >= 0 && active < options.length ? `${popupId}-${active}` : undefined
-          }
           style={popupStyle}
         >
           {options.map((option, index) => {

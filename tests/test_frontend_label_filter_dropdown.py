@@ -109,6 +109,38 @@ class TestSelectMenuComponent(unittest.TestCase):
         self.assertIn("aria-activedescendant", self.source)
         self.assertIn("data-active", self.source)
 
+    def test_trigger_is_a_labeled_combobox(self) -> None:
+        self.assertIn('role="combobox"', self.source)
+        self.assertIn(
+            "aria-label={ariaLabel}",
+            self.source,
+            "the trigger must take its accessible name from ariaLabel",
+        )
+
+    def test_trigger_owns_the_active_descendant(self) -> None:
+        trigger = re.search(r"<button\b[^>]*>", self.source)
+        popup = re.search(r"<ul\b[^>]*>", self.source)
+        self.assertIsNotNone(trigger, "SelectMenu.tsx must render a trigger button")
+        self.assertIsNotNone(popup, "SelectMenu.tsx must render the listbox popup")
+        assert trigger is not None and popup is not None  # narrowing for type checkers
+        self.assertIn(
+            "aria-activedescendant",
+            trigger.group(0),
+            "the focused combobox trigger must own aria-activedescendant",
+        )
+        self.assertNotIn(
+            "aria-activedescendant",
+            popup.group(0),
+            "the popup listbox must not own aria-activedescendant",
+        )
+
+    def test_skips_noop_selection(self) -> None:
+        self.assertRegex(
+            self.source,
+            r"option\.id\s*!==\s*value",
+            "choose() must skip onChange when the picked option is already selected",
+        )
+
     def test_uses_the_shared_popup_class(self) -> None:
         self.assertIn("kb-menu-popup", self.source)
 

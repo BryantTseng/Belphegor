@@ -855,7 +855,7 @@ function CardProperties({
 
   return (
     <div className="kb-drawer-props" aria-label="Card properties">
-      <label className="kb-prop kb-prop-list">
+      <div className="kb-prop kb-prop-list">
         <span className="kb-prop-label">List</span>
         <SelectMenu
           className="kb-prop-menu"
@@ -867,7 +867,7 @@ function CardProperties({
           ariaLabel="Move card to column"
           title="Move card to column"
         />
-      </label>
+      </div>
 
       <span className="kb-prop">
         <span className="kb-prop-label">Status</span>
@@ -1704,7 +1704,7 @@ function AgentsTab({
           <h3>Agents</h3>
           <div className="kb-agents-controls">
             {runs.length > 0 ? (
-              <label className="kb-run-scope">
+              <div className="kb-run-scope">
                 <span className="kb-run-scope-label">Run</span>
                 <SelectMenu
                   className="kb-run-scope-select"
@@ -1721,7 +1721,7 @@ function AgentsTab({
                     })),
                   ]}
                 />
-              </label>
+              </div>
             ) : null}
             <div className="kb-view-toggle" role="group" aria-label="Agent view">
               {AGENT_VIEWS.map((item) => (

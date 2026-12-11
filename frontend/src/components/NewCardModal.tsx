@@ -267,7 +267,7 @@ export function NewCardModal({
             <span className="kb-muted">Images are uploaded after the card is created.</span>
           </div>
 
-          <label className="kb-field">
+          <div className="kb-field">
             <span>Column</span>
             <SelectMenu
               value={listId}
@@ -275,7 +275,7 @@ export function NewCardModal({
               options={columns.map((column) => ({ id: column.id, label: column.name }))}
               ariaLabel="Column"
             />
-          </label>
+          </div>
 
           {options.length > 0 ? (
             <fieldset className="kb-label-picker">
