@@ -265,12 +265,15 @@ class TestLiveCardRing(unittest.TestCase):
         )
         self.assertIsNotNone(match, "reduced motion must stop .kb-card-active animation")
 
-    def test_source_cards_render_a_live_pill(self) -> None:
+    def test_cards_drop_the_live_pill_while_list_rows_keep_it(self) -> None:
+        # The moving border beam already marks a live card, so the tile drops the
+        # green pill; list rows and the shipped bundle keep it.
         tile = CARD_TILE.read_text(encoding="utf-8")
-        self.assertIn("kb-live-pill", tile)
-        self.assertIn("kb-spinner", tile)
-        self.assertIn("activeFlag.text", tile)
+        self.assertNotIn("kb-live-pill", tile)
+        self.assertNotIn("kb-spinner", tile)
+        self.assertIn("activeFlag.title", tile)
         self.assertIn("kb-live-pill", LIST_VIEW.read_text(encoding="utf-8"))
+        self.assertIn("kb-live-pill", BUNDLE_JS.read_text(encoding="utf-8"))
 
     def test_bundle_keeps_the_full_card_ring(self) -> None:
         css = BUNDLE_CSS.read_text(encoding="utf-8")
