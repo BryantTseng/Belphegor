@@ -5,6 +5,7 @@ import { useEscape } from "../hooks";
 import { collectClipboardFiles, insertMarkdownAt, isFileDrag, labelStyle } from "../utils";
 import { pickableLabels, selectedLabelPayload } from "../labels";
 import type { SelectedLabelPayload } from "../labels";
+import { SelectMenu } from "./SelectMenu";
 import { UploadChips } from "./UploadChips";
 
 interface QueuedFile {
@@ -266,16 +267,15 @@ export function NewCardModal({
             <span className="kb-muted">Images are uploaded after the card is created.</span>
           </div>
 
-          <label className="kb-field">
+          <div className="kb-field">
             <span>Column</span>
-            <select value={listId} onChange={(e) => setListId(e.target.value)}>
-              {columns.map((column) => (
-                <option key={column.id} value={column.id}>
-                  {column.name}
-                </option>
-              ))}
-            </select>
-          </label>
+            <SelectMenu
+              value={listId}
+              onChange={setListId}
+              options={columns.map((column) => ({ id: column.id, label: column.name }))}
+              ariaLabel="Column"
+            />
+          </div>
 
           {options.length > 0 ? (
             <fieldset className="kb-label-picker">

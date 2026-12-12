@@ -3,7 +3,10 @@
 
 Reads ``~/.config/belphegor/config.toml`` (never prints secrets) and opens the
 built-in SQLite board provider directly, so the bridge does not need to be
-running. Enforces the Belphegor safety guardrails in code:
+running. It lives at ``<repo>/scripts/belphegor.py`` and locates the checkout
+from its own location, so it works when run in place or through the
+``~/workspace/belphegor`` symlink. Enforces the Belphegor safety guardrails in
+code:
   - Refuses to add/remove ``access:*`` or ``session:*`` labels.
   - Refuses to post ``approve`` / ``deny`` comments.
   - Preserves ``<!-- <provider>-session:... -->`` footers when editing card descriptions.
@@ -36,7 +39,7 @@ def _repo_root() -> Path:
     candidates.extend((here.parent, *here.parents))
     cwd = Path.cwd()
     candidates.extend((cwd, *cwd.parents))
-    # Default install path, used when the skill was copied rather than symlinked.
+    # Default install location, used when the CLI runs from outside the checkout.
     candidates.append(Path.home() / "workspace" / "belphegor")
     seen: set[Path] = set()
     for parent in candidates:
@@ -45,8 +48,8 @@ def _repo_root() -> Path:
         seen.add(parent)
         if (parent / "providers" / "sqlite.py").is_file():
             return parent
-    # Default layout: <repo>/skills/belphegor/scripts/belphegor.py
-    return here.parents[3]
+    # Default layout: <repo>/scripts/belphegor.py
+    return here.parents[1]
 
 
 REPO_ROOT = _repo_root()

@@ -158,27 +158,33 @@ class PromptContractTests(unittest.TestCase):
 
     # -------------------------------------------------------------- skills
 
-    def test_skills_block_is_router_only_on_fresh_and_resume_turns(self):
-        for phase in ("plan", "implement"):
-            fresh = _skills_block(
-                self.plan_prompt(phase=phase)
-                if phase == "plan"
-                else self.implement_prompt(phase=phase)
-            )
-            resume = _skills_block(
-                self.plan_prompt(phase=phase, resume=True)
-                if phase == "plan"
-                else self.implement_prompt(phase=phase, resume=True)
-            )
-            with self.subTest(phase=phase):
-                self.assertIn("### Phase skill:", fresh)
-                self.assertNotIn("### Already loaded:", fresh)
-                self.assertNotIn("### Already loaded:", resume)
-                self.assertEqual(fresh, resume)
-                # The phase verb is explicit: plan vs implement.
-                self.assertIn(f"before you {phase}.", fresh)
-                # The body is loaded through the skill tool, not inlined.
-                self.assertNotIn("## When to use", fresh)
+    def test_skills_block_is_provider_neutral_and_phase_independent(self):
+        for label, make in (
+            ("plan", lambda resume: self.plan_prompt(resume=resume)),
+            ("implement", lambda resume: self.implement_prompt(resume=resume)),
+        ):
+            fresh = make(False)
+            resume = make(True)
+            block = _skills_block(fresh)
+            with self.subTest(phase=label):
+                # One provider-neutral pointer, identical on fresh and resume turns.
+                self.assertEqual(fresh.count("## Skills"), 1)
+                self.assertEqual(block, _skills_block(resume))
+                self.assertIn("Your provider exposes skills", block)
+                self.assertIn("`skill` tool", block)
+                # No phase router and no in-tree skill names.
+                self.assertNotIn("### Phase skill:", block)
+                self.assertNotIn("### Already loaded:", block)
+                for name in ("kb-investigation", "kb-verification", "kb-diagram"):
+                    self.assertNotIn(name, block)
+                self.assertNotIn("skills/kb-", block)
+                # The skill body is discovered by the provider, never inlined.
+                self.assertNotIn("## When to use", block)
+        # Plan and implement prompts share the same skills block.
+        self.assertEqual(
+            _skills_block(self.plan_prompt()),
+            _skills_block(self.implement_prompt()),
+        )
 
 
 class UnpushedCommitsTests(unittest.TestCase):

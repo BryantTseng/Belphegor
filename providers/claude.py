@@ -32,7 +32,7 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
-import skills_pack
+from belphegor.agent_prompts import REVIEWER_INSTRUCTIONS
 from providers import (
     AgentProvider,
     AgentResult,
@@ -317,11 +317,14 @@ def _claude_project_slug(path_str: str) -> str:
 
 
 def _skills_override(env: dict[str, str]) -> Path | None:
-    """Return an explicit `BELPHEGOR_SKILLS_DIR` override, when it points at a real directory."""
-    cand = env.get("BELPHEGOR_SKILLS_DIR")
-    if not cand:
-        return None
-    path = Path(cand).expanduser()
+    """Return the host Claude skills directory, when it exists.
+
+    ``BELPHEGOR_SKILLS_DIR`` explicitly points at a host skills directory;
+    otherwise the host's global ``~/.claude/skills`` is used. Returns ``None``
+    when the directory is missing so a mount is never attempted for nothing.
+    """
+    cand = (env.get("BELPHEGOR_SKILLS_DIR") or "").strip()
+    path = Path(cand).expanduser() if cand else Path("~/.claude/skills").expanduser()
     return path if path.is_dir() else None
 
 
@@ -403,16 +406,15 @@ class ClaudeAgent(AgentProvider):
         )
 
     def _agents_json(self) -> str:
-        # Only the bridge-owned read-only reviewer lives here now: the core
-        # skills pack is projected through the mounted skills directory, and
-        # host skills are out of scope.
+        # Only the bridge-owned read-only reviewer lives here now: skills come
+        # from the host's global Claude skills directory, mounted in Docker mode.
         agents: dict[str, dict] = {}
         spec = {
             "description": "Independent read-only reviewer for diffs and test results",
             # Same contract as every other provider: read-only, no shell, never
             # runs a command, and fails closed on a missing/dirty/stale receipt.
-            # skills_pack has no provider imports, so this reuse is cycle-free.
-            "prompt": skills_pack.REVIEWER_INSTRUCTIONS.strip(),
+            # agent_prompts has no provider imports, so this reuse is cycle-free.
+            "prompt": REVIEWER_INSTRUCTIONS.strip(),
             "tools": ["Read", "Grep", "Glob"],
         }
         if self.reviewer_model:
@@ -656,25 +658,13 @@ class ClaudeAgent(AgentProvider):
         if self.docker_user:
             cmd += ["--user", self.docker_user]
 
-        # Shared skills must be mounted *after* the state_dir mount so the nested
-        # bind (state_dir:/home/agent/.claude then skills:/home/agent/.claude/skills)
+        # Host skills are mounted *after* the state_dir mount so the nested bind
+        # (state_dir:/home/agent/.claude then skills:/home/agent/.claude/skills)
         # lands inside the mounted config dir instead of being shadowed. The
-        # first-party core pack is a single read-only bind; `BELPHEGOR_SKILLS_DIR` is an
-        # explicit override only (host skills are otherwise out of scope).
+        # source is the host's global Claude skills directory (`~/.claude/skills`,
+        # or `BELPHEGOR_SKILLS_DIR` when set) and only when it exists.
         skills_mounts: list[str] = []
-        skills_dir = None
-        if skills_pack.enabled(self.config_env):
-            skills_dir = _skills_override({**self.base_env, **env_extra})
-            if skills_dir is None:
-                try:
-                    pack = skills_pack.resolve(self.config_env)
-                    if pack is not None:
-                        skills_dir = skills_pack.skills_dir(pack)
-                except Exception:  # noqa: BLE001 - the skill pack must never break a task
-                    log.warning(
-                        "Claude: failed to resolve skills pack; continuing without it",
-                        exc_info=True,
-                    )
+        skills_dir = _skills_override({**self.base_env, **env_extra})
         if skills_dir is not None:
             skills_mounts = ["-v", f"{skills_dir}:/home/agent/.claude/skills:ro"]
 

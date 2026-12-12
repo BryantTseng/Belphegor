@@ -33,9 +33,6 @@ def _make_fixture(root: Path) -> Path:
         )
     (src / "install.sh").chmod(stat.S_IRWXU)
     (src / "belphegor.service").write_text("[Service]\n", encoding="utf-8")
-    skill = src / "skills" / "belphegor"
-    skill.mkdir(parents=True)
-    (skill / "SKILL.md").write_text("# skill\n", encoding="utf-8")
     return src
 
 
@@ -136,6 +133,32 @@ class TestInstallShFreshInstall(unittest.TestCase):
             (legacy / "config.toml").read_text(encoding="utf-8"),
             "[runtime]\nport = 8787\n",
         )
+
+    def test_never_mutates_provider_skill_directories(self):
+        # The installer must not create, symlink, copy, or clean any skill
+        # directory. An existing link into this repo's own skill survives.
+        repo_skill = self.src / "skills" / "belphegor"
+        repo_skill.mkdir(parents=True)
+        (repo_skill / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+        skills_dir = self.home / ".claude" / "skills"
+        skills_dir.mkdir(parents=True)
+        link = skills_dir / "belphegor"
+        link.symlink_to(repo_skill)
+
+        proc = self._run()
+
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(
+            Path(os.path.realpath(link)), Path(os.path.realpath(repo_skill))
+        )
+
+        script = (self.src / "install.sh").read_text(encoding="utf-8")
+        self.assertNotIn("remove_stale_skill_links", script)
+        self.assertNotIn("points_into_repo_skills", script)
+        self.assertNotIn(".claude/skills", script)
+        self.assertNotIn(".config/opencode/skills", script)
+        self.assertNotIn("workspace/.claude/skills", script)
 
 
 if __name__ == "__main__":

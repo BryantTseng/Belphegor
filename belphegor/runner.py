@@ -17,7 +17,6 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-import skills_pack
 import prompts
 from providers import Comment, Task
 from report.markdown import contains_mermaid_fence, format_extras_block
@@ -56,7 +55,6 @@ from belphegor.agent_output import (
     _is_reserved_checklist,
     extract_attachments,
     extract_checklists,
-    filter_skills_used,
     first_paragraph,
     parse_status_detail,
     skills_footer,
@@ -669,8 +667,8 @@ def _run_turn(
             cwd, repo_ctx = workspace.ensure_task_workspace(task)
             agent_cwd = runtime.AGENT.agent_workdir(cwd)
             workspace._ensure_git_exclude(cwd, f"{ATTACHMENTS_DIR_NAME}/")
-            # Bridge-created skill projections must never show up as dirty,
-            # independent of which provider consumes them.
+            # The bridge-owned .agents/ directory must never show up as dirty,
+            # independent of which provider consumes it.
             workspace._ensure_git_exclude(cwd, ".agents/")
             try:
                 inbound_atts = runtime.BOARD.sync_attachments_in(
@@ -783,15 +781,14 @@ def _run_turn(
             reply, status = parsed.body, parsed.status
             status_quality = parsed.quality
             raw_status = parsed.raw_status
-            if skills_pack.enabled(runtime.ENV):
-                used: list[str] = []
-                sid = result.session_id or attached_session_id or session_id or ""
-                if sid:
-                    try:
-                        used = runtime.AGENT.extract_skills_used(sid, runtime.LOGS_DIR, task_id=task.id)
-                    except Exception:
-                        used = []
-                used = filter_skills_used(used, skills_pack.resolve(runtime.ENV))
+            used: list[str] = []
+            sid = result.session_id or attached_session_id or session_id or ""
+            if sid:
+                try:
+                    used = runtime.AGENT.extract_skills_used(sid, runtime.LOGS_DIR, task_id=task.id)
+                except Exception:
+                    used = []
+            if used:
                 reply += skills_footer(used)
             if plan_only and status != "DONE":
                 status = "NEEDS_INPUT"
