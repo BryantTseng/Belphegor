@@ -117,6 +117,9 @@ _PERMISSION_PROMPT_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: A `STATUS:` control line marks a step as a candidate final report.
+_STATUS_LINE_RE = re.compile(r"^\s*\**\s*STATUS\s*:", re.IGNORECASE | re.MULTILINE)
+
 
 def _format_error_message(detail: str) -> str:
     """Turn an OpenCode error detail into a user-facing message.
@@ -531,7 +534,18 @@ class OpenCodeAgent(AgentProvider):
                 if last_text_step is not None
                 else ""
             )
-            text = final_step_text or "".join(all_texts).strip()
+            # A postscript (e.g. a late background-subagent completion) also ends in
+            # STATUS, so publish the longest STATUS-carrying step, not merely the last.
+            status_steps = [
+                t
+                for t in ("".join(parts).strip() for parts in step_texts.values())
+                if t and _STATUS_LINE_RE.search(t)
+            ]
+            text = (
+                max(status_steps, key=len)
+                if status_steps
+                else final_step_text or "".join(all_texts).strip()
+            )
 
             if errors:
                 detail = "\n".join(errors)
