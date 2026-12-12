@@ -22,9 +22,13 @@ BODY = """  <div class="card">
 
     <h3 style="margin-top:18px;">New Board</h3>
     <div class="hint" style="margin-bottom:8px;">
-      Creates a git repo named after the board in the repos root (or clones the URL), then a board with the standard columns.
+      A repo board creates a git repo named after the board in the repos root (or clones the URL) and runs tasks in isolated worktrees; a scratch board only adds the board and runs tasks directly in the tasks root.
     </div>
     <div class="board-create">
+      <select id="new-board-mode">
+        <option value="worktree">Repo — isolated git worktrees</option>
+        <option value="scratch">General scratch (no repo)</option>
+      </select>
       <input id="new-board-name" placeholder="board-name" pattern="[a-z0-9][a-z0-9._-]*" autocomplete="off">
       <input id="new-board-url" placeholder="Git remote URL (optional)" autocomplete="off">
       <button type="button" class="primary" onclick="createBoard()">Create Board</button>
