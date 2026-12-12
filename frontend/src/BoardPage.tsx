@@ -16,7 +16,9 @@ import {
   addComment,
   ApiError,
   createCard,
+  deleteBoardLabel,
   deleteCard,
+  editBoardLabel,
   getBoard,
   getBoards,
   interruptRun,
@@ -606,6 +608,26 @@ export function BoardPage() {
         workspace: data.workspace ?? prev?.workspace ?? null,
       }));
       void queryClient.invalidateQueries({ queryKey: queryKeys.card(vars.cardId) });
+      if (effectiveBoardId) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+      }
+    },
+  });
+
+  // Renaming/recoloring/deleting a label touches every card on the board, so
+  // refresh the board snapshot and the open drawer instead of a single card.
+  const boardLabelMutation = useMutation({
+    // Edit and delete return different payloads; callers only await success.
+    mutationFn: (vars: {
+      action: "edit" | "delete";
+      labelId: string;
+      patch?: { title?: string; color?: string | null };
+    }): Promise<unknown> =>
+      vars.action === "edit"
+        ? editBoardLabel(vars.labelId, vars.patch ?? {})
+        : deleteBoardLabel(vars.labelId),
+    onSuccess: () => {
+      if (hashCardId) void queryClient.invalidateQueries({ queryKey: queryKeys.card(hashCardId) });
       if (effectiveBoardId) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
       }
@@ -1277,6 +1299,12 @@ export function BoardPage() {
           setNewCardError(null);
         }}
         onCreate={submitNewCard}
+        onLabelSave={(labelId, patch) =>
+          boardLabelMutation.mutateAsync({ action: "edit", labelId, patch })
+        }
+        onLabelDelete={(labelId) =>
+          boardLabelMutation.mutateAsync({ action: "delete", labelId })
+        }
       />
 
       {hashCardId ? (
@@ -1288,6 +1316,13 @@ export function BoardPage() {
             labelMutation.mutateAsync({ cardId, action, title, color })
           }
           labelPending={labelMutation.isPending}
+          onLabelSave={(labelId, patch) =>
+            boardLabelMutation.mutateAsync({ action: "edit", labelId, patch })
+          }
+          onLabelDelete={(labelId) =>
+            boardLabelMutation.mutateAsync({ action: "delete", labelId })
+          }
+          triggerLabel={board?.trigger_label}
           boardId={effectiveBoardId}
           boardActive={drawerBoardActive}
           onClose={() => setCardHash(null)}

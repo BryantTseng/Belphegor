@@ -35,8 +35,9 @@ from providers import Label, Task  # noqa: E402
 from tools.gh import GhTool  # noqa: E402
 
 #: Hard ceiling for the bridge system prompt (both phases). The plan prompt now
-#: carries the branch-naming unit (~370 chars), measuring ~13.1k; the ceiling is
-#: kept a little above that so small clarifications fit without another review.
+#: carries the branch-naming unit (~370 chars) plus the guardrail wording,
+#: measuring ~13.6k; the ceiling is kept a little above that so small
+#: clarifications fit without another review.
 MAX_SYSTEM_PROMPT_CHARS = 13_800
 
 
@@ -133,6 +134,22 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("End with the matching `STATUS:` line", identity)
         # Plan-first owns its own END THIS TURN line; nothing else may repeat it.
         self.assertEqual(self.plan_prompt().count("End with `STATUS: NEEDS_INPUT`"), 0)
+
+    def test_identity_web_tools_are_best_effort(self):
+        identity = prompts.get_unit("system.identity").default
+        # Providers may allow web tools, so the prompt must not deny them.
+        self.assertNotIn("no web search/fetch", identity)
+        self.assertIn("web tools are best-effort", identity)
+        self.assertIn("use them only if already allowed", identity)
+        self.assertIn("never wait for a permission prompt", identity)
+
+    def test_guardrails_reject_plan_writes_and_leave_merge_to_the_bridge(self):
+        plan = self.plan_prompt()
+        self.assertIn("A plan turn that changes tracked files is rejected", plan)
+        implement = self.implement_prompt()
+        self.assertIn("The bridge owns the canonical `Merge PR #N` Follow-up", implement)
+        self.assertIn("never list pushing, opening, or merging the PR", implement)
+        self.assertNotIn("Once the PR is open, re-send", implement)
 
     # ------------------------------------------------------------ markers
 

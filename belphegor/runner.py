@@ -86,21 +86,76 @@ REPLY_CONTRACT_RECAP = (
 )
 
 _TLDR_LABEL_RE = re.compile(r"^\**\s*TL;DR\s*:?\s*\**$", re.I)
+# Lines that are never a human "why": headings, fences, table rows, images,
+# HTML/XML (inline SVG diagrams), and a bare ``TL;DR`` label.
+_ACCESS_REASON_NOISE = ("#", "```", "~~~", "|", "![", "<")
+# Reply control lines are never a human "why", even without a preceding reason.
+_CONTROL_LINE_RE = re.compile(
+    r"^\s*\**\s*(?:STATUS|CHECKLIST|ATTACH|BRANCH|ACCESS_REQUEST)\s*:", re.I
+)
+_ACCESS_REASON_STRIP = " \t\r\n.;!)]}(—–-"
 
 
-def _access_reason(reply: str) -> str:
-    """First real paragraph of the reply, skipping headings and a bare ``TL;DR``.
-
-    Used as the human "why" for an ACCESS_REQUEST footer; returns ``""`` when the
-    reply has no suitable paragraph.
-    """
-    for block in re.split(r"\n\s*\n", reply or ""):
-        para = block.strip()
-        if not para or para.startswith("#") or _TLDR_LABEL_RE.match(para):
+def _inline_access_reason(raw: str) -> str:
+    """Trailing prose after the leading item list (``ACCESS_REQUEST: gh — why``)."""
+    text = approvals._ACCESS_LEADING_RE.sub("", raw or "")
+    pos = 0
+    while match := approvals._ACCESS_TOKEN_RE.match(text, pos):
+        pos = match.end()
+        while pos < len(text) and text[pos] in " \t":
+            pos += 1
+        if pos < len(text) and text[pos] == ",":
+            pos += 1
+            while pos < len(text) and text[pos] in " \t":
+                pos += 1
             continue
-        cleaned = re.sub(r"[`*_#>]", "", para).strip()
-        if cleaned:
+        break
+    return text[pos:].strip(_ACCESS_REASON_STRIP)
+
+
+def _access_reason(reply: str, marker: re.Match | None = None) -> str:
+    """Human "why" for an ACCESS_REQUEST footer, or ``""`` when there is none.
+
+    The prompt contract puts the reason on the line after ``ACCESS_REQUEST:``, so
+    a marker scan wins and prose trailing the item list is next; otherwise the
+    first real paragraph of the reply is used. Headings, fences, table rows,
+    images, HTML/XML, and a bare ``TL;DR`` label are never reasons.
+    """
+
+    def clean(line: str) -> str:
+        return re.sub(r"[`*_#>]", "", line).strip()
+
+    def suitable(line: str) -> bool:
+        text = line.strip()
+        return bool(
+            text
+            and not text.startswith(_ACCESS_REASON_NOISE)
+            and not _TLDR_LABEL_RE.match(text)
+            and not _CONTROL_LINE_RE.match(text)
+        )
+
+    def prose(lines):
+        """First suitable line outside a fenced code block."""
+        fenced = False
+        for line in lines:
+            text = line.strip()
+            if text.startswith(("```", "~~~")):
+                fenced = not fenced
+                continue
+            if fenced or not suitable(text):
+                continue
+            if cleaned := clean(text):
+                yield cleaned
+
+    if marker is not None:
+        for cleaned in prose((reply or "")[marker.end() :].splitlines()):
             return cleaned[:400]
+        inline = _inline_access_reason(marker.group(1))
+        if inline:
+            return inline[:400]
+
+    for cleaned in prose((reply or "").splitlines()):
+        return cleaned[:400]
     return ""
 
 
@@ -157,6 +212,33 @@ def _live_branch(cwd: Path, repo_ctx: dict) -> str:
         log.warning("reading the live branch failed", exc_info=True)
         branch = ""
     return branch or str(repo_ctx.get("branch") or "")
+
+
+def _workspace_heads(cwd: Path, repo_ctx: dict | None) -> dict[str, str]:
+    """HEAD sha per worktree before a plan turn (empty when git cannot tell)."""
+    heads: dict[str, str] = {}
+    try:
+        if repo_ctx and repo_ctx.get("multi_repo"):
+            for entry in repo_ctx.get("repos") or []:
+                worktree = entry.get("worktree")
+                if worktree:
+                    key = str(entry.get("name") or worktree)
+                    heads[key] = workspace.git(worktree, "rev-parse", "HEAD")
+        else:
+            key = str((repo_ctx or {}).get("name") or cwd.name)
+            heads[key] = workspace.git(cwd, "rev-parse", "HEAD")
+    except Exception:  # noqa: BLE001 - a git hiccup must never break a run
+        log.warning("reading the worktree HEAD failed", exc_info=True)
+    return heads
+
+
+_MERGE_RE = re.compile(r"\bmerge\b", re.I)
+_PR_RE = re.compile(r"\b(?:pr|pull request)\b", re.I)
+
+
+def _is_merge_followup(text: str) -> bool:
+    """True when a Follow-ups item asks to merge a PR (any wording)."""
+    return bool(_MERGE_RE.search(text or "") and _PR_RE.search(text or ""))
 
 
 def _plan_approval_pending(pending: list[str]) -> bool:
@@ -542,6 +624,10 @@ def _run_turn(
     # Worktree dirtiness observed while building the git footer, reused by the
     # bridge-side DONE gate so the gate never shells out to `git status` twice.
     dirty_worktree = False
+    live_branches: list[str] = []
+    plan_head_before: dict[str, str] = {}
+    plan_heads_changed = False
+    guard_notices: list[str] = []
 
     def _journal_start(sid: str | None) -> None:
         """Start the append-only run journal once per run (telemetry only)."""
@@ -748,6 +834,10 @@ def _run_turn(
                         # Cancelled while this turn was still setting up: never
                         # start the provider call (and never spend quota on it).
                         return
+                    if plan_only:
+                        # A plan turn must make no production change; remember
+                        # each worktree HEAD so the footer can detect a commit.
+                        plan_head_before = _workspace_heads(cwd, repo_ctx)
                     result = runtime.AGENT.run_task(
                         task=task,
                         session_id=session_id,
@@ -948,12 +1038,19 @@ def _run_turn(
                 for r in repo_ctx.get("repos") or []:
                     wt = r["worktree"]
                     br = workspace.git(wt, "rev-parse", "--abbrev-ref", "HEAD") or r["branch"]
+                    if br:
+                        live_branches.append(br)
                     hd = workspace.git(wt, "rev-parse", "--short", "HEAD")
                     status_lines = workspace.git(wt, "status", "--porcelain")
                     dirty = bool(status_lines)
                     # The footer still flags any change (untracked included);
                     # only the DONE gate ignores untracked artifacts.
                     dirty_worktree = dirty_worktree or _tracked_dirty_lines(status_lines)
+                    if plan_only:
+                        head_full = workspace.git(wt, "rev-parse", "HEAD")
+                        key = str(r.get("name") or wt)
+                        if head_full and plan_head_before.get(key) != head_full:
+                            plan_heads_changed = True
                     base_hd = workspace.git(wt, "rev-parse", "--short", r["base_ref"])
                     if dirty or (hd and base_hd and hd != base_hd):
                         tag = f"`{r['name']}` (`{br}`" + (f" · `{hd}`" if hd else "") + (", dirty" if dirty else "") + ")"
@@ -964,22 +1061,59 @@ def _run_turn(
                     git_footer = f"workdir `{repo_ctx['name']}` · branch `{repo_ctx['branch']}`"
             elif repo_ctx:
                 branch = workspace.git(cwd, "rev-parse", "--abbrev-ref", "HEAD") or repo_ctx["branch"]
+                if branch:
+                    live_branches.append(branch)
                 head = workspace.git(cwd, "rev-parse", "--short", "HEAD")
                 status_lines = workspace.git(cwd, "status", "--porcelain")
                 dirty = bool(status_lines)
                 # Gate signal: tracked modifications only (untracked artifacts
                 # such as screenshots are deliverables, not unfinished work).
                 dirty_worktree = _tracked_dirty_lines(status_lines)
+                if plan_only:
+                    head_full = workspace.git(cwd, "rev-parse", "HEAD")
+                    key = str(repo_ctx.get("name") or cwd.name)
+                    if head_full and plan_head_before.get(key) != head_full:
+                        plan_heads_changed = True
                 parts = [f"repo `{repo_ctx['name']}`", f"branch `{branch}`"]
                 if head:
                     parts.append(f"HEAD `{head}`")
                 if dirty:
                     parts.append("uncommitted changes present")
                 git_footer = " · ".join(parts)
+            elif plan_only:
+                # A plan turn must never commit: report tracked edits instead and
+                # leave the changes in the workspace for review.
+                status_lines = workspace.git(cwd, "status", "--porcelain")
+                dirty_worktree = _tracked_dirty_lines(status_lines)
+                head_full = workspace.git(cwd, "rev-parse", "HEAD")
+                if head_full and plan_head_before.get(str(cwd.name)) != head_full:
+                    plan_heads_changed = True
             else:
                 commit = workspace.commit_run(cwd, f"run: {prompt.splitlines()[0][:72]}")
                 if commit:
                     git_footer = f"commit `{commit}`"
+
+        # A plan turn that touched tracked files was rejected, not accepted: the
+        # changes stay for review and the user must decide. Publishing from a
+        # protected branch (`main`/`master`/`trunk`) is likewise refused. Neither
+        # overrides a provider failure, timeout, or forced stop, which already
+        # speak for themselves.
+        if not provider_error and not timed_out and not runtime.FORCE.is_set():
+            if plan_only and (dirty_worktree or plan_heads_changed):
+                status = "NEEDS_INPUT"
+                guard_notices.append(
+                    "🚧 Plan turn changed tracked files; review before implementing."
+                )
+            protected = sorted(
+                {b for b in live_branches if workspace.is_protected_branch(b)}
+            )
+            if protected:
+                status = "NEEDS_INPUT"
+                guard_notices.append(
+                    "🚧 Worktree is on protected branch "
+                    + ", ".join(f"`{b}`" for b in protected)
+                    + "; refusing to publish."
+                )
     finally:
         try:
             if not journal_run_id:
@@ -1040,8 +1174,10 @@ def _run_turn(
     m = ACCESS_REQUEST_RE.search(reply)
     if m:
         items, errors = approvals.parse_access_items(m.group(1))
+        # Read the reason against the unmodified reply: the marker offset points
+        # at the line the prompt contract puts the "why" on.
+        access_reason = _access_reason(reply, m)
         reply = ACCESS_REQUEST_RE.sub("", reply).rstrip()
-        access_reason = _access_reason(reply)
         if items:
             status = "NEEDS_INPUT"
             requested = items
@@ -1182,11 +1318,61 @@ def _run_turn(
         log.warning("task %s: persisting PR links failed", task_id, exc_info=True)
         pr_sync = {"last_error": "; ".join(pr_errors) or "failed to persist PR link state"}
 
-    # Auto-request `gh` when a finished implementation run has unpushed commits
-    # and no PR, so the user does not have to ask for the access block. Bounded
-    # to one automatic request per card; this never grants anything.
-    if not access_requested and not plan_only and status == "DONE" and repo_ctx:
-        commits_total: int | None
+    # The bridge owns the canonical merge Follow-up: normalise every agent merge
+    # wording into one `Merge PR #N` item per link and tick it once the PR is
+    # merged. Other Follow-ups (restart/deploy/visual checks) are untouched.
+    try:
+        pr_known = pr_links.merge_links(links, pr_links.load_pr_links(task_id))
+    except Exception:
+        log.warning("task %s: reading persisted PR links failed", task_id, exc_info=True)
+        pr_known = list(links)
+    pr_present = bool(pr_known)
+    if pr_known:
+        try:
+            canonical: list[tuple[str, bool]] = []
+            for link in pr_known:
+                number = link.get("number")
+                if number in (None, ""):
+                    parsed = pr_links.parse_pr_url(str(link.get("url") or ""))
+                    number = parsed.get("number") if parsed else None
+                if number in (None, ""):
+                    # No number means no canonical item, so never check off the
+                    # agent's merge wording (the merge step would disappear).
+                    continue
+                canonical.append(
+                    (
+                        f"Merge PR #{number}",
+                        str(link.get("state") or "").lower() == "merged",
+                    )
+                )
+            if canonical:
+                merged_items = [name for name in followups if _is_merge_followup(name)]
+                if merged_items:
+                    runtime.BOARD.sync_checklist(
+                        task_id,
+                        FOLLOWUPS_LIST_NAME,
+                        [(name, True) for name in merged_items],
+                        replace=False,
+                    )
+                runtime.BOARD.sync_checklist(
+                    task_id, FOLLOWUPS_LIST_NAME, canonical, replace=False
+                )
+                open_items = list(runtime.BOARD.open_checklist_items(task_id))
+                non_followup = set(
+                    runtime.BOARD.open_checklist_items(
+                        task_id, exclude_lists={FOLLOWUPS_LIST_NAME}
+                    )
+                )
+                followups = [name for name in open_items if name not in non_followup]
+        except Exception:
+            log.warning(
+                "task %s: normalizing merge Follow-ups failed", task_id, exc_info=True
+            )
+
+    # Commits ahead of the base are needed by both the auto-gh request and the
+    # never-pushed DONE gate, so compute them once even when auto-gh is skipped.
+    commits_total: int | None = None
+    if repo_ctx and cwd is not None and not plan_only:
         try:
             if repo_ctx.get("multi_repo"):
                 known_ahead = [
@@ -1202,15 +1388,10 @@ def _run_turn(
             commits_total = None
             log.warning("task %s: counting commits ahead failed", task_id, exc_info=True)
 
-        pr_present = bool(links)
-        if not pr_present:
-            try:
-                pr_present = bool(pr_links.merge_links(links, pr_links.load_pr_links(task_id)))
-            except Exception:
-                log.warning(
-                    "task %s: reading persisted PR links failed", task_id, exc_info=True
-                )
-
+    # Auto-request `gh` when a finished implementation run has unpushed commits
+    # and no PR, so the user does not have to ask for the access block. Bounded
+    # to one automatic request per card; this never grants anything.
+    if not access_requested and not plan_only and status == "DONE" and repo_ctx:
         try:
             gh_available = approvals.PR_ACCESS_ITEM in load_access_tools(runtime.ENV)
         except Exception:
@@ -1284,8 +1465,24 @@ def _run_turn(
                 "task %s: counting unpushed commits failed", task_id, exc_info=True
             )
             unpushed_commits = None
-    if plan_only:
-        dirty_worktree = False
+    # A DONE branch that was never pushed has no remote ref, so the unpushed
+    # count is `None` ("unknown") and would otherwise look finished. Commits
+    # ahead plus no PR means the work is not on the remote; an already-issued
+    # access request owns the next step, so do not duplicate its notice.
+    if (
+        status == "DONE"
+        and not plan_only
+        and repo_ctx is not None
+        and not access_requested
+        and (commits_total or 0) > 0
+        and not pr_present
+        and unpushed_commits is None
+    ):
+        status = "NEEDS_INPUT"
+        guard_notices.append(
+            f"🚧 Not finished yet: {commits_total} commit(s) not pushed and no PR; "
+            "push and open the PR."
+        )
     finish_gate_blocked = (
         status == "DONE"
         and repo_ctx is not None
@@ -1307,7 +1504,7 @@ def _run_turn(
             checklist_unreadable=checklist_unreadable,
             open_checklist_items=tuple(open_items),
             followup_items=tuple(followups),
-            pr_present=bool(links),
+            pr_present=pr_present,
             unpushed_commits=unpushed_commits,
             dirty_worktree=dirty_worktree,
         )
@@ -1361,7 +1558,7 @@ def _run_turn(
             )
     if access_footer:
         board_reply += access_footer
-    if plan_only and status != "DONE" and not reply.startswith("⚠️"):
+    if plan_only and status != "DONE" and not guard_notices and not reply.startswith("⚠️"):
         board_reply += approvals.proceed_block(task_id, placeholder.id)
     if attach_footer:
         board_reply += attach_footer
@@ -1383,7 +1580,7 @@ def _run_turn(
             for name in open_items
         )
         notices.append(
-            f"⏸️ Not moving to Done: {len(open_items)} checklist item(s) still open:\n"
+            f"⏸️ Card stays in Need Action: {len(open_items)} checklist item(s) still open:\n"
             f"{listing}\n\nFinish them (or check them off) and comment to resume."
         )
     if decision.column != routing.COLUMN_PENDING and checklist_unreadable:
@@ -1395,6 +1592,7 @@ def _run_turn(
         # One sentence: the precise reason from routing, so the user knows the
         # run reported DONE but the branch/remote is not actually finished.
         notices.append(f"🚧 Not finished yet: {decision.reason}.")
+    notices.extend(guard_notices)
     if notices:
         # Balance first, then append: ensure_balanced_fences only closes a
         # dangling fence at the very end, so appending afterwards keeps the

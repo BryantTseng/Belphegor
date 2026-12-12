@@ -528,6 +528,11 @@ _RESERVED_BRANCH_NAMES = frozenset({"main", "master", "trunk", "head", "detached
 _BRANCH_SLUG_MAX = 60
 
 
+def is_protected_branch(name: str | None) -> bool:
+    """True when a run must never publish from ``name`` (default/trunk/detached)."""
+    return str(name or "").strip().lower() in _RESERVED_BRANCH_NAMES
+
+
 def _normalize_branch_slug(slug: str | None) -> str:
     """Turn arbitrary text into a safe git branch slug (may return empty)."""
     text = str(slug or "").strip().lower()
@@ -636,6 +641,10 @@ def rename_task_branch(task: Task, cwd: Path, repo_ctx: dict | None, slug: str) 
         if branch and branch != "HEAD":
             live.append(branch)
     current = live[0] if live else (str(ctx_branch) if ctx_branch else None)
+    if any(is_protected_branch(branch) for branch in live):
+        return _branch_rename_result(
+            False, False, current, current, "live branch is protected"
+        )
 
     target = _normalize_branch_slug(slug)
     if not target:

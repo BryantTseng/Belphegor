@@ -21,10 +21,11 @@ import { AgentGraph } from "./AgentGraph";
 import { canDeleteCard } from "./cardDelete";
 import { doneDisabledReason, doneTargetFor } from "./cardDone";
 import { ReportPanel } from "./components/ReportPanel";
+import { LabelEditor } from "./components/LabelEditor";
 import { SelectMenu } from "./components/SelectMenu";
 import { UploadChips } from "./components/UploadChips";
 import { reportBadgeState } from "./reportBadge";
-import { isAuditLabel, isSyntheticLabel } from "./labels";
+import { isAuditLabel, isImmutableLabel, isSyntheticLabel } from "./labels";
 import { useAttachmentComposer } from "./useAttachmentComposer";
 import { Transcript } from "./Transcript";
 import { TranscriptPopover } from "./TranscriptPopover";
@@ -129,6 +130,15 @@ interface Props {
     color?: string,
   ) => Promise<unknown>;
   labelPending: boolean;
+  /** Rename/recolor a board label from Details > Labels. */
+  onLabelSave: (
+    labelId: string,
+    patch: { title?: string; color?: string | null },
+  ) => Promise<unknown>;
+  /** Delete a board label from Details > Labels. */
+  onLabelDelete: (labelId: string) => Promise<unknown>;
+  /** Configured agent trigger label; never editable. */
+  triggerLabel?: string | null;
   /** The open card's live flag from the faster board poll. */
   boardActive?: ActiveRun;
   onClose: () => void;
@@ -163,6 +173,9 @@ export function CardDrawer({
   labels,
   onLabelChange,
   labelPending,
+  onLabelSave,
+  onLabelDelete,
+  triggerLabel,
   boardActive,
   onClose,
   onMove,
@@ -698,6 +711,9 @@ export function CardDrawer({
                   labels={labels}
                   onLabelChange={onLabelChange}
                   labelPending={labelPending}
+                  onLabelSave={onLabelSave}
+                  onLabelDelete={onLabelDelete}
+                  triggerLabel={triggerLabel}
                   onEdit={onEdit}
                   editPending={editPending}
                   onUpload={onUpload}
@@ -989,6 +1005,9 @@ function DetailsTab({
   labels,
   onLabelChange,
   labelPending,
+  onLabelSave,
+  onLabelDelete,
+  triggerLabel,
   onEdit,
   editPending,
   onUpload,
@@ -1007,6 +1026,12 @@ function DetailsTab({
     color?: string,
   ) => Promise<unknown>;
   labelPending: boolean;
+  onLabelSave: (
+    labelId: string,
+    patch: { title?: string; color?: string | null },
+  ) => Promise<unknown>;
+  onLabelDelete: (labelId: string) => Promise<unknown>;
+  triggerLabel?: string | null;
   onEdit: (
     cardId: string,
     patch: { title?: string; description?: string },
@@ -1023,6 +1048,7 @@ function DetailsTab({
   const [editError, setEditError] = useState<string | null>(null);
   const [labelDraft, setLabelDraft] = useState("");
   const [labelError, setLabelError] = useState<string | null>(null);
+  const [editingLabel, setEditingLabel] = useState<CardLabel | null>(null);
   const {
     textareaRef,
     fileInputRef,
@@ -1052,6 +1078,7 @@ function DetailsTab({
     setEditError(null);
     setLabelDraft("");
     setLabelError(null);
+    setEditingLabel(null);
   }, [card.id]);
 
   const cardLabels = card.labels ?? [];
@@ -1235,27 +1262,56 @@ function DetailsTab({
           <p className="kb-muted">No labels on this card yet.</p>
         )}
         {editableLabels.length > 0 ? (
-          <div className="kb-label-editor-options" aria-label="Card labels">
-            {editableLabels.map((label) => {
-              const active = attachedTitles.has(label.title.trim().toLowerCase());
-              return (
-                <button
-                  key={label.id}
-                  type="button"
-                  className={`kb-label kb-label-toggle${active ? " kb-label-selected" : ""}`}
-                  style={labelStyle(label.color)}
-                  aria-pressed={active}
-                  title={active ? `Remove ${label.title}` : `Add ${label.title}`}
-                  disabled={labelPending || busy}
-                  onClick={() =>
-                    void changeLabel(active ? "remove" : "add", label.title, label.color ?? undefined)
-                  }
-                >
-                  {label.title}
-                </button>
-              );
-            })}
-          </div>
+          <>
+            <div className="kb-label-editor-options" aria-label="Card labels">
+              {editableLabels.map((label) => {
+                const active = attachedTitles.has(label.title.trim().toLowerCase());
+                return (
+                  <span key={label.id} className="kb-label-chip">
+                    <button
+                      type="button"
+                      className={`kb-label kb-label-toggle${active ? " kb-label-selected" : ""}`}
+                      style={labelStyle(label.color)}
+                      aria-pressed={active}
+                      title={active ? `Remove ${label.title}` : `Add ${label.title}`}
+                      disabled={labelPending || busy}
+                      onClick={() =>
+                        void changeLabel(
+                          active ? "remove" : "add",
+                          label.title,
+                          label.color ?? undefined,
+                        )
+                      }
+                    >
+                      {label.title}
+                    </button>
+                    {isImmutableLabel(label.title, triggerLabel) ? null : (
+                      <button
+                        type="button"
+                        className="kb-label-edit"
+                        aria-label={`Edit ${label.title}`}
+                        title={`Edit ${label.title}`}
+                        disabled={labelPending || busy}
+                        onClick={() => setEditingLabel(label)}
+                      >
+                        ✎
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
+            </div>
+            {editingLabel ? (
+              <LabelEditor
+                key={editingLabel.id}
+                label={editingLabel}
+                pending={labelPending || busy}
+                onSave={onLabelSave}
+                onDelete={onLabelDelete}
+                onClose={() => setEditingLabel(null)}
+              />
+            ) : null}
+          </>
         ) : null}
         <form className="kb-label-editor-new" onSubmit={submitNewLabel}>
           <input

@@ -5,6 +5,7 @@ import type {
   BoardData,
   BoardsResponse,
   CardComment,
+  CardLabel,
   CardResponse,
   DeleteCardResponse,
   NewCardInput,
@@ -136,6 +137,31 @@ export function removeCardLabel(cardId: string, title: string): Promise<UpdateCa
   return request<UpdateCardResponse>("/api/kanban/labels", {
     method: "POST",
     body: JSON.stringify({ card_id: cardId, action: "remove", title }),
+  });
+}
+
+/** Rename and/or recolor a board label; it applies to every card carrying it. */
+export function editBoardLabel(
+  labelId: string,
+  patch: { title?: string; color?: string | null },
+): Promise<{ ok: boolean; label: CardLabel }> {
+  return request<{ ok: boolean; label: CardLabel }>("/api/kanban/labels", {
+    method: "POST",
+    body: JSON.stringify({
+      action: "edit",
+      label_id: labelId,
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      // "" clears the color; the route rejects a null/non-string color.
+      ...(patch.color !== undefined ? { color: patch.color ?? "" } : {}),
+    }),
+  });
+}
+
+/** Delete a board label everywhere; every card that carried it loses it. */
+export function deleteBoardLabel(labelId: string): Promise<{ ok: boolean; deleted: string }> {
+  return request<{ ok: boolean; deleted: string }>("/api/kanban/labels", {
+    method: "POST",
+    body: JSON.stringify({ action: "delete", label_id: labelId }),
   });
 }
 
