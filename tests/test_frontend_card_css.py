@@ -275,6 +275,29 @@ class TestLiveCardRing(unittest.TestCase):
         self.assertIn("kb-live-pill", LIST_VIEW.read_text(encoding="utf-8"))
         self.assertIn("kb-live-pill", BUNDLE_JS.read_text(encoding="utf-8"))
 
+    def test_bundle_card_tile_state_chunk_drops_the_live_pill(self) -> None:
+        """Pin the shipped tile chunk, not just "kb-live-pill somewhere in app.js".
+
+        ``ListView``, the top bar, the drawer and the transcript all still render
+        a live pill, so a global ``assertIn`` cannot catch a stale bundle tile.
+        Anchor on the minified tile's own state row and inspect only a bounded
+        window: the state row sits right after the title head and is followed by
+        the description block, so 600 characters comfortably cover the tile's
+        state markup without reaching another component.
+        """
+        js = BUNDLE_JS.read_text(encoding="utf-8")
+        anchor = 'className:"kb-card-state"'
+        start = js.find(anchor)
+        self.assertNotEqual(
+            start, -1, f"bundle anchor {anchor!r} disappeared; update this guard"
+        )
+        window = js[start : start + 600]
+        # Prove the window really is the tile state row before trusting it.
+        self.assertIn('className:"kb-card-queued-badge"', window)
+        self.assertIn("kb-card-index", window)
+        self.assertNotIn("kb-live-pill", window, "the bundled card tile still renders a live pill")
+        self.assertNotIn("kb-spinner", window, "the bundled card tile still renders a spinner")
+
     def test_bundle_keeps_the_full_card_ring(self) -> None:
         css = BUNDLE_CSS.read_text(encoding="utf-8")
         self._assert_ring_body(_live_ring_body(css), BUNDLE_CSS.name)

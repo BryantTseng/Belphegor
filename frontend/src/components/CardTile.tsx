@@ -283,7 +283,7 @@ export function CardTileView({
                 {card.branch}
               </span>
             ) : null}
-            {!(active || queued) ? (
+            {!queued ? (
               <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
                 #{ref}
               </span>
