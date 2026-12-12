@@ -421,10 +421,153 @@ body[data-page="kanban"] #version-pill {
   margin: 0;
   color: var(--muted);
 }
-.kb-board .kb-select {
-  font-size: 0.76rem;
-  padding: 6px 8px;
+
+/* Custom single-select menu ------------------------------------------------ */
+/* Replaces native <select> popups with a themed, keyboard-navigable listbox. */
+.kb-menu {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+.kb-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 9px;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+  text-align: left;
+}
+.kb-menu-trigger:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+.kb-menu-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-menu-trigger[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+.kb-menu-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.kb-menu-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-menu-dot,
+.kb-menu-option-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.kb-menu-chevron {
+  flex: 0 0 auto;
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+.kb-menu-trigger[aria-expanded="true"] .kb-menu-chevron {
+  transform: rotate(180deg);
+}
+.kb-menu-popup {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  min-width: 100%;
+  max-width: min(320px, 90vw);
+  max-height: min(60vh, 320px);
+  overflow: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  font-size: 0.84rem;
+  color: var(--text);
+}
+.kb-menu.kb-menu-up .kb-menu-popup {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+.kb-menu-align-end .kb-menu-popup {
+  left: auto;
+  right: 0;
+}
+.kb-menu-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  color: var(--text);
+  cursor: pointer;
+}
+.kb-menu-option:hover {
+  background: var(--hover);
+}
+.kb-menu-option[data-active="true"] {
+  background: var(--hover);
+}
+.kb-menu-option[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--text);
+}
+.kb-menu-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-menu-check {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-size: 0.8rem;
+}
+
+/* Compact variants used by the top bar, drawer, list, and agent scope. */
+.kb-filter-menu {
   max-width: 170px;
+}
+.kb-filter-menu .kb-menu-trigger {
+  max-width: 100%;
+  padding: 6px 8px;
+  font-size: 0.76rem;
+}
+.kb-prop-menu .kb-menu-trigger {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  font-size: 0.76rem;
+}
+.kb-prop-menu .kb-menu-chevron {
+  display: none;
+}
+.kb-menu.kb-run-scope-select .kb-menu-trigger {
+  max-width: 240px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 0.75rem;
+}
+.kb-list-move .kb-menu-trigger {
+  padding: 3px 7px;
+  font-size: 0.75rem;
+  background: var(--input);
 }
 .kb-segment {
   display: inline-flex;
@@ -2527,21 +2670,6 @@ body[data-page="kanban"] #version-pill {
   text-transform: uppercase;
   color: var(--muted);
 }
-.kb-run-scope-select {
-  max-width: 240px;
-  padding: 3px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--input);
-  color: var(--text);
-  font-size: 0.75rem;
-  line-height: 1.5;
-  text-overflow: ellipsis;
-}
-.kb-run-scope-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
 .kb-run-scope-empty {
   margin-bottom: 8px;
   padding: 6px 8px;
@@ -3111,7 +3239,9 @@ button.kb-run-legend-item:focus-visible {
 }
 .kb-field input,
 .kb-field textarea,
-.kb-field select {
+.kb-field select,
+.kb-field .kb-menu,
+.kb-field .kb-menu-trigger {
   width: 100%;
   max-width: none;
 }
@@ -3202,10 +3332,6 @@ button.kb-run-legend-item:focus-visible {
 }
 .kb-search input {
   font-size: 0.88rem !important;
-}
-.kb-board .kb-select {
-  font-size: 0.86rem;
-  padding: 7px 9px;
 }
 .kb-segment-btn {
   font-size: 0.84rem;
@@ -4124,8 +4250,12 @@ button.kb-run-legend-item:focus-visible {
   .kb-select-wrap {
     flex: 1 1 140px;
   }
-  .kb-board .kb-select {
+  .kb-select-wrap .kb-menu,
+  .kb-filter-menu {
+    width: 100%;
     max-width: none;
+  }
+  .kb-select-wrap .kb-menu-trigger {
     width: 100%;
   }
   .kb-segment {

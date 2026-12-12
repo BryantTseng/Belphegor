@@ -7,6 +7,7 @@ import {
   isQueued,
 } from "../utils";
 import { stageKey } from "../stageTone";
+import { SelectMenu } from "./SelectMenu";
 import { visibleLabels } from "./CardTile";
 import { ChecklistIcon, CommentIcon, LabelChip } from "./Shared";
 
@@ -117,19 +118,16 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                     </span>
 
                     <div className="kb-list-move" onClick={(event) => event.stopPropagation()}>
-                      <select
+                      <SelectMenu
+                        className="kb-list-move-menu"
+                        align="end"
                         value={card.list_id}
                         disabled={movePending}
-                        onChange={(event) => onMove(card.id, event.target.value)}
-                        aria-label={`Move ${card.title} to column`}
+                        options={columns.map((column) => ({ id: column.id, label: column.name }))}
+                        onChange={(id) => onMove(card.id, id)}
+                        ariaLabel={`Move ${card.title} to column`}
                         title="Move to…"
-                      >
-                        {columns.map((option) => (
-                          <option key={option.id} value={option.id}>
-                            {option.name}
-                          </option>
-                        ))}
-                      </select>
+                      />
                     </div>
                   </div>
                 );

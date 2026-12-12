@@ -20,6 +20,7 @@ import { ActivityTree } from "./ActivityTree";
 import { AgentGraph } from "./AgentGraph";
 import { canDeleteCard } from "./cardDelete";
 import { ReportPanel } from "./components/ReportPanel";
+import { SelectMenu } from "./components/SelectMenu";
 import { UploadChips } from "./components/UploadChips";
 import { reportBadgeState } from "./reportBadge";
 import { isAuditLabel, isSyntheticLabel } from "./labels";
@@ -854,22 +855,19 @@ function CardProperties({
 
   return (
     <div className="kb-drawer-props" aria-label="Card properties">
-      <label className="kb-prop kb-prop-list">
+      <div className="kb-prop kb-prop-list">
         <span className="kb-prop-label">List</span>
-        <select
-          className="kb-prop-select"
+        <SelectMenu
+          className="kb-prop-menu"
+          align="end"
           value={card.list_id}
           disabled={movePending}
-          onChange={(event) => onMove(card.id, event.target.value)}
-          aria-label="Move card to column"
-        >
-          {columns.map((column) => (
-            <option key={column.id} value={column.id}>
-              {column.name}
-            </option>
-          ))}
-        </select>
-      </label>
+          options={columns.map((column) => ({ id: column.id, label: column.name }))}
+          onChange={(id) => onMove(card.id, id)}
+          ariaLabel="Move card to column"
+          title="Move card to column"
+        />
+      </div>
 
       <span className="kb-prop">
         <span className="kb-prop-label">Status</span>
@@ -1706,24 +1704,24 @@ function AgentsTab({
           <h3>Agents</h3>
           <div className="kb-agents-controls">
             {runs.length > 0 ? (
-              <label className="kb-run-scope">
+              <div className="kb-run-scope">
                 <span className="kb-run-scope-label">Run</span>
-                <select
+                <SelectMenu
                   className="kb-run-scope-select"
-                  aria-label="Run"
+                  align="end"
                   value={scope}
-                  onChange={(event) => onScopeChange(event.target.value)}
-                >
-                  <option value={ALL_RUNS}>
-                    All runs · {subagentCountLabel(subagentTotal)}
-                  </option>
-                  {runRows.map(({ run, option, title }) => (
-                    <option key={run.run_id} value={run.run_id} title={title}>
-                      {option}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onChange={onScopeChange}
+                  ariaLabel="Run"
+                  options={[
+                    { id: ALL_RUNS, label: `All runs · ${subagentCountLabel(subagentTotal)}` },
+                    ...runRows.map(({ run, option, title }) => ({
+                      id: run.run_id,
+                      label: option,
+                      title,
+                    })),
+                  ]}
+                />
+              </div>
             ) : null}
             <div className="kb-view-toggle" role="group" aria-label="Agent view">
               {AGENT_VIEWS.map((item) => (
