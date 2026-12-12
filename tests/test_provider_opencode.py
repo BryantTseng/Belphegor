@@ -559,6 +559,20 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertEqual(res.text, report)
         self.assertNotEqual(res.text, postscript)
 
+    def test_status_line_re_matches_canonical_prefixes(self):
+        from providers.opencode import _STATUS_LINE_RE
+
+        for variant in (
+            "STATUS: DONE",
+            "**STATUS:** DONE",
+            "> STATUS: DONE",
+            "## STATUS: DONE",
+            "_STATUS:_ DONE",
+            "STATUS : DONE",
+        ):
+            self.assertIsNotNone(_STATUS_LINE_RE.search(variant), variant)
+        self.assertIsNone(_STATUS_LINE_RE.search("The run ended with STATUS: DONE after all."))
+
     def test_subagent_label_has_role_and_is_stable(self):
         from providers.opencode import _subagent_label
 

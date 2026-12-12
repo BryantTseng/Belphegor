@@ -118,7 +118,7 @@ _PERMISSION_PROMPT_RE = re.compile(
 )
 
 #: A `STATUS:` control line marks a step as a candidate final report.
-_STATUS_LINE_RE = re.compile(r"^\s*\**\s*STATUS\s*:", re.IGNORECASE | re.MULTILINE)
+_STATUS_LINE_RE = re.compile(r"^\s*[*_`\"'>#]*\s*STATUS\s*:", re.IGNORECASE | re.MULTILINE)
 
 
 def _format_error_message(detail: str) -> str:
@@ -534,18 +534,20 @@ class OpenCodeAgent(AgentProvider):
                 if last_text_step is not None
                 else ""
             )
-            # A postscript (e.g. a late background-subagent completion) also ends in
-            # STATUS, so publish the longest STATUS-carrying step, not merely the last.
+            # A late postscript (e.g. a background subagent finishing) also ends in
+            # STATUS, so publish the longest STATUS step — but only when the final step
+            # itself carries STATUS, leaving other turn shapes untouched.
             status_steps = [
                 t
                 for t in ("".join(parts).strip() for parts in step_texts.values())
                 if t and _STATUS_LINE_RE.search(t)
             ]
-            text = (
-                max(status_steps, key=len)
-                if status_steps
-                else final_step_text or "".join(all_texts).strip()
-            )
+            if not final_step_text:
+                text = "".join(all_texts).strip()
+            elif _STATUS_LINE_RE.search(final_step_text):
+                text = max(status_steps, key=len) if status_steps else final_step_text
+            else:
+                text = final_step_text
 
             if errors:
                 detail = "\n".join(errors)
