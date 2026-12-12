@@ -25,6 +25,9 @@ AUDIT_REQUEST_LABEL = "audit-request"
 AUDIT_REQUEST_COLOR = "ff9800"
 FLAG_PREFIX = "audit:"
 FLAG_COLOR = "e53935"
+# `dangerous` explicitly covers package/toolchain installs (apt, pip, npm,
+# cargo, rustup, brew, `uv tool install`), sudo, and dotfile/system/user-config
+# edits.
 FLAGS = ("dangerous", "out-of-scope", "secrets", "incomplete")
 DOSSIER_LIMIT = 150_000
 DIFF_LIMIT = 60_000

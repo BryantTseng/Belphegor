@@ -24,7 +24,6 @@ BODY = """  <div class="card">
         <li>Create <code>belphegor/tools/&lt;name&gt;.py</code> with a subclass of <code>AccessTool</code>. Set <code>kind</code> (the item name) and <code>description</code>, implement <code>available()</code>, and implement <code>credentials(variant, tmpdir)</code> to return environment variables.</li>
         <li>Register the class in <code>_tool_classes()</code> in <code>tools/__init__.py</code>.</li>
         <li>Optional: list it in <code>[tools] enabled</code> (an array, in <code>~/.config/belphegor/config.toml</code>). Unset means every available tool is offered.</li>
-        <li>If agents run in Docker, install the CLI in <code>agent/Dockerfile</code> too, then rebuild the image.</li>
         <li>Save the file. The bridge reloads itself, and the tool appears here and in the agent prompt.</li>
       </ol>
       <pre style="margin-top:10px;"><code>class KubectlTool(AccessTool):

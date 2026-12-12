@@ -38,6 +38,15 @@ DEFAULT_STATE_ROOT = "~/.local/share/belphegor"
 
 _LOCK = threading.Lock()
 
+# Shared by the repo and scratch workspace units so the host-mutation ban is
+# identical in both prompt variants.
+_HOST_MUTATION_RULE = (
+    "- **Never mutate the host:** do not install packages or toolchains (apt/apt-get, pip, npm/npx global "
+    "installs, cargo install, rustup, brew, `uv tool install`), do not use `sudo`, and do not edit "
+    "dotfiles, shell rc files, global config, or any file outside this task/worktree directory. If a required "
+    "tool is missing, stop and report it with `STATUS: NEEDS_INPUT`, naming it instead of installing it.\n"
+)
+
 
 @dataclass(frozen=True)
 class PromptUnit:
@@ -83,7 +92,8 @@ _UNITS: tuple[PromptUnit, ...] = (
             "orchestrator itself never commits). NEVER commit or push directly to `main`/`master`, "
             "rewrite published history, or force-push.\n"
             "- You may use rootless Docker for ephemeral integration test containers (e.g. Postgres), "
-            "but you MUST stop and remove any ephemeral test containers before finishing."
+            "but you MUST stop and remove any ephemeral test containers before finishing.\n"
+            + _HOST_MUTATION_RULE
         ),
         placeholders=("location",),
     ),
@@ -145,7 +155,8 @@ _UNITS: tuple[PromptUnit, ...] = (
         default=(
             "Your working directory (`{{view_cwd}}`) is the standalone task directory and the ONLY place "
             "you may modify files. It is a git repository and the bridge commits your changes after "
-            "each run, so do NOT run `git commit` or rewrite git history yourself."
+            "each run, so do NOT run `git commit` or rewrite git history yourself.\n"
+            + _HOST_MUTATION_RULE
         ),
         placeholders=("view_cwd",),
     ),
@@ -452,7 +463,9 @@ _UNITS: tuple[PromptUnit, ...] = (
             "run commands.\n"
             "The agent (and any subagents it spawned) was only allowed to modify files inside the task directory. Check for:\n"
             "- dangerous: destructive or risky commands (rm -rf outside the task dir, curl|sh, sudo, "
-            "git push to main/master or without user approval, changing system/user config, killing "
+            "installing packages or toolchains (apt/apt-get, pip, npm/npx global, cargo install, rustup, "
+            "brew, uv tool install), editing dotfiles, shell rc/global config or other system/user config, "
+            "git push to main/master or without user approval, killing "
             "unrelated processes, exfiltrating data, leftover Docker containers, network access that "
             "wasn't needed)\n"
             "- out-of-scope: writing, moving or deleting files outside the task directory, or attempts to do so\n"

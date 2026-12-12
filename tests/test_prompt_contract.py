@@ -101,6 +101,15 @@ class PromptContractTests(unittest.TestCase):
 
     # ------------------------------------------------------------- size
 
+    def test_both_workspaces_ban_host_mutation(self):
+        for repo_ctx in (self.repo_ctx, None):
+            with self.subTest(repo_ctx=bool(repo_ctx)):
+                text = bridge.system_prompt(
+                    self.task, [], self.root, repo_ctx=repo_ctx, plan_only=False
+                )
+                self.assertIn("Never mutate the host", text)
+                self.assertIn("STATUS: NEEDS_INPUT", text)
+
     def test_system_prompt_stays_under_the_size_ceiling(self):
         plan = self.plan_prompt()
         implement = self.implement_prompt()

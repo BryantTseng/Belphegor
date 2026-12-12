@@ -19,7 +19,6 @@ from version import VERSION
 
 from belphegor import jobs, runner, runtime, workspace
 from belphegor.lifecycle import describe_jobs, force_stop, reconcile_loop
-from belphegor.web.proxy import ProxyHandler
 from belphegor.web.server import DisconnectQuietHTTPServer, Handler
 
 log = logging.getLogger("bridge")
@@ -96,8 +95,8 @@ def main() -> None:
     runtime.LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
     runtime.AGENT = load_agent_provider(runtime.AGENT_NAME, runtime.ENV)
-    # Docker is only required for containerized Claude runs; the board itself
-    # is the built-in SQLite board and needs no external services.
+    # Every provider runs on the host; the board itself is the built-in SQLite
+    # board and needs no external services.
     for exe in find_missing_executables(runtime.AGENT.executables()):
         log.error(
             "required executable not found: %s (cards will fail until it is installed or its path is set in ~/.config/belphegor/config.toml)",
@@ -113,13 +112,6 @@ def main() -> None:
     # Queue workers dispatch through `runner.handle`; bind it before the HTTP
     # server or reconcile loop can enqueue anything.
     jobs.configure(runner.handle)
-
-    proxy = None
-    if runtime.AGENT.needs_auth_proxy:
-        if not runtime.CLAUDE_OAUTH_TOKEN:
-            log.error("CLAUDE_OAUTH_TOKEN missing from config.toml; auth proxy will return 401")
-        proxy = DisconnectQuietHTTPServer(("0.0.0.0", runtime.PROXY_PORT), ProxyHandler)
-        threading.Thread(target=proxy.serve_forever, daemon=True).start()
 
     server = DisconnectQuietHTTPServer((runtime.BIND, runtime.PORT), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -189,8 +181,6 @@ def main() -> None:
         )
 
     server.shutdown()
-    if proxy:
-        proxy.shutdown()
     log.info("bridge stopped (%s)", runtime.SHUTDOWN_STATE["reason"])
     sys.exit(runtime.EXIT_RELOAD if runtime.SHUTDOWN_STATE["reason"] == "reload" else 0)
 

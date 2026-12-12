@@ -189,7 +189,6 @@ class TestSettingsSchema(unittest.TestCase):
             "BELPHEGOR_TASKS_ROOT": "~/workspace/kanban-tasks",
             "BELPHEGOR_STATE_ROOT": "~/.local/share/belphegor",
             "BELPHEGOR_REPOS_ROOT": "~/workspace/belphegor/repos",
-            "BELPHEGOR_AGENT_IMAGE": "belphegor:latest",
             "BELPHEGOR_PROMPTS_FILE": "~/.local/share/belphegor/prompt-overrides.json",
             "BELPHEGOR_BOARD_DB": "~/.local/share/belphegor/board/board.sqlite3",
             "BELPHEGOR_BOARD_ATTACHMENTS": "~/.local/share/belphegor/board/attachments",
@@ -207,7 +206,7 @@ class TestSettingsSchema(unittest.TestCase):
                 self.assertEqual(validate_settings_updates({key: ""})[key], "")
         # Fields whose schema default is empty stay empty (dynamic fallbacks).
         self.assertEqual(
-            validate_settings_updates({"BELPHEGOR_DOCKER_USER": ""})["BELPHEGOR_DOCKER_USER"], ""
+            validate_settings_updates({"BELPHEGOR_REPOS": ""})["BELPHEGOR_REPOS"], ""
         )
 
     def test_list_model_and_host_skills_validation(self):
@@ -238,22 +237,6 @@ class TestSettingsSchema(unittest.TestCase):
             validate_settings_updates({"BELPHEGOR_WORKER_MODEL": ""})
         self.assertEqual(
             validate_settings_updates({"BELPHEGOR_REVIEWER_MODEL": ""})["BELPHEGOR_REVIEWER_MODEL"], ""
-        )
-        # The host skills mount dir defaults to the global Claude skills dir.
-        self.assertEqual(
-            SETTINGS_BY_KEY["BELPHEGOR_SKILLS_DIR"].default, "~/.claude/skills"
-        )
-        self.assertEqual(
-            validate_settings_updates({"BELPHEGOR_SKILLS_DIR": ""})[
-                "BELPHEGOR_SKILLS_DIR"
-            ],
-            "~/.claude/skills",
-        )
-        self.assertEqual(
-            validate_settings_updates({"BELPHEGOR_SKILLS_DIR": "~/team-skills"})[
-                "BELPHEGOR_SKILLS_DIR"
-            ],
-            "~/team-skills",
         )
         # The retired pack switch is no longer an editable setting. Split so the
         # repository-wide "no such token" grep stays clean.

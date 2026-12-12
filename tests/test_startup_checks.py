@@ -32,12 +32,8 @@ class ProviderExecutableTests(unittest.TestCase):
         agent = OpenCodeAgent.from_env({"BELPHEGOR_OPENCODE_BIN": "/opt/opencode/bin/opencode"})
         self.assertEqual(agent.executables(), ["/opt/opencode/bin/opencode"])
 
-    def test_claude_docker_mode_also_needs_docker(self):
-        agent = ClaudeAgent.from_env({"CLAUDE_BIN": "/usr/bin/claude", "BELPHEGOR_CLAUDE_MODE": "docker"})
-        self.assertEqual(agent.executables(), ["/usr/bin/claude", "docker"])
-
-    def test_claude_host_mode_only_needs_claude(self):
-        agent = ClaudeAgent.from_env({"CLAUDE_BIN": "/usr/bin/claude", "BELPHEGOR_CLAUDE_MODE": "host"})
+    def test_claude_only_needs_claude(self):
+        agent = ClaudeAgent.from_env({"CLAUDE_BIN": "/usr/bin/claude"})
         self.assertEqual(agent.executables(), ["/usr/bin/claude"])
 
 

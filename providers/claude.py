@@ -1,19 +1,13 @@
 """Claude Code (`claude`) agent provider.
 
-Supports two execution modes configured via `BELPHEGOR_CLAUDE_MODE`:
-  - `docker` (default): Runs each turn in a fresh `belphegor:latest` container with only
-    the task directory (`/work`) and per-task Claude state mounted. The real `CLAUDE_OAUTH_TOKEN`
-    never enters the container—each run gets an ephemeral per-run secret valid only at the
-    bridge's local auth proxy (`BELPHEGOR_PROXY_PORT`, default 8788).
-  - `host`: Runs the host `claude` CLI directly in `cwd` (no Docker container or auth proxy;
-    uses your local Claude login with bridge secrets stripped from the environment).
+Runs the host `claude` CLI directly in the task worktree with your local Claude login and
+bridge secrets stripped from the environment.
 
-In both modes:
   - Streams Claude `stream-json` events into `~/.local/share/belphegor/logs/<session>.jsonl`
     for tamper-proof auditing.
   - Runs the read-only auditor on the host with `--allowedTools Read,Grep,Glob`.
   - Runs agent subprocesses in their own session (`start_new_session=True`) so first Ctrl-C
-    drains cleanly and second Ctrl-C kills the process group / container cleanly.
+    drains cleanly and second Ctrl-C kills the process group cleanly.
 """
 
 from __future__ import annotations
@@ -21,11 +15,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-import secrets
 import shutil
 import subprocess
-import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -43,9 +34,7 @@ from providers import (
     estimate_model_cost_usd,
     is_model_fallback_error,
     parse_model_list,
-    register_proxy_token,
     resolve_model_candidates,
-    unregister_proxy_token,
 )
 from providers.common import CLAUDE_SECRET_KEYS as KB_SECRET_KEYS, PROGRESS_EVERY, SUBTASK_LIST, describe_tool, subagent_label
 from providers.streaming import stream_process
@@ -263,111 +252,22 @@ def _describe_tool(item: dict) -> str:
     return describe_tool(str(item.get("name") or "?"), str(detail))
 
 
-def _resolve_parent_git(repo_dir: Path) -> Path | None:
-    dot_git = repo_dir / ".git"
-    if not dot_git.is_file():
-        return None
-    try:
-        line = dot_git.read_text(encoding="utf-8", errors="replace").strip()
-        if line.startswith("gitdir:"):
-            gitdir = Path(line.split(":", 1)[1].strip())
-            if not gitdir.is_absolute():
-                gitdir = (repo_dir / gitdir).resolve()
-            # gitdir is typically <repo>/.git/worktrees/<name>; mount <repo>/.git
-            parent_git = gitdir.parent.parent if gitdir.parent.name == "worktrees" else gitdir
-            if parent_git.is_dir():
-                return parent_git
-    except OSError:
-        pass
-    return None
-
-
-def _worktree_git_mount(cwd: Path) -> tuple[str, list[str]]:
-    """Detect if `cwd` is a git worktree (or umbrella dir of worktrees) pointing to external parent repos.
-
-    Returns `(container_workdir, extra_mounts)`:
-      - Regular directory / standalone repo: `("/work", ["-v", f"{cwd}:/work", "-w", "/work"])`
-      - Git worktree(s): mounts `cwd` at its exact host path AND mounts each parent repo's `.git`
-        directory at its exact host path so `git status`/`commit`/`diff` work seamlessly inside
-        the container without broken absolute `gitdir:` pointers.
-    """
-    parent_gits: list[Path] = []
-    direct = _resolve_parent_git(cwd)
-    if direct is not None:
-        parent_gits.append(direct)
-    elif cwd.is_dir():
-        for child in sorted(cwd.iterdir()):
-            if child.is_dir() and not child.name.startswith("."):
-                pg = _resolve_parent_git(child)
-                if pg is not None and pg not in parent_gits:
-                    parent_gits.append(pg)
-    if parent_gits:
-        host_cwd = str(cwd.resolve())
-        mounts = ["-v", f"{host_cwd}:{host_cwd}"]
-        for pg in parent_gits:
-            mounts.extend(["-v", f"{pg}:{pg}"])
-        mounts.extend(["-w", host_cwd])
-        return host_cwd, mounts
-    return "/work", ["-v", f"{cwd}:/work", "-w", "/work"]
-
-
-def _claude_project_slug(path_str: str) -> str:
-    """Claude Code stores per-project transcripts under `~/.claude/projects/<slug>/`."""
-    return path_str.replace("/", "-")
-
-
-def _skills_override(env: dict[str, str]) -> Path | None:
-    """Return the host Claude skills directory, when it exists.
-
-    ``BELPHEGOR_SKILLS_DIR`` explicitly points at a host skills directory;
-    otherwise the host's global ``~/.claude/skills`` is used. Returns ``None``
-    when the directory is missing so a mount is never attempted for nothing.
-    """
-    cand = (env.get("BELPHEGOR_SKILLS_DIR") or "").strip()
-    path = Path(cand).expanduser() if cand else Path("~/.claude/skills").expanduser()
-    return path if path.is_dir() else None
-
-
 class ClaudeAgent(AgentProvider):
     name = "claude"
 
     def __init__(
         self,
         claude_bin: str,
-        mode: str = "docker",
-        agent_image: str = "belphegor:latest",
         state_root: Path | None = None,
         max_turns: int = 100,
-        proxy_port: int = 8788,
-        proxy_url: str | None = None,
-        docker_net: str | None = None,
-        docker_user: str | None = None,
         model: str | None = None,
         auditor_model: str | None = None,
         reviewer_model: str | None = None,
         base_env: dict[str, str] | None = None,
     ):
         self.claude_bin = claude_bin
-        self.mode = (mode or "docker").strip().lower()
-        if self.mode not in ("docker", "host"):
-            raise ValueError(f"Invalid BELPHEGOR_CLAUDE_MODE {mode!r}; expected 'docker' or 'host'")
-        self.needs_auth_proxy = self.mode == "docker"
-        self.agent_image = agent_image
         self.state_root = state_root or Path("~/.local/share/belphegor").expanduser()
         self.max_turns = max_turns
-        self.proxy_port = proxy_port
-        # Default to host networking on Linux (works reliably with rootless Docker),
-        # and host.docker.internal bridge networking on macOS / Docker Desktop.
-        self.docker_net = (docker_net or ("bridge" if sys.platform == "darwin" else "host")).strip().lower()
-        if proxy_url:
-            self.proxy_url = proxy_url.rstrip("/")
-        elif self.docker_net == "host":
-            self.proxy_url = f"http://127.0.0.1:{proxy_port}"
-        else:
-            self.proxy_url = f"http://host.docker.internal:{proxy_port}"
-        # On Linux rootless Docker, --user 0:0 maps to host UID 1000 so files created in
-        # bind-mounted task dirs are owned cleanly by the host user.
-        self.docker_user = docker_user
         self.models = parse_model_list(model)
         self.model = self.models[0] if self.models else None
         self.auditor_models = parse_model_list(auditor_model) or list(self.models)
@@ -380,7 +280,7 @@ class ClaudeAgent(AgentProvider):
         self.config_env = dict(base_env or {})
 
     def executables(self) -> list[str]:
-        return [self.claude_bin] + (["docker"] if self.mode == "docker" else [])
+        return [self.claude_bin]
 
     @classmethod
     def from_env(cls, env: dict[str, str]) -> "ClaudeAgent":
@@ -391,14 +291,8 @@ class ClaudeAgent(AgentProvider):
         )
         return cls(
             claude_bin=claude_bin,
-            mode=env.get("BELPHEGOR_CLAUDE_MODE", "docker"),
-            agent_image=env.get("BELPHEGOR_AGENT_IMAGE", "belphegor:latest"),
             state_root=Path(env.get("BELPHEGOR_STATE_ROOT", "~/.local/share/belphegor")).expanduser(),
             max_turns=int(env.get("BELPHEGOR_MAX_TURNS", "100")),
-            proxy_port=int(env.get("BELPHEGOR_PROXY_PORT", "8788")),
-            proxy_url=env.get("BELPHEGOR_PROXY_URL"),
-            docker_net=env.get("BELPHEGOR_DOCKER_NET"),
-            docker_user=env.get("BELPHEGOR_DOCKER_USER"),
             model=env.get("BELPHEGOR_CLAUDE_MODEL"),
             auditor_model=env.get("BELPHEGOR_AUDITOR_MODEL"),
             reviewer_model=env.get("BELPHEGOR_REVIEWER_MODEL"),
@@ -406,8 +300,8 @@ class ClaudeAgent(AgentProvider):
         )
 
     def _agents_json(self) -> str:
-        # Only the bridge-owned read-only reviewer lives here now: skills come
-        # from the host's global Claude skills directory, mounted in Docker mode.
+        # Only the bridge-owned read-only reviewer lives here: skills come from the
+        # host's global Claude skills directory, which the CLI discovers natively.
         agents: dict[str, dict] = {}
         spec = {
             "description": "Independent read-only reviewer for diffs and test results",
@@ -425,24 +319,6 @@ class ClaudeAgent(AgentProvider):
     def _reviewer_agents_json(self) -> str:
         return self._agents_json()
 
-    def _claude_state_dir(self, task: Task, session_id: str, container_workdir: str) -> Path:
-        """Per-task Claude config/transcripts, mounted into the container as ~/.claude."""
-        d = self.state_root / "state" / f"task-{task.id}"
-        slug = _claude_project_slug(container_workdir)
-        projects = d / "projects" / slug
-        projects.mkdir(parents=True, exist_ok=True)
-        # Migrate any host-era or prior workdir transcript so --resume works seamlessly.
-        target = projects / f"{session_id}.jsonl"
-        if not target.exists():
-            for root in (d / "projects", Path("~/.claude/projects").expanduser()):
-                if not root.is_dir():
-                    continue
-                for old in root.glob(f"*/{session_id}.jsonl"):
-                    if old.resolve() != target.resolve():
-                        shutil.copy2(old, target)
-                        return d
-        return d
-
     def _run_streaming(
         self,
         cmd: list[str],
@@ -454,7 +330,6 @@ class ClaudeAgent(AgentProvider):
         on_progress: Callable[[int, int, str], None] | None = None,
         on_subtask: Callable[[str, str, bool], None] | None = None,
         log_path: Path | None = None,
-        container: str | None = None,
         session_id: str | None = None,
         default_model: str | None = None,
         card_id: str | None = None,
@@ -486,7 +361,6 @@ class ClaudeAgent(AgentProvider):
             timeout=timeout,
             procs=procs,
             stdin_text=stdin_text,
-            container=container,
             card_id=card_id,
         ) as sp:
             p, err, timed_out = sp.proc, sp.stderr, sp.timed_out
@@ -614,91 +488,6 @@ class ClaudeAgent(AgentProvider):
                 model=detected_model,
             )
 
-    def _build_docker_cmd(
-        self,
-        task: Task,
-        session_id: str,
-        prompt: str,
-        system_instructions: str,
-        resume: bool,
-        cwd: Path,
-        env_extra: dict[str, str],
-        run_token: str,
-        tmp_dir: Path,
-        container_name: str,
-        model_override: str | None = None,
-    ) -> list[str]:
-        container_workdir, work_mounts = _worktree_git_mount(cwd)
-        state_dir = self._claude_state_dir(task, session_id, container_workdir)
-
-        container_env: dict[str, str] = {
-            "CLAUDE_CODE_OAUTH_TOKEN": run_token,
-            "ANTHROPIC_BASE_URL": self.proxy_url,
-            "GIT_TERMINAL_PROMPT": "0",
-        }
-        extra_mounts: list[str] = []
-        for k, v in env_extra.items():
-            if k == "AZURE_CONFIG_DIR":
-                extra_mounts += ["-v", f"{v}:/home/agent/.azure"]
-            elif k == "CARGO_TARGET_DIR":
-                # Host Cargo target paths don't apply unless mounted; skip in container mode.
-                continue
-            else:
-                container_env[k] = v
-
-        env_file = tmp_dir / "env"
-        env_file.write_text("".join(f"{k}={v}\n" for k, v in container_env.items()), encoding="utf-8")
-        env_file.chmod(0o600)
-
-        cmd = ["docker", "run", "--rm", "-i", "--name", container_name]
-        if self.docker_net == "host":
-            cmd += ["--net=host"]
-        else:
-            cmd += ["--add-host", "host.docker.internal:host-gateway"]
-        if self.docker_user:
-            cmd += ["--user", self.docker_user]
-
-        # Host skills are mounted *after* the state_dir mount so the nested bind
-        # (state_dir:/home/agent/.claude then skills:/home/agent/.claude/skills)
-        # lands inside the mounted config dir instead of being shadowed. The
-        # source is the host's global Claude skills directory (`~/.claude/skills`,
-        # or `BELPHEGOR_SKILLS_DIR` when set) and only when it exists.
-        skills_mounts: list[str] = []
-        skills_dir = _skills_override({**self.base_env, **env_extra})
-        if skills_dir is not None:
-            skills_mounts = ["-v", f"{skills_dir}:/home/agent/.claude/skills:ro"]
-
-        cmd += [
-            "--env-file",
-            str(env_file),
-            *work_mounts,
-            "-v",
-            f"{state_dir}:/home/agent/.claude",
-            *skills_mounts,
-            *extra_mounts,
-            self.agent_image,
-            "claude",
-            "-p",
-            prompt,
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--include-partial-messages",
-            "--max-turns",
-            str(self.max_turns),
-            "--permission-mode",
-            "bypassPermissions",
-            "--append-system-prompt",
-            system_instructions,
-            "--agents",
-            self._reviewer_agents_json(),
-        ]
-        effective_model = model_override or self.model
-        if effective_model:
-            cmd += ["--model", effective_model]
-        cmd += ["--resume", session_id] if resume else ["--session-id", session_id]
-        return cmd
-
     def _build_host_cmd(
         self,
         session_id: str,
@@ -749,7 +538,7 @@ class ClaudeAgent(AgentProvider):
         phase: str | None = None,
         cancelled: Callable[[], bool] | None = None,
     ) -> AgentResult:
-        # `phase` only affects prompt pre-loading; the skills mount is static.
+        # `phase` only affects prompt pre-loading; host skills are discovered natively.
         sid = session_id or str(uuid.uuid4())
         if not resume and on_session_id:
             on_session_id(sid)
@@ -766,65 +555,22 @@ class ClaudeAgent(AgentProvider):
                     log.info("task %s: stop observed; skipping the model fallback", task.id)
                     assert last_res is not None
                     return last_res
-                if self.mode == "host":
-                    cmd = self._build_host_cmd(sid, prompt, system_instructions, resume, model_override=effective_model)
-                    env = {**self.base_env, "GIT_TERMINAL_PROMPT": "0", **env_extra}
-                    log.info("task %s: running claude (host, %s) in %s", task.id, "resume" if resume else "new", cwd)
-                    res = self._run_streaming(
-                        cmd=cmd,
-                        cwd=cwd,
-                        env=env,
-                        timeout=timeout,
-                        procs=procs,
-                        on_progress=on_progress,
-                        on_subtask=on_subtask,
-                        log_path=log_path,
-                        session_id=sid,
-                        default_model=effective_model,
-                        card_id=task.id,
-                    )
-                else:
-                    run_token = secrets.token_urlsafe(32)
-                    container = f"kanban-task-{task.id}-{run_token[:8].lower()}"
-                    with tempfile.TemporaryDirectory() as tmp:
-                        cmd = self._build_docker_cmd(
-                            task=task,
-                            session_id=sid,
-                            prompt=prompt,
-                            system_instructions=system_instructions,
-                            resume=resume,
-                            cwd=cwd,
-                            env_extra=env_extra,
-                            run_token=run_token,
-                            tmp_dir=Path(tmp),
-                            container_name=container,
-                            model_override=effective_model,
-                        )
-                        log.info(
-                            "task %s: running claude (docker:%s, %s) in %s",
-                            task.id,
-                            container,
-                            "resume" if resume else "new",
-                            cwd,
-                        )
-                        register_proxy_token(run_token, task.id)
-                        try:
-                            res = self._run_streaming(
-                                cmd=cmd,
-                                cwd=cwd,
-                                env=self.base_env,
-                                timeout=timeout,
-                                procs=procs,
-                                on_progress=on_progress,
-                                on_subtask=on_subtask,
-                                log_path=log_path,
-                                container=container,
-                                session_id=sid,
-                                default_model=effective_model,
-                                card_id=task.id,
-                            )
-                        finally:
-                            unregister_proxy_token(run_token)
+                cmd = self._build_host_cmd(sid, prompt, system_instructions, resume, model_override=effective_model)
+                env = {**self.base_env, "GIT_TERMINAL_PROMPT": "0", **env_extra}
+                log.info("task %s: running claude (%s) in %s", task.id, "resume" if resume else "new", cwd)
+                res = self._run_streaming(
+                    cmd=cmd,
+                    cwd=cwd,
+                    env=env,
+                    timeout=timeout,
+                    procs=procs,
+                    on_progress=on_progress,
+                    on_subtask=on_subtask,
+                    log_path=log_path,
+                    session_id=sid,
+                    default_model=effective_model,
+                    card_id=task.id,
+                )
                 last_res = res
                 if (
                     res.is_error
@@ -902,14 +648,8 @@ class ClaudeAgent(AgentProvider):
         assert last_res is not None
         return last_res.text
 
-    def agent_workdir(self, cwd: Path) -> Path:
-        if self.mode == "docker":
-            workdir, _ = _worktree_git_mount(cwd)
-            return Path(workdir)
-        return cwd
-
     def _project_roots(self, task_id: str | None = None) -> list[Path]:
-        """Return existing Claude project roots (host + Docker state), newest layout first."""
+        """Return existing Claude project roots (host plus legacy per-task state dirs)."""
         roots = [Path("~/.claude/projects").expanduser()]
         if task_id:
             roots.append(self.state_root / "state" / f"task-{task_id}" / "projects")
@@ -1127,7 +867,7 @@ class ClaudeAgent(AgentProvider):
                                 if txt:
                                     reports[tid] = txt[:2500]
 
-        # Also check on-disk Claude subagent JSONL files (Docker state_root or host ~/.claude)
+        # Also check on-disk Claude subagent JSONL files (legacy state_root or host ~/.claude).
         # when child tool calls weren't streamed with parent_tool_use_id.
         sub_dirs: list[Path] = []
         for sf in self._subagent_transcript_files(session_id, task_id=task_id):
@@ -1306,16 +1046,3 @@ class ClaudeAgent(AgentProvider):
             estimated_cost_usd=est_total,
             cost_note="(estimated via OpenRouter pricing)" if est_total is not None else "",
         )
-
-    def force_cleanup(self) -> None:
-        if self.mode != "docker":
-            return
-        res = subprocess.run(
-            ["docker", "ps", "-q", "--filter", "name=kanban-task-"],
-            capture_output=True,
-            text=True,
-        )
-        leftovers = res.stdout.split()
-        if leftovers:
-            subprocess.run(["docker", "kill", *leftovers], capture_output=True)
-            log.info("killed %d leftover agent containers", len(leftovers))

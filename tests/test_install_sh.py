@@ -140,9 +140,9 @@ class TestInstallShFreshInstall(unittest.TestCase):
         repo_skill = self.src / "skills" / "belphegor"
         repo_skill.mkdir(parents=True)
         (repo_skill / "SKILL.md").write_text("# skill\n", encoding="utf-8")
-        skills_dir = self.home / ".claude" / "skills"
-        skills_dir.mkdir(parents=True)
-        link = skills_dir / "belphegor"
+        skills_home = self.home / ".claude" / "skills"
+        skills_home.mkdir(parents=True)
+        link = skills_home / "belphegor"
         link.symlink_to(repo_skill)
 
         proc = self._run()

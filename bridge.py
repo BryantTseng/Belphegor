@@ -78,7 +78,6 @@ from belphegor.task_model import (
     is_placeholder,
     session_id_is_compatible,
 )
-from belphegor.web.proxy import HOP_BY_HOP_HEADERS, ProxyHandler
 from belphegor.web.server import Handler
 
 # Config snapshot and read-only constants live in belphegor.runtime; re-export the
@@ -93,7 +92,6 @@ from belphegor.runtime import (
     BUCKET_NEEDS_ACTION,
     BUCKET_PLANNING,
     BUCKET_QUEUE,
-    CLAUDE_OAUTH_TOKEN,
     CONFIG_FILE_PATH,
     ENV,
     ENV_FILE_PATH,
@@ -113,7 +111,6 @@ from belphegor.runtime import (
     PH_QUEUED_AUDIT,
     PH_WORKING,
     PORT,
-    PROXY_PORT,
     REPORTS_DIR,
     REPO_LABEL_PREFIX,
     REPOS_ROOT,
@@ -127,7 +124,6 @@ from belphegor.runtime import (
     STATE_ROOT,
     TASKS_ROOT,
     TRIGGER_LABEL,
-    UPSTREAM,
     WORKTREE_LABEL,
     _default_orchestrator_model,
     _parse_repos,
