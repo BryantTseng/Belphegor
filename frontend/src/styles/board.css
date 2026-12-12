@@ -4649,6 +4649,19 @@ button.kb-run-legend-item:focus-visible {
   grid-template-columns: 16px minmax(0, 1fr) auto;
   gap: 6px;
 }
+/* The overlay renders no chevron either, so its auto track would collapse to
+ * 0px and the title track would end ~20px wider than the source tile: a long
+ * title could reflow the moment the preview lifts. The 20px is the real
+ * chevron (12px icon + 6px padding + 2px border); the guard test pins it. */
+.kb-card-overlay .kb-card-head {
+  grid-template-columns: 16px minmax(0, 1fr) 20px;
+}
+/* Auto-placement would drop the lone overlay title (and the clone's title)
+ * into the ghost checkbox track: one character per line. */
+.kb-card-overlay .kb-card-head > .kb-card-title,
+.kb-drop-measure .kb-card-head > .kb-card-title {
+  grid-column: 2;
+}
 /* Touch needs a real target; the icon stays centered by the flex box. */
 @media (pointer: coarse) {
   .kb-select-check {
@@ -4659,6 +4672,9 @@ button.kb-run-legend-item:focus-visible {
   .kb-card-overlay .kb-card-head,
   .kb-drop-measure .kb-card-head {
     grid-template-columns: 24px minmax(0, 1fr) auto;
+  }
+  .kb-card-overlay .kb-card-head {
+    grid-template-columns: 24px minmax(0, 1fr) 20px;
   }
 }
 
