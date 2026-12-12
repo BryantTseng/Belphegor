@@ -579,6 +579,46 @@ class TestCreateBoardWorkspace(unittest.TestCase):
                     bridge.create_board_workspace("ideas", None, "scratch")
             self.assertEqual(calls, [])
 
+    def test_create_board_rejects_unknown_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repos_root = root / "repos"
+            tasks_root = root / "tasks"
+            calls = []
+            board = SimpleNamespace(
+                list_boards=lambda: [],
+                create_board=lambda name, columns: calls.append((name, columns)),
+            )
+            with (
+                mock.patch.object(runtime, "REPOS_ROOT", repos_root),
+                mock.patch.object(runtime, "TASKS_ROOT", tasks_root),
+                mock.patch.object(runtime, "BOARD", board, create=True),
+            ):
+                with self.assertRaises(ValueError):
+                    bridge.create_board_workspace("ideas", None, "bogus")
+            self.assertEqual(calls, [])
+
+    def test_create_board_defaults_to_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repos_root = root / "repos"
+            tasks_root = root / "tasks"
+            calls = []
+            board = SimpleNamespace(
+                list_boards=lambda: [],
+                create_board=lambda name, columns: calls.append((name, columns)) or {"name": name},
+            )
+            with (
+                mock.patch.object(runtime, "REPOS_ROOT", repos_root),
+                mock.patch.object(runtime, "TASKS_ROOT", tasks_root),
+                mock.patch.object(runtime, "BOARD", board, create=True),
+            ):
+                result = bridge.create_board_workspace("ideas", None)
+            self.assertTrue((repos_root / "ideas" / ".git").exists())
+            self.assertEqual(calls, [("ideas", bridge.STANDARD_COLUMNS)])
+            self.assertEqual(result["mode"], "worktree")
+            self.assertEqual(result["path"], str(repos_root / "ideas"))
+
 
 class TestMultiRepoWorkdirWorktrees(unittest.TestCase):
     def test_discover_workdirs_and_create_umbrella_worktrees(self):
