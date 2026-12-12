@@ -121,7 +121,7 @@ parsing; nothing in the stack knows about models or prompts.
 
 | Contract | Inventory section | Frozen surface |
 | --- | --- | --- |
-| HTTP routes, status codes, JSON keys | §1 | method, path, request keys, response keys, error mapping |
+| HTTP routes, status codes, JSON keys | §1 | method, path, request keys, response keys, error mapping; 1 MiB JSON body cap on normal `POST`s, but `/api/settings`, `/api/boards`, `/api/service` and `/api/tasks/delete` read the body uncapped (inventory §6 item 5); cross-origin `403` on native-board writes only, not on the settings/prompts/boards/service/tasks routes (inventory §6 item 6) |
 | SSE frames and timing | §1.4 | event names, compact JSON, 15 s ping, close semantics |
 | Attachment MIME/CSP/disposition | §1.5 | inline vs download matrix, headers |
 | SQLite schema and pragmas | §2.1 | 11 tables, 12 indexes, WAL, `BEGIN IMMEDIATE`, id format |
@@ -151,6 +151,10 @@ Effort is an estimate, not a commitment.
   (self-check); `cargo test` green; corpus covers every route in inventory
   §1.3, all five journal event types, all four signed-link kinds, and all
   attachment MIME branches; no production Python change.
+- Route gates: corpus also covers inventory §1.2 — the `/` and `/board*` 302s
+  to `/kanban`, plus `/static/*` and the four icon aliases served with
+  `Cache-Control: no-cache` (traversal, encoded separators and missing files
+  are all 404).
 - Rollback: delete `docs/backend-migration/`, `parity/`, `rust/`. Nothing else
   changed.
 - Stays Python: everything.
@@ -195,6 +199,9 @@ Effort is an estimate, not a commitment.
 - Exit criteria: Python-generated links verify in Rust and Rust-generated links
   verify in Python; receipt cross-check passes; every page HTML snapshot
   matches the shared shell; `/health` and `/api/status` identical modulo uptime.
+- Webhook gate: the unmatched-POST catch-all returns 401 bad signature, 400
+  parse failure, 503 while shutting down, 200 otherwise, and enqueues only a
+  non-bot `task.comment.created` (inventory §6 item 20).
 - Rollback: flag off; Python serves the affected routes.
 - Stays Python: the default-serving path; the flag is still off.
 
@@ -215,7 +222,7 @@ Effort is an estimate, not a commitment.
 
 | Component | Design |
 | --- | --- |
-| Golden capture | Seed a synthetic SQLite DB and task tree; run the Python server on a loopback port; for every inventory §1.3 route, record method, path, request body, status, a header subset (`Content-Type`, `Cache-Control`, `Content-Disposition`, `X-Content-Type-Options`, `Content-Security-Policy`), and body bytes. |
+| Golden capture | Seed a synthetic SQLite DB and task tree; run the Python server on a loopback port; for every inventory §1.3 route, record method, path, request body, status, a header subset (`Content-Type`, `Cache-Control`, `Content-Disposition`, `X-Content-Type-Options`, `Content-Security-Policy`), and body bytes. Replay every write golden once more with a foreign `Origin` header so the selective `403` (inventory §6 item 6) is frozen. |
 | Volatile masking | Mask by JSON path and header name: timestamps, ids, uptime, versions, absolute paths, `build_id`, and `pricing`. The mask list is the only allowed normalization; both implementations use the same masker. |
 | HTML snapshots | Store page bytes for all seven console pages, the four signed-link pages in GET/POST states, and attachment preview pages. Diff is byte-exact after volatile masking. |
 | Request replay | `belphegor-parity replay` sends each golden to either backend, applies the same mask, and writes a diff report. Exit non-zero on any diff not in the accepted-diff list. |

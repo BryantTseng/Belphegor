@@ -255,7 +255,7 @@ falling back to `BELPHEGOR_PUBLIC_URL` (`approvals.py:226-228`).
 | Fact | Value | Evidence |
 | --- | --- | --- |
 | Path | `<state_root>/verification/<safe task_id>.json`, name sanitized and capped at 128 chars | `verification.py:372-379`, `runtime.py:46` |
-| Payload | `{tree, checks: [[command, result], ...], at, clean}`; max 12 checks, 200 chars each | `verification.py:382-387`, `44-46` |
+| Payload | `{tree, checks: [[command, result], ...], at, clean}`; max 12 checks, 200 chars each | `verification.py:52-53`, `382-387` |
 | Signed envelope | `{"payload": <payload>, "sig": <hex>}` | `verification.py:399-417` |
 | Canonical bytes | `json.dumps(sort_keys=True, separators=(",", ":"), ensure_ascii=False)` UTF-8 | `verification.py:390-397` |
 | Tree hash | SHA-256 over committed tree sha + `status --porcelain=v1 -z` + binary diff + untracked digest, truncated to 12 hex | `verification.py:7-29`, `235-270` |
@@ -275,7 +275,7 @@ falling back to `BELPHEGOR_PUBLIC_URL` (`approvals.py:226-228`).
 
 | Item | Path | Evidence |
 | --- | --- | --- |
-| Prompt overrides | `<state_root>/prompt-overrides.json`, JSON `{version, overrides, cards}`, 512 KiB cap, atomic `0600` | `prompts.py:35`, `527-545`, `567-610` |
+| Prompt overrides | `<state_root>/prompt-overrides.json`, JSON `{version, overrides, cards}`, 512 KiB cap, atomic `0600` | `prompts.py:35-36`, `527-545`, `567-610` |
 | Session logs | `<state_root>/logs/<session>.jsonl` | `runtime.py:43`, `ui_backend/logs.py:12-61` |
 | Task dirs | `<tasks_root>/<board>-task-<card>-<wip>` (`tasks_root` default `~/workspace/kanban-tasks`) | `runtime.py:41`, `kanban.py:348-358` |
 | Config | `~/.config/belphegor/config.toml` (0600, dir 0700); legacy env file read-only fallback | `config.py:1-13`, `77-110` |
