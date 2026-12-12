@@ -80,6 +80,207 @@ def _truncate(text: str, limit: int) -> str:
     return text[: limit - 1].rstrip() + "…"
 
 
+# ---------- compact summary excerpt (TL;DR / first paragraph) ----------
+
+_TLDR_LINE_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?\s*TL;DR\s*(?:\*\*|__)?\s*:?\s*(?P<inline>.*)$",
+    re.I,
+)
+_EXCERPT_HEADING_RE = re.compile(r"^#{1,6}(?:\s|$)")
+_EXCERPT_RULE_RE = re.compile(r"^(?:---|\*\*\*|___)\s*$")
+_EXCERPT_HTML_ONLY_RE = re.compile(r"^(?:<[^>]*>\s*)+$")
+_EXCERPT_IMAGE_ONLY_RE = re.compile(r"^(?:\s*!\[[^\]]*\]\([^)]*\)\s*)+$")
+_EXCERPT_URL_ONLY_RE = re.compile(r"^<?https?://\S+>?$", re.I)
+_EXCERPT_WRAPPED_RE = re.compile(
+    r"^(?:\*\*(?P<strong>.+?)\*\*"
+    r"|__(?P<strong_us>.+?)__"
+    r"|\*(?P<em>.+?)\*"
+    r"|_(?P<em_us>.+?)_)"
+    r"(?=$|[\s:;,.!?—–-])"
+)
+
+
+def _strip_markdown_wrappers(text: str) -> str:
+    """Strip leading blockquote/heading/list/emphasis wrappers from prose.
+
+    Paired emphasis spans at the start (``**Done:** …``) lose both markers so a
+    bold lead-in never leaves a dangling ``**`` behind; a lone, unbalanced
+    marker (as the ``TL;DR`` regex leaves after a bold ``TL;DR:**`` label) is
+    stripped character-wise.
+    """
+    s = text.strip()
+    while s.startswith(">"):
+        s = s[1:].lstrip()
+    s = re.sub(r"^#{1,6}\s*", "", s)
+    s = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", s)
+    for _ in range(4):
+        s = s.strip()
+        m = _EXCERPT_WRAPPED_RE.match(s)
+        if m:
+            inner = next(grp for grp in m.groups() if grp is not None)
+            s = inner + s[m.end():]
+            continue
+        without_lead = s.lstrip("*_`").strip()
+        if without_lead == s:
+            break
+        s = without_lead
+    return s
+
+
+def _is_excerpt_table_line(stripped: str) -> bool:
+    """Return ``True`` for a Markdown table row or separator line."""
+    if "|" not in stripped:
+        return False
+    if stripped.startswith("|") or stripped.endswith("|"):
+        return True
+    return stripped.count("|") >= 2 or _is_table_sep(stripped)
+
+
+def _is_excerpt_prose_line(stripped: str) -> bool:
+    """Return ``True`` when ``stripped`` is usable prose for an excerpt."""
+    if not stripped or _fence_marker(stripped):
+        return False
+    if _EXCERPT_RULE_RE.match(stripped) or _EXCERPT_HEADING_RE.match(stripped):
+        return False
+    if _is_excerpt_table_line(stripped):
+        return False
+    if _EXCERPT_HTML_ONLY_RE.match(stripped) or _EXCERPT_IMAGE_ONLY_RE.match(stripped):
+        return False
+    return not _EXCERPT_URL_ONLY_RE.match(stripped)
+
+
+def _excerpt_text(lines: list[str]) -> str:
+    """Join prose lines, dropping image markup and reducing links to labels."""
+    text = " ".join(lines)
+    text = _INLINE_IMAGE_RE.sub("", text)
+    text = _INLINE_LINK_RE.sub(r"\1", text)
+    text = _collapse_whitespace(_strip_markdown_wrappers(text))
+    if not text or _EXCERPT_URL_ONLY_RE.match(text):
+        return ""
+    return text
+
+
+def _tldr_marker_is_bare(stripped: str) -> bool:
+    """Return ``True`` when ``stripped`` is a TL;DR label with no usable inline text.
+
+    A bare marker (``TL;DR:`` / ``**TL;DR:**``) or one followed only by
+    non-prose (HTML-only markup, an image, a bare URL) must never be emitted as
+    the excerpt itself.
+    """
+    m = _TLDR_LINE_RE.match(stripped)
+    if not m:
+        return False
+    inline = m.group("inline").strip()
+    if not inline:
+        return True
+    return not _is_excerpt_prose_line(inline) or not _excerpt_text([inline])
+
+
+def _collect_paragraph(lines: list[str], start: int) -> str:
+    """Collect the first prose paragraph from ``lines[start:]``.
+
+    Skips fenced code blocks (including their contents), headings, table rows,
+    HTML-only lines, and blank lines before the paragraph; a blank line or a
+    heading ends it once content has been gathered.
+    """
+    parts: list[str] = []
+    fence: str | None = None
+    for line in lines[start:]:
+        marker = _fence_marker(line)
+        if fence is not None:
+            if marker == fence:
+                fence = None
+            continue
+        if marker is not None:
+            fence = marker
+            continue
+        stripped = line.strip()
+        if not stripped:
+            if parts:
+                break
+            continue
+        if _EXCERPT_HEADING_RE.match(stripped):
+            break
+        if not _is_excerpt_prose_line(stripped):
+            if parts:
+                break
+            continue
+        parts.append(stripped)
+    return _excerpt_text(parts)
+
+
+def _first_prose_paragraph(lines: list[str]) -> str:
+    """Return the first usable non-empty prose paragraph in ``lines``."""
+    para: list[str] = []
+    fence: str | None = None
+    for line in lines:
+        marker = _fence_marker(line)
+        if fence is not None:
+            if marker == fence:
+                fence = None
+            continue
+        if marker is not None:
+            fence = marker
+            continue
+        stripped = line.strip()
+        if _tldr_marker_is_bare(stripped):
+            if para:
+                text = _excerpt_text(para)
+                if text:
+                    return text
+                para = []
+            continue
+        if not _is_excerpt_prose_line(stripped):
+            if para:
+                text = _excerpt_text(para)
+                if text:
+                    return text
+                para = []
+            continue
+        para.append(stripped)
+    if para:
+        return _excerpt_text(para)
+    return ""
+
+
+def _extract_excerpt(reply: str, limit: int = 320) -> str:
+    """Return a compact, safe prose excerpt from an agent reply.
+
+    Prefers a ``TL;DR`` section (inline text after the marker, otherwise the
+    following non-empty paragraph); falls back to the first non-empty prose
+    paragraph. Fenced code blocks, table rows, headings, images, and HTML-only
+    lines are skipped, Markdown links are reduced to their labels, and the
+    result is whitespace-collapsed and truncated with ``…``. Returns ``""``
+    when no usable prose exists.
+    """
+    lines = reply.splitlines()
+    fence: str | None = None
+    for idx, line in enumerate(lines):
+        marker = _fence_marker(line)
+        if fence is not None:
+            if marker == fence:
+                fence = None
+            continue
+        if marker is not None:
+            fence = marker
+            continue
+        m = _TLDR_LINE_RE.match(line)
+        if not m:
+            continue
+        raw_inline = m.group("inline").strip()
+        if raw_inline and _is_excerpt_prose_line(raw_inline):
+            inline = _excerpt_text([raw_inline])
+            if inline:
+                return _truncate(inline, limit)
+        text = _collect_paragraph(lines, idx + 1)
+        if text:
+            return _truncate(text, limit)
+        break
+
+    text = _first_prose_paragraph(lines)
+    return _truncate(text, limit) if text else ""
+
+
 # ---------- pull requests / follow-ups (report metadata extras) ----------
 
 _SAFE_HTTP_URL_RE = re.compile(r"^https?://[^/\s?#]+", re.I)
@@ -259,10 +460,11 @@ def format_board_summary(
 ) -> str:
     """Build a compact, link-first board action card that never becomes a bare link.
 
-    Short replies without ``QUESTIONS:`` are kept inline with a compact report
-    link. Questions, or long reports, are reduced to a link-first action card —
-    a report link, up to three question previews, then an explicit action link —
-    while the full text lives on the report page.
+    Short replies without ``QUESTIONS:`` are kept fully inline with a compact
+    report link. Long replies and replies with ``QUESTIONS:`` carry a compact,
+    safe excerpt (see :func:`_extract_excerpt`) before the report/action link,
+    so the actual finding survives on the card while the full text lives on the
+    report page.
 
     A single consolidated ``🔗 **Pull requests**`` block (one labelled bullet
     per safe URL, never truncated) and an optional compact ``**Follow-ups**``
@@ -277,10 +479,12 @@ def format_board_summary(
         body = reply.rstrip() if reply.strip() else _FALLBACK_TLDR
         return _with_extras(body, f"[📊 Open report]({url})", extras)
 
+    excerpt = _extract_excerpt(reply) or _FALLBACK_TLDR
+
     if questions:
         count = len(questions)
         noun = "question" if count == 1 else "questions"
-        lines = [f"### 📊 Report ready — {count} {noun}", ""]
+        lines = [f"### 📊 Report ready — {count} {noun}", "", excerpt, ""]
         for idx, q in enumerate(questions[:3], 1):
             prompt = _truncate(_collapse_whitespace(str(q.get("prompt") or "")), 140)
             lines.append(f"- {idx}. {prompt}")
@@ -293,13 +497,11 @@ def format_board_summary(
         )
 
     if status == "DONE":
-        return _with_extras(
-            "### ✅ DONE — full report ready for review",
-            f"[📊 Open report]({url})",
-            extras,
-        )
+        header = "### ✅ DONE — full report ready for review"
+    else:
+        header = "### 📄 Report ready"
     return _with_extras(
-        "### 📄 Report ready",
+        f"{header}\n\n{excerpt}",
         f"[📊 Open report]({url})",
         extras,
     )
