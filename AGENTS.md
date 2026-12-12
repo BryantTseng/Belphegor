@@ -56,6 +56,12 @@ the card's workspace/worktree, run journal, reports, verification receipt, and p
 (session logs are kept). The route is guarded: `409` while a run/plan/audit is live or claimed
 (queued runs are drained), `404` for a missing card, and `400` for an invalid id.
 
+**Attachment links behave consistently.** `/api/kanban/attachment?id=` renders raster images, PDFs
+and plain text inline, serves HTML/SVG inline as their real type under a `sandbox` CSP (opaque
+origin, scripts allowed), shows a themed preview page for other text-ish types, and a
+filename/MIME/size page with an explicit **Download** button for binaries; `download=1` forces the
+raw download while the legacy `inline=1` is accepted and equivalent to the default.
+
 ### Stopping or Interrupting a Running Card
 
 The card drawer exposes two run controls while a run/plan turn is actually live (a queued card has

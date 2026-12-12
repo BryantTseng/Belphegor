@@ -37,10 +37,12 @@ from ui_backend import (
 from version import VERSION
 
 from belphegor import approvals, intake, jobs, overview, prompt_build, reports, runtime, workspace
+from belphegor.web import attachment_preview
 
 log = logging.getLogger("bridge")
 
-# Only safe raster image types may be rendered inline; SVG/HTML stay downloads.
+# Raster images are the only types the browser can render safely without an
+# opaque-origin sandbox; PDFs and plain text are also natively renderable.
 _INLINE_RASTER_TYPES = {
     "image/png",
     "image/jpeg",
@@ -48,6 +50,22 @@ _INLINE_RASTER_TYPES = {
     "image/webp",
     "image/avif",
 }
+_NATIVE_INLINE_TYPES = _INLINE_RASTER_TYPES | {"application/pdf", "text/plain"}
+
+# Active content can run script, so it is only served inline inside an opaque
+# origin (see _ATTACHMENT_SANDBOX_CSP); a forced download downgrades it to a
+# neutral binary type instead.
+_ACTIVE_CONTENT_TYPES = {
+    "text/html",
+    "application/xhtml+xml",
+    "image/svg+xml",
+}
+
+# Inline HTML/SVG runs sandboxed without `allow-same-origin`: scripts and popups
+# keep self-contained demos working, but the opaque origin has no cookies,
+# localStorage, or same-origin access to the board's API. `allow-forms` is left
+# out too, so the sandboxed document cannot submit credentialed forms.
+_ATTACHMENT_SANDBOX_CSP = "sandbox allow-scripts allow-popups"
 
 # SSE keep-alive cadence for the live transcript stream.
 SSE_PING_SECONDS = 15.0
@@ -313,23 +331,53 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def _send_attachment(
-        self, data: bytes, content_type: str, filename: str, inline: bool = False
+        self,
+        data: bytes,
+        content_type: str,
+        filename: str,
+        *,
+        inline: bool = False,
+        sandbox: bool = False,
+        cache_control: str | None = None,
     ):
-        """Send an attachment; raster images may be inline, everything else downloads."""
+        """Send attachment bytes.
+
+        ``inline=True`` serves raster images, PDFs and plain text inline. With
+        ``sandbox=True`` the real MIME type is kept (active HTML/SVG) and the
+        response carries ``_ATTACHMENT_SANDBOX_CSP`` so it runs in an opaque
+        origin. Without ``sandbox`` active content is downgraded to a download,
+        which is what the forced ``download=1`` path (and legacy callers) get.
+        """
         if isinstance(data, str):
             data = data.encode("utf-8")
         safe_type = (content_type or "application/octet-stream").strip()
         lowered = safe_type.lower().split(";")[0].strip()
-        if lowered in ("text/html", "application/xhtml+xml", "image/svg+xml"):
+        if not sandbox and lowered in _ACTIVE_CONTENT_TYPES:
             safe_type = "application/octet-stream"
-        disposition = "inline" if inline and lowered in _INLINE_RASTER_TYPES else "attachment"
+        is_renderable = sandbox or lowered in _NATIVE_INLINE_TYPES
+        disposition = "inline" if inline and is_renderable else "attachment"
         self.send_response(200)
         self.send_header("Content-Type", safe_type)
+        if cache_control:
+            self.send_header("Cache-Control", cache_control)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Content-Disposition", _content_disposition(disposition, filename))
         self.send_header("X-Content-Type-Options", "nosniff")
+        if sandbox:
+            self.send_header("Content-Security-Policy", _ATTACHMENT_SANDBOX_CSP)
         self.end_headers()
         self.wfile.write(data)
+
+    def _send_attachment_page(self, page: str, cache_control: str = "no-store"):
+        """Send a generated attachment preview page (non-cacheable, nosniff)."""
+        payload = page.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", cache_control)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(payload)
 
     def _cross_origin_write(self) -> bool:
         """True when a write request carries a foreign ``Origin`` header.
@@ -653,9 +701,16 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._kanban_error(e)
         if path == "/api/kanban/attachment":
+            # One smart endpoint. With no flag it serves the best inline
+            # experience: natively renderable types inline, active content
+            # inline under a sandbox CSP, text-ish types as a preview page, and
+            # everything else as a preview page with a Download button.
+            # ``download=1`` forces the classic attachment download. The legacy
+            # ``inline=1`` (still appended to thumbnails/markdown images) is
+            # accepted but no longer changes the outcome.
             qs = urllib.parse.parse_qs(parsed.query)
             attachment_id = (qs.get("id") or [""])[0].strip()
-            inline = (qs.get("inline") or ["0"])[0].strip().lower() in (
+            download = (qs.get("download") or ["0"])[0].strip().lower() in (
                 "1",
                 "true",
                 "yes",
@@ -686,7 +741,38 @@ class Handler(BaseHTTPRequestHandler):
                 data, content_type, filename = result
             except Exception as e:
                 return self._kanban_error(e)
-            return self._send_attachment(data, content_type, filename, inline=inline)
+            if isinstance(data, str):
+                data = data.encode("utf-8")
+            filename = filename or "attachment"
+            base_type = (content_type or "").lower().split(";")[0].strip()
+            if download:
+                return self._send_attachment(
+                    data, content_type, filename, inline=False
+                )
+            if base_type in _NATIVE_INLINE_TYPES:
+                return self._send_attachment(
+                    data, content_type, filename, inline=True
+                )
+            if base_type in _ACTIVE_CONTENT_TYPES:
+                return self._send_attachment(
+                    data, content_type, filename, inline=True, sandbox=True
+                )
+            download_url = "/api/kanban/attachment?" + urllib.parse.urlencode(
+                {"id": attachment_id, "download": "1"}
+            )
+            text = None
+            truncated = False
+            if attachment_preview.is_text_preview_type(base_type):
+                text, truncated = attachment_preview.preview_text(data)
+            page = attachment_preview.render_preview_page(
+                name=filename,
+                mime=content_type or "application/octet-stream",
+                size_bytes=len(data),
+                download_url=download_url,
+                text=text,
+                truncated=truncated,
+            )
+            return self._send_attachment_page(page)
         if path == "/api/kanban/report":
             qs = urllib.parse.parse_qs(parsed.query)
             card_id = (qs.get("card_id") or [""])[0].strip()
