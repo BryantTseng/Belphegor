@@ -5,7 +5,6 @@ import { SelectMenu } from "./SelectMenu";
 
 interface Props {
   boardName?: string;
-  cardCount: number;
   live: boolean;
   viewMode: BoardViewMode;
   onViewModeChange: (mode: BoardViewMode) => void;
@@ -130,7 +129,6 @@ function IconMenu() {
 
 export function TopBar({
   boardName,
-  cardCount,
   live,
   viewMode,
   onViewModeChange,
@@ -171,9 +169,6 @@ export function TopBar({
               <h2 className="kb-topbar-name" title={boardName ?? "Board"}>
                 {boardName ?? "Loading board…"}
               </h2>
-              <span className="kb-board-count" title="Cards on this board">
-                {cardCount}
-              </span>
               {live ? (
                 <span className="kb-live-pill" title="Board has active runs, audits, or plans">
                   <Spinner label="Board has active runs, audits, or plans" />
