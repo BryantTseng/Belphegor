@@ -201,7 +201,7 @@ class TestSettingsSchema(unittest.TestCase):
                     validate_settings_updates({key: ""})[key], expected
                 )
         # Binary paths are blank by default so runtime PATH detection works.
-        for key in ("CLAUDE_BIN", "AP_BIN"):
+        for key in ("CLAUDE_BIN",):
             with self.subTest(key=key):
                 self.assertEqual(validate_settings_updates({key: ""})[key], "")
         # Fields whose schema default is empty stay empty (dynamic fallbacks).
@@ -210,11 +210,6 @@ class TestSettingsSchema(unittest.TestCase):
         )
 
     def test_list_model_and_host_skills_validation(self):
-        self.assertEqual(
-            validate_settings_updates({"BELPHEGOR_TOOLS": "gh, aws"})["BELPHEGOR_TOOLS"], "gh,aws"
-        )
-        with self.assertRaises(ValueError):
-            validate_settings_updates({"BELPHEGOR_TOOLS": "gh,kubectl"})
         self.assertEqual(
             validate_settings_updates({"BELPHEGOR_REPOS": "extra=/tmp/x,other=~/y"})[
                 "BELPHEGOR_REPOS"
@@ -301,7 +296,7 @@ class TestSettingsSchema(unittest.TestCase):
                 config_path,
                 {
                     "BELPHEGOR_BIND": "127.0.0.1",
-                    "BELPHEGOR_TOOLS": "gh, aws",
+                    "BELPHEGOR_OPENCODE_MODEL": "openrouter/a, openrouter/b",
                     "BELPHEGOR_REQUIRE_INTAKE": "0",
                 },
             )
@@ -309,10 +304,10 @@ class TestSettingsSchema(unittest.TestCase):
             raw = config_path.read_text(encoding="utf-8")
 
         self.assertEqual(values["BELPHEGOR_BIND"], "127.0.0.1")
-        self.assertEqual(values["BELPHEGOR_TOOLS"], "gh,aws")
+        self.assertEqual(values["BELPHEGOR_OPENCODE_MODEL"], "openrouter/a,openrouter/b")
         self.assertEqual(values["BELPHEGOR_REQUIRE_INTAKE"], "0")
         self.assertIn("require_intake = false", raw)
-        self.assertIn("enabled = [", raw)
+        self.assertIn('opencode = ["openrouter/a", "openrouter/b"]', raw)
 
     def test_secret_status_only_returns_booleans(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -362,7 +357,6 @@ class TestSettingsSchema(unittest.TestCase):
             write_toml(config_path, {"WEBHOOK_SECRET": "secret"})
             updates = {
                 "BELPHEGOR_NOTIFY": "off",
-                "BELPHEGOR_TOOLS": "gh,aws",
                 "BELPHEGOR_REPOS": "extra=/tmp/x",
                 "BELPHEGOR_MODEL_PRICING": '{"m":[1,2,3,4]}',
             }

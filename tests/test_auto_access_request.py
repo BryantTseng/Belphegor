@@ -19,20 +19,23 @@ if str(TESTS_DIR) not in sys.path:
 
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
+import tools  # noqa: E402
 from providers import Comment  # noqa: E402
 
-from belphegor import approvals, runtime, workspace  # noqa: E402
+from belphegor import approvals, runner, runtime, workspace  # noqa: E402
 from test_routing_run_integration import Harness, pr_link  # noqa: E402
 
 
 class _FakeTool:
-    takes_variant = False
+    def __init__(self, kind: str, opens_pr: bool = False):
+        self.kind = kind
+        self.opens_pr = opens_pr
 
-    def validate(self, variant: str) -> str | None:
-        return "takes no profile" if variant else None
 
-
-FAKE_TOOLS = {"gh": _FakeTool(), "aws": _FakeTool()}
+FAKE_TOOLS = {
+    "gh": _FakeTool("gh", opens_pr=True),
+    "deploy": _FakeTool("deploy"),
+}
 
 
 def _tool_patch():
@@ -41,6 +44,7 @@ def _tool_patch():
 
 def reason(**overrides) -> str | None:
     kwargs = dict(
+        item="gh",
         status="DONE",
         plan_only=False,
         has_repo=True,
@@ -90,10 +94,9 @@ class AutoPrAccessReasonTests(unittest.TestCase):
     def test_existing_pr_does_not_request(self):
         self.assertIsNone(reason(pr_present=True))
 
-    def test_granted_gh_does_not_request(self):
+    def test_granted_pr_tool_does_not_request(self):
         self.assertIsNone(reason(granted=["gh"]))
-        self.assertIsNone(reason(granted=["gh:work"]))
-        self.assertIsNone(reason(granted=["aws:prod", "gh"]))
+        self.assertIsNone(reason(granted=["deploy", "gh"]))
 
     def test_unavailable_gh_does_not_request(self):
         self.assertIsNone(reason(available=False))
@@ -131,7 +134,7 @@ class PriorAccessRequestTests(unittest.TestCase):
 
     def test_prior_request_for_another_item_is_not_a_match(self):
         self.assertFalse(
-            approvals.has_prior_access_request([gh_request()], "aws", is_from_bot=bot)
+            approvals.has_prior_access_request([gh_request()], "deploy", is_from_bot=bot)
         )
 
     def test_user_comment_is_ignored(self):
@@ -143,7 +146,7 @@ class PriorAccessRequestTests(unittest.TestCase):
     def test_any_prior_request_matches_even_when_latest_differs(self):
         comments = [
             gh_request(),
-            Comment(id="bot2", body_text="### 🔐 Access requested: `aws:prod`\n"),
+            Comment(id="bot2", body_text="### 🔐 Access requested: `deploy`\n"),
         ]
         self.assertTrue(
             approvals.has_prior_access_request(comments, "gh", is_from_bot=bot)
@@ -152,7 +155,7 @@ class PriorAccessRequestTests(unittest.TestCase):
     def test_multiple_request_markers_in_one_comment(self):
         comment = Comment(
             id="bot1",
-            body_text="### 🔐 Access requested: `aws:prod`\n\n### 🔐 Access requested: `gh`\n",
+            body_text="### 🔐 Access requested: `deploy`\n\n### 🔐 Access requested: `gh`\n",
         )
         self.assertTrue(
             approvals.has_prior_access_request([comment], "gh", is_from_bot=bot)
@@ -349,6 +352,48 @@ class RunnerAutoAccessRequestTests(unittest.TestCase):
         ).run(plan_only=True)
 
         self.assertNotIn(approvals.ACCESS_REQUEST_HEAD, result.published)
+
+
+NO_PR_TOOL_TOML = """
+[tools.deploy]
+description = "Deploy CLI"
+check = "true"
+"""
+
+
+class _RealToolsHarness(Harness):
+    """Harness reading access tools from the real config instead of the gh stub."""
+
+    def _install(self, stack, workspace_dir):
+        super()._install(stack, workspace_dir)
+        stack.enter_context(
+            mock.patch.object(runner.approvals, "load_access_tools", tools.load_access_tools)
+        )
+
+
+class NoOpensPrToolTests(unittest.TestCase):
+    """Without an `opens_pr = true` tool nothing is auto-requested."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "config.toml"
+        path.write_text(NO_PR_TOOL_TOML, encoding="utf-8")
+        self.env = {"BELPHEGOR_CONFIG_FILE": str(path)}
+
+    def test_pr_access_tool_is_none(self):
+        self.assertIsNone(approvals.pr_access_tool(self.env))
+
+    def test_runner_posts_no_automatic_request(self):
+        with mock.patch.dict(runtime.ENV, self.env):
+            result = _RealToolsHarness(
+                text="Implemented but not pushed.\n\nSTATUS: DONE",
+                repo_ctx=dict(REPO_CTX),
+                commits_ahead=2,
+            ).run()
+
+        self.assertNotIn(approvals.ACCESS_REQUEST_HEAD, result.published)
+        self.assertEqual(result.latest_report()["requested_access"], [])
 
 
 if __name__ == "__main__":

@@ -22,21 +22,16 @@ import report  # noqa: E402
 
 
 class _FakeTool:
-    def __init__(self, kind: str, takes_variant: bool = False):
+    def __init__(self, kind: str, opens_pr: bool = False):
         self.kind = kind
-        self.takes_variant = takes_variant
-
-    def validate(self, variant: str) -> str | None:
-        if variant and not self.takes_variant:
-            return "takes no profile"
-        if self.takes_variant and not variant:
-            return f"needs a profile, e.g. `{self.kind}:<profile>`"
-        return None
+        self.description = kind
+        self.opens_pr = opens_pr
 
 
 FAKE_TOOLS = {
-    "gh": _FakeTool("gh"),
-    "aws": _FakeTool("aws", takes_variant=True),
+    "gh": _FakeTool("gh", opens_pr=True),
+    "gitlab": _FakeTool("gitlab", opens_pr=True),
+    "deploy": _FakeTool("deploy"),
     "azure": _FakeTool("azure"),
 }
 
@@ -59,8 +54,8 @@ class AccessParseTests(unittest.TestCase):
         self.assertEqual(errors, [])
 
     def test_multi_item_list_with_trailing_prose(self):
-        items, errors = approvals.parse_access_items("gh, aws:prod — deploy the stack")
-        self.assertEqual(items, ["gh", "aws:prod"])
+        items, errors = approvals.parse_access_items("gh, deploy — deploy the stack")
+        self.assertEqual(items, ["gh", "deploy"])
         self.assertEqual(errors, [])
 
     def test_parenthetical_prose_is_ignored(self):
@@ -70,7 +65,7 @@ class AccessParseTests(unittest.TestCase):
 
     def test_backticked_multi_item_list(self):
         self.assertEqual(
-            approvals.parse_access_items("`gh`, `aws:prod`"), (["gh", "aws:prod"], [])
+            approvals.parse_access_items("`gh`, `deploy`"), (["gh", "deploy"], [])
         )
 
     def test_stored_block_remainder_with_bold_marker(self):
@@ -87,7 +82,7 @@ class AccessParseTests(unittest.TestCase):
 
     def test_latest_access_request_returns_clean_items_for_new_block(self):
         block = approvals.access_request_block(
-            "t1", "c1", ["gh", "aws:prod"], reason="Need to ship."
+            "t1", "c1", ["gh", "deploy"], reason="Need to ship."
         )
         comments = [Comment(id="c1", body_text=block)]
         self.assertEqual(
@@ -96,12 +91,12 @@ class AccessParseTests(unittest.TestCase):
                 is_from_bot=lambda c: True,
                 marker=approvals.ACCESS_REQUEST_HEAD,
             ),
-            ["gh", "aws:prod"],
+            ["gh", "deploy"],
         )
 
     def test_bare_approve_grants_new_block_items(self):
         block = approvals.access_request_block(
-            "t1", "c1", ["gh", "aws:prod"], reason="Need to ship."
+            "t1", "c1", ["gh", "deploy"], reason="Need to ship."
         )
         board = SimpleNamespace(
             get_comments=lambda task_id: [Comment(id="c1", body_text=block)],
@@ -111,16 +106,16 @@ class AccessParseTests(unittest.TestCase):
         task = SimpleNamespace(id="t1")
         with mock.patch.object(runtime, "BOARD", board, create=True):
             notes = approvals.apply_access_decisions(task, board.get_comments("t1"), ["approve"])
-        self.assertIn("The user APPROVED access: gh, aws:prod", notes[0])
+        self.assertIn("The user APPROVED access: gh, deploy", notes[0])
         board.add_label.assert_any_call("t1", "access:gh", approvals.ACCESS_COLOR)
-        board.add_label.assert_any_call("t1", "access:aws:prod", approvals.ACCESS_COLOR)
+        board.add_label.assert_any_call("t1", "access:deploy", approvals.ACCESS_COLOR)
 
     def test_parse_from_real_access_request_block(self):
         block = approvals.access_request_block(
-            "t1", "c1", ["gh", "aws:prod"], reason="Need to ship."
+            "t1", "c1", ["gh", "deploy"], reason="Need to ship."
         )
         raw = block.split(approvals.ACCESS_REQUEST_HEAD, 1)[1]
-        self.assertEqual(approvals.parse_access_items(raw), (["gh", "aws:prod"], []))
+        self.assertEqual(approvals.parse_access_items(raw), (["gh", "deploy"], []))
 
     def test_unknown_tool_is_an_error_not_an_item(self):
         items, errors = approvals.parse_access_items("foo")
@@ -134,10 +129,11 @@ class AccessParseTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("nope", errors[0])
 
-    def test_variant_tool_requires_a_profile(self):
-        items, errors = approvals.parse_access_items("aws")
+    def test_variant_form_is_an_error_not_an_item(self):
+        items, errors = approvals.parse_access_items("aws:prod")
         self.assertEqual(items, [])
         self.assertTrue(errors)
+        self.assertIn("bare tool kinds", errors[0])
 
     def test_fallback_scans_whole_text_for_known_tools(self):
         self.assertEqual(
@@ -204,14 +200,14 @@ class DecideAccessTests(unittest.TestCase):
         self.assertEqual(msg, "Access denied: gh. The agent will continue shortly.")
 
     def test_multi_item_request_approves_all_by_default(self):
-        body = self._request(["gh", "aws:prod"])
+        body = self._request(["gh", "deploy"])
         board = self._board(Comment(id="c1", body_text=body))
         status, _msg, _enqueue = self._call(board, "approve")
         self.assertEqual(status, 200)
-        self.assertEqual(board.user_comments, [("t1", "approve gh aws:prod")])
+        self.assertEqual(board.user_comments, [("t1", "approve gh deploy")])
 
     def test_explicit_subset_is_allowed(self):
-        body = self._request(["gh", "aws:prod"])
+        body = self._request(["gh", "deploy"])
         board = self._board(Comment(id="c1", body_text=body))
         status, _msg, _enqueue = self._call(board, "approve", ["gh"])
         self.assertEqual(status, 200)
@@ -232,9 +228,9 @@ class DecideAccessTests(unittest.TestCase):
     def test_item_not_in_request_is_rejected(self):
         body = self._request(["gh"])
         board = self._board(Comment(id="c1", body_text=body))
-        status, msg, _enqueue = self._call(board, "approve", ["aws:prod"])
+        status, msg, _enqueue = self._call(board, "approve", ["deploy"])
         self.assertEqual(status, 400)
-        self.assertIn("aws:prod", msg)
+        self.assertIn("deploy", msg)
         self.assertEqual(board.user_comments, [])
 
     def test_bad_action_is_rejected(self):
@@ -247,9 +243,14 @@ class DecideAccessTests(unittest.TestCase):
 
 
 class GhFenceTests(unittest.TestCase):
+    def setUp(self):
+        p = _tool_patch()
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_fence_on_when_gh_not_granted(self):
         self.assertEqual(
-            approvals.gh_fence_env(["aws:prod"], "/tmp/run"),
+            approvals.gh_fence_env(["deploy"], "/tmp/run"),
             {
                 "GH_CONFIG_DIR": "/tmp/run",
                 "GH_TOKEN": "",
@@ -261,8 +262,9 @@ class GhFenceTests(unittest.TestCase):
     def test_fence_off_when_gh_granted(self):
         self.assertEqual(approvals.gh_fence_env(["gh"], "/tmp/run"), {})
 
-    def test_fence_off_when_gh_variant_granted(self):
-        self.assertEqual(approvals.gh_fence_env(["gh:work"], "/tmp/run"), {})
+    def test_fence_off_when_another_declared_pr_tool_is_granted(self):
+        # A granted tool with `opens_pr = true` must never sit behind the fence.
+        self.assertEqual(approvals.gh_fence_env(["gitlab"], "/tmp/run"), {})
 
     def test_fence_on_with_no_grants(self):
         env = approvals.gh_fence_env([], "/tmp/run")
@@ -324,7 +326,9 @@ class ReportAccessTests(unittest.TestCase):
 
 
 class RunnerFenceWiringTests(unittest.TestCase):
-    def _run(self, granted: list[str]) -> dict[str, str]:
+    def _run(
+        self, granted: list[str], env: dict[str, str] | None = None
+    ) -> tuple[dict[str, str], mock.Mock]:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         cwd = Path(tmp.name)
@@ -361,6 +365,7 @@ class RunnerFenceWiringTests(unittest.TestCase):
             mock.patch.object(runner.prompt_build, "system_prompt", return_value=""),
             mock.patch.object(runner, "is_orchestrator", return_value=False),
             mock.patch.object(runner.approvals, "credentials_for", return_value=({}, [])),
+            mock.patch.object(runner.approvals, "load_access_tools", return_value=FAKE_TOOLS),
             mock.patch.object(runner.notifications, "notify"),
             mock.patch.object(runner, "save_report"),
             mock.patch.object(runner, "report_link", return_value=""),
@@ -371,18 +376,36 @@ class RunnerFenceWiringTests(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        runner.run_task(task, "c1", None, True, "prompt", False, granted, placeholder)
-        return agent.run_task.call_args.kwargs["env_extra"]
+        with mock.patch.dict(runtime.ENV, env or {}):
+            runner.run_task(task, "c1", None, True, "prompt", False, granted, placeholder)
+        return agent.run_task.call_args.kwargs["env_extra"], board
 
     def test_fence_env_passed_when_gh_absent(self):
-        env = self._run(["aws:prod"])
+        env, _board = self._run(["deploy"])
         self.assertIn("GH_CONFIG_DIR", env)
         self.assertEqual(env["GH_TOKEN"], "")
         self.assertEqual(env["GITHUB_TOKEN"], "")
 
     def test_no_fence_env_when_gh_granted(self):
-        env = self._run(["gh"])
+        env, _board = self._run(["gh"])
         self.assertNotIn("GH_CONFIG_DIR", env)
+
+    def test_one_run_grant_is_purged_even_when_check_now_fails(self):
+        # The purge set comes from declared tools, never from the availability
+        # `check`: a tool that broke since the grant must still lose its label.
+        tomled = (
+            '[tools.deploy]\ndescription = "Deploy CLI"\ncheck = "false"\none_run = true\n'
+        )
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        config_path = Path(tmp.name) / "config.toml"
+        config_path.write_text(tomled, encoding="utf-8")
+        _env, board = self._run(
+            ["deploy"], env={"BELPHEGOR_CONFIG_FILE": str(config_path)}
+        )
+        predicates = [call.args[1] for call in board.remove_labels.call_args_list]
+        self.assertTrue(any(p("access:deploy") for p in predicates))
+        self.assertFalse(any(p("access:gh") for p in predicates))
 
 
 class AccessReasonTests(unittest.TestCase):

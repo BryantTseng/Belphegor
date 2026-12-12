@@ -1,17 +1,17 @@
-"""Tools page: external access tools available to agents."""
+"""Tools page: external tools declared in config.toml."""
 
 TITLE = "Tools"
 NAV = "tools"
 
 BODY = """  <div class="card">
-    <h2>External Access Tools</h2>
+    <h2>External tools</h2>
     <div class="hint mb-10">
-      Tools agents can request with <code>ACCESS_REQUEST:</code>. Limit them with <code>[tools] enabled</code> in config.toml; a tool is also unavailable here when its CLI or credentials are missing.
+      Tools are declared in <code>~/.config/belphegor/config.toml</code> under <code>[tools.&lt;name&gt;]</code> and requested by agents with <code>ACCESS_REQUEST:</code>. Nothing is built in, and no tool is offered until it is declared.
     </div>
     <div class="table-wrap">
       <table class="board-table">
         <thead>
-          <tr><th>Tool</th><th>Status</th><th>Details</th></tr>
+          <tr><th>Kind</th><th>Status</th><th>Details</th></tr>
         </thead>
         <tbody id="tools-body">
           <tr><td colspan="3" class="hint">Loading tools...</td></tr>
@@ -19,22 +19,23 @@ BODY = """  <div class="card">
       </table>
     </div>
     <details style="margin-top:14px;">
-      <summary>How to add a tool</summary>
-      <ol class="hint" style="margin:10px 0 0 18px; line-height:1.6;">
-        <li>Create <code>belphegor/tools/&lt;name&gt;.py</code> with a subclass of <code>AccessTool</code>. Set <code>kind</code> (the item name) and <code>description</code>, implement <code>available()</code>, and implement <code>credentials(variant, tmpdir)</code> to return environment variables.</li>
-        <li>Register the class in <code>_tool_classes()</code> in <code>tools/__init__.py</code>.</li>
-        <li>Optional: list it in <code>[tools] enabled</code> (an array, in <code>~/.config/belphegor/config.toml</code>). Unset means every available tool is offered.</li>
-        <li>Save the file. The bridge reloads itself, and the tool appears here and in the agent prompt.</li>
-      </ol>
-      <pre style="margin-top:10px;"><code>class KubectlTool(AccessTool):
-    kind = "kubectl"
-    description = "Kubernetes CLI for the staging cluster"
+      <summary>How to declare a tool</summary>
+      <div class="hint" style="margin:10px 0 0 0; line-height:1.6;">
+        Add one <code>[tools.&lt;name&gt;]</code> table per tool. The table name is what agents request, <code>check</code> decides whether it is available here, and <code>env</code> values may be literals, <code>~/paths</code>, or <code>cmd:&lt;shell&gt;</code>.
+      </div>
+      <pre style="margin-top:10px;"><code>[tools.gh]
+description = "GitHub CLI as the user"
+check = "gh auth status"
+env = { GH_TOKEN = "cmd:gh auth token" }
+opens_pr = true
 
-    def available(self) -> bool:
-        return shutil.which("kubectl") is not None
-
-    def credentials(self, variant: str, tmpdir: str) -> dict[str, str]:
-        return {"KUBECONFIG": str(Path("~/.kube/config").expanduser())}</code></pre>
+[tools.aws-dev]
+description = "AWS CLI for the dev account"
+check = "aws sts get-caller-identity"
+env = { AWS_PROFILE = "dev" }</code></pre>
+      <div class="hint" style="margin-top:10px;">
+        Save the file. The bridge reloads on config save, and the tool appears here and in the agent prompt.
+      </div>
     </details>
   </div>
 """

@@ -44,7 +44,6 @@ SETTINGS_GROUPS: tuple[tuple[str, str, str], ...] = (
     ("runtime", "Runtime", "Core bridge behaviour, ports, notifications, and limits."),
     ("models", "Provider & Models", "Agent providers and model fallback stacks."),
     ("board", "Board & Workflow", "Board integration, labels, and workflow buckets."),
-    ("tools", "Access Tools", "Optional credential/access tools offered to agents."),
     ("paths", "Paths & Storage", "Workspace, task, state, and repository locations."),
     ("pricing", "Pricing & Catalog", "Model catalog refresh and pricing overrides."),
     ("secrets", "Secrets", "Secret values are never displayed; edit them in config.toml."),
@@ -203,24 +202,6 @@ SETTINGS: tuple[Setting, ...] = (
         "edit config.toml and restart.",
     ),
 
-    # --- Access Tools ----------------------------------------------------
-    Setting(
-        "BELPHEGOR_TOOLS", "Enabled Access Tools", "tools", "list",
-        default="", restart=False,
-        help="Comma list of gh,azure,aws,aws-elevated; blank = all available.",
-    ),
-    Setting(
-        "BELPHEGOR_AWS_READONLY_PROFILES", "AWS Read-Only Profiles", "tools", "list",
-        default="", restart=False,
-        help="Comma-separated AWS profiles exposed by the aws access tool.",
-    ),
-    Setting(
-        "AP_BIN", "AWS Profile Helper (ap)", "tools", "path",
-        default="", advanced=True, restart=False,
-        placeholder="~/.cargo/bin/ap",
-        help="Blank auto-detects the ap AWS profile helper on PATH or ~/.cargo/bin/ap.",
-    ),
-
     # --- Paths & Storage -------------------------------------------------
     Setting(
         "BELPHEGOR_TASKS_ROOT", "Tasks Root", "paths", "path",
@@ -346,7 +327,6 @@ def group_settings(group_id: str) -> tuple[Setting, ...]:
 # A handful of settings read better under a shorter/native TOML key. Everything
 # else maps mechanically: ``BELPHEGOR_MAX_CONCURRENT`` -> ``[runtime] max_concurrent``.
 TOML_KEY_OVERRIDES: dict[str, tuple[str, str]] = {
-    "BELPHEGOR_TOOLS": ("tools", "enabled"),
     "BELPHEGOR_REPOS": ("paths", "extra_repos"),
     "BELPHEGOR_PUBLIC_URL": ("runtime", "public_url"),
     "BELPHEGOR_BIND": ("runtime", "bind"),
@@ -363,7 +343,6 @@ TOML_KEY_OVERRIDES: dict[str, tuple[str, str]] = {
     "BELPHEGOR_PRICING_CACHE_TTL": ("pricing", "cache_ttl"),
     "BELPHEGOR_MODEL_CATALOG_TIMEOUT": ("pricing", "catalog_timeout"),
     "BELPHEGOR_MODEL_PRICING": ("pricing", "model_pricing"),
-    "BELPHEGOR_AWS_READONLY_PROFILES": ("tools", "aws_readonly_profiles"),
     "BELPHEGOR_BOARD_DB": ("paths", "board_db"),
     "BELPHEGOR_BOARD_ATTACHMENTS": ("paths", "board_attachments"),
     "BELPHEGOR_DEFAULT_BOARD_NAME": ("board", "default_board_name"),
