@@ -183,6 +183,20 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("Limitations / not verified", text)
         self.assertIn("Attachment vs fenced block", text)
 
+    def test_report_prompt_teaches_report_writing_best_practices(self):
+        text = prompts.get_unit("system.report").default
+        self.assertIn("Answer first", text)
+        self.assertIn("Right-size to the decision", text)
+        self.assertIn("Progressive disclosure", text)
+        self.assertIn("Evidence over narrative", text)
+        self.assertIn("no fixed length cap", text)
+        self.assertIn("self-edit", text.lower())
+
+    def test_plan_first_tables_only_for_comparison(self):
+        text = prompts.get_unit("system.plan_first").default
+        self.assertIn("only when comparing files or options", text)
+        self.assertIn("otherwise short bullets", text)
+
     def test_questions_prompt_is_recommendation_first(self):
         text = prompts.get_unit("system.questions").default
         self.assertIn("recommendation-first", text)
