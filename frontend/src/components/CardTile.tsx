@@ -1,6 +1,7 @@
 import type {
   CSSProperties,
   HTMLAttributes,
+  JSX,
   KeyboardEvent as ReactKeyboardEvent,
   KeyboardEventHandler,
   MouseEvent as ReactMouseEvent,
@@ -40,6 +41,53 @@ interface CardTileViewProps {
   onPointerDown?: PointerEventHandler<HTMLElement>;
   onDragHandlePointerDown?: PointerEventHandler<HTMLButtonElement>;
   style?: CSSProperties;
+  selected?: boolean;
+  onToggleSelect?: (cardId: string) => void;
+  onModifierSelect?: (cardId: string, mode: "toggle" | "range") => void;
+}
+
+/** Selection checkbox; never starts a drag and never opens the card. */
+export function SelectCheckbox({
+  checked,
+  label,
+  onToggle,
+}: {
+  checked: boolean;
+  label: string;
+  onToggle: () => void;
+}): JSX.Element {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={label}
+      className="kb-select-check"
+      onPointerDown={(event) => {
+        // Keep the card's drag sensor out of it.
+        event.stopPropagation();
+        event.preventDefault();
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+        event.preventDefault();
+        onToggle();
+      }}
+    >
+      {checked ? (
+        <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+          <path
+            d="m3.5 8.5 3 3 6-7"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      ) : null}
+    </button>
+  );
 }
 
 function GripIcon() {
@@ -95,6 +143,9 @@ export function CardTileView({
   onPointerDown,
   onDragHandlePointerDown,
   style,
+  selected,
+  onToggleSelect,
+  onModifierSelect,
 }: CardTileViewProps) {
   const labels = visibleLabels(card.labels);
   const checklistTotal = card.checklist_total ?? card.checklist_count ?? null;
@@ -116,6 +167,14 @@ export function CardTileView({
     if (overlay) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest("button, a, select, input, textarea")) return;
+    if (onModifierSelect && event.shiftKey) {
+      onModifierSelect(card.id, "range");
+      return;
+    }
+    if (onModifierSelect && (event.metaKey || event.ctrlKey)) {
+      onModifierSelect(card.id, "toggle");
+      return;
+    }
     openCard();
   };
 
@@ -161,13 +220,26 @@ export function CardTileView({
     </button>
   );
 
+  // Shared between the collapsed row and the expanded head so both offer the
+  // same selection affordance (never in the drag overlay or preview clones).
+  const selectCheck =
+    !overlay && onToggleSelect ? (
+      <SelectCheckbox
+        checked={Boolean(selected)}
+        label={selected ? `Deselect card ${card.title}` : `Select card ${card.title}`}
+        onToggle={() => onToggleSelect(card.id)}
+      />
+    ) : null;
+
   return (
     <article
       ref={nodeRef}
       style={style}
       className={`kb-card${collapsed ? " kb-card-collapsed" : ""}${active ? " kb-card-active" : ""}${
         queued ? " kb-card-queued" : ""
-      }${overlay ? " kb-card-overlay" : ""}${dragging ? " kb-card-dragging" : ""}`}
+      }${overlay ? " kb-card-overlay" : ""}${dragging ? " kb-card-dragging" : ""}${
+        selected ? " kb-card-selected" : ""
+      }`}
       role={overlay ? undefined : "button"}
       tabIndex={overlay ? undefined : 0}
       aria-roledescription={overlay ? undefined : "draggable card"}
@@ -194,6 +266,7 @@ export function CardTileView({
               <ChevronIcon collapsed />
             </button>
           ) : null}
+          {selectCheck}
           <span className="kb-card-title" title={card.title}>
             {card.title}
           </span>
@@ -205,6 +278,7 @@ export function CardTileView({
       ) : (
         <>
           <div className="kb-card-head">
+            {selectCheck}
             <span className="kb-card-title" title={card.title}>
               {card.title}
             </span>
@@ -305,6 +379,9 @@ interface Props {
   overlay?: boolean;
   /** Extra downward offset (px) from the cross-column insertion preview. */
   previewShift?: number;
+  selected?: boolean;
+  onToggleSelect?: (cardId: string) => void;
+  onModifierSelect?: (cardId: string, mode: "toggle" | "range") => void;
 }
 
 /** Sortable wrapper used inside board columns. */
@@ -316,6 +393,9 @@ export function CardTile({
   dragging,
   overlay,
   previewShift,
+  selected,
+  onToggleSelect,
+  onModifierSelect,
 }: Props) {
   const sortable = useSortable({ id: card.id, data: { type: "card", listId: card.list_id } });
   const previewTransform =
@@ -358,6 +438,9 @@ export function CardTile({
       style={style}
       overlay={overlay}
       dragging={!overlay && dragging}
+      selected={selected}
+      onToggleSelect={onToggleSelect}
+      onModifierSelect={onModifierSelect}
     />
   );
 }
