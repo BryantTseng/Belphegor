@@ -248,7 +248,7 @@ _UNITS: tuple[PromptUnit, ...] = (
             "- **Your last message is the report.** It is posted to the card immediately, so never end a turn "
             "with an interim note or promise (\"sending to reviewer\", \"reviewer is running\", \"working on "
             "it\") — there is no interim status. If a child or the reviewer is still running, wait for it "
-            "(background_wait), add its verdict, then post the single final report ending with exactly one "
+            "to finish, add its verdict, then post the single final report ending with exactly one "
             "`STATUS:` line.\n"
             "- A clean bridge-stamped receipt for unchanged bytes is valid evidence — do not re-run those "
             "checks.\n"

@@ -426,6 +426,19 @@ class RoutingIntegrationTests(unittest.TestCase):
         self.assertIn("Verified by the reviewer.", result.published)
         self.assertNotIn("Sending the combined diff", result.published)
 
+    def test_reviewer_handoff_in_earlier_paragraph_does_not_retry(self):
+        result = Harness(
+            text=(
+                "Sending the combined diff to the read-only reviewer.\n\n"
+                "Verified by the reviewer: PASS.\n\nSTATUS: DONE"
+            )
+        ).run()
+
+        self.assertEqual(len(result.agent.calls), 1)
+        self.assertIn("Verified by the reviewer: PASS.", result.published)
+        self.assertNotIn(runner.INTERIM_WARNING, result.published)
+        self.assertEqual(result.latest_report()["status"], "DONE")
+
     def test_interim_twice_publishes_the_retry_with_a_warning(self):
         result = Harness(text=("Integrating.", "Reviewer is still running.")).run()
 
@@ -445,6 +458,18 @@ class RoutingIntegrationTests(unittest.TestCase):
     def test_malformed_status_goes_to_need_action(self):
         result = Harness(text="Work\n\nSTATUS: MAYBE").run()
 
+        self.assertEqual(len(result.agent.calls), 1)
+        self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+
+    def test_handoff_plus_malformed_status_does_not_retry(self):
+        result = Harness(
+            text=(
+                "Sending the combined diff to the read-only reviewer.\n\n"
+                "Verified by the reviewer: PASS.\n\nSTATUS: MAYBE"
+            )
+        ).run()
+
+        self.assertEqual(len(result.agent.calls), 1)
         self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
 
     def test_provider_error_goes_to_need_action(self):
@@ -453,6 +478,7 @@ class RoutingIntegrationTests(unittest.TestCase):
             is_error=True,
         ).run()
 
+        self.assertEqual(len(result.agent.calls), 1)
         self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
 
 

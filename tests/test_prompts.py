@@ -252,7 +252,7 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("It is posted to the card immediately", text)
         self.assertIn("there is no interim status", text)
         self.assertIn('"sending to reviewer"', text)
-        self.assertIn("wait for it (background_wait)", text)
+        self.assertIn("wait for it to finish", text)
         self.assertIn("exactly one `STATUS:` line", text)
 
     def test_orchestrator_prompt_always_plans_and_blocks_instead_of_editing(self):

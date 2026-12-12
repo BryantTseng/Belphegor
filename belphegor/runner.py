@@ -94,7 +94,7 @@ INTERIM_NUDGE = (
     "verdict, then post the final report ending with exactly one `STATUS:` line. "
     "Do not send a progress note or a promise."
 )
-INTERIM_WARNING = "⚠️ The agent ended its turn before a final report (no STATUS line)."
+INTERIM_WARNING = "⚠️ The agent ended its turn before a final report."
 INTERIM_HANDOFF_RE = re.compile(
     r"\b(?:sending|handing|passing)\b[^.\n]{0,120}?\b(?:reviewer|subagent)\b"
     r"|\bwaiting (?:for|on) the reviewer\b"
@@ -106,9 +106,14 @@ INTERIM_HANDOFF_RE = re.compile(
 def _is_interim_turn(text: str) -> bool:
     """True when a reply stopped mid-flow instead of reporting a final status."""
     parsed = parse_status_detail(text)
-    return parsed.quality is agent_output.StatusQuality.MISSING or bool(
-        INTERIM_HANDOFF_RE.search(parsed.body)
-    )
+    if parsed.quality is agent_output.StatusQuality.MALFORMED:
+        return False
+    if parsed.quality is agent_output.StatusQuality.MISSING:
+        return True
+    # The reported sentence is the last paragraph; an earlier mention of the
+    # reviewer (e.g. its verdict) must not trigger a retry.
+    last_paragraph = parsed.body.rsplit("\n\n", 1)[-1]
+    return bool(INTERIM_HANDOFF_RE.search(last_paragraph))
 
 _TLDR_LABEL_RE = re.compile(r"^\**\s*TL;DR\s*:?\s*\**$", re.I)
 
@@ -807,6 +812,11 @@ def _run_turn(
                         )
 
                     result = _call_agent(run_prompt, session_id, resume)
+                    if consume_steer:
+                        # The provider returned normally, so the steering text was
+                        # delivered: drain exactly those inbox items. An exception
+                        # before this point leaves them queued for the next turn.
+                        _take_steer(task_id, consume_steer)
                     # A turn that stopped mid-flow has not produced its report:
                     # resume the same session once with a nudge instead of
                     # publishing the interim text. Plan turns keep their reply.
@@ -814,6 +824,7 @@ def _run_turn(
                         not plan_only
                         and not result.is_error
                         and not _cancel_reason(task_id)
+                        and not runtime.FORCE.is_set()
                         and (result.session_id or session_id)
                         and _is_interim_turn(result.text)
                     ):
@@ -821,11 +832,6 @@ def _run_turn(
                             "task %s: interim turn without a final report; nudging once", task_id
                         )
                         result = _call_agent(INTERIM_NUDGE, result.session_id or session_id, True)
-                    if consume_steer:
-                        # The provider returned normally, so the steering text was
-                        # delivered: drain exactly those inbox items. An exception
-                        # before this point leaves them queued for the next turn.
-                        _take_steer(task_id, consume_steer)
             finally:
                 subtask_q.put(None)
                 subtask_thread.join(timeout=10)
