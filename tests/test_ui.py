@@ -189,7 +189,6 @@ class TestSettingsSchema(unittest.TestCase):
             "BELPHEGOR_TASKS_ROOT": "~/workspace/kanban-tasks",
             "BELPHEGOR_STATE_ROOT": "~/.local/share/belphegor",
             "BELPHEGOR_REPOS_ROOT": "~/workspace/belphegor/repos",
-            "BELPHEGOR_AGENT_IMAGE": "belphegor:latest",
             "BELPHEGOR_PROMPTS_FILE": "~/.local/share/belphegor/prompt-overrides.json",
             "BELPHEGOR_BOARD_DB": "~/.local/share/belphegor/board/board.sqlite3",
             "BELPHEGOR_BOARD_ATTACHMENTS": "~/.local/share/belphegor/board/attachments",
@@ -207,7 +206,7 @@ class TestSettingsSchema(unittest.TestCase):
                 self.assertEqual(validate_settings_updates({key: ""})[key], "")
         # Fields whose schema default is empty stay empty (dynamic fallbacks).
         self.assertEqual(
-            validate_settings_updates({"BELPHEGOR_DOCKER_USER": ""})["BELPHEGOR_DOCKER_USER"], ""
+            validate_settings_updates({"BELPHEGOR_REPOS": ""})["BELPHEGOR_REPOS"], ""
         )
 
     def test_list_model_and_host_skills_validation(self):

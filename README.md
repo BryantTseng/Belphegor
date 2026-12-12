@@ -14,8 +14,8 @@ Belphegor connects a local **SQLite kanban board** to headless **`claude`** or *
 
 - Linux with a `systemd` user session, or macOS with the bundled `run.sh`.
 - Python **3.11+** (stdlib `tomllib`), [`uv`](https://docs.astral.sh/uv/), and `git`.
-- An authenticated provider CLI: `opencode` (default) or `claude`.
-- Optional **Docker** only for containerized Claude runs; optional `gh`/`aws`/`az` access CLIs and `notify-send` notifications.
+- An authenticated provider CLI: `opencode` (default) or `claude`, run on the host.
+- Optional `gh`/`aws`/`az` access CLIs and `notify-send` notifications. Docker is not needed by the bridge; rootless Docker is only allowed for ephemeral test containers an agent starts itself.
 
 ## Install
 
@@ -49,7 +49,7 @@ worker = "openrouter/mistralai/devstral-2512"
 reviewer = ""                   # blank falls back to the worker/parent model
 orchestrator = []
 auditor = []
-# Host skills dir mounted read-only into the Claude container; blank -> ~/.claude/skills.
+# Host skills dir used by Claude Code; blank -> ~/.claude/skills.
 skills_dir = "~/.claude/skills"
 ```
 
@@ -102,7 +102,7 @@ Comments render newest first. The composer supports **Attach**, paste, and drag-
 | Provider | Runtime | Notes |
 | --- | --- | --- |
 | `opencode` *(default)* | Host `opencode` | `[models] opencode` fallback list, `opencode_agent`, `opencode_bin`, `opencode_config`. |
-| `claude` | Docker container + OAuth proxy, or host CLI | `[containers] claude_mode = "docker" \| "host"`, list `[models] claude`. |
+| `claude` | Host `claude` | `[models] claude` fallback list; blank `claude_bin` auto-detects `claude` on PATH or `~/.local/bin/claude`. |
 
 Select one with `[runtime] agent_provider` and restart. Upgrading from a config that still sets `agent_provider = "agy"`: change it to `opencode` or `claude`, because the bridge refuses to start with the removed provider. Stale `agy_*` / `[models] agy*` keys are ignored. Provider model lists are tried in order. `[models] worker` is the model for built-in `general`/`explore` subagents; `[models] reviewer` is the read-only reviewer (blank falls back to the worker/parent model); `[models] orchestrator` and `[models] auditor` override those roles.
 
@@ -110,41 +110,18 @@ Agents get no credentials by default. They request them with `ACCESS_REQUEST: <i
 
 ## Claude Code setup
 
-Docker + auth proxy *(default)* — containers never see your real `CLAUDE_OAUTH_TOKEN`; each run gets a per-run secret valid only at the local proxy on port **8788**, which swaps in the real token:
+Claude Code and OpenCode both run **on the host**, using the host's own toolchains (`git`, `gh`, node, language runtimes, and so on). There is no container and no sandbox: a run executes as your user in the card's task directory, so the tools it needs must be installed on this machine.
 
-```bash
-docker build -t belphegor:latest ~/workspace/belphegor/agent/
-docker run --rm belphegor:latest sh -c 'claude --version; gh --version; aws --version; az version'
-```
+The agent prompt tells the agent not to install packages, not to use `sudo`, and not to write outside its task directory; when a tool it needs is missing it reports that on the card instead of installing it. Install anything you want it to use yourself.
 
-Generate a token with `claude setup-token`, then configure and restart:
+Authenticate `claude` on the host (`claude` on PATH, or `~/.local/bin/claude`, or set `CLAUDE_BIN`), then configure and restart:
 
 ```toml
 [runtime]
 agent_provider = "claude"
-[containers]
-claude_mode = "docker"
-agent_image = "belphegor:latest"
-proxy_port = 8788
-# Rootless Docker on Linux: keep container files owned by your host UID.
-# docker_net = "host"
-# docker_user = "0:0"
-[secrets]
-claude_oauth_token = "<token-from-claude-setup-token>"
 ```
 
-`/health` should then report `"agent": "claude"`. Behind corporate TLS inspection, place your PEM CA bundle at `agent/ca-bundle.pem` (gitignored) before building.
-
-Host CLI — skip Docker and the proxy when cards need local toolchains:
-
-```toml
-[runtime]
-agent_provider = "claude"
-[containers]
-claude_mode = "host"
-```
-
-This uses your local `claude` login in the task directory and strips bridge secrets from the child environment.
+`/health` should then report `"agent": "claude"`. `[containers] max_turns` caps agent turns per run (default 100).
 
 ## Skills
 
@@ -152,7 +129,7 @@ Skills come from the providers themselves: your user-global skill directories (`
 
 The repo ships **one optional skill**: `skills/belphegor/SKILL.md`, which describes how to use and connect to this kanban board. Belphegor does **not** install or symlink it — `install.sh` leaves every skill directory untouched. To use it, copy or symlink the `skills/belphegor/` directory yourself into `~/.claude/skills/` (Claude Code), `~/.config/opencode/skills/` (OpenCode), or a repo's `.claude/skills/`. The `kb-investigation` / `kb-verification` / `kb-diagram` skills are the user's own globals, not shipped here.
 
-In Docker mode the Claude provider mounts the host skills directory read-only at `/home/agent/.claude/skills` when it exists; set `[models] skills_dir` (or `BELPHEGOR_SKILLS_DIR`) to point at another directory, or leave it blank to fall back to `~/.claude/skills`. OpenCode discovers skills natively from its global and project locations. The agent-facing board CLI is run from the checkout (`python3 scripts/belphegor.py ...`), also through the `~/workspace/belphegor` symlink.
+In host mode the Claude provider reads the host skills directory directly; set `[models] skills_dir` (or `BELPHEGOR_SKILLS_DIR`) to point at another directory, or leave it blank to fall back to `~/.claude/skills`. OpenCode discovers skills natively from its global and project locations. The agent-facing board CLI is run from the checkout (`python3 scripts/belphegor.py ...`), also through the `~/workspace/belphegor` symlink.
 
 ## Versioning
 
@@ -207,7 +184,7 @@ belphegor/
 │   ├── workspace.py / pr_links.py / activity.py / live_transcript.py
 │   ├── audit.py / approvals.py / intake.py / reports.py / overview.py
 │   ├── notifications.py / build_info.py / kanban.py
-│   └── web/                      # server.py (HTTP routes) + proxy.py (auth proxy)
+│   └── web/                      # server.py (HTTP routes)
 ├── console/                      # stdlib multi-page console
 │   ├── __init__.py / layout.py / assets.py
 │   ├── pages/                    # kanban, boards, tools, tasks, settings, prompts, logs
@@ -224,7 +201,6 @@ belphegor/
 ├── scripts/
 │   ├── belphegor.py               # agent-facing board CLI (run from the checkout)
 │   └── make_icons.py              # regenerate favicon + app icons: uv run --no-project --with pillow python scripts/make_icons.py
-├── agent/Dockerfile              # belphegor:latest image for containerized Claude
 ├── install.sh / run.sh / belphegor.service
 └── tests/                        # offline unit tests
 ```

@@ -219,7 +219,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
             "Board &amp; Workflow",
             "Access Tools",
             "Paths &amp; Storage",
-            "Containers &amp; Proxy",
+            "Agent Limits",
             "Pricing &amp; Catalog",
             "Secrets",
             "Derived &amp; Setup",
@@ -232,7 +232,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
         for key in (
             "BELPHEGOR_NOTIFY",
             "BELPHEGOR_TOOLS",
-            "BELPHEGOR_AGENT_IMAGE",
+            "BELPHEGOR_MAX_TURNS",
             "BELPHEGOR_SKILLS_DIR",
             "BELPHEGOR_MODEL_PRICING",
             "BELPHEGOR_REQUIRE_INTAKE",
@@ -302,7 +302,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
 
     def test_settings_page_exposes_schema_defaults_for_fallbacks(self):
         html = console.render("settings")
-        self.assertIn('data-default="belphegor:latest"', html)
+        self.assertIn('data-default="100"', html)
         self.assertIn(
             'id="stack-BELPHEGOR_OPENCODE_MODEL" '
             'data-default="openrouter/anthropic/claude-haiku-5.5"',

@@ -1,4 +1,4 @@
-"""Provider registry, proxy token registry, and secret stripping."""
+"""Provider registry and secret stripping."""
 
 from __future__ import annotations
 
@@ -10,11 +10,8 @@ from provider_test_helpers import ROOT  # noqa: F401  (sys.path bootstrap)
 
 from providers import (
     BoardProvider,
-    is_valid_proxy_token,
     load_agent_provider,
     load_board_provider,
-    register_proxy_token,
-    unregister_proxy_token,
 )
 from providers.claude import ClaudeAgent
 from providers.opencode import OpenCodeAgent
@@ -36,13 +33,8 @@ class TestProviderLoadingAndRegistry(unittest.TestCase):
                 load_board_provider("planka", {})
 
     def test_load_claude_and_opencode_providers(self):
-        claude_docker = load_agent_provider("claude", {"BELPHEGOR_CLAUDE_MODE": "docker"})
-        self.assertIsInstance(claude_docker, ClaudeAgent)
-        self.assertTrue(claude_docker.needs_auth_proxy)
-
-        claude_host = load_agent_provider("claude", {"BELPHEGOR_CLAUDE_MODE": "host"})
-        self.assertIsInstance(claude_host, ClaudeAgent)
-        self.assertFalse(claude_host.needs_auth_proxy)
+        claude = load_agent_provider("claude", {})
+        self.assertIsInstance(claude, ClaudeAgent)
 
         opencode = load_agent_provider("opencode", {})
         self.assertIsInstance(opencode, OpenCodeAgent)
@@ -54,15 +46,6 @@ class TestProviderLoadingAndRegistry(unittest.TestCase):
             str(raised.exception),
             "Unknown agent provider 'agy'. Supported: claude, opencode",
         )
-
-    def test_proxy_token_lifecycle(self):
-        tok = "ephemeral-test-token-123"
-        self.assertFalse(is_valid_proxy_token(tok))
-        self.assertFalse(is_valid_proxy_token(""))
-        register_proxy_token(tok, "task-42")
-        self.assertTrue(is_valid_proxy_token(tok))
-        unregister_proxy_token(tok)
-        self.assertFalse(is_valid_proxy_token(tok))
 
     def test_secrets_stripped_from_agent_base_env(self):
         dirty_env = {

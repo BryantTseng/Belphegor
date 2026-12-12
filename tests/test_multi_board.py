@@ -20,7 +20,6 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 import bridge  # noqa: E402
 from belphegor import run_events, runtime, task_model, workspace
 from providers import Label, Task  # noqa: E402
-from providers.claude import _worktree_git_mount  # noqa: E402
 
 
 def _init_git_repo(path: Path) -> None:
@@ -568,12 +567,6 @@ class TestMultiRepoWorkdirWorktrees(unittest.TestCase):
                 self.assertEqual([r["name"] for r in ctx_m["repos"]], ["api", "web"])
                 self.assertTrue((cwd_m / "api" / ".git").is_file())
                 self.assertTrue((cwd_m / "web" / ".git").is_file())
-
-                workdir, mounts = _worktree_git_mount(cwd_m)
-                self.assertEqual(workdir, str(cwd_m.resolve()))
-                joined = " ".join(mounts)
-                self.assertIn(str((repos_root / "suite" / "api" / ".git").resolve()), joined)
-                self.assertIn(str((repos_root / "suite" / "web" / ".git").resolve()), joined)
 
 
 if __name__ == "__main__":

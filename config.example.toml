@@ -56,8 +56,8 @@ auditor = []
 claude = []
 # Blank auto-detects claude on PATH or ~/.local/bin/claude.
 claude_bin = ""
-# Host skills directory mounted read-only into the Claude container at
-# /home/agent/.claude/skills. Blank falls back to ~/.claude/skills.
+# Host skills directory used by Claude Code. Blank falls back to
+# ~/.claude/skills.
 skills_dir = "~/.claude/skills"
 # Optional opencode.json config file path.
 opencode_config = ""
@@ -109,22 +109,8 @@ board_db = "~/.local/share/belphegor/board/board.sqlite3"
 board_attachments = "~/.local/share/belphegor/board/attachments"
 
 [containers]
-# Container CLI: "docker" or "nerdctl".
-cli = "docker"
-# "docker" (isolated container + auth proxy) or "host".
-claude_mode = "docker"
-# Container image used for Claude Code runs.
-agent_image = "belphegor:latest"
 # Maximum agent turns per Claude Code run (1-10000).
 max_turns = 100
-# Local OAuth proxy port used by containerized Claude runs.
-proxy_port = 8788
-# Optional externally reachable auth proxy URL.
-proxy_url = ""
-# "host" on Linux/rootless; "bridge" on macOS/Docker Desktop.
-docker_net = "host"
-# Optional container user/group mapping.
-docker_user = ""
 
 [pricing]
 # Catalog refresh timeout when the Settings page loads (1-60s).
@@ -140,7 +126,6 @@ model_pricing = ""
 # Values here are private. Leave a value empty to disable it.
 # Signs report/approval links and verifies inbound webhooks.
 webhook_secret = ""
-claude_oauth_token = ""
 openrouter_api_key = ""
 # Inline JSON merged into opencode's headless config (may contain API keys).
 opencode_config_content = ""

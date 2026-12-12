@@ -239,7 +239,6 @@ class OpenCodeAgent(AgentProvider):
     """Host-mode OpenCode CLI runtime (`opencode run --format json`)."""
 
     name = "opencode"
-    needs_auth_proxy = False
 
     def __init__(
         self,

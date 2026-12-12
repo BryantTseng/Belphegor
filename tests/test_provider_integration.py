@@ -13,7 +13,6 @@ from pathlib import Path
 from provider_test_helpers import ROOT  # noqa: F401  (sys.path bootstrap)
 
 from providers import (
-    Attachment,
     ModelUsage,
     Task,
     estimate_model_cost_usd,
@@ -23,7 +22,7 @@ from providers.claude import ClaudeAgent
 
 
 class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
-    def test_agent_workdir_for_claude_modes(self):
+    def test_agent_workdir_is_cwd(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             scratch = root / "scratch"
@@ -40,48 +39,9 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
             wt = root / "wt"
             subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", "feat/wt", str(wt)], capture_output=True, check=True)
 
-            claude_host = ClaudeAgent(claude_bin=sys.executable, mode="host", base_env={})
-            self.assertEqual(claude_host.agent_workdir(scratch), scratch)
-
-            claude_docker = ClaudeAgent(claude_bin=sys.executable, mode="docker", base_env={})
-            self.assertEqual(claude_docker.agent_workdir(scratch), Path("/work"))
-            self.assertEqual(claude_docker.agent_workdir(wt), wt)
-
-    def test_docker_workdir_mapping_for_inbound_and_outbound_attachments(self):
-        import os
-
-        os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
-        import bridge
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            cwd = root / "task"
-            (cwd / "out").mkdir(parents=True)
-            (cwd / ".kanban-attachments").mkdir(parents=True)
-            chart = cwd / "out" / "chart.png"
-            chart.write_bytes(b"\x89PNGDATA")
-            inbound = cwd / ".kanban-attachments" / "123456-spec.png"
-            inbound.write_bytes(b"\x89PNGIN")
-            outside = root / "secret.txt"
-            outside.write_text("nope", encoding="utf-8")
-
-            # Container path `/work/out/chart.png` maps cleanly to host `cwd/out/chart.png`
-            res, err = bridge.resolve_attachable_path("/work/out/chart.png", cwd, agent_cwd=Path("/work"))
-            self.assertIsNone(err)
-            self.assertEqual(res, chart)
-
-            # Traversal climbing out of `/work` is still rejected
-            res, err = bridge.resolve_attachable_path("/work/../secret.txt", cwd, agent_cwd=Path("/work"))
-            self.assertIsNone(res)
-            self.assertIsNotNone(err)
-
-            # Inbound prompt block renders `/work/.kanban-attachments/...` in Docker mode
-            block = bridge.format_inbound_attachments(
-                [Attachment(id="1", name="spec.png", kind="file", is_image=True, size_bytes=6, local_path=inbound)],
-                host_cwd=cwd,
-                agent_cwd=Path("/work"),
-            )
-            self.assertIn("`/work/.kanban-attachments/123456-spec.png`", block)
+            claude = ClaudeAgent(claude_bin=sys.executable, base_env={})
+            self.assertEqual(claude.agent_workdir(scratch), scratch)
+            self.assertEqual(claude.agent_workdir(wt), wt)
 
     def test_backlog_parking_ignores_cards_in_backlog(self):
         import os
@@ -155,7 +115,7 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
             ]
             (log_dir / "sess-sub.jsonl").write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
 
-            agent = ClaudeAgent(claude_bin=sys.executable, mode="host", base_env={}, state_root=log_dir / "state")
+            agent = ClaudeAgent(claude_bin=sys.executable, base_env={}, state_root=log_dir / "state")
             parent_calls = agent.extract_tool_calls("sess-sub", log_dir)
             self.assertEqual(len(parent_calls), 2)
             self.assertFalse(any("cargo tree" in c for c in parent_calls))
@@ -213,7 +173,7 @@ class TestCrossPlatformWorkdirBacklogAndSubagentAudits(unittest.TestCase):
                 },
             ]
             fake_cmd = [sys.executable, "-c", "print(" + repr("\n".join(json.dumps(e) for e in events)) + ")"]
-            agent = ClaudeAgent(claude_bin=sys.executable, mode="host", base_env={}, state_root=log_dir / "state")
+            agent = ClaudeAgent(claude_bin=sys.executable, base_env={}, state_root=log_dir / "state")
             res = agent._run_streaming(
                 cmd=fake_cmd,
                 cwd=log_dir,
@@ -479,28 +439,10 @@ class TestOrchestratorMode(unittest.TestCase):
 
             claude = ClaudeAgent(
                 claude_bin="/usr/local/bin/claude",
-                mode="docker",
                 state_root=tmp_path / "state",
                 model="sonnet",
                 base_env={},
             )
-            task = Task(id="10", title="Orch card")
-            docker_cmd = claude._build_docker_cmd(
-                task=task,
-                session_id="11111111-2222-3333-4444-555555555555",
-                prompt="Plan and delegate",
-                system_instructions="Be coordinator.",
-                resume=False,
-                cwd=cwd,
-                env_extra={},
-                run_token="tok",
-                tmp_dir=tmp_path,
-                container_name="kanban-task-10-abcd",
-                model_override="opus",
-            )
-            idx = docker_cmd.index("--model")
-            self.assertEqual(docker_cmd[idx + 1], "opus")
-
             host_cmd = claude._build_host_cmd(
                 session_id="11111111-2222-3333-4444-555555555555",
                 prompt="Plan and delegate",
