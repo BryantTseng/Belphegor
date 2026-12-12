@@ -47,7 +47,6 @@ SECTION_ORDER: tuple[str, ...] = (
     "tools",
     "paths",
     "containers",
-    "skills",
     "pricing",
     "secrets",
     "extra",

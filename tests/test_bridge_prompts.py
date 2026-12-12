@@ -143,89 +143,32 @@ class SystemPromptRepoSummaryTests(unittest.TestCase):
             "your provider's subagent/task tool",
         )
 
-    def test_system_prompt_includes_skill_routing_for_phase(self):
+    def test_system_prompt_includes_provider_neutral_skills_pointer(self):
         task = Task(id="31", title="T", labels=[Label(id="l1", title="direct")])
-        pack = SimpleNamespace(version="9.9.9", skills=[])
-        with (
-            mock.patch.object(prompt_build.skills_pack, "enabled", return_value=True),
-            mock.patch.object(prompt_build.skills_pack, "resolve", return_value=pack),
-            mock.patch.object(
-                prompt_build.skills_pack,
-                "prompt_block",
-                return_value="## Skills pack 9.9.9\nplan-phase routing",
-            ) as prompt_block,
-            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
-        ):
-            text = bridge.system_prompt(
+        with mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True):
+            plan = bridge.system_prompt(
                 task, [], self.root, orchestrator=False, plan_only=True
             )
-        self.assertIn("## Skills pack 9.9.9", text)
-        self.assertIn("plan-phase routing", text)
-        prompt_block.assert_called_once_with(pack, "opencode", "plan", inline_body=False)
-
-    def test_system_prompt_skills_off_has_no_skill_block_or_paths(self):
-        task = Task(id="33", title="T", labels=[Label(id="l1", title="direct")])
-        with (
-            mock.patch.dict(runtime.ENV, {"BELPHEGOR_SKILLS": "off"}),
-            mock.patch.object(
-                runtime, "AGENT", SimpleNamespace(name="opencode"), create=True
-            ),
-        ):
-            text = bridge.system_prompt(
-                task, [], self.root, orchestrator=False, phase="plan"
+            implement = bridge.system_prompt(
+                task, [], self.root, orchestrator=False
             )
-        self.assertTrue(text)
-        self.assertNotIn("## Skills", text)
-        self.assertNotIn("kb-investigation", text)
-        self.assertNotIn("skills/kb-", text)
-        self.assertIn("STATUS: NEEDS_INPUT", text)
-
-    def test_phase_preload_is_a_pointer_not_an_inlined_body(self):
-        task = Task(id="34", title="T", labels=[Label(id="l1", title="direct")])
-        with mock.patch.object(
-            runtime, "AGENT", SimpleNamespace(name="opencode"), create=True
-        ):
-            fresh = bridge.system_prompt(
-                task, [], self.root, orchestrator=False, phase="plan"
-            )
-            # A resume run rebuilds the system prompt; the phase pointer must be
-            # identical (router only), never re-appending the skill body.
             resume = bridge.system_prompt(
-                task, [], self.root, orchestrator=False, phase="plan", resume=True
+                task, [], self.root, orchestrator=False, resume=True
             )
-        for text in (fresh, resume):
-            self.assertEqual(
-                text.count(
-                    "### Phase skill: kb-investigation — load it with the `skill` tool before you plan."
-                ),
-                1,
-            )
-            self.assertNotIn("### Already loaded: kb-investigation", text)
-            # The SKILL.md body is loaded on demand, not inlined.
-            self.assertNotIn("Use this skill before proposing a plan", text)
-            self.assertNotIn("Planning, unfamiliar repo, tracing code", text)
-        # The skills block is identical on fresh and resume turns.
-        marker = "### Phase skill: kb-investigation"
-        self.assertEqual(
-            fresh[fresh.index(marker):],
-            resume[resume.index(marker):],
-        )
-
-    def test_system_prompt_defaults_skill_phase_to_implement(self):
-        task = Task(id="32", title="T", labels=[Label(id="l1", title="direct")])
-        pack = SimpleNamespace(version="9.9.9", skills=[])
-        with (
-            mock.patch.object(prompt_build.skills_pack, "enabled", return_value=True),
-            mock.patch.object(prompt_build.skills_pack, "resolve", return_value=pack),
-            mock.patch.object(
-                prompt_build.skills_pack, "prompt_block", return_value="SKILLS"
-            ) as prompt_block,
-            mock.patch.object(runtime, "AGENT", SimpleNamespace(name="opencode"), create=True),
-        ):
-            bridge.system_prompt(task, [], self.root, orchestrator=False)
-        prompt_block.assert_called_once_with(
-            pack, "opencode", "implement", inline_body=False
-        )
+        end = "\n\nAccess currently granted"
+        for text in (plan, implement, resume):
+            self.assertEqual(text.count("## Skills"), 1)
+            self.assertIn("Your provider exposes skills", text)
+            self.assertIn("`skill` tool", text)
+            # No in-tree pack names or paths leak into the prompt.
+            for name in ("kb-investigation", "kb-verification", "kb-diagram"):
+                self.assertNotIn(name, text)
+            self.assertNotIn("skills/kb-", text)
+            self.assertIn("STATUS: NEEDS_INPUT", text)
+        block = plan[plan.index("## Skills"):plan.index(end)]
+        # Phase and resume no longer change the block.
+        for text in (implement, resume):
+            self.assertEqual(block, text[text.index("## Skills"):text.index(end)])
 
     def test_prompt_contracts_document_exact_requirements(self):
         status = prompts.get_unit("system.status").default
@@ -387,19 +330,26 @@ class SkillsFooterTests(unittest.TestCase):
             agent_output.skills_footer(["a", "b"]), "\n\n*Skills used: a, b*"
         )
 
-    def test_filter_skills_used_keeps_only_pack_skills(self):
+    def test_filter_skills_used_dedupes_and_ignores_pack(self):
+        # The compat ``pack`` argument no longer filters; dedupe keeps order.
         pack = SimpleNamespace(names=lambda: ["a", "b"])
         self.assertEqual(
             agent_output.filter_skills_used(
                 ["a", "belphegor", "b", "diagram-design", "a"], pack
             ),
-            ["a", "b"],
+            ["a", "belphegor", "b", "diagram-design"],
         )
-        self.assertEqual(agent_output.filter_skills_used(["a"], None), [])
+        self.assertEqual(agent_output.filter_skills_used(["a"], None), ["a"])
+        self.assertEqual(agent_output.filter_skills_used([], None), [])
 
-    def test_filter_skills_used_supports_legacy_skills_attribute(self):
+    def test_filter_skills_used_accepts_legacy_pack_objects(self):
         pack = SimpleNamespace(skills=[SimpleNamespace(name="a"), SimpleNamespace(name="b")])
-        self.assertEqual(agent_output.filter_skills_used(["b", "c"], pack), ["b"])
+        self.assertEqual(agent_output.filter_skills_used(["b", "c"], pack), ["b", "c"])
+
+    def test_footer_caps_reported_skills_at_twelve(self):
+        names = [f"skill-{i}" for i in range(15)]
+        footer = agent_output.skills_footer(names)
+        self.assertEqual(footer, "\n\n*Skills used: " + ", ".join(names[:12]) + "*")
 
 
 if __name__ == "__main__":

@@ -4,10 +4,6 @@
 #   2. Creates ~/.config/belphegor/config.toml (config_bootstrap.py init; a
 #      legacy env file at ~/.config/belphegor/env stays a read-only fallback)
 #   3. Installs & enables ~/.config/systemd/user/belphegor.service (does NOT start it)
-#   4. Links every skill (skills/<skill>/SKILL.md) into the workspace skill dir
-#      (~/workspace/.claude, when present) and into the tool-global dirs
-#      ~/.config/opencode/skills (OpenCode) and ~/.claude/skills (Claude Code
-#      personal), creating the latter two if missing.
 # The built-in SQLite board needs no external service and is provisioned by the
 # bridge on first start.
 set -euo pipefail
@@ -61,38 +57,6 @@ fi
 cp "$SRC_DIR/belphegor.service" "$SYSTEMD_USER_DIR/belphegor.service"
 systemctl --user daemon-reload
 systemctl --user enable belphegor.service
-
-# 4. Link every skill into the workspace skill dir, when it exists.
-#    Remove stale links left behind by the former kanban-bridge repo and the
-#    previous kb-agent skill name.
-link_skills_into() {
-  local target_root="$1" stale skill_dir skill
-  for stale in kanban-bridge kb-agent; do
-    if [ -L "$target_root/$stale" ]; then
-      rm -f "$target_root/$stale"
-      echo "Removed stale $target_root/$stale"
-    fi
-  done
-  for skill_dir in "$SRC_REAL"/skills/*/; do
-    skill_dir="${skill_dir%/}"
-    [ -f "$skill_dir/SKILL.md" ] || continue
-    skill="$(basename "$skill_dir")"
-    ln -sfn "$skill_dir" "$target_root/$skill"
-    echo "Linked $target_root/$skill -> $skill_dir"
-  done
-}
-
-for target_root in "${HOME}/workspace/.claude/skills"; do
-  [ -d "$target_root" ] || continue
-  link_skills_into "$target_root"
-done
-
-# 4b. Link skills into the tool-global dirs, creating them if missing.
-#     OpenCode reads ~/.config/opencode/skills; Claude Code reads ~/.claude/skills.
-mkdir -p "${HOME}/.config/opencode/skills" "${HOME}/.claude/skills"
-for target_root in "${HOME}/.config/opencode/skills" "${HOME}/.claude/skills"; do
-  link_skills_into "$target_root"
-done
 
 echo ""
 echo "Bootstrap complete. Next steps:"

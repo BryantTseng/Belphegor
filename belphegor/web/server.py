@@ -15,7 +15,6 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import prompts
-import skills_pack
 from console import render as render_console
 from console.assets import resolve_static
 from providers import BoardProvider
@@ -458,8 +457,6 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {"ok": True, "board": runtime.BOARD.name, "agent": runtime.AGENT.name, "version": VERSION},
             )
-        if path == "/api/skills/status":
-            return self._send_json(200, skills_pack.status(runtime.ENV))
         if path == "/api/status":
             settings = read_editable_settings(runtime.CONFIG_FILE_PATH, runtime.ENV)
             return self._send_json(

@@ -8,7 +8,7 @@ Belphegor connects a local **SQLite kanban board** to headless **`claude`** or *
 - **Multi-page console** — Board, Workspaces, Tools, Tasks, Settings, Prompts, Logs — sharing one nav, stylesheet, and script, including a full **prompt editor** with preview and reset.
 - **Plan-first + orchestrator** on every card, automatically and without labels: investigate, write a spec, then delegate implementation and review to subagents after explicit approval.
 - **On-demand audit** of the run and every subagent with an estimated cost breakdown, plus live subagent tracking in a `Subagents & Tasks` checklist and streaming transcripts.
-- **Two-way attachments**, **core skills** (investigation, verification, diagrams), **model labels**, **fallback stacks**, and **reconciliation/liveness recovery** across restarts.
+- **Two-way attachments**, **provider-native skills** (your globals plus repo/project skills, with one optional board-usage skill shipped here), **model labels**, **fallback stacks**, and **reconciliation/liveness recovery** across restarts.
 
 ## Requirements
 
@@ -24,7 +24,7 @@ git clone https://github.com/BryantTseng/Belphegor.git ~/workspace/belphegor
 cd ~/workspace/belphegor && ./install.sh
 ```
 
-`install.sh` links `~/workspace/belphegor` to the checkout, creates `~/.config/belphegor/config.toml` (`0600` inside a `0700` directory), generates the signing secret and public URL, installs and enables `belphegor.service` **without starting it**, and links the bundled skills into the OpenCode, Claude Code, and workspace skill directories. Re-running it is safe: existing values are never overwritten.
+`install.sh` links `~/workspace/belphegor` to the checkout, creates `~/.config/belphegor/config.toml` (`0600` inside a `0700` directory), generates the signing secret and public URL, and installs and enables `belphegor.service` **without starting it**. It never creates, symlinks, copies, or cleans any provider skill directory. Re-running it is safe: existing values are never overwritten.
 
 ## Configure
 
@@ -49,8 +49,8 @@ worker = "openrouter/mistralai/devstral-2512"
 reviewer = ""                   # blank falls back to the worker/parent model
 orchestrator = []
 auditor = []
-[skills]
-skills = "on"
+# Host skills dir mounted read-only into the Claude container; blank -> ~/.claude/skills.
+skills_dir = "~/.claude/skills"
 ```
 
 [`config.example.toml`](config.example.toml) documents every section, type, range, and default. The built-in SQLite board is the only backend; its database and attachments live under `~/.local/share/belphegor/board/` and can be relocated with `[paths] board_db` and `[paths] board_attachments`.
@@ -146,9 +146,13 @@ claude_mode = "host"
 
 This uses your local `claude` login in the task directory and strips bridge secrets from the child environment.
 
-## Core skills
+## Skills
 
-The core pack ships in-tree under `skills/`: `belphegor`, `kb-investigation`, `kb-verification`, and `kb-diagram`. `BELPHEGOR_SKILLS` is the single switch (`[skills] skills`); `"off"` disables projection for a bare run. With skills on, the bridge preloads by phase: planning pulls in `kb-investigation`, implement/review pulls in `kb-verification`. The pack is projected per provider — OpenCode gets skill paths in its task config, and Claude mounts the skills directory in container mode. Prompts carry a provenance footer naming the skills used, and architecture/flow work defaults to diagrams. Check `GET /api/skills/status` for the active state.
+Skills come from the providers themselves: your user-global skill directories (`~/.claude/skills` for Claude Code, `~/.config/opencode/skills` for OpenCode) and the repo/worktree's own project skills. Belphegor has no skills switch and never copies or projects skill files into those directories.
+
+The repo ships **one optional skill**: `skills/belphegor/SKILL.md`, which describes how to use and connect to this kanban board. Belphegor does **not** install or symlink it — `install.sh` leaves every skill directory untouched. To use it, copy or symlink the `skills/belphegor/` directory yourself into `~/.claude/skills/` (Claude Code), `~/.config/opencode/skills/` (OpenCode), or a repo's `.claude/skills/`. The `kb-investigation` / `kb-verification` / `kb-diagram` skills are the user's own globals, not shipped here.
+
+In Docker mode the Claude provider mounts the host skills directory read-only at `/home/agent/.claude/skills` when it exists; set `[models] skills_dir` (or `BELPHEGOR_SKILLS_DIR`) to point at another directory, or leave it blank to fall back to `~/.claude/skills`. OpenCode discovers skills natively from its global and project locations. The agent-facing board CLI is run from the checkout (`python3 scripts/belphegor.py ...`), also through the `~/workspace/belphegor` symlink.
 
 ## Versioning
 
@@ -194,11 +198,12 @@ belphegor/
 ├── bridge.py                     # thin uv PEP 723 entrypoint
 ├── VERSION / version.py / bump_version.py
 ├── config.py / config_bootstrap.py / config.example.toml
-├── prompts.py / settings_schema.py / page_theme.py / skills_pack.py
+├── prompts.py / settings_schema.py / page_theme.py
 ├── belphegor/                    # runtime implementation
 │   ├── main.py / runtime.py / lifecycle.py / liveness.py
 │   ├── runner.py / jobs.py / routing.py / run_events.py
 │   ├── task_model.py / agent_output.py / prompt_build.py
+│   ├── agent_prompts.py          # reviewer/auditor prompt text
 │   ├── workspace.py / pr_links.py / activity.py / live_transcript.py
 │   ├── audit.py / approvals.py / intake.py / reports.py / overview.py
 │   ├── notifications.py / build_info.py / kanban.py
@@ -215,9 +220,11 @@ belphegor/
 ├── report/                       # markdown, questions, page, store
 ├── ui_backend/                   # settings, pricing, catalog, tasks, logs
 ├── tools/                        # gh, azure, aws access tools
-├── skills/                       # belphegor, kb-investigation, kb-verification, kb-diagram
+├── skills/belphegor/SKILL.md     # optional board-usage skill (not installed automatically)
+├── scripts/
+│   ├── belphegor.py               # agent-facing board CLI (run from the checkout)
+│   └── make_icons.py              # regenerate favicon + app icons: uv run --no-project --with pillow python scripts/make_icons.py
 ├── agent/Dockerfile              # belphegor:latest image for containerized Claude
-├── scripts/make_icons.py         # regenerate favicon + app icons: uv run --no-project --with pillow python scripts/make_icons.py
 ├── install.sh / run.sh / belphegor.service
 └── tests/                        # offline unit tests
 ```
@@ -244,4 +251,4 @@ The Python suite is offline-safe: no network or live board service is required. 
 - **Service down:** `lsof -iTCP:8787 -sTCP:LISTEN`, `curl -sf http://127.0.0.1:8787/health`, then `journalctl --user -u belphegor -n 200 --no-pager`.
 - **Run diagnostics:** inspect `~/.local/share/belphegor/logs/`, `runs/`, and `reports/`, plus the card drawer's **Agents** tab for live and historical transcripts.
 - **Settings are read-only:** `port`, `bind`, `public_url`, and board/label/column names are lockout-risk values; edit `config.toml` and restart instead of changing them in the console. Each card's **Read-only values** summary lists them with their effective value and owning `[section] key`.
-- **Skills not applied:** check `GET /api/skills/status`, then confirm `[skills] skills = "on"`.
+- **Skills not applied:** providers load skills natively, so check your user-global directories (`~/.claude/skills`, `~/.config/opencode/skills`) and the repo's own project skills. The repo ships only `skills/belphegor/SKILL.md` and does not install it — copy or symlink it yourself if you want it.

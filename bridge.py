@@ -32,7 +32,6 @@ import logging
 from pathlib import Path
 
 import prompts
-import skills_pack
 from providers import Comment, Task
 from version import VERSION
 

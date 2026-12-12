@@ -56,8 +56,9 @@ auditor = []
 claude = []
 # Blank auto-detects claude on PATH or ~/.local/bin/claude.
 claude_bin = ""
-# Directory mounted into the Claude container as skills.
-skills_dir = ""
+# Host skills directory mounted read-only into the Claude container at
+# /home/agent/.claude/skills. Blank falls back to ~/.claude/skills.
+skills_dir = "~/.claude/skills"
 # Optional opencode.json config file path.
 opencode_config = ""
 
@@ -124,10 +125,6 @@ proxy_url = ""
 docker_net = "host"
 # Optional container user/group mapping.
 docker_user = ""
-
-[skills]
-# Core skills ship in skills/; "off" disables core-skill projection for a bare run.
-skills = "on"
 
 [pricing]
 # Catalog refresh timeout when the Settings page loads (1-60s).

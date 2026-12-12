@@ -281,7 +281,6 @@ class RunTaskHarness:
             stack.enter_context(mock.patch.object(runtime, "REPORTS_DIR", Path(tmp) / "reports"))
             stack.enter_context(mock.patch.object(runner.kanban, "move_to", self.move))
             stack.enter_context(mock.patch.object(runner.notifications, "notify", self.notify))
-            stack.enter_context(mock.patch.object(runner.skills_pack, "enabled", return_value=False))
             stack.enter_context(
                 mock.patch.object(
                     runner.workspace,

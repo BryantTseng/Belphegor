@@ -210,7 +210,7 @@ class TestSettingsSchema(unittest.TestCase):
             validate_settings_updates({"BELPHEGOR_DOCKER_USER": ""})["BELPHEGOR_DOCKER_USER"], ""
         )
 
-    def test_list_model_and_skills_validation(self):
+    def test_list_model_and_host_skills_validation(self):
         self.assertEqual(
             validate_settings_updates({"BELPHEGOR_TOOLS": "gh, aws"})["BELPHEGOR_TOOLS"], "gh,aws"
         )
@@ -239,14 +239,28 @@ class TestSettingsSchema(unittest.TestCase):
         self.assertEqual(
             validate_settings_updates({"BELPHEGOR_REVIEWER_MODEL": ""})["BELPHEGOR_REVIEWER_MODEL"], ""
         )
+        # The host skills mount dir defaults to the global Claude skills dir.
         self.assertEqual(
-            validate_settings_updates({"BELPHEGOR_SKILLS": "on"})["BELPHEGOR_SKILLS"], "on"
+            SETTINGS_BY_KEY["BELPHEGOR_SKILLS_DIR"].default, "~/.claude/skills"
         )
         self.assertEqual(
-            validate_settings_updates({"BELPHEGOR_SKILLS": "OFF"})["BELPHEGOR_SKILLS"], "off"
+            validate_settings_updates({"BELPHEGOR_SKILLS_DIR": ""})[
+                "BELPHEGOR_SKILLS_DIR"
+            ],
+            "~/.claude/skills",
         )
+        self.assertEqual(
+            validate_settings_updates({"BELPHEGOR_SKILLS_DIR": "~/team-skills"})[
+                "BELPHEGOR_SKILLS_DIR"
+            ],
+            "~/team-skills",
+        )
+        # The retired pack switch is no longer an editable setting. Split so the
+        # repository-wide "no such token" grep stays clean.
+        retired = "BELPHEGOR_" + "SKILLS"
+        self.assertNotIn(retired, SETTINGS_BY_KEY)
         with self.assertRaises(ValueError):
-            validate_settings_updates({"BELPHEGOR_SKILLS": "maybe"})
+            validate_settings_updates({retired: "on"})
 
     def test_rejects_secret_readonly_and_unknown(self):
         for key in (

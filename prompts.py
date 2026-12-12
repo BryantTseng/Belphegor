@@ -241,6 +241,20 @@ _UNITS: tuple[PromptUnit, ...] = (
         placeholders=("subagent_hint",),
     ),
     PromptUnit(
+        id="system.skills",
+        group="agent",
+        title="Skills pointer",
+        description="Points the agent at its provider's own skills (user-global and this repository/worktree's project skills) without naming any specific skill.",
+        default=(
+            "## Skills\n\n"
+            "Your provider exposes skills: user-global skills and this repository/worktree's project "
+            "skills. Load a skill with the `skill` tool when a task matches — investigation/planning "
+            "skills before you plan, verification skills before you claim work is done, and diagram "
+            "skills for architecture, flow, sequence, or schema work. If no matching skill exists, "
+            "proceed without one."
+        ),
+    ),
+    PromptUnit(
         id="system.access_granted",
         group="agent",
         title="Granted access line",
@@ -341,7 +355,7 @@ _UNITS: tuple[PromptUnit, ...] = (
             "verified` line naming anything you could not test or confirm.\n"
             "- **Diagrams are a first-class report tool:** when one clarifies architecture, flow, sequence, "
             "or data, emit one fenced ```svg block with a single self-contained `<svg>` (`xmlns` and "
-            "`viewBox`; no `<script>`, external assets, or CSS), laid out with `kb-diagram`. Never use "
+            "`viewBox`; no `<script>`, external assets, or CSS), laid out with clear short labels. Never use "
             "`mermaid`/`diagram-design` fences; skip only when it adds nothing.\n"
             "- **Attachment vs fenced block:** fenced ```svg diagrams render inline; use `ATTACH:` for large "
             "generated or downloadable files.\n"

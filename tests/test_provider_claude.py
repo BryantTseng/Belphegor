@@ -277,8 +277,16 @@ class TestClaudeAgent(unittest.TestCase):
             )
 
 
-class TestClaudeSkillsProjection(unittest.TestCase):
-    def _docker_cmd(self, agent: ClaudeAgent, tmp_path: Path, task_id: str) -> list[str]:
+class TestClaudeSkillsMount(unittest.TestCase):
+    """Docker mode mounts the host skills directory; host mode needs no mount."""
+
+    def _docker_cmd(
+        self,
+        agent: ClaudeAgent,
+        tmp_path: Path,
+        task_id: str,
+        env_extra: dict | None = None,
+    ) -> list[str]:
         cwd = tmp_path / "work"
         cwd.mkdir(exist_ok=True)
         return agent._build_docker_cmd(
@@ -288,10 +296,19 @@ class TestClaudeSkillsProjection(unittest.TestCase):
             system_instructions="Be concise.",
             resume=False,
             cwd=cwd,
-            env_extra={},
+            env_extra=env_extra or {},
             run_token="tok",
             tmp_dir=tmp_path,
             container_name=f"kanban-task-{task_id}-abcd",
+        )
+
+    def _agent(self, tmp_path: Path, base_env: dict) -> ClaudeAgent:
+        return ClaudeAgent(
+            claude_bin="/usr/local/bin/claude",
+            mode="docker",
+            state_root=tmp_path / "state-root",
+            docker_net="host",
+            base_env=base_env,
         )
 
     @staticmethod
@@ -305,98 +322,92 @@ class TestClaudeSkillsProjection(unittest.TestCase):
             return None
         return Path(mounts[0].split(":", 1)[0])
 
-    def test_docker_cmd_mounts_skills_pack_after_state_dir(self):
-        import skills_pack
-
-        pack = skills_pack.resolve({})
-        self.assertIsNotNone(pack)
-        expected = skills_pack.skills_dir(pack).resolve()
-
+    def test_default_mounts_home_claude_skills_after_state_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            agent = ClaudeAgent(
-                claude_bin="/usr/local/bin/claude",
-                mode="docker",
-                state_root=tmp_path / "state-root",
-                docker_net="host",
-                base_env={},
-            )
-            cmd = self._docker_cmd(agent, tmp_path, "7")
+            home = tmp_path / "home"
+            home_skills = home / ".claude" / "skills"
+            home_skills.mkdir(parents=True)
+            agent = self._agent(tmp_path, {})
+            with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                cmd = self._docker_cmd(agent, tmp_path, "7")
 
         mount = self._skills_mount(cmd)
         self.assertIsNotNone(mount)
-        self.assertEqual(mount.resolve(), expected)
+        self.assertEqual(mount.resolve(), home_skills.resolve())
         # Nested mount order: skills must come after the state_dir mount.
         state_idx = next(i for i, a in enumerate(cmd) if a.endswith(":/home/agent/.claude"))
-        skills_idx = next(i for i, a in enumerate(cmd) if a == f"{mount}:/home/agent/.claude/skills:ro")
+        skills_idx = next(
+            i for i, a in enumerate(cmd) if a.endswith(":/home/agent/.claude/skills:ro")
+        )
         self.assertLess(state_idx, skills_idx)
 
-    def test_docker_cmd_kb_skills_dir_override_wins(self):
+    def test_skills_dir_override_wins_when_it_exists(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            (home / ".claude" / "skills").mkdir(parents=True)
             skills = tmp_path / "my-skills"
             skills.mkdir()
-            agent = ClaudeAgent(
-                claude_bin="/usr/local/bin/claude",
-                mode="docker",
-                state_root=tmp_path / "state-root",
-                docker_net="host",
-                base_env={"BELPHEGOR_SKILLS_DIR": str(skills)},
-            )
-            cmd = self._docker_cmd(agent, tmp_path, "9")
+            agent = self._agent(tmp_path, {"BELPHEGOR_SKILLS_DIR": str(skills)})
+            with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                cmd = self._docker_cmd(agent, tmp_path, "9")
 
         mount = self._skills_mount(cmd)
         self.assertIsNotNone(mount)
         self.assertEqual(mount.resolve(), skills.resolve())
 
-    def test_docker_cmd_kb_skills_off_ignores_kb_skills_dir_override(self):
+    def test_missing_default_dir_omits_mount(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            skills = tmp_path / "my-skills"
-            skills.mkdir()
-            agent = ClaudeAgent(
-                claude_bin="/usr/local/bin/claude",
-                mode="docker",
-                state_root=tmp_path / "state-root",
-                docker_net="host",
-                base_env={"BELPHEGOR_SKILLS_DIR": str(skills), "BELPHEGOR_SKILLS": "off"},
+            home = tmp_path / "home"
+            home.mkdir()
+            agent = self._agent(tmp_path, {})
+            with mock.patch.dict(os.environ, {"HOME": str(home)}):
+                cmd = self._docker_cmd(agent, tmp_path, "8")
+
+        self.assertIsNone(self._skills_mount(cmd))
+
+    def test_nonexistent_override_omits_mount(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            agent = self._agent(
+                tmp_path, {"BELPHEGOR_SKILLS_DIR": str(tmp_path / "nope")}
             )
             cmd = self._docker_cmd(agent, tmp_path, "10")
 
         self.assertIsNone(self._skills_mount(cmd))
 
-    def test_docker_cmd_omits_skills_mount_when_pack_disabled(self):
-        from unittest import mock
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            agent = ClaudeAgent(
-                claude_bin="/usr/local/bin/claude",
-                mode="docker",
-                state_root=tmp_path / "state-root",
-                docker_net="host",
-                base_env={},
-            )
-            with mock.patch("providers.claude.skills_pack.resolve", return_value=None):
-                cmd = self._docker_cmd(agent, tmp_path, "8")
-
-        self.assertIsNone(self._skills_mount(cmd))
-
-    def test_agents_json_only_bridge_owned_reviewer(self):
-        import skills_pack
-        from unittest import mock
+    def test_host_mode_has_no_skills_mount(self):
+        from belphegor.agent_prompts import REVIEWER_INSTRUCTIONS
 
         agent = ClaudeAgent(
             claude_bin="claude", mode="host", reviewer_model="sonnet", base_env={}
         )
-        with mock.patch.object(skills_pack, "resolve", return_value=object()):
-            spec = json.loads(agent._agents_json())
+        cmd = agent._build_host_cmd(
+            session_id="11111111-2222-3333-4444-555555555555",
+            prompt="Review the diff",
+            system_instructions="Be coordinator.",
+            resume=False,
+        )
+        self.assertNotIn("-v", cmd)
+        self.assertFalse(
+            any(a.endswith(":/home/agent/.claude/skills:ro") for a in cmd)
+        )
+        spec = json.loads(cmd[cmd.index("--agents") + 1])
+        self.assertEqual(spec["reviewer"]["prompt"], REVIEWER_INSTRUCTIONS.strip())
+
+    def test_agents_json_only_bridge_owned_reviewer(self):
+        from belphegor.agent_prompts import REVIEWER_INSTRUCTIONS
+
+        agent = ClaudeAgent(
+            claude_bin="claude", mode="host", reviewer_model="sonnet", base_env={}
+        )
+        spec = json.loads(agent._agents_json())
         self.assertEqual(list(spec), ["reviewer"])
         self.assertEqual(spec["reviewer"]["model"], "sonnet")
         # Claude imports the shared contract, so its prompt must match exactly.
-        self.assertEqual(
-            spec["reviewer"]["prompt"], skills_pack.REVIEWER_INSTRUCTIONS.strip()
-        )
+        self.assertEqual(spec["reviewer"]["prompt"], REVIEWER_INSTRUCTIONS.strip())
         prompt = spec["reviewer"]["prompt"]
         self.assertIn("no shell", prompt.lower())
         self.assertIn("never run", prompt.lower())

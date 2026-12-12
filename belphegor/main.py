@@ -31,7 +31,6 @@ def watched_sources() -> list[Path]:
     for name in (
         "config.py",
         "prompts.py",
-        "skills_pack.py",
         "page_theme.py",
         "settings_schema.py",
         "version.py",
