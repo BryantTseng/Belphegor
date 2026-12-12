@@ -43,7 +43,7 @@ ICON_LINKS = (
     '<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">',
     '<link rel="manifest" href="/static/site.webmanifest">',
 )
-THEME_COLOR_META = '<meta name="theme-color" content="#E2E1EB">'
+THEME_COLOR_META = '<meta name="theme-color" content="#D8D1C3">'
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 

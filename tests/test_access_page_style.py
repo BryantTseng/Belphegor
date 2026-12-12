@@ -88,7 +88,7 @@ class TestAccessPageStyle(unittest.TestCase):
         self.assertIn(':root[data-theme="dark"] {', self.page)
         self.assertIn("@media (prefers-color-scheme: dark) {", self.page)
         self.assertIn('<script src="/static/theme.js"></script>', self.page)
-        self.assertIn('<meta name="theme-color" content="#E2E1EB">', self.page)
+        self.assertIn('<meta name="theme-color" content="#D8D1C3">', self.page)
 
     def test_uses_shared_primary_control_colors(self) -> None:
         self.assertIn(page_theme.PRIMARY_BG, self.page)

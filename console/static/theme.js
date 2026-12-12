@@ -7,7 +7,7 @@
    preference decides and keeps deciding until the user picks a theme. */
 (function () {
   var STORAGE_KEY = "belphegor.theme";
-  var THEME_COLORS = { light: "#E2E1EB", dark: "#241F1B" };
+  var THEME_COLORS = { light: "#D8D1C3", dark: "#241F1B" };
 
   function readStored() {
     try {

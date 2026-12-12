@@ -36,7 +36,7 @@ def page(*, title: str, active: str, body: str, scripts: tuple[str, ...]) -> str
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#E2E1EB">
+<meta name="theme-color" content="#D8D1C3">
 <title>Belphegor Console · {title}</title>
 <script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/console.css">

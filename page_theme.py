@@ -43,10 +43,10 @@ THEME_SCHEMES: dict[str, dict[str, str]] = {
         "md-on-primary": "#FFF7EC",
         "md-primary-container": "#F0DCBE",
         "md-on-primary-container": "#2E2214",
-        "md-secondary": "#7F7265",
+        "md-secondary": "#5F5646",
         "md-on-secondary": "#FFF7EC",
-        "md-secondary-container": "#E5DED4",
-        "md-on-secondary-container": "#322D27",
+        "md-secondary-container": "#E8E1D5",
+        "md-on-secondary-container": "#241F18",
         "md-tertiary": "#BF8440",
         "md-on-tertiary": "#241F19",
         "md-tertiary-container": "#F3D9B7",
@@ -55,19 +55,19 @@ THEME_SCHEMES: dict[str, dict[str, str]] = {
         "md-on-error": "#FFFFFF",
         "md-error-container": "#F9DEDC",
         "md-on-error-container": "#410E0B",
-        "md-surface": "#E2E1EB",
-        "md-surface-dim": "#D5D4DF",
-        "md-surface-container-lowest": "#F5F4F8",
-        "md-surface-container-low": "#EBEAF1",
-        "md-surface-container": "#E2E1EB",
-        "md-surface-container-high": "#D8D7E2",
-        "md-surface-container-highest": "#CECDD8",
-        "md-on-surface": "#322D27",
-        "md-on-surface-variant": "#5E564C",
-        "md-outline": "#7F7265",
-        "md-outline-variant": "#B4B3BF",
-        "md-inverse-surface": "#322D27",
-        "md-inverse-on-surface": "#E2E1EB",
+        "md-surface": "#D8D1C3",
+        "md-surface-dim": "#C7BFB0",
+        "md-surface-container-lowest": "#EDE8DE",
+        "md-surface-container-low": "#E3DDD1",
+        "md-surface-container": "#D8D1C3",
+        "md-surface-container-high": "#CEC6B7",
+        "md-surface-container-highest": "#C3BBAC",
+        "md-on-surface": "#241F18",
+        "md-on-surface-variant": "#4E4638",
+        "md-outline": "#746858",
+        "md-outline-variant": "#ADA494",
+        "md-inverse-surface": "#241F18",
+        "md-inverse-on-surface": "#D8D1C3",
         "md-inverse-primary": "#BF8440",
         "md-scrim": "#000000",
         "md-shadow": "#000000",
@@ -125,7 +125,7 @@ THEME_SCHEMES: dict[str, dict[str, str]] = {
 THEME_TOKENS: dict[str, str] = THEME_SCHEMES["light"]
 
 # Browser chrome / PWA address-bar color per scheme.
-THEME_COLOR: dict[str, str] = {"light": "#E2E1EB", "dark": "#241F1B"}
+THEME_COLOR: dict[str, str] = {"light": "#D8D1C3", "dark": "#241F1B"}
 
 BODY_FONT = '"Noto Sans", "Segoe UI", system-ui, -apple-system, sans-serif'
 

@@ -54,14 +54,14 @@ type Scheme = "light" | "dark";
 
 /** Pinned chip composite bases (not imported from utils) per scheme. */
 const CARD_BG: Record<Scheme, readonly [number, number, number]> = {
-  light: [0xe2, 0xe1, 0xeb],
+  light: [0xd8, 0xd1, 0xc3],
   dark: [0x32, 0x2d, 0x27],
 };
 
 /**
- * Token each pinned literal mirrors. The light board constant was approved as
- * the light *surface* (#E2E1EB), a slightly darker composite than the card
- * (#EBEAF1), so the contrast check is conservative; the dark constant is the
+ * Token each pinned literal mirrors. The light board constant is the light
+ * *page surface* (#D8D1C3), darker than the card (#E3DDD1), so the chip
+ * composite and its contrast check stay conservative; the dark constant is the
  * dark card (#322D27).
  */
 const CARD_BG_TOKEN: Record<Scheme, string> = {
