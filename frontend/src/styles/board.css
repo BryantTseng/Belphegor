@@ -717,6 +717,30 @@ body[data-page="kanban"] #version-pill {
   border-color: var(--md-error, var(--red));
   color: var(--text);
 }
+/* Positive/terminal control (drawer header "✓ Done"): the one filled green
+ * action in the board, so "finish this card" reads at a glance. Filled with the
+ * theme's --green token and the on-primary ink, which keeps it legible in both
+ * themes. Like .kb-btn-danger it is restated through ``.kb-board`` because
+ * material3.css styles ``.kb-board .kb-btn`` more specifically than a bare
+ * ``.kb-btn-success``. Disabled uses the shared ``.kb-btn:disabled`` opacity. */
+.kb-btn-success,
+.kb-board .kb-btn.kb-btn-success {
+  background: var(--green);
+  border-color: color-mix(in srgb, var(--green) 70%, var(--text));
+  color: var(--md-on-primary, #04120a);
+  font-weight: 700;
+}
+.kb-btn-success:hover:not(:disabled),
+.kb-board .kb-btn.kb-btn-success:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--green) 84%, var(--text));
+  border-color: color-mix(in srgb, var(--green) 58%, var(--text));
+  color: var(--md-on-primary, #04120a);
+}
+.kb-btn-success:focus-visible,
+.kb-board .kb-btn.kb-btn-success:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--green) 45%, var(--text));
+  outline-offset: 2px;
+}
 .kb-btn-ghost {
   background: transparent;
 }

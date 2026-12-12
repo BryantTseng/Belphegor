@@ -19,6 +19,7 @@ import { useEscape, useNow } from "./hooks";
 import { ActivityTree } from "./ActivityTree";
 import { AgentGraph } from "./AgentGraph";
 import { canDeleteCard } from "./cardDelete";
+import { doneDisabledReason, doneTargetFor } from "./cardDone";
 import { ReportPanel } from "./components/ReportPanel";
 import { SelectMenu } from "./components/SelectMenu";
 import { UploadChips } from "./components/UploadChips";
@@ -541,6 +542,10 @@ export function CardDrawer({
         ? "Stop the running turn first"
         : null;
   const wide = tab === "agents" && agentView === "graph";
+  // The header's "✓ Done" shortcut: hidden when the board has no Done column or
+  // the card is already there, disabled while a turn/audit/queued run owns it.
+  const doneTarget = card ? doneTargetFor(columns, card) : null;
+  const doneBlockedReason = doneDisabledReason(status);
 
   return (
     <>
@@ -606,6 +611,18 @@ export function CardDrawer({
                 title="Stop the running turn and move the card to Need Action"
               >
                 ⏹ Stop
+              </button>
+            ) : null}
+            {card && doneTarget && !doneTarget.alreadyDone ? (
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm kb-btn-success"
+                onClick={() => onMove(card.id, doneTarget.column.id)}
+                disabled={movePending || doneBlockedReason !== null}
+                aria-label="Move card to Done"
+                title={doneBlockedReason ?? `Move to ${doneTarget.column.name}`}
+              >
+                ✓ Done
               </button>
             ) : null}
             {card ? (
