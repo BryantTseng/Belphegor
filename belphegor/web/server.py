@@ -1174,8 +1174,31 @@ class Handler(BaseHTTPRequestHandler):
                             404, {"error": f"card {card_id} not found"}
                         )
                 elif path == "/api/kanban/labels":
-                    card_id = str(data.get("card_id") or "").strip()
                     action = str(data.get("action") or "add").strip().lower()
+                    if action in ("edit", "delete"):
+                        label_id = str(data.get("label_id") or "").strip()
+                        if not label_id:
+                            raise ValueError("label_id is required")
+                        if action == "delete":
+                            kanban.delete_label(label_id)
+                            return self._send_json(
+                                200, {"ok": True, "deleted": label_id}
+                            )
+                        fields: dict[str, str] = {}
+                        for name in ("title", "color"):
+                            if name not in data:
+                                continue
+                            value = data[name]
+                            if not isinstance(value, str):
+                                raise ValueError(f"{name} must be a string")
+                            fields[name] = value
+                        if not fields:
+                            raise ValueError("title or color is required")
+                        return self._send_json(
+                            200,
+                            {"ok": True, "label": kanban.edit_label(label_id, **fields)},
+                        )
+                    card_id = str(data.get("card_id") or "").strip()
                     title = str(data.get("title") or "").strip()
                     if action not in ("add", "remove"):
                         raise ValueError("action must be 'add' or 'remove'")

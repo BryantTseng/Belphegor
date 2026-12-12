@@ -507,6 +507,82 @@ class BuiltinProviderTest(unittest.TestCase):
         task = self.board.get_task(card["id"])
         self.assertIn("session:sess-1", task.label_titles)
 
+    def _label_id(self, title: str) -> str:
+        board = self.board.board_snapshot(self.general["id"])
+        return next(
+            label["id"] for label in board["labels"] if label["title"] == title
+        )
+
+    def test_edit_label_renames_and_recolors_the_attached_card(self) -> None:
+        card = self._card()
+        self.board.add_label(card["id"], "bug", "#ff0000")
+        label_id = self._label_id("bug")
+
+        renamed = self.board.edit_label(label_id, title="defect")
+        self.assertEqual(renamed, {"id": label_id, "title": "defect", "color": "#ff0000"})
+
+        recolored = self.board.edit_label(label_id, color="#00ff00")
+        self.assertEqual(
+            recolored, {"id": label_id, "title": "defect", "color": "#00ff00"}
+        )
+
+        snapshot = self.board.board_snapshot(self.general["id"])
+        labels = next(c for c in snapshot["cards"] if c["id"] == card["id"])["labels"]
+        self.assertEqual([(l["title"], l["color"]) for l in labels], [("defect", "#00ff00")])
+        self.assertIn("defect", {label["title"] for label in snapshot["labels"]})
+        self.assertNotIn("bug", {label["title"] for label in snapshot["labels"]})
+
+    def test_edit_label_collision_is_case_insensitive_and_case_renames_work(self) -> None:
+        card = self._card()
+        self.board.add_label(card["id"], "bug", "#ff0000")
+        self.board.add_label(card["id"], "feature", "#00ff00")
+        bug_id = self._label_id("bug")
+        feature_id = self._label_id("feature")
+
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.board.edit_label(feature_id, title="  BUG ")
+        self.assertEqual(self.board.label(feature_id)["title"], "feature")
+
+        # Case-only rename of the same row is allowed.
+        self.board.edit_label(bug_id, title="Bug")
+        self.assertEqual(self.board.label(bug_id)["title"], "Bug")
+
+    def test_label_methods_raise_keyerror_for_unknown_ids(self) -> None:
+        for call in (
+            lambda: self.board.label("nope"),
+            lambda: self.board.edit_label("nope", title="x"),
+            lambda: self.board.delete_label("nope"),
+        ):
+            with self.assertRaises(KeyError):
+                call()
+
+    def test_delete_label_detaches_and_removes_the_row(self) -> None:
+        card = self._card()
+        self.board.add_label(card["id"], "bug", "#ff0000")
+        self.board.add_label(card["id"], "keep", "#00ff00")
+        label_id = self._label_id("bug")
+
+        self.board.delete_label(label_id)
+
+        snapshot = self.board.board_snapshot(self.general["id"])
+        self.assertNotIn("bug", {label["title"] for label in snapshot["labels"]})
+        labels = next(c for c in snapshot["cards"] if c["id"] == card["id"])["labels"]
+        self.assertEqual([label["title"] for label in labels], ["keep"])
+        with self.assertRaises(KeyError):
+            self.board.label(label_id)
+
+    def test_edit_label_leaves_other_labels_untouched(self) -> None:
+        card = self._card()
+        self.board.add_label(card["id"], "one", "#111111")
+        self.board.add_label(card["id"], "two", "#222222")
+        one_id = self._label_id("one")
+        two_id = self._label_id("two")
+
+        self.board.edit_label(one_id, title="uno", color="#333333")
+
+        self.assertEqual(self.board.label(one_id), {"id": one_id, "title": "uno", "color": "#333333"})
+        self.assertEqual(self.board.label(two_id), {"id": two_id, "title": "two", "color": "#222222"})
+
     # ---------------------------------------------------------- checklists
 
     def test_checklist_append_replace_and_complete(self) -> None:

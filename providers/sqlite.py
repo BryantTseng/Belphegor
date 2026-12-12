@@ -1235,6 +1235,69 @@ class BuiltinBoard(BoardProvider):
                     (str(task.id), str(label.id)),
                 )
 
+    def label(self, label_id: str) -> dict[str, Any]:
+        lid = str(label_id or "").strip()
+        row = self._conn().execute(
+            "SELECT id, title, color FROM labels WHERE id = ?", (lid,)
+        ).fetchone()
+        if row is None:
+            raise KeyError(lid)
+        return {
+            "id": str(row["id"]),
+            "title": str(row["title"] or ""),
+            "color": str(row["color"] or ""),
+        }
+
+    def edit_label(
+        self, label_id: str, title: str | None = None, color: str | None = None
+    ) -> dict[str, Any]:
+        lid = str(label_id or "").strip()
+        fields: dict[str, str] = {}
+        with self._write() as conn:
+            row = conn.execute(
+                "SELECT board_id, title FROM labels WHERE id = ?", (lid,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(lid)
+            if title is not None:
+                new_title = str(title).strip()
+                # Case-only renames are legal; any other collision would hit
+                # idx_labels_board_title, so report it as a clear ValueError.
+                if new_title.lower() != str(row["title"] or "").strip().lower():
+                    clash = conn.execute(
+                        """
+                        SELECT 1 FROM labels
+                        WHERE board_id = ? AND id != ? AND lower(trim(title)) = ?
+                        """,
+                        (str(row["board_id"]), lid, new_title.lower()),
+                    ).fetchone()
+                    if clash is not None:
+                        raise ValueError("a label with that name already exists")
+                fields["title"] = new_title
+            if color is not None:
+                fields["color"] = str(color)
+            if fields:
+                fields["updated_at"] = _now()
+                assignments = ", ".join(f"{name} = ?" for name in fields)
+                conn.execute(
+                    f"UPDATE labels SET {assignments} WHERE id = ?",
+                    (*fields.values(), lid),
+                )
+        return self.label(lid)
+
+    def delete_label(self, label_id: str) -> None:
+        lid = str(label_id or "").strip()
+        with self._write() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM labels WHERE id = ?", (lid,)
+            ).fetchone()
+            if exists is None:
+                raise KeyError(lid)
+            # The schema cascades, but detaching explicitly mirrors the purge
+            # helper and keeps the intent obvious.
+            conn.execute("DELETE FROM card_labels WHERE label_id = ?", (lid,))
+            conn.execute("DELETE FROM labels WHERE id = ?", (lid,))
+
     # ---------------------------------------------------------- list moves
 
     def move_to(self, task: Task, bucket_name: str) -> bool:

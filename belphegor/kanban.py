@@ -726,6 +726,69 @@ def remove_label(card_id: str, title: str) -> dict[str, Any]:
     return card(cid)
 
 
+def _label_id(raw: Any) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("label_id is required")
+    return raw.strip()
+
+
+def _label_color(raw: Any) -> str:
+    color = str(raw or "").strip()
+    # #rgb / #rrggbb / #rrggbbaa or bare hex, stored verbatim like add_label.
+    if len(color) > 32 or not re.fullmatch(r"[#0-9a-fA-F]*", color):
+        raise ValueError("invalid label color")
+    return color
+
+
+def _guard_label_title(title: str) -> None:
+    """Refuse to rename/delete a label the bridge relies on."""
+    current = str(title or "").strip()
+    lowered = current.lower()
+    if (
+        _BRIDGE_LABEL_RE.match(current)
+        or lowered.startswith("repo:")
+        or lowered == str(runtime.TRIGGER_LABEL or "").strip().lower()
+    ):
+        raise ValueError("bridge-managed labels cannot be edited from the board")
+
+
+def label(label_id: str) -> dict[str, Any]:
+    """Return one board-level label."""
+    return _require("label")(_label_id(label_id))
+
+
+def edit_label(
+    label_id: str, title: str | None = None, color: str | None = None
+) -> dict[str, Any]:
+    """Rename and/or recolor a board-level label."""
+    lid = _label_id(label_id)
+    current = _require("label")(lid)
+    fields: dict[str, str] = {}
+    if title is not None:
+        fields["title"] = _label_title(title)
+    if color is not None:
+        fields["color"] = _label_color(color)
+    if not fields:
+        raise ValueError("title or color is required")
+    _guard_label_title(str((current or {}).get("title") or ""))
+    # A rename must not mint a bridge-managed name the bridge would trust later.
+    if "title" in fields:
+        _guard_label_title(fields["title"])
+    updated = _require("edit_label")(lid, **fields)
+    invalidate()
+    return updated
+
+
+def delete_label(label_id: str) -> dict[str, Any]:
+    """Delete a board-level label and detach it from every card."""
+    lid = _label_id(label_id)
+    current = _require("label")(lid)
+    _guard_label_title(str((current or {}).get("title") or ""))
+    _require("delete_label")(lid)
+    invalidate()
+    return {"id": lid, "deleted": True}
+
+
 _ENQUEUE_LISTS = {
     runtime.BUCKET_PLANNING,
     runtime.BUCKET_DOING,

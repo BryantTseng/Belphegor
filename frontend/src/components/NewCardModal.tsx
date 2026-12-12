@@ -3,8 +3,9 @@ import type { ClipboardEvent, DragEvent } from "react";
 import type { BoardColumn, CardLabel } from "../types";
 import { useEscape } from "../hooks";
 import { collectClipboardFiles, insertMarkdownAt, isFileDrag, labelStyle } from "../utils";
-import { pickableLabels, selectedLabelPayload } from "../labels";
+import { isImmutableLabel, pickableLabels, selectedLabelPayload } from "../labels";
 import type { SelectedLabelPayload } from "../labels";
+import { LabelEditor } from "./LabelEditor";
 import { SelectMenu } from "./SelectMenu";
 import { UploadChips } from "./UploadChips";
 
@@ -40,6 +41,13 @@ interface Props {
     /** Images/files queued in the modal; uploaded after the card exists. */
     files: File[];
   }) => void;
+  /** Rename/recolor a board label from the picker. */
+  onLabelSave: (
+    labelId: string,
+    patch: { title?: string; color?: string | null },
+  ) => Promise<unknown>;
+  /** Delete a board label from the picker. */
+  onLabelDelete: (labelId: string) => Promise<unknown>;
 }
 
 export function NewCardModal({
@@ -52,12 +60,15 @@ export function NewCardModal({
   error,
   onClose,
   onCreate,
+  onLabelSave,
+  onLabelDelete,
 }: Props) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [listId, setListId] = useState(initialListId ?? columns[0]?.id ?? "");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [newLabel, setNewLabel] = useState("");
+  const [editingLabel, setEditingLabel] = useState<CardLabel | null>(null);
   const [touched, setTouched] = useState(false);
   const [files, setFiles] = useState<QueuedFile[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -98,6 +109,7 @@ export function NewCardModal({
     setTouched(false);
     setSelected(new Set());
     setNewLabel("");
+    setEditingLabel(null);
     setListId(initialListId ?? columns[0]?.id ?? "");
     titleRef.current?.focus();
     // Intentionally not keyed on `columns`: polling refreshes its identity and
@@ -284,25 +296,47 @@ export function NewCardModal({
                 {options.map((label) => {
                   const active = selected.has(label.id);
                   return (
-                    <button
-                      key={label.id}
-                      type="button"
-                      className={`kb-label kb-label-toggle${active ? " kb-label-selected" : ""}`}
-                      style={labelStyle(label.color)}
-                      aria-pressed={active}
-                      aria-describedby={
-                        triggerSelected && label.title === triggerLabel
-                          ? "kb-label-trigger-hint"
-                          : undefined
-                      }
-                      disabled={pending}
-                      onClick={() => toggle(label.id)}
-                    >
-                      {label.title}
-                    </button>
+                    <span key={label.id} className="kb-label-chip">
+                      <button
+                        type="button"
+                        className={`kb-label kb-label-toggle${active ? " kb-label-selected" : ""}`}
+                        style={labelStyle(label.color)}
+                        aria-pressed={active}
+                        aria-describedby={
+                          triggerSelected && label.title === triggerLabel
+                            ? "kb-label-trigger-hint"
+                            : undefined
+                        }
+                        disabled={pending}
+                        onClick={() => toggle(label.id)}
+                      >
+                        {label.title}
+                      </button>
+                      {isImmutableLabel(label.title, triggerLabel) ? null : (
+                        <button
+                          type="button"
+                          className="kb-label-edit"
+                          aria-label={`Edit ${label.title}`}
+                          title={`Edit ${label.title}`}
+                          disabled={pending}
+                          onClick={() => setEditingLabel(label)}
+                        >
+                          ✎
+                        </button>
+                      )}
+                    </span>
                   );
                 })}
               </div>
+              {editingLabel ? (
+                <LabelEditor
+                  label={editingLabel}
+                  pending={pending}
+                  onSave={onLabelSave}
+                  onDelete={onLabelDelete}
+                  onClose={() => setEditingLabel(null)}
+                />
+              ) : null}
               {triggerSelected ? (
                 <p id="kb-label-trigger-hint" className="kb-label-picker-hint" role="status">
                   {triggerLabel} starts an agent run once this card is outside Backlog.
