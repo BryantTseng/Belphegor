@@ -200,9 +200,24 @@ def recover_interrupted(*, close_orphans: bool = False) -> None:
             _enqueue_audit()
 
 
+def _blocked(task: Task) -> bool:
+    """True when the card still waits on an unfinished blocker (fail-open)."""
+    try:
+        return bool(runtime.BOARD.unfinished_blockers(task.id))
+    except Exception:  # noqa: BLE001 - a board hiccup must not stop the loop
+        log.warning("task %s: dependency check failed", task.id, exc_info=True)
+        return False
+
+
 def needs_work(task: Task) -> bool:
     if runner.is_parked_in_backlog(task):
         return False
+    if _blocked(task):
+        # Dependencies gate background pickup only; an explicit user comment
+        # or a requested audit must still run.
+        comments = runtime.BOARD.get_comments(task.id)
+        if not _pending_user_comments(comments) and not _wants_audit(task):
+            return False
     session_id = _session_of(task)
     if session_id is None:
         if task.done:

@@ -29,6 +29,14 @@ export interface BoardColumn {
   type?: string | null;
 }
 
+/** A linked card in a dependency list (blocked-by or blocks). */
+export interface CardLink {
+  id: string;
+  title: string;
+  list_name: string;
+  done: boolean;
+}
+
 export interface Card {
   id: string;
   title: string;
@@ -52,6 +60,10 @@ export interface Card {
   branch?: string | null;
   /** Newest journaled run status, e.g. NEEDS_INPUT. */
   last_run_status?: string | null;
+  /** Cards that block this one. */
+  blocked_by?: CardLink[];
+  /** Cards this one blocks. */
+  blocks?: CardLink[];
 }
 
 /** Per-status counts for the sampled paths of a dirty workspace. */

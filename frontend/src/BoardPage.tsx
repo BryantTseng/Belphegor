@@ -1311,6 +1311,7 @@ export function BoardPage() {
         <CardDrawer
           cardId={hashCardId}
           columns={columns}
+          cards={board?.cards ?? []}
           labels={labels}
           onLabelChange={(cardId, action, title, color) =>
             labelMutation.mutateAsync({ cardId, action, title, color })
