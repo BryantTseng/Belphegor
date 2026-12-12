@@ -79,7 +79,9 @@ The pipeline has exactly seven columns:
 | **Doing** | Implementation run in progress, with periodic progress comments. |
 | **Done** | Closed and user-only; the bridge never moves a card here. |
 
-Applying the configured **trigger label** (`[board] trigger_label`, default `ai`) to an open card outside **Backlog** starts the pipeline. Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and bundled CLI preserve it, and comments resume the same session.
+Applying the configured **trigger label** (`[board] trigger_label`, default `ai`) to an open card outside **Backlog** starts the pipeline. A card can also wait on dependencies: link one card as **blocked by** another in its drawer's **Details** tab, and it stays in **To-Do** until every blocker reaches **Done**, then starts automatically. A pending user comment (or a requested audit) still runs a blocked card.
+
+Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and bundled CLI preserve it, and comments resume the same session.
 
 Plan-first runs end in **Need Action** with numbered questions. Answer them on the card or use the Q&A **Do it** button. Implementation unlocks only on an explicit approval comment: `do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`. Bare replies such as `ok`, `yes`, `sounds good`, `ship it`, or `approved` are answers, not approval; the gate reads only the latest genuine user comment.
 

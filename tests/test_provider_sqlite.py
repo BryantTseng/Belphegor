@@ -853,6 +853,8 @@ class BuiltinProviderTest(unittest.TestCase):
                 "has_session",
                 "session_id",
                 "labels",
+                "blocked_by",
+                "blocks",
             },
         )
         self.assertEqual(snap_card["description"], "**bold**\n\nline")
