@@ -25,6 +25,10 @@ interface Props {
   previewIndex?: number | null;
   /** Card being dragged; measured for the preview slot's height. */
   previewCard?: Card | null;
+  /** Multi-select state and handlers; omitted when selection is off. */
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (cardId: string) => void;
+  onModifierSelect?: (cardId: string, mode: "toggle" | "range") => void;
 }
 
 export function BoardColumn({
@@ -39,6 +43,9 @@ export function BoardColumn({
   isDropTarget,
   previewIndex,
   previewCard,
+  selectedIds,
+  onToggleSelect,
+  onModifierSelect,
 }: Props) {
   const drop = useDroppable({
     id: `col:${column.id}`,
@@ -158,6 +165,9 @@ export function BoardColumn({
               previewShift={
                 midList && clampedIndex != null && index >= clampedIndex ? offset : 0
               }
+              selected={selectedIds?.has(card.id) ?? false}
+              onToggleSelect={onToggleSelect}
+              onModifierSelect={onModifierSelect}
             />
           ))}
           {showGhost ? (

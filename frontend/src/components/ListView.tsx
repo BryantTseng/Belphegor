@@ -8,7 +8,7 @@ import {
 } from "../utils";
 import { stageKey } from "../stageTone";
 import { SelectMenu } from "./SelectMenu";
-import { visibleLabels } from "./CardTile";
+import { SelectCheckbox, visibleLabels } from "./CardTile";
 import { ChecklistIcon, CommentIcon, LabelChip } from "./Shared";
 
 interface Props {
@@ -17,9 +17,21 @@ interface Props {
   movePending: boolean;
   onOpenCard: (cardId: string) => void;
   onMove: (cardId: string, listId: string) => void;
+  selectedIds: ReadonlySet<string>;
+  onToggleSelect: (cardId: string) => void;
+  onModifierSelect: (cardId: string, mode: "toggle" | "range") => void;
 }
 
-export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Props) {
+export function ListView({
+  columns,
+  cards,
+  movePending,
+  onOpenCard,
+  onMove,
+  selectedIds,
+  onToggleSelect,
+  onModifierSelect,
+}: Props) {
   return (
     <div className="kb-list">
       {columns.map((column) => {
@@ -50,6 +62,7 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                 const checklistTotal = card.checklist_total ?? card.checklist_count ?? null;
                 const checklistDone = card.checklist_done ?? null;
                 const commentCount = card.comment_count ?? 0;
+                const selected = selectedIds.has(card.id);
                 // The active rail already marks a live run, so the row drops the
                 // pill: the status text moves to the accessible name and the
                 // hover tooltip instead.
@@ -59,7 +72,7 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                     data-stage={stage}
                     className={`kb-list-row${active ? " kb-list-row-active" : ""}${
                       queued ? " kb-list-row-queued" : ""
-                    }`}
+                    }${selected ? " kb-list-row-selected" : ""}`}
                     aria-label={`Card #${cardRef(card)}: ${card.title}${
                       active ? ` · ${activeFlag.title}` : ""
                     }`}
@@ -67,9 +80,23 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                     onClick={(event) => {
                       const target = event.target as HTMLElement;
                       if (target.closest("button, select, a, input")) return;
+                      if (event.shiftKey) {
+                        onModifierSelect(card.id, "range");
+                        return;
+                      }
+                      if (event.metaKey || event.ctrlKey) {
+                        onModifierSelect(card.id, "toggle");
+                        return;
+                      }
                       onOpenCard(card.id);
                     }}
                   >
+                    <SelectCheckbox
+                      checked={selected}
+                      label={`Select card #${cardRef(card)}`}
+                      onToggle={() => onToggleSelect(card.id)}
+                    />
+
                     <span className="kb-list-id kb-mono" title={`Card ${cardRef(card)}`}>
                       #{cardRef(card)}
                     </span>

@@ -35,6 +35,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ListView } from "./components/ListView";
 import { NewCardModal } from "./components/NewCardModal";
+import { SelectionBar } from "./components/SelectionBar";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { EmptyState, ErrorNotice, Skeleton } from "./components/Shared";
@@ -53,6 +54,11 @@ import {
   type CollapseOverrides,
 } from "./cardCollapse";
 import {
+  extendSelection,
+  pruneSelection,
+  toggleSelection,
+} from "./cardSelection";
+import {
   COLUMN_DROP_PREFIX,
   moveCardInList,
   planDrop,
@@ -69,6 +75,7 @@ import {
   buildNeedsByBoard,
   buildOpenByBoard,
   cardRef,
+  compareCardsByPosition,
   insertMarkdownAt,
   interruptToast,
   isActiveHighLevel,
@@ -159,6 +166,10 @@ export function BoardPage() {
   const [newCard, setNewCard] = useState<{ open: boolean; listId?: string }>({ open: false });
   const [newCardError, setNewCardError] = useState<unknown>(null);
   const [deleteTarget, setDeleteTarget] = useState<Card | null>(null);
+  // Multi-select state; the anchor is the last clicked card, used for ranges.
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const selectedAnchorRef = useRef<string | null>(null);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [createUploading, setCreateUploading] = useState(false);
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
   // Manual refresh only: never derived from isFetching, so background polling
@@ -493,12 +504,11 @@ export function BoardPage() {
   });
 
   /**
-   * Drop every cached trace of a deleted card and refresh the board. An
-   * already-absent card (404) ends in exactly the same state, so both paths
-   * share this cleanup.
+   * Drop every cached trace of one card. `finishDelete` (single-card) and the
+   * bulk delete loop share this; an already-absent card (404) ends in exactly
+   * the same state.
    */
-  const finishDelete = (cardId: string) => {
-    suppress(cardId);
+  const purgeCardCache = (cardId: string) => {
     queryClient.removeQueries({ queryKey: queryKeys.card(cardId) });
     queryClient.removeQueries({ queryKey: queryKeys.activity(cardId) });
     queryClient.removeQueries({ queryKey: queryKeys.reportSummary(cardId) });
@@ -511,6 +521,12 @@ export function BoardPage() {
         query.queryKey[1] === "report" &&
         query.queryKey[2] === cardId,
     });
+  };
+
+  /** Shared single-card delete cleanup: caches, board, toast and dialog. */
+  const finishDelete = (cardId: string) => {
+    suppress(cardId);
+    purgeCardCache(cardId);
     if (effectiveBoardId) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
     }
@@ -766,6 +782,140 @@ export function BoardPage() {
   }, [board, labelFilter, search]);
 
   const columns = board?.columns ?? [];
+
+  // Range selection follows the order the user sees: board columns with provider
+  // order, or the same per-column cards sorted for list view.
+  const visibleOrder = useMemo(() => {
+    const order: string[] = [];
+    for (const column of columns) {
+      const columnCards = filteredCards.filter((card) => card.list_id === column.id);
+      const ordered =
+        viewMode === "list" ? [...columnCards].sort(compareCardsByPosition) : columnCards;
+      for (const card of ordered) order.push(card.id);
+    }
+    return order;
+  }, [columns, filteredCards, viewMode]);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+    selectedAnchorRef.current = null;
+  }, [effectiveBoardId]);
+
+  const boardCardIds = useMemo(() => (board?.cards ?? []).map((card) => card.id), [board]);
+
+  // pruneSelection returns the same set when nothing changed, so polling does
+  // not rerender the board on every refetch.
+  useEffect(() => {
+    setSelectedIds((prev) => pruneSelection(prev, boardCardIds));
+  }, [boardCardIds]);
+
+  const clearSelection = () => {
+    setSelectedIds(new Set());
+    selectedAnchorRef.current = null;
+  };
+
+  const handleToggleSelect = (cardId: string) => {
+    const wasSelected = selectedIds.has(cardId);
+    setSelectedIds((prev) => toggleSelection(prev, cardId));
+    selectedAnchorRef.current = wasSelected ? null : cardId;
+  };
+
+  const handleModifierSelect = (cardId: string, mode: "toggle" | "range") => {
+    if (mode === "toggle") {
+      handleToggleSelect(cardId);
+      return;
+    }
+    const anchor = selectedAnchorRef.current ?? cardId;
+    setSelectedIds((prev) => extendSelection(prev, visibleOrder, anchor, cardId));
+  };
+
+  const selectAll = () => setSelectedIds(new Set(visibleOrder));
+
+  // Bulk actions are one request per card (no bulk route), so each loop keeps
+  // per-card failures and leaves only those selected. Cards already in the
+  // target column are skipped: a move would only reorder them to the bottom.
+  const bulkMoveMutation = useMutation({
+    mutationFn: async (listId: string) => {
+      const moved: string[] = [];
+      const failures: string[] = [];
+      for (const cardId of selectedIds) {
+        if (cardMap.get(cardId)?.list_id === listId) continue;
+        try {
+          await moveCard(cardId, listId);
+          moved.push(cardId);
+        } catch (error) {
+          failures.push(error instanceof Error ? error.message : "Move failed");
+        }
+      }
+      return { moved, failures };
+    },
+    onSuccess: ({ moved, failures }, listId) => {
+      const name = columns.find((column) => column.id === listId)?.name;
+      if (isNeedsActionColumn(name)) {
+        for (const cardId of moved) suppress(cardId);
+      }
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const cardId of moved) next.delete(cardId);
+        return next;
+      });
+      if (effectiveBoardId) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+      }
+      if (failures.length) {
+        notify(
+          `Moved ${moved.length} of ${moved.length + failures.length} cards: ${failures[0]}`,
+          true,
+        );
+      } else {
+        notify(`Moved ${moved.length} card${moved.length === 1 ? "" : "s"}`);
+      }
+    },
+  });
+
+  const bulkDeleteMutation = useMutation({
+    mutationFn: async () => {
+      const deleted: string[] = [];
+      const failures: string[] = [];
+      for (const cardId of selectedIds) {
+        try {
+          await deleteCard(cardId);
+          deleted.push(cardId);
+        } catch (error) {
+          // Already gone is a success from the user's point of view.
+          if (error instanceof ApiError && error.status === 404) {
+            deleted.push(cardId);
+          } else {
+            failures.push(error instanceof Error ? error.message : "Delete failed");
+          }
+        }
+      }
+      return { deleted, failures };
+    },
+    onSuccess: ({ deleted, failures }) => {
+      for (const cardId of deleted) purgeCardCache(cardId);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const cardId of deleted) next.delete(cardId);
+        return next;
+      });
+      if (hashCardId && deleted.includes(hashCardId)) setCardHash(null);
+      if (effectiveBoardId) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.board(effectiveBoardId) });
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.boards });
+      setBulkDeleteOpen(false);
+      if (failures.length) {
+        notify(
+          `Deleted ${deleted.length} of ${deleted.length + failures.length} cards: ${failures[0]}`,
+          true,
+        );
+      } else {
+        notify(`Deleted ${deleted.length} card${deleted.length === 1 ? "" : "s"}`);
+      }
+    },
+  });
+
   const activeSummary = boardsQuery.data?.boards.find((summary) => summary.id === effectiveBoardId);
   const boardName = board?.name ?? activeSummary?.name;
   const cardCount = board?.cards.length ?? activeSummary?.card_count ?? 0;
@@ -803,6 +953,19 @@ export function BoardPage() {
         return;
       }
       if (event.defaultPrevented || paletteOpen || newCard.open || hashCardId || !effectiveBoardId) return;
+      if (event.key === "Escape") {
+        const target = event.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        clearSelection();
+        return;
+      }
       if (event.key !== "n" && event.key !== "N") return;
       if (mod || event.altKey || event.shiftKey) return;
       const target = event.target as HTMLElement | null;
@@ -1012,6 +1175,24 @@ export function BoardPage() {
           <UpdateBanner onReload={reloadForNewBuild} onDismiss={dismissBuildBanner} />
         ) : null}
 
+        {selectedIds.size > 0 ? (
+          <SelectionBar
+            count={selectedIds.size}
+            allSelected={
+              visibleOrder.length > 0 && visibleOrder.every((cardId) => selectedIds.has(cardId))
+            }
+            columns={columns}
+            busy={bulkMoveMutation.isPending || bulkDeleteMutation.isPending}
+            onSelectAll={selectAll}
+            onClear={clearSelection}
+            onMove={(listId) => bulkMoveMutation.mutate(listId)}
+            onDelete={() => {
+              bulkDeleteMutation.reset();
+              setBulkDeleteOpen(true);
+            }}
+          />
+        ) : null}
+
         {boardsQuery.isError ? (
           <ErrorNotice error={boardsQuery.error} onRetry={() => void boardsQuery.refetch()} />
         ) : boardsQuery.isLoading ? (
@@ -1053,6 +1234,9 @@ export function BoardPage() {
                   }
                   onOpenCard={setCardHash}
                   onAddCard={(listId) => setNewCard({ open: true, listId })}
+                  selectedIds={selectedIds}
+                  onToggleSelect={handleToggleSelect}
+                  onModifierSelect={handleModifierSelect}
                 />
               ))}
             </div>
@@ -1073,6 +1257,9 @@ export function BoardPage() {
               if (isNeedsActionColumn(name)) suppress(cardId);
               moveMutation.mutate({ cardId, listId });
             }}
+            selectedIds={selectedIds}
+            onToggleSelect={handleToggleSelect}
+            onModifierSelect={handleModifierSelect}
           />
         )}
       </div>
@@ -1142,6 +1329,24 @@ export function BoardPage() {
           if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
         }}
         onClose={closeDeleteDialog}
+      />
+
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        title={`Delete ${selectedIds.size} selected card${selectedIds.size === 1 ? "" : "s"}?`}
+        body={`Permanently delete ${selectedIds.size} selected card${
+          selectedIds.size === 1 ? "" : "s"
+        }? Cards with a live run cannot be deleted. This cannot be undone.`}
+        confirmLabel={`Delete ${selectedIds.size} card${selectedIds.size === 1 ? "" : "s"}`}
+        pending={bulkDeleteMutation.isPending}
+        onConfirm={() => bulkDeleteMutation.mutate()}
+        onClose={() => {
+          // Escape/backdrop must not reset the mutation mid-flight: clearing
+          // isPending would re-enable the bar over ids still being deleted.
+          if (bulkDeleteMutation.isPending) return;
+          setBulkDeleteOpen(false);
+          bulkDeleteMutation.reset();
+        }}
       />
 
       <CommandPalette
