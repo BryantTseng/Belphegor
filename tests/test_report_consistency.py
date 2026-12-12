@@ -16,6 +16,7 @@ from report import (
     markdown_to_html,
     render_report_page,
 )
+from report.markdown import _extract_excerpt
 
 
 def _long_reply(tldr: str = "Ship the guarded change.", tail: int = 40) -> str:
@@ -54,14 +55,20 @@ class PlankaSummaryTests(unittest.TestCase):
         out = format_board_summary(reply, qs, "http://r/2", "NEEDS_INPUT")
 
         lines = out.splitlines()
-        # Plain-text header (not a link); blank line separates it from previews.
+        # Plain-text header (not a link); blank line separates it from the excerpt.
         self.assertEqual(lines[0], "### 📊 Report ready — 2 questions")
         self.assertEqual(lines[1], "")
+        # The TL;DR excerpt survives before the previews.
+        self.assertEqual(lines[2], "We should ship the fix behind a flag.")
+        self.assertEqual(lines[3], "")
         self.assertIn("- 1. Question number 1?", out)
         self.assertIn("- 2. Question number 2?", out)
         self.assertIn("[📝 Answer 2 questions](http://r/2)", out)
-        # TL;DR / detail prose is dropped entirely; detail lives in the report.
-        self.assertNotIn("We should ship the fix behind a flag.", out)
+        # Excerpt precedes the numbered previews; details stay in the report.
+        self.assertLess(
+            out.index("We should ship the fix behind a flag."),
+            out.index("- 1. Question number 1?"),
+        )
         self.assertNotIn("Long detail.", out)
         self.assertNotIn("TL;DR", out)
         # The action link is preceded by a blank line.
@@ -102,25 +109,29 @@ class PlankaSummaryTests(unittest.TestCase):
         self.assertEqual(
             out,
             "### ✅ DONE — full report ready for review\n\n"
+            "Ship the guarded change.\n\n"
             "[📊 Open report](http://r/5)",
         )
-        # No TL;DR prose is inlined; detail lives in the report.
-        self.assertNotIn("Ship the guarded change.", out)
+        # The TL;DR excerpt survives on the card; the body stays in the report.
+        self.assertIn("Ship the guarded change.", out)
         self.assertNotIn("Detail line 0.", out)
 
     def test_long_not_done_reply_uses_plain_full_report_link(self):
         out = format_board_summary(_long_reply(), [], "http://r/6", "NEEDS_INPUT")
         self.assertEqual(
             out,
-            "### 📄 Report ready\n\n[📊 Open report](http://r/6)",
+            "### 📄 Report ready\n\n"
+            "Ship the guarded change.\n\n"
+            "[📊 Open report](http://r/6)",
         )
         self.assertNotIn("Review Actions", out)
-        self.assertNotIn("Ship the guarded change.", out)
+        self.assertIn("Ship the guarded change.", out)
+        self.assertNotIn("Detail line 0.", out)
 
-    def test_long_reply_does_not_inline_first_paragraph(self):
+    def test_long_reply_falls_back_to_first_paragraph(self):
         reply = "Ship it now.\n\n" + "\n".join(f"Filler line {i}." for i in range(40))
         out = format_board_summary(reply, [], "http://r/7", "DONE")
-        self.assertNotIn("Ship it now.", out)
+        self.assertIn("Ship it now.", out)
         self.assertNotIn("Filler line 0.", out)
         self.assertIn("[📊 Open report](http://r/7)", out)
 
@@ -273,6 +284,160 @@ class PlankaSummaryTests(unittest.TestCase):
             "All good.", [], "http://r/none", "DONE", pr_links=(), followups=()
         )
         self.assertEqual(out, "All good.\n\n[📊 Open report](http://r/none)")
+
+
+class ExcerptTests(unittest.TestCase):
+    """``_extract_excerpt`` keeps the finding on the card without leaking markup."""
+
+    def test_long_done_summary_carries_tldr_excerpt(self):
+        out = format_board_summary(_long_reply(), [], "http://r/e1", "DONE")
+        self.assertIn("Ship the guarded change.", out)
+        self.assertLess(
+            out.index("Ship the guarded change."),
+            out.index("[📊 Open report](http://r/e1)"),
+        )
+
+    def test_long_needs_input_summary_falls_back_to_first_paragraph(self):
+        reply = "First paragraph finding.\n\n" + "\n".join(
+            f"Filler line {i}." for i in range(40)
+        )
+        out = format_board_summary(reply, [], "http://r/e2", "NEEDS_INPUT")
+        self.assertEqual(
+            out,
+            "### 📄 Report ready\n\n"
+            "First paragraph finding.\n\n"
+            "[📊 Open report](http://r/e2)",
+        )
+        self.assertNotIn("Filler line 0.", out)
+
+    def test_question_summary_includes_excerpt_before_previews(self):
+        reply = "## TL;DR\nWe should ship the fix behind a flag.\n\n## Details\nLong detail."
+        out = format_board_summary(reply, _questions(2), "http://r/e3", "NEEDS_INPUT")
+        self.assertIn("We should ship the fix behind a flag.", out)
+        self.assertLess(
+            out.index("We should ship the fix behind a flag."),
+            out.index("- 1. Question number 1?"),
+        )
+        self.assertNotIn("Long detail.", out)
+
+    def test_excerpt_prefers_tldr_over_first_paragraph(self):
+        reply = (
+            "First paragraph that should not win.\n\n"
+            "## TL;DR\n**Ship the guarded change.**\n\n## Details\nMore.\n"
+        )
+        self.assertEqual(_extract_excerpt(reply), "Ship the guarded change.")
+
+    def test_excerpt_supports_inline_and_bold_markers(self):
+        self.assertEqual(_extract_excerpt("TL;DR: inline summary."), "inline summary.")
+        self.assertEqual(
+            _extract_excerpt("**TL;DR:** bold summary."), "bold summary."
+        )
+
+    def test_excerpt_strips_bold_lead_in_without_dangling_markers(self):
+        self.assertEqual(
+            _extract_excerpt("**Done:** shipped the fix."), "Done: shipped the fix."
+        )
+        self.assertEqual(
+            _extract_excerpt("**Shipped.** More detail follows."),
+            "Shipped. More detail follows.",
+        )
+
+    def test_excerpt_ignores_tldr_inside_fenced_code(self):
+        reply = "```\nTL;DR: fake from code\n```\n\nReal finding."
+        self.assertEqual(_extract_excerpt(reply), "Real finding.")
+
+    def test_excerpt_ignores_non_prose_inline_tldr(self):
+        for inline in (
+            '<div class="note"></div>',
+            "![diagram](https://x.example/diagram.png)",
+            "https://x.example/only-url",
+        ):
+            with self.subTest(inline=inline):
+                reply = f"TL;DR: {inline}\n\nReal prose finding."
+                excerpt = _extract_excerpt(reply)
+                self.assertEqual(excerpt, "Real prose finding.")
+                self.assertNotIn("<div", excerpt)
+                self.assertNotIn("x.example", excerpt)
+
+    def test_excerpt_never_returns_a_bare_tldr_label(self):
+        reply = (
+            "TL;DR:\n\n"
+            "| File | Status |\n"
+            "| --- | --- |\n"
+            "| a.py | OK |\n\n"
+            "## Details\n\n"
+            "Later paragraph finding."
+        )
+        self.assertEqual(_extract_excerpt(reply), "Later paragraph finding.")
+
+        no_prose = "TL;DR:\n\n| File | Status |\n| --- | --- |\n| a.py | OK |"
+        self.assertEqual(_extract_excerpt(no_prose), "")
+
+    def test_excerpt_takes_paragraph_after_bare_marker(self):
+        reply = "Summary.\n\n## TL;DR\n\nA compact conclusion on the next line.\n\nDetails."
+        self.assertEqual(_extract_excerpt(reply), "A compact conclusion on the next line.")
+
+    def test_excerpt_is_capped_with_ellipsis(self):
+        words = " ".join(["word"] * 200)
+        excerpt = _extract_excerpt(words, limit=80)
+        self.assertLessEqual(len(excerpt), 80)
+        self.assertTrue(excerpt.endswith("…"))
+
+    def test_excerpt_skips_fenced_code_and_tables(self):
+        reply = (
+            "```python\nprint('not prose')\n```\n\n"
+            "| File | Status |\n"
+            "| --- | --- |\n"
+            "| a.py | OK |\n\n"
+            "Actual prose finding.\n"
+        )
+        excerpt = _extract_excerpt(reply)
+        self.assertEqual(excerpt, "Actual prose finding.")
+        self.assertNotIn("```", excerpt)
+        self.assertNotIn("|", excerpt)
+        self.assertNotIn("not prose", excerpt)
+
+    def test_excerpt_tilde_fence_is_skipped(self):
+        reply = "~~~\ncode only\n~~~\n\nProse after the tilde fence."
+        self.assertEqual(_extract_excerpt(reply), "Prose after the tilde fence.")
+
+    def test_excerpt_drops_image_markup_and_link_targets(self):
+        reply = (
+            "![diagram](https://x.example/diagram.png)\n\n"
+            "See [the release notes](https://x.example/notes) for the details."
+        )
+        excerpt = _extract_excerpt(reply)
+        self.assertEqual(excerpt, "See the release notes for the details.")
+        self.assertNotIn("![", excerpt)
+        self.assertNotIn("x.example", excerpt)
+
+    def test_excerpt_skips_html_only_lines_and_bare_urls(self):
+        reply = (
+            "<div class=\"note\"></div>\n\n"
+            "https://x.example/only-url\n\n"
+            "The real finding is here."
+        )
+        self.assertEqual(_extract_excerpt(reply), "The real finding is here.")
+
+    def test_excerpt_returns_empty_without_usable_prose(self):
+        for reply in ("", "   \n\n", "```\ncode\n```", "| a | b |\n| --- | --- |"):
+            with self.subTest(reply=reply):
+                self.assertEqual(_extract_excerpt(reply), "")
+
+    def test_short_reply_stays_fully_inline(self):
+        out = format_board_summary("All good.", [], "http://r/e4", "DONE")
+        self.assertEqual(out, "All good.\n\n[📊 Open report](http://r/e4)")
+
+    def test_empty_long_reply_uses_fallback_excerpt(self):
+        reply = "```\n" + "\n".join(f"code line {i}" for i in range(30)) + "\n```"
+        out = format_board_summary(reply, [], "http://r/e5", "DONE")
+        self.assertEqual(
+            out,
+            "### ✅ DONE — full report ready for review\n\n"
+            "See the full report for details.\n\n"
+            "[📊 Open report](http://r/e5)",
+        )
+        self.assertNotIn("code line", out)
 
 
 class QaReplyTests(unittest.TestCase):

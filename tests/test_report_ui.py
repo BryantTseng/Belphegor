@@ -184,13 +184,15 @@ class ReportUiTests(unittest.TestCase):
         qs = [{"id": "q1", "prompt": "Proceed with A?", "options": [], "multi": False}]
         with_q = report.format_board_summary("## TL;DR\nPlan.", qs, "http://r/2", "NEEDS_INPUT")
         lines = with_q.splitlines()
-        # Plain-text header, then previews, then the explicit action link.
+        # Plain-text header, then the excerpt, previews, and the action link.
         self.assertEqual(lines[0], "### 📊 Report ready — 1 question")
+        self.assertEqual(lines[1], "")
+        self.assertEqual(lines[2], "Plan.")
+        self.assertEqual(lines[3], "")
         self.assertIn("- 1. Proceed with A?", with_q)
         self.assertIn("[📝 Answer 1 question](http://r/2)", with_q)
-        # TL;DR prose (Plan. / Summary line.) is never inlined.
-        self.assertNotIn("Plan.", with_q)
-        self.assertNotIn("Summary line.", with_q)
+        # The excerpt survives before the previews; the marker itself does not.
+        self.assertLess(with_q.index("Plan."), with_q.index("- 1. Proceed with A?"))
         self.assertNotIn("TL;DR", with_q)
         self.assertNotEqual(with_q.strip(), "[📝 Answer 1 question](http://r/2)")
 
@@ -199,9 +201,11 @@ class ReportUiTests(unittest.TestCase):
         self.assertEqual(
             long_sum,
             "### ✅ DONE — full report ready for review\n\n"
+            "Summary line.\n\n"
             "[📊 Open report](http://r/3)",
         )
-        self.assertNotIn("Summary line.", long_sum)
+        # The first paragraph is the compact excerpt; later lines stay in the report.
+        self.assertIn("Summary line.", long_sum)
         self.assertNotIn("Line 0", long_sum)
         self.assertLess(len(long_sum), len(long_md))
 
