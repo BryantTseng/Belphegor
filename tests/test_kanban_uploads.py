@@ -361,9 +361,18 @@ class TestJsonCacheControl(unittest.TestCase):
 
 
 class TestAttachmentDisposition(unittest.TestCase):
-    def _send(self, content_type: str, *, inline: bool, name: str = "file.bin"):
+    def _send(
+        self,
+        content_type: str,
+        *,
+        inline: bool,
+        name: str = "file.bin",
+        sandbox: bool = False,
+    ):
         handler = _Harness("/", method="GET")
-        handler._send_attachment(b"payload", content_type, name, inline=inline)
+        handler._send_attachment(
+            b"payload", content_type, name, inline=inline, sandbox=sandbox
+        )
         return handler
 
     def test_raster_images_are_inline_only_when_requested(self):
@@ -372,17 +381,46 @@ class TestAttachmentDisposition(unittest.TestCase):
                 self.assertTrue(self._send(content_type, inline=True).header("Content-Disposition").startswith("inline;"))
                 self.assertTrue(self._send(content_type, inline=False).header("Content-Disposition").startswith("attachment;"))
 
-    def test_non_raster_and_active_content_stay_downloads(self):
-        for content_type in ("application/pdf", "text/plain", "image/svg+xml", "text/html"):
+    def test_natively_renderable_types_are_inline_when_requested(self):
+        for content_type in ("application/pdf", "text/plain"):
             with self.subTest(content_type=content_type):
                 handler = self._send(content_type, inline=True)
-                self.assertTrue(
-                    handler.header("Content-Disposition").startswith("attachment;")
-                )
+                self.assertEqual(handler.header("Content-Disposition")[:7], "inline;")
+                self.assertEqual(handler.header("Content-Type"), content_type)
+                self.assertEqual(handler.header("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(handler.header("Content-Security-Policy"), "")
 
-        svg = self._send("image/svg+xml", inline=True)
-        self.assertEqual(svg.header("Content-Type"), "application/octet-stream")
-        self.assertEqual(svg.header("X-Content-Type-Options"), "nosniff")
+    def test_active_content_inline_keeps_mime_under_sandbox_csp(self):
+        for content_type in ("text/html", "application/xhtml+xml", "image/svg+xml"):
+            with self.subTest(content_type=content_type):
+                handler = self._send(content_type, inline=True, sandbox=True)
+                self.assertEqual(handler.header("Content-Disposition")[:7], "inline;")
+                self.assertEqual(handler.header("Content-Type"), content_type)
+                self.assertEqual(
+                    handler.header("Content-Security-Policy"),
+                    "sandbox allow-scripts allow-popups",
+                )
+                self.assertEqual(handler.header("X-Content-Type-Options"), "nosniff")
+
+    def test_download_path_downgrades_active_content(self):
+        for content_type in ("text/html", "application/xhtml+xml", "image/svg+xml"):
+            with self.subTest(content_type=content_type):
+                handler = self._send(content_type, inline=False)
+                self.assertEqual(
+                    handler.header("Content-Disposition")[:11], "attachment;"
+                )
+                self.assertEqual(
+                    handler.header("Content-Type"), "application/octet-stream"
+                )
+                self.assertEqual(handler.header("Content-Security-Policy"), "")
+                self.assertEqual(handler.header("X-Content-Type-Options"), "nosniff")
+
+    def test_legacy_inline_without_sandbox_stays_a_download(self):
+        # Callers that ask for inline without opting into the sandbox must never
+        # get executable markup served from the bridge origin.
+        handler = self._send("text/html", inline=True)
+        self.assertEqual(handler.header("Content-Disposition")[:11], "attachment;")
+        self.assertEqual(handler.header("Content-Type"), "application/octet-stream")
 
     def test_non_ascii_filename_uses_rfc5987_encoding(self):
         name = "Option A — compact dark 1440×950.png"
@@ -417,30 +455,129 @@ class TestAttachmentDisposition(unittest.TestCase):
 
 
 class TestAttachmentGetRoute(unittest.TestCase):
-    def test_inline_flag_and_configured_cap_reach_provider(self):
-        board = _AttachmentBoard()
-        handler = _Harness("/api/kanban/attachment?id=att1&inline=1", method="GET")
+    def _get(self, board, query: str = "id=att1"):
+        handler = _Harness(f"/api/kanban/attachment?{query}", method="GET")
         with mock.patch.object(runtime, "BOARD", board):
             handler.do_GET()
+        return handler
+
+    def test_inline_flag_and_configured_cap_reach_provider(self):
+        board = _AttachmentBoard()
+        handler = self._get(board, "id=att1&inline=1")
 
         self.assertEqual(handler.status, 200)
         self.assertTrue(handler.header("Content-Disposition").startswith("inline;"))
         self.assertEqual(board.calls, [("att1", runtime.MAX_ATTACHMENT_BYTES)])
 
-    def test_default_is_download(self):
-        board = _AttachmentBoard()
-        handler = _Harness("/api/kanban/attachment?id=att1", method="GET")
-        with mock.patch.object(runtime, "BOARD", board):
-            handler.do_GET()
+    def test_default_serves_native_types_inline(self):
+        for payload in (
+            (b"PNGDATA", "image/png", "pic.png"),
+            (b"%PDF-1.7", "application/pdf", "doc.pdf"),
+            (b"hello", "text/plain", "notes.txt"),
+            (b"hello", "text/plain; charset=utf-8", "notes.txt"),
+        ):
+            with self.subTest(content_type=payload[1]):
+                handler = self._get(_AttachmentBoard(payload))
+                self.assertEqual(handler.status, 200)
+                self.assertTrue(
+                    handler.header("Content-Disposition").startswith("inline;")
+                )
+                self.assertIn(payload[1], handler.header("Content-Type"))
+                self.assertEqual(handler.header("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(handler.header("Content-Security-Policy"), "")
+                self.assertEqual(handler.wfile.getvalue(), payload[0])
+
+    def test_default_serves_html_inline_with_sandbox_csp(self):
+        for content_type in ("text/html", "application/xhtml+xml", "image/svg+xml"):
+            with self.subTest(content_type=content_type):
+                board = _AttachmentBoard((b"<h1>demo</h1>", content_type, "demo.html"))
+                handler = self._get(board)
+
+                self.assertEqual(handler.status, 200)
+                self.assertTrue(
+                    handler.header("Content-Disposition").startswith("inline;")
+                )
+                self.assertEqual(handler.header("Content-Type"), content_type)
+                self.assertEqual(
+                    handler.header("Content-Security-Policy"),
+                    "sandbox allow-scripts allow-popups",
+                )
+                self.assertEqual(handler.header("X-Content-Type-Options"), "nosniff")
+
+    def test_default_serves_binary_preview_page(self):
+        board = _AttachmentBoard(
+            (b"\x00\x01\x02", "application/octet-stream", "archive.bin")
+        )
+        handler = self._get(board)
 
         self.assertEqual(handler.status, 200)
-        self.assertTrue(handler.header("Content-Disposition").startswith("attachment;"))
+        self.assertEqual(handler.header("Content-Type"), "text/html; charset=utf-8")
+        self.assertEqual(handler.header("Cache-Control"), "no-store")
+        self.assertEqual(handler.header("X-Content-Type-Options"), "nosniff")
+        self.assertNotIn("Content-Disposition", handler.response_headers)
+        body = handler.wfile.getvalue().decode("utf-8")
+        self.assertIn("archive.bin", body)
+        self.assertIn("application/octet-stream", body)
+        self.assertIn("download=1", body)
+        self.assertIn("No inline preview", body)
+
+    def test_default_serves_text_preview_page(self):
+        board = _AttachmentBoard((b'{"a": 1}', "application/json", "data.json"))
+        handler = self._get(board)
+
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(handler.header("Content-Type"), "text/html; charset=utf-8")
+        self.assertEqual(handler.header("Cache-Control"), "no-store")
+        body = handler.wfile.getvalue().decode("utf-8")
+        self.assertIn("data.json", body)
+        self.assertIn('<pre>{&quot;a&quot;: 1}</pre>', body)
+        self.assertIn("download=1", body)
+
+    def test_download_param_forces_attachment(self):
+        for payload in (
+            (b"%PDF-1.7", "application/pdf", "doc.pdf"),
+            (b"<h1>demo</h1>", "text/html", "demo.html"),
+            (b"\x00\x01", "application/octet-stream", "archive.bin"),
+        ):
+            with self.subTest(content_type=payload[1]):
+                handler = self._get(_AttachmentBoard(payload), "id=att1&download=1")
+
+                self.assertEqual(handler.status, 200)
+                self.assertTrue(
+                    handler.header("Content-Disposition").startswith("attachment;")
+                )
+                self.assertEqual(handler.wfile.getvalue(), payload[0])
+
+        html = self._get(
+            _AttachmentBoard((b"<h1>demo</h1>", "text/html", "demo.html")),
+            "id=att1&download=1",
+        )
+        self.assertEqual(html.header("Content-Type"), "application/octet-stream")
+        self.assertEqual(html.header("Content-Security-Policy"), "")
+
+    def test_inline_param_no_longer_forces_a_download(self):
+        board = _AttachmentBoard((b"%PDF-1.7", "application/pdf", "doc.pdf"))
+        handler = self._get(board, "id=att1&inline=1")
+
+        self.assertEqual(handler.status, 200)
+        self.assertTrue(handler.header("Content-Disposition").startswith("inline;"))
+        self.assertEqual(handler.header("Content-Type"), "application/pdf")
+
+    def test_missing_id_is_rejected(self):
+        handler = self._get(_AttachmentBoard(), "id=")
+        self.assertEqual(handler.status, 400)
+
+    def test_missing_attachment_returns_404(self):
+        class _EmptyBoard:
+            def attachment_bytes(self, attachment_id, max_bytes=None):
+                return None
+
+        handler = self._get(_EmptyBoard())
+        self.assertEqual(handler.status, 404)
 
     def test_positional_cap_fallback_when_keyword_is_unsupported(self):
         board = _PositionalAttachmentBoard()
-        handler = _Harness("/api/kanban/attachment?id=att1", method="GET")
-        with mock.patch.object(runtime, "BOARD", board):
-            handler.do_GET()
+        handler = self._get(board)
 
         self.assertEqual(handler.status, 200)
         self.assertEqual(board.args, ("att1", runtime.MAX_ATTACHMENT_BYTES))
