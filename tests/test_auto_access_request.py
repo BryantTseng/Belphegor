@@ -241,11 +241,31 @@ class RunnerAutoAccessRequestTests(unittest.TestCase):
             text="Done.\n\nSTATUS: DONE",
             repo_ctx=dict(REPO_CTX),
             granted=("gh",),
+            # Zero commits ahead isolates "no duplicate request" from the
+            # never-pushed DONE gate (covered in test_routing_run_integration).
+            commits_ahead=0,
         ).run()
 
         self.assertNotIn(approvals.ACCESS_REQUEST_HEAD, result.published)
         self.assertEqual(result.latest_report()["status"], "DONE")
         self.assertEqual(result.latest_report()["requested_access"], [])
+
+    def test_reason_follows_the_marker_line_not_the_intro_prose(self):
+        result = Harness(
+            text=(
+                "Intro prose that is not the reason.\n\n"
+                "ACCESS_REQUEST: gh\n"
+                "Push the branch and open the PR.\n\n"
+                "STATUS: NEEDS_INPUT"
+            ),
+            repo_ctx=dict(REPO_CTX),
+            commits_ahead=0,
+        ).run()
+
+        self.assertIn(approvals.ACCESS_REQUEST_HEAD, result.published)
+        self.assertEqual(
+            result.latest_report()["access_reason"], "Push the branch and open the PR."
+        )
 
     def test_existing_pr_suppresses_the_request(self):
         result = Harness(

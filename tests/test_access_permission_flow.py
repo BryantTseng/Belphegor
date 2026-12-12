@@ -385,5 +385,59 @@ class RunnerFenceWiringTests(unittest.TestCase):
         self.assertNotIn("GH_CONFIG_DIR", env)
 
 
+class AccessReasonTests(unittest.TestCase):
+    """The ACCESS_REQUEST "why" is real prose, never a diagram, table or marker."""
+
+    def _reason(self, reply: str) -> str:
+        marker = runner.ACCESS_REQUEST_RE.search(reply)
+        return runner._access_reason(reply, marker)
+
+    def test_fused_tldr_and_prose(self):
+        reply = "## TL;DR\nWe need gh to push the fix.\n\nSTATUS: NEEDS_INPUT"
+        self.assertEqual(runner._access_reason(reply), "We need gh to push the fix.")
+
+    def test_explicit_reason_after_the_marker_wins(self):
+        reply = (
+            "Intro prose that is not the reason.\n\n"
+            "ACCESS_REQUEST: gh\n"
+            "Push the branch and open the PR.\n\n"
+            "STATUS: NEEDS_INPUT"
+        )
+        self.assertEqual(self._reason(reply), "Push the branch and open the PR.")
+
+    def test_fenced_svg_around_the_reason_is_skipped(self):
+        reply = (
+            "ACCESS_REQUEST: gh\n\n"
+            "```svg\n<svg><rect/></svg>\n```\n\n"
+            "Need gh after the diagram.\n\n"
+            "STATUS: NEEDS_INPUT"
+        )
+        self.assertEqual(self._reason(reply), "Need gh after the diagram.")
+
+    def test_table_only_reply_has_no_reason(self):
+        reply = (
+            "ACCESS_REQUEST: gh\n\n"
+            "| a | b |\n| - | - |\n\n"
+            "STATUS: NEEDS_INPUT"
+        )
+        self.assertEqual(self._reason(reply), "")
+
+    def test_inline_reason_after_the_item_list(self):
+        reply = "ACCESS_REQUEST: gh — push the branch\n\nSTATUS: NEEDS_INPUT"
+        self.assertEqual(self._reason(reply), "push the branch")
+
+    def test_control_line_is_never_the_reason(self):
+        reply = "ACCESS_REQUEST: gh\n\nSTATUS: NEEDS_INPUT"
+        self.assertEqual(self._reason(reply), "")
+
+    def test_fenced_code_block_before_prose(self):
+        reply = "## TL;DR\n```python\ndef foo():\n    return 1\n```\nNeed gh to run it."
+        self.assertEqual(runner._access_reason(reply), "Need gh to run it.")
+
+    def test_fenced_only_reply_has_no_reason(self):
+        reply = "```\ndef foo():\n    return 1\n```\n\nSTATUS: NEEDS_INPUT"
+        self.assertEqual(runner._access_reason(reply), "")
+
+
 if __name__ == "__main__":
     unittest.main()

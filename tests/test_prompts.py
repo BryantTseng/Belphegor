@@ -75,8 +75,10 @@ class PromptRegistryTests(unittest.TestCase):
         for cmd in ("git push", "gh", "aws", "az", "deploy/credentialed"):
             self.assertIn(cmd, text)
         self.assertIn("STATUS: NEEDS_INPUT", text)
-        # The reason grammar is a single plain sentence after the marker line.
+        # The reason grammar is a single plain sentence after the marker line,
+        # and the bridge reads that line rather than the report paragraph.
         self.assertIn("exactly one plain sentence on the line after `ACCESS_REQUEST:`", text)
+        self.assertIn("the bridge reads that line, not the report paragraph", text)
         self.assertIn("never a table row, SVG/XML, code block, or image", text)
         # Unprivileged work stays allowed.
         self.assertIn(
@@ -106,21 +108,36 @@ class PromptRegistryTests(unittest.TestCase):
         self.assertIn("reason on the next line", text)
         self.assertIn("STATUS: NEEDS_INPUT", text)
         self.assertIn(
-            "Never list pushing the branch or opening the PR as a `CHECKLIST: Follow-ups` item",
+            "never list pushing, opening, or merging the PR as a `CHECKLIST: Follow-ups` item",
             text,
         )
-        self.assertIn("re-send any push/PR Follow-up item checked (`- [x]`)", text)
+        self.assertIn("The bridge owns the canonical `Merge PR #N` Follow-up", text)
         # A DONE run with unpushed commits is not finished: a merge/rebase must
-        # be pushed before reporting DONE.
+        # be pushed before reporting DONE, or the bridge keeps the card pending.
         self.assertIn("A merge or rebase is not done until it is pushed", text)
         self.assertIn("run `git push`", text)
         self.assertIn("gh pr view --json mergeable,mergeStateStatus", text)
-        self.assertIn("Never report `STATUS: DONE` with a local-only merge commit", text)
+        self.assertIn(
+            "The bridge keeps the card in **Need Action** while commits are unpushed or "
+            "tracked files are uncommitted",
+            text,
+        )
+        self.assertIn("push before reporting `STATUS: DONE`", text)
         # Existing completion contract is preserved.
         self.assertIn("Never merge, deploy, restart services, or configure secrets yourself", text)
         self.assertIn("PR_URL: <url>", text)
         self.assertIn("one `PR_URL: <url>` line per PR", text)
         self.assertEqual(unit.placeholders, ())
+
+    def test_checklist_reserves_the_merge_followup_for_the_bridge(self):
+        text = prompts.get_unit("system.checklist").default
+        self.assertIn("The bridge owns the canonical `Merge PR #N` Follow-up", text)
+        self.assertIn("never add pushing, opening, or merging the PR", text)
+        self.assertIn("an open `Follow-ups` item keeps the card in Need Action", text)
+        self.assertNotIn("merge the PR,", text)
+        # Reserved checklist names stay reserved.
+        self.assertIn("`Subagents & Tasks`", text)
+        self.assertIn("`Follow-ups`", text)
 
 
 class PromptRenderingTests(unittest.TestCase):
@@ -164,6 +181,9 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("out of scope", text)
         self.assertIn("risks", text)
         self.assertIn("acceptance criteria", text)
+        # A plan turn that edits tracked files is rejected, not approved.
+        self.assertIn("A plan turn that changes tracked files is rejected", text)
+        self.assertIn("write only the report", text)
 
     def test_report_prompt_makes_diagrams_first_class(self):
         text = prompts.get_unit("system.report").default
