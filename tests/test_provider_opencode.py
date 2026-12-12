@@ -511,6 +511,68 @@ class TestOpenCodeAgent(unittest.TestCase):
             self.assertIsNotNone(m)
             self.assertEqual(m.group(1), "ses_or_123")
 
+    def test_opencode_streaming_keeps_report_over_late_postscript(self):
+        from providers.opencode import OpenCodeAgent
+
+        report = (
+            "## Findings\n\n"
+            "Gathered 5 recommendations across the frontend and backend.\n\n"
+            "QUESTIONS:\n"
+            "1. Ship the first two now?\n"
+            "   - a) yes, ship them\n"
+            "   - b) wait for the full set\n"
+            "2. Adopt the caching change?\n"
+            "   - a) yes\n"
+            "   - b) no\n\n"
+            "STATUS: NEEDS_INPUT"
+        )
+        postscript = (
+            "Frontend child also returned nothing usable. The five recommendations "
+            "stand as given above.\n\nSTATUS: NEEDS_INPUT"
+        )
+        events = []
+        for chunk in (report, postscript):
+            events.append({"type": "step_start", "sessionID": "ses_or_post", "part": {"type": "step-start"}})
+            events.append(
+                {"type": "text", "sessionID": "ses_or_post", "part": {"type": "text", "text": chunk + "\n"}}
+            )
+        fake_cmd = [
+            sys.executable,
+            "-c",
+            "print(" + repr("\n".join(json.dumps(e) for e in events)) + ")",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = OpenCodeAgent(
+                opencode_bin=sys.executable,
+                model="openrouter/anthropic/claude-sonnet-4.6",
+                base_env={},
+            )
+            res = agent._run_streaming(
+                cmd=fake_cmd,
+                cwd=Path(tmp),
+                env={},
+                timeout=30,
+                procs=set(),
+                log_dir=Path(tmp),
+            )
+        self.assertFalse(res.is_error)
+        self.assertEqual(res.text, report)
+        self.assertNotEqual(res.text, postscript)
+
+    def test_status_line_re_matches_canonical_prefixes(self):
+        from providers.opencode import _STATUS_LINE_RE
+
+        for variant in (
+            "STATUS: DONE",
+            "**STATUS:** DONE",
+            "> STATUS: DONE",
+            "## STATUS: DONE",
+            "_STATUS:_ DONE",
+            "STATUS : DONE",
+        ):
+            self.assertIsNotNone(_STATUS_LINE_RE.search(variant), variant)
+        self.assertIsNone(_STATUS_LINE_RE.search("The run ended with STATUS: DONE after all."))
+
     def test_subagent_label_has_role_and_is_stable(self):
         from providers.opencode import _subagent_label
 
