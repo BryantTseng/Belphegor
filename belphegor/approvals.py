@@ -231,7 +231,7 @@ def apply_access_decisions(task: Task, comments: list[Comment], pending: list[st
     return notes
 
 
-APPROVAL_BASE = runtime.ENV.get("BELPHEGOR_APPROVAL_BASE") or runtime.ENV.get(
+APPROVAL_BASE = runtime.ENV.get(
     "BELPHEGOR_PUBLIC_URL", f"http://localhost:{runtime.PORT}"
 )
 

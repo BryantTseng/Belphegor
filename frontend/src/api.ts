@@ -5,6 +5,7 @@ import type {
   BoardData,
   BoardsResponse,
   CardComment,
+  CardDetail,
   CardLabel,
   CardResponse,
   DeleteCardResponse,
@@ -162,6 +163,28 @@ export function deleteBoardLabel(labelId: string): Promise<{ ok: boolean; delete
   return request<{ ok: boolean; deleted: string }>("/api/kanban/labels", {
     method: "POST",
     body: JSON.stringify({ action: "delete", label_id: labelId }),
+  });
+}
+
+/** Add a dependency: `blockerId` blocks `cardId`. */
+export function addCardLink(
+  cardId: string,
+  blockerId: string,
+): Promise<{ ok: boolean; card: CardDetail }> {
+  return request<{ ok: boolean; card: CardDetail }>("/api/kanban/links", {
+    method: "POST",
+    body: JSON.stringify({ card_id: cardId, blocker_id: blockerId, action: "add" }),
+  });
+}
+
+/** Remove a blocking link between two cards. */
+export function removeCardLink(
+  cardId: string,
+  blockerId: string,
+): Promise<{ ok: boolean; card: CardDetail }> {
+  return request<{ ok: boolean; card: CardDetail }>("/api/kanban/links", {
+    method: "POST",
+    body: JSON.stringify({ card_id: cardId, blocker_id: blockerId, action: "remove" }),
   });
 }
 

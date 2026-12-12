@@ -904,7 +904,11 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
             try:
                 data = json.loads(body.decode("utf-8") or "{}")
-                result = overview.create_board_workspace(str(data.get("name") or ""), data.get("git_url"))
+                result = overview.create_board_workspace(
+                    str(data.get("name") or ""),
+                    data.get("git_url"),
+                    str(data.get("mode") or "worktree"),
+                )
                 return self._send_json(200, {"ok": True, **result})
             except ValueError as e:
                 return self._send_json(400, {"error": str(e)})
@@ -1109,6 +1113,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/kanban/edit",
             "/api/kanban/labels",
             "/api/kanban/move",
+            "/api/kanban/links",
             "/api/kanban/audit",
             "/api/kanban/comments",
             "/api/kanban/interrupt",
@@ -1246,6 +1251,36 @@ class Handler(BaseHTTPRequestHandler):
                     if not card_id or not text:
                         raise ValueError("card_id and text are required")
                     result = kanban.comment(card_id, text)
+                elif path == "/api/kanban/links":
+                    card_id = data.get("card_id")
+                    blocker_id = data.get("blocker_id")
+                    action = data.get("action")
+                    if (
+                        not isinstance(card_id, str)
+                        or not card_id.strip()
+                        or not isinstance(blocker_id, str)
+                        or not blocker_id.strip()
+                        or not isinstance(action, str)
+                        or action.strip().lower() not in ("add", "remove")
+                    ):
+                        return self._send_json(400, {"error": "invalid request"})
+                    card_id = card_id.strip()
+                    blocker_id = blocker_id.strip()
+                    try:
+                        if action.strip().lower() == "add":
+                            result = kanban.add_link(card_id, blocker_id)
+                        else:
+                            result = kanban.remove_link(card_id, blocker_id)
+                    except ValueError as exc:
+                        message = str(exc)
+                        if message == "unknown card":
+                            return self._send_json(404, {"error": message})
+                        if message in ("cycle", "self link", "cross board"):
+                            return self._send_json(409, {"error": message})
+                        raise
+                    return self._send_json(
+                        200, {"ok": True, "card": result.get("card") or result}
+                    )
                 else:
                     # ``/api/kanban/interrupt`` and the legacy stop endpoint
                     # share one service call: text steers a fresh run, no text

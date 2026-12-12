@@ -225,7 +225,6 @@ class TestSettingsPageCoverage(unittest.TestCase):
             "Provider &amp; Models",
             "Board &amp; Workflow",
             "Paths &amp; Storage",
-            "Agent Limits",
             "Pricing &amp; Catalog",
             "Secrets",
             "Derived &amp; Setup",
@@ -238,7 +237,6 @@ class TestSettingsPageCoverage(unittest.TestCase):
         for key in (
             "BELPHEGOR_NOTIFY",
             "BELPHEGOR_REPOS",
-            "BELPHEGOR_MAX_TURNS",
             "BELPHEGOR_MODEL_PRICING",
             "BELPHEGOR_REQUIRE_INTAKE",
             "BELPHEGOR_MAX_ATTACHMENT_MB",
@@ -272,11 +270,11 @@ class TestSettingsPageCoverage(unittest.TestCase):
         ]
         self.assertNotIn("name=", board_card)
         self.assertNotIn("form-grid", board_card)
-        self.assertEqual(board_card.count('class="ro-row"'), 8)
+        self.assertEqual(board_card.count('class="ro-row"'), 7)
         # An empty schema default must render explicit text, never a blank box.
         self.assertIn('data-default=""', html)
         self.assertIn("(empty)", html)
-        self.assertEqual(board_card.count("(empty)"), 1)
+        self.assertEqual(board_card.count("(empty)"), 0)
         # Hint text differentiates TOML-backed groups from the derived group.
         self.assertIn(
             "Derived at runtime; edit the config file above and restart the bridge"
@@ -293,7 +291,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
 
     def test_secrets_are_status_only(self):
         html = console.render("settings")
-        self.assertIn('id="secret-OPENROUTER_API_KEY"', html)
+        self.assertIn('id="secret-WEBHOOK_SECRET"', html)
         self.assertIn('id="secret-OPENCODE_CONFIG_CONTENT"', html)
         self.assertIn("OpenCode Config JSON (may contain secrets)", html)
         self.assertIn('class="secret-badge"', html)
@@ -301,7 +299,6 @@ class TestSettingsPageCoverage(unittest.TestCase):
             "Edit the config file above and restart the bridge to change one.",
             html,
         )
-        self.assertNotIn('name="OPENROUTER_API_KEY"', html)
         self.assertNotIn('name="OPENCODE_CONFIG_CONTENT"', html)
         self.assertNotIn('name="WEBHOOK_SECRET"', html)
 

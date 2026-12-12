@@ -16,8 +16,6 @@ config_version = 1
 [runtime]
 # 'opencode' or 'claude'.
 agent_provider = "opencode"
-# Board backend: "builtin" is the bundled in-process SQLite board.
-board_provider = "builtin"
 # Maximum number of task directories running at once (1-16).
 max_concurrent = 2
 # Per-run wall-clock timeout (30-86400 seconds).
@@ -64,8 +62,6 @@ opencode_config = ""
 trigger_label = "ai"
 # Author name used for bot comments.
 bot_username = "belphegor"
-# Prefix used on bot comments.
-bot_marker = ""
 # Cards here stay parked until moved out.
 backlog_bucket = "backlog"
 # Cards wait here while every run slot (max_concurrent) is busy.
@@ -106,10 +102,6 @@ board_db = "~/.local/share/belphegor/board/board.sqlite3"
 # Directory for files attached to built-in board cards.
 board_attachments = "~/.local/share/belphegor/board/attachments"
 
-[containers]
-# Maximum agent turns per Claude Code run (1-10000).
-max_turns = 100
-
 [pricing]
 # Catalog refresh timeout when the Settings page loads (1-60s).
 catalog_timeout = 10.0
@@ -122,15 +114,10 @@ model_pricing = ""
 
 [secrets]
 # Values here are private. Leave a value empty to disable it.
-# Signs report/approval links and verifies inbound webhooks.
+# Signs report, approval, and setup links.
 webhook_secret = ""
-openrouter_api_key = ""
 # Inline JSON merged into opencode's headless config (may contain API keys).
 opencode_config_content = ""
-teams_webhook_url = ""
-bot_token = ""
-bot_password = ""
-vikunja_token = ""
 
 # [extra]
 # Unknown legacy keys are preserved here under their original names, for

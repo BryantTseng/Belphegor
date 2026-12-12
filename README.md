@@ -34,7 +34,6 @@ Edit **`~/.config/belphegor/config.toml`** — the only configuration file. Secr
 config_version = 1
 [runtime]
 agent_provider = "opencode"     # "opencode" or "claude"
-board_provider = "builtin"      # built-in SQLite board
 max_concurrent = 2
 run_timeout = 3600
 port = 8787
@@ -79,7 +78,9 @@ The pipeline has exactly seven columns:
 | **Doing** | Implementation run in progress, with periodic progress comments. |
 | **Done** | Closed and user-only; the bridge never moves a card here. |
 
-Applying the configured **trigger label** (`[board] trigger_label`, default `ai`) to an open card outside **Backlog** starts the pipeline. Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and bundled CLI preserve it, and comments resume the same session.
+Applying the configured **trigger label** (`[board] trigger_label`, default `ai`) to an open card outside **Backlog** starts the pipeline. A card can also wait on dependencies: link one card as **blocked by** another in its drawer's **Details** tab, and it stays in **To-Do** until every blocker reaches **Done**, then starts automatically. A pending user comment (or a requested audit) still runs a blocked card.
+
+Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and bundled CLI preserve it, and comments resume the same session.
 
 Plan-first runs end in **Need Action** with numbered questions. Answer them on the card or use the Q&A **Do it** button. Implementation unlocks only on an explicit approval comment: `do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`. Bare replies such as `ok`, `yes`, `sounds good`, `ship it`, or `approved` are answers, not approval; the gate reads only the latest genuine user comment.
 
@@ -130,7 +131,7 @@ Authenticate `claude` on the host (`claude` on PATH, or `~/.local/bin/claude`, o
 agent_provider = "claude"
 ```
 
-`/health` should then report `"agent": "claude"`. `[containers] max_turns` caps agent turns per run (default 100).
+`/health` should then report `"agent": "claude"`.
 
 ## Skills
 
@@ -226,7 +227,7 @@ The Python suite is offline-safe: no network or live board service is required. 
 
 ## Adding providers
 
-- **Board:** implement `providers/<board>.py` against `BoardProvider`, register it in `providers/__init__.py`, set `[runtime] board_provider`, and restart.
+- **Board:** the bundled SQLite board (`providers/sqlite.py`) is the only backend; a new one would implement `providers/<board>.py` against `BoardProvider` and be wired in `providers/__init__.py`.
 - **Agent:** implement `providers/<agent>.py` against `AgentProvider`, register it in `providers/__init__.py`, set `[runtime] agent_provider`, and restart.
 
 ## Troubleshooting

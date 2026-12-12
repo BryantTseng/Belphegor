@@ -120,7 +120,6 @@ class TestSchemaMapping(unittest.TestCase):
         for key in (
             "BELPHEGOR_ENV_FILE",
             "BELPHEGOR_CONFIG_FILE",
-            "BELPHEGOR_APPROVAL_BASE",
         ):
             with self.subTest(key=key):
                 self.assertIsNone(schema.toml_section_for(key))
@@ -178,8 +177,12 @@ class TestSchemaMapping(unittest.TestCase):
                 self.assertEqual(schema.env_key_for_toml("secrets", key), secret.key)
 
     def test_overrides_and_mechanical_mapping(self):
-        self.assertEqual(schema.toml_section_for("OPENROUTER_API_KEY"), "secrets")
-        self.assertEqual(schema.toml_key_for("OPENROUTER_API_KEY"), "openrouter_api_key")
+        self.assertEqual(schema.toml_section_for("OPENCODE_CONFIG_CONTENT"), "secrets")
+        self.assertEqual(
+            schema.toml_key_for("OPENCODE_CONFIG_CONTENT"), "opencode_config_content"
+        )
+        # Tools are declared as [tools.<name>] tables, not via a settings key.
+        self.assertIsNone(schema.toml_section_for("BELPHEGOR_TOOLS"))
         # The retired on/off switch is no longer a setting. Split so the
         # repository-wide "no such token" grep stays clean.
         retired = "BELPHEGOR_" + "SKILLS"
@@ -229,7 +232,7 @@ class TestFlattenRender(unittest.TestCase):
                 "catalog_timeout": 10.5,
                 "model_pricing": '{"m": [1, 2]}',
             },
-            "secrets": {"openrouter_api_key": "sk-secret"},
+            "secrets": {"opencode_config_content": '{"token":"x"}'},
             "extra": {"LEGACY_KEY": "legacy value", "QUOTED.KEY": "x"},
         }
 
@@ -252,7 +255,7 @@ class TestFlattenRender(unittest.TestCase):
         self.assertEqual(flat["BELPHEGOR_OPENCODE_MODEL"], "a,b")
         self.assertEqual(flat["BELPHEGOR_MODEL_CATALOG_TIMEOUT"], "10.5")
         self.assertEqual(flat["BELPHEGOR_MODEL_PRICING"], '{"m": [1, 2]}')
-        self.assertEqual(flat["OPENROUTER_API_KEY"], "sk-secret")
+        self.assertEqual(flat["OPENCODE_CONFIG_CONTENT"], '{"token":"x"}')
         self.assertEqual(flat["LEGACY_KEY"], "legacy value")
         self.assertEqual(flat["QUOTED.KEY"], "x")
 
@@ -537,7 +540,7 @@ class TestUpdateConfig(unittest.TestCase):
                 "BELPHEGOR_REQUIRE_INTAKE=yes\n"
                 "BELPHEGOR_PUBLIC_URL=http://legacy:8787\n"
                 "PLANKA_API_KEY=legacy-planka-secret\n"
-                "OPENROUTER_API_KEY=sk-legacy-secret\n"
+                "OPENCODE_CONFIG_CONTENT={\"token\":\"legacy\"}\n"
                 "LEGACY_UNKNOWN=legacy value\n",
                 encoding="utf-8",
             )
@@ -556,7 +559,7 @@ class TestUpdateConfig(unittest.TestCase):
         self.assertIs(parsed["runtime"]["require_intake"], True)
         self.assertEqual(parsed["runtime"]["public_url"], "http://legacy:8787")
         self.assertEqual(
-            parsed["secrets"]["openrouter_api_key"], "sk-legacy-secret"
+            parsed["secrets"]["opencode_config_content"], '{"token":"legacy"}'
         )
         # Retired Planka keys are dropped entirely: not written to [secrets]
         # (the schema no longer declares them) and never leaked to plaintext
@@ -588,7 +591,7 @@ class TestUpdateConfig(unittest.TestCase):
     def test_rejects_secret_derived_and_unknown(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.toml"
-            for key in ("OPENROUTER_API_KEY", "BELPHEGOR_ENV_FILE", "BELPHEGOR_APPROVAL_BASE", "NOPE"):
+            for key in ("WEBHOOK_SECRET", "BELPHEGOR_ENV_FILE", "NOPE"):
                 with self.subTest(key=key):
                     with self.assertRaises(ValueError):
                         config.update_config(path, {key: "x"})
@@ -596,7 +599,7 @@ class TestUpdateConfig(unittest.TestCase):
 
             path.write_text("[runtime]\nmax_concurrent = 2\n", encoding="utf-8")
             original = path.read_text(encoding="utf-8")
-            for key in ("OPENROUTER_API_KEY", "BELPHEGOR_ENV_FILE", "BELPHEGOR_APPROVAL_BASE", "NOPE"):
+            for key in ("WEBHOOK_SECRET", "BELPHEGOR_ENV_FILE", "NOPE"):
                 with self.subTest(key=key):
                     with self.assertRaises(ValueError):
                         config.update_config(path, {key: "x"})
@@ -643,27 +646,22 @@ class TestUpdateConfig(unittest.TestCase):
                 encoding="utf-8",
             )
             original = path.read_text(encoding="utf-8")
+            secret = '{"token":"config-secret"}'
             with self.assertRaises(ValueError):
-                config.update_config(path, {"OPENROUTER_API_KEY": "api-key-value"})
+                config.update_config(path, {"OPENCODE_CONFIG_CONTENT": secret})
             self.assertEqual(path.read_text(encoding="utf-8"), original)
 
             updated = config.update_config(
                 path,
-                {
-                    "OPENROUTER_API_KEY": "api-key-value",
-                    "TEAMS_WEBHOOK_URL": "https://example.invalid/hook",
-                },
+                {"OPENCODE_CONFIG_CONTENT": secret},
                 allow_secret=True,
             )
             text = path.read_text(encoding="utf-8")
             parsed = tomllib.loads(text)
             file_mode = mode_of(path)
 
-        self.assertEqual(updated["OPENROUTER_API_KEY"], "api-key-value")
-        self.assertEqual(parsed["secrets"]["openrouter_api_key"], "api-key-value")
-        self.assertEqual(
-            parsed["secrets"]["teams_webhook_url"], "https://example.invalid/hook"
-        )
+        self.assertEqual(updated["OPENCODE_CONFIG_CONTENT"], secret)
+        self.assertEqual(parsed["secrets"]["opencode_config_content"], secret)
         self.assertIn("# head comment", text)
         self.assertIn("# existing secret comment", text)
         self.assertIn("# inline note", text)
@@ -675,10 +673,14 @@ class TestUpdateConfig(unittest.TestCase):
             path = Path(tmp) / "config.toml"
             path.write_text("[runtime]\nmax_concurrent = 2\n", encoding="utf-8")
             config.update_config(
-                path, {"OPENROUTER_API_KEY": "api-key-value"}, allow_secret=True
+                path,
+                {"OPENCODE_CONFIG_CONTENT": '{"token":"config-secret"}'},
+                allow_secret=True,
             )
             parsed = tomllib.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(parsed["secrets"]["openrouter_api_key"], "api-key-value")
+        self.assertEqual(
+            parsed["secrets"]["opencode_config_content"], '{"token":"config-secret"}'
+        )
 
     def test_create_if_missing_false(self):
         with tempfile.TemporaryDirectory() as tmp:

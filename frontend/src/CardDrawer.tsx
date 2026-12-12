@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getActivity, getCard, getReportSummary, queryKeys, submitAccess, submitReport } from "./api";
+import {
+  addCardLink,
+  getActivity,
+  getCard,
+  getReportSummary,
+  queryKeys,
+  removeCardLink,
+  submitAccess,
+  submitReport,
+} from "./api";
 import type { InterruptRunResponse } from "./api";
 import type {
   ActiveRun,
@@ -121,6 +130,8 @@ interface Props {
   cardId: string;
   boardId: string | null;
   columns: BoardColumn[];
+  /** Board cards, for the dependency picker in Details. */
+  cards: Card[];
   /** Board label catalog for the label editor in Details. */
   labels: CardLabel[];
   onLabelChange: (
@@ -170,6 +181,7 @@ export function CardDrawer({
   cardId,
   boardId,
   columns,
+  cards,
   labels,
   onLabelChange,
   labelPending,
@@ -383,6 +395,17 @@ export function CardDrawer({
     void queryClient.invalidateQueries({ queryKey: queryKeys.card(cardId) });
     void queryClient.invalidateQueries({ queryKey: ["kanban", "board"] });
   };
+
+  // Add/remove a dependency link, then refresh this card and its board tiles.
+  const handleCardLink = useCallback(
+    async (targetId: string, blockerId: string, action: "add" | "remove") => {
+      if (action === "add") await addCardLink(targetId, blockerId);
+      else await removeCardLink(targetId, blockerId);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.card(targetId) });
+      void queryClient.invalidateQueries({ queryKey: ["kanban", "board"] });
+    },
+    [queryClient],
+  );
 
   // Approve/deny access or resume a plan straight from a comment link.
   const handleApprovalLink = async (link: ApprovalLink) => {
@@ -708,6 +731,7 @@ export function CardDrawer({
                   key={card.id}
                   card={card}
                   status={status}
+                  cards={cards}
                   labels={labels}
                   onLabelChange={onLabelChange}
                   labelPending={labelPending}
@@ -716,6 +740,7 @@ export function CardDrawer({
                   triggerLabel={triggerLabel}
                   onEdit={onEdit}
                   editPending={editPending}
+                  onLinkChange={handleCardLink}
                   onUpload={onUpload}
                   uploadPending={uploadPending}
                   onAudit={onAudit}
@@ -1002,6 +1027,7 @@ function DirtyDetail({ workspace }: { workspace: Workspace }) {
 function DetailsTab({
   card,
   status,
+  cards,
   labels,
   onLabelChange,
   labelPending,
@@ -1010,6 +1036,7 @@ function DetailsTab({
   triggerLabel,
   onEdit,
   editPending,
+  onLinkChange,
   onUpload,
   uploadPending,
   onAudit,
@@ -1018,6 +1045,7 @@ function DetailsTab({
 }: {
   card: CardDetail;
   status: CardStatus;
+  cards: Card[];
   labels: CardLabel[];
   onLabelChange: (
     cardId: string,
@@ -1037,6 +1065,11 @@ function DetailsTab({
     patch: { title?: string; description?: string },
   ) => Promise<unknown>;
   editPending: boolean;
+  onLinkChange: (
+    cardId: string,
+    blockerId: string,
+    action: "add" | "remove",
+  ) => Promise<unknown>;
   onUpload: (cardId: string, file: File) => Promise<UploadResponse>;
   uploadPending: boolean;
   onAudit: (cardId: string) => Promise<unknown>;
@@ -1048,6 +1081,8 @@ function DetailsTab({
   const [editError, setEditError] = useState<string | null>(null);
   const [labelDraft, setLabelDraft] = useState("");
   const [labelError, setLabelError] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [linkPending, setLinkPending] = useState(false);
   const [editingLabel, setEditingLabel] = useState<CardLabel | null>(null);
   const {
     textareaRef,
@@ -1078,6 +1113,7 @@ function DetailsTab({
     setEditError(null);
     setLabelDraft("");
     setLabelError(null);
+    setLinkError(null);
     setEditingLabel(null);
   }, [card.id]);
 
@@ -1109,6 +1145,22 @@ function DetailsTab({
       await onLabelChange(card.id, action, title, color);
     } catch (error) {
       setLabelError(error instanceof Error ? error.message : "Could not update labels");
+    }
+  };
+
+  const updateDependency = async (
+    blockerId: string,
+    action: "add" | "remove",
+  ) => {
+    if (!blockerId || linkPending) return;
+    setLinkPending(true);
+    setLinkError(null);
+    try {
+      await onLinkChange(card.id, blockerId, action);
+    } catch (error) {
+      setLinkError(error instanceof Error ? error.message : "Could not update dependencies");
+    } finally {
+      setLinkPending(false);
     }
   };
 
@@ -1148,6 +1200,19 @@ function DetailsTab({
 
   const description = card.description ?? "";
   const hasDescription = description.trim().length > 0;
+  const blockedBy = card.blocked_by ?? [];
+  const blocks = card.blocks ?? [];
+  const openBlockers = blockedBy.filter((link) => !link.done).length;
+  // Candidates for "add blocker": never this card, never an existing link.
+  const linkedIds = new Set(
+    [card.id, ...blockedBy.map((link) => link.id), ...blocks.map((link) => link.id)],
+  );
+  const linkOptions = [
+    { id: "", label: "Add a blocker…" },
+    ...cards
+      .filter((item) => !linkedIds.has(item.id))
+      .map((item) => ({ id: item.id, label: item.title, title: item.list_name })),
+  ];
 
   return (
     <div className="kb-details">
@@ -1336,6 +1401,72 @@ function DetailsTab({
             {labelError}
           </p>
         ) : null}
+      </section>
+
+      <section>
+        <h3>Dependencies</h3>
+        <div className="kb-deps">
+          <div className="kb-deps-group">
+            <span className="kb-fact-label">
+              Blocked by{openBlockers > 0 ? ` · ${openBlockers} open` : ""}
+            </span>
+            {blockedBy.length > 0 ? (
+              <ul className="kb-deps-list">
+                {blockedBy.map((link) => (
+                  <li key={link.id} className={`kb-dep${link.done ? " kb-dep-done" : ""}`}>
+                    <span className="kb-dep-title" title={link.title}>
+                      {link.title}
+                    </span>
+                    <span className="kb-dep-list">{link.list_name}</span>
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-ghost kb-btn-sm"
+                      aria-label={`Remove blocker ${link.title}`}
+                      title="Remove this blocker"
+                      disabled={linkPending}
+                      onClick={() => void updateDependency(link.id, "remove")}
+                    >
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="kb-muted">Nothing is blocking this card.</p>
+            )}
+            <SelectMenu
+              className="kb-dep-picker"
+              value=""
+              options={linkOptions}
+              disabled={linkPending || linkOptions.length <= 1}
+              onChange={(id) => void updateDependency(id, "add")}
+              ariaLabel="Add a blocker"
+              title="Add a card that blocks this one"
+            />
+          </div>
+          <div className="kb-deps-group">
+            <span className="kb-fact-label">Blocks</span>
+            {blocks.length > 0 ? (
+              <ul className="kb-deps-list">
+                {blocks.map((link) => (
+                  <li key={link.id} className={`kb-dep${link.done ? " kb-dep-done" : ""}`}>
+                    <span className="kb-dep-title" title={link.title}>
+                      {link.title}
+                    </span>
+                    <span className="kb-dep-list">{link.list_name}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="kb-muted">This card is not blocking anything.</p>
+            )}
+          </div>
+          {linkError ? (
+            <p className="kb-error" role="alert">
+              {linkError}
+            </p>
+          ) : null}
+        </div>
       </section>
 
       <section className="kb-facts">

@@ -18,19 +18,17 @@ from providers.opencode import OpenCodeAgent
 
 
 class TestProviderLoadingAndRegistry(unittest.TestCase):
-    def test_load_builtin_board_and_reject_planka_alias(self):
+    def test_load_board_provider_returns_builtin_sqlite_board(self):
         with tempfile.TemporaryDirectory() as tmp:
             board = load_board_provider(
-                "builtin",
                 {
                     "BELPHEGOR_BOARD_DB": os.path.join(tmp, "board.sqlite3"),
                     "BELPHEGOR_BOARD_ATTACHMENTS": os.path.join(tmp, "attachments"),
-                },
+                }
             )
             self.assertIsInstance(board, BoardProvider)
+            self.assertEqual(type(board).__module__, "providers.sqlite")
             board.close()
-            with self.assertRaises(ValueError):
-                load_board_provider("planka", {})
 
     def test_load_claude_and_opencode_providers(self):
         claude = load_agent_provider("claude", {})

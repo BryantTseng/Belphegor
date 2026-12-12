@@ -158,6 +158,8 @@ export function CardTileView({
   const description = cardDescriptionText(card.description);
   const attachmentCount = cardAttachmentCount(card.description);
   const sessionTail = card.session_id ? card.session_id.slice(-8) : null;
+  const openBlockers = (card.blocked_by ?? []).filter((link) => !link.done);
+  const firstBlocker = openBlockers[0] ?? null;
   // The drag overlay always shows the full card; only real tiles collapse.
   const collapsed = !overlay && Boolean(collapsedProp);
 
@@ -326,6 +328,19 @@ export function CardTileView({
           ) : null}
 
           <div className="kb-card-foot">
+            {firstBlocker ? (
+              <span
+                className="kb-card-meta kb-card-blocked"
+                aria-label={`Blocked by ${firstBlocker.title}${
+                  openBlockers.length > 1 ? ` (+${openBlockers.length - 1} more)` : ""
+                }`}
+                title={`Blocked by ${firstBlocker.title}${
+                  openBlockers.length > 1 ? ` (+${openBlockers.length - 1} more)` : ""
+                }`}
+              >
+                ⛔ {openBlockers.length}
+              </span>
+            ) : null}
             {attachmentCount > 0 ? (
               <span
                 className="kb-card-meta"

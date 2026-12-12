@@ -86,7 +86,6 @@ from belphegor.web.server import Handler
 from belphegor.runtime import (
     AGENT_NAME,
     BIND,
-    BOARD_NAME,
     BUCKET_BACKLOG,
     BUCKET_DOING,
     BUCKET_NEEDS_ACTION,

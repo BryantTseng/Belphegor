@@ -45,7 +45,6 @@ SETTINGS_GROUPS: tuple[tuple[str, str, str], ...] = (
     ("models", "Provider & Models", "Agent providers and model fallback stacks."),
     ("board", "Board & Workflow", "Board integration, labels, and workflow buckets."),
     ("paths", "Paths & Storage", "Workspace, task, state, and repository locations."),
-    ("containers", "Agent Limits", "Per-run agent turn limits."),
     ("pricing", "Pricing & Catalog", "Model catalog refresh and pricing overrides."),
     ("secrets", "Secrets", "Secret values are never displayed; edit them in config.toml."),
     ("derived", "Derived & Setup", "Values derived from the config or setup wizard."),
@@ -58,11 +57,6 @@ SETTINGS: tuple[Setting, ...] = (
         "BELPHEGOR_AGENT_PROVIDER", "Agent Provider", "runtime", "select",
         default="opencode", choices=("opencode", "claude"),
         help="Headless agent runtime used to run cards.",
-    ),
-    Setting(
-        "BELPHEGOR_BOARD_PROVIDER", "Board Provider", "runtime", "select",
-        default="builtin", choices=("builtin",),
-        help="Board backend. 'builtin' is the bundled in-process SQLite board.",
     ),
     Setting(
         "BELPHEGOR_MAX_CONCURRENT", "Max Concurrent Runs", "runtime", "int",
@@ -181,11 +175,6 @@ SETTINGS: tuple[Setting, ...] = (
         help="Author name used for bot comments; edit config.toml and restart.",
     ),
     Setting(
-        "BOT_MARKER", "Bot Marker", "board", "text",
-        default="", read_only=True,
-        help="Prefix used on bot comments; edit config.toml and restart.",
-    ),
-    Setting(
         "BELPHEGOR_BACKLOG_BUCKET", "Backlog Column", "board", "text",
         default="backlog", read_only=True,
         help="Cards here stay parked; edit config.toml and restart.",
@@ -255,13 +244,6 @@ SETTINGS: tuple[Setting, ...] = (
         help="Directory for files attached to built-in board cards.",
     ),
 
-    # --- Agent Limits ----------------------------------------------------
-    Setting(
-        "BELPHEGOR_MAX_TURNS", "Max Agent Turns", "containers", "int",
-        default="100", minimum=1, maximum=10000,
-        help="Maximum agent turns per Claude Code run (1-10000).",
-    ),
-
     # --- Pricing & Catalog ----------------------------------------------
     Setting(
         "BELPHEGOR_MODEL_CATALOG_TIMEOUT", "Model Catalog Timeout (seconds)", "pricing", "float",
@@ -288,19 +270,14 @@ SETTINGS: tuple[Setting, ...] = (
     # --- Secrets (status only; never read/displayed) --------------------
     Setting(
         "WEBHOOK_SECRET", "Signing Secret", "secrets", "text", secret=True,
-        help="Signs report/approval links and verifies inbound webhooks.",
+        help="Signs report, approval, and setup links.",
     ),
-    Setting("OPENROUTER_API_KEY", "OpenRouter API Key", "secrets", "text", secret=True),
     Setting(
         "OPENCODE_CONFIG_CONTENT", "OpenCode Config JSON (may contain secrets)",
         "secrets", "json", secret=True,
         help="Inline JSON merged into opencode's headless config; may contain "
         "provider API keys, so it is status-only here.",
     ),
-    Setting("TEAMS_WEBHOOK_URL", "Teams Webhook URL", "secrets", "text", secret=True),
-    Setting("BOT_TOKEN", "Bot Token", "secrets", "text", secret=True),
-    Setting("BOT_PASSWORD", "Bot Password", "secrets", "text", secret=True),
-    Setting("VIKUNJA_TOKEN", "Vikunja Token", "secrets", "text", secret=True),
 
     # --- Derived & Setup (read-only) ------------------------------------
     Setting(
@@ -317,11 +294,6 @@ SETTINGS: tuple[Setting, ...] = (
         "BELPHEGOR_ENV_FILE", "Env Fallback File", "derived", "path",
         default="~/.config/belphegor/env", read_only=True,
         help="KEY=VALUE fallback; only read when config.toml is absent.",
-    ),
-    Setting(
-        "BELPHEGOR_APPROVAL_BASE", "Approval Base URL", "derived", "url",
-        default="", read_only=True,
-        help="Optional base URL used for access/approval links.",
     ),
 )
 
@@ -359,7 +331,6 @@ TOML_KEY_OVERRIDES: dict[str, tuple[str, str]] = {
     "BELPHEGOR_PUBLIC_URL": ("runtime", "public_url"),
     "BELPHEGOR_BIND": ("runtime", "bind"),
     "BELPHEGOR_AGENT_PROVIDER": ("runtime", "agent_provider"),
-    "BELPHEGOR_BOARD_PROVIDER": ("runtime", "board_provider"),
     "BELPHEGOR_OPENCODE_MODEL": ("models", "opencode"),
     "BELPHEGOR_CLAUDE_MODEL": ("models", "claude"),
     "BELPHEGOR_WORKER_MODEL": ("models", "worker"),
