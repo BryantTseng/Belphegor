@@ -1241,7 +1241,7 @@ class BuiltinBoard(BoardProvider):
             "SELECT id, title, color FROM labels WHERE id = ?", (lid,)
         ).fetchone()
         if row is None:
-            raise KeyError(lid)
+            raise KeyError(f"label {lid} not found")
         return {
             "id": str(row["id"]),
             "title": str(row["title"] or ""),
@@ -1258,7 +1258,7 @@ class BuiltinBoard(BoardProvider):
                 "SELECT board_id, title FROM labels WHERE id = ?", (lid,)
             ).fetchone()
             if row is None:
-                raise KeyError(lid)
+                raise KeyError(f"label {lid} not found")
             if title is not None:
                 new_title = str(title).strip()
                 # Case-only renames are legal; any other collision would hit
@@ -1292,7 +1292,7 @@ class BuiltinBoard(BoardProvider):
                 "SELECT 1 FROM labels WHERE id = ?", (lid,)
             ).fetchone()
             if exists is None:
-                raise KeyError(lid)
+                raise KeyError(f"label {lid} not found")
             # The schema cascades, but detaching explicitly mirrors the purge
             # helper and keeps the intent obvious.
             conn.execute("DELETE FROM card_labels WHERE label_id = ?", (lid,))

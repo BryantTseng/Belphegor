@@ -734,8 +734,10 @@ def _label_id(raw: Any) -> str:
 
 def _label_color(raw: Any) -> str:
     color = str(raw or "").strip()
-    # #rgb / #rrggbb / #rrggbbaa or bare hex, stored verbatim like add_label.
-    if len(color) > 32 or not re.fullmatch(r"[#0-9a-fA-F]*", color):
+    # Optional '#' + 3/4/6/8 hex digits, or empty to clear the color.
+    if not re.fullmatch(
+        r"(?:#?[0-9a-fA-F]{3,4}|#?[0-9a-fA-F]{6}|#?[0-9a-fA-F]{8})?", color
+    ):
         raise ValueError("invalid label color")
     return color
 
@@ -752,9 +754,17 @@ def _guard_label_title(title: str) -> None:
         raise ValueError("bridge-managed labels cannot be edited from the board")
 
 
+def _label_call(method: str, *args: Any, **kwargs: Any) -> Any:
+    """Call a label method, reporting a provider without one as a 400."""
+    try:
+        return _require(method)(*args, **kwargs)
+    except NotImplementedError:
+        raise ValueError("board provider does not support editing labels") from None
+
+
 def label(label_id: str) -> dict[str, Any]:
     """Return one board-level label."""
-    return _require("label")(_label_id(label_id))
+    return _label_call("label", _label_id(label_id))
 
 
 def edit_label(
@@ -762,7 +772,7 @@ def edit_label(
 ) -> dict[str, Any]:
     """Rename and/or recolor a board-level label."""
     lid = _label_id(label_id)
-    current = _require("label")(lid)
+    current = _label_call("label", lid)
     fields: dict[str, str] = {}
     if title is not None:
         fields["title"] = _label_title(title)
@@ -774,7 +784,7 @@ def edit_label(
     # A rename must not mint a bridge-managed name the bridge would trust later.
     if "title" in fields:
         _guard_label_title(fields["title"])
-    updated = _require("edit_label")(lid, **fields)
+    updated = _label_call("edit_label", lid, **fields)
     invalidate()
     return updated
 
@@ -782,9 +792,9 @@ def edit_label(
 def delete_label(label_id: str) -> dict[str, Any]:
     """Delete a board-level label and detach it from every card."""
     lid = _label_id(label_id)
-    current = _require("label")(lid)
+    current = _label_call("label", lid)
     _guard_label_title(str((current or {}).get("title") or ""))
-    _require("delete_label")(lid)
+    _label_call("delete_label", lid)
     invalidate()
     return {"id": lid, "deleted": True}
 

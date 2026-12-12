@@ -1303,6 +1303,7 @@ function DetailsTab({
             </div>
             {editingLabel ? (
               <LabelEditor
+                key={editingLabel.id}
                 label={editingLabel}
                 pending={labelPending || busy}
                 onSave={onLabelSave}

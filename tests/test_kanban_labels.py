@@ -175,6 +175,8 @@ class KanbanLabelTest(unittest.TestCase):
             {"action": "edit", "label_id": label_id, "title": "   "},
             {"action": "edit", "label_id": label_id, "title": "x" * 129},
             {"action": "edit", "label_id": label_id, "color": "red"},
+            {"action": "edit", "label_id": label_id, "color": "12345"},
+            {"action": "edit", "label_id": label_id, "color": "#"},
             {"action": "edit", "label_id": label_id, "color": 12},
             {"action": "edit", "label_id": label_id, "title": 12},
             {"action": "edit", "title": "x"},
@@ -220,6 +222,32 @@ class KanbanLabelTest(unittest.TestCase):
         label_id = self._make_label("bug")
         with self.assertRaisesRegex(ValueError, "bridge-managed"):
             kanban.edit_label(label_id, title="audited")
+        self.assertEqual(self.board.label(label_id)["title"], "bug")
+
+    def test_clearing_the_color_keeps_the_label_on_the_card(self) -> None:
+        label_id = self._make_label("bug", "#ff0000")
+        handler = _labels_request(
+            {"action": "edit", "label_id": label_id, "color": ""}
+        )
+        handler.do_POST()
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(handler.json_body()["label"]["color"], "")
+        self.assertEqual(self.board.label(label_id)["color"], "")
+
+        snapshot = self.board.board_snapshot(self.general["id"])
+        labels = next(c for c in snapshot["cards"] if c["id"] == self.card["id"])[
+            "labels"
+        ]
+        self.assertEqual([label["title"] for label in labels], ["bug"])
+
+    def test_renaming_a_label_to_the_trigger_title_is_400(self) -> None:
+        label_id = self._make_label("bug")
+        handler = _labels_request(
+            {"action": "edit", "label_id": label_id, "title": runtime.TRIGGER_LABEL}
+        )
+        handler.do_POST()
+        self.assertEqual(handler.status, 400)
+        self.assertIn("bridge-managed", handler.json_body()["error"])
         self.assertEqual(self.board.label(label_id)["title"], "bug")
 
 

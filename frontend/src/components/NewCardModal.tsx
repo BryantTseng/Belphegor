@@ -330,6 +330,7 @@ export function NewCardModal({
               </div>
               {editingLabel ? (
                 <LabelEditor
+                  key={editingLabel.id}
                   label={editingLabel}
                   pending={pending}
                   onSave={onLabelSave}

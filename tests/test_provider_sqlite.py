@@ -553,7 +553,7 @@ class BuiltinProviderTest(unittest.TestCase):
             lambda: self.board.edit_label("nope", title="x"),
             lambda: self.board.delete_label("nope"),
         ):
-            with self.assertRaises(KeyError):
+            with self.assertRaisesRegex(KeyError, "label nope not found"):
                 call()
 
     def test_delete_label_detaches_and_removes_the_row(self) -> None:
