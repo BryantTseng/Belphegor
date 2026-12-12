@@ -212,11 +212,6 @@
   background-position: 0 100%;
   background-size: 100% 1px;
 }
-.kb-board .kb-topbar .kb-board-count {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-}
 .kb-board .kb-new-card {
   background: linear-gradient(
     135deg,

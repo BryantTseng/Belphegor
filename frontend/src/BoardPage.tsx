@@ -940,7 +940,6 @@ export function BoardPage() {
 
   const activeSummary = boardsQuery.data?.boards.find((summary) => summary.id === effectiveBoardId);
   const boardName = board?.name ?? activeSummary?.name;
-  const cardCount = board?.cards.length ?? activeSummary?.card_count ?? 0;
 
   const clearAllFilters = () => {
     setSearch("");
@@ -1174,7 +1173,6 @@ export function BoardPage() {
       <div className="kb-shell-main">
         <TopBar
           boardName={boardName}
-          cardCount={cardCount}
           live={boardHasActive(board)}
           viewMode={viewMode}
           onViewModeChange={setViewMode}
