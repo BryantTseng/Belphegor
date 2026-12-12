@@ -50,7 +50,6 @@ class TestOpenCodeAgent(unittest.TestCase):
             )
         self.assertIsInstance(agent, OpenCodeAgent)
         self.assertEqual(agent.name, "opencode")
-        self.assertFalse(agent.needs_auth_proxy)
         self.assertNotIn("OPENROUTER_API_KEY", agent.base_env)
         for secret in (
             "PLANKA_API_KEY",
@@ -317,7 +316,7 @@ class TestOpenCodeAgent(unittest.TestCase):
 
     def test_claude_reviewer_subagent_passed_via_agents_flag(self):
         agent = ClaudeAgent(
-            claude_bin="claude", mode="host", reviewer_model="sonnet", base_env={}
+            claude_bin="claude", reviewer_model="sonnet", base_env={}
         )
         cmd = agent._build_host_cmd(
             session_id="11111111-2222-3333-4444-555555555555",
@@ -330,43 +329,6 @@ class TestOpenCodeAgent(unittest.TestCase):
         self.assertEqual(spec["reviewer"]["model"], "sonnet")
         self.assertEqual(spec["reviewer"]["tools"], ["Read", "Grep", "Glob"])
         self.assertIn("read-only reviewer", spec["reviewer"]["description"])
-        from belphegor.agent_prompts import REVIEWER_INSTRUCTIONS
-
-        self.assertEqual(
-            spec["reviewer"]["prompt"], REVIEWER_INSTRUCTIONS.strip()
-        )
-
-    def test_claude_reviewer_subagent_in_docker_command(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            cwd = tmp_path / "work"
-            cwd.mkdir()
-            agent = ClaudeAgent(
-                claude_bin="claude",
-                mode="docker",
-                state_root=tmp_path / "state",
-                reviewer_model="sonnet",
-                base_env={},
-            )
-            cmd = agent._build_docker_cmd(
-                task=Task(id="10", title="Review"),
-                session_id="11111111-2222-3333-4444-555555555555",
-                prompt="Review the diff",
-                system_instructions="Be coordinator.",
-                resume=False,
-                cwd=cwd,
-                env_extra={},
-                run_token="tok",
-                tmp_dir=tmp_path,
-                container_name="kanban-task-10-abcd",
-            )
-        self.assertIn("--agents", cmd)
-        spec = json.loads(cmd[cmd.index("--agents") + 1])
-        self.assertEqual(spec["reviewer"]["model"], "sonnet")
-        self.assertEqual(spec["reviewer"]["tools"], ["Read", "Grep", "Glob"])
-        self.assertIn("read-only reviewer", spec["reviewer"]["description"])
-        # The docker reviewer carries the same read-only, never-run, fail-closed
-        # contract as every other provider.
         from belphegor.agent_prompts import REVIEWER_INSTRUCTIONS
 
         self.assertEqual(
@@ -686,7 +648,7 @@ class TestExtractSkillsUsed(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            agent = ClaudeAgent(claude_bin="claude", mode="host", base_env={})
+            agent = ClaudeAgent(claude_bin="claude", base_env={})
             self.assertEqual(
                 agent.extract_skills_used("sess-claude-skills", log_dir),
                 ["tdd-workflow", "verification-loop"],
@@ -1108,7 +1070,7 @@ class TestExtractSkillsUsed(unittest.TestCase):
                 encoding="utf-8",
             )
             agent = ClaudeAgent(
-                claude_bin="claude", mode="host", state_root=state_root, base_env={}
+                claude_bin="claude", state_root=state_root, base_env={}
             )
             # Keep the real ~/.claude/projects out of the search path.
             home = root / "home"

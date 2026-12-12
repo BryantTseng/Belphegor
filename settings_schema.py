@@ -46,7 +46,7 @@ SETTINGS_GROUPS: tuple[tuple[str, str, str], ...] = (
     ("board", "Board & Workflow", "Board integration, labels, and workflow buckets."),
     ("tools", "Access Tools", "Optional credential/access tools offered to agents."),
     ("paths", "Paths & Storage", "Workspace, task, state, and repository locations."),
-    ("containers", "Containers & Proxy", "Docker/nerdctl execution and auth proxy settings."),
+    ("containers", "Agent Limits", "Per-run agent turn limits."),
     ("pricing", "Pricing & Catalog", "Model catalog refresh and pricing overrides."),
     ("secrets", "Secrets", "Secret values are never displayed; edit them in config.toml."),
     ("derived", "Derived & Setup", "Values derived from the config or setup wizard."),
@@ -165,12 +165,6 @@ SETTINGS: tuple[Setting, ...] = (
         help="Blank auto-detects claude on PATH or ~/.local/bin/claude.",
     ),
     Setting(
-        "BELPHEGOR_SKILLS_DIR", "Host Skills Directory", "models", "path",
-        default="~/.claude/skills", provider="claude", advanced=True,
-        help="Host skills directory mounted read-only into the Claude container "
-        "at /home/agent/.claude/skills; blank falls back to ~/.claude/skills.",
-    ),
-    Setting(
         "OPENCODE_CONFIG", "OpenCode Config Path", "models", "path",
         default="", provider="opencode", advanced=True,
         help="Optional opencode.json config file path.",
@@ -280,46 +274,11 @@ SETTINGS: tuple[Setting, ...] = (
         help="Directory for files attached to built-in board cards.",
     ),
 
-    # --- Containers & Proxy ----------------------------------------------
-    Setting(
-        "BELPHEGOR_CONTAINER_CLI", "Container CLI", "containers", "select",
-        default="docker", choices=("docker", "nerdctl"),
-        help="CLI used to run optional agent containers.",
-    ),
-    Setting(
-        "BELPHEGOR_CLAUDE_MODE", "Claude Mode", "containers", "select",
-        default="docker", choices=("docker", "host"),
-        help="Run Claude Code in an isolated container or directly on the host.",
-    ),
-    Setting(
-        "BELPHEGOR_AGENT_IMAGE", "Agent Image", "containers", "text",
-        default="belphegor:latest",
-        help="Container image used for Claude Code runs.",
-    ),
+    # --- Agent Limits ----------------------------------------------------
     Setting(
         "BELPHEGOR_MAX_TURNS", "Max Agent Turns", "containers", "int",
         default="100", minimum=1, maximum=10000,
         help="Maximum agent turns per Claude Code run (1-10000).",
-    ),
-    Setting(
-        "BELPHEGOR_PROXY_PORT", "Auth Proxy Port", "containers", "int",
-        default="8788", minimum=1, maximum=65535,
-        help="Local OAuth proxy port used by containerized Claude runs.",
-    ),
-    Setting(
-        "BELPHEGOR_PROXY_URL", "Auth Proxy URL", "containers", "url",
-        default="", advanced=True,
-        help="Optional externally reachable auth proxy URL.",
-    ),
-    Setting(
-        "BELPHEGOR_DOCKER_NET", "Docker Network Mode", "containers", "select",
-        default="host", choices=("", "host", "bridge"),
-        help="host on Linux/rootless; bridge on macOS/Docker Desktop.",
-    ),
-    Setting(
-        "BELPHEGOR_DOCKER_USER", "Docker User", "containers", "text",
-        default="", advanced=True,
-        help="Optional container user/group mapping.",
     ),
 
     # --- Pricing & Catalog ----------------------------------------------
@@ -350,7 +309,6 @@ SETTINGS: tuple[Setting, ...] = (
         "WEBHOOK_SECRET", "Signing Secret", "secrets", "text", secret=True,
         help="Signs report/approval links and verifies inbound webhooks.",
     ),
-    Setting("CLAUDE_OAUTH_TOKEN", "Claude OAuth Token", "secrets", "text", secret=True),
     Setting("OPENROUTER_API_KEY", "OpenRouter API Key", "secrets", "text", secret=True),
     Setting(
         "OPENCODE_CONFIG_CONTENT", "OpenCode Config JSON (may contain secrets)",
@@ -430,9 +388,6 @@ TOML_KEY_OVERRIDES: dict[str, tuple[str, str]] = {
     "BELPHEGOR_AUDITOR_MODEL": ("models", "auditor"),
     "BELPHEGOR_OPENCODE_AGENT": ("models", "opencode_agent"),
     "BELPHEGOR_OPENCODE_BIN": ("models", "opencode_bin"),
-    "BELPHEGOR_CONTAINER_CLI": ("containers", "cli"),
-    "BELPHEGOR_CLAUDE_MODE": ("containers", "claude_mode"),
-    "BELPHEGOR_AGENT_IMAGE": ("containers", "agent_image"),
     "BELPHEGOR_PRICING_URL": ("pricing", "url"),
     "BELPHEGOR_PRICING_CACHE_TTL": ("pricing", "cache_ttl"),
     "BELPHEGOR_MODEL_CATALOG_TIMEOUT": ("pricing", "catalog_timeout"),

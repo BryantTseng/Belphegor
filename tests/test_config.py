@@ -179,8 +179,6 @@ class TestSchemaMapping(unittest.TestCase):
         self.assertEqual(schema.toml_key_for("OPENROUTER_API_KEY"), "openrouter_api_key")
         self.assertEqual(schema.toml_section_for("BELPHEGOR_TOOLS"), "tools")
         self.assertEqual(schema.toml_key_for("BELPHEGOR_TOOLS"), "enabled")
-        self.assertEqual(schema.toml_section_for("BELPHEGOR_SKILLS_DIR"), "models")
-        self.assertEqual(schema.toml_key_for("BELPHEGOR_SKILLS_DIR"), "skills_dir")
         # The retired on/off switch is no longer a setting. Split so the
         # repository-wide "no such token" grep stays clean.
         retired = "BELPHEGOR_" + "SKILLS"
@@ -209,15 +207,9 @@ class TestSchemaMapping(unittest.TestCase):
 class TestNoSkillsSection(unittest.TestCase):
     def test_in_tree_skills_section_is_gone(self):
         # Skills are discovered natively by each provider, so the config has no
-        # [skills] table; the host mount dir lives under [models].
+        # [skills] table.
         self.assertNotIn("skills", config.SECTION_ORDER)
         self.assertNotIn("[skills]", config.render_config({}))
-        self.assertEqual(
-            schema.toml_section_for("BELPHEGOR_SKILLS_DIR"), "models"
-        )
-        self.assertEqual(
-            schema.env_key_for_toml("models", "skills_dir"), "BELPHEGOR_SKILLS_DIR"
-        )
 
 
 class TestFlattenRender(unittest.TestCase):
@@ -229,7 +221,7 @@ class TestFlattenRender(unittest.TestCase):
                 "require_intake": True,
                 "public_url": "http://example:8787/",
             },
-            "models": {"opencode": ["a", "b"], "skills_dir": "~/.claude/skills"},
+            "models": {"opencode": ["a", "b"]},
             "board": {"default_board_name": "General"},
             "paths": {"board_db": "~/.local/share/belphegor/board/board.sqlite3"},
             "pricing": {
@@ -257,7 +249,6 @@ class TestFlattenRender(unittest.TestCase):
             flat["BELPHEGOR_BOARD_DB"], "~/.local/share/belphegor/board/board.sqlite3"
         )
         self.assertEqual(flat["BELPHEGOR_OPENCODE_MODEL"], "a,b")
-        self.assertEqual(flat["BELPHEGOR_SKILLS_DIR"], "~/.claude/skills")
         self.assertEqual(flat["BELPHEGOR_MODEL_CATALOG_TIMEOUT"], "10.5")
         self.assertEqual(flat["BELPHEGOR_MODEL_PRICING"], '{"m": [1, 2]}')
         self.assertEqual(flat["OPENROUTER_API_KEY"], "sk-secret")

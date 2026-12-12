@@ -22,7 +22,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import threading
 from typing import Any, Callable
 
 # Pricing/cost logic lives in `providers.pricing`; re-exported here for backwards
@@ -42,28 +41,6 @@ from providers.pricing import (
 )
 
 log = logging.getLogger("bridge.providers")
-
-# Thread-safe registry of ephemeral per-run auth-proxy tokens (used by containerized providers
-# like ClaudeAgent so the real OAuth token never enters a container).
-_proxy_tokens: dict[str, str] = {}
-_proxy_tokens_lock = threading.Lock()
-
-
-def register_proxy_token(token: str, task_id: str) -> None:
-    with _proxy_tokens_lock:
-        _proxy_tokens[token] = task_id
-
-
-def unregister_proxy_token(token: str) -> None:
-    with _proxy_tokens_lock:
-        _proxy_tokens.pop(token, None)
-
-
-def is_valid_proxy_token(token: str) -> bool:
-    if not token:
-        return False
-    with _proxy_tokens_lock:
-        return token in _proxy_tokens
 
 
 def cwd_env(env: dict[str, str], cwd: Path) -> dict[str, str]:
@@ -422,7 +399,6 @@ class AgentProvider(ABC):
     """Abstract interface for an AI coding agent runtime (Claude Code, OpenCode, etc.)."""
 
     name: str = "base"
-    needs_auth_proxy: bool = False
 
     def executables(self) -> list[str]:
         """Command names or absolute paths this provider runs and needs at startup."""
@@ -469,7 +445,7 @@ class AgentProvider(ABC):
         """Run a read-only audit pass over `dossier` in `cwd` and return its markdown output."""
 
     def agent_workdir(self, cwd: Path) -> Path:
-        """Return the directory path where the agent sees `cwd` (e.g. `/work` in Docker)."""
+        """Return the directory path where the agent sees `cwd`."""
         return cwd
 
     @abstractmethod

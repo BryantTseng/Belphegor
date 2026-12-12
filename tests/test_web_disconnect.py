@@ -6,8 +6,7 @@ Covers three independent fixes:
   (while still surfacing real faults).
 * ``_content_disposition`` keeps non-latin-1 filenames and header injection
   attempts out of the wire headers.
-* ``_stream_transcript`` and the auth proxy stay quiet when the client goes
-  away mid-response.
+* ``_stream_transcript`` stays quiet when the client goes away mid-response.
 """
 
 from __future__ import annotations
@@ -30,7 +29,6 @@ for p in (str(ROOT), str(ROOT / "tests")):
 os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from belphegor import activity, kanban, runtime  # noqa: E402
-from belphegor.web import proxy as web_server_proxy  # noqa: E402
 from belphegor.web import server as web_server  # noqa: E402
 
 
@@ -142,8 +140,8 @@ class TestHandleErrorQuietDisconnect(unittest.TestCase):
         self.assertIn("-" * 40, output)
 
     def test_timeout_is_not_filtered(self):
-        # No socket timeout is set for Handler, so a TimeoutError can only be a
-        # genuine stall (the auth proxy's upstream read) and must stay visible.
+        # No socket timeout is set for Handler, so a TimeoutError is a genuine
+        # stall and must stay visible.
         output = self._handle(TimeoutError("upstream stall"))
         self.assertIn("Exception occurred during processing of request", output)
         self.assertIn("TimeoutError", output)
@@ -216,134 +214,6 @@ class TestSseHeaderFlushDisconnect(unittest.TestCase):
         self.assertTrue(harness.close_connection)
         # The headers never flushed, so no body should be streamed afterwards.
         self.assertEqual(harness.body(), b"")
-
-
-class _ChunkResponse:
-    status = 200
-
-    def __init__(self, chunks):
-        self._chunks = list(chunks)
-
-    def getheaders(self):
-        return [("Content-Type", "text/plain"), ("Content-Length", "5")]
-
-    def read1(self, _size):
-        return self._chunks.pop(0) if self._chunks else b""
-
-
-class _StubHTTPSConnection:
-    instances: list["_StubHTTPSConnection"] = []
-
-    def __init__(self, *args, **kwargs):
-        self.args = args
-        self.kwargs = kwargs
-        self.closed = False
-        _StubHTTPSConnection.instances.append(self)
-
-    def request(self, *_args, **_kwargs):
-        pass
-
-    def getresponse(self):
-        return _ChunkResponse([b"hello"])
-
-    def close(self):
-        self.closed = True
-
-
-class _FaultyReadResponse:
-    """Upstream response whose body read fails with a non-disconnect error."""
-
-    status = 200
-
-    def getheaders(self):
-        return [("Content-Type", "text/plain")]
-
-    def read1(self, _size):
-        raise OSError("upstream read fault")
-
-
-class _FaultyReadConnection(_StubHTTPSConnection):
-    def getresponse(self):
-        return _FaultyReadResponse()
-
-
-class _BrokenWFile:
-    def write(self, _data):
-        raise BrokenPipeError("client went away")
-
-    def flush(self):
-        pass
-
-
-def _proxy_harness(wfile) -> web_server_proxy.ProxyHandler:
-    harness = object.__new__(web_server_proxy.ProxyHandler)
-    harness.command = "POST"
-    harness.path = "/v1/messages"
-    harness.headers = {
-        "Authorization": "Bearer test-token",
-        "Content-Length": "0",
-    }
-    harness.rfile = io.BytesIO(b"")
-    harness.wfile = wfile
-    harness.status = None
-    harness.response_headers = []
-    # BaseHTTPRequestHandler.__init__ normally sets this; the harness bypasses it.
-    harness.close_connection = False
-
-    def send_response(code, message=None):
-        harness.status = code
-
-    def send_header(key, value):
-        harness.response_headers.append((key, str(value)))
-
-    harness.send_response = send_response
-    harness.send_header = send_header
-    harness.end_headers = lambda: None
-    return harness
-
-
-@contextlib.contextmanager
-def _proxy_env(connection):
-    """Patch auth/runtime/upstream so ``_proxy`` runs against a stub server."""
-    with contextlib.ExitStack() as stack:
-        stack.enter_context(
-            mock.patch.object(web_server_proxy, "is_valid_proxy_token", return_value=True)
-        )
-        stack.enter_context(mock.patch.object(runtime, "CLAUDE_OAUTH_TOKEN", "test-token"))
-        stack.enter_context(mock.patch.object(runtime, "UPSTREAM", "upstream.test"))
-        stack.enter_context(
-            mock.patch.object(web_server_proxy.http.client, "HTTPSConnection", connection)
-        )
-        yield
-
-
-class TestProxyChunkWriteDisconnect(unittest.TestCase):
-    def test_proxy_chunk_write_disconnect_is_quiet(self):
-        _StubHTTPSConnection.instances = []
-        harness = _proxy_harness(_BrokenWFile())
-
-        stderr = io.StringIO()
-        with _proxy_env(_StubHTTPSConnection), contextlib.redirect_stderr(stderr):
-            harness._proxy()  # must not raise
-
-        self.assertEqual(stderr.getvalue(), "")
-        self.assertEqual(len(_StubHTTPSConnection.instances), 1)
-        self.assertTrue(_StubHTTPSConnection.instances[0].closed)
-        self.assertEqual(harness.status, 200)
-        # The chunked body was truncated, so the connection cannot be reused.
-        self.assertTrue(harness.close_connection)
-
-    def test_non_disconnect_oserror_from_upstream_propagates(self):
-        _StubHTTPSConnection.instances = []
-        harness = _proxy_harness(io.BytesIO())
-
-        with _proxy_env(_FaultyReadConnection):
-            with self.assertRaises(OSError) as caught:
-                harness._proxy()
-
-        self.assertEqual(str(caught.exception), "upstream read fault")
-        self.assertEqual(len(_StubHTTPSConnection.instances), 1)
-        self.assertTrue(_StubHTTPSConnection.instances[0].closed)
 
 
 if __name__ == "__main__":

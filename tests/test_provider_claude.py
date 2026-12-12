@@ -1,10 +1,8 @@
-"""Claude Code provider: docker/host command construction and skills discovery."""
+"""Claude Code provider: host command construction and skills discovery."""
 
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,7 +18,6 @@ from providers import (
 from providers.claude import (
     ClaudeAgent,
     _ClaudeStreamTracker,
-    _worktree_git_mount,
 )
 
 
@@ -59,82 +56,6 @@ def _stream_event(event: dict, session_id: str | None = "sess-live") -> dict:
 
 
 class TestClaudeAgent(unittest.TestCase):
-    def test_docker_cmd_uses_proxy_token_not_real_secret_and_mounts_azure(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            cwd = tmp_path / "work"
-            cwd.mkdir()
-            azure_dir = tmp_path / "azure-copy"
-            azure_dir.mkdir()
-            state_root = tmp_path / "state-root"
-
-            agent = ClaudeAgent(
-                claude_bin="/usr/local/bin/claude",
-                mode="docker",
-                state_root=state_root,
-                docker_net="host",
-                docker_user="0:0",
-                base_env={
-                    "CLAUDE_OAUTH_TOKEN": "real-token-must-never-leak",
-                    "PLANKA_DB_PASSWORD": "db-password-must-not-leak",
-                    "PLANKA_SECRET_KEY": "secret-key-must-not-leak",
-                    "PLANKA_ADMIN_PASSWORD": "admin-password-must-not-leak",
-                },
-            )
-            task = Task(id="99", title="Test card")
-            cmd = agent._build_docker_cmd(
-                task=task,
-                session_id="11111111-2222-3333-4444-555555555555",
-                prompt="Do the thing",
-                system_instructions="Be concise.",
-                resume=False,
-                cwd=cwd,
-                env_extra={
-                    "GH_TOKEN": "gh-temp-tok",
-                    "AZURE_CONFIG_DIR": str(azure_dir),
-                    "CARGO_TARGET_DIR": "/host/target",
-                },
-                run_token="per-run-proxy-secret",
-                tmp_dir=tmp_path,
-                container_name="kanban-task-99-abcd",
-            )
-
-            self.assertIn("--net=host", cmd)
-            self.assertIn("--user", cmd)
-            self.assertIn("0:0", cmd)
-            self.assertIn("--session-id", cmd)
-            self.assertIn(f"{azure_dir}:/home/agent/.azure", cmd)
-            self.assertIn(f"{cwd}:/work", cmd)
-
-            env_text = (tmp_path / "env").read_text(encoding="utf-8")
-            self.assertIn("CLAUDE_CODE_OAUTH_TOKEN=per-run-proxy-secret", env_text)
-            self.assertIn("ANTHROPIC_BASE_URL=http://127.0.0.1:8788", env_text)
-            self.assertIn("GH_TOKEN=gh-temp-tok", env_text)
-            self.assertNotIn("real-token-must-never-leak", env_text)
-            self.assertNotIn("db-password-must-not-leak", env_text)
-            self.assertNotIn("secret-key-must-not-leak", env_text)
-            self.assertNotIn("admin-password-must-not-leak", env_text)
-            self.assertNotIn("CARGO_TARGET_DIR", env_text)
-
-    def test_worktree_git_mount_includes_parent_git_dir(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp).resolve()
-            repo = tmp_path / "repo"
-            repo.mkdir()
-            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-            subprocess.run(
-                ["git", "-c", "user.name=test", "-c", "user.email=t@t", "commit", "--allow-empty", "-q", "-m", "init"],
-                cwd=repo,
-                check=True,
-            )
-            wt = tmp_path / "wt"
-            subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", "feat/x", str(wt)], capture_output=True, check=True)
-
-            workdir, mounts = _worktree_git_mount(wt)
-            self.assertEqual(workdir, str(wt))
-            self.assertIn(f"{wt}:{wt}", mounts)
-            self.assertIn(f"{repo / '.git'}:{repo / '.git'}", mounts)
-
     def test_stream_json_parsing_and_tool_call_extraction(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -165,7 +86,7 @@ class TestClaudeAgent(unittest.TestCase):
                 "-c",
                 "import sys; print(" + repr("\n".join(json.dumps(e) for e in events)) + ")",
             ]
-            agent = ClaudeAgent(claude_bin=sys.executable, mode="host", base_env={})
+            agent = ClaudeAgent(claude_bin=sys.executable, base_env={})
             res = agent._run_streaming(
                 cmd=fake_cmd,
                 cwd=tmp_path,
@@ -252,7 +173,7 @@ class TestClaudeAgent(unittest.TestCase):
                 "import sys; print(" + repr("\n".join(json.dumps(e) for e in events)) + ")",
             ]
             captured: list[tuple[str, str, bool]] = []
-            agent = ClaudeAgent(claude_bin=sys.executable, mode="host", base_env={})
+            agent = ClaudeAgent(claude_bin=sys.executable, base_env={})
             res = agent._run_streaming(
                 cmd=fake_cmd,
                 cwd=tmp_path,
@@ -277,112 +198,14 @@ class TestClaudeAgent(unittest.TestCase):
             )
 
 
-class TestClaudeSkillsMount(unittest.TestCase):
-    """Docker mode mounts the host skills directory; host mode needs no mount."""
+class TestClaudeHostCommand(unittest.TestCase):
+    """Host command construction never mounts a skills directory."""
 
-    def _docker_cmd(
-        self,
-        agent: ClaudeAgent,
-        tmp_path: Path,
-        task_id: str,
-        env_extra: dict | None = None,
-    ) -> list[str]:
-        cwd = tmp_path / "work"
-        cwd.mkdir(exist_ok=True)
-        return agent._build_docker_cmd(
-            task=Task(id=task_id, title="Skills card"),
-            session_id="11111111-2222-3333-4444-555555555555",
-            prompt="Do the thing",
-            system_instructions="Be concise.",
-            resume=False,
-            cwd=cwd,
-            env_extra=env_extra or {},
-            run_token="tok",
-            tmp_dir=tmp_path,
-            container_name=f"kanban-task-{task_id}-abcd",
-        )
-
-    def _agent(self, tmp_path: Path, base_env: dict) -> ClaudeAgent:
-        return ClaudeAgent(
-            claude_bin="/usr/local/bin/claude",
-            mode="docker",
-            state_root=tmp_path / "state-root",
-            docker_net="host",
-            base_env=base_env,
-        )
-
-    @staticmethod
-    def _skills_mount(cmd: list[str]) -> Path | None:
-        mounts = [
-            cmd[i + 1]
-            for i, arg in enumerate(cmd[:-1])
-            if arg == "-v" and cmd[i + 1].endswith(":/home/agent/.claude/skills:ro")
-        ]
-        if not mounts:
-            return None
-        return Path(mounts[0].split(":", 1)[0])
-
-    def test_default_mounts_home_claude_skills_after_state_dir(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            home = tmp_path / "home"
-            home_skills = home / ".claude" / "skills"
-            home_skills.mkdir(parents=True)
-            agent = self._agent(tmp_path, {})
-            with mock.patch.dict(os.environ, {"HOME": str(home)}):
-                cmd = self._docker_cmd(agent, tmp_path, "7")
-
-        mount = self._skills_mount(cmd)
-        self.assertIsNotNone(mount)
-        self.assertEqual(mount.resolve(), home_skills.resolve())
-        # Nested mount order: skills must come after the state_dir mount.
-        state_idx = next(i for i, a in enumerate(cmd) if a.endswith(":/home/agent/.claude"))
-        skills_idx = next(
-            i for i, a in enumerate(cmd) if a.endswith(":/home/agent/.claude/skills:ro")
-        )
-        self.assertLess(state_idx, skills_idx)
-
-    def test_skills_dir_override_wins_when_it_exists(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            home = tmp_path / "home"
-            (home / ".claude" / "skills").mkdir(parents=True)
-            skills = tmp_path / "my-skills"
-            skills.mkdir()
-            agent = self._agent(tmp_path, {"BELPHEGOR_SKILLS_DIR": str(skills)})
-            with mock.patch.dict(os.environ, {"HOME": str(home)}):
-                cmd = self._docker_cmd(agent, tmp_path, "9")
-
-        mount = self._skills_mount(cmd)
-        self.assertIsNotNone(mount)
-        self.assertEqual(mount.resolve(), skills.resolve())
-
-    def test_missing_default_dir_omits_mount(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            home = tmp_path / "home"
-            home.mkdir()
-            agent = self._agent(tmp_path, {})
-            with mock.patch.dict(os.environ, {"HOME": str(home)}):
-                cmd = self._docker_cmd(agent, tmp_path, "8")
-
-        self.assertIsNone(self._skills_mount(cmd))
-
-    def test_nonexistent_override_omits_mount(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            agent = self._agent(
-                tmp_path, {"BELPHEGOR_SKILLS_DIR": str(tmp_path / "nope")}
-            )
-            cmd = self._docker_cmd(agent, tmp_path, "10")
-
-        self.assertIsNone(self._skills_mount(cmd))
-
-    def test_host_mode_has_no_skills_mount(self):
+    def test_host_command_has_no_skills_mount(self):
         from belphegor.agent_prompts import REVIEWER_INSTRUCTIONS
 
         agent = ClaudeAgent(
-            claude_bin="claude", mode="host", reviewer_model="sonnet", base_env={}
+            claude_bin="claude", reviewer_model="sonnet", base_env={}
         )
         cmd = agent._build_host_cmd(
             session_id="11111111-2222-3333-4444-555555555555",
@@ -391,9 +214,7 @@ class TestClaudeSkillsMount(unittest.TestCase):
             resume=False,
         )
         self.assertNotIn("-v", cmd)
-        self.assertFalse(
-            any(a.endswith(":/home/agent/.claude/skills:ro") for a in cmd)
-        )
+        self.assertFalse(any("/home/agent" in a for a in cmd))
         spec = json.loads(cmd[cmd.index("--agents") + 1])
         self.assertEqual(spec["reviewer"]["prompt"], REVIEWER_INSTRUCTIONS.strip())
 
@@ -401,7 +222,7 @@ class TestClaudeSkillsMount(unittest.TestCase):
         from belphegor.agent_prompts import REVIEWER_INSTRUCTIONS
 
         agent = ClaudeAgent(
-            claude_bin="claude", mode="host", reviewer_model="sonnet", base_env={}
+            claude_bin="claude", reviewer_model="sonnet", base_env={}
         )
         spec = json.loads(agent._agents_json())
         self.assertEqual(list(spec), ["reviewer"])
@@ -603,7 +424,7 @@ class TestClaudeLiveStreaming(unittest.TestCase):
                 "print(" + repr("\n".join(json.dumps(e) for e in events)) + ")",
             ]
             store = _FakeLiveStore()
-            agent = ClaudeAgent(claude_bin=sys.executable, mode="host", base_env={})
+            agent = ClaudeAgent(claude_bin=sys.executable, base_env={})
             with mock.patch("providers.claude.STORE", store):
                 res = agent._run_streaming(
                     cmd=fake_cmd,
@@ -623,34 +444,9 @@ class TestClaudeLiveStreaming(unittest.TestCase):
             self.assertEqual("".join(a["delta"] for a in self._deltas(store, "text")), "done")
 
     def test_task_commands_request_partial_messages(self):
-        agent = ClaudeAgent(claude_bin="/usr/bin/claude", mode="host", base_env={})
+        agent = ClaudeAgent(claude_bin="/usr/bin/claude", base_env={})
         host_cmd = agent._build_host_cmd("sid", "prompt", "system", False)
         self.assertIn("--include-partial-messages", host_cmd)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            cwd = tmp_path / "work"
-            cwd.mkdir()
-            docker_agent = ClaudeAgent(
-                claude_bin="/usr/bin/claude",
-                mode="docker",
-                state_root=tmp_path / "state",
-                docker_net="host",
-                base_env={},
-            )
-            docker_cmd = docker_agent._build_docker_cmd(
-                task=Task(id="1", title="T"),
-                session_id="sid",
-                prompt="prompt",
-                system_instructions="system",
-                resume=False,
-                cwd=cwd,
-                env_extra={},
-                run_token="tok",
-                tmp_dir=tmp_path,
-                container_name="kanban-task-1-abcd",
-            )
-            self.assertIn("--include-partial-messages", docker_cmd)
 
     def test_run_task_ends_live_session(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -667,7 +463,7 @@ class TestClaudeLiveStreaming(unittest.TestCase):
             )
             script.chmod(0o755)
             store = _FakeLiveStore()
-            agent = ClaudeAgent(claude_bin=str(script), mode="host", base_env={})
+            agent = ClaudeAgent(claude_bin=str(script), base_env={})
             with mock.patch("providers.claude.STORE", store):
                 res = agent.run_task(
                     task=Task(id="42", title="T"),

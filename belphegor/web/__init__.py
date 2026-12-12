@@ -1,1 +1,1 @@
-"""HTTP server and auth-proxy layers (extracted from bridge.py)."""
+"""HTTP server layer (extracted from bridge.py)."""

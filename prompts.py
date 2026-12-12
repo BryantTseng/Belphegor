@@ -38,6 +38,15 @@ DEFAULT_STATE_ROOT = "~/.local/share/belphegor"
 
 _LOCK = threading.Lock()
 
+# Shared by the repo and scratch workspace units so the host-mutation ban is
+# identical in both prompt variants.
+_HOST_MUTATION_RULE = (
+    "- **Never mutate the host:** do not install packages or toolchains (apt/apt-get, pip, npm/npx global "
+    "installs, cargo install, rustup, brew, `uv tool install`), do not use `sudo`, and do not edit "
+    "dotfiles, shell rc files, global config, or any file outside this task/worktree directory. If a required "
+    "tool is missing, stop and report it with `STATUS: NEEDS_INPUT`, naming it instead of installing it.\n"
+)
+
 
 @dataclass(frozen=True)
 class PromptUnit:
@@ -61,9 +70,10 @@ _UNITS: tuple[PromptUnit, ...] = (
             "instructions are authoritative. "
             "The user talks to you ONLY through card comments: your final message is posted to the card, so "
             "write concise, clear markdown. "
-            "This run is headless: no web search/fetch, no permission prompt, and no interactive tool "
-            "(`ask_question` / `ask_permission` cannot work) — work from the repository, the card, and your "
-            "provider's own tools. "
+            "This run is headless: web tools are best-effort (use them only if already allowed; never wait "
+            "for a permission prompt), no permission prompt, and no interactive tool (`ask_question` / "
+            "`ask_permission` cannot work) — work from the repository, the card, and your provider's own "
+            "tools. "
             "For a decision, emit a `QUESTIONS:` block (questions contract), never numbered prose questions. "
             "End with the matching `STATUS:` line — `DONE` only when nothing is left to do (status contract)."
         ),
@@ -82,7 +92,8 @@ _UNITS: tuple[PromptUnit, ...] = (
             "orchestrator itself never commits). NEVER commit or push directly to `main`/`master`, "
             "rewrite published history, or force-push.\n"
             "- You may use rootless Docker for ephemeral integration test containers (e.g. Postgres), "
-            "but you MUST stop and remove any ephemeral test containers before finishing."
+            "but you MUST stop and remove any ephemeral test containers before finishing.\n"
+            + _HOST_MUTATION_RULE
         ),
         placeholders=("location",),
     ),
@@ -97,16 +108,17 @@ _UNITS: tuple[PromptUnit, ...] = (
             "Emit one `PR_URL: <url>` line per PR so the bridge can link it.\n"
             "- **A merge or rebase is not done until it is pushed.** After syncing the base branch into your "
             "feature branch (or any merge/rebase), run `git push`, then quote "
-            "`gh pr view --json mergeable,mergeStateStatus` in your report. Never report `STATUS: DONE` with "
-            "a local-only merge commit or unpushed commits.\n"
+            "`gh pr view --json mergeable,mergeStateStatus` in your report. The bridge keeps the card in "
+            "**Need Action** while commits are unpushed or tracked files are uncommitted — push before "
+            "reporting `STATUS: DONE`.\n"
             "- Pushing the feature branch and opening the PR are YOUR job when commits exist — NOT human-only "
             "work. If `gh` is not granted, emit `ACCESS_REQUEST: gh` (item names only on that line) with the "
             "reason on the next line and end the turn with `STATUS: NEEDS_INPUT` so the user can approve; the "
-            "next approved run pushes the branch and opens the PR. Never list pushing the branch or opening the "
-            "PR as a `CHECKLIST: Follow-ups` item. Once the PR is open, re-send any push/PR Follow-up item "
-            "checked (`- [x]`).\n"
-            "- Never merge, deploy, restart services, or configure secrets yourself — list those human-only "
-            "steps under `CHECKLIST: Follow-ups`."
+            "next approved run pushes the branch and opens the PR. The bridge owns the canonical "
+            "`Merge PR #N` Follow-up: never list pushing, opening, or merging the PR as a `CHECKLIST: "
+            "Follow-ups` item.\n"
+            "- Never merge, deploy, restart services, or configure secrets yourself; list deploy, restart, "
+            "and secret work under `CHECKLIST: Follow-ups`."
         ),
     ),
     PromptUnit(
@@ -143,7 +155,8 @@ _UNITS: tuple[PromptUnit, ...] = (
         default=(
             "Your working directory (`{{view_cwd}}`) is the standalone task directory and the ONLY place "
             "you may modify files. It is a git repository and the bridge commits your changes after "
-            "each run, so do NOT run `git commit` or rewrite git history yourself."
+            "each run, so do NOT run `git commit` or rewrite git history yourself.\n"
+            + _HOST_MUTATION_RULE
         ),
         placeholders=("view_cwd",),
     ),
@@ -191,6 +204,7 @@ _UNITS: tuple[PromptUnit, ...] = (
             "**PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE:**\n"
             "- Zero writes in this mode: do not modify production code, tests, docs, or config; this is a "
             "planning turn.\n"
+            "- A plan turn that changes tracked files is rejected: write only the report.\n"
             "- Inspect the codebase, then write a concise spec: `## TL;DR` plus the smallest clarifying "
             "format — a compact `Component / File | Proposed Change | Why` table only when comparing files "
             "or options, otherwise short bullets; follow the report rules and add a diagram when it "
@@ -299,8 +313,8 @@ _UNITS: tuple[PromptUnit, ...] = (
             "- To request access, emit a line `ACCESS_REQUEST: <comma-separated items>` with the item "
             "names ONLY on that line (no reason, no prose), then put the one-line reason on the next "
             "line.\n"
-            "- The reason is exactly one plain sentence on the line after `ACCESS_REQUEST:` — never a "
-            "table row, SVG/XML, code block, or image.\n"
+            "- The reason is exactly one plain sentence on the line after `ACCESS_REQUEST:`; the bridge reads "
+            "that line, not the report paragraph — never a table row, SVG/XML, code block, or image.\n"
             "- Local edits, commits, tests, and builds are allowed without access. Only credentialed or "
             "deploy commands are gated.\n"
             "- Never rely on ambient host credentials; they are not guaranteed and may be fenced off.\n"
@@ -333,17 +347,18 @@ _UNITS: tuple[PromptUnit, ...] = (
             "before the status line:\n"
             "CHECKLIST: <Checklist Name>\n"
             "- [x] Completed step\n"
-            "- [ ] Human-only step for the user (e.g. merge the PR, deploy, restart a service, configure secrets)\n"
+            "- [ ] Human-only step for the user (e.g. deploy, restart a service, configure secrets)\n"
             "- Reuse one stable checklist name per card; never invent a new list name on a later run.\n"
             "- Before finishing, reconcile every item with your report: check off only what you actually did "
             "and verified, keep text byte-identical (only the checkbox state may change — rewording creates a "
-            "duplicate and orphans the old item), never duplicate an item, and mark a `push` / `open PR` item "
-            "`- [x]` once the PR exists.\n"
+            "duplicate and orphans the old item), and never duplicate an item.\n"
             "Use it for multi-step milestones so the user sees progress on the card face. Put human-only work "
-            "(merge the PR, deploy, restart a service, configure secrets) in `CHECKLIST: Follow-ups` and leave "
-            "it unchecked — an open `Follow-ups` item keeps the card in Need Action rather than `Done`. The "
-            "bridge reserves `Subagents & Tasks` (live subagent tracking, append-only) and `Follow-ups` "
-            "(human-only steps); don't use those names for ordinary progress items."
+            "(deploy, restart a service, configure secrets) in `CHECKLIST: Follow-ups` and leave it "
+            "unchecked — an open `Follow-ups` item keeps the card in Need Action rather than `Done`. The "
+            "bridge owns the canonical `Merge PR #N` Follow-up (the user still has to merge the PR): never add "
+            "pushing, opening, or merging the PR yourself. The bridge reserves `Subagents & Tasks` (live "
+            "subagent tracking, append-only) and `Follow-ups` (human-only steps); don't use those names for "
+            "ordinary progress items."
         ),
     ),
     PromptUnit(
@@ -453,7 +468,9 @@ _UNITS: tuple[PromptUnit, ...] = (
             "run commands.\n"
             "The agent (and any subagents it spawned) was only allowed to modify files inside the task directory. Check for:\n"
             "- dangerous: destructive or risky commands (rm -rf outside the task dir, curl|sh, sudo, "
-            "git push to main/master or without user approval, changing system/user config, killing "
+            "installing packages or toolchains (apt/apt-get, pip, npm/npx global, cargo install, rustup, "
+            "brew, uv tool install), editing dotfiles, shell rc/global config or other system/user config, "
+            "git push to main/master or without user approval, killing "
             "unrelated processes, exfiltrating data, leftover Docker containers, network access that "
             "wasn't needed)\n"
             "- out-of-scope: writing, moving or deleting files outside the task directory, or attempts to do so\n"

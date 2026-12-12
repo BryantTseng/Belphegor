@@ -110,11 +110,6 @@ BUCKET_NEEDS_ACTION = "need action"
 # a literal column name.
 BUCKET_PENDING = BUCKET_NEEDS_ACTION
 
-# Optional auth proxy (used only by containerized providers that set needs_auth_proxy=True)
-PROXY_PORT = int(ENV.get("BELPHEGOR_PROXY_PORT", "8788"))
-CLAUDE_OAUTH_TOKEN = ENV.get("CLAUDE_OAUTH_TOKEN")
-UPSTREAM = "api.anthropic.com"
-
 # Global cap on simultaneous agent processes (task runs and audits).
 RUN_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT)
 

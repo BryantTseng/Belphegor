@@ -1088,6 +1088,12 @@ body[data-page="kanban"] #version-pill {
   align-items: start;
   gap: 4px;
 }
+/* Checkbox + title + collapse. Only a real tile renders the checkbox; the drag
+ * overlay and the hidden drop-measure clone keep the two-column layout. */
+.kb-card-head:has(> .kb-select-check) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 6px;
+}
 .kb-card-state {
   display: flex;
   align-items: center;
@@ -4580,5 +4586,170 @@ button.kb-run-legend-item:focus-visible {
   }
   .kb-icon-spin {
     animation: none;
+  }
+}
+
+/* Multi-select ----------------------------------------------------------- */
+/* Card/list checkboxes and the selection action bar. Markup is owned by
+ * CardTile/ListView; only the skin lives here. Declared last so the selected
+ * state layers on top of the active/queued card chrome above. */
+.kb-select-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  line-height: 1;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--accent);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease,
+    opacity 120ms ease;
+}
+.kb-select-check svg {
+  display: block;
+}
+/* The check is only rendered when checked, so nothing to hide unchecked. */
+.kb-select-check[aria-checked="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--md-on-primary);
+}
+.kb-select-check:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* Calm tile at rest; hover, keyboard focus, an existing selection, or a
+ * touch-sized viewport reveals the control. */
+.kb-card .kb-select-check {
+  opacity: 0;
+}
+.kb-card:hover .kb-select-check,
+.kb-card:focus-within .kb-select-check,
+.kb-card-selected .kb-select-check {
+  opacity: 1;
+}
+/* Nudge the box onto the title's first line. */
+.kb-card-head > .kb-select-check {
+  margin-top: 1px;
+}
+/* The drag overlay and the hidden drop-measure clone render no checkbox, so
+ * reserve its width as a ghost track and match the real 6px head gap:
+ * otherwise their head is narrower than a real tile and a wrapping title
+ * measures a line short, which skews the drag insertion slot. */
+.kb-card-overlay .kb-card-head,
+.kb-drop-measure .kb-card-head {
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 6px;
+}
+/* Touch needs a real target; the icon stays centered by the flex box. */
+@media (pointer: coarse) {
+  .kb-select-check {
+    width: 24px;
+    height: 24px;
+  }
+  /* Same ghost track, sized for the larger target. */
+  .kb-card-overlay .kb-card-head,
+  .kb-drop-measure .kb-card-head {
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+  }
+}
+
+/* Selection has to beat the stage skins in board-theme.css and material3.css,
+ * which load after this file and own the card/row background, border and shadow
+ * at higher specificity (hover rules included). The escalation is kept narrow:
+ * only those three properties, never the status rails. A running card's green
+ * ring paints on ::after (and the beam on ::before), so it survives; a parked
+ * card's amber rail is restated below. */
+.kb-card-selected {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border)) !important;
+  background: color-mix(in srgb, var(--accent) 6%, var(--card)) !important;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent),
+    0 1px 2px color-mix(in srgb, var(--md-shadow) 35%, transparent),
+    0 3px 8px color-mix(in srgb, var(--md-shadow) 22%, transparent) !important;
+}
+.kb-card-selected:hover {
+  border-color: var(--accent) !important;
+  background: color-mix(in srgb, var(--accent) 9%, var(--card)) !important;
+  /* Same hover lift as the stage skin, kept alongside the inset ring. */
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent),
+    0 2px 10px color-mix(in srgb, var(--md-shadow) 28%, transparent) !important;
+}
+/* A parked card keeps its amber border, left rail and yellow-tinted wash. */
+.kb-card-queued.kb-card-selected {
+  border-color: color-mix(in srgb, var(--yellow) 70%, transparent) !important;
+  background: color-mix(in srgb, var(--yellow) 3.5%, color-mix(in srgb, var(--accent) 6%, var(--card))) !important;
+  box-shadow:
+    inset 3px 0 0 color-mix(in srgb, var(--yellow) 75%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent) !important;
+}
+.kb-card-queued.kb-card-selected:hover {
+  box-shadow:
+    inset 3px 0 0 color-mix(in srgb, var(--yellow) 75%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent),
+    0 2px 10px color-mix(in srgb, var(--md-shadow) 28%, transparent) !important;
+}
+
+/* Rows only escalate the wash: the rail is box-shadow, and an !important rail
+ * would stop the active row's blink animation. The stage hover tint in
+ * board-theme.css outranks a plain selected wash, so the base rule carries it. */
+.kb-list-row-selected {
+  background: color-mix(in srgb, var(--accent) 7%, transparent) !important;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+/* Non-selection state rails stay in charge; the tint still marks the row. */
+.kb-list-row-active.kb-list-row-selected {
+  box-shadow: inset 2px 0 0 var(--kb-live);
+}
+.kb-list-row-queued.kb-list-row-selected {
+  background: color-mix(in srgb, var(--yellow) 5%, color-mix(in srgb, var(--accent) 7%, transparent)) !important;
+  box-shadow: inset 2px 0 0 var(--yellow);
+}
+
+/* Direct child of `.kb-shell-main`, above the scrollable board view. */
+.kb-selection-bar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.kb-selection-count {
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 650;
+}
+.kb-selection-bar .kb-menu-trigger {
+  padding: 5px 9px;
+  font-size: 0.8rem;
+}
+
+@media (max-width: 720px) {
+  /* Touch has no hover, so selection must always be reachable. */
+  .kb-card .kb-select-check {
+    opacity: 1;
+  }
+  /* Buttons keep their natural width; the move menu takes the remaining row
+   * and wraps to its own line when the bar is already full. */
+  .kb-selection-bar .kb-menu {
+    flex: 1 1 160px;
+    max-width: none;
+  }
+  .kb-selection-bar .kb-menu-trigger {
+    width: 100%;
   }
 }

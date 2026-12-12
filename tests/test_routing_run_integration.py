@@ -54,6 +54,7 @@ class FakeBoard:
         non_subtask_items: tuple[str, ...] | None = None,
         checklist_error: Exception | None = None,
         bot_comments: tuple[Comment, ...] = (),
+        checklists: dict[str, list[tuple[str, bool]]] | None = None,
     ) -> None:
         self.open_items = list(open_items)
         self.non_followup_items = (
@@ -69,6 +70,16 @@ class FakeBoard:
         self.bot_comments = list(bot_comments)
         self.bot_comment_ids = {c.id for c in self.bot_comments}
         self.labels: list[str] = []
+        self.checklist_calls: list[tuple[str, list[tuple[str, bool]], bool]] = []
+        # When provided, checklist reads/writes are stateful instead of fixed.
+        self.checklists = (
+            None
+            if checklists is None
+            else {
+                name: [[text, bool(done)] for text, done in items]
+                for name, items in checklists.items()
+            }
+        )
 
     def get_comments(self, task_id: str) -> list[Comment]:
         return list(self.bot_comments)
@@ -80,6 +91,14 @@ class FakeBoard:
         if self.checklist_error is not None:
             raise self.checklist_error
         skip = {name.strip().lower() for name in (exclude_lists or ())}
+        if self.checklists is not None:
+            return [
+                text
+                for name, items in self.checklists.items()
+                if name.strip().lower() not in skip
+                for text, done in items
+                if not done
+            ]
         if FOLLOWUPS_LIST_NAME.lower() in skip:
             return list(self.non_followup_items)
         if SUBTASK_LIST_NAME.lower() in skip:
@@ -90,8 +109,28 @@ class FakeBoard:
         self.completed.append(set(list_names or ()))
         return 0
 
-    def sync_checklist(self, task_id: str, name: str, items: list[tuple[str, bool]]) -> None:
-        return None
+    def sync_checklist(
+        self,
+        task_id: str,
+        name: str,
+        items: list[tuple[str, bool]],
+        *,
+        replace: bool = False,
+    ) -> None:
+        self.checklist_calls.append((name, list(items), replace))
+        if self.checklists is None:
+            return
+        current = self.checklists.setdefault(name, [])
+        if replace:
+            current[:] = [[text, bool(done)] for text, done in items]
+            return
+        for text, done in items:
+            for row in current:
+                if row[0] == text:
+                    row[1] = bool(done)
+                    break
+            else:
+                current.append([text, bool(done)])
 
     def sync_attachments_in(self, task_id: str, dest_dir: Path, max_bytes: int = 0) -> list:
         return []
@@ -162,6 +201,7 @@ class Harness:
         bot_comments: tuple[Comment, ...] = (),
         commits_ahead: int | None = 1,
         gh_available: bool = True,
+        checklists: dict[str, list[tuple[str, bool]]] | None = None,
     ) -> None:
         self.text = text
         self.journal_id = journal_id
@@ -182,11 +222,13 @@ class Harness:
             non_subtask_items=non_subtask_items,
             checklist_error=checklist_error,
             bot_comments=bot_comments,
+            checklists=checklists,
         )
         self.agent = FakeAgent(text, is_error=is_error)
         self.move = mock.Mock(return_value=True)
         self.notify = mock.Mock()
         self.announce = mock.Mock()
+        self.commit_run = mock.Mock(return_value="")
         self.reports_dir: Path | None = None
         self.task = Task(id="t1", title="Test card")
 
@@ -221,7 +263,7 @@ class Harness:
             )
         )
         stack.enter_context(mock.patch.object(runner.workspace, "_ensure_git_exclude", lambda *a: None))
-        stack.enter_context(mock.patch.object(runner.workspace, "commit_run", return_value=""))
+        stack.enter_context(mock.patch.object(runner.workspace, "commit_run", self.commit_run))
         stack.enter_context(mock.patch.object(runner.workspace, "announce_pr_links", self.announce))
         stack.enter_context(
             mock.patch.object(runner.approvals, "credentials_for", return_value=({}, []))
@@ -314,7 +356,7 @@ class RoutingIntegrationTests(unittest.TestCase):
         ).run()
 
         self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
-        self.assertIn("⏸️ Not moving to Done", result.published)
+        self.assertIn("⏸️ Card stays in Need Action", result.published)
         self.assertIn("_(Follow-ups)_", result.published)
         self.assertIn("**Follow-ups**", result.published)
         self.assertIn("- Merge the PR", result.published)
@@ -332,7 +374,7 @@ class RoutingIntegrationTests(unittest.TestCase):
         # being posted as a newer comment that would close the report link.
         self.assertEqual(len(result.board.published), 1)
         self.assertEqual(result.board.comments, [])
-        self.assertIn("⏸️ Not moving to Done", result.published)
+        self.assertIn("⏸️ Card stays in Need Action", result.published)
 
         comments = [Comment(id="c1", body_text=result.published)]
         self.assertTrue(link_still_open(comments, "c1"))
@@ -485,7 +527,7 @@ class RoutingIntegrationTests(unittest.TestCase):
 class BranchDirectiveIntegrationTests(unittest.TestCase):
     """`BRANCH:` directives rename the worktree branch before the git footer."""
 
-    def _worktree_ctx(self, branch: str = "main") -> dict:
+    def _worktree_ctx(self, branch: str = "kanban/t1-fix") -> dict:
         return {
             "name": "widget",
             "branch": branch,
@@ -785,6 +827,239 @@ class ReportSidecarMergeTests(unittest.TestCase):
         self.assertIn(PR_URL, page)
         self.assertIn(late_url, page)
         self.assertIn("acme/widget #99", page)
+
+
+def fake_git(branch: str = "kanban/t1-fix", *, status: str = "", heads: tuple[str, ...] = ()):
+    """Deterministic ``workspace.git`` stub; ``heads`` yields before/after HEADs."""
+    head_queue = list(heads) or ["sha-head"]
+
+    def _git(cwd, *args):
+        if args[:3] == ("rev-parse", "--abbrev-ref", "HEAD"):
+            return branch
+        if args[:3] == ("rev-parse", "--short", "HEAD"):
+            return "abc1234"
+        if args[:2] == ("rev-parse", "HEAD"):
+            return head_queue.pop(0) if len(head_queue) > 1 else head_queue[0]
+        if args[:2] == ("rev-parse", "--short"):
+            return "base123"
+        if args[:2] == ("status", "--porcelain"):
+            return status
+        return ""
+
+    return _git
+
+
+def worktree_ctx(branch: str = "kanban/t1-fix") -> dict:
+    return {
+        "name": "widget",
+        "branch": branch,
+        "base_ref": "origin/main",
+        "repo_path": Path("/tmp/widget"),
+        "worktree": Path("/tmp/widget-wt"),
+        "mode": runtime.WORKTREE_LABEL,
+    }
+
+
+class PlanWriteGuardTests(unittest.TestCase):
+    """Plan turns must not change tracked files or commit anything."""
+
+    def test_plan_turn_tracked_change_needs_action_and_hides_proceed(self):
+        harness = Harness(text="Plan ready.\n\nSTATUS: DONE", repo_ctx=worktree_ctx())
+        with mock.patch.object(
+            runner.workspace, "git", fake_git(status=" M src/app.py")
+        ):
+            harness.run(plan_only=True)
+
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+        self.assertIn(
+            "🚧 Plan turn changed tracked files; review before implementing.",
+            harness.published,
+        )
+        # The plan was rejected, so no "Ready to implement?" link may appear.
+        self.assertNotIn("Ready to implement?", harness.published)
+        self.assertEqual(harness.latest_report()["status"], "NEEDS_INPUT")
+        harness.commit_run.assert_not_called()
+
+    def test_plan_turn_new_commit_needs_action(self):
+        harness = Harness(text="Plan.\n\nSTATUS: DONE", repo_ctx=worktree_ctx())
+        with mock.patch.object(
+            runner.workspace, "git", fake_git(heads=("before", "after"))
+        ):
+            harness.run(plan_only=True)
+
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+        self.assertIn("🚧 Plan turn changed tracked files", harness.published)
+        self.assertNotIn("Ready to implement?", harness.published)
+
+    def test_clean_plan_turn_is_unchanged(self):
+        harness = Harness(text="Plan.\n\nSTATUS: NEEDS_INPUT", repo_ctx=worktree_ctx())
+        with mock.patch.object(runner.workspace, "git", fake_git()):
+            harness.run(plan_only=True)
+
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+        self.assertNotIn("🚧 Plan turn changed tracked files", harness.published)
+        self.assertIn("Ready to implement?", harness.published)
+        self.assertEqual(harness.latest_report()["status"], "NEEDS_INPUT")
+
+    def test_scratch_plan_turn_never_commits(self):
+        harness = Harness(text="Plan.\n\nSTATUS: NEEDS_INPUT", repo_ctx=None)
+        with mock.patch.object(runner.workspace, "git", fake_git()):
+            harness.run(plan_only=True)
+
+        harness.commit_run.assert_not_called()
+        self.assertNotIn("🚧 Plan turn changed tracked files", harness.published)
+
+
+class ProtectedBranchGuardTests(unittest.TestCase):
+    def test_protected_live_branch_needs_action(self):
+        harness = Harness(
+            text="Done.\n\nSTATUS: DONE",
+            repo_ctx=worktree_ctx("main"),
+            commits_ahead=0,
+        )
+        with mock.patch.object(runner.workspace, "git", fake_git("main")):
+            harness.run()
+
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+        self.assertIn(
+            "🚧 Worktree is on protected branch `main`; refusing to publish.",
+            harness.published,
+        )
+        self.assertEqual(harness.latest_report()["status"], "NEEDS_INPUT")
+
+    def test_multi_repo_protected_live_branch_needs_action(self):
+        multi = {
+            "name": "workdir",
+            "branch": "main",
+            "base_ref": "origin/main",
+            "multi_repo": True,
+            "repos": [
+                {"name": "a", "branch": "main", "worktree": Path("/tmp/a"), "base_ref": "origin/main"},
+                {"name": "b", "branch": "main", "worktree": Path("/tmp/b"), "base_ref": "origin/main"},
+            ],
+        }
+        harness = Harness(
+            text="Done.\n\nSTATUS: DONE", repo_ctx=multi, commits_ahead=0
+        )
+        with mock.patch.object(runner.workspace, "git", fake_git("main")):
+            harness.run()
+
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+        self.assertIn("protected branch `main`", harness.published)
+
+
+class NeverPushedDoneTests(unittest.TestCase):
+    def test_granted_gh_with_commits_and_no_pr_needs_action(self):
+        harness = Harness(
+            text="Done.\n\nSTATUS: DONE",
+            repo_ctx=worktree_ctx(),
+            commits_ahead=2,
+            granted=("gh",),
+        )
+        with mock.patch.object(runner.workspace, "git", fake_git()):
+            harness.run()
+
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+        self.assertIn(
+            "🚧 Not finished yet: 2 commit(s) not pushed and no PR; push and open the PR.",
+            harness.published,
+        )
+        self.assertEqual(harness.latest_report()["status"], "NEEDS_INPUT")
+
+    def test_auto_gh_request_still_fires_first(self):
+        harness = Harness(
+            text="Done.\n\nSTATUS: DONE",
+            repo_ctx=worktree_ctx(),
+            commits_ahead=2,
+        )
+        with mock.patch.object(runner.workspace, "git", fake_git()):
+            harness.run()
+
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+        self.assertIn("🔐 Access requested:", harness.published)
+        self.assertNotIn("commit(s) not pushed and no PR", harness.published)
+
+    def test_known_unpushed_count_keeps_the_existing_gate(self):
+        harness = Harness(
+            text="Done.\n\nSTATUS: DONE",
+            repo_ctx=worktree_ctx(),
+            commits_ahead=1,
+            granted=("gh",),
+        )
+        with mock.patch.object(runner.workspace, "git", fake_git()), mock.patch.object(
+            runner.workspace, "unpushed_commits", return_value=3
+        ):
+            harness.run()
+
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+        self.assertIn("3 unpushed commit(s); push before finishing", harness.published)
+        self.assertNotIn("commit(s) not pushed and no PR", harness.published)
+
+
+class MergeFollowupTests(unittest.TestCase):
+    def _followups(self, harness: Harness) -> list[list]:
+        return harness.board.checklists[FOLLOWUPS_LIST_NAME]
+
+    def test_agent_merge_item_is_checked_and_canonical_added(self):
+        harness = Harness(
+            text="Opened the PR.\n\nSTATUS: DONE",
+            links=(pr_link(),),
+            checklists={FOLLOWUPS_LIST_NAME: [("Merge the PR", False)]},
+        ).run()
+
+        followups = self._followups(harness)
+        self.assertIn(["Merge the PR", True], followups)
+        self.assertIn(["Merge PR #42", False], followups)
+        self.assertEqual(harness.latest_report()["followups"], ["Merge PR #42"])
+        self.assertIn("⏸️ Card stays in Need Action", harness.published)
+        self.assertIn("- Merge PR #42", harness.published)
+
+    def test_number_is_derived_from_the_pr_url(self):
+        # pr_link() intentionally has a URL but no `number` key.
+        result = Harness(
+            text="Opened the PR.\n\nSTATUS: DONE",
+            links=(pr_link(),),
+            checklists={FOLLOWUPS_LIST_NAME: [("Merge the PR", False)]},
+        ).run()
+
+        self.assertIn(["Merge PR #42", False], self._followups(result))
+
+    def test_unparseable_link_leaves_the_agent_item_untouched(self):
+        link = {"url": "https://example.test/not-a-pr", "state": "open", "source": "gh"}
+        result = Harness(
+            text="Done.\n\nSTATUS: DONE",
+            links=(link,),
+            checklists={FOLLOWUPS_LIST_NAME: [("Merge the PR", False)]},
+        ).run()
+
+        self.assertEqual(self._followups(result), [["Merge the PR", False]])
+        self.assertEqual(result.board.checklist_calls, [])
+
+    def test_merged_pr_checks_the_canonical_item(self):
+        merged = {**pr_link(), "state": "merged"}
+        harness = Harness(
+            text="Done.\n\nSTATUS: DONE",
+            links=(merged,),
+            checklists={FOLLOWUPS_LIST_NAME: [("Merge the PR", False)]},
+        ).run()
+
+        followups = self._followups(harness)
+        self.assertIn(["Merge the PR", True], followups)
+        self.assertIn(["Merge PR #42", True], followups)
+        self.assertEqual(harness.latest_report()["followups"], [])
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_PENDING)
+        self.assertNotIn("⏸️ Card stays in Need Action", harness.published)
+
+    def test_agent_merge_item_is_untouched_without_a_link(self):
+        harness = Harness(
+            text="Done.\n\nSTATUS: DONE",
+            checklists={FOLLOWUPS_LIST_NAME: [("Merge the PR", False)]},
+        ).run()
+
+        self.assertEqual(self._followups(harness), [["Merge the PR", False]])
+        self.assertEqual(harness.board.checklist_calls, [])
+        self.assertIn("⏸️ Card stays in Need Action", harness.published)
+        self.assertIn("- Merge the PR", harness.published)
 
 
 if __name__ == "__main__":

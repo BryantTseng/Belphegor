@@ -67,7 +67,7 @@ class TestCwdEnvPinning(unittest.TestCase):
                 "OLDPWD": "/home/btsg/workspace/dotfiles",
             }
             agents = [
-                ClaudeAgent(claude_bin=sys.executable, mode="host", base_env={}),
+                ClaudeAgent(claude_bin=sys.executable, base_env={}),
                 OpenCodeAgent(opencode_bin=sys.executable, base_env={}),
             ]
             for agent in agents:
