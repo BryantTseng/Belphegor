@@ -156,6 +156,9 @@ def system_prompt(
 
     if plan_only:
         parts.append(prompts.get_text("system.plan_first", env=runtime.ENV))
+        # The plan turn is where the task is understood and the branch is named;
+        # implementation turns inherit the name the bridge already renamed to.
+        parts.append(prompts.get_text("system.branch_naming", env=runtime.ENV))
 
     agent = runtime.AGENT
     if orchestrator:

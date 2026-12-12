@@ -24,7 +24,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 from providers import AgentResult, Comment, Task  # noqa: E402
 
-from belphegor import runner, runtime  # noqa: E402
+from belphegor import runner, runtime, task_model  # noqa: E402
 from belphegor.agent_output import FOLLOWUPS_LIST_NAME, SUBTASK_LIST_NAME  # noqa: E402
 from belphegor.agent_output import link_still_open  # noqa: E402
 
@@ -263,7 +263,7 @@ class Harness:
                 mock.patch.object(runner, "save_report", side_effect=self.save_report_error)
             )
 
-    def run(self, *, plan_only: bool = False) -> "Harness":
+    def run(self, *, plan_only: bool = False, plan_approved: bool = False) -> "Harness":
         tmp = tempfile.TemporaryDirectory()
         self._tmpdir = tmp
         root = Path(tmp.name)
@@ -283,6 +283,7 @@ class Harness:
                 self.granted,
                 Comment(id="c1", body_text=""),
                 plan_only=plan_only,
+                plan_approved=plan_approved,
             )
         return self
 
@@ -403,6 +404,156 @@ class RoutingIntegrationTests(unittest.TestCase):
         ).run()
 
         self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+
+
+class BranchDirectiveIntegrationTests(unittest.TestCase):
+    """`BRANCH:` directives rename the worktree branch before the git footer."""
+
+    def _worktree_ctx(self, branch: str = "main") -> dict:
+        return {
+            "name": "widget",
+            "branch": branch,
+            "base_ref": "origin/main",
+            "repo_path": Path("/tmp/widget"),
+            "worktree": Path("/tmp/widget-wt"),
+            "mode": runtime.WORKTREE_LABEL,
+        }
+
+    def _git(self, ctx: dict):
+        def fake_git(cwd, *args):
+            if args[:3] == ("rev-parse", "--abbrev-ref", "HEAD"):
+                return ctx["branch"]
+            return ""
+
+        return fake_git
+
+    def _rename(self, ctx: dict):
+        def fake_rename(task, cwd, repo_ctx, slug):
+            old = repo_ctx["branch"]
+            repo_ctx["branch"] = slug
+            return {
+                "ok": True,
+                "changed": True,
+                "branch": slug,
+                "old": old,
+                "reason": "",
+                "changed_repos": [repo_ctx["name"]],
+            }
+
+        return fake_rename
+
+    def test_plan_branch_directive_renames_and_is_stripped(self):
+        ctx = self._worktree_ctx("wip-ab12cd34")
+        rename = mock.Mock(side_effect=self._rename(ctx))
+        harness = Harness(
+            text="Plan ready.\n\nBRANCH: fix-attachment-preview\n\nSTATUS: NEEDS_INPUT",
+            repo_ctx=ctx,
+            journal_id="t1/run1",
+        )
+        with mock.patch.object(
+            runner.workspace, "rename_task_branch", rename
+        ), mock.patch.object(runner.workspace, "git", self._git(ctx)):
+            harness.run(plan_only=True)
+
+        rename.assert_called_once()
+        self.assertEqual(rename.call_args.args[3], "fix-attachment-preview")
+        self.assertNotIn("BRANCH:", harness.published)
+        self.assertNotIn("BRANCH:", harness.latest_report()["raw_markdown"])
+        self.assertIn("🌿 Branch renamed to `fix-attachment-preview`.", harness.published)
+        # The git footer already reflects the renamed branch.
+        self.assertIn("branch `fix-attachment-preview`", harness.published)
+        self.assertIn("branch.renamed", harness.journal_events)
+        self.assertEqual(harness.latest_report()["status"], "NEEDS_INPUT")
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+
+    def test_approved_plan_on_placeholder_uses_the_title_slug(self):
+        ctx = self._worktree_ctx(task_model.branch_placeholder("t1"))
+        rename = mock.Mock(side_effect=self._rename(ctx))
+        harness = Harness(text="Implementing now.\n\nSTATUS: NEEDS_INPUT", repo_ctx=ctx)
+        with mock.patch.object(
+            runner.workspace, "rename_task_branch", rename
+        ), mock.patch.object(runner.workspace, "git", self._git(ctx)):
+            harness.run(plan_approved=True)
+
+        rename.assert_called_once()
+        # Harness card title is "Test card".
+        self.assertEqual(rename.call_args.args[3], "test-card")
+        self.assertIn("🌿 Branch renamed to `test-card`.", harness.published)
+
+    def test_idempotent_rename_is_a_silent_noop(self):
+        ctx = self._worktree_ctx("fix-attachment-preview")
+        rename = mock.Mock(
+            return_value={
+                "ok": True,
+                "changed": False,
+                "branch": "fix-attachment-preview",
+                "old": "fix-attachment-preview",
+                "reason": None,
+                "changed_repos": [],
+            }
+        )
+        harness = Harness(
+            text="Plan ready.\n\nBRANCH: fix-attachment-preview\n\nSTATUS: NEEDS_INPUT",
+            repo_ctx=ctx,
+            journal_id="t1/run1",
+        )
+        with mock.patch.object(
+            runner.workspace, "rename_task_branch", rename
+        ), mock.patch.object(runner.workspace, "git", self._git(ctx)):
+            harness.run(plan_only=True)
+
+        rename.assert_called_once()
+        self.assertEqual(rename.call_args.args[3], "fix-attachment-preview")
+        # The directive is still stripped, and a no-op rename is never reported
+        # as a failure (or announced as a change).
+        self.assertNotIn("BRANCH:", harness.published)
+        self.assertNotIn("⚠️ Branch not renamed", harness.published)
+        self.assertNotIn("🌿 Branch renamed", harness.published)
+        self.assertNotIn("branch.renamed", harness.journal_events)
+        self.assertEqual(harness.latest_report()["status"], "NEEDS_INPUT")
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+
+    def test_scratch_turn_strips_the_directive_without_renaming(self):
+        rename = mock.Mock()
+        harness = Harness(
+            text="Plan ready.\n\nBRANCH: fix-thing\n\nSTATUS: NEEDS_INPUT",
+            repo_ctx=None,
+        )
+        with mock.patch.object(runner.workspace, "rename_task_branch", rename):
+            harness.run(plan_only=True)
+
+        rename.assert_not_called()
+        self.assertNotIn("BRANCH:", harness.published)
+        self.assertNotIn("⚠️ Branch not renamed", harness.published)
+        self.assertEqual(harness.latest_report()["status"], "NEEDS_INPUT")
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+
+    def test_rename_failure_warns_and_keeps_the_plan_status(self):
+        ctx = self._worktree_ctx("wip-ab12cd34")
+        rename = mock.Mock(
+            return_value={
+                "ok": False,
+                "changed": False,
+                "branch": "wip-ab12cd34",
+                "old": "wip-ab12cd34",
+                "reason": "branch already pushed",
+                "changed_repos": [],
+            }
+        )
+        harness = Harness(
+            text="Plan.\n\nBRANCH: fix-attachment-preview\n\nSTATUS: NEEDS_INPUT",
+            repo_ctx=ctx,
+        )
+        with mock.patch.object(
+            runner.workspace, "rename_task_branch", rename
+        ), mock.patch.object(runner.workspace, "git", self._git(ctx)):
+            harness.run(plan_only=True)
+
+        rename.assert_called_once()
+        self.assertIn("⚠️ Branch not renamed: branch already pushed.", harness.published)
+        self.assertNotIn("BRANCH:", harness.published)
+        self.assertEqual(harness.latest_report()["status"], "NEEDS_INPUT")
+        self.assertEqual(harness.final_bucket, runtime.BUCKET_NEEDS_ACTION)
 
 
 class MermaidReportWarningTests(unittest.TestCase):

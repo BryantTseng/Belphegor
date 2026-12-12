@@ -62,6 +62,24 @@ origin, scripts allowed), shows a themed preview page for other text-ish types, 
 filename/MIME/size page with an explicit **Download** button for binaries; `download=1` forces the
 raw download while the legacy `inline=1` is accepted and equivalent to the default.
 
+### Branch lifecycle
+
+- **Placeholder start:** a fresh worktree starts on a deterministic `wip-<8hex>` branch derived from
+  the card id (`task_model.branch_placeholder`); the worktree directory name keeps that placeholder,
+  so renaming the branch never moves paths or invalidates journals/reports/session logs. Scratch
+  (no-repo) cards keep a title-slug directory and have no branch contract.
+- **Agent names it once:** on the plan turn the orchestrator emits one `BRANCH: <kebab-slug>` line
+  before `STATUS:` (lowercase `a-z0-9-`, <=48 chars, describing the change).
+  `agent_output.extract_branch_directive` strips the line from the posted reply, and the last valid
+  slug wins.
+- **Rename before publish:** the runner calls `workspace.rename_task_branch` to validate the slug
+  (reserved names, empty, `origin/`, collisions) and rename every worktree of a multi-repo card to
+  the same name, rolling back on failure. A successful rename is journaled as `branch.renamed`
+  (`old`, `new`, `repos`) and reported with a `🌿 Branch renamed to …` note.
+- **Frozen once published:** an already-pushed branch, or a card with a PR link, is never renamed —
+  later `BRANCH:` lines are ignored so PR links and published history stay stable. If an approved
+  plan still sits on its placeholder branch, the bridge falls back to the card-title slug.
+
 ### Stopping or Interrupting a Running Card
 
 The card drawer exposes two run controls while a run/plan turn is actually live (a queued card has

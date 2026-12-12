@@ -54,6 +54,7 @@ from belphegor.agent_output import (
     SUBTASK_LIST_NAME,
     _is_reserved_checklist,
     extract_attachments,
+    extract_branch_directive,
     extract_checklists,
     first_paragraph,
     parse_status_detail,
@@ -80,7 +81,8 @@ REPLY_CONTRACT_RECAP = (
     "Reply contract recap: end with `STATUS: DONE` or `STATUS: NEEDS_INPUT`; "
     "a `QUESTIONS:` block goes before the status line; keep `CHECKLIST:` item "
     "text byte-identical; `ACCESS_REQUEST: <items>` on its own line, reason on "
-    "the next."
+    "the next; in the plan turn, `BRANCH: <kebab-slug>` on its own line names "
+    "the card's branch."
 )
 
 _TLDR_LABEL_RE = re.compile(r"^\**\s*TL;DR\s*:?\s*\**$", re.I)
@@ -137,6 +139,24 @@ def _tracked_dirty_lines(porcelain: str) -> bool:
         line.strip() and line[:2] != "??"
         for line in (porcelain or "").splitlines()
     )
+
+
+def _live_branch(cwd: Path, repo_ctx: dict) -> str:
+    """Current branch of a worktree context (git first, ``repo_ctx`` fallback)."""
+    branch = ""
+    try:
+        if repo_ctx.get("multi_repo"):
+            repos = [r for r in repo_ctx.get("repos") or [] if r.get("worktree")]
+            if repos:
+                branch = workspace.git(
+                    repos[0]["worktree"], "rev-parse", "--abbrev-ref", "HEAD"
+                )
+        else:
+            branch = workspace.git(cwd, "rev-parse", "--abbrev-ref", "HEAD")
+    except Exception:  # noqa: BLE001 - branch detection must never break a run
+        log.warning("reading the live branch failed", exc_info=True)
+        branch = ""
+    return branch or str(repo_ctx.get("branch") or "")
 
 
 def _plan_approval_pending(pending: list[str]) -> bool:
@@ -518,6 +538,7 @@ def _run_turn(
     access_requested = False
     checklist_unreadable = False
     cancel_reason: str = ""
+    branch_notice = ""
     # Worktree dirtiness observed while building the git footer, reused by the
     # bridge-side DONE gate so the gate never shells out to `git status` twice.
     dirty_worktree = False
@@ -840,6 +861,86 @@ def _run_turn(
                 log.warning(
                     "task %s: capturing verification receipt failed", task_id, exc_info=True
                 )
+
+        # A `BRANCH:` directive names the worktree branch. The line is always
+        # stripped from a trustworthy reply (the prompt unit is injected for every
+        # plan turn, including scratch/in-place ones where no branch exists), and
+        # the rename is applied before the git footer (and, later, the auto-gh
+        # reason) reads the branch name, so every consumer reports the new name.
+        # An approved plan on a placeholder branch falls back to the card-title
+        # slug. A failed rename never breaks the run.
+        if cwd is not None and not provider_error and not timed_out:
+            reply, branch_slug = extract_branch_directive(reply)
+            explicit = bool(branch_slug)
+            worktree_ctx = bool(repo_ctx) and repo_ctx.get("mode") == runtime.WORKTREE_LABEL
+            if worktree_ctx:
+                if not branch_slug and plan_approved:
+                    try:
+                        is_placeholder = task_model.is_placeholder_branch(
+                            _live_branch(cwd, repo_ctx), task.id
+                        )
+                    except Exception:  # noqa: BLE001 - rename detection must never break a run
+                        log.warning(
+                            "task %s: checking the placeholder branch failed",
+                            task_id,
+                            exc_info=True,
+                        )
+                        is_placeholder = False
+                    if is_placeholder:
+                        branch_slug = task_model._slug(task.title)
+                if branch_slug:
+                    try:
+                        rename = workspace.rename_task_branch(task, cwd, repo_ctx, branch_slug)
+                    except Exception as e:  # noqa: BLE001 - rename must never break a run
+                        log.warning("task %s: renaming the branch failed", task_id, exc_info=True)
+                        rename = {
+                            "ok": False,
+                            "changed": False,
+                            "reason": str(e) or type(e).__name__,
+                        }
+                    if rename.get("ok"):
+                        if rename.get("changed"):
+                            new_branch = str(rename.get("branch") or branch_slug)
+                            changed_repos = list(rename.get("changed_repos") or [])
+                            if journal_run_id:
+                                try:
+                                    run_events.append(
+                                        journal_run_id,
+                                        "branch.renamed",
+                                        old=rename.get("old"),
+                                        new=new_branch,
+                                        repos=changed_repos,
+                                    )
+                                except Exception:  # noqa: BLE001 - telemetry must never break a run
+                                    log.warning(
+                                        "task %s: appending the branch rename to the run journal failed",
+                                        task_id,
+                                        exc_info=True,
+                                    )
+                            if repo_ctx.get("multi_repo") and len(changed_repos) > 1:
+                                branch_notice = (
+                                    f"🌿 Branch renamed to `{new_branch}` in "
+                                    f"{len(changed_repos)} repos."
+                                )
+                            else:
+                                branch_notice = f"🌿 Branch renamed to `{new_branch}`."
+                        else:
+                            # Idempotent re-emission (a plan revision naming the
+                            # same branch again): nothing changed, so stay quiet.
+                            log.info(
+                                "task %s: branch already `%s`",
+                                task_id,
+                                rename.get("branch") or branch_slug,
+                            )
+                    elif explicit:
+                        reason = str(rename.get("reason") or "unknown error").strip()
+                        branch_notice = f"⚠️ Branch not renamed: {reason}."
+                    else:
+                        log.info(
+                            "task %s: keeping the placeholder branch (%s)",
+                            task_id,
+                            rename.get("reason"),
+                        )
 
         if cwd is not None:
             if repo_ctx and repo_ctx.get("multi_repo"):
@@ -1264,6 +1365,8 @@ def _run_turn(
         board_reply += approvals.proceed_block(task_id, placeholder.id)
     if attach_footer:
         board_reply += attach_footer
+    if branch_notice:
+        board_reply += f"\n\n{branch_notice}"
     if git_footer:
         board_reply += f"\n\n*{git_footer}*"
     # Keep fences balanced so appended footers aren't swallowed into an open code block.

@@ -19,6 +19,7 @@ DONE_CMD_RE = re.compile(
 _CHECKLIST_HEAD_RE = re.compile(r"^\s*CHECKLIST:\s*(.+?)\s*$")
 _CHECKLIST_ITEM_RE = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.+?)\s*$")
 _ATTACH_LINE_RE = re.compile(r"^\s*ATTACH:\s*(.+?)\s*$")
+BRANCH_LINE_RE = re.compile(r"^\s*BRANCH:\s*(\S+)\s*$", re.I)
 
 ATTACHMENTS_DIR_NAME = ".kanban-attachments"
 _FORBIDDEN_ATTACH_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".kdbx")
@@ -99,6 +100,31 @@ def extract_attachments(text: str) -> tuple[str, list[tuple[str, str | None]]]:
         kept.append(line)
     cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
     return cleaned, out
+
+
+def extract_branch_directive(text: str) -> tuple[str, str | None]:
+    """Extract a `BRANCH: <slug>` directive outside fenced code blocks.
+
+    Every matching directive line is removed from the returned text, while the
+    rest of the reply is preserved verbatim. Plan revisions may repeat the
+    directive, so the last valid slug wins.
+    """
+    lines = text.splitlines()
+    kept: list[str] = []
+    slug: str | None = None
+    in_fence = False
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            kept.append(line)
+            continue
+        if not in_fence:
+            m = BRANCH_LINE_RE.match(line)
+            if m:
+                slug = m.group(1)
+                continue
+        kept.append(line)
+    return "\n".join(kept), slug
 
 
 def resolve_attachable_path(

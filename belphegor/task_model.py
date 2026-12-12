@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from typing import Callable
@@ -138,6 +139,34 @@ def wants_audit(task: Task) -> bool:
 
 def _slug(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "task"
+
+
+_PLACEHOLDER_SUFFIX_RE = re.compile(r"^[0-9]+$")
+
+
+def branch_placeholder(task_id: str) -> str:
+    """Return the deterministic, title-free branch name for a fresh worktree.
+
+    The hash keeps branch names stable across runs without leaking the card
+    title, and lets the bridge recognise its own placeholder when it later
+    renames the branch to a meaningful slug.
+    """
+    digest = hashlib.sha1(str(task_id).encode()).hexdigest()[:8]
+    return f"wip-{digest}"
+
+
+def is_placeholder_branch(branch: str | None, task_id: str) -> bool:
+    """True when ``branch`` is this card's placeholder, with or without `-<n>`."""
+    name = (branch or "").strip()
+    if not name:
+        return False
+    placeholder = branch_placeholder(task_id)
+    if name == placeholder:
+        return True
+    if not name.startswith(f"{placeholder}-"):
+        return False
+    suffix = name[len(placeholder) + 1:]
+    return bool(_PLACEHOLDER_SUFFIX_RE.match(suffix))
 
 
 def workspace_mode_of(
