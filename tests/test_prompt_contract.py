@@ -34,9 +34,10 @@ from belphegor.routing import (  # noqa: E402
 from providers import Label, Task  # noqa: E402
 from tools.gh import GhTool  # noqa: E402
 
-#: Hard ceiling for the bridge system prompt (both phases). Kept a little above
-#: the measured 12.7k so small clarifications fit without another review.
-MAX_SYSTEM_PROMPT_CHARS = 13_000
+#: Hard ceiling for the bridge system prompt (both phases). The plan prompt now
+#: carries the branch-naming unit (~370 chars), measuring ~13.1k; the ceiling is
+#: kept a little above that so small clarifications fit without another review.
+MAX_SYSTEM_PROMPT_CHARS = 13_800
 
 
 def _skills_block(text: str) -> str:
@@ -155,6 +156,32 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn(push_duty, implement)
         self.assertIn(merge_rule, implement)
         self.assertNotIn("Plan turn:", implement)
+
+    # ------------------------------------------------------- branch naming
+
+    def test_branch_naming_unit_is_registered(self):
+        unit = prompts.get_unit("system.branch_naming")
+        self.assertEqual(unit.group, "agent")
+        self.assertEqual(unit.title, "Branch naming")
+        self.assertIn("system.branch_naming", {u.id for u in prompts.units()})
+        # Concise enough that it stays a one-bullet clarification.
+        self.assertLessEqual(len(unit.default), 450)
+        self.assertIn("`wip-<hash>`", unit.default)
+        self.assertIn("`BRANCH: <kebab-slug>`", unit.default)
+        self.assertIn("`a-z0-9-`", unit.default)
+        self.assertIn("<=48 chars", unit.default)
+        self.assertIn("before `STATUS:`", unit.default)
+
+    def test_plan_prompt_requires_branch_emission(self):
+        plan = self.plan_prompt()
+        unit_text = prompts.get_text("system.branch_naming", env=bridge.ENV)
+        # The plan turn carries the naming contract verbatim, plus the explicit
+        # closing-bullet requirement.
+        self.assertIn(unit_text, plan)
+        self.assertIn("emit one `BRANCH: <kebab-slug>` line", plan)
+        self.assertIn("BRANCH:", plan)
+        # The plan/implement split stays: no push/PR duty leaks into the plan turn.
+        self.assertNotIn("PR_URL: <url>", plan)
 
     # -------------------------------------------------------------- skills
 

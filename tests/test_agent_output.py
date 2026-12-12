@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 from belphegor.agent_output import (  # noqa: E402
     DONE_CMD_RE,
     extract_attachments,
+    extract_branch_directive,
     extract_checklists,
     resolve_attachable_path,
 )
@@ -64,6 +65,50 @@ class TestChecklistsAndDoneCommand(unittest.TestCase):
             "close the modal after click",
         ):
             self.assertIsNone(DONE_CMD_RE.match(no_msg), f"should NOT match: {no_msg!r}")
+
+
+class TestBranchDirective(unittest.TestCase):
+    def test_extracts_directive_outside_fences(self):
+        raw = "Plan.\nBRANCH: fix-attachment-preview\nAfter."
+        cleaned, slug = extract_branch_directive(raw)
+        self.assertEqual(slug, "fix-attachment-preview")
+        self.assertEqual(cleaned, "Plan.\nAfter.")
+        self.assertNotIn("BRANCH:", cleaned)
+
+    def test_fenced_occurrence_is_ignored_and_preserved(self):
+        raw = (
+            "Example:\n"
+            "```markdown\n"
+            "BRANCH: example-in-fence\n"
+            "```\n"
+            "BRANCH: real-slug\n"
+            "Done."
+        )
+        cleaned, slug = extract_branch_directive(raw)
+        self.assertEqual(slug, "real-slug")
+        self.assertIn("BRANCH: example-in-fence", cleaned)
+        self.assertNotIn("BRANCH: real-slug", cleaned)
+        self.assertIn("Done.", cleaned)
+
+    def test_multiple_occurrences_keep_the_last_and_strip_every_line(self):
+        raw = "First.\nBRANCH: first-slug\nMiddle.\nBRANCH: second-slug\nEnd."
+        cleaned, slug = extract_branch_directive(raw)
+        self.assertEqual(slug, "second-slug")
+        self.assertEqual(cleaned, "First.\nMiddle.\nEnd.")
+        self.assertNotIn("BRANCH:", cleaned)
+
+    def test_malformed_directive_is_ignored_and_preserved(self):
+        raw = "Plan.\nBRANCH:\nBRANCH:   \nStatus."
+        cleaned, slug = extract_branch_directive(raw)
+        self.assertIsNone(slug)
+        self.assertEqual(cleaned, raw)
+        self.assertIn("BRANCH:", cleaned)
+
+    def test_directive_is_case_insensitive(self):
+        raw = "Plan.\nbranch: fix-it\nStatus."
+        cleaned, slug = extract_branch_directive(raw)
+        self.assertEqual(slug, "fix-it")
+        self.assertEqual(cleaned, "Plan.\nStatus.")
 
 
 class TestAttachments(unittest.TestCase):

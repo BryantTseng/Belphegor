@@ -8,6 +8,7 @@ backwards compatibility.
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 import threading
 from pathlib import Path
@@ -178,9 +179,9 @@ def _ensure_git_worktree(
 
     Pass `slug` when a *new* task worktree may be created: the unique branch
     name is then chosen inside the same lock that guards creation, so two
-    concurrent cards with the same title cannot both pick `<slug>` (the second
-    serializes and gets the numeric suffix). Reused worktrees keep their current
-    branch, including legacy `kanban/<id-tail>-<slug>` names.
+    concurrent cards cannot both pick `<slug>` (the second serializes and gets
+    the numeric suffix). Reused worktrees keep their current branch, including
+    legacy `kanban/<id-tail>-<slug>` names.
     """
     if not (repo_path / ".git").exists():
         raise RuntimeError(f"Configured repo `{repo_path.name}` is not a git repo: {repo_path}")
@@ -234,15 +235,22 @@ def _repo_branch_names(repo_paths: list[Path]) -> set[str]:
     return names
 
 
-def _unique_branch_name(repo_paths: list[Path], slug: str) -> str:
+def _unique_branch_name(
+    repo_paths: list[Path], slug: str, ignore: set[str] | None = None
+) -> str:
     """Return a task branch name free across `repo_paths`.
 
-    The base is the card-title slug; collisions get a numeric suffix
-    (`<slug>-2`, `<slug>-3`, ...). Existing worktrees are still reused as-is by
-    `_ensure_git_worktree`, so their legacy branch names are never renamed.
+    The base is the requested slug (a `wip-<hash>` placeholder for fresh
+    worktrees); collisions get a numeric suffix (`<slug>-2`, `<slug>-3`, ...).
+    Existing worktrees are still reused as-is by `_ensure_git_worktree`, so their
+    legacy branch names are never renamed. ``ignore`` names are treated as free:
+    a rename passes this task's own live branches so converging on a name one
+    sub-repo already uses is not mistaken for a collision.
     """
     base = (slug or "").strip() or "task"
     taken = _repo_branch_names(repo_paths)
+    if ignore:
+        taken -= set(ignore)
     if base not in taken:
         return base
     for n in range(2, 51):
@@ -257,11 +265,17 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
 
     - Single repo (`repos/<name>/.git`): creates/reuses an isolated `git worktree` (or `in-place`).
     - Multi-repo workdir (`repos/<name>/<subrepo>/.git`): creates/reuses an umbrella directory
-      containing one `git worktree` per sub-repo on the shared branch `<slug>` (numeric suffix
-      on collision).
+      containing one `git worktree` per sub-repo on the shared branch `<placeholder>` (numeric
+      suffix on collision).
     - `scratch` (or no matching workdir): creates/reuses a standalone scratch git repo in `TASKS_ROOT`.
+
+    Fresh worktrees start on the deterministic placeholder branch
+    (`task_model.branch_placeholder(task.id)`), so the bridge can later rename it
+    to a meaningful slug once the task is understood. Reused worktrees keep the
+    branch they already have.
     """
-    slug = task_model._slug(task.title)
+    title_slug = task_model._slug(task.title)
+    branch_slug = task_model.branch_placeholder(task.id)
     ws_mode = workspace_mode_of(task)
     workdir_name, repo_list = resolve_workdir(task)
     if workdir_name and len(repo_list) == 1:
@@ -279,8 +293,10 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
                 "mode": runtime.INPLACE_LABEL,
             }
         existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
-        wt = existing[0] if existing and (existing[0] / ".git").exists() else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
-        branch, base_ref = _ensure_git_worktree(repo_path, wt, slug, repo_name, slug=slug)
+        wt = existing[0] if existing and (existing[0] / ".git").exists() else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{branch_slug}"
+        branch, base_ref = _ensure_git_worktree(
+            repo_path, wt, branch_slug, repo_name, slug=branch_slug
+        )
         return wt, {
             "name": repo_name,
             "repo_path": repo_path,
@@ -317,13 +333,13 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
         # are acquired inside) to keep the locks non-reentrant-safe.
         with _repo_lock(f"{workdir_name}::umbrella"):
             shared_branch = _unique_branch_name(
-                [spath for _sname, spath in repo_list], slug
+                [spath for _sname, spath in repo_list], branch_slug
             )
             existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
             umbrella = (
                 existing[0]
                 if existing and existing[0].is_dir()
-                else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+                else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{branch_slug}"
             )
             umbrella.mkdir(parents=True, exist_ok=True)
             sub_ctxs = []
@@ -354,7 +370,7 @@ def ensure_task_workspace(task: Task) -> tuple[Path, dict | None]:
         }
 
     existing = sorted(runtime.TASKS_ROOT.glob(f"task-{task.id}-*"))
-    d = existing[0] if existing else runtime.TASKS_ROOT / f"task-{task.id}-{slug}"
+    d = existing[0] if existing else runtime.TASKS_ROOT / f"task-{task.id}-{title_slug}"
     d.mkdir(parents=True, exist_ok=True)
     ensure_repo(d)
     return d, None
@@ -368,7 +384,8 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
     ref lookups are allowed. Returns ``(cwd, repo_ctx, warning)``.
     """
     try:
-        slug = task_model._slug(task.title)
+        title_slug = task_model._slug(task.title)
+        branch_slug = task_model.branch_placeholder(task.id)
         ws_mode = workspace_mode_of(task)
         workdir_name, repo_list = resolve_workdir(task)
 
@@ -389,12 +406,12 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
                     },
                     None,
                 )
-            default_branch = _unique_branch_name([repo_path], slug)
+            default_branch = _unique_branch_name([repo_path], branch_slug)
             existing = sorted(runtime.TASKS_ROOT.glob(f"{workdir_name}-task-{task.id}-*"))
             wt = (
                 existing[0]
                 if existing and (existing[0] / ".git").exists()
-                else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+                else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{branch_slug}"
             )
             branch = (
                 git(wt, "rev-parse", "--abbrev-ref", "HEAD")
@@ -418,7 +435,7 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
             umbrella = (
                 existing[0]
                 if existing and existing[0].is_dir()
-                else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{slug}"
+                else runtime.TASKS_ROOT / f"{workdir_name}-task-{task.id}-{branch_slug}"
             )
             if ws_mode == runtime.INPLACE_LABEL:
                 parent_dir = repo_list[0][1].parent
@@ -447,11 +464,11 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
                 )
             # An existing umbrella already has checked-out branches (possibly
             # legacy `kanban/<id-tail>-...`); report those. Only a brand-new
-            # umbrella needs the computed slug.
+            # umbrella needs the computed placeholder branch.
             fallback = (
                 ""
                 if existing and existing[0].is_dir()
-                else _unique_branch_name([spath for _sname, spath in repo_list], slug)
+                else _unique_branch_name([spath for _sname, spath in repo_list], branch_slug)
             )
             sub_ctxs = []
             for sname, spath in repo_list:
@@ -464,7 +481,7 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
                 if not branch:
                     if not fallback:
                         fallback = _unique_branch_name(
-                            [spath_ for _sname_, spath_ in repo_list], slug
+                            [spath_ for _sname_, spath_ in repo_list], branch_slug
                         )
                     branch = fallback
                 sub_ctxs.append(
@@ -491,7 +508,7 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
             )
 
         existing = sorted(runtime.TASKS_ROOT.glob(f"task-{task.id}-*"))
-        d = existing[0] if existing else runtime.TASKS_ROOT / f"task-{task.id}-{slug}"
+        d = existing[0] if existing else runtime.TASKS_ROOT / f"task-{task.id}-{title_slug}"
         return d, None, None
     except Exception as e:
         log.info("prompt preview: falling back to synthetic workspace: %s", e)
@@ -505,6 +522,225 @@ def preview_workspace(task: Task) -> tuple[Path, dict | None, str | None]:
             },
             f"Could not derive workspace ({e}); using preview defaults.",
         )
+
+
+_RESERVED_BRANCH_NAMES = frozenset({"main", "master", "trunk", "head", "detached"})
+_BRANCH_SLUG_MAX = 60
+
+
+def _normalize_branch_slug(slug: str | None) -> str:
+    """Turn arbitrary text into a safe git branch slug (may return empty)."""
+    text = str(slug or "").strip().lower()
+    text = re.sub(r"[^a-z0-9\-/]+", "-", text)
+    text = re.sub(r"-{2,}", "-", text)
+    text = re.sub(r"/{2,}", "/", text)
+    text = text.strip("-/")
+    if len(text) > _BRANCH_SLUG_MAX:
+        text = text[:_BRANCH_SLUG_MAX].strip("-/")
+    return text
+
+
+def _task_worktrees(cwd: Path, repo_ctx: dict) -> list[tuple[str, Path, dict | None]]:
+    """Resolve ``(name, worktree, repo_entry)`` for every worktree of a task."""
+    repos = repo_ctx.get("repos")
+    if isinstance(repos, list) and repos:
+        out: list[tuple[str, Path, dict | None]] = []
+        for entry in repos:
+            if not isinstance(entry, dict):
+                continue
+            worktree = entry.get("worktree")
+            if worktree is None:
+                continue
+            out.append((str(entry.get("name") or Path(worktree).name), Path(worktree), entry))
+        return out
+    return [(str(repo_ctx.get("name") or cwd.name), cwd, None)]
+
+
+def _task_repo_paths(cwd: Path, repo_ctx: dict) -> list[Path]:
+    """Source repos whose local refs must be free of the candidate branch name."""
+    repos = repo_ctx.get("repos")
+    if isinstance(repos, list) and repos:
+        paths: list[Path] = []
+        for entry in repos:
+            if not isinstance(entry, dict):
+                continue
+            raw = entry.get("repo_path") or entry.get("worktree")
+            if raw is not None:
+                paths.append(Path(raw))
+        return paths
+    return [Path(repo_ctx.get("repo_path") or cwd)]
+
+
+def _branch_is_pushed(worktrees: list[tuple[str, Path, dict | None]], branches: set[str]) -> bool:
+    """True when a local ``refs/remotes/<remote>/<branch>`` exists for a branch."""
+    if not branches:
+        return False
+    for _name, wt, _entry in worktrees:
+        if not (wt / ".git").exists():
+            continue
+        out = git(wt, "for-each-ref", "--format=%(refname)", "refs/remotes/")
+        for line in out.splitlines():
+            ref = line.strip()
+            if not ref.startswith("refs/remotes/"):
+                continue
+            rest = ref[len("refs/remotes/"):]
+            _remote, sep, branch_part = rest.partition("/")
+            candidates = {rest.rsplit("/", 1)[-1]}
+            if sep:
+                candidates.add(branch_part)
+            if candidates & branches:
+                return True
+    return False
+
+
+def _branch_rename_result(
+    ok: bool,
+    changed: bool,
+    branch: str | None,
+    old: str | None,
+    reason: str | None,
+    changed_repos: list[str] | None = None,
+) -> dict:
+    return {
+        "ok": bool(ok),
+        "changed": bool(changed),
+        "branch": branch,
+        "old": old,
+        "reason": reason,
+        "changed_repos": list(changed_repos or []),
+    }
+
+
+def rename_task_branch(task: Task, cwd: Path, repo_ctx: dict | None, slug: str) -> dict:
+    """Rename this task's worktree branch(es) to ``slug``, safely.
+
+    Refuses reserved/empty names, an existing PR, and an already-pushed branch;
+    allocates a suffix on collision under a process-wide lock; renames every
+    worktree of a multi-repo task to the same name and rolls back on failure.
+    Idempotent when the live branch already equals the target. Never raises and
+    never imports the run journal — the caller records the event.
+    """
+    cwd = Path(cwd)
+    ctx_branch = repo_ctx.get("branch") if isinstance(repo_ctx, dict) else None
+    if not isinstance(repo_ctx, dict) or repo_ctx.get("mode") != runtime.WORKTREE_LABEL:
+        return _branch_rename_result(
+            False, False, ctx_branch, ctx_branch, "not a git worktree"
+        )
+
+    worktrees = _task_worktrees(cwd, repo_ctx)
+    live: list[str] = []
+    for _name, wt, _entry in worktrees:
+        if not (wt / ".git").exists():
+            continue
+        branch = git(wt, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        if branch and branch != "HEAD":
+            live.append(branch)
+    current = live[0] if live else (str(ctx_branch) if ctx_branch else None)
+
+    target = _normalize_branch_slug(slug)
+    if not target:
+        return _branch_rename_result(
+            False, False, current, current, "branch name is empty after normalization"
+        )
+    if target in _RESERVED_BRANCH_NAMES:
+        return _branch_rename_result(
+            False, False, current, current, f"`{target}` is a reserved branch name"
+        )
+    if target.startswith("origin/"):
+        return _branch_rename_result(
+            False, False, current, current, "branch names may not start with `origin/`"
+        )
+    if live and all(branch == target for branch in live):
+        return _branch_rename_result(True, False, target, current, None)
+    if not live:
+        return _branch_rename_result(
+            False, False, current, current, "no git worktree found"
+        )
+
+    if pr_links.load_pr_links(task.id):
+        return _branch_rename_result(
+            False, False, current, current, "a pull request already exists"
+        )
+    if _branch_is_pushed(worktrees, set(live)):
+        return _branch_rename_result(
+            False, False, current, current, "branch already pushed"
+        )
+
+    repo_paths = _task_repo_paths(cwd, repo_ctx)
+    with _repo_lock("branch-rename"):
+        # A sub-repo may already sit on the target while its siblings do not (a
+        # diverged multi-repo card). Its own live branch is not a collision, so
+        # the remaining worktrees converge on the same name instead of a `-2`.
+        new = _unique_branch_name(repo_paths, target, ignore=set(live))
+        applied: list[tuple[Path, str]] = []
+        renamed: list[tuple[str, dict | None, str]] = []
+        unchanged: list[str] = []
+        error = ""
+        for name, wt, entry in worktrees:
+            if not (wt / ".git").exists():
+                error = f"{name}: worktree is not a git checkout"
+                break
+            old = git(wt, "rev-parse", "--abbrev-ref", "HEAD").strip()
+            if not old or old == "HEAD":
+                error = f"{name}: detached HEAD"
+                break
+            if old == new:
+                # Already on the target: `git branch -m <same> <same>` would fail.
+                unchanged.append(name)
+                continue
+            res = subprocess.run(
+                ["git", "-C", str(wt), "branch", "-m", old, new],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode != 0:
+                error = res.stderr.strip() or res.stdout.strip() or f"{name}: git branch -m failed"
+                break
+            applied.append((wt, old))
+            verified = git(wt, "rev-parse", "--abbrev-ref", "HEAD").strip()
+            if verified != new:
+                error = f"{name}: rename verification failed (HEAD on {verified or 'unknown'})"
+                break
+            renamed.append((name, entry, old))
+
+        if error:
+            for wt, old in reversed(applied):
+                rollback = subprocess.run(
+                    ["git", "-C", str(wt), "branch", "-m", new, old],
+                    capture_output=True,
+                    text=True,
+                )
+                if rollback.returncode != 0:
+                    log.warning(
+                        "branch rename rollback failed in %s: %s",
+                        wt,
+                        rollback.stderr.strip() or rollback.stdout.strip(),
+                    )
+            return _branch_rename_result(
+                False, False, current, current, error.strip()[:200]
+            )
+
+    repo_ctx["branch"] = new
+    for _name, _wt, entry in worktrees:
+        if isinstance(entry, dict):
+            entry["branch"] = new
+    if unchanged:
+        log.info(
+            "branch %s already live in %s; renamed the remaining worktrees",
+            new,
+            ", ".join(unchanged),
+        )
+    previous = current
+    if previous == new and renamed:
+        previous = renamed[0][2]
+    return _branch_rename_result(
+        True,
+        True,
+        new,
+        previous,
+        None,
+        [name for name, _entry, _old in renamed],
+    )
 
 
 def git(cwd: Path, *args: str) -> str:

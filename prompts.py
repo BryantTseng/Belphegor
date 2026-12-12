@@ -115,9 +115,24 @@ _UNITS: tuple[PromptUnit, ...] = (
         title="Plan-turn summary bullet",
         description="Closing bullet for plan turns, which carry no push/PR duty yet.",
         default=(
-            "- **Plan turn:** no push/PR duty yet. Still name the **Branch** you would use, the **Tests** you "
-            "would run, and any previews you would `ATTACH:`. `PR_URL:` only appears once an implementation "
-            "run opens the pull request."
+            "- **Plan turn:** no push/PR duty yet. Still emit one `BRANCH: <kebab-slug>` line naming the "
+            "**Branch** you would use, the **Tests** you would run, and any previews you would `ATTACH:`. "
+            "`PR_URL:` only appears once an implementation run opens the pull request."
+        ),
+    ),
+    PromptUnit(
+        id="system.branch_naming",
+        group="agent",
+        title="Branch naming",
+        description=(
+            "Placeholder→rename contract: one `BRANCH: <kebab-slug>` line names the task branch, which the "
+            "bridge renames a `wip-<hash>` worktree branch to before any push/PR."
+        ),
+        default=(
+            "- **Branch naming:** new worktrees start on a `wip-<hash>` placeholder. Once you understand "
+            "the task, emit one `BRANCH: <kebab-slug>` line (lowercase `a-z0-9-`, <=48 chars, describe the "
+            "change, e.g. `fix-attachment-preview`). The bridge renames the worktree branch before any "
+            "push/PR and ignores a name that is already pushed. On plan turns emit it before `STATUS:`."
         ),
     ),
     PromptUnit(
