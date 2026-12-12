@@ -265,24 +265,28 @@ class TestLiveCardRing(unittest.TestCase):
         )
         self.assertIsNotNone(match, "reduced motion must stop .kb-card-active animation")
 
-    def test_cards_drop_the_live_pill_while_list_rows_keep_it(self) -> None:
-        # The moving border beam already marks a live card, so the tile drops the
-        # green pill; list rows and the shipped bundle keep it.
-        tile = CARD_TILE.read_text(encoding="utf-8")
-        self.assertNotIn("kb-live-pill", tile)
-        self.assertNotIn("kb-spinner", tile)
-        self.assertIn("activeFlag.title", tile)
-        self.assertIn("kb-live-pill", LIST_VIEW.read_text(encoding="utf-8"))
-        self.assertIn("kb-live-pill", BUNDLE_JS.read_text(encoding="utf-8"))
+    def test_cards_and_list_rows_drop_the_live_pill(self) -> None:
+        # The moving border and the list rail already mark a live surface, so
+        # neither the tile nor the list row renders the green pill; the active
+        # status text stays in the accessible label and the hover tooltip.
+        for path in (CARD_TILE, LIST_VIEW):
+            source = path.read_text(encoding="utf-8")
+            self.assertNotIn("kb-live-pill", source, f"{path.name} still renders a live pill")
+            self.assertNotIn("kb-spinner", source, f"{path.name} still renders a spinner")
+            self.assertIn(
+                "activeFlag.title",
+                source,
+                f"{path.name} lost the active status text for assistive tech",
+            )
 
     def test_bundle_card_tile_state_chunk_drops_the_live_pill(self) -> None:
         """Pin the shipped tile chunk, not just "kb-live-pill somewhere in app.js".
 
-        ``ListView``, the top bar, the drawer and the transcript all still render
-        a live pill, so a global ``assertIn`` cannot catch a stale bundle tile.
-        Anchor on the minified tile's own state row and inspect only a bounded
-        window: the state row sits right after the title head and is followed by
-        the description block, so 600 characters comfortably cover the tile's
+        The top bar, the drawer and the transcript still render a live pill, so a
+        global ``assertIn`` cannot catch a stale bundle tile. Anchor on the
+        minified tile's own state row and inspect only a bounded window: the
+        state row sits right after the title head and is followed by the
+        description block, so 600 characters comfortably cover the tile's
         state markup without reaching another component.
         """
         js = BUNDLE_JS.read_text(encoding="utf-8")
@@ -297,6 +301,34 @@ class TestLiveCardRing(unittest.TestCase):
         self.assertIn("kb-card-index", window)
         self.assertNotIn("kb-live-pill", window, "the bundled card tile still renders a live pill")
         self.assertNotIn("kb-spinner", window, "the bundled card tile still renders a spinner")
+
+    def test_bundle_list_row_chunk_drops_the_live_pill(self) -> None:
+        """Pin the shipped list-row chunk the same way the tile chunk is pinned.
+
+        The global ``assertIn`` in ``test_bundle_keeps_the_live_pill_markup``
+        only proves some surface still uses the pill, so anchor on the minified
+        list row's meta container and inspect a bounded window: the queued badge
+        follows the pill slot immediately, so the window stays inside the row.
+        """
+        js = BUNDLE_JS.read_text(encoding="utf-8")
+        anchor = 'className:"kb-list-meta"'
+        start = js.find(anchor)
+        self.assertNotEqual(
+            start, -1, f"bundle anchor {anchor!r} disappeared; update this guard"
+        )
+        window = js[start : start + 300]
+        # Prove the window really is the list row before trusting it.
+        self.assertIn('className:"kb-list-queued-badge"', window)
+        self.assertNotIn(
+            "kb-live-pill",
+            window,
+            "the bundled list row still renders a live pill (rebuild frontend to refresh the bundle)",
+        )
+        self.assertNotIn(
+            "kb-spinner",
+            window,
+            "the bundled list row still renders a spinner (rebuild frontend to refresh the bundle)",
+        )
 
     def test_bundle_keeps_the_full_card_ring(self) -> None:
         css = BUNDLE_CSS.read_text(encoding="utf-8")
