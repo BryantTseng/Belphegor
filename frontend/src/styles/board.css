@@ -1279,6 +1279,9 @@ body[data-page="kanban"] #version-pill {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.kb-card-blocked {
+  color: var(--red);
+}
 .kb-card-branch {
   font-size: 0.62rem;
   color: var(--muted);
@@ -2080,6 +2083,50 @@ body[data-page="kanban"] #version-pill {
 .kb-workspace dd {
   margin: 0;
   word-break: break-all;
+}
+.kb-deps {
+  display: grid;
+  gap: 12px;
+}
+.kb-deps-group {
+  display: grid;
+  gap: 4px;
+}
+.kb-deps-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.kb-deps-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 4px 4px 10px;
+  font-size: 0.82rem;
+}
+.kb-dep-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-dep-done .kb-dep-title {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.kb-dep-list {
+  flex: 0 0 auto;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.kb-dep-picker {
+  width: 100%;
 }
 .kb-dirty-list {
   max-height: 120px;

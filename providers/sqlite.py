@@ -332,6 +332,14 @@ CREATE TABLE IF NOT EXISTS attachments (
 );
 CREATE INDEX IF NOT EXISTS idx_attachments_card ON attachments(card_id, created_at, id);
 
+CREATE TABLE IF NOT EXISTS card_links (
+    blocker_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    blocked_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (blocker_id, blocked_id)
+);
+CREATE INDEX IF NOT EXISTS idx_card_links_blocked ON card_links(blocked_id);
+
 CREATE TABLE IF NOT EXISTS board_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
@@ -1080,6 +1088,98 @@ class BuiltinBoard(BoardProvider):
         for storage_path in storage_paths:
             self._unlink_attachment_file(storage_path)
         return True
+
+    # ------------------------------------------------------- card links
+
+    @staticmethod
+    def _link_done(list_name: str | None, list_type: str | None) -> bool:
+        return (
+            str(list_name or "").strip().lower() in DONE_LIST_NAMES
+            or str(list_type or "") == "closed"
+        )
+
+    def add_card_link(self, blocker_id: str, blocked_id: str) -> None:
+        """Record that ``blocked_id`` waits for ``blocker_id`` (idempotent).
+
+        The cycle check reads inside the same write transaction as the insert,
+        so two concurrent adds cannot store a cycle (e.g. A->B and B->A).
+        """
+        bid, did = str(blocker_id), str(blocked_id)
+        with self._write() as conn:
+            if conn.execute(
+                """
+                WITH RECURSIVE blockers(id) AS (
+                    SELECT blocker_id FROM card_links WHERE blocked_id = ?
+                    UNION
+                    SELECT cl.blocker_id FROM card_links cl
+                    JOIN blockers ON cl.blocked_id = blockers.id
+                )
+                SELECT 1 FROM blockers WHERE id = ?
+                """,
+                (bid, did),
+            ).fetchone():
+                raise ValueError("cycle")
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO card_links(blocker_id, blocked_id, created_at)
+                VALUES(?, ?, ?)
+                """,
+                (bid, did, _now()),
+            )
+
+    def remove_card_link(self, blocker_id: str, blocked_id: str) -> bool:
+        with self._write() as conn:
+            cursor = conn.execute(
+                "DELETE FROM card_links WHERE blocker_id = ? AND blocked_id = ?",
+                (str(blocker_id), str(blocked_id)),
+            )
+            return cursor.rowcount > 0
+
+    def card_links(self, card_id: str) -> list[dict[str, Any]]:
+        """Every link touching ``card_id``, describing the card on the other end."""
+        cid = str(card_id)
+        rows = self._conn().execute(
+            """
+            SELECT cl.blocker_id, cl.blocked_id,
+                   o.title, ol.name AS list_name, ol.type AS list_type
+            FROM card_links cl
+            JOIN cards o
+              ON o.id = CASE WHEN cl.blocker_id = ? THEN cl.blocked_id
+                             ELSE cl.blocker_id END
+            JOIN lists ol ON ol.id = o.list_id
+            WHERE cl.blocker_id = ? OR cl.blocked_id = ?
+            ORDER BY cl.created_at, cl.blocker_id, cl.blocked_id
+            """,
+            (cid, cid, cid),
+        ).fetchall()
+        return [
+            {
+                "blocker_id": str(row["blocker_id"]),
+                "blocked_id": str(row["blocked_id"]),
+                "title": row["title"] or "",
+                "list_name": str(row["list_name"] or ""),
+                "done": self._link_done(row["list_name"], row["list_type"]),
+            }
+            for row in rows
+        ]
+
+    def unfinished_blockers(self, card_id: str) -> list[str]:
+        rows = self._conn().execute(
+            """
+            SELECT cl.blocker_id, l.name AS list_name, l.type AS list_type
+            FROM card_links cl
+            JOIN cards c ON c.id = cl.blocker_id
+            JOIN lists l ON l.id = c.list_id
+            WHERE cl.blocked_id = ?
+            ORDER BY cl.created_at, cl.blocker_id
+            """,
+            (str(card_id),),
+        ).fetchall()
+        return [
+            str(row["blocker_id"])
+            for row in rows
+            if not self._link_done(row["list_name"], row["list_type"])
+        ]
 
     def publish(self, task_id: str, placeholder_id: str, md_text: str) -> None:
         """Replace the placeholder comment body, keeping its id stable."""
@@ -1852,6 +1952,50 @@ class BuiltinBoard(BoardProvider):
 
     # ---------------------------------------------------------- board UI API
 
+    def _link_maps(
+        self, conn: sqlite3.Connection, board_id: str
+    ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+        """Board-wide ``blocked_by``/``blocks`` maps keyed by card id."""
+        bid = str(board_id or "").strip()
+        blocked_by: dict[str, list[dict[str, Any]]] = {}
+        blocks: dict[str, list[dict[str, Any]]] = {}
+        for row in conn.execute(
+            """
+            SELECT cl.blocker_id, cl.blocked_id,
+                   b.title AS blocker_title, bl.name AS blocker_list_name,
+                   bl.type AS blocker_list_type,
+                   d.title AS blocked_title, dl.name AS blocked_list_name,
+                   dl.type AS blocked_list_type
+            FROM card_links cl
+            JOIN cards b ON b.id = cl.blocker_id
+            JOIN lists bl ON bl.id = b.list_id
+            JOIN cards d ON d.id = cl.blocked_id
+            JOIN lists dl ON dl.id = d.list_id
+            WHERE b.board_id = ? AND d.board_id = ?
+            ORDER BY cl.created_at, cl.blocker_id, cl.blocked_id
+            """,
+            (bid, bid),
+        ).fetchall():
+            blocker = {
+                "id": str(row["blocker_id"]),
+                "title": row["blocker_title"] or "",
+                "list_name": str(row["blocker_list_name"] or ""),
+                "done": self._link_done(
+                    row["blocker_list_name"], row["blocker_list_type"]
+                ),
+            }
+            blocked = {
+                "id": str(row["blocked_id"]),
+                "title": row["blocked_title"] or "",
+                "list_name": str(row["blocked_list_name"] or ""),
+                "done": self._link_done(
+                    row["blocked_list_name"], row["blocked_list_type"]
+                ),
+            }
+            blocked_by.setdefault(blocked["id"], []).append(blocker)
+            blocks.setdefault(blocker["id"], []).append(blocked)
+        return blocked_by, blocks
+
     def board_snapshot(self, board_id: str) -> dict[str, Any]:
         bid = str(board_id or "").strip()
         if not bid:
@@ -1916,6 +2060,11 @@ class BuiltinBoard(BoardProvider):
             )
             for row in cards
         ]
+
+        blocked_by, blocks = self._link_maps(conn, bid)
+        for card_out in cards_out:
+            card_out["blocked_by"] = blocked_by.get(str(card_out["id"]), [])
+            card_out["blocks"] = blocks.get(str(card_out["id"]), [])
 
         return {
             "id": str(board["id"]),
@@ -2046,6 +2195,9 @@ class BuiltinBoard(BoardProvider):
         card["comments"] = comments
         card["checklists"] = checklists
         card["attachments"] = attachments
+        blocked_by, blocks = self._link_maps(conn, str(row["board_id"]))
+        card["blocked_by"] = blocked_by.get(tid, [])
+        card["blocks"] = blocks.get(tid, [])
         return {"card": card, "session_id": card.get("session_id")}
 
     def create_card(

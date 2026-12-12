@@ -726,6 +726,43 @@ def remove_label(card_id: str, title: str) -> dict[str, Any]:
     return card(cid)
 
 
+def _link_task(card_id: str) -> Task:
+    try:
+        return _require("get_task")(card_id)
+    except ValueError:
+        raise ValueError("unknown card") from None
+
+
+def _link(card_id: str, blocker_id: str, action: str) -> dict[str, Any]:
+    cid = str(card_id or "").strip()
+    bid = str(blocker_id or "").strip()
+    if not _ID_RE.fullmatch(cid) or not _ID_RE.fullmatch(bid):
+        raise ValueError("unknown card")
+    if cid == bid:
+        raise ValueError("self link")
+    blocked_task = _link_task(cid)
+    blocker_task = _link_task(bid)
+    if blocked_task.project_id != blocker_task.project_id:
+        raise ValueError("cross board")
+    board = _provider()
+    if action == "add":
+        # The provider validates the cycle inside the insert transaction.
+        board.add_card_link(bid, cid)
+    else:
+        board.remove_card_link(bid, cid)
+    invalidate()
+    return card(cid)
+
+
+def add_link(card_id: str, blocker_id: str) -> dict[str, Any]:
+    """Make ``card_id`` wait for ``blocker_id``; returns the refreshed card."""
+    return _link(card_id, blocker_id, "add")
+
+
+def remove_link(card_id: str, blocker_id: str) -> dict[str, Any]:
+    return _link(card_id, blocker_id, "remove")
+
+
 def _label_id(raw: Any) -> str:
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("label_id is required")
