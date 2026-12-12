@@ -34,11 +34,11 @@ from belphegor.routing import (  # noqa: E402
 from providers import Label, Task  # noqa: E402
 from tools.gh import GhTool  # noqa: E402
 
-#: Hard ceiling for the bridge system prompt (both phases). PR #143's guardrail
-#: wording alone took origin/main's plan prompt to ~14.0k; the interim-turn rule
-#: on this branch brings plan to ~14.4k (implement ~13.9k). The ceiling stays
-#: just above that so small clarifications still fit.
-MAX_SYSTEM_PROMPT_CHARS = 14_600
+#: FIXED budget for the bridge system prompt (both phases). Treat it as a
+#: constant: any new prompt text must be offset by trimming at least as much
+#: elsewhere, never by raising this number again. Raising it needs an explicit
+#: owner decision, not a bug fix.
+MAX_SYSTEM_PROMPT_CHARS = 13_800
 
 
 def _skills_block(text: str) -> str:
