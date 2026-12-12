@@ -119,18 +119,32 @@ def invalidate_tasks_cache() -> None:
 BOARD_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
-def create_board_workspace(name: str, git_url: str | None = None) -> dict:
-    """Create a git repo under REPOS_ROOT and a matching board with the standard columns."""
+def create_board_workspace(name: str, git_url: str | None = None, mode: str = "worktree") -> dict:
+    """Create a board; a worktree board also gets a git repo under REPOS_ROOT."""
+    mode = (mode or "worktree").strip().lower()
+    if mode not in ("worktree", "scratch"):
+        raise ValueError("mode must be 'worktree' or 'scratch'")
     name = (name or "").strip().lower()
     if not BOARD_NAME_RE.match(name):
         raise ValueError("Board name must be lowercase letters, digits, '.', '_' or '-' (max 64 chars)")
     git_url = (git_url or "").strip() or None
 
     repo_dir = runtime.REPOS_ROOT / name
-    if repo_dir.exists():
-        raise ValueError(f"Directory already exists: {repo_dir}")
     if any(str(b.get("name") or "").strip().lower() == name for b in runtime.BOARD.list_boards()):
         raise ValueError(f"A board named {name!r} already exists")
+
+    if mode == "scratch":
+        if repo_dir.exists():
+            raise ValueError(
+                f"Directory exists under the repos root: {repo_dir} — pick another name or create a repo board"
+            )
+        board = runtime.BOARD.create_board(name, STANDARD_COLUMNS)
+        with _BOARDS_CACHE_LOCK:
+            _BOARDS_CACHE["data"] = None
+        return {"board": board, "path": str(runtime.TASKS_ROOT), "mode": mode}
+
+    if repo_dir.exists():
+        raise ValueError(f"Directory already exists: {repo_dir}")
 
     runtime.REPOS_ROOT.mkdir(parents=True, exist_ok=True)
     identity = ["-c", "user.name=belphegor", "-c", "user.email=belphegor@localhost"]
@@ -161,4 +175,4 @@ def create_board_workspace(name: str, git_url: str | None = None) -> dict:
 
     with _BOARDS_CACHE_LOCK:
         _BOARDS_CACHE["data"] = None
-    return {"board": board, "path": str(repo_dir)}
+    return {"board": board, "path": str(repo_dir), "mode": mode}

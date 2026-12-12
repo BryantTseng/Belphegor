@@ -62,7 +62,16 @@ function renderBoards(bo) {
   }
 }
 
+function syncBoardMode() {
+  const modeEl = document.getElementById("new-board-mode");
+  const urlEl = document.getElementById("new-board-url");
+  const scratch = !!modeEl && modeEl.value === "scratch";
+  urlEl.disabled = scratch;
+  if (scratch) urlEl.value = "";
+}
+
 async function createBoard() {
+  const modeEl = document.getElementById("new-board-mode");
   const nameEl = document.getElementById("new-board-name");
   const urlEl = document.getElementById("new-board-url");
   const statusEl = document.getElementById("new-board-status");
@@ -78,11 +87,14 @@ async function createBoard() {
     const data = await Console.postJSON("/api/boards", {
       name,
       git_url: urlEl.value.trim(),
+      mode: modeEl ? modeEl.value : "worktree",
     });
     statusEl.textContent = `Created board "${data.board.name}" at ${data.path}`;
     statusEl.className = "col-ok";
     nameEl.value = "";
+    if (modeEl) modeEl.value = "worktree";
     urlEl.value = "";
+    syncBoardMode();
     await loadBoards(true);
   } catch (e) {
     statusEl.textContent = e.message;
@@ -90,4 +102,9 @@ async function createBoard() {
   }
 }
 
-document.addEventListener("DOMContentLoaded", () => loadBoards(false));
+document.addEventListener("DOMContentLoaded", () => {
+  const modeEl = document.getElementById("new-board-mode");
+  if (modeEl) modeEl.addEventListener("change", syncBoardMode);
+  syncBoardMode();
+  loadBoards(false);
+});

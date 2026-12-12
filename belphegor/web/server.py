@@ -904,7 +904,11 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
             try:
                 data = json.loads(body.decode("utf-8") or "{}")
-                result = overview.create_board_workspace(str(data.get("name") or ""), data.get("git_url"))
+                result = overview.create_board_workspace(
+                    str(data.get("name") or ""),
+                    data.get("git_url"),
+                    str(data.get("mode") or "worktree"),
+                )
                 return self._send_json(200, {"ok": True, **result})
             except ValueError as e:
                 return self._send_json(400, {"error": str(e)})
