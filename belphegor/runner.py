@@ -85,6 +85,36 @@ REPLY_CONTRACT_RECAP = (
     "the card's branch."
 )
 
+# A turn that ended mid-flow (no STATUS line, or a present-progressive hand-off
+# to the reviewer) is resumed once instead of being published as a report.
+INTERIM_NUDGE = (
+    "Your previous message was an interim update and was **not** posted: it ended "
+    "without a final report. Finish any work still in flight, run the read-only "
+    "reviewer on the combined diff and the verification receipt, wait for its "
+    "verdict, then post the final report ending with exactly one `STATUS:` line. "
+    "Do not send a progress note or a promise."
+)
+INTERIM_WARNING = "⚠️ The agent ended its turn before a final report."
+INTERIM_HANDOFF_RE = re.compile(
+    r"\b(?:sending|handing|passing)\b[^.\n]{0,120}?\b(?:reviewer|subagent)\b"
+    r"|\bwaiting (?:for|on) the reviewer\b"
+    r"|\breviewer is still running\b",
+    re.I,
+)
+
+
+def _is_interim_turn(text: str) -> bool:
+    """True when a reply stopped mid-flow instead of reporting a final status."""
+    parsed = parse_status_detail(text)
+    if parsed.quality is agent_output.StatusQuality.MALFORMED:
+        return False
+    if parsed.quality is agent_output.StatusQuality.MISSING:
+        return True
+    # The reported sentence is the last paragraph; an earlier mention of the
+    # reviewer (e.g. its verdict) must not trigger a retry.
+    last_paragraph = parsed.body.rsplit("\n\n", 1)[-1]
+    return bool(INTERIM_HANDOFF_RE.search(last_paragraph))
+
 _TLDR_LABEL_RE = re.compile(r"^\**\s*TL;DR\s*:?\s*\**$", re.I)
 # Lines that are never a human "why": headings, fences, table rows, images,
 # HTML/XML (inline SVG diagrams), and a bare ``TL;DR`` label.
@@ -838,39 +868,60 @@ def _run_turn(
                         # A plan turn must make no production change; remember
                         # each worktree HEAD so the footer can detect a commit.
                         plan_head_before = _workspace_heads(cwd, repo_ctx)
-                    result = runtime.AGENT.run_task(
-                        task=task,
-                        session_id=session_id,
-                        prompt=run_prompt,
-                        system_instructions=prompt_build.system_prompt(
-                            task,
-                            granted,
-                            cwd,
-                            repo_ctx=repo_ctx,
-                            plan_only=plan_only,
-                            agent_cwd=agent_cwd,
-                            orchestrator=orch,
-                            phase=phase,
-                            resume=resume,
-                        ),
-                        resume=resume,
-                        cwd=cwd,
-                        env_extra=extra_env,
-                        on_progress=progress,
-                        on_session_id=on_session_id,
-                        log_dir=runtime.LOGS_DIR,
-                        timeout=runtime.RUN_TIMEOUT,
-                        procs=runtime._procs,
-                        on_subtask=on_subtask,
-                        model_override=runtime.ORCHESTRATOR_MODEL if orch else None,
+                    system_instructions = prompt_build.system_prompt(
+                        task,
+                        granted,
+                        cwd,
+                        repo_ctx=repo_ctx,
+                        plan_only=plan_only,
+                        agent_cwd=agent_cwd,
+                        orchestrator=orch,
                         phase=phase,
-                        cancelled=lambda: bool(_cancel_reason(task_id)),
+                        resume=resume,
                     )
+                    model_override = runtime.ORCHESTRATOR_MODEL if orch else None
+
+                    def _call_agent(call_prompt: str, sid: str | None, resumed: bool):
+                        return runtime.AGENT.run_task(
+                            task=task,
+                            session_id=sid,
+                            prompt=call_prompt,
+                            system_instructions=system_instructions,
+                            resume=resumed,
+                            cwd=cwd,
+                            env_extra=extra_env,
+                            on_progress=progress,
+                            on_session_id=on_session_id,
+                            log_dir=runtime.LOGS_DIR,
+                            timeout=runtime.RUN_TIMEOUT,
+                            procs=runtime._procs,
+                            on_subtask=on_subtask,
+                            model_override=model_override,
+                            phase=phase,
+                            cancelled=lambda: bool(_cancel_reason(task_id)),
+                        )
+
+                    result = _call_agent(run_prompt, session_id, resume)
                     if consume_steer:
                         # The provider returned normally, so the steering text was
                         # delivered: drain exactly those inbox items. An exception
                         # before this point leaves them queued for the next turn.
                         _take_steer(task_id, consume_steer)
+                    # A turn that stopped mid-flow has not produced its report:
+                    # resume the same session once with a nudge instead of
+                    # publishing the interim text. Plan turns keep their reply.
+                    if (
+                        not plan_only
+                        and not result.is_error
+                        and not _cancel_reason(task_id)
+                        and not runtime.FORCE.is_set()
+                        and (result.session_id or session_id)
+                        and _is_interim_turn(result.text)
+                    ):
+                        log.info(
+                            "task %s: interim turn without a final report; nudging once", task_id
+                        )
+                        result = _call_agent(INTERIM_NUDGE, result.session_id or session_id, True)
             finally:
                 subtask_q.put(None)
                 subtask_thread.join(timeout=10)
@@ -906,6 +957,11 @@ def _run_turn(
             if result.is_error:
                 provider_error = True
                 status = "NEEDS_INPUT"
+            # The retry is the last attempt: if it also stopped mid-flow, publish
+            # it as-is but say so, so the user never reads it as a final report.
+            if not plan_only and not provider_error and _is_interim_turn(result.text):
+                status = "NEEDS_INPUT"
+                reply += f"\n\n{INTERIM_WARNING}"
             if cred_errors:
                 reply += "\n\n⚠️ Some granted access could not be provided:\n" + "\n".join(
                     f"- {e}" for e in cred_errors

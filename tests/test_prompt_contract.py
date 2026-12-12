@@ -34,10 +34,10 @@ from belphegor.routing import (  # noqa: E402
 from providers import Label, Task  # noqa: E402
 from tools.gh import GhTool  # noqa: E402
 
-#: Hard ceiling for the bridge system prompt (both phases). The plan prompt now
-#: carries the branch-naming unit (~370 chars) plus the guardrail wording,
-#: measuring ~13.6k; the ceiling is kept a little above that so small
-#: clarifications fit without another review.
+#: FIXED budget for the bridge system prompt (both phases). Treat it as a
+#: constant: any new prompt text must be offset by trimming at least as much
+#: elsewhere, never by raising this number again. Raising it needs an explicit
+#: owner decision, not a bug fix.
 MAX_SYSTEM_PROMPT_CHARS = 13_800
 
 
