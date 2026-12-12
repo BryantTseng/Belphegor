@@ -294,6 +294,20 @@ class BoardProvider(ABC):
         """
         raise NotImplementedError(f"{self.name} does not support deleting cards")
 
+    def label(self, label_id: str) -> dict[str, Any]:
+        """Return one board-level label as ``{"id", "title", "color"}``."""
+        raise NotImplementedError(f"{self.name} does not support editing labels")
+
+    def edit_label(
+        self, label_id: str, title: str | None = None, color: str | None = None
+    ) -> dict[str, Any]:
+        """Rename and/or recolor a board-level label; return the fresh row."""
+        raise NotImplementedError(f"{self.name} does not support editing labels")
+
+    def delete_label(self, label_id: str) -> None:
+        """Delete a board-level label and detach it from every card."""
+        raise NotImplementedError(f"{self.name} does not support editing labels")
+
     @abstractmethod
     def publish(self, task_id: str, placeholder_id: str, md_text: str) -> None:
         """Replace a placeholder comment with final text, falling back safely if edit fails."""

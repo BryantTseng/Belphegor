@@ -41,6 +41,21 @@ export function isSelectableLabel(label: CardLabel): boolean {
 }
 
 /**
+ * Bridge-owned or configuration-owned titles: they may be attached to a card,
+ * but never renamed, recolored or deleted from the board.
+ */
+export const IMMUTABLE_LABEL_RE =
+  /^(?:(?:model|session|access|audit):|audited$|audit-request$|repo:)/i;
+
+/** True when a label must not offer an edit/delete affordance. */
+export function isImmutableLabel(title: string, triggerLabel?: string | null): boolean {
+  const trimmed = title.trim();
+  if (IMMUTABLE_LABEL_RE.test(trimmed)) return true;
+  const trigger = (triggerLabel ?? "").trim();
+  return trigger.length > 0 && trimmed.toLowerCase() === trigger.toLowerCase();
+}
+
+/**
  * True when a label may be attached from the create-card picker.
  *
  * Stricter than {@link isSelectableLabel}: audit-status labels stay filterable

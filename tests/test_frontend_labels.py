@@ -10,6 +10,7 @@ from provider_test_helpers import ROOT  # noqa: F401  (sys.path bootstrap)
 from providers.common import HEX_TO_PLANKA_COLOR
 
 UTILS_TS = ROOT / "frontend" / "src" / "utils.ts"
+LABELS_TS = ROOT / "frontend" / "src" / "labels.ts"
 BUNDLE_JS = ROOT / "console" / "static" / "kanban" / "app.js"
 BUNDLE_CSS = ROOT / "console" / "static" / "kanban" / "assets" / "app.css"
 
@@ -119,6 +120,53 @@ class TestFrontendLabelPalette(unittest.TestCase):
             "starts an agent run",
             bundle_js,
             "committed app.js is missing the label picker trigger hint",
+        )
+
+
+IMMUTABLE_RE_DECL = re.compile(
+    r"export const IMMUTABLE_LABEL_RE\s*=\s*/(?P<pattern>[^/\n]+)/i;"
+)
+
+# Bridge-owned or configuration-owned titles; the UI must never offer to
+# rename/recolor/delete these (the bridge rejects them with 400).
+IMMUTABLE_TITLES = (
+    "repo:belphegor",
+    "model:gpt-5",
+    "session:abc123",
+    "access:gh",
+    "audit:large-diff",
+    "audited",
+    "audit-request",
+    "MODEL:UPPER",
+    "audited ",
+)
+
+MUTABLE_TITLES = ("ai", "just-do-it", "plan-first", "bug", "repo", "model")
+
+
+class TestFrontendImmutableLabels(unittest.TestCase):
+    """Source-only guard: the committed bundle is rebuilt by the integrator."""
+
+    def setUp(self):
+        self.source = LABELS_TS.read_text(encoding="utf-8")
+
+    def test_exports_immutable_label_api(self):
+        self.assertRegex(self.source, r"export const IMMUTABLE_LABEL_RE\s*=")
+        self.assertRegex(self.source, r"export function isImmutableLabel\(")
+
+    def test_immutable_pattern_covers_bridge_owned_titles(self):
+        match = IMMUTABLE_RE_DECL.search(self.source)
+        self.assertIsNotNone(match, "IMMUTABLE_LABEL_RE literal not found in labels.ts")
+        pattern = re.compile(match.group("pattern"), re.IGNORECASE)
+        for title in IMMUTABLE_TITLES:
+            self.assertTrue(pattern.match(title.strip()), f"{title!r} must be immutable")
+        for title in MUTABLE_TITLES:
+            self.assertFalse(pattern.match(title), f"{title!r} must stay editable")
+
+    def test_trigger_label_is_immutable(self):
+        self.assertRegex(
+            self.source,
+            r"export function isImmutableLabel\(\s*title: string,\s*triggerLabel\?: string \| null,?\s*\)",
         )
 
 

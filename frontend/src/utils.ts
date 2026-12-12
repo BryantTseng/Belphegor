@@ -901,7 +901,7 @@ export function approvalLinkTarget(rawHref: string | null | undefined): Approval
  * Keys are matched case-insensitively; values are lowercase `#rrggbb`.
  * `silver-glint` and `pirate-gold` are solid stand-ins for the original gradients.
  */
-const BOARD_LABEL_COLORS: Record<string, string> = {
+export const BOARD_LABEL_COLORS: Record<string, string> = {
   "muddy-grey": "#69655a",
   "autumn-leafs": "#c9b037",
   "morning-sky": "#52b9d5",
