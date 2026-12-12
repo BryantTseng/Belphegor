@@ -292,7 +292,6 @@ class ClaudeAgent(AgentProvider):
         return cls(
             claude_bin=claude_bin,
             state_root=Path(env.get("BELPHEGOR_STATE_ROOT", "~/.local/share/belphegor")).expanduser(),
-            max_turns=int(env.get("BELPHEGOR_MAX_TURNS", "100")),
             model=env.get("BELPHEGOR_CLAUDE_MODEL"),
             auditor_model=env.get("BELPHEGOR_AUDITOR_MODEL"),
             reviewer_model=env.get("BELPHEGOR_REVIEWER_MODEL"),

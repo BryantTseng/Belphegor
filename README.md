@@ -34,7 +34,6 @@ Edit **`~/.config/belphegor/config.toml`** — the only configuration file. Secr
 config_version = 1
 [runtime]
 agent_provider = "opencode"     # "opencode" or "claude"
-board_provider = "builtin"      # built-in SQLite board
 max_concurrent = 2
 run_timeout = 3600
 port = 8787
@@ -121,7 +120,7 @@ Authenticate `claude` on the host (`claude` on PATH, or `~/.local/bin/claude`, o
 agent_provider = "claude"
 ```
 
-`/health` should then report `"agent": "claude"`. `[containers] max_turns` caps agent turns per run (default 100).
+`/health` should then report `"agent": "claude"`.
 
 ## Skills
 
@@ -218,7 +217,7 @@ The Python suite is offline-safe: no network or live board service is required. 
 
 ## Adding providers
 
-- **Board:** implement `providers/<board>.py` against `BoardProvider`, register it in `providers/__init__.py`, set `[runtime] board_provider`, and restart.
+- **Board:** the bundled SQLite board (`providers/sqlite.py`) is the only backend; a new one would implement `providers/<board>.py` against `BoardProvider` and be wired in `providers/__init__.py`.
 - **Agent:** implement `providers/<agent>.py` against `AgentProvider`, register it in `providers/__init__.py`, set `[runtime] agent_provider`, and restart.
 - **Access tool:** add `tools/<name>.py` from `AccessTool`, register it in `_tool_classes()`, and optionally list it in `[tools] enabled`.
 

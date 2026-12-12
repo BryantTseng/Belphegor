@@ -95,7 +95,7 @@ class TestSettingsSchema(unittest.TestCase):
         self.assertFalse(set(EDITABLE_SETTINGS_KEYS) & set(READ_ONLY_SETTING_KEYS))
         self.assertIn("BELPHEGOR_NOTIFY", EDITABLE_SETTINGS_KEYS)
         self.assertIn("BELPHEGOR_PORT", READ_ONLY_SETTING_KEYS)
-        self.assertIn("OPENROUTER_API_KEY", SECRET_SETTING_KEYS)
+        self.assertIn("WEBHOOK_SECRET", SECRET_SETTING_KEYS)
         self.assertEqual(len(SECRET_SETTINGS), len(SECRET_SETTING_KEYS))
         self.assertEqual(len(READ_ONLY_SETTINGS), len(READ_ONLY_SETTING_KEYS))
 
@@ -247,7 +247,7 @@ class TestSettingsSchema(unittest.TestCase):
 
     def test_rejects_secret_readonly_and_unknown(self):
         for key in (
-            "OPENROUTER_API_KEY",
+            "WEBHOOK_SECRET",
             "OPENCODE_CONFIG_CONTENT",
             "BELPHEGOR_PORT",
             "BELPHEGOR_ENV_FILE",
@@ -273,7 +273,7 @@ class TestSettingsSchema(unittest.TestCase):
                 config_path,
                 {
                     "BELPHEGOR_PORT": "9000",
-                    "OPENROUTER_API_KEY": "super-secret",
+                    "WEBHOOK_SECRET": "super-secret",
                     "OPENCODE_CONFIG_CONTENT": '{"token":"config-secret"}',
                     "BELPHEGOR_NOTIFY": "off",
                 },
@@ -289,7 +289,7 @@ class TestSettingsSchema(unittest.TestCase):
         self.assertNotIn("BELPHEGOR_VERSION", EDITABLE_SETTINGS_KEYS)
         self.assertEqual(values["BELPHEGOR_ENV_FILE"], str(config.legacy_env_path()))
         self.assertNotIn("PLANKA_URL", values)
-        self.assertNotIn("OPENROUTER_API_KEY", values)
+        self.assertNotIn("WEBHOOK_SECRET", values)
         self.assertNotIn("OPENCODE_CONFIG_CONTENT", values)
         self.assertNotIn("super-secret", str(values))
         self.assertNotIn("config-secret", str(values))
@@ -320,16 +320,15 @@ class TestSettingsSchema(unittest.TestCase):
             write_toml(
                 config_path,
                 {
-                    "OPENROUTER_API_KEY": "super-secret",
+                    "WEBHOOK_SECRET": "super-secret",
                     "OPENCODE_CONFIG_CONTENT": '{"token":"config-secret"}',
-                    "TEAMS_WEBHOOK_URL": "",
                 },
             )
             status = secret_status(config_path, {})
 
-        self.assertIs(status["OPENROUTER_API_KEY"], True)
+        self.assertEqual(set(status), {"WEBHOOK_SECRET", "OPENCODE_CONFIG_CONTENT"})
+        self.assertIs(status["WEBHOOK_SECRET"], True)
         self.assertIs(status["OPENCODE_CONFIG_CONTENT"], True)
-        self.assertIs(status["TEAMS_WEBHOOK_URL"], False)
         self.assertTrue(all(isinstance(v, bool) for v in status.values()))
         self.assertNotIn("super-secret", str(status))
         self.assertNotIn("config-secret", str(status))
@@ -340,7 +339,7 @@ class TestSettingsSchema(unittest.TestCase):
             write_toml(
                 config_path,
                 {
-                    "OPENROUTER_API_KEY": "super-secret",
+                    "WEBHOOK_SECRET": "super-secret",
                     "OPENCODE_CONFIG_CONTENT": '{"token":"config-secret"}',
                 },
             )
@@ -350,10 +349,10 @@ class TestSettingsSchema(unittest.TestCase):
         self.assertEqual(meta["env_path"], str(config.legacy_env_path()))
         self.assertEqual(meta["values"]["BELPHEGOR_NOTIFY"], "off")
         self.assertIn("BELPHEGOR_PORT", meta["values"])
-        self.assertNotIn("OPENROUTER_API_KEY", meta["values"])
+        self.assertNotIn("WEBHOOK_SECRET", meta["values"])
         self.assertNotIn("OPENCODE_CONFIG_CONTENT", meta["values"])
         self.assertNotIn("config-secret", str(meta))
-        self.assertIs(meta["secrets"]["OPENROUTER_API_KEY"], True)
+        self.assertIs(meta["secrets"]["WEBHOOK_SECRET"], True)
         self.assertIs(meta["secrets"]["OPENCODE_CONFIG_CONTENT"], True)
         self.assertEqual(meta["restart_keys"], sorted(RESTART_REQUIRED_KEYS))
 
@@ -387,7 +386,7 @@ class TestUiEnvSettings(unittest.TestCase):
                 config_path,
                 {
                     "WEBHOOK_SECRET": "super-secret-webhook",
-                    "OPENROUTER_API_KEY": "sk-or-secret",
+                    "OPENCODE_CONFIG_CONTENT": '{"token":"config-secret"}',
                     "BELPHEGOR_AGENT_PROVIDER": "claude",
                     "BELPHEGOR_OPENCODE_MODEL": "openrouter/anthropic/claude-haiku-5.5",
                 },
@@ -409,7 +408,8 @@ class TestUiEnvSettings(unittest.TestCase):
             raw = config_path.read_text(encoding="utf-8")
             self.assertIn("[secrets]", raw)
             self.assertIn('webhook_secret = "super-secret-webhook"', raw)
-            self.assertIn('openrouter_api_key = "sk-or-secret"', raw)
+            self.assertIn("opencode_config_content = ", raw)
+            self.assertIn("config-secret", raw)
             self.assertIn('agent_provider = "opencode"', raw)
             self.assertIn(
                 'opencode = ["openrouter/google/gemini-2.5-flash", "openrouter/anthropic/claude-haiku-5.5"]',
@@ -429,13 +429,13 @@ class TestUiEnvSettings(unittest.TestCase):
             )
             self.assertEqual(read_back["BELPHEGOR_REVIEWER_MODEL"], "openrouter/x/reviewer")
             self.assertNotIn("WEBHOOK_SECRET", read_back)
-            self.assertNotIn("OPENROUTER_API_KEY", read_back)
+            self.assertNotIn("OPENCODE_CONFIG_CONTENT", read_back)
 
     def test_rejects_secret_or_invalid_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
             config_path = Path(tmp) / "config.toml"
             with self.assertRaises(ValueError):
-                update_config_file(config_path, {"OPENROUTER_API_KEY": "hack"})
+                update_config_file(config_path, {"WEBHOOK_SECRET": "hack"})
             with self.assertRaises(ValueError):
                 update_config_file(config_path, {"BELPHEGOR_AGENT_PROVIDER": "unknown"})
             with self.assertRaises(ValueError):

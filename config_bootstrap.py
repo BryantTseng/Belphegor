@@ -14,9 +14,8 @@ Resolution rules:
   created over it.
 * ``WEBHOOK_SECRET`` is generated once when missing and never overwritten.  It
   also signs report and approval links.
-* ``BELPHEGOR_PUBLIC_URL`` is derived from an explicit public/approval base URL
-  or ``http://localhost:8787``.  The obsolete ``BELPHEGOR_APPROVAL_BASE`` key is
-  removed from the active env view.
+* ``BELPHEGOR_PUBLIC_URL`` is derived from an explicit public URL or
+  ``http://localhost:8787``.
 
 CLI::
 
@@ -196,15 +195,9 @@ def _derive_updates(env: dict[str, str]) -> dict[str, str | None]:
 
     if env.get("BELPHEGOR_PUBLIC_URL"):
         public = env["BELPHEGOR_PUBLIC_URL"]
-    elif env.get("BELPHEGOR_APPROVAL_BASE"):
-        public = env["BELPHEGOR_APPROVAL_BASE"]
     else:
         public = DEFAULT_PUBLIC_URL
     updates["BELPHEGOR_PUBLIC_URL"] = public.rstrip("/")
-    # The approval base was folded into the public URL above.  Remove the old
-    # key from the in-memory view; TOML persistence cannot delete keys, and the
-    # key is not mapped anyway.
-    updates["BELPHEGOR_APPROVAL_BASE"] = None
     return updates
 
 
