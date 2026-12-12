@@ -45,9 +45,9 @@ class TestCardComposition(unittest.TestCase):
             "expected one index in the collapsed row, state row and footer",
         )
         self.assertIn(
-            "!(active || queued)",
+            "!queued",
             source,
-            "the footer index must be guarded so active/queued cards show it once",
+            "the footer index must be guarded so queued cards show it once in the state row",
         )
 
     def test_no_emoji_metadata_glyphs(self) -> None:

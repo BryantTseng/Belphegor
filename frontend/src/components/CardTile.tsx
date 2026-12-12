@@ -226,19 +226,11 @@ export function CardTileView({
             ) : null}
           </div>
 
-          {active || queued ? (
+          {queued ? (
             <div className="kb-card-state">
-              {active ? (
-                <span className="kb-live-pill" title={activeFlag.title}>
-                  <span className="kb-spinner" aria-hidden="true" />
-                  {activeFlag.text}
-                </span>
-              ) : null}
-              {queued ? (
-                <span className="kb-card-queued-badge" title="Queued">
-                  queued
-                </span>
-              ) : null}
+              <span className="kb-card-queued-badge" title="Queued">
+                queued
+              </span>
               <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
                 #{ref}
               </span>
@@ -291,7 +283,7 @@ export function CardTileView({
                 {card.branch}
               </span>
             ) : null}
-            {!(active || queued) ? (
+            {!queued ? (
               <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
                 #{ref}
               </span>
