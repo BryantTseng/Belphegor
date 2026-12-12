@@ -103,7 +103,7 @@ def main() -> None:
             exe,
         )
 
-    runtime.BOARD = load_board_provider(runtime.BOARD_NAME, runtime.ENV)
+    runtime.BOARD = load_board_provider(runtime.ENV)
     try:
         runtime.BOARD.ensure_setup()
     except Exception:

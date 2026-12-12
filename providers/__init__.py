@@ -1,11 +1,7 @@
 """Pluggable provider interfaces for Belphegor.
 
-Adding a new board (e.g. Trello, Linear, GitHub Projects):
-  1. Create `providers/<name>.py` implementing `BoardProvider`.
-  2. Register it in `load_board_provider()` below.
-  3. Set `[runtime] board_provider = "<name>"` in `~/.config/belphegor/config.toml`.
-
-The built-in SQLite board (`providers/sqlite.py`) is the default backend.
+The board backend is always the bundled in-process SQLite board
+(`providers/sqlite.py`); there is no board-provider switch.
 
 Adding a new agent runtime (e.g. Claude Code, Codex):
   1. Create `providers/<name>.py` implementing `AgentProvider`.
@@ -486,11 +482,9 @@ def _builtin_board_class():
     raise ImportError("providers.sqlite does not expose a SQLite board class")
 
 
-def load_board_provider(name: str, env: dict[str, str]) -> BoardProvider:
-    key = (name or "builtin").strip().lower()
-    if key == "builtin":
-        return _builtin_board_class().from_env(env)
-    raise ValueError(f"Unknown board provider {name!r}. Supported: builtin")
+def load_board_provider(env: dict[str, str]) -> BoardProvider:
+    """Return the bundled SQLite board (the only backend)."""
+    return _builtin_board_class().from_env(env)
 
 
 def find_missing_executables(names: list[str]) -> list[str]:

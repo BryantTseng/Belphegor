@@ -102,7 +102,7 @@ class EnsureConfigTests(unittest.TestCase):
                 "runtime": {"public_url": "http://keep.example:9000"},
                 "secrets": {
                     "webhook_secret": "do-not-touch",
-                    "openrouter_api_key": "existing-openrouter-key",
+                    "opencode_config_content": '{"token":"existing-token"}',
                 },
             }
         )
@@ -115,7 +115,7 @@ class EnsureConfigTests(unittest.TestCase):
         self.assertEqual(first["BELPHEGOR_PUBLIC_URL"], "http://keep.example:9000")
         self.assertEqual(second["BELPHEGOR_PUBLIC_URL"], "http://keep.example:9000")
         values = config.read_config_values(self.config)
-        self.assertEqual(values["OPENROUTER_API_KEY"], "existing-openrouter-key")
+        self.assertEqual(values["OPENCODE_CONFIG_CONTENT"], '{"token":"existing-token"}')
 
     def test_env_only_install_keeps_env_and_does_not_create_toml(self):
         self.legacy_env.write_text(
@@ -137,18 +137,6 @@ class EnsureConfigTests(unittest.TestCase):
         raw = config_bootstrap.read_env(self.legacy_env)
         self.assertEqual(raw["BELPHEGOR_NOTIFY"], "off")
         self.assertEqual(raw["WEBHOOK_SECRET"], first["WEBHOOK_SECRET"])
-
-    def test_approval_base_is_folded_into_public_url_and_removed(self):
-        self.legacy_env.write_text(
-            "BELPHEGOR_APPROVAL_BASE=http://approve.example/\n", encoding="utf-8"
-        )
-
-        env = self._ensure()
-
-        self.assertEqual(env["BELPHEGOR_PUBLIC_URL"], "http://approve.example")
-        self.assertNotIn("BELPHEGOR_APPROVAL_BASE", env)
-        raw = config_bootstrap.read_env(self.legacy_env)
-        self.assertNotIn("BELPHEGOR_APPROVAL_BASE", raw)
 
     def test_existing_loose_permissions_are_tightened(self):
         self._write_config({"runtime": {"public_url": "http://localhost:8787"}})

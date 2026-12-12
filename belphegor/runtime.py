@@ -32,7 +32,6 @@ ENV_FILE_PATH = legacy_env_path(ENV)
 os.environ.update(ENV)
 START_TIME = time.time()
 
-BOARD_NAME = ENV.get("BELPHEGOR_BOARD_PROVIDER", "builtin")
 AGENT_NAME = ENV.get("BELPHEGOR_AGENT_PROVIDER", "opencode")
 SECRET = ENV["WEBHOOK_SECRET"]
 PORT = int(ENV.get("BELPHEGOR_PORT", "8787"))
