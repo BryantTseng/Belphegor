@@ -115,7 +115,7 @@ opens_pr = true                              # lets the bridge auto-request it b
 one_run = false                              # grant dropped after one run
 ```
 
-The table name is the item agents request, and `[tools.aws-dev]` with `env = { AWS_PROFILE = "dev" }` is how you offer a variant. Tools only control what an agent may request and which credentials a run receives — they install nothing, and skills (not the bridge) teach how to use each CLI. Until a `gh` tool is granted, a run gets blanked `GH_TOKEN`/`GITHUB_TOKEN` and an isolated `GH_CONFIG_DIR`, so host credentials stay fenced. The bridge's own host `gh` use for PR link sync is unchanged, so `gh` must be installed for PR features.
+The table name is the item agents request, and `[tools.aws-dev]` with `env = { AWS_PROFILE = "dev" }` is how you offer a variant. Tools only control what an agent may request and which credentials a run receives — they install nothing, and skills (not the bridge) teach how to use each CLI. Until a `gh` item or any tool declared with `opens_pr = true` is granted, a run gets blanked `GH_TOKEN`/`GITHUB_TOKEN` and an isolated `GH_CONFIG_DIR`, so host credentials stay fenced; granting such a tool re-exposes the host `gh` login for that run. The bridge's own host `gh` use for PR link sync is unchanged, so `gh` must be installed for PR features.
 
 ## Claude Code setup
 

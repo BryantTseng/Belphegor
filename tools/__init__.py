@@ -66,7 +66,7 @@ class Tool:
 
     def describe(self) -> str:
         """Entry for the access list in the agent prompt."""
-        return f"{self.kind} ({self.description})"
+        return f"{self.kind} ({self.description})" if self.description else self.kind
 
     def available(self) -> bool:
         """Whether this machine can grant the tool at all (``check`` exits 0)."""
@@ -113,8 +113,8 @@ class Tool:
         return resolved
 
 
-def _declared_tools(env: Mapping[str, str]) -> dict[str, Tool]:
-    """Read the declared ``[tools.<kind>]`` tables from the config file."""
+def declared_access_tools(env: Mapping[str, str]) -> dict[str, Tool]:
+    """Every valid declared tool, keyed by kind, without running ``check``."""
     path = config.config_path(env)
     try:
         data = config.load_config_file(path)
@@ -151,7 +151,7 @@ def _declared_tools(env: Mapping[str, str]) -> dict[str, Tool]:
 def describe_access_tools(env: Mapping[str, str]) -> list[dict]:
     """Every declared tool with its state on this machine, for the console."""
     out: list[dict] = []
-    for tool in _declared_tools(env).values():
+    for tool in declared_access_tools(env).values():
         state = "enabled" if tool.available() else "unavailable"
         out.append({"kind": tool.kind, "description": tool.description, "state": state})
     return out
@@ -159,4 +159,8 @@ def describe_access_tools(env: Mapping[str, str]) -> list[dict]:
 
 def load_access_tools(env: Mapping[str, str]) -> dict[str, Tool]:
     """Return the declared and available tools, keyed by item kind."""
-    return {kind: tool for kind, tool in _declared_tools(env).items() if tool.available()}
+    return {
+        kind: tool
+        for kind, tool in declared_access_tools(env).items()
+        if tool.available()
+    }

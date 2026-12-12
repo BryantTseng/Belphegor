@@ -16,7 +16,12 @@ if str(ROOT) not in sys.path:
 
 from belphegor import prompt_build, runtime  # noqa: E402
 from providers import Task  # noqa: E402
-from tools import Tool, describe_access_tools, load_access_tools  # noqa: E402
+from tools import (  # noqa: E402
+    Tool,
+    declared_access_tools,
+    describe_access_tools,
+    load_access_tools,
+)
 
 TOOLS_TOML = """
 [tools.gh]
@@ -101,6 +106,21 @@ class LoadAccessToolsTests(unittest.TestCase):
         path.write_text("[tools.gh\n", encoding="utf-8")
         with self.assertLogs("bridge.tools", level="WARNING"):
             self.assertEqual(load_access_tools({"BELPHEGOR_CONFIG_FILE": str(path)}), {})
+
+    def test_declared_tools_ignore_check_availability(self):
+        env = _config(self.tmp, TOOLS_TOML)
+        declared = declared_access_tools(env)
+        self.assertEqual(list(declared), ["gh", "deploy"])
+        self.assertTrue(declared["deploy"].one_run)
+        self.assertNotIn("deploy", load_access_tools(env))
+
+
+class ToolDescribeTests(unittest.TestCase):
+    def test_entry_is_kind_and_description(self):
+        self.assertEqual(Tool("gh", "GitHub CLI").describe(), "gh (GitHub CLI)")
+
+    def test_empty_description_renders_just_the_kind(self):
+        self.assertEqual(Tool("deploy").describe(), "deploy")
 
 
 class ToolCredentialsTests(unittest.TestCase):

@@ -20,7 +20,7 @@ from pathlib import Path
 import prompts
 from providers import Comment, Task
 from report.markdown import contains_mermaid_fence, format_extras_block
-from tools import load_access_tools
+from tools import declared_access_tools, load_access_tools  # noqa: F401 - runner tests patch it
 from report import (
     ensure_balanced_fences,
     extract_questions,
@@ -1211,9 +1211,11 @@ def _run_turn(
             log.warning("task %s: finishing run journal failed", task_id, exc_info=True)
         runtime.RUN_SLOTS.release()
         # One-run grants (e.g. write access) are dropped once the run is over.
+        # Declared, not available: a tool whose `check` now fails must still lose
+        # its grant.
         one_run = {
             kind
-            for kind, tool in load_access_tools(runtime.ENV).items()
+            for kind, tool in declared_access_tools(runtime.ENV).items()
             if getattr(tool, "one_run", False)
         }
         runtime.BOARD.remove_labels(

@@ -19,9 +19,10 @@ if str(TESTS_DIR) not in sys.path:
 
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
+import tools  # noqa: E402
 from providers import Comment  # noqa: E402
 
-from belphegor import approvals, runtime, workspace  # noqa: E402
+from belphegor import approvals, runner, runtime, workspace  # noqa: E402
 from test_routing_run_integration import Harness, pr_link  # noqa: E402
 
 
@@ -351,6 +352,48 @@ class RunnerAutoAccessRequestTests(unittest.TestCase):
         ).run(plan_only=True)
 
         self.assertNotIn(approvals.ACCESS_REQUEST_HEAD, result.published)
+
+
+NO_PR_TOOL_TOML = """
+[tools.deploy]
+description = "Deploy CLI"
+check = "true"
+"""
+
+
+class _RealToolsHarness(Harness):
+    """Harness reading access tools from the real config instead of the gh stub."""
+
+    def _install(self, stack, workspace_dir):
+        super()._install(stack, workspace_dir)
+        stack.enter_context(
+            mock.patch.object(runner.approvals, "load_access_tools", tools.load_access_tools)
+        )
+
+
+class NoOpensPrToolTests(unittest.TestCase):
+    """Without an `opens_pr = true` tool nothing is auto-requested."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "config.toml"
+        path.write_text(NO_PR_TOOL_TOML, encoding="utf-8")
+        self.env = {"BELPHEGOR_CONFIG_FILE": str(path)}
+
+    def test_pr_access_tool_is_none(self):
+        self.assertIsNone(approvals.pr_access_tool(self.env))
+
+    def test_runner_posts_no_automatic_request(self):
+        with mock.patch.dict(runtime.ENV, self.env):
+            result = _RealToolsHarness(
+                text="Implemented but not pushed.\n\nSTATUS: DONE",
+                repo_ctx=dict(REPO_CTX),
+                commits_ahead=2,
+            ).run()
+
+        self.assertNotIn(approvals.ACCESS_REQUEST_HEAD, result.published)
+        self.assertEqual(result.latest_report()["requested_access"], [])
 
 
 if __name__ == "__main__":

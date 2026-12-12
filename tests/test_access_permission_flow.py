@@ -326,7 +326,9 @@ class ReportAccessTests(unittest.TestCase):
 
 
 class RunnerFenceWiringTests(unittest.TestCase):
-    def _run(self, granted: list[str]) -> dict[str, str]:
+    def _run(
+        self, granted: list[str], env: dict[str, str] | None = None
+    ) -> tuple[dict[str, str], mock.Mock]:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         cwd = Path(tmp.name)
@@ -374,18 +376,36 @@ class RunnerFenceWiringTests(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        runner.run_task(task, "c1", None, True, "prompt", False, granted, placeholder)
-        return agent.run_task.call_args.kwargs["env_extra"]
+        with mock.patch.dict(runtime.ENV, env or {}):
+            runner.run_task(task, "c1", None, True, "prompt", False, granted, placeholder)
+        return agent.run_task.call_args.kwargs["env_extra"], board
 
     def test_fence_env_passed_when_gh_absent(self):
-        env = self._run(["deploy"])
+        env, _board = self._run(["deploy"])
         self.assertIn("GH_CONFIG_DIR", env)
         self.assertEqual(env["GH_TOKEN"], "")
         self.assertEqual(env["GITHUB_TOKEN"], "")
 
     def test_no_fence_env_when_gh_granted(self):
-        env = self._run(["gh"])
+        env, _board = self._run(["gh"])
         self.assertNotIn("GH_CONFIG_DIR", env)
+
+    def test_one_run_grant_is_purged_even_when_check_now_fails(self):
+        # The purge set comes from declared tools, never from the availability
+        # `check`: a tool that broke since the grant must still lose its label.
+        tomled = (
+            '[tools.deploy]\ndescription = "Deploy CLI"\ncheck = "false"\none_run = true\n'
+        )
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        config_path = Path(tmp.name) / "config.toml"
+        config_path.write_text(tomled, encoding="utf-8")
+        _env, board = self._run(
+            ["deploy"], env={"BELPHEGOR_CONFIG_FILE": str(config_path)}
+        )
+        predicates = [call.args[1] for call in board.remove_labels.call_args_list]
+        self.assertTrue(any(p("access:deploy") for p in predicates))
+        self.assertFalse(any(p("access:gh") for p in predicates))
 
 
 class AccessReasonTests(unittest.TestCase):
