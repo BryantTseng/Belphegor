@@ -8,7 +8,7 @@ description: >-
   whenever listing/creating/moving/
   commenting on kanban cards, checking board or Belphegor status, managing the
   Belphegor systemd service, inspecting kanban task directories, or adding
-  new board, agent, or access-tool providers (e.g. Trello, Linear, Claude, kubectl).
+  new board or agent providers, or declaring an access tool (e.g. Trello, Linear, Claude, kubectl).
 ---
 
 # Belphegor (default install at `~/workspace/belphegor/`; adjust if installed elsewhere)
@@ -33,7 +33,7 @@ The `kb-investigation` / `kb-verification` / `kb-diagram` skills are not shipped
    Every card runs **plan-first + orchestrated** automatically — no `plan-first`/`orchestrator`/`worktree`/`scratch` labels are attached, and explicit approval unlocks implementation.
 2. **Trigger label starts real runs:** Adding the configured trigger label (`BELPHEGOR_TRIGGER_LABEL`, e.g. `ai` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). Every card runs plan-first + orchestrated automatically (no labels) and takes its workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never pass `--trigger` / `--confirm-trigger` unless explicitly instructed by the user.
 3. **Never touch session metadata:** Cards persist their conversation ID as an invisible Markdown comment `<!-- <provider>-session:<conversation-id> -->` (`claude-session` or `opencode-session`) at the bottom of the card description. Never add, edit, or delete it manually (`scripts/belphegor.py edit` preserves whichever marker exists automatically).
-4. **Never grant access or click approvals:** `access:*` labels (e.g. `access:gh`, `access:azure`, `access:aws:<profile>`, `access:aws-elevated:<profile>`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access`. Which items exist depends on the machine: only tools listed in `[tools] enabled` (or all available when empty) are offered (see **Access Tools** below).
+4. **Never grant access or click approvals:** `access:*` labels (e.g. `access:gh`, `access:kubectl`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access`. No tool is built in: the user declares each one in a `[tools.<name>]` table in `~/.config/belphegor/config.toml` (see **Access Tools** below), and agents only request an item with `ACCESS_REQUEST: <kind>`.
 5. **Never print secrets:** `~/.config/belphegor/config.toml` (the `[secrets]` section) holds tokens/secrets (`chmod 600`). Never echo or log its contents.
 
 ## Operating the Board (`scripts/belphegor.py`)
@@ -151,6 +151,17 @@ The CLI stores the board in a local SQLite database and resolves lists/labels dy
   # macOS (standalone runner):
   ~/workspace/belphegor/run.sh
   ```
-- **Editing `bridge.py`, `providers/*.py`, or `tools/*.py`** triggers graceful drain + exit `3`, and systemd restarts automatically.
-- **Access Tools (`tools/`):** each external CLI or credential source is one module (`tools/gh.py`, `tools/azure.py`, `tools/aws.py` for `aws` and `aws-elevated`) built on `AccessTool`. Set `[tools] enabled = ["gh", "aws"]` in `~/.config/belphegor/config.toml` to limit which tools this machine offers; unset/empty = every tool whose `available()` check passes (e.g. `gh` on PATH, `~/.azure` present, AWS profiles found). Tools only control what agents may request and what credentials a run receives. They don't install anything, so an agent that needs a CLI reports it as missing instead of installing it. To add a tool: create `tools/<name>.py`, register it in `_tool_classes()` in `tools/__init__.py`, and add it to `[tools] enabled` if you restrict the list.
+- **Editing `bridge.py` or `providers/*.py`** triggers graceful drain + exit `3`, and systemd restarts automatically.
+- **Access Tools (`[tools.<name>]`):** no tool is built in and none is offered until the user declares it in `~/.config/belphegor/config.toml`, one table per tool:
+
+  ```toml
+  [tools.gh]
+  description = "GitHub CLI as the user"
+  check = "gh auth status"                     # optional; exit 0 = available here
+  env = { GH_TOKEN = "cmd:gh auth token" }     # literal, ~/path, or cmd:<shell>
+  opens_pr = true                              # lets the bridge auto-request it before PR creation
+  one_run = false                              # grant dropped after one run
+  ```
+
+  The table name is the item an agent requests (`ACCESS_REQUEST: gh`, names only on that line, reason on the next), and the user approves the signed `/access` link — agents never grant themselves access. For variants, declare one table each: `[tools.aws-dev]` with `env = { AWS_PROFILE = "dev" }`. Tools only control what an agent may request and what credentials a run receives. They don't install anything, so an agent that needs a CLI reports it as missing instead of installing it. Skills (yours, from `~/.claude/skills` or `~/.config/opencode/skills`) teach how to use each CLI — the bridge does not.
 - **Backup the board** (database + attachments) with the SQLite `.backup` command and an archive of `attachments/` shown above; also back up `~/.config/belphegor/` encrypted and the task dirs/logs if you want full history.

@@ -26,13 +26,15 @@ from test_routing_run_integration import Harness, pr_link  # noqa: E402
 
 
 class _FakeTool:
-    takes_variant = False
+    def __init__(self, kind: str, opens_pr: bool = False):
+        self.kind = kind
+        self.opens_pr = opens_pr
 
-    def validate(self, variant: str) -> str | None:
-        return "takes no profile" if variant else None
 
-
-FAKE_TOOLS = {"gh": _FakeTool(), "aws": _FakeTool()}
+FAKE_TOOLS = {
+    "gh": _FakeTool("gh", opens_pr=True),
+    "deploy": _FakeTool("deploy"),
+}
 
 
 def _tool_patch():
@@ -41,6 +43,7 @@ def _tool_patch():
 
 def reason(**overrides) -> str | None:
     kwargs = dict(
+        item="gh",
         status="DONE",
         plan_only=False,
         has_repo=True,
@@ -90,10 +93,9 @@ class AutoPrAccessReasonTests(unittest.TestCase):
     def test_existing_pr_does_not_request(self):
         self.assertIsNone(reason(pr_present=True))
 
-    def test_granted_gh_does_not_request(self):
+    def test_granted_pr_tool_does_not_request(self):
         self.assertIsNone(reason(granted=["gh"]))
-        self.assertIsNone(reason(granted=["gh:work"]))
-        self.assertIsNone(reason(granted=["aws:prod", "gh"]))
+        self.assertIsNone(reason(granted=["deploy", "gh"]))
 
     def test_unavailable_gh_does_not_request(self):
         self.assertIsNone(reason(available=False))
@@ -131,7 +133,7 @@ class PriorAccessRequestTests(unittest.TestCase):
 
     def test_prior_request_for_another_item_is_not_a_match(self):
         self.assertFalse(
-            approvals.has_prior_access_request([gh_request()], "aws", is_from_bot=bot)
+            approvals.has_prior_access_request([gh_request()], "deploy", is_from_bot=bot)
         )
 
     def test_user_comment_is_ignored(self):
@@ -143,7 +145,7 @@ class PriorAccessRequestTests(unittest.TestCase):
     def test_any_prior_request_matches_even_when_latest_differs(self):
         comments = [
             gh_request(),
-            Comment(id="bot2", body_text="### 🔐 Access requested: `aws:prod`\n"),
+            Comment(id="bot2", body_text="### 🔐 Access requested: `deploy`\n"),
         ]
         self.assertTrue(
             approvals.has_prior_access_request(comments, "gh", is_from_bot=bot)
@@ -152,7 +154,7 @@ class PriorAccessRequestTests(unittest.TestCase):
     def test_multiple_request_markers_in_one_comment(self):
         comment = Comment(
             id="bot1",
-            body_text="### 🔐 Access requested: `aws:prod`\n\n### 🔐 Access requested: `gh`\n",
+            body_text="### 🔐 Access requested: `deploy`\n\n### 🔐 Access requested: `gh`\n",
         )
         self.assertTrue(
             approvals.has_prior_access_request([comment], "gh", is_from_bot=bot)

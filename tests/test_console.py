@@ -56,6 +56,13 @@ class TestPageRendering(unittest.TestCase):
             with self.subTest(page=name):
                 self.assertIn(f'src="/static/pages/{name}.js"', console.render(name))
 
+    def test_tools_page_remains_in_registry_and_nav(self):
+        self.assertIn("tools", console.PAGES)
+        self.assertIn(("tools", "/tools", "Tools"), console.layout.NAV_ITEMS)
+        html = console.render("tools")
+        self.assertIn('id="tools-body"', html)
+        self.assertIn("External tools", html)
+
     def test_unknown_page_raises(self):
         with self.assertRaises(ValueError):
             console.render("does-not-exist")
@@ -217,7 +224,6 @@ class TestSettingsPageCoverage(unittest.TestCase):
             "Runtime",
             "Provider &amp; Models",
             "Board &amp; Workflow",
-            "Access Tools",
             "Paths &amp; Storage",
             "Agent Limits",
             "Pricing &amp; Catalog",
@@ -231,7 +237,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
         html = console.render("settings")
         for key in (
             "BELPHEGOR_NOTIFY",
-            "BELPHEGOR_TOOLS",
+            "BELPHEGOR_REPOS",
             "BELPHEGOR_MAX_TURNS",
             "BELPHEGOR_MODEL_PRICING",
             "BELPHEGOR_REQUIRE_INTAKE",
@@ -262,7 +268,7 @@ class TestSettingsPageCoverage(unittest.TestCase):
         self.assertIn("~/.config/belphegor/config.toml", html)
         # The Board card is a pure summary: no inputs, no form grid.
         board_card = html[
-            html.index('data-group="board"'):html.index('data-group="tools"')
+            html.index('data-group="board"'):html.index('data-group="paths"')
         ]
         self.assertNotIn("name=", board_card)
         self.assertNotIn("form-grid", board_card)

@@ -78,14 +78,15 @@ just_do_it_label = "just-do-it"
 # Board created by the built-in backend on first start.
 default_board_name = "General"
 
-[tools]
-# Access tools to expose: "gh", "azure", "aws", "aws-elevated".
-# An empty array means every tool whose prerequisites exist.
-enabled = []
-# AWS profiles exposed by the aws access tool.
-aws_readonly_profiles = []
-# Blank auto-detects the ap AWS profile helper.
-ap_bin = ""
+# External tools an agent may request with ACCESS_REQUEST: (declaring one enables it).
+# Each tool is one [tools.<name>] table; the name is the item agents request.
+# Keys: description, check (exit 0 = available), env, opens_pr, one_run.
+# env values may be literals, ~/paths, or cmd:<shell>.
+# [tools.gh]
+# description = "GitHub CLI as the user"
+# check = "gh auth status"
+# env = { GH_TOKEN = "cmd:gh auth token" }
+# opens_pr = true
 
 [paths]
 # Root directory for per-card task directories.

@@ -70,7 +70,6 @@ class TestTypeMapping(unittest.TestCase):
             "BELPHEGOR_MAX_CONCURRENT": "number",
             "BELPHEGOR_MODEL_CATALOG_TIMEOUT": "number",
             "BELPHEGOR_REQUIRE_INTAKE": "bool",
-            "BELPHEGOR_TOOLS": "array",
             "BELPHEGOR_OPENCODE_MODEL": "array",
             "BELPHEGOR_MODEL_PRICING": "json-string",
             "BELPHEGOR_PUBLIC_URL": "string",
@@ -104,11 +103,6 @@ class TestTypeMapping(unittest.TestCase):
         self.assertEqual(schema.decode_setting_value(bool_setting, False), "0")
 
     def test_arrays_and_json(self):
-        tools = setting("BELPHEGOR_TOOLS")
-        native = schema.encode_setting_value(tools, "gh, azure,,aws")
-        self.assertEqual(native, ["gh", "azure", "aws"])
-        self.assertEqual(schema.decode_setting_value(tools, native), "gh,azure,aws")
-
         models = setting("BELPHEGOR_OPENCODE_MODEL")
         self.assertEqual(
             schema.encode_setting_value(models, "a,b"), ["a", "b"]
@@ -160,6 +154,15 @@ class TestSchemaMapping(unittest.TestCase):
         self.assertEqual(schema.toml_section_for(just_do_it.key), "board")
         self.assertEqual(schema.toml_key_for(just_do_it.key), "just_do_it_label")
 
+    def test_builtin_access_tool_settings_are_gone(self):
+        for key in ("BELPHEGOR_TOOLS", "BELPHEGOR_AWS_READONLY_PROFILES", "AP_BIN"):
+            with self.subTest(key=key):
+                self.assertNotIn(key, schema.SETTINGS_BY_KEY)
+                self.assertFalse(
+                    any(s.key == key for s in schema.SETTINGS_BY_TOML.values())
+                )
+        self.assertNotIn("tools", {group_id for group_id, _t, _d in schema.SETTINGS_GROUPS})
+
     def test_flat_does_not_read_retired_planka_keys(self):
         flat = config.flatten_config(
             {"secrets": {"planka_api_key": "legacy"}, "runtime": {"max_concurrent": 2}}
@@ -177,8 +180,6 @@ class TestSchemaMapping(unittest.TestCase):
     def test_overrides_and_mechanical_mapping(self):
         self.assertEqual(schema.toml_section_for("OPENROUTER_API_KEY"), "secrets")
         self.assertEqual(schema.toml_key_for("OPENROUTER_API_KEY"), "openrouter_api_key")
-        self.assertEqual(schema.toml_section_for("BELPHEGOR_TOOLS"), "tools")
-        self.assertEqual(schema.toml_key_for("BELPHEGOR_TOOLS"), "enabled")
         # The retired on/off switch is no longer a setting. Split so the
         # repository-wide "no such token" grep stays clean.
         retired = "BELPHEGOR_" + "SKILLS"
@@ -460,19 +461,19 @@ class TestUpdateConfig(unittest.TestCase):
             os.chmod(path, 0o644)
 
             updated = config.update_config(
-                path, {"BELPHEGOR_MAX_CONCURRENT": "5", "BELPHEGOR_TOOLS": "gh,aws"}
+                path, {"BELPHEGOR_MAX_CONCURRENT": "5", "BELPHEGOR_REPOS": "extra=/tmp/x"}
             )
 
             text = path.read_text(encoding="utf-8")
             parsed = tomllib.loads(text)
             self.assertEqual(updated["BELPHEGOR_MAX_CONCURRENT"], "5")
-            self.assertEqual(updated["BELPHEGOR_TOOLS"], "gh,aws")
+            self.assertEqual(updated["BELPHEGOR_REPOS"], "extra=/tmp/x")
             self.assertIn("# top comment", text)
             self.assertIn("# keep me", text)
             self.assertIn("max_concurrent = 5  # inline note", text)
             self.assertIn('custom_unknown = "keep"', text)
             self.assertEqual(parsed["runtime"]["custom_unknown"], "keep")
-            self.assertEqual(parsed["tools"]["enabled"], ["gh", "aws"])
+            self.assertEqual(parsed["paths"]["extra_repos"], ["extra=/tmp/x"])
             self.assertEqual(mode_of(path), 0o600)
             self.assertEqual(mode_of(parent), 0o700)
 
@@ -487,6 +488,28 @@ class TestUpdateConfig(unittest.TestCase):
             parsed = tomllib.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(parsed["runtime"]["reconcile_every"], 30)
         self.assertEqual(parsed["runtime"]["max_concurrent"], 2)
+
+    def test_update_preserves_declared_tool_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(
+                "[runtime]\n"
+                "max_concurrent = 2\n"
+                "\n"
+                "[tools.gh]\n"
+                'description = "GitHub CLI as the user"\n'
+                'check = "gh auth status"\n'
+                'env = { GH_TOKEN = "cmd:gh auth token" }\n'
+                "opens_pr = true\n",
+                encoding="utf-8",
+            )
+            config.update_config(path, {"BELPHEGOR_RECONCILE_EVERY": "30"})
+            parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+
+        self.assertEqual(parsed["runtime"]["reconcile_every"], 30)
+        self.assertEqual(parsed["tools"]["gh"]["check"], "gh auth status")
+        self.assertEqual(parsed["tools"]["gh"]["env"], {"GH_TOKEN": "cmd:gh auth token"})
+        self.assertIs(parsed["tools"]["gh"]["opens_pr"], True)
 
     def test_create_from_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -512,7 +535,6 @@ class TestUpdateConfig(unittest.TestCase):
                 "BELPHEGOR_MAX_CONCURRENT=3\n"
                 "BELPHEGOR_RUN_TIMEOUT=123\n"
                 "BELPHEGOR_REQUIRE_INTAKE=yes\n"
-                "BELPHEGOR_TOOLS=gh, aws\n"
                 "BELPHEGOR_PUBLIC_URL=http://legacy:8787\n"
                 "PLANKA_API_KEY=legacy-planka-secret\n"
                 "OPENROUTER_API_KEY=sk-legacy-secret\n"
@@ -533,7 +555,6 @@ class TestUpdateConfig(unittest.TestCase):
         self.assertEqual(parsed["runtime"]["run_timeout"], 123)
         self.assertIs(parsed["runtime"]["require_intake"], True)
         self.assertEqual(parsed["runtime"]["public_url"], "http://legacy:8787")
-        self.assertEqual(parsed["tools"]["enabled"], ["gh", "aws"])
         self.assertEqual(
             parsed["secrets"]["openrouter_api_key"], "sk-legacy-secret"
         )

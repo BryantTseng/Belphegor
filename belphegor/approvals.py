@@ -27,7 +27,6 @@ log = logging.getLogger("bridge")
 
 ACCESS_COLOR = "7e57c2"
 ACCESS_REQUEST_HEAD = "🔐 Access requested:"
-PR_ACCESS_ITEM = "gh"
 APPROVE_RE = re.compile(r"^\s*(approve|deny)\b(.*)$", re.I | re.S)
 
 # An access item token: optional backticks around `<kind>` or `<kind>:<variant>`.
@@ -44,14 +43,14 @@ _ACCESS_TERMINATORS = frozenset("\n\r.;!)]}(—–-")
 
 def normalize_access_item(item: str) -> tuple[str | None, str | None]:
     item = item.strip().strip("`").lower()
-    kind, sep, variant = item.partition(":")
-    tool = load_access_tools(runtime.ENV).get(kind)
-    if tool is None:
+    kind, sep, _variant = item.partition(":")
+    if sep:
+        return None, (
+            f"`{item}`: access items are bare tool kinds; "
+            f"`{kind}:<variant>` is not supported"
+        )
+    if kind not in load_access_tools(runtime.ENV):
         return None, f"`{item}`: unknown or disabled access type"
-    if sep and not variant:
-        return None, f"`{item}`: needs a profile, e.g. `{kind}:<profile>`"
-    if err := tool.validate(variant):
-        return None, f"`{item}`: {err}"
     return item, None
 
 
@@ -122,15 +121,24 @@ def parse_access_items(raw: str) -> tuple[list[str], list[str]]:
 
 
 def _has_item(granted: list[str] | tuple[str, ...] | None, item: str) -> bool:
-    """True when ``item`` (or a variant like ``gh:<profile>``) is granted."""
+    """True when ``item`` is in the granted access labels."""
+    target = str(item).strip().strip("`").lower()
     for raw in granted or []:
-        value = str(raw).strip().strip("`").lower()
-        if value == item or value.startswith(item + ":"):
+        if str(raw).strip().strip("`").lower() == target:
             return True
     return False
 
 
+def pr_access_tool(env) -> str | None:
+    """Kind of the first declared+available tool with ``opens_pr = true``."""
+    for kind, tool in load_access_tools(env).items():
+        if getattr(tool, "opens_pr", False):
+            return kind
+    return None
+
+
 def auto_pr_access_reason(
+    item: str,
     *,
     status: str | None,
     plan_only: bool,
@@ -142,12 +150,12 @@ def auto_pr_access_reason(
     prior_request: bool,
     branch: str | None,
 ) -> str | None:
-    """Reason to auto-request ``gh`` for an unpushed DONE implementation run.
+    """Reason to auto-request ``item`` for an unpushed DONE implementation run.
 
     Returns ``None`` unless every gate passes: a clean ``DONE`` implementation
     run (not plan-only) on a repo, with commits ahead of the base branch, no PR
-    yet, no ``gh`` grant, ``gh`` available on this machine, and no earlier
-    automatic access request on the card.
+    yet, no grant for ``item``, the tool available on this machine, and no
+    earlier automatic access request on the card.
     """
     if (status or "").strip().upper() != "DONE":
         return None
@@ -157,7 +165,7 @@ def auto_pr_access_reason(
         return None
     if pr_present:
         return None
-    if _has_item(granted, PR_ACCESS_ITEM):
+    if _has_item(granted, item):
         return None
     if not available or prior_request:
         return None
@@ -513,26 +521,32 @@ def credentials_for(items: list[str], tmpdir: str) -> tuple[dict[str, str], list
     errors: list[str] = []
     tools = load_access_tools(runtime.ENV)
     for item in items:
-        kind, _, variant = item.partition(":")
+        kind = str(item).strip().strip("`").lower().partition(":")[0]
         try:
             tool = tools.get(kind)
             if tool is None:
                 raise RuntimeError("disabled on this machine")
-            env.update(tool.credentials(variant, tmpdir))
+            env.update(tool.credentials(tmpdir))
         except Exception as e:
             errors.append(f"`{item}`: {getattr(e, 'stderr', '') or e}".strip()[:300])
     return env, errors
 
 
 def gh_fence_env(granted: list[str], tmpdir: str) -> dict[str, str]:
-    """Env that keeps ``gh`` unauthenticated unless ``gh`` was granted.
+    """Env that keeps ``gh`` unauthenticated unless a PR tool was granted.
 
-    Returns ``{}`` when a ``gh`` grant is present; otherwise points ``gh`` at the
-    run's temp config dir with every token blanked so an ungranted run cannot
-    reuse the host's ambient login. Uses the per-run tmp dir (no new config).
+    Returns ``{}`` when a ``gh`` grant (or a grant for any declared tool with
+    ``opens_pr = true``) is present; otherwise points ``gh`` at the run's temp
+    config dir with every token blanked so an ungranted run cannot reuse the
+    host's ambient login. Uses the per-run tmp dir (no new config).
     """
+    pr_kinds = {"gh"} | {
+        kind
+        for kind, tool in load_access_tools(runtime.ENV).items()
+        if getattr(tool, "opens_pr", False)
+    }
     for item in granted or []:
-        if item == "gh" or str(item).startswith("gh:"):
+        if str(item).strip().strip("`").lower().partition(":")[0] in pr_kinds:
             return {}
     return {
         "GH_CONFIG_DIR": str(tmpdir),

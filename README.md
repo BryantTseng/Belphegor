@@ -15,7 +15,7 @@ Belphegor connects a local **SQLite kanban board** to headless **`claude`** or *
 - Linux with a `systemd` user session, or macOS with the bundled `run.sh`.
 - Python **3.11+** (stdlib `tomllib`), [`uv`](https://docs.astral.sh/uv/), and `git`.
 - An authenticated provider CLI: `opencode` (default) or `claude`, run on the host.
-- Optional `gh`/`aws`/`az` access CLIs and `notify-send` notifications. Docker is not needed by the bridge; rootless Docker is only allowed for ephemeral test containers an agent starts itself.
+- Optional host `gh` for PR link sync and `notify-send` notifications. Docker is not needed by the bridge; rootless Docker is only allowed for ephemeral test containers an agent starts itself.
 
 ## Install
 
@@ -104,7 +104,18 @@ Comments render newest first. The composer supports **Attach**, paste, and drag-
 
 Select one with `[runtime] agent_provider` and restart. Upgrading from a config that still sets `agent_provider = "agy"`: change it to `opencode` or `claude`, because the bridge refuses to start with the removed provider. Stale `agy_*` / `[models] agy*` keys are ignored. Provider model lists are tried in order. `[models] worker` is the model for built-in `general`/`explore` subagents; `[models] reviewer` is the read-only reviewer (blank falls back to the worker/parent model); `[models] orchestrator` and `[models] auditor` override those roles.
 
-Agents get no credentials by default. They request them with `ACCESS_REQUEST: <items>`; the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served at `/access`. Approving attaches `access:<item>` for the run (`aws-elevated:*` is removed after one run). When a repo run finishes DONE with unpushed commits and no PR, the bridge automatically posts the `gh` access request with the same Approve/Deny links, at most one automatic request per card; approving resumes the run so the next turn pushes the branch and opens the PR. Only tools enabled in `[tools] enabled` (or every available tool when empty) are offered; each tool is one module under `tools/`: `gh`, `azure`, and `aws` (`aws`, `aws-elevated`).
+Agents get no credentials by default, and no access tool is built in: nothing is offered until you declare it in `~/.config/belphegor/config.toml`, one `[tools.<name>]` table per tool. Agents request access with `ACCESS_REQUEST: <item>` (names only on that line, the reason on the next) and end the turn with `STATUS: NEEDS_INPUT`; the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served at `/access`. Approving attaches `access:<item>` for the run; a tool declared with `one_run = true` is dropped after one run. Access is never granted automatically. When a repo run finishes DONE with unpushed commits and no PR, the bridge automatically posts the access request for the tool declared with `opens_pr = true`, at most one automatic request per card; approving resumes the run so the next turn pushes the branch and opens the PR.
+
+```toml
+[tools.gh]
+description = "GitHub CLI as the user"
+check = "gh auth status"                     # optional; exit 0 = available here
+env = { GH_TOKEN = "cmd:gh auth token" }     # literal, ~/path, or cmd:<shell>
+opens_pr = true                              # lets the bridge auto-request it before PR creation
+one_run = false                              # grant dropped after one run
+```
+
+The table name is the item agents request, and `[tools.aws-dev]` with `env = { AWS_PROFILE = "dev" }` is how you offer a variant. Tools only control what an agent may request and which credentials a run receives — they install nothing, and skills (not the bridge) teach how to use each CLI. Until a `gh` tool is granted, a run gets blanked `GH_TOKEN`/`GITHUB_TOKEN` and an isolated `GH_CONFIG_DIR`, so host credentials stay fenced. The bridge's own host `gh` use for PR link sync is unchanged, so `gh` must be installed for PR features.
 
 ## Claude Code setup
 
@@ -194,7 +205,6 @@ belphegor/
 │   └── opencode_live.py          # SSE live transcript bridge
 ├── report/                       # markdown, questions, page, store
 ├── ui_backend/                   # settings, pricing, catalog, tasks, logs
-├── tools/                        # gh, azure, aws access tools
 ├── skills/belphegor/SKILL.md     # optional board-usage skill (not installed automatically)
 ├── scripts/
 │   ├── belphegor.py               # agent-facing board CLI (run from the checkout)
@@ -218,7 +228,6 @@ The Python suite is offline-safe: no network or live board service is required. 
 
 - **Board:** implement `providers/<board>.py` against `BoardProvider`, register it in `providers/__init__.py`, set `[runtime] board_provider`, and restart.
 - **Agent:** implement `providers/<agent>.py` against `AgentProvider`, register it in `providers/__init__.py`, set `[runtime] agent_provider`, and restart.
-- **Access tool:** add `tools/<name>.py` from `AccessTool`, register it in `_tool_classes()`, and optionally list it in `[tools] enabled`.
 
 ## Troubleshooting
 

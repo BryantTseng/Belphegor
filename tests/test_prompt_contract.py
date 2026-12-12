@@ -22,7 +22,6 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
-import bridge  # noqa: E402
 import prompts  # noqa: E402
 from belphegor import prompt_build, runner, runtime, workspace  # noqa: E402
 from belphegor.agent_output import StatusQuality  # noqa: E402
@@ -32,7 +31,7 @@ from belphegor.routing import (  # noqa: E402
     decide_target_column,
 )
 from providers import Label, Task  # noqa: E402
-from tools.gh import GhTool  # noqa: E402
+from tools import Tool  # noqa: E402
 
 #: FIXED budget for the bridge system prompt (both phases). Treat it as a
 #: constant: any new prompt text must be offset by trimming at least as much
@@ -53,13 +52,15 @@ class PromptContractTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.env_patch = mock.patch.dict(
-            bridge.ENV,
+            runtime.ENV,
             {"BELPHEGOR_PROMPTS_FILE": str(self.root / "prompt-overrides.json")},
         )
         self.env_patch.start()
-        # A real access tool (offline) so the hint/access list is exercised.
+        # A real access tool (offline) so the access list is exercised.
         self.tools_patch = mock.patch.object(
-            prompt_build, "load_access_tools", return_value={"gh": GhTool({})}
+            prompt_build,
+            "load_access_tools",
+            return_value={"gh": Tool("gh", "GitHub CLI as the user")},
         )
         self.tools_patch.start()
         self.agent_patch = mock.patch.object(
@@ -79,7 +80,7 @@ class PromptContractTests(unittest.TestCase):
         # Every card is orchestrated in production, so the realistic prompt
         # includes the orchestrator unit (the largest single block).
         kwargs.setdefault("orchestrator", True)
-        return bridge.system_prompt(
+        return prompt_build.system_prompt(
             self.task,
             [],
             self.root,
@@ -90,7 +91,7 @@ class PromptContractTests(unittest.TestCase):
 
     def implement_prompt(self, **kwargs) -> str:
         kwargs.setdefault("orchestrator", True)
-        return bridge.system_prompt(
+        return prompt_build.system_prompt(
             self.task,
             [],
             self.root,
@@ -104,7 +105,7 @@ class PromptContractTests(unittest.TestCase):
     def test_both_workspaces_ban_host_mutation(self):
         for repo_ctx in (self.repo_ctx, None):
             with self.subTest(repo_ctx=bool(repo_ctx)):
-                text = bridge.system_prompt(
+                text = prompt_build.system_prompt(
                     self.task, [], self.root, repo_ctx=repo_ctx, plan_only=False
                 )
                 self.assertIn("Never mutate the host", text)
@@ -133,7 +134,7 @@ class PromptContractTests(unittest.TestCase):
 
     def test_status_contract_is_the_last_block(self):
         for text in (self.plan_prompt(), self.implement_prompt()):
-            status = prompts.get_text("system.status", env=bridge.ENV)
+            status = prompts.get_text("system.status", env=runtime.ENV)
             self.assertTrue(text.rstrip().endswith(status.rstrip()))
             self.assertGreater(text.index(status.rstrip()), text.index("Report formatting"))
 
@@ -162,10 +163,10 @@ class PromptContractTests(unittest.TestCase):
 
     # ------------------------------------------------------------ markers
 
-    def test_access_request_gh_is_rare(self):
+    def test_access_request_is_generic(self):
         implement = self.implement_prompt()
-        self.assertGreaterEqual(implement.count("ACCESS_REQUEST: gh"), 1)
-        self.assertLessEqual(implement.count("ACCESS_REQUEST: gh"), 2)
+        self.assertIn("ACCESS_REQUEST: <configured item>", implement)
+        self.assertNotIn("ACCESS_REQUEST: gh", implement)
 
     def test_plan_and_implement_scope_push_duty(self):
         plan = self.plan_prompt()
@@ -200,7 +201,7 @@ class PromptContractTests(unittest.TestCase):
 
     def test_plan_prompt_requires_branch_emission(self):
         plan = self.plan_prompt()
-        unit_text = prompts.get_text("system.branch_naming", env=bridge.ENV)
+        unit_text = prompts.get_text("system.branch_naming", env=runtime.ENV)
         # The plan turn carries the naming contract verbatim, plus the explicit
         # closing-bullet requirement.
         self.assertIn(unit_text, plan)

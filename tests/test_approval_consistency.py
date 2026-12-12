@@ -445,23 +445,23 @@ class PrUrlRegexTests(unittest.TestCase):
 
 class AccessRequestBlockTests(unittest.TestCase):
     def test_no_reason_adds_no_why_line(self):
-        block = approvals.access_request_block("t1", "c1", ["aws:prod"])
+        block = approvals.access_request_block("t1", "c1", ["deploy"])
         self.assertIn(approvals.ACCESS_REQUEST_HEAD, block)
         self.assertNotIn("_Why:_", block)
 
     def test_header_is_h3_with_items_on_the_marker_line(self):
         block = approvals.access_request_block(
-            "t1", "c1", ["gh", "aws:prod"], reason="Need it."
+            "t1", "c1", ["gh", "deploy"], reason="Need it."
         )
         head = next(line for line in block.splitlines() if approvals.ACCESS_REQUEST_HEAD in line)
-        self.assertEqual(head, "### 🔐 Access requested: `gh`, `aws:prod`")
+        self.assertEqual(head, "### 🔐 Access requested: `gh`, `deploy`")
         # Items lead the marker line; the old bold wrapper is gone.
         self.assertNotIn(f"**{approvals.ACCESS_REQUEST_HEAD}**", block)
         self.assertEqual(block.count(approvals.ACCESS_REQUEST_HEAD), 1)
 
     def test_reason_rendered_after_header(self):
         block = approvals.access_request_block(
-            "t1", "c1", ["aws:prod"], reason="Need to deploy the stack."
+            "t1", "c1", ["deploy"], reason="Need to deploy the stack."
         )
         self.assertIn("\n\n_Why:_ Need to deploy the stack.", block)
         self.assertLess(
@@ -478,7 +478,7 @@ class AccessRequestBlockTests(unittest.TestCase):
 
     def test_reason_is_truncated(self):
         long_reason = "x" * 400
-        block = approvals.access_request_block("t1", "c1", ["aws:prod"], reason=long_reason)
+        block = approvals.access_request_block("t1", "c1", ["deploy"], reason=long_reason)
         self.assertIn("x" * 300, block)
         self.assertNotIn("x" * 301, block)
 
@@ -525,7 +525,7 @@ class RequestStillOpenTests(unittest.TestCase):
         comments = [
             comment(
                 "request",
-                approvals.access_request_block("c1", "request", ["aws:prod"]),
+                approvals.access_request_block("c1", "request", ["deploy"]),
             ),
             pr_link("pr1"),
         ]
@@ -541,7 +541,7 @@ class RequestStillOpenTests(unittest.TestCase):
 
     def test_newer_user_comment_closes_request(self):
         comments = [
-            comment("request", f"{approvals.ACCESS_REQUEST_HEAD} `aws:prod`"),
+            comment("request", f"{approvals.ACCESS_REQUEST_HEAD} `deploy`"),
             comment("answer", "1. yes"),
         ]
         board = fake_board(comments)
@@ -685,17 +685,17 @@ class RunTaskConsistencyTests(unittest.TestCase):
 
     def test_access_request_block_receives_reply_reason(self):
         ctx = self._run(
-            "Need AWS to deploy.\n\nACCESS_REQUEST: aws:prod\n\nSTATUS: NEEDS_INPUT",
-            access_items=["aws:prod"],
+            "Need AWS to deploy.\n\nACCESS_REQUEST: deploy\n\nSTATUS: NEEDS_INPUT",
+            access_items=["deploy"],
         )
         ctx.access_block.assert_called_once()
         self.assertEqual(ctx.access_block.call_args.kwargs.get("reason"), "Need AWS to deploy.")
 
     def test_proceed_block_is_not_suppressed_by_access_footer(self):
         ctx = self._run(
-            "Need AWS to deploy.\n\nACCESS_REQUEST: aws:prod\n\nSTATUS: NEEDS_INPUT",
+            "Need AWS to deploy.\n\nACCESS_REQUEST: deploy\n\nSTATUS: NEEDS_INPUT",
             plan_only=True,
-            access_items=["aws:prod"],
+            access_items=["deploy"],
         )
         published = ctx.board.publish.call_args.args[2]
         self.assertIn("ACCESS_BLOCK", published)

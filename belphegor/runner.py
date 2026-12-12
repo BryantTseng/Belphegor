@@ -1210,9 +1210,16 @@ def _run_turn(
         except Exception:  # noqa: BLE001 - never change run outcome for telemetry
             log.warning("task %s: finishing run journal failed", task_id, exc_info=True)
         runtime.RUN_SLOTS.release()
+        # One-run grants (e.g. write access) are dropped once the run is over.
+        one_run = {
+            kind
+            for kind, tool in load_access_tools(runtime.ENV).items()
+            if getattr(tool, "one_run", False)
+        }
         runtime.BOARD.remove_labels(
             runtime.BOARD.get_task(task_id),
-            lambda t: t.startswith(task_model.ACCESS_PREFIX + "aws-elevated:"),
+            lambda t: t.startswith(task_model.ACCESS_PREFIX)
+            and t[len(task_model.ACCESS_PREFIX):].partition(":")[0] in one_run,
         )
 
     if runtime.FORCE.is_set():
@@ -1444,54 +1451,62 @@ def _run_turn(
             commits_total = None
             log.warning("task %s: counting commits ahead failed", task_id, exc_info=True)
 
-    # Auto-request `gh` when a finished implementation run has unpushed commits
-    # and no PR, so the user does not have to ask for the access block. Bounded
-    # to one automatic request per card; this never grants anything.
+    # Auto-request the PR tool (the declared tool with `opens_pr = true`) when a
+    # finished implementation run has unpushed commits and no PR, so the user
+    # does not have to ask for the access block. Bounded to one automatic
+    # request per card; this never grants anything.
     if not access_requested and not plan_only and status == "DONE" and repo_ctx:
         try:
-            gh_available = approvals.PR_ACCESS_ITEM in load_access_tools(runtime.ENV)
+            pr_kind = approvals.pr_access_tool(runtime.ENV)
         except Exception:
-            gh_available = False
+            pr_kind = None
 
-        prior_known = True
-        prior_request = False
-        try:
-            prior_request = approvals.has_prior_access_request(
-                runtime.BOARD.get_comments(task_id),
-                approvals.PR_ACCESS_ITEM,
-                is_from_bot=runtime.BOARD.is_from_bot,
-            )
-        except Exception:
-            # Without the comment history we cannot promise "once per card", so
-            # skip rather than risk a duplicate request.
-            prior_known = False
-            log.warning(
-                "task %s: reading comments for prior access requests failed",
-                task_id,
-                exc_info=True,
-            )
-
-        if prior_known:
-            auto_reason = approvals.auto_pr_access_reason(
-                status=status,
-                plan_only=plan_only,
-                has_repo=True,
-                commits_ahead=commits_total,
-                pr_present=pr_present,
-                granted=granted,
-                available=gh_available,
-                prior_request=prior_request,
-                branch=repo_ctx.get("branch"),
-            )
-            if auto_reason:
-                status = "NEEDS_INPUT"
-                requested = ["gh"]
-                access_requested = True
-                access_reason = auto_reason
-                access_footer += approvals.access_request_block(
-                    task_id, placeholder.id, [approvals.PR_ACCESS_ITEM], reason=auto_reason
+        if pr_kind:
+            prior_known = True
+            prior_request = False
+            try:
+                prior_request = approvals.has_prior_access_request(
+                    runtime.BOARD.get_comments(task_id),
+                    pr_kind,
+                    is_from_bot=runtime.BOARD.is_from_bot,
                 )
-                log.info("task %s: auto-requested gh access (%s)", task_id, auto_reason)
+            except Exception:
+                # Without the comment history we cannot promise "once per card", so
+                # skip rather than risk a duplicate request.
+                prior_known = False
+                log.warning(
+                    "task %s: reading comments for prior access requests failed",
+                    task_id,
+                    exc_info=True,
+                )
+
+            if prior_known:
+                auto_reason = approvals.auto_pr_access_reason(
+                    pr_kind,
+                    status=status,
+                    plan_only=plan_only,
+                    has_repo=True,
+                    commits_ahead=commits_total,
+                    pr_present=pr_present,
+                    granted=granted,
+                    available=True,
+                    prior_request=prior_request,
+                    branch=repo_ctx.get("branch"),
+                )
+                if auto_reason:
+                    status = "NEEDS_INPUT"
+                    requested = [pr_kind]
+                    access_requested = True
+                    access_reason = auto_reason
+                    access_footer += approvals.access_request_block(
+                        task_id, placeholder.id, [pr_kind], reason=auto_reason
+                    )
+                    log.info(
+                        "task %s: auto-requested %s access (%s)",
+                        task_id,
+                        pr_kind,
+                        auto_reason,
+                    )
 
     # Bridge-side DONE gate facts: commits that only exist locally (a merge of
     # `origin/main`, local fixups) and uncommitted edits to *tracked* files mean

@@ -72,8 +72,10 @@ class PromptRegistryTests(unittest.TestCase):
         self.assertIn("ACCESS_REQUEST: <comma-separated items>", text)
         self.assertIn("the one-line reason on the next line", text)
         # Privileged commands require a matching grant; otherwise request + stop.
-        for cmd in ("git push", "gh", "aws", "az", "deploy/credentialed"):
-            self.assertIn(cmd, text)
+        self.assertIn("privileged, credentialed, or deploy command", text)
+        self.assertIn("for example a VCS host CLI or a cloud CLI", text)
+        self.assertIn("credentials are simply not available", text)
+        self.assertIn("request the item instead of working around it", text)
         self.assertIn("STATUS: NEEDS_INPUT", text)
         # The reason grammar is a single plain sentence after the marker line,
         # and the bridge reads that line rather than the report paragraph.
@@ -102,8 +104,8 @@ class PromptRegistryTests(unittest.TestCase):
         # Push/PR are the agent's job, not a human-only follow-up.
         self.assertIn("Pushing the feature branch and opening the PR are YOUR job", text)
         self.assertIn("NOT human-only work", text)
-        # Without gh, request it and stop so the user can approve.
-        self.assertIn("ACCESS_REQUEST: gh", text)
+        # Without the PR tool, request the configured item and stop for approval.
+        self.assertIn("ACCESS_REQUEST: <configured item>", text)
         self.assertIn("item names only on that line", text)
         self.assertIn("reason on the next line", text)
         self.assertIn("STATUS: NEEDS_INPUT", text)
@@ -116,7 +118,8 @@ class PromptRegistryTests(unittest.TestCase):
         # be pushed before reporting DONE, or the bridge keeps the card pending.
         self.assertIn("A merge or rebase is not done until it is pushed", text)
         self.assertIn("run `git push`", text)
-        self.assertIn("gh pr view --json mergeable,mergeStateStatus", text)
+        self.assertIn("query your VCS host CLI for the PR", text)
+        self.assertIn("`mergeable` / merge status", text)
         self.assertIn(
             "The bridge keeps the card in **Need Action** while commits are unpushed or "
             "tracked files are uncommitted",

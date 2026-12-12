@@ -127,9 +127,6 @@ def system_prompt(
                 f"at `{view_cwd}` on feature branch `{repo_ctx['branch']}` (branched from `{repo_ctx['base_ref']}`). "
             )
         repo_part = prompts.render("system.workspace", {"location": loc_line}, env=runtime.ENV)
-        hints = "".join(f"- {t.workflow_hint}\n" for t in tools.values() if t.workflow_hint).rstrip("\n")
-        if hints:
-            repo_part += "\n" + hints
         if plan_only:
             # Plan turns have no commit/push contract, but still need the
             # "what your final comment must contain" bullet.

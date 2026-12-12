@@ -259,7 +259,14 @@ class Harness:
             mock.patch.object(
                 runner,
                 "load_access_tools",
-                return_value={"gh": object()} if self.gh_available else {},
+                return_value={"gh": SimpleNamespace(opens_pr=True)} if self.gh_available else {},
+            )
+        )
+        stack.enter_context(
+            mock.patch.object(
+                runner.approvals,
+                "load_access_tools",
+                return_value={"gh": SimpleNamespace(opens_pr=True)} if self.gh_available else {},
             )
         )
         stack.enter_context(mock.patch.object(runner.workspace, "_ensure_git_exclude", lambda *a: None))

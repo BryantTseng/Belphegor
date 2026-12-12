@@ -21,7 +21,6 @@ from settings_schema import (
     Setting,
 )
 
-_ALLOWED_ACCESS_TOOLS = {"gh", "azure", "aws", "aws-elevated"}
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
@@ -153,14 +152,6 @@ def _validate_setting_value(setting: Setting, sval: str) -> str:
         return sval
 
     if kind == "list":
-        if key == "BELPHEGOR_TOOLS":
-            items = [item.strip().lower() for item in sval.split(",") if item.strip()]
-            invalid = [item for item in items if item not in _ALLOWED_ACCESS_TOOLS]
-            if invalid:
-                raise ValueError(
-                    f"BELPHEGOR_TOOLS may only contain {sorted(_ALLOWED_ACCESS_TOOLS)}"
-                )
-            return ",".join(items)
         if key == "BELPHEGOR_REPOS":
             entries = [entry.strip() for entry in sval.split(",") if entry.strip()]
             for entry in entries:
