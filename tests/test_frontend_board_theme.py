@@ -342,10 +342,10 @@ class TestBoardThemeStylesheet(unittest.TestCase):
                 self.assertIn(token, light)
                 self.assertIn(token, explicit_dark)
                 self.assertIn(token, media_dark)
-        # The light palette is AA-legible on light cards; the dark palette keeps
-        # the brighter approved hues in both dark paths.
-        self.assertIn("--kb-stage-backlog:#4b544d;", light)
-        self.assertIn("--kb-stage-todo:#085573;", light)
+        # The light palette is AA-legible on the dimmer warm stone card; the dark
+        # palette keeps the brighter approved hues in both dark paths.
+        self.assertIn("--kb-stage-backlog:#464f48;", light)
+        self.assertIn("--kb-stage-todo:#085170;", light)
         for dark in (explicit_dark, media_dark):
             self.assertIn("--kb-stage-backlog:#8fa79d;", dark)
             self.assertIn("--kb-stage-todo:#7dd3fc;", dark)
@@ -358,7 +358,14 @@ class TestBoardThemeStylesheet(unittest.TestCase):
         card = _rgb(tokens["md-surface-container-low"])
         for stage in STAGES:
             if stage == "done":
-                hue = _rgb(tokens["green"])
+                # Done keeps the shared green wash, but the light ink is its own
+                # darker green literal: --green alone is not AA on the dim card.
+                hue_match = re.search(
+                    r"--kb-stage-done:(#[0-9a-fA-F]{6});", light
+                )
+                self.assertIsNotNone(hue_match, "missing light done hue")
+                assert hue_match is not None
+                hue = _rgb(hue_match.group(1))
                 match = re.search(
                     r"--kb-stage-done-soft:color-mix\(in srgb, var\(--green\) ([\d.]+)%",
                     light,

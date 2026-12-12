@@ -70,7 +70,7 @@ RETIRED_VALUES = (
     "#2d2725",
 )
 
-THEME_COLOR_META = '<meta name="theme-color" content="#E2E1EB">'
+THEME_COLOR_META = '<meta name="theme-color" content="#D8D1C3">'
 THEME_JS = '<script src="/static/theme.js"></script>'
 
 
@@ -182,9 +182,9 @@ class TestConsoleThemeTokens(unittest.TestCase):
     def test_key_material_roles(self) -> None:
         self.assertEqual(self.light["md-primary"], "#8A5A22")
         self.assertEqual(self.dark["md-primary"], "#BF8440")
-        self.assertEqual(self.light["md-surface"], "#E2E1EB")
+        self.assertEqual(self.light["md-surface"], "#D8D1C3")
         self.assertEqual(self.dark["md-surface"], "#241F1B")
-        self.assertEqual(self.light["md-surface-container-low"], "#EBEAF1")
+        self.assertEqual(self.light["md-surface-container-low"], "#E3DDD1")
         self.assertEqual(self.dark["md-surface-container-low"], "#322D27")
 
     def test_status_tokens_per_scheme(self) -> None:
@@ -272,7 +272,7 @@ class TestThemeBootstrap(unittest.TestCase):
         self.assertIn("belphegor.theme", content)
         self.assertIn('data-theme', content)
         self.assertIn("belphegor:theme", content)
-        self.assertIn("#E2E1EB", content)
+        self.assertIn("#D8D1C3", content)
         self.assertIn("#241F1B", content)
 
 
@@ -297,8 +297,8 @@ class TestConsolePageShell(unittest.TestCase):
 class TestWebManifest(unittest.TestCase):
     def test_manifest_colors_match_the_light_theme(self) -> None:
         manifest = json.loads(WEB_MANIFEST.read_text(encoding="utf-8"))
-        self.assertEqual(manifest["background_color"], "#E2E1EB")
-        self.assertEqual(manifest["theme_color"], "#E2E1EB")
+        self.assertEqual(manifest["background_color"], "#D8D1C3")
+        self.assertEqual(manifest["theme_color"], "#D8D1C3")
 
 
 class TestStandaloneSurfaces(unittest.TestCase):

@@ -960,7 +960,7 @@ const HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
  */
 const BARE_HEX_RE = /^(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
-export const CARD_BG_LIGHT: readonly [number, number, number] = [0xe2, 0xe1, 0xeb];
+export const CARD_BG_LIGHT: readonly [number, number, number] = [0xd8, 0xd1, 0xc3];
 export const CARD_BG_DARK: readonly [number, number, number] = [0x32, 0x2d, 0x27];
 /** @deprecated Use CARD_BG_LIGHT / CARD_BG_DARK (kept for older callers). */
 export const CARD_BG = CARD_BG_DARK;

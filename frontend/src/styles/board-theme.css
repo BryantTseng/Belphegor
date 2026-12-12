@@ -22,22 +22,24 @@
  * dark palette is re-declared for an explicit data-theme="dark" and for an OS
  * dark preference when the user has not chosen a theme. */
 .kb-board {
-  /* Light hues are darkened so the .kb-count ink clears AA on its 10% soft
-   * tint (backlog/todo/planning/needs were ~4.0-4.4:1 before). */
-  --kb-stage-backlog: #4b544d;
-  --kb-stage-todo: #085573;
-  --kb-stage-queue: #634294;
-  --kb-stage-planning: #0b5852;
-  --kb-stage-needs: #744c00;
-  --kb-stage-doing: #1b46c3;
-  --kb-stage-done: var(--kb-done);
+  /* Light hues are darkened for the dimmer warm stone card: the light
+   * --md-surface-container-low is darker than the old pale card, so the
+   * .kb-count ink needs deeper inks to keep AA on its 10% soft tint while each
+   * stage keeps its hue identity (done uses a light-only darker green). */
+  --kb-stage-backlog: #464f48;
+  --kb-stage-todo: #085170;
+  --kb-stage-queue: #5b3c87;
+  --kb-stage-planning: #0b5550;
+  --kb-stage-needs: #694500;
+  --kb-stage-doing: #1940b2;
+  --kb-stage-done: #12521f;
 
-  --kb-stage-backlog-soft: rgba(75, 84, 77, 0.1);
-  --kb-stage-todo-soft: rgba(8, 85, 115, 0.1);
-  --kb-stage-queue-soft: rgba(99, 66, 148, 0.1);
-  --kb-stage-planning-soft: rgba(11, 88, 82, 0.1);
-  --kb-stage-needs-soft: rgba(116, 76, 0, 0.1);
-  --kb-stage-doing-soft: rgba(27, 70, 195, 0.1);
+  --kb-stage-backlog-soft: rgba(70, 79, 72, 0.1);
+  --kb-stage-todo-soft: rgba(8, 81, 112, 0.1);
+  --kb-stage-queue-soft: rgba(91, 60, 135, 0.1);
+  --kb-stage-planning-soft: rgba(11, 85, 80, 0.1);
+  --kb-stage-needs-soft: rgba(105, 69, 0, 0.1);
+  --kb-stage-doing-soft: rgba(25, 64, 178, 0.1);
   --kb-stage-done-soft: color-mix(in srgb, var(--green) 8%, transparent);
 }
 

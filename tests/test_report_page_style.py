@@ -127,7 +127,7 @@ class ReportPageStyleTests(unittest.TestCase):
         self.assertIn(':root[data-theme="dark"] {', self.css)
         self.assertIn("@media (prefers-color-scheme: dark) {", self.css)
         self.assertIn('<script src="/static/theme.js"></script>', self.page)
-        self.assertIn('<meta name="theme-color" content="#E2E1EB">', self.page)
+        self.assertIn('<meta name="theme-color" content="#D8D1C3">', self.page)
 
     def test_legacy_palette_is_gone(self) -> None:
         for legacy in LEGACY_VALUES:
