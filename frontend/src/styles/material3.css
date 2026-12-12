@@ -456,11 +456,6 @@ body[data-page="kanban"] .kb-palette-item-active {
   background: color-mix(in srgb, var(--yellow) 18%, transparent);
   color: var(--yellow);
 }
-.kb-board .kb-topbar .kb-board-count {
-  background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
-  border-color: transparent;
-}
 @media (max-width: 720px) {
   body[data-page="kanban"] .wrap > header .nav {
     flex-wrap: nowrap;
