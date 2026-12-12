@@ -50,6 +50,9 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                 const checklistTotal = card.checklist_total ?? card.checklist_count ?? null;
                 const checklistDone = card.checklist_done ?? null;
                 const commentCount = card.comment_count ?? 0;
+                // The active rail already marks a live run, so the row drops the
+                // pill: the status text moves to the accessible name and the
+                // hover tooltip instead.
                 return (
                   <div
                     key={card.id}
@@ -57,6 +60,10 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                     className={`kb-list-row${active ? " kb-list-row-active" : ""}${
                       queued ? " kb-list-row-queued" : ""
                     }`}
+                    aria-label={`Card #${cardRef(card)}: ${card.title}${
+                      active ? ` · ${activeFlag.title}` : ""
+                    }`}
+                    title={active ? activeFlag.title : undefined}
                     onClick={(event) => {
                       const target = event.target as HTMLElement;
                       if (target.closest("button, select, a, input")) return;
@@ -86,12 +93,6 @@ export function ListView({ columns, cards, movePending, onOpenCard, onMove }: Pr
                     </span>
 
                     <span className="kb-list-meta">
-                      {active ? (
-                        <span className="kb-live-pill" title={activeFlag.title}>
-                          <span className="kb-spinner" aria-hidden="true" />
-                          {activeFlag.text}
-                        </span>
-                      ) : null}
                       {queued ? (
                         <span className="kb-list-queued-badge" title="Queued">
                           queued
