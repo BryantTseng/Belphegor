@@ -238,22 +238,6 @@ class TestSettingsSchema(unittest.TestCase):
         self.assertEqual(
             validate_settings_updates({"BELPHEGOR_REVIEWER_MODEL": ""})["BELPHEGOR_REVIEWER_MODEL"], ""
         )
-        # The host skills mount dir defaults to the global Claude skills dir.
-        self.assertEqual(
-            SETTINGS_BY_KEY["BELPHEGOR_SKILLS_DIR"].default, "~/.claude/skills"
-        )
-        self.assertEqual(
-            validate_settings_updates({"BELPHEGOR_SKILLS_DIR": ""})[
-                "BELPHEGOR_SKILLS_DIR"
-            ],
-            "~/.claude/skills",
-        )
-        self.assertEqual(
-            validate_settings_updates({"BELPHEGOR_SKILLS_DIR": "~/team-skills"})[
-                "BELPHEGOR_SKILLS_DIR"
-            ],
-            "~/team-skills",
-        )
         # The retired pack switch is no longer an editable setting. Split so the
         # repository-wide "no such token" grep stays clean.
         retired = "BELPHEGOR_" + "SKILLS"

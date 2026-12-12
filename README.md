@@ -49,8 +49,6 @@ worker = "openrouter/mistralai/devstral-2512"
 reviewer = ""                   # blank falls back to the worker/parent model
 orchestrator = []
 auditor = []
-# Host skills dir used by Claude Code; blank -> ~/.claude/skills.
-skills_dir = "~/.claude/skills"
 ```
 
 [`config.example.toml`](config.example.toml) documents every section, type, range, and default. The built-in SQLite board is the only backend; its database and attachments live under `~/.local/share/belphegor/board/` and can be relocated with `[paths] board_db` and `[paths] board_attachments`.
@@ -129,7 +127,7 @@ Skills come from the providers themselves: your user-global skill directories (`
 
 The repo ships **one optional skill**: `skills/belphegor/SKILL.md`, which describes how to use and connect to this kanban board. Belphegor does **not** install or symlink it — `install.sh` leaves every skill directory untouched. To use it, copy or symlink the `skills/belphegor/` directory yourself into `~/.claude/skills/` (Claude Code), `~/.config/opencode/skills/` (OpenCode), or a repo's `.claude/skills/`. The `kb-investigation` / `kb-verification` / `kb-diagram` skills are the user's own globals, not shipped here.
 
-In host mode the Claude provider reads the host skills directory directly; set `[models] skills_dir` (or `BELPHEGOR_SKILLS_DIR`) to point at another directory, or leave it blank to fall back to `~/.claude/skills`. OpenCode discovers skills natively from its global and project locations. The agent-facing board CLI is run from the checkout (`python3 scripts/belphegor.py ...`), also through the `~/workspace/belphegor` symlink.
+Skills are discovered natively: Claude Code reads `~/.claude/skills` and the project's own skills, and OpenCode discovers its global and project skills. The agent-facing board CLI is run from the checkout (`python3 scripts/belphegor.py ...`), also through the `~/workspace/belphegor` symlink.
 
 ## Versioning
 

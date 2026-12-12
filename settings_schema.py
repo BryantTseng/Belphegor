@@ -165,12 +165,6 @@ SETTINGS: tuple[Setting, ...] = (
         help="Blank auto-detects claude on PATH or ~/.local/bin/claude.",
     ),
     Setting(
-        "BELPHEGOR_SKILLS_DIR", "Host Skills Directory", "models", "path",
-        default="~/.claude/skills", provider="claude", advanced=True,
-        help="Host skills directory used by Claude Code; blank falls back to "
-        "~/.claude/skills.",
-    ),
-    Setting(
         "OPENCODE_CONFIG", "OpenCode Config Path", "models", "path",
         default="", provider="opencode", advanced=True,
         help="Optional opencode.json config file path.",

@@ -233,7 +233,6 @@ class TestSettingsPageCoverage(unittest.TestCase):
             "BELPHEGOR_NOTIFY",
             "BELPHEGOR_TOOLS",
             "BELPHEGOR_MAX_TURNS",
-            "BELPHEGOR_SKILLS_DIR",
             "BELPHEGOR_MODEL_PRICING",
             "BELPHEGOR_REQUIRE_INTAKE",
             "BELPHEGOR_MAX_ATTACHMENT_MB",
