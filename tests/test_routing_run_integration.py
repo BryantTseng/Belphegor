@@ -118,17 +118,20 @@ class FakeBoard:
 class FakeAgent:
     name = "test-agent"
 
-    def __init__(self, text: str, *, is_error: bool = False) -> None:
-        self.text = text
+    def __init__(self, text: str | tuple[str, ...], *, is_error: bool = False) -> None:
+        self.texts = [text] if isinstance(text, str) else list(text)
         self.is_error = is_error
+        self.calls: list[dict] = []
 
     def agent_workdir(self, cwd: Path) -> Path:
         return cwd
 
     def run_task(self, **kwargs) -> AgentResult:
+        self.calls.append(kwargs)
+        index = min(len(self.calls) - 1, len(self.texts) - 1)
         return AgentResult(
-            text=self.text,
-            session_id="sess-1",
+            text=self.texts[index],
+            session_id=f"sess-{len(self.calls)}",
             is_error=self.is_error,
             model=None,
         )
@@ -143,7 +146,7 @@ class Harness:
     def __init__(
         self,
         *,
-        text: str,
+        text: str | tuple[str, ...],
         open_items: tuple[str, ...] = (),
         non_followup_items: tuple[str, ...] | None = None,
         non_subtask_items: tuple[str, ...] | None = None,
@@ -390,6 +393,53 @@ class RoutingIntegrationTests(unittest.TestCase):
     def test_missing_status_goes_to_need_action(self):
         result = Harness(text="I forgot the status line.").run()
 
+        self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+
+    def test_interim_then_final_report_publishes_only_the_final_turn(self):
+        result = Harness(
+            text=(
+                "Still integrating.\n\nThe reviewer is still running.",
+                "All done.\n\nSTATUS: DONE",
+            )
+        ).run()
+
+        self.assertEqual(len(result.agent.calls), 2)
+        self.assertTrue(result.agent.calls[1]["resume"])
+        self.assertEqual(result.agent.calls[1]["session_id"], "sess-1")
+        self.assertIn("interim", result.agent.calls[1]["prompt"].lower())
+        self.assertEqual(len(result.board.published), 1)
+        self.assertIn("All done.", result.published)
+        self.assertNotIn("Still integrating.", result.published)
+        self.assertNotIn("⚠️ The agent ended its turn", result.published)
+        self.assertEqual(result.latest_report()["status"], "DONE")
+
+    def test_reviewer_handoff_sentence_triggers_one_retry(self):
+        handoff = (
+            "Integrator committed `85f3893` (tree `a56bd45`) with **1700 passed, 0 failed** "
+            "(1001 subtests). Sending the combined diff to the read-only reviewer."
+        )
+        result = Harness(
+            text=(handoff, "Verified by the reviewer.\n\nSTATUS: DONE")
+        ).run()
+
+        self.assertEqual(len(result.agent.calls), 2)
+        self.assertIn("Verified by the reviewer.", result.published)
+        self.assertNotIn("Sending the combined diff", result.published)
+
+    def test_interim_twice_publishes_the_retry_with_a_warning(self):
+        result = Harness(text=("Integrating.", "Reviewer is still running.")).run()
+
+        self.assertEqual(len(result.agent.calls), 2)
+        self.assertIn("Reviewer is still running.", result.published)
+        self.assertIn(runner.INTERIM_WARNING, result.published)
+        self.assertEqual(result.latest_report()["status"], "NEEDS_INPUT")
+        self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
+
+    def test_plan_only_missing_status_is_not_retried(self):
+        result = Harness(text="Gathering context.").run(plan_only=True)
+
+        self.assertEqual(len(result.agent.calls), 1)
+        self.assertNotIn(runner.INTERIM_WARNING, result.published)
         self.assertEqual(result.final_bucket, runtime.BUCKET_NEEDS_ACTION)
 
     def test_malformed_status_goes_to_need_action(self):

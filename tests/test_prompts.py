@@ -246,6 +246,15 @@ class PromptRenderingTests(unittest.TestCase):
         self.assertIn("do not re-run those checks", text)
         self.assertEqual(unit.placeholders, ("subagent_hint",))
 
+    def test_orchestrator_prompt_has_no_interim_final_message(self):
+        text = prompts.get_unit("system.orchestrator").default
+        # The last message is published at once, so an interim note becomes the report.
+        self.assertIn("It is posted to the card immediately", text)
+        self.assertIn("there is no interim status", text)
+        self.assertIn('"sending to reviewer"', text)
+        self.assertIn("wait for it (background_wait)", text)
+        self.assertIn("exactly one `STATUS:` line", text)
+
     def test_orchestrator_prompt_always_plans_and_blocks_instead_of_editing(self):
         text = prompts.get_unit("system.orchestrator").default
         low = text.lower()
