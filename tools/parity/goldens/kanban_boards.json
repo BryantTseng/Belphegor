@@ -1,0 +1,22 @@
+{
+  "body": {
+    "boards": [
+      {
+        "card_count": 3,
+        "columns": [
+          "To-Do",
+          "Doing"
+        ],
+        "id": "1700000000000000001",
+        "name": "Parity",
+        "url": "http://localhost:8787/kanban#board=1700000000000000001"
+      }
+    ]
+  },
+  "content_type": "application/json; charset=utf-8",
+  "request": {
+    "method": "GET",
+    "path": "/api/kanban/boards"
+  },
+  "status": 200
+}

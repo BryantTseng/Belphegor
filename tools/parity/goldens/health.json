@@ -1,0 +1,14 @@
+{
+  "body": {
+    "agent": "opencode",
+    "board": "builtin",
+    "ok": true,
+    "version": "1.0.0<build>"
+  },
+  "content_type": "application/json; charset=utf-8",
+  "request": {
+    "method": "GET",
+    "path": "/health"
+  },
+  "status": 200
+}

@@ -1,0 +1,102 @@
+{
+  "body": {
+    "build_id": "<id>",
+    "cards": [
+      {
+        "active": null,
+        "blocked_by": [],
+        "blocks": [],
+        "comment_count": 2,
+        "description": "hello **world**",
+        "done": false,
+        "has_session": false,
+        "id": "1700000000000000006",
+        "index": "0006",
+        "labels": [
+          {
+            "color": "ff0000",
+            "id": "1700000000000000009",
+            "title": "bug"
+          }
+        ],
+        "list_id": "1700000000000000002",
+        "list_name": "To-Do",
+        "position": 65536.0,
+        "session_id": null,
+        "title": "First card"
+      },
+      {
+        "active": null,
+        "blocked_by": [],
+        "blocks": [],
+        "comment_count": 0,
+        "description": "",
+        "done": false,
+        "has_session": false,
+        "id": "1700000000000000007",
+        "index": "0007",
+        "labels": [],
+        "list_id": "1700000000000000002",
+        "list_name": "To-Do",
+        "position": 65537.0,
+        "session_id": null,
+        "title": "Second card"
+      },
+      {
+        "active": null,
+        "blocked_by": [],
+        "blocks": [],
+        "comment_count": 0,
+        "description": "doing",
+        "done": false,
+        "has_session": false,
+        "id": "1700000000000000008",
+        "index": "0008",
+        "labels": [],
+        "list_id": "1700000000000000003",
+        "list_name": "Doing",
+        "position": 65536.0,
+        "session_id": null,
+        "title": "Third card"
+      }
+    ],
+    "columns": [
+      {
+        "id": "1700000000000000002",
+        "name": "To-Do",
+        "type": "active"
+      },
+      {
+        "id": "1700000000000000003",
+        "name": "Doing",
+        "type": "active"
+      }
+    ],
+    "id": "1700000000000000001",
+    "labels": [
+      {
+        "color": "4f7cff",
+        "id": "1700000000000000004",
+        "title": "ai"
+      },
+      {
+        "color": "ff0000",
+        "id": "1700000000000000009",
+        "title": "bug"
+      },
+      {
+        "color": "ad1457",
+        "id": "1700000000000000005",
+        "title": "just-do-it"
+      }
+    ],
+    "name": "Parity",
+    "trigger_label": "ai"
+  },
+  "content_type": "application/json; charset=utf-8",
+  "request": {
+    "method": "GET",
+    "path": "/api/kanban/board?board_id=1700000000000000001"
+  },
+  "status": 200
+}
