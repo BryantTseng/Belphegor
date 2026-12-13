@@ -1,0 +1,6 @@
+//! Library surface for `belphegord`, shared by the binary and the tests.
+
+pub mod api;
+pub mod config;
+pub mod db;
+pub mod markdown;

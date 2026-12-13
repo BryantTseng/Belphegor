@@ -1,0 +1,201 @@
+//! Config resolution mirroring `config.py` / `providers/sqlite.py::from_env`.
+//!
+//! `config.toml` is authoritative; process env only fills keys the file does
+//! not define (`config.py:218-246`). Only the keys this skeleton needs are read.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// Base version from the repo `VERSION` file (baked at build time).
+///
+/// Python appends `+build.<count>.<sha>[.dirty]` from git (`version.py:65-80`);
+/// this skeleton deliberately does not spawn git, so it serves the bare base.
+pub const VERSION: &str = include_str!("../../VERSION");
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub bind: String,
+    pub port: u16,
+    pub db_path: PathBuf,
+    pub attachments_dir: PathBuf,
+    pub public_url: String,
+    pub trigger_label: String,
+    pub agent: String,
+}
+
+impl Config {
+    pub fn from_process() -> Self {
+        Self::resolve(&process_env(), &config_path(&process_env()))
+    }
+
+    /// Resolve a config snapshot from an env-style map and a TOML path.
+    ///
+    /// Precedence per key: TOML value -> env value -> default, and an empty
+    /// value falls through to the default (`env.get(k) or default`).
+    pub fn resolve(env: &HashMap<String, String>, config_file: &Path) -> Self {
+        let table = std::fs::read_to_string(config_file)
+            .ok()
+            .and_then(|text| match toml::from_str::<toml::Value>(&text) {
+                Ok(value) => Some(value),
+                Err(err) => {
+                    // Python aborts startup on invalid TOML (config.py:176-177);
+                    // the skeleton ignores the file and keeps serving reads.
+                    tracing::warn!(path = %config_file.display(), %err, "ignoring invalid config.toml");
+                    None
+                }
+            });
+
+        let port = setting(&table, env, "runtime", "port", "BELPHEGOR_PORT")
+            .and_then(|value| value.parse::<u16>().ok())
+            .unwrap_or(8787);
+        let bind = setting(&table, env, "runtime", "bind", "BELPHEGOR_BIND")
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        let public_url = setting(&table, env, "runtime", "public_url", "BELPHEGOR_PUBLIC_URL")
+            .unwrap_or_else(|| format!("http://localhost:{port}"));
+        let trigger_label = setting(
+            &table,
+            env,
+            "board",
+            "trigger_label",
+            "BELPHEGOR_TRIGGER_LABEL",
+        )
+        .unwrap_or_else(|| "ai".to_string());
+        let agent = setting(
+            &table,
+            env,
+            "runtime",
+            "agent_provider",
+            "BELPHEGOR_AGENT_PROVIDER",
+        )
+        .unwrap_or_else(|| "opencode".to_string());
+
+        let db_path = expand_home(
+            &setting(&table, env, "paths", "board_db", "BELPHEGOR_BOARD_DB")
+                .unwrap_or_else(|| "~/.local/share/belphegor/board/board.sqlite3".to_string()),
+        );
+        let attachments_dir = match setting(
+            &table,
+            env,
+            "paths",
+            "board_attachments",
+            "BELPHEGOR_BOARD_ATTACHMENTS",
+        ) {
+            Some(raw) => expand_home(&raw),
+            None => db_path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join("attachments"),
+        };
+
+        Self {
+            bind,
+            port,
+            db_path,
+            attachments_dir,
+            public_url,
+            trigger_label,
+            agent,
+        }
+    }
+}
+
+fn process_env() -> HashMap<String, String> {
+    std::env::vars().collect()
+}
+
+fn config_path(env: &HashMap<String, String>) -> PathBuf {
+    match env.get("BELPHEGOR_CONFIG_FILE").map(|v| v.trim()) {
+        Some(raw) if !raw.is_empty() => expand_home(raw),
+        _ => expand_home("~/.config/belphegor/config.toml"),
+    }
+}
+
+/// Return the raw setting: a TOML value when the file defines it, else the env
+/// value, else `None`. Empty values are returned as `Some("")` so callers can
+/// fall back to the default exactly like Python's `or default`.
+fn setting(
+    table: &Option<toml::Value>,
+    env: &HashMap<String, String>,
+    section: &str,
+    key: &str,
+    env_key: &str,
+) -> Option<String> {
+    let from_toml = table
+        .as_ref()
+        .and_then(|t| t.get(section))
+        .and_then(|s| s.get(key))
+        .map(|value| match value {
+            toml::Value::String(text) => text.trim().to_string(),
+            toml::Value::Integer(number) => number.to_string(),
+            toml::Value::Boolean(flag) => if *flag { "1" } else { "0" }.to_string(),
+            other => other.to_string(),
+        });
+    let raw = from_toml.or_else(|| env.get(env_key).map(|value| value.trim().to_string()))?;
+    if raw.is_empty() { None } else { Some(raw) }
+}
+
+pub fn expand_home(raw: &str) -> PathBuf {
+    let text = raw.trim();
+    if text == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = text.strip_prefix("~/") {
+        return home_dir().join(rest);
+    }
+    PathBuf::from(text)
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toml_wins_over_env_and_defaults_fill_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[runtime]\nport = 9911\n\n[board]\ntrigger_label = \"triage\"\n\n[paths]\nboard_db = \"~/db/board.sqlite3\"\n",
+        )
+        .unwrap();
+        let mut env = HashMap::new();
+        env.insert("BELPHEGOR_PORT".to_string(), "8787".to_string());
+        env.insert("BELPHEGOR_AGENT_PROVIDER".to_string(), "claude".to_string());
+        env.insert(
+            "BELPHEGOR_PUBLIC_URL".to_string(),
+            "http://example.test".to_string(),
+        );
+
+        let cfg = Config::resolve(&env, &path);
+        assert_eq!(cfg.port, 9911);
+        assert_eq!(cfg.trigger_label, "triage");
+        assert_eq!(cfg.agent, "claude");
+        assert_eq!(cfg.public_url, "http://example.test");
+        assert!(cfg.db_path.ends_with("db/board.sqlite3"));
+        assert!(cfg.db_path.is_absolute());
+        assert!(cfg.attachments_dir.ends_with("db/attachments"));
+    }
+
+    #[test]
+    fn missing_file_falls_back_to_env_then_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = HashMap::new();
+        env.insert(
+            "BELPHEGOR_BOARD_DB".to_string(),
+            "/tmp/some-board.sqlite3".to_string(),
+        );
+        let cfg = Config::resolve(&env, &dir.path().join("absent.toml"));
+        assert_eq!(cfg.port, 8787);
+        assert_eq!(cfg.bind, "127.0.0.1");
+        assert_eq!(cfg.trigger_label, "ai");
+        assert_eq!(cfg.public_url, "http://localhost:8787");
+        assert_eq!(cfg.db_path, PathBuf::from("/tmp/some-board.sqlite3"));
+        assert_eq!(cfg.attachments_dir, PathBuf::from("/tmp/attachments"));
+    }
+}
