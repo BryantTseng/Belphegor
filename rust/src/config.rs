@@ -6,11 +6,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Base version from the repo `VERSION` file (baked at build time).
+/// Runtime version baked by `build.rs`: the repo `VERSION` base plus
+/// `+build.<count>.<short-sha>[.dirty]`, matching `version.py:65-80`.
 ///
-/// Python appends `+build.<count>.<sha>[.dirty]` from git (`version.py:65-80`);
-/// this skeleton deliberately does not spawn git, so it serves the bare base.
-pub const VERSION: &str = include_str!("../../VERSION");
+/// Git is queried at build time, so serving a request never spawns a process.
+/// The `VERSION` file is the fallback for tools that skip `build.rs`.
+pub const VERSION: &str = match option_env!("BELPHEGOR_VERSION") {
+    Some(version) => version,
+    None => include_str!("../../VERSION"),
+};
 
 #[derive(Debug, Clone)]
 pub struct Config {

@@ -20,8 +20,8 @@ Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_
 
 ## Not implemented
 Writes, runner/jobs/liveness, SSE, reports, audit, approvals, workspace/git inspection, console
-pages, static files. `/health.version` is the bare `VERSION` file (no `+build.<n>.<sha>`); card
-`body_html` is a Markdown subset (`report/markdown.py` differs for tables, images, SVG fences).
+pages, static files. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
+tables, images, SVG fences).
 The DB opens `SQLITE_OPEN_READ_ONLY`.
 
 ## Known divergence (parity gaps to close before shadow mode)
