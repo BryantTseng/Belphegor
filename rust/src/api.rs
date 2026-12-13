@@ -20,6 +20,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub version: Arc<str>,
     pub build_id: Arc<str>,
+    /// Console asset root served under `/static/` (`routes::static_dir`).
+    pub static_dir: std::path::PathBuf,
 }
 
 #[derive(Serialize)]
@@ -290,6 +292,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/boards", get(boards))
         .route("/api/kanban/board", get(board))
         .route("/api/kanban/card", get(card))
+        .fallback(crate::routes::fallback)
         .with_state(state)
 }
 
@@ -411,7 +414,7 @@ fn percent_decode(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn hex_digit(byte: u8) -> Option<u8> {
+pub(crate) fn hex_digit(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),

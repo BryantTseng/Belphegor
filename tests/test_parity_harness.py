@@ -32,9 +32,11 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 import capture_goldens  # noqa: E402
 import check_parity  # noqa: E402
 import check_rust  # noqa: E402
+import route_gates  # noqa: E402
 import shadow  # noqa: E402
 from belphegor import kanban, runtime  # noqa: E402
 from belphegor.web import server as web_server  # noqa: E402
+from console import assets  # noqa: E402
 
 
 class TestNormalize(unittest.TestCase):
@@ -697,6 +699,289 @@ class TestShadowMain(unittest.TestCase):
         text = log.read_text(encoding="utf-8")
         self.assertIn("OK /health", text)
         self.assertIn("4 OK, 0 DIFF, 0 ERROR", text)
+
+
+class TestRouteGatesCapture(unittest.TestCase):
+    """The route corpus must freeze real handler answers and stay byte-stable."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.path = Path(cls.tmp.name) / "route_goldens.json"
+        cls.records = route_gates.capture()
+        route_gates.write_goldens(cls.path, cls.records)
+        cls.first = cls.path.read_bytes()
+        route_gates.write_goldens(cls.path, route_gates.capture())
+        cls.second = cls.path.read_bytes()
+        cls.by_request = {
+            (record["request"]["method"], record["request"]["path"]): record
+            for record in cls.records
+        }
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_every_frozen_route_is_captured(self):
+        self.assertEqual(len(self.by_request), len(route_gates.requests_for()))
+        self.assertEqual(set(self.by_request), set(route_gates.requests_for()))
+        self.assertEqual(len(self.records), 23)
+        statuses = {}
+        for record in self.records:
+            statuses[record["status"]] = statuses.get(record["status"], 0) + 1
+        self.assertEqual(statuses, {302: 4, 200: 7, 404: 12})
+
+    def test_capture_is_byte_stable(self):
+        self.assertEqual(self.first, self.second)
+        written = json.loads(self.first)
+        keys = [
+            (record["request"]["method"], record["request"]["path"])
+            for record in written
+        ]
+        self.assertEqual(keys, sorted(keys))
+
+    def test_committed_golden_matches_a_fresh_capture(self):
+        self.assertEqual(
+            route_gates.DEFAULT_GOLDENS.read_bytes(),
+            self.first,
+            "committed route golden is stale; run "
+            "`python3 tools/parity/route_gates.py --capture` after asset changes",
+        )
+
+    def test_golden_lives_outside_the_board_corpus(self):
+        # goldens/*.json is one board golden per file for check_parity/shadow.
+        self.assertNotEqual(
+            route_gates.DEFAULT_GOLDENS.parent, check_parity.DEFAULT_GOLDENS
+        )
+        self.assertFalse(
+            list(check_parity.DEFAULT_GOLDENS.glob(route_gates.DEFAULT_GOLDENS.name))
+        )
+
+    def test_redirects_are_bare_302_to_the_board(self):
+        for path in ("/", "/ui", "/board", "/board/deep"):
+            with self.subTest(path=path):
+                record = self.by_request[("GET", path)]
+                self.assertEqual(record["status"], 302)
+                self.assertEqual(record["headers"], {"Location": "/kanban"})
+                self.assertEqual(record["body_text"], "")
+
+    def test_static_files_are_served_no_cache(self):
+        cases = {
+            "/static/console.css": "text/css; charset=utf-8",
+            "/static/pages/kanban.js": "text/javascript; charset=utf-8",
+            "/static/kanban/app.js": "text/javascript; charset=utf-8",
+            "/favicon.ico": "image/x-icon",
+            "/favicon.svg": "image/svg+xml",
+            "/apple-touch-icon.png": "image/png",
+            "/site.webmanifest": "application/manifest+json",
+        }
+        for path, content_type in cases.items():
+            with self.subTest(path=path):
+                record = self.by_request[("GET", path)]
+                self.assertEqual(record["status"], 200)
+                self.assertEqual(
+                    record["headers"],
+                    {"Content-Type": content_type, "Cache-Control": "no-cache"},
+                )
+        # Small text is frozen exactly; large bundles by sha256 only.
+        small = self.by_request[("GET", "/static/pages/kanban.js")]
+        self.assertEqual(
+            small["body_text"],
+            (assets.STATIC_DIR / "pages" / "kanban.js").read_text(encoding="utf-8"),
+        )
+        large = self.by_request[("GET", "/static/kanban/app.js")]
+        self.assertNotIn("body_text", large)
+        self.assertEqual(
+            large["body_sha256"],
+            hashlib.sha256((assets.STATIC_DIR / "kanban" / "app.js").read_bytes()).hexdigest(),
+        )
+
+    def test_misses_are_plain_text_not_found(self):
+        for path in route_gates.MISSES:
+            with self.subTest(path=path):
+                record = self.by_request[("GET", path)]
+                self.assertEqual(record["status"], 404)
+                self.assertEqual(
+                    record["headers"],
+                    {
+                        "Content-Type": "text/plain; charset=utf-8",
+                        "Cache-Control": "no-cache",
+                    },
+                )
+                self.assertEqual(record["body_text"], "not found")
+
+    def test_method_gates_use_the_real_method_and_answer_empty(self):
+        for method, path in route_gates.METHOD_GATES:
+            with self.subTest(method=method, path=path):
+                record = self.by_request[(method, path)]
+                self.assertEqual(record["request"]["method"], method)
+                self.assertEqual(record["status"], 404)
+                self.assertEqual(record["headers"], {})
+                self.assertEqual(record["body_text"], "")
+
+    def test_bare_misses_are_a_plain_404(self):
+        # Captured as Python answers them: not JSON, no headers, no body.
+        for path in (route_gates.UNKNOWN_API, *route_gates.BARE_MISSES):
+            with self.subTest(path=path):
+                record = self.by_request[("GET", path)]
+                self.assertEqual(record["status"], 404)
+                self.assertEqual(record["headers"], {})
+                self.assertEqual(record["body_text"], "")
+
+
+def _stub_body(record: dict) -> bytes:
+    """Serve a golden's real body; large bundles are not frozen as text."""
+    if "body_text" in record:
+        return record["body_text"].encode("utf-8")
+    path = record["request"]["path"]
+    if not path.startswith("/static/"):
+        path = "/static" + path
+    _status, _content_type, content = assets.resolve_static(path)
+    return content.encode("utf-8") if isinstance(content, str) else content
+
+
+class _RouteStub(http.server.BaseHTTPRequestHandler):
+    responses: dict[tuple[str, str], tuple[int, dict, bytes]] = {}
+
+    def _serve(self):  # noqa: N802 - http.server API
+        status, headers, body = self.responses.get(
+            (self.command, self.path), (404, {}, b"")
+        )
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    do_GET = do_HEAD = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _serve
+
+    def log_message(self, *_args):
+        pass
+
+
+class TestRouteGatesCheck(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.path = Path(cls.tmp.name) / "route_goldens.json"
+        records = route_gates.capture()
+        route_gates.write_goldens(cls.path, records)
+        cls.responses = {
+            (record["request"]["method"], record["request"]["path"]): (
+                record["status"],
+                dict(record["headers"]),
+                _stub_body(record),
+            )
+            for record in records
+        }
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def _serve(self, overrides=None) -> str:
+        responses = dict(self.responses)
+        responses.update(overrides or {})
+        handler = type("Stub", (_RouteStub,), {"responses": responses})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def _run(self, base_url: str, goldens: Path | None = None) -> int:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = route_gates.main(
+                [
+                    "--base-url",
+                    base_url,
+                    "--goldens",
+                    str(goldens or self.path),
+                    "--timeout",
+                    "5",
+                ]
+            )
+        self.output = output.getvalue()
+        return code
+
+    def test_stub_matching_the_goldens_exits_zero(self):
+        self.assertEqual(self._run(self._serve()), 0, self.output)
+        lines = [line for line in self.output.splitlines() if line.startswith("OK ")]
+        self.assertEqual(len(lines), 23)
+        self.assertIn("OK GET /", self.output)
+        self.assertIn("OK HEAD /", self.output)
+        self.assertIn("OK PATCH /static/console.css", self.output)
+        self.assertIn("OK OPTIONS /", self.output)
+        self.assertIn("OK DELETE /static/console.css", self.output)
+
+    def test_mutated_status_is_a_diff(self):
+        key = ("GET", "/")
+        self.assertEqual(self._run(self._serve({key: (200, {}, b"")})), 1)
+        self.assertIn("DIFF GET /", self.output)
+        self.assertIn("diff: status: 302 != 200", self.output)
+
+    def test_mutated_header_is_a_diff(self):
+        key = ("GET", "/")
+        self.assertEqual(self._run(self._serve({key: (302, {"Location": "/old"}, b"")})), 1)
+        self.assertIn("diff: header Location", self.output)
+
+    def test_missing_frozen_header_is_a_diff(self):
+        key = ("GET", "/")
+        self.assertEqual(self._run(self._serve({key: (302, {}, b"")})), 1)
+        self.assertIn("diff: header Location", self.output)
+
+    def test_added_header_where_the_golden_froze_none_is_a_diff(self):
+        # The corpus freezes Content-Type/Location/Cache-Control as absent too.
+        key = ("PUT", "/static/console.css")
+        self.assertEqual(
+            self._run(self._serve({key: (404, {"Cache-Control": "no-cache"}, b"")})), 1
+        )
+        self.assertIn("diff: header Cache-Control", self.output)
+
+    def test_added_content_type_where_the_golden_froze_none_is_a_diff(self):
+        key = ("OPTIONS", "/")
+        self.assertEqual(
+            self._run(
+                self._serve({key: (404, {"Content-Type": "text/plain; charset=utf-8"}, b"")})
+            ),
+            1,
+        )
+        self.assertIn("diff: header Content-Type", self.output)
+
+    def test_mutated_text_body_is_a_diff(self):
+        key = ("GET", "/static/nope.css")
+        status, headers, _body = self.responses[key]
+        self.assertEqual(self._run(self._serve({key: (status, headers, b"missing")})), 1)
+        self.assertIn("DIFF GET /static/nope.css", self.output)
+        self.assertIn("-not found", self.output)
+        self.assertIn("+missing", self.output)
+
+    def test_mutated_binary_body_is_a_diff(self):
+        key = ("GET", "/static/console.css")
+        status, headers, body = self.responses[key]
+        self.assertEqual(
+            self._run(self._serve({key: (status, headers, body + b"x")})), 1
+        )
+        self.assertIn("diff: body sha256", self.output)
+
+    def test_unreadable_goldens_exit_one(self):
+        missing = Path(self.tmp.name) / "missing.json"
+        self.assertEqual(self._run("http://127.0.0.1:1", missing), 1)
+        self.assertIn("DIFF missing.json: unreadable goldens", self.output)
+
+    def test_goldens_match_the_live_python_handler(self):
+        server = web_server.DisconnectQuietHTTPServer(
+            ("127.0.0.1", 0), web_server.Handler
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base_url = f"http://127.0.0.1:{server.server_address[1]}"
+        self.assertEqual(self._run(base_url), 0, self.output)
+        self.assertIn("OK GET /api/does-not-exist", self.output)
 
 
 if __name__ == "__main__":

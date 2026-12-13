@@ -24,6 +24,29 @@ placeholders in the fixture (next iteration). The rest of the Phase 0 corpus
 (remaining handlers, HTML pages, SSE, signed links, HMAC/journal) is not covered
 yet.
 
+## Route gates (non-JSON routes)
+`tools/parity/route_gates.py` freezes what the board API goldens skip: redirects,
+static assets, root icon aliases, misses, and method gates. Capture drives the
+real Python handler in-process (no socket, board, or config) and writes
+`tools/parity/route_goldens.json`; nothing volatile is masked, and bodies up to
+4096 bytes are frozen as exact UTF-8 text, larger ones as a sha256.
+`python3 tools/parity/route_gates.py --capture` (the default) rewrites it;
+`python3 tools/parity/route_gates.py --base-url http://127.0.0.1:8788` replays it
+against any server (the Rust port), printing `OK <method> <path>` or
+`DIFF <method> <path>` plus a header/status line or a unified text-body diff and
+exiting 1 on any diff. Redirects are never followed, and `..` segments are sent
+verbatim (no urljoin), because both are part of the contract.
+Frozen: `GET /`, `/ui`, `/board`, `/board/deep` → 302 `Location: /kanban`, no
+content type, empty body; `/static/console.css`, `/static/pages/kanban.js`,
+`/static/kanban/app.js` and `/favicon.svg` → 200 with `Cache-Control: no-cache`;
+`/static/nope.css`, `/static/../Cargo.toml`, `/static/%2e%2e/Cargo.toml` → 404
+`text/plain; charset=utf-8` `not found`; `HEAD /`, `PUT`/`DELETE` on a static
+path → bare 404 with no headers; `GET /api/does-not-exist` → bare 404 (Python
+sets no JSON error body for an unknown API path).
+The corpus sits beside `goldens/` on purpose: `check_parity.py` and `shadow.py`
+read every `goldens/*.json` as one board golden, so a list-shaped file there
+would break them.
+
 ## Replay against the Rust binary
 One command builds `belphegord`, seeds the fixture in a temp dir, starts it on a
 free loopback port with `BELPHEGOR_BOARD_DB` pointing at that fixture and
