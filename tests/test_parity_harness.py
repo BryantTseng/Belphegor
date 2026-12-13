@@ -660,6 +660,17 @@ class TestShadowMain(unittest.TestCase):
         self.assertIn("ERROR goldens", err)
         self.assertIn("method POST is not allowed", err)
 
+    def test_golden_without_request_path_exits_one_without_traceback(self):
+        path = self._golden_dir() / "health.json"
+        for request in ({"method": "GET"}, {"method": "GET", "path": "  "}):
+            with self.subTest(request=request):
+                path.write_text(json.dumps({"request": request}), encoding="utf-8")
+                code, err = self._run_with_goldens(path.parent)
+                self.assertEqual(code, 1)
+                self.assertIn("ERROR goldens", err)
+                self.assertIn("health.json", err)
+                self.assertNotIn("Traceback", err)
+
     def test_non_positive_interval_and_timeout_are_usage_errors(self):
         for flag, value in (("--interval", "0"), ("--interval", "-1"), ("--timeout", "0")):
             with self.subTest(flag=flag, value=value):

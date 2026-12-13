@@ -216,8 +216,11 @@ def load_goldens(goldens_dir: Path) -> list[dict]:
         try:
             golden = json.loads(path.read_text(encoding="utf-8"))
             method = golden["request"]["method"]
+            request_path = golden["request"]["path"]
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise GoldenError(f"{path}: {exc}") from exc
+        if not isinstance(request_path, str) or not request_path.strip():
+            raise GoldenError(f"{path}: request path {request_path!r} is not allowed")
         if method != "GET":
             raise GoldenError(f"{path}: method {method} is not allowed")
         goldens.append(golden)
