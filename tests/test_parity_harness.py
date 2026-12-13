@@ -425,6 +425,18 @@ class _CacheStub(_StubServer):
         self.wfile.write(raw)
 
 
+class _ErrorStub(_StubServer):
+    """Answer every path with the same 400 JSON body (live-board false green)."""
+
+    def do_GET(self):  # noqa: N802 - http.server API
+        raw = b'{"error": "board not found"}'
+        self.send_response(400)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
 class TestShadowDiffHelpers(unittest.TestCase):
     @staticmethod
     def _response(body, status=200, headers=None, invalid=None):
@@ -479,16 +491,42 @@ class TestShadowDiffHelpers(unittest.TestCase):
         )
         self.assertTrue(any("shadow body is not JSON" in line for line in diffs), diffs)
 
+    def test_large_body_diff_is_truncated(self):
+        big = {"cards": [{"id": str(i), "title": "x" * 100} for i in range(200)]}
+        mutated = {"cards": [{"id": str(i), "title": "y" * 100} for i in range(200)]}
+        diffs = shadow.diff_responses(self._response(big), self._response(mutated))
+        # Compact key-path lines survive; the pretty body dump is capped.
+        self.assertTrue(any(line.startswith("$.cards[") for line in diffs), diffs[:3])
+        self.assertIn("…truncated", diffs)
+        dump_at = next(i for i, line in enumerate(diffs) if line.startswith("---"))
+        dump = "\n".join(diffs[dump_at:])
+        self.assertLessEqual(len(dump), shadow.BODY_DUMP_LIMIT + 20)
+
     def test_exit_codes(self):
-        clean = {"ok": 4, "diff": 0, "error": 0, "shadow_failed": 0}
+        clean = {
+            "ok": 4,
+            "diff": 0,
+            "vacuous": 0,
+            "error": 0,
+            "shadow_failed": 0,
+            "base_answered": 4,
+        }
         self.assertEqual(shadow.exit_code(clean, 4), 0)
         self.assertEqual(shadow.exit_code({**clean, "diff": 1}, 4), 1)
+        self.assertEqual(shadow.exit_code({**clean, "vacuous": 1}, 4), 1)
         self.assertEqual(shadow.exit_code({**clean, "error": 1}, 4), 1)
         self.assertEqual(
             shadow.exit_code({**clean, "error": 1, "shadow_failed": 1}, 4), 1
         )
         self.assertEqual(
             shadow.exit_code({**clean, "error": 4, "shadow_failed": 4}, 4), 2
+        )
+        # Base down too: the shadow never answered, but 2 would blame only it.
+        self.assertEqual(
+            shadow.exit_code(
+                {**clean, "error": 4, "shadow_failed": 4, "base_answered": 0}, 4
+            ),
+            1,
         )
 
 
@@ -563,6 +601,82 @@ class TestShadowMain(unittest.TestCase):
         self.assertEqual(code, 2, self.output)
         self.assertIn("ERROR shadow /health:", self.output)
         self.assertIn("0 OK, 0 DIFF, 4 ERROR", self.output)
+
+    def test_both_sides_down_exits_one(self):
+        dead = f"http://127.0.0.1:{check_rust.free_port()}"
+        code = self._run(dead, dead)
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("ERROR base unreachable", self.output)
+        self.assertIn("0 OK, 0 DIFF, 8 ERROR, 0 VACUOUS", self.output)
+
+    def test_identical_non_2xx_pair_is_vacuous(self):
+        code = self._run(self._serve(_ErrorStub), self._serve(_ErrorStub))
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("VACUOUS /health (python 400, shadow 400)", self.output)
+        self.assertIn("4 VACUOUS", self.output)
+        self.assertNotIn("OK /health", self.output)
+
+    def _golden_dir(self) -> Path:
+        target = Path(self.tmp.name) / "goldens"
+        target.mkdir()
+        for source in check_parity.DEFAULT_GOLDENS.glob("*.json"):
+            (target / source.name).write_bytes(source.read_bytes())
+        return target
+
+    def _run_with_goldens(self, goldens: Path) -> tuple[int, str]:
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = shadow.main(
+                [
+                    "--base-url",
+                    "http://127.0.0.1:1",
+                    "--shadow-url",
+                    "http://127.0.0.1:1",
+                    "--goldens",
+                    str(goldens),
+                    "--once",
+                ]
+            )
+        return code, err.getvalue()
+
+    def test_malformed_golden_exits_one_without_traceback(self):
+        goldens = Path(self.tmp.name) / "goldens"
+        goldens.mkdir()
+        (goldens / "broken.json").write_text("{not json", encoding="utf-8")
+        code, err = self._run_with_goldens(goldens)
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR goldens", err)
+        self.assertIn("broken.json", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_non_get_golden_exits_one(self):
+        goldens = self._golden_dir()
+        path = goldens / "health.json"
+        golden = json.loads(path.read_text(encoding="utf-8"))
+        golden["request"]["method"] = "POST"
+        path.write_text(json.dumps(golden), encoding="utf-8")
+        code, err = self._run_with_goldens(goldens)
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR goldens", err)
+        self.assertIn("method POST is not allowed", err)
+
+    def test_non_positive_interval_and_timeout_are_usage_errors(self):
+        for flag, value in (("--interval", "0"), ("--interval", "-1"), ("--timeout", "0")):
+            with self.subTest(flag=flag, value=value):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as caught:
+                        shadow.main(
+                            [
+                                "--base-url",
+                                "http://127.0.0.1:1",
+                                "--shadow-url",
+                                "http://127.0.0.1:1",
+                                "--once",
+                                flag,
+                                value,
+                            ]
+                        )
+                self.assertEqual(caught.exception.code, 2)
 
     def test_log_file_replaces_stdout(self):
         log = Path(self.tmp.name) / "shadow.log"

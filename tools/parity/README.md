@@ -46,14 +46,22 @@ against live servers:
 It takes only the `request` (method + path) from each golden, fetches both
 sides, and reuses `check_parity.normalize`, `compare`, `compare_key_order` and
 the frozen header subset — the golden status/body are not compared, because a
-live board legitimately differs from the fixture. In a diff, Python is the left
-(`golden`) side and the shadow is the right (`target`) side. Per endpoint it logs
-`OK <path>` or `DIFF <path>` plus the checker's diff lines, errors as
-`ERROR <side> <path>: <reason>` (connection failures never raise), and ends the
-cycle with a UTC timestamp and the `OK`/`DIFF`/`ERROR` counts. `--log FILE`
-appends the log there instead of stdout; nothing else is written and no host
-config is read.
-Repeats every 30 s (`--interval`) until SIGINT (exit 0); `--once` is for CI:
-exit 0 all match, 1 any diff or error, 2 when every shadow request failed to
-connect. `--goldens DIR` swaps the corpus; `--timeout SECONDS` bounds each
-request.
+live board legitimately differs from the fixture. Live runs must point **both**
+servers at the same seeded DB (`BELPHEGOR_BOARD_DB=DIR/board.sqlite3`); otherwise
+fixture ids miss on both sides and the only honest evidence is a 2xx comparison.
+In a diff, Python is the left (`golden`) side and the shadow is the right
+(`target`) side. Per endpoint it logs `OK <path>`, `DIFF <path>`, or
+`VACUOUS <path>` with both statuses — a non-2xx pair is never parity evidence
+(both sides can agree on `400`), so it never counts as OK — and errors as
+`ERROR <side> <path>: <reason>` (connection failures never raise). Body dumps in
+a diff are capped at 2000 characters with a `…truncated` marker; the compact
+key-path lines above them are kept. Each cycle ends with a UTC timestamp and the
+`OK`/`DIFF`/`ERROR`/`VACUOUS` counts. `--log FILE` appends the log there instead
+of stdout; nothing else is written and no host config is read.
+Only `GET` goldens are accepted (any other method exits 1 before a request is
+sent), and an unreadable golden exits 1 with `ERROR goldens <file>: <reason>`.
+Repeats every 30 s (`--interval`, must be > 0) until SIGINT (exit 0); `--once`
+is for CI: exit 0 all match, 1 any diff, vacuous endpoint, or request error, and
+2 only when the base side answered at least once while every shadow request
+failed to connect (base never answering is an ordinary exit 1). `--goldens DIR`
+swaps the corpus; `--timeout SECONDS` bounds each request and must be > 0.

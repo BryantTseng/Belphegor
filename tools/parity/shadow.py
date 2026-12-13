@@ -10,10 +10,11 @@ is written except the diff log; both servers are only ever read.
     python3 tools/parity/shadow.py --base-url http://127.0.0.1:8787 \
         --shadow-url http://127.0.0.1:8788 --once
 
-Exit codes: 0 when every endpoint matches, 1 when any endpoint differs or a
-request fails, 2 when the shadow side is unreachable (all shadow requests
-failed at the connection level). Without ``--once`` it cycles every
-``--interval`` seconds until SIGINT and exits 0.
+Exit codes: 0 when every endpoint matches, 1 when any endpoint differs, is
+vacuous (a non-2xx pair proves nothing), or a request fails, 2 only when the
+base side answered and every shadow request failed at the connection level.
+Without ``--once`` it cycles every ``--interval`` seconds until SIGINT and
+exits 0.
 """
 
 from __future__ import annotations
@@ -38,10 +39,15 @@ import check_parity  # noqa: E402  (shares normalize/compare and the goldens)
 DEFAULT_INTERVAL = 30.0
 DEFAULT_TIMEOUT = 5.0
 DEFAULT_LOG = "-"
+BODY_DUMP_LIMIT = 2000
 
 
 class FetchError(Exception):
     """A request that never produced a response (connection level)."""
+
+
+class GoldenError(Exception):
+    """A golden file that cannot be replayed safely."""
 
 
 def fetch(base_url: str, request: dict, timeout: float) -> dict:
@@ -106,8 +112,21 @@ def diff_responses(expected: dict, actual: dict) -> list[str]:
     diffs.extend(
         check_parity.compare_key_order(expected["key_order"], actual["key_order"])
     )
-    diffs.extend(check_parity.compare(expected["body"], actual["body"]))
+    diffs.extend(
+        _truncate_body_dump(check_parity.compare(expected["body"], actual["body"]))
+    )
     return diffs
+
+
+def _truncate_body_dump(diffs: list[str]) -> list[str]:
+    """Keep the compact key-path lines, cap the pretty body dump per diff."""
+    start = next((i for i, line in enumerate(diffs) if line.startswith("---")), None)
+    if start is None:
+        return diffs
+    dump = "\n".join(diffs[start:])
+    if len(dump) <= BODY_DUMP_LIMIT:
+        return diffs
+    return diffs[:start] + dump[:BODY_DUMP_LIMIT].splitlines() + ["…truncated"]
 
 
 def check_cycle(
@@ -118,7 +137,14 @@ def check_cycle(
     stream,
 ) -> dict:
     """Run one shadow cycle over every golden request; return the counters."""
-    stats = {"ok": 0, "diff": 0, "error": 0, "shadow_failed": 0}
+    stats = {
+        "ok": 0,
+        "diff": 0,
+        "vacuous": 0,
+        "error": 0,
+        "shadow_failed": 0,
+        "base_answered": 0,
+    }
     for golden in goldens:
         path = golden["request"]["path"]
         responses: dict[str, dict] = {}
@@ -130,10 +156,28 @@ def check_cycle(
                 if side == "shadow":
                     stats["shadow_failed"] += 1
                 print(f"ERROR {side} {path}: {exc}", file=stream)
+            else:
+                if side == "python":
+                    stats["base_answered"] += 1
         if len(responses) < 2:
             continue
-        diffs = diff_responses(responses["python"], responses["shadow"])
-        if diffs:
+        left = responses["python"]
+        right = responses["shadow"]
+        statuses = (left["status"], right["status"])
+        diffs = diff_responses(left, right)
+        # A non-2xx pair (fixture ids on a live board, an error route) is not
+        # parity evidence: both sides can agree on 400 while proving nothing.
+        if any(status >= 400 for status in statuses) or (
+            statuses[0] == statuses[1] and not 200 <= statuses[0] < 300
+        ):
+            stats["vacuous"] += 1
+            print(
+                f"VACUOUS {path} (python {statuses[0]}, shadow {statuses[1]})",
+                file=stream,
+            )
+            if diffs:
+                print("\n".join(f"  {line}" for line in diffs), file=stream)
+        elif diffs:
             stats["diff"] += 1
             print(f"DIFF {path}", file=stream)
             print("\n".join(f"  {line}" for line in diffs), file=stream)
@@ -143,25 +187,39 @@ def check_cycle(
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     print(
         f"{stamp} cycle: {stats['ok']} OK, {stats['diff']} DIFF, "
-        f"{stats['error']} ERROR ({len(goldens)} endpoints)",
+        f"{stats['error']} ERROR, {stats['vacuous']} VACUOUS "
+        f"({len(goldens)} endpoints)",
         file=stream,
     )
+    if goldens and not stats["base_answered"]:
+        print(
+            f"ERROR base unreachable: no request answered on {base_url}",
+            file=stream,
+        )
     return stats
 
 
 def exit_code(stats: dict, total: int) -> int:
-    """0 clean, 1 any diff/error, 2 when nothing on the shadow side answered."""
-    if total and stats["shadow_failed"] == total:
+    """0 clean, 1 any diff/error/vacuous, 2 only when the base answered and
+    every shadow request failed to connect."""
+    if total and stats["shadow_failed"] == total and stats["base_answered"]:
         return 2
-    if stats["diff"] or stats["error"]:
+    if stats["diff"] or stats["vacuous"] or stats["error"]:
         return 1
     return 0
 
 
 def load_goldens(goldens_dir: Path) -> list[dict]:
+    """Load and validate the corpus; a bad file aborts the run, never a write."""
     goldens: list[dict] = []
     for path in sorted(goldens_dir.glob("*.json")):
-        golden = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            golden = json.loads(path.read_text(encoding="utf-8"))
+            method = golden["request"]["method"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise GoldenError(f"{path}: {exc}") from exc
+        if method != "GET":
+            raise GoldenError(f"{path}: method {method} is not allowed")
         goldens.append(golden)
     return goldens
 
@@ -170,8 +228,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Diff the frozen golden requests between the live Python bridge and "
-            "belphegord. Exit 0 clean, 1 on any diff/error, 2 when the shadow "
-            "side is unreachable."
+            "belphegord. Exit 0 clean, 1 on any diff/error/vacuous endpoint, 2 "
+            "only when the base answered and the shadow side is unreachable."
         )
     )
     parser.add_argument(
@@ -209,8 +267,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.base_url:
         parser.error("--base-url (or BELPHEGOR_PARITY_URL) is required")
+    if args.interval <= 0:
+        parser.error("--interval must be > 0")
+    if args.timeout <= 0:
+        parser.error("--timeout must be > 0")
 
-    goldens = load_goldens(args.goldens)
+    try:
+        goldens = load_goldens(args.goldens)
+    except GoldenError as exc:
+        print(f"ERROR goldens {exc}", file=sys.stderr)
+        return 1
     if not goldens:
         print(f"ERROR goldens {args.goldens}: no golden files", file=sys.stderr)
         return 1
