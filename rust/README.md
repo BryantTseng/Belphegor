@@ -9,17 +9,24 @@ Read-only preview of the Belphegor board API. **Python is still the default back
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
 - `GET /api/kanban/card?card_id=` → `{card, runs, workspace}` (`server.py:613-623`, `sqlite.py:2084-2201`).
 - Errors match Python: missing id → `400 {"error": "… is required"}`, unknown board/card → `400`, missing DB → `500` JSON.
-- Non-API routes (`server.py:427-480`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
+- Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0`; `GET /static/<path>` and the four root icon aliases
   serve the console assets with Python's content-type map and `Cache-Control: no-cache`; traversal,
   encoded `..`, absolute, backslash and NUL paths get Python's `404` + `not found` body. Root defaults
   to the repo `console/static` next to the crate, overridable with `BELPHEGOR_STATIC_DIR`.
+- `GET /kanban`, `/boards`, `/tools`, `/tasks`, `/prompts`, `/logs` → the console shell from
+  `console/layout.py` plus each page body/scripts from `console/pages/*.py`, byte-identical to
+  `console.render()` (`rust/tests/fixtures/console/*.html` are the Python output). Headers are
+  `200` + `Content-Type: text/html; charset=utf-8` + `Content-Length`, no `Cache-Control`
+  (`server.py:201-213`); the version pill is read per request through `config::version()`, and
+  `/kanban` links `/static/kanban/assets/app.css` only when that asset exists under the static root.
+  `/settings` is not ported yet (it returns the bare `404`).
 - JSON bytes match `json.dumps` (default separators, `ensure_ascii=True`), key order included; `rust/tests/http.rs` asserts the ordered key set of every response and of each snapshot card.
 
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 15 unit + 14 HTTP contract tests (29)
+cargo test                               # 15 unit + 16 HTTP contract tests (31)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -31,9 +38,9 @@ git index changes. Set `BELPHEGOR_VERSION_BUILD=off` (or `0`/`false`/`no`) at bu
 bare base; set it at runtime to serve the bare base even from a metadata-bearing binary.
 
 ## Not implemented
-Writes, runner/jobs/liveness, SSE, reports, audit, approvals, workspace/git inspection, console
-pages. Card `body_html` is a Markdown subset (`report/markdown.py` differs for tables, images,
-SVG fences).
+Writes, runner/jobs/liveness, SSE, reports, audit, approvals, workspace/git inspection, and the
+`/settings` console page. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
+tables, images, SVG fences).
 The DB opens `SQLITE_OPEN_READ_ONLY`.
 
 ## Known divergence (parity gaps to close before shadow mode)
@@ -42,9 +49,9 @@ The DB opens `SQLITE_OPEN_READ_ONLY`.
   present but always `null` here; the same goes for `card.active` and `last_run_status`.
 - **HTTP methods:** Python answers a bare `404` for HEAD/PUT/PATCH/DELETE/OPTIONS on every path
   (`server.py:453-466`) and hands `POST` to the webhook catch-all (`401`, empty body,
-  `server.py:1314-1322`). The ported non-API routes (`/`, `/ui`, `/board*`, `/static/*` and the icon
-  aliases) return that bare `404` for every non-GET method and `404` for `POST` (the webhook is not
-  ported). The four JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
+  `server.py:1314-1322`). The ported non-API routes (`/`, `/ui`, `/board*`, `/static/*`, the icon
+  aliases and the six console pages) return that bare `404` for every non-GET method and `404` for
+  `POST` (the webhook is not ported). The four JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
   body and other methods `405`; aligning those is deferred until the webhook lives here.
 - **Float formatting:** Rust's `serde_json` writes `1e16`, `json.dumps` writes `1e+16`, so a
   large/exponential `position` differs byte-wise.

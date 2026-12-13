@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod config;
+pub mod console;
 pub mod db;
 pub mod markdown;
 pub mod routes;
