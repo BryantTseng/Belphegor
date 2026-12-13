@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use rusqlite::Connection;
 use serde_json::Value;
 use tower::ServiceExt;
@@ -175,6 +175,10 @@ INSERT INTO board_meta(key, value) VALUES ('schema_version', '1'), ('created_at'
 }
 
 fn app_for(db: &Path) -> Router {
+    app_for_static(db, &belphegord::routes::static_dir())
+}
+
+fn app_for_static(db: &Path, static_dir: &Path) -> Router {
     router(AppState {
         config: Arc::new(Config {
             bind: "127.0.0.1".to_string(),
@@ -187,7 +191,29 @@ fn app_for(db: &Path) -> Router {
         }),
         version: Arc::from(VERSION.trim()),
         build_id: Arc::from("testbuild"),
+        static_dir: static_dir.to_path_buf(),
     })
+}
+
+/// Status, headers and raw body, so tests can assert the exact response bytes.
+async fn send(app: &Router, method: Method, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, headers, bytes.to_vec())
 }
 
 async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
@@ -524,4 +550,148 @@ async fn missing_database_is_a_500_json_error() {
     // /health does not touch the DB at all.
     let (status, _) = get_json(&app, "/health").await;
     assert_eq!(status, StatusCode::OK);
+}
+
+/// Hermetic static tree: one text asset, one binary asset, plus a file *outside*
+/// the root that a traversal attempt must not reach.
+fn static_fixture(dir: &Path) -> std::path::PathBuf {
+    let root = dir.join("static");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("console.css"), "body { color: red }\n").unwrap();
+    std::fs::write(root.join("blob.bin"), [0u8, 1, 2]).unwrap();
+    std::fs::write(dir.join("secret.txt"), "outside the root").unwrap();
+    root
+}
+
+#[tokio::test]
+async fn entry_and_legacy_board_paths_redirect_to_kanban() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    for uri in ["/", "/ui", "/board", "/board/deep"] {
+        let (status, headers, body) = send(&app, Method::GET, uri).await;
+        assert_eq!(status, StatusCode::FOUND, "{uri}");
+        assert_eq!(headers.get(header::LOCATION).unwrap(), "/kanban", "{uri}");
+        assert_eq!(headers.get(header::CONTENT_LENGTH).unwrap(), "0", "{uri}");
+        assert!(
+            headers.get(header::CONTENT_TYPE).is_none(),
+            "{uri} must not send a content type"
+        );
+        assert!(body.is_empty(), "{uri} must not send a body");
+    }
+}
+
+#[tokio::test]
+async fn static_files_are_served_with_python_content_types() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let root = static_fixture(dir.path());
+    let app = app_for_static(&db, &root);
+
+    let expected = std::fs::read(root.join("console.css")).unwrap();
+    let (status, headers, body) = send(&app, Method::GET, "/static/console.css").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/css; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-cache");
+    assert_eq!(
+        headers.get(header::CONTENT_LENGTH).unwrap(),
+        expected.len().to_string().as_str()
+    );
+    assert_eq!(body, expected);
+
+    // Unknown suffixes fall back to application/octet-stream.
+    let (status, headers, body) = send(&app, Method::GET, "/static/blob.bin").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/octet-stream"
+    );
+    assert_eq!(body, [0u8, 1, 2]);
+}
+
+#[tokio::test]
+async fn static_traversal_and_misses_are_plain_404s() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let root = static_fixture(dir.path());
+    let app = app_for_static(&db, &root);
+
+    for uri in [
+        "/static/nope.css",
+        "/static/../secret.txt",
+        "/static/../Cargo.toml",
+        "/static/%2e%2e/Cargo.toml",
+        "/static/%2e%2e%2fsecret.txt",
+        "/static//etc/passwd",
+        "/static/a%00b",
+        "/static/",
+    ] {
+        let (status, headers, body) = send(&app, Method::GET, uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8",
+            "{uri}"
+        );
+        assert_eq!(body, b"not found", "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn root_icon_aliases_serve_the_static_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    for alias in [
+        "/favicon.ico",
+        "/favicon.svg",
+        "/apple-touch-icon.png",
+        "/site.webmanifest",
+    ] {
+        let (alias_status, alias_headers, alias_body) = send(&app, Method::GET, alias).await;
+        let (status, headers, body) = send(&app, Method::GET, &format!("/static{alias}")).await;
+        assert_eq!(alias_status, StatusCode::OK, "{alias}");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            alias_headers.get(header::CONTENT_TYPE),
+            headers.get(header::CONTENT_TYPE),
+            "{alias} content type"
+        );
+        assert_eq!(
+            alias_headers.get(header::CACHE_CONTROL).unwrap(),
+            "no-cache"
+        );
+        assert_eq!(alias_body, body, "{alias} bytes");
+    }
+}
+
+#[tokio::test]
+async fn non_get_methods_get_a_bare_404() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let root = static_fixture(dir.path());
+    let app = app_for_static(&db, &root);
+
+    for uri in ["/", "/static/console.css"] {
+        for method in [
+            Method::HEAD,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ] {
+            let (status, headers, body) = send(&app, method.clone(), uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert!(body.is_empty(), "{method} {uri} body");
+            assert!(
+                headers.get(header::CONTENT_TYPE).is_none(),
+                "{method} {uri} content type"
+            );
+        }
+    }
 }
