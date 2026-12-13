@@ -32,6 +32,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 import capture_goldens  # noqa: E402
 import check_parity  # noqa: E402
 import check_rust  # noqa: E402
+import shadow  # noqa: E402
 from belphegor import kanban, runtime  # noqa: E402
 from belphegor.web import server as web_server  # noqa: E402
 
@@ -395,6 +396,307 @@ class TestRustReplay(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OK kanban_board.json", result.stdout)
+
+
+def _golden_payloads() -> dict[str, bytes]:
+    """Serve each golden's raw (unmasked) body so real HTTP normalization runs."""
+    payloads: dict[str, bytes] = {}
+    for path in sorted(check_parity.DEFAULT_GOLDENS.glob("*.json")):
+        golden = json.loads(path.read_text(encoding="utf-8"))
+        payloads[golden["request"]["path"]] = json.dumps(
+            _raw(golden["body"])
+        ).encode("utf-8")
+    return payloads
+
+
+class _CacheStub(_StubServer):
+    """Serve the same bodies with a mutated Cache-Control header."""
+
+    def do_GET(self):  # noqa: N802 - http.server API
+        raw = self.payloads.get(self.path)
+        if raw is None:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "max-age=0")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+class _ErrorStub(_StubServer):
+    """Answer every path with the same 400 JSON body (live-board false green)."""
+
+    def do_GET(self):  # noqa: N802 - http.server API
+        raw = b'{"error": "board not found"}'
+        self.send_response(400)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+class TestShadowDiffHelpers(unittest.TestCase):
+    @staticmethod
+    def _response(body, status=200, headers=None, invalid=None):
+        return {
+            "status": status,
+            "headers": dict.fromkeys(check_parity.HEADER_SUBSET, "") | (headers or {}),
+            "body": None if body is None else check_parity.normalize(body),
+            "key_order": [] if body is None else check_parity.key_order(body),
+            "invalid": invalid,
+        }
+
+    def test_identical_responses_are_ok(self):
+        body = {"id": "b1", "cards": [{"id": "c1", "title": "Card"}]}
+        self.assertEqual(
+            shadow.diff_responses(self._response(body), self._response(body)), []
+        )
+
+    def test_body_change_is_a_diff(self):
+        original = {"id": "b1", "cards": [{"id": "c1", "title": "Card"}]}
+        mutated = {"id": "b1", "cards": [{"id": "c1", "title": "Mutated"}]}
+        diffs = shadow.diff_responses(self._response(original), self._response(mutated))
+        self.assertTrue(any("title" in line for line in diffs), diffs)
+        self.assertTrue(any(line.startswith("---") for line in diffs), diffs)
+
+    def test_header_change_is_a_diff(self):
+        body = {"ok": True}
+        diffs = shadow.diff_responses(
+            self._response(body, headers={"Cache-Control": "no-store"}),
+            self._response(body, headers={"Cache-Control": "max-age=0"}),
+        )
+        self.assertTrue(
+            any(line.startswith("diff: header Cache-Control") for line in diffs), diffs
+        )
+
+    def test_status_change_is_a_diff(self):
+        body = {"ok": True}
+        diffs = shadow.diff_responses(
+            self._response(body), self._response(body, status=503)
+        )
+        self.assertIn("$.status: 200 != 503", diffs)
+
+    def test_key_order_change_is_a_diff(self):
+        body = {"a": 1, "b": 2}
+        swapped = {"b": 2, "a": 1}
+        diffs = shadow.diff_responses(self._response(body), self._response(swapped))
+        self.assertTrue(any(line.startswith("diff: key order") for line in diffs), diffs)
+
+    def test_non_json_body_is_a_diff(self):
+        diffs = shadow.diff_responses(
+            self._response({"ok": True}),
+            self._response(None, invalid="Expecting value: b'<html>'"),
+        )
+        self.assertTrue(any("shadow body is not JSON" in line for line in diffs), diffs)
+
+    def test_large_body_diff_is_truncated(self):
+        big = {"cards": [{"id": str(i), "title": "x" * 100} for i in range(200)]}
+        mutated = {"cards": [{"id": str(i), "title": "y" * 100} for i in range(200)]}
+        diffs = shadow.diff_responses(self._response(big), self._response(mutated))
+        # Compact key-path lines survive; the pretty body dump is capped.
+        self.assertTrue(any(line.startswith("$.cards[") for line in diffs), diffs[:3])
+        self.assertIn("…truncated", diffs)
+        dump_at = next(i for i, line in enumerate(diffs) if line.startswith("---"))
+        dump = "\n".join(diffs[dump_at:])
+        self.assertLessEqual(len(dump), shadow.BODY_DUMP_LIMIT + 20)
+
+    def test_exit_codes(self):
+        clean = {
+            "ok": 4,
+            "diff": 0,
+            "vacuous": 0,
+            "error": 0,
+            "shadow_failed": 0,
+            "base_answered": 4,
+        }
+        self.assertEqual(shadow.exit_code(clean, 4), 0)
+        self.assertEqual(shadow.exit_code({**clean, "diff": 1}, 4), 1)
+        self.assertEqual(shadow.exit_code({**clean, "vacuous": 1}, 4), 1)
+        self.assertEqual(shadow.exit_code({**clean, "error": 1}, 4), 1)
+        self.assertEqual(
+            shadow.exit_code({**clean, "error": 1, "shadow_failed": 1}, 4), 1
+        )
+        self.assertEqual(
+            shadow.exit_code({**clean, "error": 4, "shadow_failed": 4}, 4), 2
+        )
+        # Base down too: the shadow never answered, but 2 would blame only it.
+        self.assertEqual(
+            shadow.exit_code(
+                {**clean, "error": 4, "shadow_failed": 4, "base_answered": 0}, 4
+            ),
+            1,
+        )
+
+
+class TestShadowMain(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.payloads = _golden_payloads()
+
+    def _serve(self, handler=_StubServer, payloads=None) -> str:
+        stub = type(
+            "Stub",
+            (handler,),
+            {"payloads": self.payloads if payloads is None else payloads},
+        )
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), stub)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def _run(self, base_url: str, shadow_url: str, *extra: str) -> int:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = shadow.main(
+                [
+                    "--base-url",
+                    base_url,
+                    "--shadow-url",
+                    shadow_url,
+                    "--once",
+                    "--timeout",
+                    "5",
+                    *extra,
+                ]
+            )
+        self.output = output.getvalue()
+        return code
+
+    def test_identical_servers_exit_zero(self):
+        code = self._run(self._serve(), self._serve())
+        self.assertEqual(code, 0, self.output)
+        self.assertIn("OK /health", self.output)
+        self.assertEqual(
+            len([line for line in self.output.splitlines() if line.startswith("OK ")]),
+            4,
+        )
+        self.assertIn("4 OK, 0 DIFF, 0 ERROR", self.output)
+
+    def test_mutated_body_exits_one(self):
+        base_url = self._serve()
+        board_path = next(
+            path for path in self.payloads if path.startswith("/api/kanban/board?")
+        )
+        payload = json.loads(self.payloads[board_path])
+        payload["name"] = "Mutated"
+        mutated = dict(self.payloads)
+        mutated[board_path] = json.dumps(payload).encode("utf-8")
+        code = self._run(base_url, self._serve(payloads=mutated))
+        self.assertEqual(code, 1, self.output)
+        self.assertIn(f"DIFF {board_path}", self.output)
+        self.assertIn("3 OK, 1 DIFF", self.output)
+
+    def test_mutated_header_exits_one(self):
+        code = self._run(self._serve(), self._serve(_CacheStub))
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("diff: header Cache-Control", self.output)
+        self.assertIn("0 OK, 4 DIFF", self.output)
+
+    def test_shadow_down_exits_two(self):
+        code = self._run(self._serve(), f"http://127.0.0.1:{check_rust.free_port()}")
+        self.assertEqual(code, 2, self.output)
+        self.assertIn("ERROR shadow /health:", self.output)
+        self.assertIn("0 OK, 0 DIFF, 4 ERROR", self.output)
+
+    def test_both_sides_down_exits_one(self):
+        dead = f"http://127.0.0.1:{check_rust.free_port()}"
+        code = self._run(dead, dead)
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("ERROR base unreachable", self.output)
+        self.assertIn("0 OK, 0 DIFF, 8 ERROR, 0 VACUOUS", self.output)
+
+    def test_identical_non_2xx_pair_is_vacuous(self):
+        code = self._run(self._serve(_ErrorStub), self._serve(_ErrorStub))
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("VACUOUS /health (python 400, shadow 400)", self.output)
+        self.assertIn("4 VACUOUS", self.output)
+        self.assertNotIn("OK /health", self.output)
+
+    def _golden_dir(self) -> Path:
+        target = Path(self.tmp.name) / "goldens"
+        target.mkdir()
+        for source in check_parity.DEFAULT_GOLDENS.glob("*.json"):
+            (target / source.name).write_bytes(source.read_bytes())
+        return target
+
+    def _run_with_goldens(self, goldens: Path) -> tuple[int, str]:
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = shadow.main(
+                [
+                    "--base-url",
+                    "http://127.0.0.1:1",
+                    "--shadow-url",
+                    "http://127.0.0.1:1",
+                    "--goldens",
+                    str(goldens),
+                    "--once",
+                ]
+            )
+        return code, err.getvalue()
+
+    def test_malformed_golden_exits_one_without_traceback(self):
+        goldens = Path(self.tmp.name) / "goldens"
+        goldens.mkdir()
+        (goldens / "broken.json").write_text("{not json", encoding="utf-8")
+        code, err = self._run_with_goldens(goldens)
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR goldens", err)
+        self.assertIn("broken.json", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_non_get_golden_exits_one(self):
+        goldens = self._golden_dir()
+        path = goldens / "health.json"
+        golden = json.loads(path.read_text(encoding="utf-8"))
+        golden["request"]["method"] = "POST"
+        path.write_text(json.dumps(golden), encoding="utf-8")
+        code, err = self._run_with_goldens(goldens)
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR goldens", err)
+        self.assertIn("method POST is not allowed", err)
+
+    def test_golden_without_request_path_exits_one_without_traceback(self):
+        path = self._golden_dir() / "health.json"
+        for request in ({"method": "GET"}, {"method": "GET", "path": "  "}):
+            with self.subTest(request=request):
+                path.write_text(json.dumps({"request": request}), encoding="utf-8")
+                code, err = self._run_with_goldens(path.parent)
+                self.assertEqual(code, 1)
+                self.assertIn("ERROR goldens", err)
+                self.assertIn("health.json", err)
+                self.assertNotIn("Traceback", err)
+
+    def test_non_positive_interval_and_timeout_are_usage_errors(self):
+        for flag, value in (("--interval", "0"), ("--interval", "-1"), ("--timeout", "0")):
+            with self.subTest(flag=flag, value=value):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as caught:
+                        shadow.main(
+                            [
+                                "--base-url",
+                                "http://127.0.0.1:1",
+                                "--shadow-url",
+                                "http://127.0.0.1:1",
+                                "--once",
+                                flag,
+                                value,
+                            ]
+                        )
+                self.assertEqual(caught.exception.code, 2)
+
+    def test_log_file_replaces_stdout(self):
+        log = Path(self.tmp.name) / "shadow.log"
+        code = self._run(self._serve(), self._serve(), "--log", str(log))
+        self.assertEqual(code, 0, self.output)
+        self.assertEqual(self.output, "")
+        text = log.read_text(encoding="utf-8")
+        self.assertIn("OK /health", text)
+        self.assertIn("4 OK, 0 DIFF, 0 ERROR", text)
 
 
 if __name__ == "__main__":
