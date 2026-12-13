@@ -725,11 +725,11 @@ class TestRouteGatesCapture(unittest.TestCase):
     def test_every_frozen_route_is_captured(self):
         self.assertEqual(len(self.by_request), len(route_gates.requests_for()))
         self.assertEqual(set(self.by_request), set(route_gates.requests_for()))
-        self.assertEqual(len(self.records), 15)
+        self.assertEqual(len(self.records), 23)
         statuses = {}
         for record in self.records:
             statuses[record["status"]] = statuses.get(record["status"], 0) + 1
-        self.assertEqual(statuses, {302: 4, 200: 4, 404: 7})
+        self.assertEqual(statuses, {302: 4, 200: 7, 404: 12})
 
     def test_capture_is_byte_stable(self):
         self.assertEqual(self.first, self.second)
@@ -739,6 +739,14 @@ class TestRouteGatesCapture(unittest.TestCase):
             for record in written
         ]
         self.assertEqual(keys, sorted(keys))
+
+    def test_committed_golden_matches_a_fresh_capture(self):
+        self.assertEqual(
+            route_gates.DEFAULT_GOLDENS.read_bytes(),
+            self.first,
+            "committed route golden is stale; run "
+            "`python3 tools/parity/route_gates.py --capture` after asset changes",
+        )
 
     def test_golden_lives_outside_the_board_corpus(self):
         # goldens/*.json is one board golden per file for check_parity/shadow.
@@ -762,7 +770,10 @@ class TestRouteGatesCapture(unittest.TestCase):
             "/static/console.css": "text/css; charset=utf-8",
             "/static/pages/kanban.js": "text/javascript; charset=utf-8",
             "/static/kanban/app.js": "text/javascript; charset=utf-8",
+            "/favicon.ico": "image/x-icon",
             "/favicon.svg": "image/svg+xml",
+            "/apple-touch-icon.png": "image/png",
+            "/site.webmanifest": "application/manifest+json",
         }
         for path, content_type in cases.items():
             with self.subTest(path=path):
@@ -808,12 +819,14 @@ class TestRouteGatesCapture(unittest.TestCase):
                 self.assertEqual(record["headers"], {})
                 self.assertEqual(record["body_text"], "")
 
-    def test_unknown_api_is_a_bare_404(self):
-        # Captured as Python answers it: not JSON, no headers, no body.
-        record = self.by_request[("GET", route_gates.UNKNOWN_API)]
-        self.assertEqual(record["status"], 404)
-        self.assertEqual(record["headers"], {})
-        self.assertEqual(record["body_text"], "")
+    def test_bare_misses_are_a_plain_404(self):
+        # Captured as Python answers them: not JSON, no headers, no body.
+        for path in (route_gates.UNKNOWN_API, *route_gates.BARE_MISSES):
+            with self.subTest(path=path):
+                record = self.by_request[("GET", path)]
+                self.assertEqual(record["status"], 404)
+                self.assertEqual(record["headers"], {})
+                self.assertEqual(record["body_text"], "")
 
 
 def _stub_body(record: dict) -> bytes:
@@ -842,7 +855,7 @@ class _RouteStub(http.server.BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    do_GET = do_HEAD = do_PUT = do_DELETE = _serve
+    do_GET = do_HEAD = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _serve
 
     def log_message(self, *_args):
         pass
@@ -897,9 +910,11 @@ class TestRouteGatesCheck(unittest.TestCase):
     def test_stub_matching_the_goldens_exits_zero(self):
         self.assertEqual(self._run(self._serve()), 0, self.output)
         lines = [line for line in self.output.splitlines() if line.startswith("OK ")]
-        self.assertEqual(len(lines), 15)
+        self.assertEqual(len(lines), 23)
         self.assertIn("OK GET /", self.output)
         self.assertIn("OK HEAD /", self.output)
+        self.assertIn("OK PATCH /static/console.css", self.output)
+        self.assertIn("OK OPTIONS /", self.output)
         self.assertIn("OK DELETE /static/console.css", self.output)
 
     def test_mutated_status_is_a_diff(self):
@@ -912,6 +927,29 @@ class TestRouteGatesCheck(unittest.TestCase):
         key = ("GET", "/")
         self.assertEqual(self._run(self._serve({key: (302, {"Location": "/old"}, b"")})), 1)
         self.assertIn("diff: header Location", self.output)
+
+    def test_missing_frozen_header_is_a_diff(self):
+        key = ("GET", "/")
+        self.assertEqual(self._run(self._serve({key: (302, {}, b"")})), 1)
+        self.assertIn("diff: header Location", self.output)
+
+    def test_added_header_where_the_golden_froze_none_is_a_diff(self):
+        # The corpus freezes Content-Type/Location/Cache-Control as absent too.
+        key = ("PUT", "/static/console.css")
+        self.assertEqual(
+            self._run(self._serve({key: (404, {"Cache-Control": "no-cache"}, b"")})), 1
+        )
+        self.assertIn("diff: header Cache-Control", self.output)
+
+    def test_added_content_type_where_the_golden_froze_none_is_a_diff(self):
+        key = ("OPTIONS", "/")
+        self.assertEqual(
+            self._run(
+                self._serve({key: (404, {"Content-Type": "text/plain; charset=utf-8"}, b"")})
+            ),
+            1,
+        )
+        self.assertIn("diff: header Content-Type", self.output)
 
     def test_mutated_text_body_is_a_diff(self):
         key = ("GET", "/static/nope.css")

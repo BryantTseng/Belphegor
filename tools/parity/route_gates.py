@@ -47,12 +47,27 @@ TEXT_LIMIT = 4096
 
 REDIRECT_PATHS = ("/", "/ui", "/board", "/board/deep")
 STATIC_FILES = ("console.css", "pages/kanban.js", "kanban/app.js")
-ICON_ALIASES = ("/favicon.svg", "/favicon.ico")
-MISSES = ("/static/nope.css", "/static/../Cargo.toml", "/static/%2e%2e/Cargo.toml")
+ICON_ALIASES = (
+    "/favicon.ico",
+    "/favicon.svg",
+    "/apple-touch-icon.png",
+    "/site.webmanifest",
+)
+MISSES = (
+    "/static/nope.css",
+    "/static/../Cargo.toml",
+    "/static/%2e%2e/Cargo.toml",
+    "/static/a%00b",
+    "/static/%2fetc/passwd",
+)
+# `/static` is not under the static prefix: Python answers a bare 404.
+BARE_MISSES = ("/static",)
 METHOD_GATES = (
     ("HEAD", "/"),
     ("PUT", "/static/console.css"),
+    ("PATCH", "/static/console.css"),
     ("DELETE", "/static/console.css"),
+    ("OPTIONS", "/"),
 )
 UNKNOWN_API = "/api/does-not-exist"
 
@@ -68,8 +83,7 @@ def requests_for() -> list[tuple[str, str]]:
     for alias in ICON_ALIASES:
         if (assets.STATIC_DIR / alias.lstrip("/")).is_file():
             requests.append(("GET", alias))
-            break
-    requests += [("GET", path) for path in MISSES]
+    requests += [("GET", path) for path in MISSES + BARE_MISSES]
     requests += list(METHOD_GATES)
     requests.append(("GET", UNKNOWN_API))
     return requests
@@ -173,7 +187,10 @@ def diff_response(golden: dict, status: int, headers, body: bytes) -> list[str]:
     diffs: list[str] = []
     if status != golden["status"]:
         diffs.append(f"diff: status: {golden['status']} != {status}")
-    for name, expected in golden.get("headers", {}).items():
+    frozen = golden.get("headers", {})
+    # Both directions: a header the golden froze absent must stay absent.
+    for name in sorted(set(HEADER_SUBSET) | set(frozen)):
+        expected = frozen.get(name, "")
         actual = headers.get(name, "")
         if _header(expected) != _header(actual):
             diffs.append(f"diff: header {name}: {expected!r} != {actual!r}")
