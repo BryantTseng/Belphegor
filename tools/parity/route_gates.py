@@ -19,6 +19,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -44,6 +45,16 @@ HEADER_SUBSET = ("Content-Type", "Location", "Cache-Control")
 
 # Bodies up to this size are frozen as exact text, larger ones as a sha256.
 TEXT_LIMIT = 4096
+# Console pages are a few KB; 16 KB keeps every one of them diffable.
+HTML_TEXT_LIMIT = 16384
+
+# The console HTML pages frozen so the Rust port can be byte-compared. `/settings`
+# is deliberately absent: it is still moving, so it is not frozen yet.
+HTML_PAGES = ("/kanban", "/boards", "/tools", "/tasks", "/logs", "/prompts")
+
+# The version pill embeds the git build stamp, which changes every commit. Only
+# that span's value is masked; every other byte of the page stays exact.
+VERSION_PILL = re.compile(r'(<span id="version-pill"[^>]*>v)[^<]*(</span>)')
 
 REDIRECT_PATHS = ("/", "/ui", "/board", "/board/deep")
 STATIC_FILES = ("console.css", "pages/kanban.js", "kanban/app.js")
@@ -74,7 +85,7 @@ UNKNOWN_API = "/api/does-not-exist"
 
 def requests_for() -> list[tuple[str, str]]:
     """The frozen request list; static files and icons only when they exist."""
-    requests = [("GET", path) for path in REDIRECT_PATHS]
+    requests = [("GET", path) for path in REDIRECT_PATHS + HTML_PAGES]
     requests += [
         ("GET", f"/static/{name}")
         for name in STATIC_FILES
@@ -118,13 +129,26 @@ class _CaptureHarness(web_server.Handler):
         return ""
 
 
+def normalize_html(text: str) -> str:
+    """Mask the version pill's value so a build-stamp bump is not a diff."""
+    return VERSION_PILL.sub(r"\1<version>\2", text)
+
+
+def normalize_body(body: bytes, content_type: str) -> bytes:
+    """HTML routes only: the version pill is the one value frozen out."""
+    if not str(content_type or "").lower().startswith("text/html"):
+        return body
+    return normalize_html(body.decode("utf-8", "replace")).encode("utf-8")
+
+
 def capture() -> list[dict]:
     """Run every frozen request through the real handler and record it."""
     records: list[dict] = []
     for method, path in requests_for():
         harness = _CaptureHarness(method, path)
         getattr(harness, f"do_{method}")()
-        body = harness.wfile.getvalue()
+        content_type = harness.header("Content-Type")
+        body = normalize_body(harness.wfile.getvalue(), content_type)
         record = {
             "request": {"method": method, "path": path},
             "status": harness.status,
@@ -139,7 +163,8 @@ def capture() -> list[dict]:
             text = body.decode("utf-8")
         except UnicodeDecodeError:
             text = None
-        if text is not None and len(body) <= TEXT_LIMIT:
+        is_html = content_type.lower().startswith("text/html")
+        if text is not None and len(body) <= (HTML_TEXT_LIMIT if is_html else TEXT_LIMIT):
             record["body_text"] = text
         records.append(record)
     return records
@@ -194,6 +219,7 @@ def diff_response(golden: dict, status: int, headers, body: bytes) -> list[str]:
         actual = headers.get(name, "")
         if _header(expected) != _header(actual):
             diffs.append(f"diff: header {name}: {expected!r} != {actual!r}")
+    body = normalize_body(body, headers.get("Content-Type", ""))
     if "body_text" in golden:
         text = body.decode("utf-8", "replace")
         if text != golden["body_text"]:
