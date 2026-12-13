@@ -1,0 +1,527 @@
+//! HTTP contract tests for the read-only board API.
+//!
+//! The fixture DB copies the `CREATE TABLE` statements from
+//! `providers/sqlite.py:228-347` (boards, lists, cards, labels, card_labels,
+//! comments, checklists, checklist_items, attachments, card_links, board_meta).
+
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use rusqlite::Connection;
+use serde_json::Value;
+use tower::ServiceExt;
+
+use belphegord::api::{AppState, router};
+use belphegord::config::{Config, VERSION};
+
+const SCHEMA: &str = r#"
+CREATE TABLE boards (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    position REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE lists (
+    id TEXT PRIMARY KEY,
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'active'
+        CHECK (type IN ('active', 'closed', 'archive', 'trash')),
+    position REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_lists_board ON lists(board_id, position, id);
+CREATE TABLE cards (
+    id TEXT PRIMARY KEY,
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    list_id TEXT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    position REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_cards_list ON cards(list_id, position, id);
+CREATE INDEX idx_cards_board ON cards(board_id, position, id);
+CREATE TABLE labels (
+    id TEXT PRIMARY KEY,
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT '',
+    position REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_labels_board_title ON labels(board_id, lower(title));
+CREATE INDEX idx_labels_board ON labels(board_id, position, id);
+CREATE TABLE card_labels (
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    label_id TEXT NOT NULL REFERENCES labels(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (card_id, label_id)
+);
+CREATE INDEX idx_card_labels_label ON card_labels(label_id);
+CREATE TABLE comments (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    body_text TEXT NOT NULL DEFAULT '',
+    body_raw TEXT NOT NULL DEFAULT '',
+    author_kind TEXT NOT NULL DEFAULT 'bot' CHECK (author_kind IN ('bot', 'human')),
+    author_username TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_comments_card ON comments(card_id, created_at, seq);
+CREATE TABLE checklists (
+    id TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    position REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_checklists_card_name ON checklists(card_id, lower(name));
+CREATE INDEX idx_checklists_card ON checklists(card_id, position, id);
+CREATE TABLE checklist_items (
+    id TEXT PRIMARY KEY,
+    checklist_id TEXT NOT NULL REFERENCES checklists(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
+    position REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_checklist_items_list ON checklist_items(checklist_id, position, id);
+CREATE TABLE attachments (
+    id TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'file' CHECK (kind IN ('file', 'link')),
+    url TEXT NOT NULL DEFAULT '',
+    mime_type TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    storage_path TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX idx_attachments_card ON attachments(card_id, created_at, id);
+CREATE TABLE card_links (
+    blocker_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    blocked_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (blocker_id, blocked_id)
+);
+CREATE INDEX idx_card_links_blocked ON card_links(blocked_id);
+CREATE TABLE board_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+"#;
+
+const NOW: &str = "2026-01-01T00:00:00Z";
+
+fn seed_db(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("board.sqlite3");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute_batch(&format!(
+        r#"
+INSERT INTO boards(id, name, position, created_at, updated_at)
+    VALUES ('b1', 'General', 0, '{NOW}', '{NOW}');
+-- l3 is a retired list that the provider hides from every snapshot.
+INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at) VALUES
+    ('l1', 'b1', 'To-Do', 'active', 1, '{NOW}', '{NOW}'),
+    ('l2', 'b1', 'Done', 'closed', 2, '{NOW}', '{NOW}'),
+    ('l3', 'b1', 'Auditing', 'active', 3, '{NOW}', '{NOW}');
+INSERT INTO cards(id, board_id, list_id, title, description, position, created_at, updated_at) VALUES
+    ('1797000000000000001', 'b1', 'l1', 'First', '', 1, '{NOW}', '{NOW}'),
+    ('1797000000000000002', 'b1', 'l1', 'Second é',
+        'Body text
+
+<!-- opencode-session:ses_abc -->', 2, '{NOW}', '{NOW}'),
+    ('1797000000000000003', 'b1', 'l2', 'Third', '', 1, '{NOW}', '{NOW}');
+INSERT INTO labels(id, board_id, title, color, position, created_at, updated_at)
+    VALUES ('1797000000000000010', 'b1', 'ai', '4f7cff', 1, '{NOW}', '{NOW}');
+INSERT INTO card_labels(card_id, label_id, created_at)
+    VALUES ('1797000000000000002', '1797000000000000010', '{NOW}');
+INSERT INTO comments(id, card_id, body_text, body_raw, author_kind, author_username, created_at, updated_at)
+    VALUES ('1797000000000000020', '1797000000000000002', 'Hello **there**', '',
+        'human', 'btsg', '2026-01-01T00:00:01Z', '2026-01-01T00:00:01Z');
+INSERT INTO checklists(id, card_id, name, position, created_at, updated_at)
+    VALUES ('1797000000000000030', '1797000000000000002', 'Tasks', 1, '{NOW}', '{NOW}');
+INSERT INTO checklist_items(id, checklist_id, text, done, position, created_at, updated_at)
+    VALUES ('1797000000000000031', '1797000000000000030', 'one', 1, 1, '{NOW}', '{NOW}');
+INSERT INTO attachments(id, card_id, name, kind, url, mime_type, size_bytes, storage_path, created_at)
+    VALUES ('1797000000000000040', '1797000000000000002', 'shot.png', 'file', '',
+        '', 3, '/nonexistent/shot.png', '{NOW}');
+INSERT INTO card_links(blocker_id, blocked_id, created_at)
+    VALUES ('1797000000000000001', '1797000000000000002', '{NOW}');
+INSERT INTO board_meta(key, value) VALUES ('schema_version', '1'), ('created_at', '{NOW}');
+"#
+    ))
+    .unwrap();
+    // Match the provider's WAL journal mode (`sqlite.py:440`).
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    drop(conn);
+    path
+}
+
+fn app_for(db: &Path) -> Router {
+    router(AppState {
+        config: Arc::new(Config {
+            bind: "127.0.0.1".to_string(),
+            port: 8788,
+            db_path: db.to_path_buf(),
+            attachments_dir: db.parent().unwrap().join("attachments"),
+            public_url: String::new(),
+            trigger_label: "ai".to_string(),
+            agent: "opencode".to_string(),
+        }),
+        version: Arc::from(VERSION.trim()),
+        build_id: Arc::from("testbuild"),
+    })
+}
+
+async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {
+    let (status, body) = get(app, uri).await;
+    let value = serde_json::from_str(&body)
+        .unwrap_or_else(|err| panic!("{uri} returned non-JSON {body:?}: {err}"));
+    (status, value)
+}
+
+/// Object keys in serialized order (`serde_json` runs with `preserve_order`), so a
+/// missing or reordered key fails the parity assertions.
+fn keys_in_order(value: &Value) -> Vec<&str> {
+    value
+        .as_object()
+        .unwrap_or_else(|| panic!("expected a JSON object, got {value:?}"))
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
+#[tokio::test]
+async fn health_reports_the_python_key_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let (status, body) = get_json(&app, "/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["board"], "builtin");
+    assert_eq!(body["agent"], "opencode");
+    assert_eq!(body["version"], VERSION.trim());
+    let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["agent", "board", "ok", "version"]);
+}
+
+#[tokio::test]
+async fn boards_listing_matches_the_provider_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let (status, body) = get_json(&app, "/api/kanban/boards").await;
+    assert_eq!(status, StatusCode::OK);
+    let boards = body["boards"].as_array().unwrap();
+    assert_eq!(keys_in_order(&body), ["boards"]);
+    assert_eq!(boards.len(), 1);
+    let board = &boards[0];
+    assert_eq!(
+        keys_in_order(board),
+        ["id", "name", "url", "columns", "card_count"]
+    );
+    assert_eq!(board["id"], "b1");
+    assert_eq!(board["name"], "General");
+    assert_eq!(board["url"], "/kanban#board=b1");
+    assert_eq!(board["columns"], serde_json::json!(["To-Do", "Done"]));
+    assert_eq!(board["card_count"], 3);
+}
+
+#[tokio::test]
+async fn board_snapshot_returns_lists_cards_and_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let (status, body) = get_json(&app, "/api/kanban/board?board_id=b1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        keys_in_order(&body),
+        [
+            "id",
+            "name",
+            "columns",
+            "labels",
+            "cards",
+            "trigger_label",
+            "build_id"
+        ]
+    );
+    assert_eq!(body["id"], "b1");
+    assert_eq!(body["name"], "General");
+    assert_eq!(body["trigger_label"], "ai");
+    assert_eq!(body["build_id"], "testbuild");
+
+    let columns = body["columns"].as_array().unwrap();
+    assert_eq!(columns.len(), 2);
+    assert_eq!(keys_in_order(&columns[0]), ["id", "name", "type"]);
+    assert_eq!(columns[0]["id"], "l1");
+    assert_eq!(columns[0]["type"], "active");
+    assert_eq!(columns[1]["id"], "l2");
+    assert_eq!(columns[1]["type"], "closed");
+
+    assert_eq!(body["labels"][0]["title"], "ai");
+    assert_eq!(body["labels"][0]["color"], "4f7cff");
+    assert_eq!(keys_in_order(&body["labels"][0]), ["id", "title", "color"]);
+
+    let cards = body["cards"].as_array().unwrap();
+    // `_card_dict` keys, then the two link maps, then `kanban._apply_active`'s `active`.
+    for card in cards {
+        assert_eq!(
+            keys_in_order(card),
+            [
+                "id",
+                "title",
+                "description",
+                "comment_count",
+                "list_id",
+                "list_name",
+                "position",
+                "index",
+                "done",
+                "has_session",
+                "session_id",
+                "labels",
+                "blocked_by",
+                "blocks",
+                "active"
+            ]
+        );
+        assert_eq!(card["active"], Value::Null);
+    }
+    let ids: Vec<&str> = cards
+        .iter()
+        .map(|card| card["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "1797000000000000001",
+            "1797000000000000002",
+            "1797000000000000003"
+        ]
+    );
+
+    let second = &cards[1];
+    assert_eq!(second["title"], "Second é");
+    assert_eq!(second["description"], "Body text");
+    assert_eq!(second["has_session"], true);
+    assert_eq!(second["session_id"], "ses_abc");
+    assert_eq!(second["comment_count"], 1);
+    assert_eq!(second["labels"][0]["id"], "1797000000000000010");
+    assert_eq!(second["index"], "0002");
+    assert_eq!(second["done"], false);
+    assert_eq!(second["blocked_by"][0]["id"], "1797000000000000001");
+    assert_eq!(second["blocks"], serde_json::json!([]));
+
+    let first = &cards[0];
+    assert_eq!(first["blocks"][0]["id"], "1797000000000000002");
+    assert_eq!(first["blocked_by"], serde_json::json!([]));
+
+    let third = &cards[2];
+    assert_eq!(third["done"], true);
+    assert_eq!(third["list_name"], "Done");
+
+    // json.dumps(ensure_ascii=True) parity for the é in the "Second é" title.
+    let (_, raw) = get(&app, "/api/kanban/board?board_id=b1").await;
+    assert!(raw.contains("Second \\u00e9"), "raw body: {raw}");
+}
+
+#[tokio::test]
+async fn board_snapshot_matches_python_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let (status, body) = get_json(&app, "/api/kanban/board").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "board_id is required");
+
+    let (status, body) = get_json(&app, "/api/kanban/board?board_id=%20").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "board_id is required");
+
+    // The provider raises ValueError for an unknown board -> 400 (server.py:264-271).
+    let (status, body) = get_json(&app, "/api/kanban/board?board_id=nope").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "board nope not found");
+}
+
+#[tokio::test]
+async fn card_detail_matches_the_provider_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let (status, body) = get_json(&app, "/api/kanban/card?card_id=1797000000000000002").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(keys_in_order(&body), ["card", "runs", "workspace"]);
+    let card = &body["card"];
+    assert_eq!(
+        keys_in_order(card),
+        [
+            "id",
+            "title",
+            "description",
+            "comment_count",
+            "list_id",
+            "list_name",
+            "position",
+            "index",
+            "done",
+            "has_session",
+            "session_id",
+            "labels",
+            "body_html",
+            "comments",
+            "checklists",
+            "attachments",
+            "blocked_by",
+            "blocks",
+            "active",
+            "last_run_status"
+        ]
+    );
+    assert_eq!(card["id"], "1797000000000000002");
+    assert_eq!(card["body_html"], "<p>Body text</p>");
+    assert_eq!(card["active"], Value::Null);
+    assert_eq!(card["last_run_status"], Value::Null);
+
+    let comment = &card["comments"][0];
+    assert_eq!(comment["author"], "btsg");
+    assert_eq!(comment["is_bot"], false);
+    assert_eq!(comment["is_self"], true);
+    assert_eq!(comment["body_text"], "Hello **there**");
+    assert_eq!(comment["body_html"], "<p>Hello <strong>there</strong></p>");
+
+    assert_eq!(card["checklists"][0]["name"], "Tasks");
+    assert_eq!(card["checklists"][0]["items"][0]["done"], true);
+    assert_eq!(
+        card["attachments"][0]["url"],
+        "/api/kanban/attachment?id=1797000000000000040"
+    );
+    assert_eq!(card["attachments"][0]["is_image"], true);
+
+    assert_eq!(body["runs"][0]["session_id"], "ses_abc");
+    assert_eq!(body["runs"][0]["kind"], "session");
+    assert_eq!(body["runs"][0]["status"], "attached");
+    assert_eq!(body["workspace"], Value::Null);
+}
+
+#[tokio::test]
+async fn card_detail_matches_python_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let (status, body) = get_json(&app, "/api/kanban/card").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "card_id is required");
+
+    let (status, body) = get_json(&app, "/api/kanban/card?card_id=999").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "card 999 not found");
+}
+
+#[tokio::test]
+async fn unknown_routes_are_404() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/kanban/nope")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn reads_never_touch_the_database_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let before = std::fs::read(&db).unwrap();
+    let app = app_for(&db);
+
+    for uri in [
+        "/health",
+        "/api/kanban/boards",
+        "/api/kanban/board?board_id=b1",
+        "/api/kanban/card?card_id=1797000000000000002",
+    ] {
+        let (status, body) = get(&app, uri).await;
+        assert!(status.is_success(), "{uri} -> {status} {body}");
+    }
+
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    // A read-only open of a WAL database makes SQLite create the -wal/-shm
+    // sidecars; the WAL itself stays empty, so no frame was ever written.
+    let wal = dir.path().join("board.sqlite3-wal");
+    if let Ok(meta) = std::fs::metadata(&wal) {
+        assert_eq!(meta.len(), 0, "read-only reads must not append WAL frames");
+    }
+}
+
+#[tokio::test]
+async fn missing_database_is_a_500_json_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("absent.sqlite3");
+    let app = app_for(&db);
+
+    let (status, body) = get_json(&app, "/api/kanban/boards").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("board database unavailable")
+    );
+    assert!(
+        !db.exists(),
+        "the read-only opener must not create the file"
+    );
+
+    // /health does not touch the DB at all.
+    let (status, _) = get_json(&app, "/health").await;
+    assert_eq!(status, StatusCode::OK);
+}
