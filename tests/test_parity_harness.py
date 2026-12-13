@@ -12,6 +12,8 @@ import http.server
 import io
 import json
 import os
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -29,6 +31,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 import capture_goldens  # noqa: E402
 import check_parity  # noqa: E402
+import check_rust  # noqa: E402
 from belphegor import kanban, runtime  # noqa: E402
 from belphegor.web import server as web_server  # noqa: E402
 
@@ -335,6 +338,63 @@ class TestCheckerMain(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
                     check_parity.main(["--goldens", str(self.goldens)])
+
+
+class TestRustReplayHelpers(unittest.TestCase):
+    """Isolation helpers run without cargo or a server."""
+
+    def test_free_port_is_a_bindable_loopback_port(self):
+        port = check_rust.free_port()
+        self.assertGreater(port, 0)
+        self.assertLess(port, 65536)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", port))
+
+    def test_server_env_isolates_the_server(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / "fixture" / "board.sqlite3"
+            env = check_rust.server_env(root, db)
+            self.assertEqual(env["BELPHEGOR_BOARD_DB"], str(db))
+            self.assertEqual(Path(env["HOME"]), root / "home")
+            self.assertTrue(Path(env["HOME"]).is_dir())
+            config = Path(env["BELPHEGOR_CONFIG_FILE"])
+            self.assertEqual(config, root / "missing.toml")
+            self.assertFalse(config.exists())
+            # Nothing else from the host can leak into the server process.
+            self.assertEqual(
+                sorted(env),
+                [
+                    "BELPHEGOR_BOARD_DB",
+                    "BELPHEGOR_CONFIG_FILE",
+                    "HOME",
+                    "PATH",
+                ],
+            )
+
+    def test_version_mismatch_reports_only_real_differences(self):
+        self.assertIsNone(check_rust.version_mismatch("1.0.0", "1.0.0", True))
+        self.assertIsNone(check_rust.version_mismatch("1.0.0", "1.0.0", False))
+        built = check_rust.version_mismatch("1.0.0", "1.0.0+build.1.abc", True)
+        self.assertTrue(built.startswith("version mismatch"), built)
+        warning = check_rust.version_mismatch("1.0.0", "1.0.0+build.1.abc", False)
+        self.assertTrue(warning.startswith("warning: version mismatch"), warning)
+
+
+@unittest.skipUnless(
+    os.environ.get("BELPHEGOR_RUST_PARITY") == "1",
+    "set BELPHEGOR_RUST_PARITY=1 to build belphegord and replay the goldens",
+)
+class TestRustReplay(unittest.TestCase):
+    def test_belphegord_matches_the_committed_goldens(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "parity" / "check_rust.py")],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK kanban_board.json", result.stdout)
 
 
 if __name__ == "__main__":

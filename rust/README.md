@@ -14,14 +14,21 @@ Read-only preview of the Belphegor board API. **Python is still the default back
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 9 unit + 9 HTTP contract tests
+cargo test                               # 15 unit + 9 HTTP contract tests (24)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
+## Version metadata
+`build.rs` bakes `VERSION` plus git metadata (`<base>+build.<commit-count>.<short-sha>[.dirty]`,
+matching `version.py`) into the binary, so serving a request never spawns git. **Rebuild after every
+commit** to refresh it: `cargo build` reruns whenever `VERSION`, the resolved git ref/`HEAD`, or the
+git index changes. Set `BELPHEGOR_VERSION_BUILD=off` (or `0`/`false`/`no`) at build time to bake the
+bare base; set it at runtime to serve the bare base even from a metadata-bearing binary.
+
 ## Not implemented
 Writes, runner/jobs/liveness, SSE, reports, audit, approvals, workspace/git inspection, console
-pages, static files. `/health.version` is the bare `VERSION` file (no `+build.<n>.<sha>`); card
-`body_html` is a Markdown subset (`report/markdown.py` differs for tables, images, SVG fences).
+pages, static files. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
+tables, images, SVG fences).
 The DB opens `SQLITE_OPEN_READ_ONLY`.
 
 ## Known divergence (parity gaps to close before shadow mode)
@@ -34,9 +41,6 @@ The DB opens `SQLITE_OPEN_READ_ONLY`.
   catch-all is not worth it while the frontend only issues GETs.
 - **Float formatting:** Rust's `serde_json` writes `1e16`, `json.dumps` writes `1e+16`, so a
   large/exponential `position` differs byte-wise.
-- **`board_url` trailing slash:** `BuiltinBoard.__init__` applies `rstrip("/")` to `public_url`
-  (`sqlite.py:370`) and `_board_url` strips a `/kanban` suffix (`sqlite.py:493-498`); `db.rs`
-  replicates both, so `http://host/` and `http://host/kanban` both yield a single `/kanban#board=`.
 - **Per-request connection:** every request opens a read-only connection, which creates `-wal`/`-shm`
   sidecars next to the DB. It fails on an unwritable board directory, and a WAL that needs recovery
   requires a writer (Python's provider holds one). Fix before shadow mode.

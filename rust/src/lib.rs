@@ -4,3 +4,4 @@ pub mod api;
 pub mod config;
 pub mod db;
 pub mod markdown;
+pub mod version_format;
