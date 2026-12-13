@@ -141,7 +141,15 @@ def capture_into(goldens_dir: Path, fixture_root: Path) -> list[dict]:
     board = fixture["board"]
     restored = {
         name: getattr(runtime, name)
-        for name in ("BOARD", "AGENT", "TRIGGER_LABEL", "TASKS_ROOT")
+        for name in (
+            "BOARD",
+            "AGENT",
+            "TRIGGER_LABEL",
+            "TASKS_ROOT",
+            "STATE_ROOT",
+            "REPOS_ROOT",
+            "EXPLICIT_REPOS",
+        )
     }
     records: list[dict] = []
     try:
@@ -149,6 +157,11 @@ def capture_into(goldens_dir: Path, fixture_root: Path) -> list[dict]:
         runtime.AGENT = types.SimpleNamespace(name="opencode")
         runtime.TRIGGER_LABEL = TRIGGER_LABEL
         runtime.TASKS_ROOT = Path(fixture_root) / "tasks"
+        # Keep capture hermetic: liveness/journal and workspace discovery read
+        # these roots, so point them at the empty fixture tree, never the host's.
+        runtime.STATE_ROOT = Path(fixture_root) / "state"
+        runtime.REPOS_ROOT = Path(fixture_root) / "repos"
+        runtime.EXPLICIT_REPOS = {}
         kanban.invalidate()
         for name, path in requests_for(fixture):
             harness = _CaptureHarness(path)

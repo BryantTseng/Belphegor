@@ -15,6 +15,7 @@ import os
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -28,6 +29,8 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 import capture_goldens  # noqa: E402
 import check_parity  # noqa: E402
+from belphegor import kanban, runtime  # noqa: E402
+from belphegor.web import server as web_server  # noqa: E402
 
 
 class TestNormalize(unittest.TestCase):
@@ -199,6 +202,60 @@ def _raw(value, key=None):
             value, value
         )
     return value
+
+
+class TestRealPythonServer(unittest.TestCase):
+    """The checker must pass over real HTTP against the real Python handler."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name)
+        cls.fixture = capture_goldens.build_fixture(root / "fixture")
+        cls.saved = {
+            name: getattr(runtime, name)
+            for name in (
+                "BOARD",
+                "AGENT",
+                "TRIGGER_LABEL",
+                "TASKS_ROOT",
+                "STATE_ROOT",
+                "REPOS_ROOT",
+                "EXPLICIT_REPOS",
+            )
+        }
+        runtime.BOARD = cls.fixture["board"]
+        runtime.AGENT = types.SimpleNamespace(name="opencode")
+        runtime.TRIGGER_LABEL = "ai"
+        runtime.TASKS_ROOT = root / "tasks"
+        runtime.STATE_ROOT = root / "state"
+        runtime.REPOS_ROOT = root / "repos"
+        runtime.EXPLICIT_REPOS = {}
+        kanban.invalidate()
+        cls.server = web_server.DisconnectQuietHTTPServer(
+            ("127.0.0.1", 0), web_server.Handler
+        )
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base_url = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.fixture["board"].close()
+        for name, value in cls.saved.items():
+            setattr(runtime, name, value)
+        kanban.invalidate()
+        cls.tmp.cleanup()
+
+    def test_committed_goldens_match_the_live_handler(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = check_parity.main(
+                ["--base-url", self.base_url, "--timeout", "5"]
+            )
+        self.assertEqual(code, 0, output.getvalue())
+        self.assertIn("OK kanban_card.json", output.getvalue())
 
 
 class TestCheckerMain(unittest.TestCase):
