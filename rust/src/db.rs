@@ -168,6 +168,8 @@ pub fn board(
             core,
             blocked_by: link_maps.blocked_by.remove(&id).unwrap_or_default(),
             blocks: link_maps.blocks.remove(&id).unwrap_or_default(),
+            // Live run state is not ported in Phase 1a (`kanban.py:156`).
+            active: None,
         });
     }
 
@@ -630,8 +632,11 @@ fn is_inline_image(mime: &str) -> bool {
     INLINE_IMAGES.contains(&base)
 }
 
+/// Mirrors `BuiltinBoard._board_url` (`sqlite.py:493-498`): `public_url` is already
+/// `rstrip("/")`-ed by the provider (`sqlite.py:370`).
 fn board_url(public_url: &str, board_id: &str) -> String {
-    let base = public_url.strip_suffix("/kanban").unwrap_or(public_url);
+    let trimmed = public_url.trim_end_matches('/');
+    let base = trimmed.strip_suffix("/kanban").unwrap_or(trimmed);
     if base.is_empty() {
         format!("/kanban#board={board_id}")
     } else {
@@ -670,5 +675,11 @@ mod tests {
             board_url("http://localhost:8787/kanban", "b1"),
             "http://localhost:8787/kanban#board=b1"
         );
+        // The provider rstrip("/")s `public_url`, so trailing slashes never double up.
+        assert_eq!(
+            board_url("http://localhost:8787/", "b1"),
+            "http://localhost:8787/kanban#board=b1"
+        );
+        assert_eq!(board_url("/", "b1"), "/kanban#board=b1");
     }
 }

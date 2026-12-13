@@ -210,6 +210,17 @@ async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {
     (status, value)
 }
 
+/// Object keys in serialized order (`serde_json` runs with `preserve_order`), so a
+/// missing or reordered key fails the parity assertions.
+fn keys_in_order(value: &Value) -> Vec<&str> {
+    value
+        .as_object()
+        .unwrap_or_else(|| panic!("expected a JSON object, got {value:?}"))
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
 #[tokio::test]
 async fn health_reports_the_python_key_set() {
     let dir = tempfile::tempdir().unwrap();
@@ -236,8 +247,13 @@ async fn boards_listing_matches_the_provider_shape() {
     let (status, body) = get_json(&app, "/api/kanban/boards").await;
     assert_eq!(status, StatusCode::OK);
     let boards = body["boards"].as_array().unwrap();
+    assert_eq!(keys_in_order(&body), ["boards"]);
     assert_eq!(boards.len(), 1);
     let board = &boards[0];
+    assert_eq!(
+        keys_in_order(board),
+        ["id", "name", "url", "columns", "card_count"]
+    );
     assert_eq!(board["id"], "b1");
     assert_eq!(board["name"], "General");
     assert_eq!(board["url"], "/kanban#board=b1");
@@ -253,6 +269,18 @@ async fn board_snapshot_returns_lists_cards_and_labels() {
 
     let (status, body) = get_json(&app, "/api/kanban/board?board_id=b1").await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        keys_in_order(&body),
+        [
+            "id",
+            "name",
+            "columns",
+            "labels",
+            "cards",
+            "trigger_label",
+            "build_id"
+        ]
+    );
     assert_eq!(body["id"], "b1");
     assert_eq!(body["name"], "General");
     assert_eq!(body["trigger_label"], "ai");
@@ -260,6 +288,7 @@ async fn board_snapshot_returns_lists_cards_and_labels() {
 
     let columns = body["columns"].as_array().unwrap();
     assert_eq!(columns.len(), 2);
+    assert_eq!(keys_in_order(&columns[0]), ["id", "name", "type"]);
     assert_eq!(columns[0]["id"], "l1");
     assert_eq!(columns[0]["type"], "active");
     assert_eq!(columns[1]["id"], "l2");
@@ -267,8 +296,33 @@ async fn board_snapshot_returns_lists_cards_and_labels() {
 
     assert_eq!(body["labels"][0]["title"], "ai");
     assert_eq!(body["labels"][0]["color"], "4f7cff");
+    assert_eq!(keys_in_order(&body["labels"][0]), ["id", "title", "color"]);
 
     let cards = body["cards"].as_array().unwrap();
+    // `_card_dict` keys, then the two link maps, then `kanban._apply_active`'s `active`.
+    for card in cards {
+        assert_eq!(
+            keys_in_order(card),
+            [
+                "id",
+                "title",
+                "description",
+                "comment_count",
+                "list_id",
+                "list_name",
+                "position",
+                "index",
+                "done",
+                "has_session",
+                "session_id",
+                "labels",
+                "blocked_by",
+                "blocks",
+                "active"
+            ]
+        );
+        assert_eq!(card["active"], Value::Null);
+    }
     let ids: Vec<&str> = cards
         .iter()
         .map(|card| card["id"].as_str().unwrap())
@@ -335,7 +389,33 @@ async fn card_detail_matches_the_provider_shape() {
 
     let (status, body) = get_json(&app, "/api/kanban/card?card_id=1797000000000000002").await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(keys_in_order(&body), ["card", "runs", "workspace"]);
     let card = &body["card"];
+    assert_eq!(
+        keys_in_order(card),
+        [
+            "id",
+            "title",
+            "description",
+            "comment_count",
+            "list_id",
+            "list_name",
+            "position",
+            "index",
+            "done",
+            "has_session",
+            "session_id",
+            "labels",
+            "body_html",
+            "comments",
+            "checklists",
+            "attachments",
+            "blocked_by",
+            "blocks",
+            "active",
+            "last_run_status"
+        ]
+    );
     assert_eq!(card["id"], "1797000000000000002");
     assert_eq!(card["body_html"], "<p>Body text</p>");
     assert_eq!(card["active"], Value::Null);

@@ -95,6 +95,8 @@ pub struct SnapshotCard {
     pub core: CardCore,
     pub blocked_by: Vec<LinkRef>,
     pub blocks: Vec<LinkRef>,
+    /// Always `null` in Phase 1a: `kanban._apply_active` stamps live run state.
+    pub active: Option<String>,
 }
 
 #[derive(Serialize)]
