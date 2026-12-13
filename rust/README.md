@@ -30,6 +30,22 @@ cargo test                               # 15 unit + 16 HTTP contract tests (31)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
+## Console fixtures
+`rust/tests/fixtures/console/*.html` are `console.render("<page>")` with only the version pill's
+value masked to `__VERSION__`, which `rust/tests/http.rs::expected_console` substitutes with
+`config::version()`. Regenerate them from the repo root whenever a Python page body changes
+(`console/pages/*.py`, `console/layout.py`); the byte-for-byte test fails until you do:
+```bash
+python3 - <<'PY'
+import pathlib, re, console
+pill = re.compile(r'(<span id="version-pill"[^>]*>v)[^<]*(</span>)')
+for name in ("kanban", "boards", "tools", "tasks", "prompts", "logs"):
+    page = pill.sub(r"\1__VERSION__\2", console.render(name))
+    pathlib.Path(f"rust/tests/fixtures/console/{name}.html").write_text(page)
+PY
+```
+`/kanban` carries the `app.css` link because the built bundle is committed under `console/static/kanban`.
+
 ## Version metadata
 `build.rs` bakes `VERSION` plus git metadata (`<base>+build.<commit-count>.<short-sha>[.dirty]`,
 matching `version.py`) into the binary, so serving a request never spawns git. **Rebuild after every

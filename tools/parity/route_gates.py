@@ -164,6 +164,13 @@ def capture() -> list[dict]:
         except UnicodeDecodeError:
             text = None
         is_html = content_type.lower().startswith("text/html")
+        if is_html and len(body) > HTML_TEXT_LIMIT:
+            print(
+                f"WARNING {path}: {len(body)} bytes of text/html exceed the "
+                f"{HTML_TEXT_LIMIT}-byte text budget, so this body is frozen by sha256 "
+                "and a diff shows only the hash (raise HTML_TEXT_LIMIT to keep it readable)",
+                file=sys.stderr,
+            )
         if text is not None and len(body) <= (HTML_TEXT_LIMIT if is_html else TEXT_LIMIT):
             record["body_text"] = text
         records.append(record)
