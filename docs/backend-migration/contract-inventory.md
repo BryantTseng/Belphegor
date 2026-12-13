@@ -377,15 +377,15 @@ wall-clock timeout that kills the process group (`streaming.py:78-113`).
 Resolution: `config.toml` is authoritative; ambient env fills keys it does not
 define; the legacy `~/.config/belphegor/env` is a read-only fallback. Path
 overrides are `BELPHEGOR_CONFIG_FILE` / `BELPHEGOR_ENV_FILE` (`config.py:219-248`).
-57 settings are declared; 35 are editable through the console, 15 are read-only
-(no console editing), 7 are secret (status only). 28 keys are in
-`RESTART_REQUIRED_KEYS` (everything except `restart=False`, secret, and
-read-only entries) (`settings_schema.py:24-40`, `360-362`).
+45 settings are declared; 30 are editable through the console, 13 are read-only
+(no console editing), 2 are secret (status only). 26 keys are in
+`RESTART_REQUIRED_KEYS` (everything except the 4 `restart=False` pricing keys,
+the 2 secret keys, and the 13 read-only entries) (`settings_schema.py:303-315`,
+`366-386`).
 
 | Key (TOML) | Default | Validation | Restart |
 | --- | --- | --- | --- |
 | `runtime.agent_provider` | `opencode` | `opencode\|claude` | yes |
-| `runtime.board_provider` | `builtin` | `builtin` | yes |
 | `runtime.max_concurrent` | 2 | int 1-16 | yes |
 | `runtime.run_timeout` | 3600 | int 30-86400 | yes |
 | `runtime.require_intake` | 1 | bool | yes |
@@ -408,15 +408,11 @@ read-only entries) (`settings_schema.py:24-40`, `360-362`).
 | `models.opencode_config` | `""` | path | yes |
 | `board.trigger_label` | `ai` | text, read-only | yes (file edit) |
 | `board.bot_username` | `belphegor` | text, read-only | yes (file edit) |
-| `board.bot_marker` | `""` | text, read-only | yes (file edit) |
 | `board.backlog_bucket` | `backlog` | text, read-only | yes (file edit) |
 | `board.queue_bucket` | `queue` | text, read-only | yes (file edit) |
 | `board.planning_bucket` | `planning` | text, read-only | yes (file edit) |
 | `board.just_do_it_label` | `just-do-it` | text, read-only | yes (file edit) |
 | `board.default_board_name` | `General` | text, read-only | yes (file edit) |
-| `tools.enabled` | `[]` | list of tool kinds | no |
-| `tools.aws_readonly_profiles` | `[]` | list | no |
-| `tools.ap_bin` | `""` | path | no |
 | `paths.tasks_root` | `~/workspace/kanban-tasks` | path | yes |
 | `paths.state_root` | `~/.local/share/belphegor` | path | yes |
 | `paths.repos_root` | `~/workspace/belphegor/repos` | path | yes |
@@ -425,26 +421,26 @@ read-only entries) (`settings_schema.py:24-40`, `360-362`).
 | `paths.prompts_file` | `<state_root>/prompt-overrides.json` | path | yes |
 | `paths.board_db` | `<state_root>/board/board.sqlite3` | path | yes |
 | `paths.board_attachments` | `<state_root>/board/attachments` | path | yes |
-| `containers.max_turns` | 100 | int 1-10000 | yes |
 | `pricing.catalog_timeout` | 10 | float 1-60 | no |
 | `pricing.url` | `https://openrouter.ai/api/v1/models` | url | no |
 | `pricing.cache_ttl` | 21600 | int 0-2592000 | no |
 | `pricing.model_pricing` | `""` | JSON object | no |
 | `secrets.webhook_secret` | `""` | secret | yes |
-| `secrets.openrouter_api_key` | `""` | secret | yes |
 | `secrets.opencode_config_content` | `""` | JSON, secret | yes |
-| `secrets.teams_webhook_url` | `""` | secret | yes |
-| `secrets.bot_token` | `""` | secret | yes |
-| `secrets.bot_password` | `""` | secret | yes |
-| `secrets.vikunja_token` | `""` | secret | yes |
 | `BELPHEGOR_CONFIG_FILE` | `~/.config/belphegor/config.toml` | derived, read-only | n/a |
 | `BELPHEGOR_VERSION` | `""` (runtime value) | derived, read-only | n/a |
 | `BELPHEGOR_ENV_FILE` | `~/.config/belphegor/env` | derived, read-only | n/a |
-| `BELPHEGOR_APPROVAL_BASE` | `""` (falls back to public URL) | derived, read-only | n/a |
+
+`[tools]` is not a settings group: every access tool is its own declarative
+`[tools.<name>]` table (`description`, `env`, `check`, `opens_pr`, `one_run`),
+the spec names are validated and invalid entries are skipped. Nothing is
+available by default, and the retired `enabled` / `aws_readonly_profiles` /
+`ap_bin` keys are ignored rather than honoured (`tools/__init__.py:1-19`,
+`35-37`, `116-148`; `settings_schema.py:43-51`).
 
 `POST /api/settings` recomputes which changed keys are in
 `RESTART_REQUIRED_KEYS` and returns them; `restart: true` also requests a
-service restart (`server.py:823-845`). Only the 28 editable restart keys appear
+service restart (`server.py:823-845`). Only the 26 editable restart keys appear
 in that list: read-only/derived keys are changed by editing the file (then a
 manual restart), and secret keys are excluded from the console list but still
 require a restart in practice.
@@ -541,6 +537,24 @@ The exact invocation `python3 scripts/belphegor.py ...` is referenced by
 20. **The webhook catch-all is any unmatched POST.** It verifies the provider
     signature, returns 401/400/503, and enqueues only
     `task.comment.created` from non-bot authors (`server.py:1314-1345`).
+21. **`ensure_setup` is the live migration engine, not just a seeder.** Every
+    start and reconcile tick it seeds missing standard columns and workflow
+    labels, swaps a legacy Planning/Need Action order in place, moves cards out
+    of retired lists before deleting them, purges retired built-in labels, and
+    marks `Done` as closed. A port must reproduce all of it idempotently, never
+    only the first-boot seed (`sqlite.py:788-876`, `641-695`, `697-730`,
+    `736-753`, `868-875`).
+22. **Bridge artifacts are excluded via `<git-common-dir>/info/exclude`, not
+    `.gitignore`.** `.kanban-attachments/` and `.agents/` are appended to the
+    repository's shared exclude file so neither shows up as dirty; a worktree's
+    own `.git/worktrees/<name>/info/exclude` is not where they land
+    (`belphegor/agent_output.py:24`, `belphegor/workspace.py:953-975`,
+    `belphegor/runner.py:806-809`).
+23. **Reports are written differently from every other store.** `save_report`
+    writes `json.dumps` output with `ensure_ascii=True`, no trailing newline,
+    and non-atomically (direct `write_text`, two files, no temp file or `0600`
+    chmod), unlike config, prompts, and verification receipts
+    (`report/store.py:38-51`, `config.py:364-387`, `prompts.py:574-610`).
 
 ---
 

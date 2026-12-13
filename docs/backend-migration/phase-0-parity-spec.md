@@ -352,7 +352,7 @@ Commands run in this worktree on 2026-12-13 (branch `wip-7ceb439a`, short sha
 | schema scan of `providers/sqlite.py` | 11 `CREATE TABLE`, 12 `CREATE INDEX` (2 unique) |
 | journal scan | 5 event types: `run.started`, `run.interrupt`, `branch.renamed`, `report_warning`, `run.finished` |
 | prompt scan of `prompts.py` | 24 prompt units |
-| settings scan | 57 settings; 28 restart-required |
+| settings scan | 45 settings; 26 restart-required |
 | `cat VERSION` | `1.0.0` |
 
 Not run in this pass (docs-only): `cd frontend && npm ci && npm test &&
