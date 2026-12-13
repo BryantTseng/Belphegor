@@ -39,7 +39,7 @@ from providers.sqlite import BuiltinBoard  # noqa: E402
 from belphegor import kanban, runtime  # noqa: E402
 from belphegor.web import server as web_server  # noqa: E402
 
-from check_parity import DEFAULT_GOLDENS, normalize  # noqa: E402
+from check_parity import DEFAULT_GOLDENS, HEADER_SUBSET, key_order, normalize  # noqa: E402
 
 PUBLIC_URL = "http://localhost:8787"
 TRIGGER_LABEL = "ai"
@@ -153,19 +153,26 @@ def capture_into(goldens_dir: Path, fixture_root: Path) -> list[dict]:
         for name, path in requests_for(fixture):
             harness = _CaptureHarness(path)
             harness.do_GET()
+            payload = json.loads(harness.wfile.getvalue())
+            headers = {
+                name: harness.header(name)
+                for name in HEADER_SUBSET
+                if harness.header(name)
+            }
             records.append(
                 {
                     "request": {"method": "GET", "path": path},
                     "status": harness.status,
-                    "content_type": harness.header("Content-Type"),
-                    "body": normalize(json.loads(harness.wfile.getvalue())),
+                    "headers": headers,
+                    "body": normalize(payload),
+                    "body_key_order": key_order(payload),
                 }
             )
             if records[-1]["status"] != 200:
                 raise RuntimeError(f"{path} returned {harness.status}")
             goldens_dir.mkdir(parents=True, exist_ok=True)
             (goldens_dir / f"{name}.json").write_text(
-                json.dumps(records[-1], sort_keys=True, indent=2) + "\n",
+                json.dumps(records[-1], indent=2) + "\n",
                 encoding="utf-8",
             )
     finally:

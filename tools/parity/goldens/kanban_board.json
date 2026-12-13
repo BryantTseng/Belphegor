@@ -1,65 +1,16 @@
 {
+  "request": {
+    "method": "GET",
+    "path": "/api/kanban/board?board_id=1700000000000000001"
+  },
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store"
+  },
   "body": {
-    "build_id": "<id>",
-    "cards": [
-      {
-        "active": null,
-        "blocked_by": [],
-        "blocks": [],
-        "comment_count": 2,
-        "description": "hello **world**",
-        "done": false,
-        "has_session": false,
-        "id": "1700000000000000006",
-        "index": "0006",
-        "labels": [
-          {
-            "color": "ff0000",
-            "id": "1700000000000000009",
-            "title": "bug"
-          }
-        ],
-        "list_id": "1700000000000000002",
-        "list_name": "To-Do",
-        "position": 65536.0,
-        "session_id": null,
-        "title": "First card"
-      },
-      {
-        "active": null,
-        "blocked_by": [],
-        "blocks": [],
-        "comment_count": 0,
-        "description": "",
-        "done": false,
-        "has_session": false,
-        "id": "1700000000000000007",
-        "index": "0007",
-        "labels": [],
-        "list_id": "1700000000000000002",
-        "list_name": "To-Do",
-        "position": 65537.0,
-        "session_id": null,
-        "title": "Second card"
-      },
-      {
-        "active": null,
-        "blocked_by": [],
-        "blocks": [],
-        "comment_count": 0,
-        "description": "doing",
-        "done": false,
-        "has_session": false,
-        "id": "1700000000000000008",
-        "index": "0008",
-        "labels": [],
-        "list_id": "1700000000000000003",
-        "list_name": "Doing",
-        "position": 65536.0,
-        "session_id": null,
-        "title": "Third card"
-      }
-    ],
+    "id": "1700000000000000001",
+    "name": "Parity",
     "columns": [
       {
         "id": "1700000000000000002",
@@ -72,31 +23,155 @@
         "type": "active"
       }
     ],
-    "id": "1700000000000000001",
     "labels": [
       {
-        "color": "4f7cff",
         "id": "1700000000000000004",
-        "title": "ai"
+        "title": "ai",
+        "color": "4f7cff"
       },
       {
-        "color": "ff0000",
         "id": "1700000000000000009",
-        "title": "bug"
+        "title": "bug",
+        "color": "ff0000"
       },
       {
-        "color": "ad1457",
         "id": "1700000000000000005",
-        "title": "just-do-it"
+        "title": "just-do-it",
+        "color": "ad1457"
       }
     ],
-    "name": "Parity",
-    "trigger_label": "ai"
+    "cards": [
+      {
+        "id": "1700000000000000006",
+        "title": "First card",
+        "description": "hello **world**",
+        "comment_count": 2,
+        "list_id": "1700000000000000002",
+        "list_name": "To-Do",
+        "position": 65536.0,
+        "index": "0006",
+        "done": false,
+        "has_session": false,
+        "session_id": null,
+        "labels": [
+          {
+            "id": "1700000000000000009",
+            "title": "bug",
+            "color": "ff0000"
+          }
+        ],
+        "blocked_by": [],
+        "blocks": [],
+        "active": null
+      },
+      {
+        "id": "1700000000000000007",
+        "title": "Second card",
+        "description": "",
+        "comment_count": 0,
+        "list_id": "1700000000000000002",
+        "list_name": "To-Do",
+        "position": 65537.0,
+        "index": "0007",
+        "done": false,
+        "has_session": false,
+        "session_id": null,
+        "labels": [],
+        "blocked_by": [],
+        "blocks": [],
+        "active": null
+      },
+      {
+        "id": "1700000000000000008",
+        "title": "Third card",
+        "description": "doing",
+        "comment_count": 0,
+        "list_id": "1700000000000000003",
+        "list_name": "Doing",
+        "position": 65536.0,
+        "index": "0008",
+        "done": false,
+        "has_session": false,
+        "session_id": null,
+        "labels": [],
+        "blocked_by": [],
+        "blocks": [],
+        "active": null
+      }
+    ],
+    "trigger_label": "ai",
+    "build_id": "<id>"
   },
-  "content_type": "application/json; charset=utf-8",
-  "request": {
-    "method": "GET",
-    "path": "/api/kanban/board?board_id=1700000000000000001"
-  },
-  "status": 200
+  "body_key_order": [
+    "id",
+    "name",
+    "columns",
+    "columns[0].id",
+    "columns[0].name",
+    "columns[0].type",
+    "columns[1].id",
+    "columns[1].name",
+    "columns[1].type",
+    "labels",
+    "labels[0].id",
+    "labels[0].title",
+    "labels[0].color",
+    "labels[1].id",
+    "labels[1].title",
+    "labels[1].color",
+    "labels[2].id",
+    "labels[2].title",
+    "labels[2].color",
+    "cards",
+    "cards[0].id",
+    "cards[0].title",
+    "cards[0].description",
+    "cards[0].comment_count",
+    "cards[0].list_id",
+    "cards[0].list_name",
+    "cards[0].position",
+    "cards[0].index",
+    "cards[0].done",
+    "cards[0].has_session",
+    "cards[0].session_id",
+    "cards[0].labels",
+    "cards[0].labels[0].id",
+    "cards[0].labels[0].title",
+    "cards[0].labels[0].color",
+    "cards[0].blocked_by",
+    "cards[0].blocks",
+    "cards[0].active",
+    "cards[1].id",
+    "cards[1].title",
+    "cards[1].description",
+    "cards[1].comment_count",
+    "cards[1].list_id",
+    "cards[1].list_name",
+    "cards[1].position",
+    "cards[1].index",
+    "cards[1].done",
+    "cards[1].has_session",
+    "cards[1].session_id",
+    "cards[1].labels",
+    "cards[1].blocked_by",
+    "cards[1].blocks",
+    "cards[1].active",
+    "cards[2].id",
+    "cards[2].title",
+    "cards[2].description",
+    "cards[2].comment_count",
+    "cards[2].list_id",
+    "cards[2].list_name",
+    "cards[2].position",
+    "cards[2].index",
+    "cards[2].done",
+    "cards[2].has_session",
+    "cards[2].session_id",
+    "cards[2].labels",
+    "cards[2].blocked_by",
+    "cards[2].blocks",
+    "cards[2].active",
+    "trigger_label",
+    "build_id"
+  ]
 }

@@ -4,7 +4,8 @@
 The goldens under ``tools/parity/goldens/`` are captured from the Python
 server (``capture_goldens.py``). This checker sends each request to
 ``--base-url``, applies the single volatile masker (:func:`normalize`) to both
-sides, and compares status, content type, and the parsed JSON structurally.
+sides, and compares status, the frozen header subset, the ordered key
+structure, and the parsed JSON structurally.
 
 Exit code 0 means every golden matches; 1 means at least one diff or request
 failure.
@@ -25,6 +26,15 @@ from pathlib import Path
 
 DEFAULT_GOLDENS = Path(__file__).resolve().parent / "goldens"
 DEFAULT_TIMEOUT = 10.0
+
+# Response headers frozen per route; only the ones the handler actually sets.
+HEADER_SUBSET = (
+    "Content-Type",
+    "Cache-Control",
+    "X-Content-Type-Options",
+    "Content-Disposition",
+    "Content-Security-Policy",
+)
 
 # --- volatile masks (the only allowed normalization) -------------------------
 
@@ -68,6 +78,37 @@ def normalize(value):
 
 
 # --- comparison --------------------------------------------------------------
+
+
+def key_order(value, prefix: str = "") -> list[str]:
+    """Ordered dotted path of every object key, list items indexed (``a[0].b``)."""
+    if isinstance(value, dict):
+        out: list[str] = []
+        for key, item in value.items():
+            path = f"{prefix}{key}"
+            out.append(path)
+            out.extend(key_order(item, path + "."))
+        return out
+    if isinstance(value, list):
+        base = prefix[:-1] if prefix.endswith(".") else prefix
+        out = []
+        for index, item in enumerate(value):
+            out.extend(key_order(item, f"{base}[{index}]."))
+        return out
+    return []
+
+
+def compare_key_order(expected: list[str], actual: list[str]) -> list[str]:
+    """Diff the frozen key sequence; a pure reordering has no value diff."""
+    for index, (left, right) in enumerate(zip(expected, actual)):
+        if left != right:
+            return [f"diff: key order: #{index} {left!r} != {right!r}"]
+    if len(expected) != len(actual):
+        longer = expected if len(expected) > len(actual) else actual
+        who = "golden" if len(expected) > len(actual) else "target"
+        extra = longer[min(len(expected), len(actual)) :]
+        return [f"diff: key order: {who} has extra {extra!r}"]
+    return []
 
 
 def _walk(expected, actual, path: str, out: list[str]) -> None:
@@ -114,14 +155,14 @@ def compare(expected, actual) -> list[str]:
     return diffs
 
 
-def _content_type(value: str | None) -> str:
+def _header(value: str | None) -> str:
     return " ".join(str(value or "").lower().split())
 
 
 def check_golden(
     base_url: str, golden: dict, *, timeout: float = DEFAULT_TIMEOUT
 ) -> list[str]:
-    """Fetch one golden's request and diff status, content type, and body."""
+    """Fetch one golden's request and diff status, headers, key order, and body."""
     request = golden["request"]
     url = urllib.parse.urljoin(base_url.rstrip("/") + "/", request["path"].lstrip("/"))
     req = urllib.request.Request(
@@ -130,11 +171,11 @@ def check_golden(
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             status = response.status
-            content_type = response.headers.get("Content-Type", "")
+            headers_in = response.headers
             body = response.read()
     except urllib.error.HTTPError as exc:
         status = exc.code
-        content_type = exc.headers.get("Content-Type", "") if exc.headers else ""
+        headers_in = exc.headers if exc.headers else {}
         body = exc.read()
     except (urllib.error.URLError, OSError) as exc:
         return [f"request failed: {exc}"]
@@ -142,14 +183,15 @@ def check_golden(
     diffs: list[str] = []
     if status != golden["status"]:
         diffs.append(f"$.status: {golden['status']!r} != {status!r}")
-    if _content_type(content_type) != _content_type(golden["content_type"]):
-        diffs.append(
-            f"$.content_type: {golden['content_type']!r} != {content_type!r}"
-        )
+    for name, expected in golden.get("headers", {}).items():
+        actual = headers_in.get(name, "")
+        if _header(expected) != _header(actual):
+            diffs.append(f"diff: header {name}: {expected!r} != {actual!r}")
     try:
         payload = json.loads(body)
     except (ValueError, UnicodeDecodeError) as exc:
         return diffs + [f"body is not JSON: {exc}: {body[:200]!r}"]
+    diffs.extend(compare_key_order(golden["body_key_order"], key_order(payload)))
     diffs.extend(compare(golden["body"], normalize(payload)))
     return diffs
 

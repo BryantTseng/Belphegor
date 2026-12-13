@@ -15,6 +15,11 @@ then replay; the same command later points at `belphegord` unchanged.
 Only `check_parity.normalize` masks: ISO-8601 timestamps, `+build.*` version
 metadata, temp absolute paths, and non-empty `build_id`/`run_id`/`session_id`;
 ids, names, counts and positions compare as-is.
-Limits: capture drives the handler in-process (no sockets); only GET read paths
-are frozen — no SSE, writes, HTML/attachment pages, or headers beyond
-`Content-Type`.
+Frozen beyond the body: the handler's key order (`body_key_order`) and the
+header subset `Content-Type`, `Cache-Control`, `X-Content-Type-Options`,
+`Content-Disposition`, `Content-Security-Policy` — only where the route sets it.
+Limits: capture drives the handler in-process (no sockets); only these four GET
+read paths are frozen, and `run`/`workspace`/liveness fields are still
+placeholders in the fixture (next iteration). The rest of the Phase 0 corpus
+(remaining handlers, HTML pages, SSE, signed links, HMAC/journal) is not covered
+yet.

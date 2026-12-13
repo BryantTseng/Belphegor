@@ -1,83 +1,141 @@
 {
+  "request": {
+    "method": "GET",
+    "path": "/api/kanban/card?card_id=1700000000000000006"
+  },
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store"
+  },
   "body": {
     "card": {
-      "active": null,
+      "id": "1700000000000000006",
+      "title": "First card",
+      "description": "hello **world**",
+      "comment_count": 2,
+      "list_id": "1700000000000000002",
+      "list_name": "To-Do",
+      "position": 65536.0,
+      "index": "0006",
+      "done": false,
+      "has_session": false,
+      "session_id": null,
+      "labels": [
+        {
+          "id": "1700000000000000009",
+          "title": "bug",
+          "color": "ff0000"
+        }
+      ],
+      "body_html": "<p>hello <strong>world</strong></p>",
+      "comments": [
+        {
+          "id": "1700000000000000010",
+          "author": "you",
+          "is_bot": false,
+          "is_self": true,
+          "body_text": "a human note",
+          "body_html": "<p>a human note</p>",
+          "created_at": "<timestamp>"
+        },
+        {
+          "id": "1700000000000000011",
+          "author": "belphegor",
+          "is_bot": true,
+          "is_self": false,
+          "body_text": "a bot note",
+          "body_html": "<p>a bot note</p>",
+          "created_at": "<timestamp>"
+        }
+      ],
+      "checklists": [
+        {
+          "name": "Tasks",
+          "items": [
+            {
+              "id": "1700000000000000013",
+              "text": "one",
+              "done": false
+            },
+            {
+              "id": "1700000000000000014",
+              "text": "two",
+              "done": true
+            }
+          ]
+        }
+      ],
       "attachments": [
         {
           "id": "1700000000000000015",
-          "is_image": false,
           "name": "note.txt",
+          "is_image": false,
           "size_bytes": 17,
           "url": "/api/kanban/attachment?id=1700000000000000015"
         }
       ],
       "blocked_by": [],
       "blocks": [],
-      "body_html": "<p>hello <strong>world</strong></p>",
-      "checklists": [
-        {
-          "items": [
-            {
-              "done": false,
-              "id": "1700000000000000013",
-              "text": "one"
-            },
-            {
-              "done": true,
-              "id": "1700000000000000014",
-              "text": "two"
-            }
-          ],
-          "name": "Tasks"
-        }
-      ],
-      "comment_count": 2,
-      "comments": [
-        {
-          "author": "you",
-          "body_html": "<p>a human note</p>",
-          "body_text": "a human note",
-          "created_at": "<timestamp>",
-          "id": "1700000000000000010",
-          "is_bot": false,
-          "is_self": true
-        },
-        {
-          "author": "belphegor",
-          "body_html": "<p>a bot note</p>",
-          "body_text": "a bot note",
-          "created_at": "<timestamp>",
-          "id": "1700000000000000011",
-          "is_bot": true,
-          "is_self": false
-        }
-      ],
-      "description": "hello **world**",
-      "done": false,
-      "has_session": false,
-      "id": "1700000000000000006",
-      "index": "0006",
-      "labels": [
-        {
-          "color": "ff0000",
-          "id": "1700000000000000009",
-          "title": "bug"
-        }
-      ],
-      "last_run_status": null,
-      "list_id": "1700000000000000002",
-      "list_name": "To-Do",
-      "position": 65536.0,
-      "session_id": null,
-      "title": "First card"
+      "active": null,
+      "last_run_status": null
     },
     "runs": [],
     "workspace": null
   },
-  "content_type": "application/json; charset=utf-8",
-  "request": {
-    "method": "GET",
-    "path": "/api/kanban/card?card_id=1700000000000000006"
-  },
-  "status": 200
+  "body_key_order": [
+    "card",
+    "card.id",
+    "card.title",
+    "card.description",
+    "card.comment_count",
+    "card.list_id",
+    "card.list_name",
+    "card.position",
+    "card.index",
+    "card.done",
+    "card.has_session",
+    "card.session_id",
+    "card.labels",
+    "card.labels[0].id",
+    "card.labels[0].title",
+    "card.labels[0].color",
+    "card.body_html",
+    "card.comments",
+    "card.comments[0].id",
+    "card.comments[0].author",
+    "card.comments[0].is_bot",
+    "card.comments[0].is_self",
+    "card.comments[0].body_text",
+    "card.comments[0].body_html",
+    "card.comments[0].created_at",
+    "card.comments[1].id",
+    "card.comments[1].author",
+    "card.comments[1].is_bot",
+    "card.comments[1].is_self",
+    "card.comments[1].body_text",
+    "card.comments[1].body_html",
+    "card.comments[1].created_at",
+    "card.checklists",
+    "card.checklists[0].name",
+    "card.checklists[0].items",
+    "card.checklists[0].items[0].id",
+    "card.checklists[0].items[0].text",
+    "card.checklists[0].items[0].done",
+    "card.checklists[0].items[1].id",
+    "card.checklists[0].items[1].text",
+    "card.checklists[0].items[1].done",
+    "card.attachments",
+    "card.attachments[0].id",
+    "card.attachments[0].name",
+    "card.attachments[0].is_image",
+    "card.attachments[0].size_bytes",
+    "card.attachments[0].url",
+    "card.blocked_by",
+    "card.blocks",
+    "card.active",
+    "card.last_run_status",
+    "runs",
+    "workspace"
+  ]
 }
