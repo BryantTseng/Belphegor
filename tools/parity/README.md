@@ -37,3 +37,23 @@ exits with the checker's code. `--no-build` reuses an existing
 local: the script builds and seeds them itself, nothing is downloaded.
 The matching test is gated so the normal suite needs neither cargo nor Rust:
 `BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p 'test_parity_harness.py' -v`
+
+## Shadow diff monitor
+Phase 1 shadow mode sends the same request to both backends and only logs the
+difference; Python still serves every answer. `tools/parity/shadow.py` does that
+against live servers:
+`python3 tools/parity/shadow.py --base-url http://127.0.0.1:8787 --shadow-url http://127.0.0.1:8788 --once`
+It takes only the `request` (method + path) from each golden, fetches both
+sides, and reuses `check_parity.normalize`, `compare`, `compare_key_order` and
+the frozen header subset — the golden status/body are not compared, because a
+live board legitimately differs from the fixture. In a diff, Python is the left
+(`golden`) side and the shadow is the right (`target`) side. Per endpoint it logs
+`OK <path>` or `DIFF <path>` plus the checker's diff lines, errors as
+`ERROR <side> <path>: <reason>` (connection failures never raise), and ends the
+cycle with a UTC timestamp and the `OK`/`DIFF`/`ERROR` counts. `--log FILE`
+appends the log there instead of stdout; nothing else is written and no host
+config is read.
+Repeats every 30 s (`--interval`) until SIGINT (exit 0); `--once` is for CI:
+exit 0 all match, 1 any diff or error, 2 when every shadow request failed to
+connect. `--goldens DIR` swaps the corpus; `--timeout SECONDS` bounds each
+request.
