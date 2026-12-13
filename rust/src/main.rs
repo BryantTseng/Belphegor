@@ -23,7 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let state = AppState {
         config: Arc::new(cfg.clone()),
-        version: Arc::from(config::VERSION.trim()),
+        version: Arc::from(config::version()),
         build_id: Arc::from(build_id()),
     };
 

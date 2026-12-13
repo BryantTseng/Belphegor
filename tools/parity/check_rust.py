@@ -16,6 +16,7 @@ import argparse
 import collections
 import contextlib
 import io
+import json
 import os
 import shutil
 import socket
@@ -36,9 +37,24 @@ if str(HERE) not in sys.path:
 
 import capture_goldens  # noqa: E402  (seeds the fixture, adds ROOT to sys.path)
 import check_parity  # noqa: E402
+import version  # noqa: E402  (repo-root module: the Python backend's version)
 
 READY_TIMEOUT = 10.0
 LOG_TAIL = 40
+
+
+def version_mismatch(served: str, expected: str, built: bool) -> str | None:
+    """Message for a ``/health`` version mismatch; a warning when not built."""
+    if served == expected:
+        return None
+    prefix = "version mismatch" if built else "warning: version mismatch"
+    return f"{prefix}: /health {served!r} != version.VERSION {expected!r}"
+
+
+def fetch_version(base_url: str) -> str:
+    """Return the ``version`` field of a ready server's ``/health``."""
+    with urllib.request.urlopen(base_url + "/health", timeout=1.0) as response:
+        return json.load(response)["version"]
 
 
 def free_port() -> int:
@@ -170,6 +186,13 @@ def main(argv: list[str] | None = None) -> int:
                 for line in tail:
                     print(f"  {line}", file=sys.stderr)
                 return 2
+
+            if message := version_mismatch(
+                fetch_version(base_url), version.VERSION, not args.no_build
+            ):
+                print(f"check_rust: {message}", file=sys.stderr)
+                if not args.no_build:
+                    return 2
 
             output = io.StringIO()
             with contextlib.redirect_stdout(output):

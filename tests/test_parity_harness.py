@@ -372,6 +372,14 @@ class TestRustReplayHelpers(unittest.TestCase):
                 ],
             )
 
+    def test_version_mismatch_reports_only_real_differences(self):
+        self.assertIsNone(check_rust.version_mismatch("1.0.0", "1.0.0", True))
+        self.assertIsNone(check_rust.version_mismatch("1.0.0", "1.0.0", False))
+        built = check_rust.version_mismatch("1.0.0", "1.0.0+build.1.abc", True)
+        self.assertTrue(built.startswith("version mismatch"), built)
+        warning = check_rust.version_mismatch("1.0.0", "1.0.0+build.1.abc", False)
+        self.assertTrue(warning.startswith("warning: version mismatch"), warning)
+
 
 @unittest.skipUnless(
     os.environ.get("BELPHEGOR_RUST_PARITY") == "1",
