@@ -171,6 +171,39 @@ The group ends with `cards_rows`, the same table comparison printed once.
 The two bad positions answer 400 `position must be a finite non-negative
 number`, and `bool`/numeric strings are rejected like any other non-number.
 
+### Creates (`POST /api/kanban/cards`)
+
+| case | body | Python status |
+|------|------|---------------|
+| `valid_create` | `{"board_id": <fixture board>, "list_id": <To-Do list>, "title": "Labeled card", "description": "hello **parity**", "labels": [{"title": "bug", "color": "ff0000"}]}` | 200 |
+| `minimal_create` | board and list plus `"title": "Minimal card"` only | 200 |
+| `missing_title` | board, list and a description, no title | 400 |
+| `labels_not_a_list` | `"labels": "bug"` | 400 |
+| `unknown_list` | `{"list_id": "1700000000000000998", …}` | 400 |
+| `unknown_label` | `"labels": ["1700000000000000997"]` | 200 |
+| `create_cross_origin` | a valid create with `Origin: http://evil.example` | 403 |
+
+Creates run **after** the moves, so they append to the To-Do list the moves
+emptied: positions `65536`/`65537`/`65538`, which both backends must reproduce.
+Python reads `labels` entries as *titles*, so `unknown_label` (an id no label
+has) creates a label with that title instead of rejecting; the three 4xx
+answers are `board_id, list_id and title are required`, `labels must be a list`
+and `list does not belong to the requested board`. The response body is compared
+with only the generated `card.id`, `card.index` (the id's last four digits) and
+`labels[].id` masked as `<id>`; title, description, `list_id`/`list_name`,
+`position`, the label titles/colors, `body_html`, the counts and the empty
+collections stay exact.
+
+After every case it diffs two tables. `created_cards` is the whole `cards` table
+ordered by list/position/title with `id`, `created_at` and `updated_at` masked,
+so a missing, renamed, re-listed, re-positioned or extra card is a DIFF.
+`card_labels` is every link ordered by card then label title with `card_id`,
+`label_id` and `created_at` masked — the joined `card_title`/`label_title` name
+each row, so a wrong card, a wrong label or a missing link is still a DIFF. The
+group ends with `created_cards_rows` and `card_labels_rows`, and
+`create_cross_origin` is the no-write probe: 403 with both tables identical
+before and after.
+
 Exit codes: 0 clean, 1 any diff, 2 setup failure (no cargo, no binary, server
 not ready within 10 s). Servers and the temp tree are always torn down.
 The Rust endpoints are written by separate changes; while a route is missing the
