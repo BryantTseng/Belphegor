@@ -1,5 +1,6 @@
 //! JSON shapes and handlers for the board API: the read routes plus the writes
-//! (`POST /api/kanban/cards`, `/comments`, `/move`, `/edit`, `/labels`).
+//! (`POST /api/kanban/cards`, `/comments`, `/move`, `/edit`, `/labels`,
+//! `/links`).
 //!
 //! Shapes and key order mirror `belphegor/web/server.py:503-623` and
 //! `providers/sqlite.py::board_snapshot` / `card_detail`.
@@ -223,6 +224,15 @@ pub struct MoveResponse {
     pub result: bool,
 }
 
+/// `{"ok": true, "card": <detail card>}` for a link write
+/// (`server.py:1281-1283`): only the inner card is echoed, never `runs` or
+/// `workspace`.
+#[derive(Serialize)]
+pub struct LinkResponse {
+    pub ok: bool,
+    pub card: DetailCard,
+}
+
 /// Success/error JSON with Python's headers (`server.py:255-262`).
 pub struct JsonBody<T>(pub StatusCode, pub T);
 
@@ -358,6 +368,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/labels", any(labels))
         .route("/api/kanban/comments", any(comments))
         .route("/api/kanban/move", any(move_card))
+        .route("/api/kanban/links", any(links))
         .fallback(crate::routes::fallback)
         .with_state(state)
 }
@@ -467,6 +478,7 @@ async fn create_card(State(state): State<AppState>, request: Request) -> Respons
             &labels,
             &attachments_dir,
         )
+        .map_err(ApiError::from_db)
     })
     .await;
     match created {
@@ -546,7 +558,7 @@ async fn comments(State(state): State<AppState>, request: Request) -> Response {
         return ApiError::bad_request("card_id and text are required").into_response();
     }
     let written = with_write_db(state.config.db_path.clone(), move |conn| {
-        db::add_comment(conn, &card_id, &text)
+        db::add_comment(conn, &card_id, &text).map_err(ApiError::from_db)
     })
     .await;
     match written {
@@ -590,12 +602,96 @@ async fn move_card(State(state): State<AppState>, request: Request) -> Response 
         },
     };
     let moved = with_write_db(state.config.db_path.clone(), move |conn| {
-        db::move_card(conn, &card_id, &list_id, position)
+        db::move_card(conn, &card_id, &list_id, position).map_err(ApiError::from_db)
     })
     .await;
     match moved {
         Ok(result) => JsonBody(StatusCode::OK, MoveResponse { ok: true, result }).into_response(),
         Err(err) => err.into_response(),
+    }
+}
+
+/// `POST /api/kanban/links` (`server.py:1254-1283`): `kanban.add_link` /
+/// `remove_link` (`kanban.py:757-763` via `_link` `736-754`) -> the provider's
+/// `add_card_link` / `remove_card_link` (`sqlite.py:1101-1136`) and the detail
+/// re-read `kanban.card` takes (`kanban.py:462-481`).
+///
+/// This write type-checks its three fields strictly (`server.py:1255-1266`): a
+/// number, bool or `null` in any of them, a blank id, or an action other than
+/// `add`/`remove` is the one `400 {"error": "invalid request"}`. Four kernel
+/// messages escape the shared `_kanban_error`: `unknown card` is a 404 and
+/// `cycle`/`self link`/`cross board` are 409s (`server.py:1274-1280`).
+async fn links(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    // The origin gate runs before the body and the database, like every write
+    // (`server.py:1122-1123`).
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let (
+        Some(Value::String(card_id)),
+        Some(Value::String(blocker_id)),
+        Some(Value::String(action)),
+    ) = (
+        data.get("card_id"),
+        data.get("blocker_id"),
+        data.get("action"),
+    )
+    else {
+        return ApiError::bad_request("invalid request").into_response();
+    };
+    let card_id = db::py_strip(card_id).to_string();
+    let blocker_id = db::py_strip(blocker_id).to_string();
+    // `action.strip().lower()` matches `add`/`remove` (case-insensitively).
+    let add = match db::py_strip(action).to_lowercase().as_str() {
+        "add" => true,
+        "remove" => false,
+        _ => return ApiError::bad_request("invalid request").into_response(),
+    };
+    if card_id.is_empty() || blocker_id.is_empty() {
+        return ApiError::bad_request("invalid request").into_response();
+    }
+    let attachments_dir = state.config.attachments_dir.clone();
+    let written = with_write_db(state.config.db_path.clone(), move |conn| {
+        db::link_card(conn, &card_id, &blocker_id, add, &attachments_dir).map_err(link_error)
+    })
+    .await;
+    match written {
+        Ok(detail) => JsonBody(
+            StatusCode::OK,
+            LinkResponse {
+                ok: true,
+                card: detail.card,
+            },
+        )
+        .into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// The link route's exception map (`server.py:1274-1280`): `unknown card` is a
+/// 404, `cycle`/`self link`/`cross board` are 409s, and any other `ValueError`
+/// stays the shared 400 of `_kanban_error`.
+fn link_error(err: DbError) -> ApiError {
+    match err {
+        DbError::Value(message) => {
+            let status = match message.as_str() {
+                "unknown card" => StatusCode::NOT_FOUND,
+                "cycle" | "self link" | "cross board" => StatusCode::CONFLICT,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            ApiError { status, message }
+        }
+        other => ApiError::from_db(other),
     }
 }
 
@@ -677,6 +773,7 @@ async fn edit_card(State(state): State<AppState>, request: Request) -> Response 
             description.as_deref(),
             &attachments_dir,
         )
+        .map_err(ApiError::from_db)
     })
     .await;
     match edited {
@@ -727,7 +824,7 @@ async fn labels(State(state): State<AppState>, request: Request) -> Response {
             let trigger_label = state.config.trigger_label.clone();
             let deleted_id = label_id.clone();
             let deleted = with_write_db(state.config.db_path.clone(), move |conn| {
-                db::delete_label(conn, &label_id, &trigger_label)
+                db::delete_label(conn, &label_id, &trigger_label).map_err(ApiError::from_db)
             })
             .await;
             return match deleted {
@@ -771,6 +868,7 @@ async fn labels(State(state): State<AppState>, request: Request) -> Response {
                 color.as_deref(),
                 &trigger_label,
             )
+            .map_err(ApiError::from_db)
         })
         .await;
         return match edited {
@@ -797,11 +895,12 @@ async fn labels(State(state): State<AppState>, request: Request) -> Response {
         };
         with_write_db(state.config.db_path.clone(), move |conn| {
             db::add_label(conn, &card_id, &title, color.as_deref(), &attachments_dir)
+                .map_err(ApiError::from_db)
         })
         .await
     } else {
         with_write_db(state.config.db_path.clone(), move |conn| {
-            db::remove_label(conn, &card_id, &title, &attachments_dir)
+            db::remove_label(conn, &card_id, &title, &attachments_dir).map_err(ApiError::from_db)
         })
         .await
     };
@@ -1115,11 +1214,13 @@ where
 
 /// Same as [`with_db`] but read-write, for the write routes. The board files are
 /// secured to `0600` right after opening (like `_connect`) and again after the
-/// work, like `_write`'s `_secure_db_files`.
+/// work, like `_write`'s `_secure_db_files`. The work maps its own errors, so a
+/// route that owns its status codes (`/links`) keeps them (`ApiError::from_db`
+/// for everyone else).
 async fn with_write_db<T, F>(path: std::path::PathBuf, work: F) -> Result<T, ApiError>
 where
     T: Send + 'static,
-    F: FnOnce(&rusqlite::Connection) -> Result<T, DbError> + Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<T, ApiError> + Send + 'static,
 {
     tokio::task::spawn_blocking(move || {
         let conn = db::open_rw(&path).map_err(|err| {
@@ -1131,7 +1232,7 @@ where
         // `_connect` secures the files right after opening them (`sqlite.py:437-441`),
         // so a rejected write still leaves a board that arrived 0644 at 0600.
         db::secure_db_files(&path);
-        let out = work(&conn).map_err(ApiError::from_db)?;
+        let out = work(&conn)?;
         db::secure_db_files(&path);
         Ok(out)
     })

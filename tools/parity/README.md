@@ -120,7 +120,10 @@ the SQLite file twice with SQLite's backup API — `python/board.sqlite3` and
 one extra card inserted directly (`write_parity.seed_footer_card`, never through
 `build_fixture`: the read goldens freeze the fixture's three-card shape) whose
 description ends with `<!-- opencode-session:ses_fixture123 -->`, so the edit
-group can prove the session footer survives a real edit on both backends.
+group can prove the session footer survives a real edit on both backends. Each
+clone also gets a second board with one list and one card
+(`write_parity.seed_foreign_card`), so the link group has a real foreign card to
+refuse.
 The real Python handler runs in-process over the Python copy (same runtime
 globals as `capture_goldens`), and `belphegord` starts over the Rust copy on a
 free port with the `check_rust.server_env` whitelist (`PATH`, scrubbed `HOME`,
@@ -129,9 +132,9 @@ One runner serves every endpoint group: each case is sent identically to both
 with `Content-Type: application/json`, the status and normalized JSON body are
 diffed (reusing `check_parity.normalize`/`compare`), and the rows that group
 stores are diffed after **every** case. The Python status must also match the
-tables below — agreeing on a wrong status is not parity. The five groups run in
-a fixed order — comments, moves, creates, edits, labels — because each one
-builds on the rows the previous group left behind.
+tables below — agreeing on a wrong status is not parity. The six groups run in
+a fixed order — comments, moves, creates, edits, labels, links — because each
+one builds on the rows the previous group left behind.
 
 ### Comments (`POST /api/kanban/comments`)
 
@@ -317,12 +320,55 @@ that a label write never touches a card row (add/remove answer with the card).
 The five rejections and the cross-origin probe are no-write cases: all three
 tables must be identical before and after.
 
+### Links (`POST /api/kanban/links`)
+
+| case | body | Python status |
+|------|------|---------------|
+| `add_blocker` | `{"card_id": <third fixture card>, "blocker_id": <first fixture card>, "action": "add"}` | 200 |
+| `remove_blocker` | the same pair with `"action": "remove"` | 200 |
+| `self_link` | `{"card_id": <third card>, "blocker_id": <third card>, "action": "add"}` | 409 |
+| `cross_board` | `blocker_id` = the seeded foreign card, `action: "add"` | 409 |
+| `add_cycle_first` | the valid add again (A blocks B) | 200 |
+| `cycle_rejected` | `{"card_id": <first card>, "blocker_id": <third card>, "action": "add"}` (B blocks A) | 409 |
+| `link_unknown_card` | `card_id` = `1700000000000000999`, `action: "add"` | 404 |
+| `missing_action` | card and blocker only, no `action` | 400 |
+| `invalid_action` | `"action": "frobnicate"` | 400 |
+| `link_cross_origin` | the valid add with `Origin: http://evil.example` | 403 |
+
+Links run **last**, after the labels, on the third fixture card (the blocked
+side, echoed back) and the first fixture card (the blocker), both final by then.
+`card_id` is always the blocked card and `blocker_id` the blocker. The add
+answers 200 with the refreshed card, so the body diff compares its `blocked_by`
+(`[{id, title, list_name, done}]`) and `blocks` arrays exactly; the label group
+left a per-backend `urgent` label on that card, so the three 200 answers reuse
+`mask_label_ids`. Every id in the group is a fixture row, so the response ids
+stay exact too.
+
+The order inside the group is the contract: the add is removed again, then
+re-added as the first half of the cycle (`cycle_rejected` adds the reverse edge
+and must answer 409 `cycle` without storing it), so the group ends with exactly
+one row. The refusals are Python's own shapes: a self link and a cross-board
+pair are `409 self link` / `409 cross board`, an unknown card is the
+service's `404 unknown card`, and a missing or unknown `action` is the route's
+flat `400 invalid request` — the only link error that never names the problem.
+The seeded foreign board/card is the sole card outside the fixture board, so
+`cross_board` is a real 409 and not a second unknown-card case.
+
+After every case it diffs the whole `card_links` table and prints it as
+`card_links_rows`: count plus every `blocker_id`/`blocked_id`/`created_at` row
+ordered by both endpoints, with only `created_at` masked as `<timestamp>` — both
+card ids are exact, because a link never mints a card. A reversed edge, a
+missing edge or an extra row is a DIFF, not just a wrong answer. The six
+refusals and the cross-origin probe are the no-write cases: the table must be
+identical before and after each one.
+
 Exit codes: 0 clean, 1 any diff, 2 setup failure (no cargo, no binary, server
 not ready within 10 s). Servers and the temp tree are always torn down.
 The Rust endpoints are written by separate changes; while a route is missing the
-harness reports `404` diffs for that group by design, and a missing label route
+harness reports `404` diffs for that group by design: a missing label route
 leaves `labels_rows`/`card_labels_rows` diffed while `label_cards_rows` still
-passes (nothing was written). The malformed-JSON case
+passes (nothing was written), and a missing link route leaves its ten cases plus
+`card_links_rows` diffed. The malformed-JSON case
 compares the parser's error text as answered, so a `serde_json` wording
 different from Python's `json` wording is a real DIFF (only ids and timestamps
 are masked, never messages); `rust/README.md` lists the malformed families whose
