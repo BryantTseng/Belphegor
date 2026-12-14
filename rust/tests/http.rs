@@ -1865,6 +1865,58 @@ async fn edit_card_post_matches_python_errors_and_writes_nothing() {
 }
 
 #[tokio::test]
+async fn edit_card_post_treats_python_whitespace_like_python() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let before = (edited_card_row(&db, first), cards_count(&db));
+
+    // U+001C is whitespace to Python's `str.strip()`/`str.isspace()`, not to
+    // `char::is_whitespace`: an all-separator title/card_id is blank, not text.
+    for (body, message) in [
+        (
+            format!(r#"{{"card_id":"{first}","title":"\u001c"}}"#),
+            "card title cannot be empty",
+        ),
+        (
+            r#"{"card_id":"\u001c","title":"x"}"#.to_string(),
+            "card_id is required",
+        ),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/edit", &body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body {body:?}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!(r#"{{"error": "{message}"}}"#),
+            "body {body:?}"
+        );
+    }
+    assert_eq!(
+        (edited_card_row(&db, first), cards_count(&db)),
+        before,
+        "rejected requests must not write"
+    );
+
+    // `_strip_session_tags` rstrips it too (`sqlite.py:224-225`).
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/edit",
+        &format!(r#"{{"card_id":"{first}","description":"body\u001c"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(edited_card_row(&db, first).1, "body");
+}
+
+#[tokio::test]
 async fn edit_card_post_secures_the_board_files() {
     let dir = tempfile::tempdir().unwrap();
     let db = seed_db(dir.path());

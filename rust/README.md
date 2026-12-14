@@ -35,11 +35,11 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
   `invalid card_id` (`[A-Za-z0-9_-]{1,128}`) → `card title cannot be empty` →
   `description is too long` (over 20000 code points) → `card … not found`. One `BEGIN IMMEDIATE`
   updates only the given columns plus `updated_at` (the `…Z` seconds format), then the detail card
-  is re-read from the same transaction; an unknown card rolls the write back. The title is
-  stripped; the description is stored verbatim apart from Python's `_strip_session_tags` rstrip,
-  and a session footer already on the row is re-attached exactly as written (a new description of
-  `""` leaves just the footer), while a session tag sent in the new text is dropped. Same
-  `403`/`404`/`400` gates and `0600` handoff as the other writes.
+  is re-read after `COMMIT` on the same connection (outside the transaction); an unknown card rolls
+  the write back. The title is stripped; the description is stored verbatim apart from Python's
+  `_strip_session_tags` rstrip, and a session footer already on the row is re-attached exactly as
+  written (a new description of `""` leaves just the footer), while a session tag sent in the new
+  text is dropped. Same `403`/`404`/`400` gates and `0600` handoff as the other writes.
 - `POST /api/kanban/cards` → `200 {"ok": true, "card": <detail card>}` (`server.py:1133-1148`,
   `kanban.py:508-545`, `sqlite.py:2203-2249` + `add_label` `1246-1291`): the response card is the
   re-read detail card (the `GET /api/kanban/card` shape, `active`/`last_run_status` `null`), so
@@ -70,7 +70,7 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 20 unit + 36 HTTP contract tests (56)
+cargo test                               # 21 unit + 37 HTTP contract tests (58)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -184,3 +184,9 @@ move routes open read-write.
 - **Per-request connection:** every read request opens a read-only connection, which creates `-wal`/`-shm`
   sidecars next to the DB. It fails on an unwritable board directory, and a WAL that needs recovery
   requires a writer (Python's provider holds one). Fix before shadow mode.
+- **Whitespace on the read path:** Python's `str.strip()`/`str.rstrip()` also trims U+001C–U+001F
+  (`str.isspace()` takes them, `char::is_whitespace` does not). The write path goes through
+  `db::py_strip`/`db::py_rstrip` (`is_py_space`) for every title, description and `card_id` strip
+  and rstrip, so those match Python; trims that only shape a read still use Rust's `trim()`
+  (`list_name` in the board snapshot, a comment's `body_text`, the Markdown subset), which keeps a
+  separator control at the edge as text.

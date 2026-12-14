@@ -116,10 +116,14 @@ both backends: HTTP answer **and** stored rows.
 `rust/target/debug/belphegord`; `--verbose` streams the server's output).
 It seeds the fixture from `capture_goldens.build_fixture`, closes it, and clones
 the SQLite file twice with SQLite's backup API — `python/board.sqlite3` and
-`rust/board.sqlite3` — never a raw file copy of a live DB. The real Python
-handler runs in-process over the Python copy (same runtime globals as
-`capture_goldens`), and `belphegord` starts over the Rust copy on a free port
-with the `check_rust.server_env` whitelist (`PATH`, scrubbed `HOME`,
+`rust/board.sqlite3` — never a raw file copy of a live DB. Each clone then gets
+one extra card inserted directly (`write_parity.seed_footer_card`, never through
+`build_fixture`: the read goldens freeze the fixture's three-card shape) whose
+description ends with `<!-- opencode-session:ses_fixture123 -->`, so the edit
+group can prove the session footer survives a real edit on both backends.
+The real Python handler runs in-process over the Python copy (same runtime
+globals as `capture_goldens`), and `belphegord` starts over the Rust copy on a
+free port with the `check_rust.server_env` whitelist (`PATH`, scrubbed `HOME`,
 `BELPHEGOR_BOARD_DB`, missing `BELPHEGOR_CONFIG_FILE`).
 One runner serves every endpoint group: each case is sent identically to both
 with `Content-Type: application/json`, the status and normalized JSON body are
@@ -211,6 +215,7 @@ before and after.
 | `edit_title` | `{"card_id": <third fixture card>, "title": "Edited title"}` | 200 |
 | `edit_description` | `{"card_id": <third fixture card>, "description": "hello **edited**"}` | 200 |
 | `edit_both` | title `"Both fields"` and description `"both **fields**"` | 200 |
+| `edit_footer_preserved` | `{"card_id": <footer card>, "description": "new body"}` | 200 |
 | `edit_no_fields` | `{"card_id": <third fixture card>}` | 400 |
 | `edit_title_not_a_string` | `"title": 12` | 400 |
 | `edit_description_too_long` | `"description": "<20001 x>"` | 400 |
@@ -218,10 +223,12 @@ before and after.
 | `edit_cross_origin` | a valid edit with `Origin: http://evil.example` | 403 |
 
 Edits run **last**, after the creates, on the third fixture card (in Doing at
-position `65536`, untouched by the move group) — that card is the one the
-harness never moves, because a move into an action column enqueues a run whose
-entry would then show up in the edit response's `runs`. Every other row is
-already final, so only this card's title/description may change. An omitted
+position `65536`, untouched by the move group) and on the extra footer card
+(also in Doing, position `80000`, seeded into both clones after the clone) — the
+third card is the one the harness never moves, because a move into an action
+column enqueues a run whose entry would then show up in the edit response's
+`runs`. Every other row is already final, so only those two cards'
+title/description may change. An omitted
 field is absent from the body, never `null`: `edit_title` pins that the
 description survives and `edit_description` that the title (now
 `"Edited title"`) does.
@@ -231,6 +238,22 @@ never `str(12)`. The length limit lives in the service
 is a 400 `description is too long`. No title/description at all is a 400
 `title or description is required`, and an unknown card is a 400
 `card 1700000000000000999 not found` (the provider's `ValueError`, not a 404).
+
+`edit_footer_preserved` is the cross-implementation footer proof: the seeded
+card's stored description keeps `"new body\n\n<!-- opencode-session:ses_fixture123 -->"`,
+its 200 response's `runs` still carries the `session`/`attached` entry (the
+body is normalized, so the session id compares as `<id>`; the exact id is
+asserted on the stored rows), and `footer_rows` compares the description in
+both DBs byte for byte — a backend that drops or rewrites the footer is a
+`DIFF footer_rows`, while the masked `edited_cards` diff already catches any
+footer drift as a description change.
+
+`updated_at` is masked everywhere else, so the edit group reads it raw: for the
+first edit of a card (`edit_title`, `edit_footer_preserved`) `bumps` asserts the
+stamp actually left the fixture value on **both** sides and that every other
+card kept theirs. Consecutive edits inside one second legitimately share the
+second-precision stamp, which is why only the first edit of each card is
+checked.
 
 After every case it diffs the whole `cards` table exactly like the create group
 (`edited_cards`, ordered by list/position/title, `id`, `created_at` and

@@ -13,6 +13,7 @@ import io
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -555,7 +556,7 @@ class TestWriteCreateCases(unittest.TestCase):
 
 
 class TestWriteEditCases(unittest.TestCase):
-    def test_cases_are_the_eight_edit_requests(self):
+    def test_cases_are_the_nine_edit_requests(self):
         cases = write_parity.edit_cases(WRITE_CARD3)
         self.assertEqual(
             [case["name"] for case in cases],
@@ -563,6 +564,7 @@ class TestWriteEditCases(unittest.TestCase):
                 "edit_title",
                 "edit_description",
                 "edit_both",
+                "edit_footer_preserved",
                 "edit_no_fields",
                 "edit_title_not_a_string",
                 "edit_description_too_long",
@@ -573,7 +575,7 @@ class TestWriteEditCases(unittest.TestCase):
         self.assertEqual({case["path"] for case in cases}, {"/api/kanban/edit"})
         self.assertEqual(
             [case["expect"] for case in cases],
-            [200, 200, 200, 400, 400, 400, 400, 403],
+            [200, 200, 200, 200, 400, 400, 400, 400, 403],
         )
         self.assertEqual(
             json.loads(cases[0]["body"]),
@@ -590,20 +592,36 @@ class TestWriteEditCases(unittest.TestCase):
                 "description": "both **fields**",
             },
         )
-        self.assertEqual(json.loads(cases[3]["body"]), {"card_id": WRITE_CARD3})
-        self.assertEqual(cases[3]["error"], write_parity.EDIT_FIELDS_ERROR)
-        # A number is rejected, never coerced with str().
-        self.assertEqual(json.loads(cases[4]["body"])["title"], 12)
-        self.assertEqual(cases[4]["error"], write_parity.TITLE_TYPE_ERROR)
+        # The footer card is the extra row the harness seeds into both clones.
+        footer = cases[3]
         self.assertEqual(
-            len(json.loads(cases[5]["body"])["description"]),
+            json.loads(footer["body"]),
+            {"card_id": write_parity.FOOTER_CARD, "description": "new body"},
+        )
+        self.assertIs(footer["verify"], write_parity.footer_session_entry)
+        self.assertEqual(json.loads(cases[4]["body"]), {"card_id": WRITE_CARD3})
+        self.assertEqual(cases[4]["error"], write_parity.EDIT_FIELDS_ERROR)
+        # A number is rejected, never coerced with str().
+        self.assertEqual(json.loads(cases[5]["body"])["title"], 12)
+        self.assertEqual(cases[5]["error"], write_parity.TITLE_TYPE_ERROR)
+        self.assertEqual(
+            len(json.loads(cases[6]["body"])["description"]),
             write_parity.DESCRIPTION_LIMIT + 1,
         )
-        self.assertEqual(cases[5]["error"], write_parity.DESCRIPTION_ERROR)
+        self.assertEqual(cases[6]["error"], write_parity.DESCRIPTION_ERROR)
         self.assertEqual(
-            json.loads(cases[6]["body"])["card_id"], write_parity.UNKNOWN_CARD
+            json.loads(cases[7]["body"])["card_id"], write_parity.UNKNOWN_CARD
         )
-        self.assertEqual(cases[6]["error"], write_parity.UNKNOWN_CARD_ERROR)
+        self.assertEqual(cases[7]["error"], write_parity.UNKNOWN_CARD_ERROR)
+
+    def test_only_the_first_edit_of_a_card_asserts_its_timestamp_bump(self):
+        cases = write_parity.edit_cases(WRITE_CARD3)
+        self.assertEqual(
+            [case["name"] for case in cases if case.get("bumps")],
+            ["edit_title", "edit_footer_preserved"],
+        )
+        self.assertEqual(cases[0]["bumps"], [WRITE_CARD3])
+        self.assertEqual(cases[3]["bumps"], [write_parity.FOOTER_CARD])
 
     def test_every_rejection_must_not_write(self):
         cases = write_parity.edit_cases(WRITE_CARD3)
@@ -622,6 +640,115 @@ class TestWriteEditCases(unittest.TestCase):
         self.assertFalse(any(case.get("mask") for case in cases))
         self.assertEqual(cases[-1]["origin"], "http://evil.example")
         self.assertEqual(json.loads(cases[-1]["body"])["title"], "Cross origin")
+
+
+class TestWriteEditRowChecks(unittest.TestCase):
+    """The raw-row checks the masked diff cannot see: the footer and the bump."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        fixture = capture_goldens.build_fixture(root / "fixture")
+        self.board_id = fixture["board_id"]
+        columns = fixture["board"].board_snapshot(self.board_id)["columns"]
+        self.doing = {column["name"]: column["id"] for column in columns}["Doing"]
+        fixture["board"].close()
+        source = root / "fixture" / "board.sqlite3"
+        self.left = root / "python" / "board.sqlite3"
+        self.right = root / "rust" / "board.sqlite3"
+        write_parity.clone_db(source, self.left)
+        write_parity.clone_db(source, self.right)
+
+    def _seed(self):
+        write_parity.seed_footer_card(self.left, self.board_id, self.doing)
+        write_parity.seed_footer_card(self.right, self.board_id, self.doing)
+
+    def _set_description(self, db: Path, description: str) -> None:
+        conn = sqlite3.connect(str(db))
+        try:
+            conn.execute(
+                "UPDATE cards SET description = ? WHERE id = ?",
+                (description, write_parity.FOOTER_CARD),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_the_footer_card_is_seeded_into_both_clones(self):
+        self._seed()
+        seeded = f"refer to the plan\n\n{write_parity.FOOTER_TAG}"
+        for db in (self.left, self.right):
+            self.assertEqual(
+                write_parity.read_description(db, write_parity.FOOTER_CARD), seeded
+            )
+            self.assertEqual(
+                write_parity.read_updated_at(db)[write_parity.FOOTER_CARD],
+                capture_goldens.FIXED_NOW,
+            )
+        # Not edited yet, so the post-edit expectation is not met.
+        self.assertTrue(write_parity.footer_rows(self.left, self.right))
+
+    def test_footer_rows_compares_the_stored_footer_on_both_sides(self):
+        self._seed()
+        for db in (self.left, self.right):
+            self._set_description(
+                db, f"{write_parity.FOOTER_BODY}\n\n{write_parity.FOOTER_TAG}"
+            )
+        self.assertEqual(write_parity.footer_rows(self.left, self.right), [])
+        # A dropped footer on one side is exactly the diff the case exists for.
+        self._set_description(self.right, write_parity.FOOTER_BODY)
+        diffs = write_parity.footer_rows(self.left, self.right)
+        self.assertEqual(len(diffs), 1, diffs)
+        self.assertIn("rust description", diffs[0])
+
+    def test_the_footer_edit_response_must_name_the_session(self):
+        body = {
+            "ok": True,
+            "card": {"description": write_parity.FOOTER_BODY},
+            "runs": [
+                {
+                    "session_id": check_parity.ID_MASK,
+                    "kind": "session",
+                    "status": "attached",
+                    "active": False,
+                }
+            ],
+            "workspace": None,
+        }
+        self.assertEqual(write_parity.footer_session_entry({"body": body}), [])
+        for mutated, needle in (
+            ({"runs": []}, "$.runs"),
+            ({"card": {"description": "refer to the plan"}}, "$.card.description"),
+        ):
+            with self.subTest(mutated=mutated):
+                diffs = write_parity.footer_session_entry(
+                    {"body": {**body, **mutated}}
+                )
+                self.assertTrue(diffs)
+                self.assertIn(needle, diffs[0])
+
+
+class TestWriteEditTimestampBumps(unittest.TestCase):
+    def test_a_missing_bump_is_a_diff_for_both_sides(self):
+        was = {WRITE_CARD: "2026-01-01T00:00:00Z", WRITE_CARD2: "2026-01-01T00:00:00Z"}
+        diffs = write_parity.diff_bumps((was, was), (was, was), [WRITE_CARD])
+        self.assertEqual(len(diffs), 2, diffs)
+        self.assertTrue(diffs[0].startswith("python "), diffs)
+        self.assertTrue(diffs[1].startswith("rust "), diffs)
+        self.assertIn("updated_at was not bumped", diffs[0])
+
+    def test_a_bumped_card_and_untouched_siblings_are_ok(self):
+        was = {WRITE_CARD: "2026-01-01T00:00:00Z", WRITE_CARD2: "2026-01-01T00:00:00Z"}
+        now = {WRITE_CARD: "2026-12-14T10:00:00Z", WRITE_CARD2: "2026-01-01T00:00:00Z"}
+        self.assertEqual(write_parity.diff_bumps((was, was), (now, now), [WRITE_CARD]), [])
+
+    def test_a_sibling_that_changes_is_a_diff(self):
+        was = {WRITE_CARD: "2026-01-01T00:00:00Z", WRITE_CARD2: "2026-01-01T00:00:00Z"}
+        now = {WRITE_CARD: "2026-12-14T10:00:00Z", WRITE_CARD2: "2026-12-14T10:00:00Z"}
+        diffs = write_parity.diff_bumps((was, was), (now, now), [WRITE_CARD])
+        self.assertEqual(len(diffs), 2, diffs)
+        self.assertIn("updated_at changed", diffs[0])
 
 
 class TestWriteCreateMasking(unittest.TestCase):
@@ -1038,6 +1165,22 @@ class TestWriteParityStoredRows(unittest.TestCase):
         self.assertEqual(failed, 0, output.getvalue())
         self.assertIn("OK valid_comment", output.getvalue())
 
+    def test_a_case_that_does_not_bump_updated_at_is_a_diff(self):
+        case = write_parity.edit_cases(WRITE_CARD3)[0]
+        responses = {("", case["body"]): (case["expect"], b'{"ok": true}')}
+        stamps = {WRITE_CARD3: "2026-01-01T00:00:00Z"}
+        output = io.StringIO()
+        failed = write_parity.check_cases(
+            [case],
+            self._serve(responses),
+            self._serve(responses),
+            stream=output,
+            timestamps=lambda: (stamps, stamps),
+        )
+        self.assertEqual(failed, 1, output.getvalue())
+        self.assertIn(f"python {WRITE_CARD3} updated_at was not bumped", output.getvalue())
+        self.assertIn(f"rust {WRITE_CARD3} updated_at was not bumped", output.getvalue())
+
     def test_every_tracked_table_is_diffed(self):
         case = write_parity.request_cases(WRITE_CARD)[0]
         responses = {("", case["body"]): (200, b'{"ok": true, "result": true}')}
@@ -1073,6 +1216,7 @@ class TestWriteParityPythonSide(unittest.TestCase):
             fixture["board"].close()
             python_db = root / "python" / "board.sqlite3"
             write_parity.clone_db(root / "fixture" / "board.sqlite3", python_db)
+            write_parity.seed_footer_card(python_db, board_id, doing)
             with write_parity.PythonServer(
                 python_db, root / "python" / "attachments", root / "python"
             ) as server:
@@ -1116,8 +1260,22 @@ class TestWriteParityPythonSide(unittest.TestCase):
                             self.assertEqual(
                                 set(response["body"]), {"ok", "card", "runs", "workspace"}
                             )
-                            self.assertEqual(response["body"]["runs"], [])
                             self.assertIsNone(response["body"]["workspace"])
+                            if case["name"] == "edit_footer_preserved":
+                                # Normalized, so the footer's own id is masked.
+                                self.assertEqual(
+                                    response["body"]["runs"],
+                                    [
+                                        {
+                                            "session_id": check_parity.ID_MASK,
+                                            "kind": "session",
+                                            "status": "attached",
+                                            "active": False,
+                                        }
+                                    ],
+                                )
+                            else:
+                                self.assertEqual(response["body"]["runs"], [])
                             card = response["body"]["card"]
                             expected = {
                                 "edit_title": (
@@ -1135,6 +1293,11 @@ class TestWriteParityPythonSide(unittest.TestCase):
                                     "both **fields**",
                                     "<p>both <strong>fields</strong></p>",
                                 ),
+                                "edit_footer_preserved": (
+                                    "Session card",
+                                    "new body",
+                                    "<p>new body</p>",
+                                ),
                             }[case["name"]]
                             self.assertEqual(
                                 (card["title"], card["description"], card["body_html"]),
@@ -1144,6 +1307,14 @@ class TestWriteParityPythonSide(unittest.TestCase):
             cards_total, cards = write_parity.read_cards(python_db)
             created_total, created = write_parity.read_created_cards(python_db)
             label_total, card_labels = write_parity.read_card_labels(python_db)
+            # The footer edit re-attached the seeded footer and bumped the stamp.
+            footer_description = write_parity.read_description(
+                python_db, write_parity.FOOTER_CARD
+            )
+            footer_stamp = write_parity.read_updated_at(python_db)[
+                write_parity.FOOTER_CARD
+            ]
+            edited_stamp = write_parity.read_updated_at(python_db)[edit_card]
         self.assertEqual(total, 3)  # two fixture comments plus the "hello" one
         self.assertEqual([row["body_text"] for row in rows], [
             "a human note",
@@ -1151,17 +1322,18 @@ class TestWriteParityPythonSide(unittest.TestCase):
             "hello",
         ])
         self.assertEqual(rows[-1]["author_kind"], "human")
-        self.assertEqual(cards_total, 6)  # three fixture cards plus three creates
+        self.assertEqual(cards_total, 7)  # three fixture cards, the footer, three creates
         moved = {row["id"]: (row["list_id"], row["position"]) for row in cards}
         self.assertEqual(moved[card_id], (doing, 1.5))
         # No position: Python's 65536 default, and the cross-origin 7.0 never land.
         self.assertEqual(moved[other_card], (doing, 65536.0))
         self.assertEqual(moved[fixture["card_ids"][2]], (doing, 65536.0))
+        self.assertEqual(moved[write_parity.FOOTER_CARD], (doing, 80000.0))
         self.assertEqual(created_total, cards_total)
         created_by_title = {row["title"]: row for row in created}
         self.assertEqual(
             set(created_by_title) - {"First card", "Second card", "Both fields"},
-            {"Labeled card", "Minimal card", "Unknown label"},
+            {"Labeled card", "Minimal card", "Unknown label", "Session card"},
         )
         # The edit group renamed the third fixture card in place: still in Doing
         # at its fixture position, with the new title/description.
@@ -1195,6 +1367,12 @@ class TestWriteParityPythonSide(unittest.TestCase):
         for row in card_labels:
             self.assertEqual(row["card_id"], check_parity.ID_MASK)
             self.assertEqual(row["label_id"], check_parity.ID_MASK)
+        self.assertEqual(
+            footer_description,
+            f"{write_parity.FOOTER_BODY}\n\n{write_parity.FOOTER_TAG}",
+        )
+        for stamp in (footer_stamp, edited_stamp):
+            self.assertNotEqual(stamp, capture_goldens.FIXED_NOW)
 
 
 class TestWriteParitySetup(unittest.TestCase):

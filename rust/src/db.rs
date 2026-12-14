@@ -219,7 +219,7 @@ fn update_card(
 ) -> Result<(), DbError> {
     let name = match title {
         Some(title) => {
-            let name = title.trim();
+            let name = py_strip(title);
             if name.is_empty() {
                 return Err(DbError::Value("card title cannot be empty".to_string()));
             }
@@ -927,7 +927,7 @@ fn card_core(
 fn split_session(raw: &str) -> (String, Option<String>) {
     match parse_session_footer(raw) {
         Some((description, session_id)) => (description, Some(session_id)),
-        None => (raw.trim().to_string(), None),
+        None => (py_strip(raw).to_string(), None),
     }
 }
 
@@ -939,17 +939,17 @@ fn parse_session_footer(raw: &str) -> Option<(String, String)> {
 /// The trailing footer of `SESSION_TAG_RE` (`sqlite.py:86-88`) as
 /// `(description before it, the tag text, its session id)`.
 fn trailing_session_tag(raw: &str) -> Option<(String, String, String)> {
-    let trimmed = raw.trim_end();
+    let trimmed = py_rstrip(raw);
     let body = trimmed.strip_suffix("-->")?;
     let start = body.rfind("<!--")?;
-    let inner = body[start + 4..].trim();
+    let inner = py_strip(&body[start + 4..]);
     let (provider, session) = inner.split_once("-session:")?;
     let provider_ok = provider.len() <= 32
         && provider.starts_with(|c: char| c.is_ascii_alphabetic())
         && provider
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    let session = session.trim();
+    let session = py_strip(session);
     let session_ok = !session.is_empty()
         && session
             .chars()
@@ -958,7 +958,7 @@ fn trailing_session_tag(raw: &str) -> Option<(String, String, String)> {
         return None;
     }
     Some((
-        raw[..start].trim_end().to_string(),
+        py_rstrip(&raw[..start]).to_string(),
         raw[start..trimmed.len()].to_string(),
         session.to_string(),
     ))
@@ -980,7 +980,7 @@ fn strip_session_tags(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.trim_end().to_string()
+    py_rstrip(&out).to_string()
 }
 
 /// Match length of `SESSION_TAG_ANYWHERE_RE` (`sqlite.py:89-91`) at `raw`:
@@ -1032,6 +1032,17 @@ fn session_tag_at(raw: &str) -> Option<usize> {
 /// controls `char::is_whitespace` leaves out.
 fn is_py_space(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, '\u{1c}'..='\u{1f}')
+}
+
+/// `str.strip()`: Python's `str.isspace()` takes U+001C–U+001F as whitespace,
+/// `char::is_whitespace` keeps them as text.
+pub(crate) fn py_strip(text: &str) -> &str {
+    text.trim_matches(is_py_space)
+}
+
+/// `str.rstrip()`, for the description rstrip (`sqlite.py:224-225,2306-2313`).
+pub(crate) fn py_rstrip(text: &str) -> &str {
+    text.trim_end_matches(is_py_space)
 }
 
 /// Byte length of the leading run of `text` whose chars `allowed` accepts.
@@ -1203,6 +1214,22 @@ mod tests {
             ))
         );
         assert_eq!(trailing_session_tag("body <!--x-session:ses--> tail"), None);
+    }
+
+    #[test]
+    fn python_strip_treats_the_separator_controls_as_whitespace() {
+        // `str.isspace()` takes U+001C–U+001F; `char::is_whitespace` does not.
+        for sep in ['\u{1c}', '\u{1d}', '\u{1e}', '\u{1f}'] {
+            assert_eq!(py_strip(&format!("{sep}body{sep}")), "body", "{sep:?}");
+            assert_eq!(py_rstrip(&format!("body{sep}")), "body", "{sep:?}");
+        }
+        // Not whitespace to Python either, so it stays part of the text.
+        assert_eq!(py_strip("\u{1b}body"), "\u{1b}body");
+        assert_eq!(strip_session_tags("body\u{1c}"), "body");
+        assert_eq!(
+            split_session("body\u{1c}\n\n<!--x-session:ses_1-->\u{1c}"),
+            ("body".to_string(), Some("ses_1".to_string()))
+        );
     }
 
     #[test]

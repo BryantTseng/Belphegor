@@ -488,7 +488,7 @@ fn normalize_labels(labels: &[Value]) -> Vec<(String, String)> {
             }
             other => (py_str(Some(other)), DEFAULT_COLOR.to_string()),
         };
-        let title = title.trim().to_string();
+        let title = db::py_strip(&title).to_string();
         if !title.is_empty() {
             out.push((title, color));
         }
@@ -631,7 +631,7 @@ async fn edit_card(State(state): State<AppState>, request: Request) -> Response 
     }
     let title = match title {
         Some(title) => {
-            let name = title.trim();
+            let name = db::py_strip(title);
             if name.is_empty() {
                 return ApiError::bad_request("card title cannot be empty").into_response();
             }
@@ -838,7 +838,7 @@ fn python_position(text: &str, line: usize, column: usize, at_end: bool) -> (usi
 /// first, then `str()`, so numbers and `true` arrive as text and every falsy value
 /// (missing, `null`, `false`, `0`, `""`, `[]`, `{}`) as `""`.
 fn py_text(value: Option<&Value>) -> String {
-    py_str(value).trim().to_string()
+    db::py_strip(&py_str(value)).to_string()
 }
 
 /// `str(value or "")` without the strip, for fields Python keeps verbatim
