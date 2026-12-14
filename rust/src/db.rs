@@ -34,6 +34,8 @@ const INLINE_IMAGES: [&str; 5] = [
 pub enum DbError {
     /// Python's `ValueError` branch: 400 with the message.
     Value(String),
+    /// Python's `KeyError` branch: 404 with `str(exc)`, the repr of the message.
+    Key(String),
     Db(rusqlite::Error),
 }
 
@@ -202,7 +204,7 @@ pub fn edit_card(
     match update_card(conn, card_id, title, description) {
         Ok(()) => {
             conn.execute_batch("COMMIT")?;
-            Ok(card(conn, card_id, attachments_dir)?)
+            card(conn, card_id, attachments_dir)
         }
         Err(err) => {
             let _ = conn.execute_batch("ROLLBACK");
@@ -400,6 +402,357 @@ fn attach_labels(
         )?;
     }
     Ok(())
+}
+
+/// The provider's `4f7cff` default when an attach carries no color
+/// (`kanban.py:704`).
+const DEFAULT_LABEL_COLOR: &str = "4f7cff";
+const BRIDGE_LABEL_ERROR: &str = "bridge-managed labels cannot be edited from the board";
+
+/// `_BRIDGE_LABEL_RE` (`kanban.py:682-684`): run metadata and audit state the
+/// bridge owns, so the board may neither attach, detach, rename nor delete them.
+fn is_bridge_label(title: &str) -> bool {
+    // shortcut: `re.IGNORECASE` also folds a few exotic Unicode letters that
+    // `str.lower` leaves alone (`ſession:`), so those spellings are not caught.
+    // Upgrade only if a board ships such a title.
+    let lowered = title.to_lowercase();
+    lowered.starts_with("model:")
+        || lowered.starts_with("session:")
+        || lowered.starts_with("access:")
+        || lowered.starts_with("audit:")
+        || lowered == "audited"
+        || lowered == "audit-request"
+}
+
+/// `_label_title` (`kanban.py:687-693`): stripped, non-empty, at most 128 code
+/// points. The bridge-name rules are separate, like Python's.
+fn label_title(raw: &str) -> Result<String, DbError> {
+    let title = py_strip(raw);
+    if title.is_empty() {
+        return Err(DbError::Value("label title is required".to_string()));
+    }
+    if title.chars().count() > 128 {
+        return Err(DbError::Value("label title is too long".to_string()));
+    }
+    Ok(title.to_string())
+}
+
+/// The attach/detach guard (`kanban.py:702,719`): only the bridge's own names.
+fn guard_bridge_label(title: &str) -> Result<(), DbError> {
+    if is_bridge_label(title) {
+        return Err(DbError::Value(BRIDGE_LABEL_ERROR.to_string()));
+    }
+    Ok(())
+}
+
+/// `_guard_label_title` (`kanban.py:782-791`): renaming or deleting a board
+/// label may not touch a bridge-managed name, a `repo:` label, or the trigger.
+fn guard_label_title(title: &str, trigger_label: &str) -> Result<(), DbError> {
+    let current = py_strip(title);
+    let lowered = current.to_lowercase();
+    if is_bridge_label(current)
+        || lowered.starts_with("repo:")
+        || lowered == py_strip(trigger_label).to_lowercase()
+    {
+        return Err(DbError::Value(BRIDGE_LABEL_ERROR.to_string()));
+    }
+    Ok(())
+}
+
+/// `_label_color` (`kanban.py:772-779`): an optional `#` and 3, 4, 6 or 8 hex
+/// digits, or empty to clear the color; the stripped text is stored verbatim.
+fn label_color(raw: &str) -> Result<String, DbError> {
+    let color = py_strip(raw);
+    let digits = color.strip_prefix('#').unwrap_or(color);
+    if color.is_empty() {
+        return Ok(String::new());
+    }
+    if !matches!(digits.len(), 3 | 4 | 6 | 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(DbError::Value("invalid label color".to_string()));
+    }
+    Ok(color.to_string())
+}
+
+/// `kanban.add_label` (`kanban.py:696-710`) and the provider's `add_label`
+/// (`sqlite.py:1246-1291`) inside `_write`'s `BEGIN IMMEDIATE` / `COMMIT`.
+///
+/// Only a newly created label and the `card_labels` link get a fresh
+/// `created_at`: an attached existing label and the card's own timestamps are
+/// untouched. Adding the trigger label is what makes Python enqueue a run
+/// (`kanban.py:706-708`); the job queue stays in the Python runner.
+pub fn add_label(
+    conn: &Connection,
+    card_id: &str,
+    title: &str,
+    color: Option<&str>,
+    attachments_dir: &Path,
+) -> Result<CardDetail, DbError> {
+    if !crate::api::valid_card_id(card_id) {
+        return Err(DbError::Value("invalid card_id".to_string()));
+    }
+    let label_title = label_title(title)?;
+    guard_bridge_label(&label_title)?;
+    // `str(color or "").strip() or "4f7cff"` (`kanban.py:704`): attaching does
+    // not validate the board color format.
+    let color = py_strip(color.unwrap_or(""));
+    let label_color = if color.is_empty() {
+        DEFAULT_LABEL_COLOR
+    } else {
+        color
+    };
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match attach_card_label(conn, card_id, &label_title, label_color) {
+        Ok(()) => conn.execute_batch("COMMIT")?,
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(err);
+        }
+    }
+    card(conn, card_id, attachments_dir)
+}
+
+/// The `_ensure_card` + `add_label` body of [`add_label`] (`sqlite.py:633-637`).
+fn attach_card_label(
+    conn: &Connection,
+    card_id: &str,
+    title: &str,
+    color: &str,
+) -> Result<(), DbError> {
+    let board_id: Option<String> = conn
+        .query_row(
+            "SELECT c.board_id FROM cards c JOIN boards b ON b.id = c.board_id \
+             JOIN lists l ON l.id = c.list_id WHERE c.id = ?1",
+            [card_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(board_id) = board_id else {
+        return Err(DbError::Value(format!("card {card_id} not found")));
+    };
+    attach_labels(
+        conn,
+        &board_id,
+        card_id,
+        &[(title.to_string(), color.to_string())],
+    )
+}
+
+/// `kanban.remove_label` (`kanban.py:713-726`) and the provider's
+/// `remove_labels` (`sqlite.py:1324-1336`) inside `_write`'s transaction: the
+/// case-insensitively matching labels are detached, the board label rows stay,
+/// and no timestamp moves.
+pub fn remove_label(
+    conn: &Connection,
+    card_id: &str,
+    title: &str,
+    attachments_dir: &Path,
+) -> Result<CardDetail, DbError> {
+    if !crate::api::valid_card_id(card_id) {
+        return Err(DbError::Value("invalid card_id".to_string()));
+    }
+    let label_title = label_title(title)?;
+    guard_bridge_label(&label_title)?;
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match detach_card_labels(conn, card_id, &label_title) {
+        Ok(()) => conn.execute_batch("COMMIT")?,
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(err);
+        }
+    }
+    card(conn, card_id, attachments_dir)
+}
+
+fn detach_card_labels(conn: &Connection, card_id: &str, title: &str) -> Result<(), DbError> {
+    // `get_task` (`sqlite.py:971-979`) resolves the card before the detach.
+    let exists = conn
+        .query_row(
+            "SELECT 1 FROM cards c JOIN boards b ON b.id = c.board_id \
+             JOIN lists l ON l.id = c.list_id WHERE c.id = ?1",
+            [card_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if !exists {
+        return Err(DbError::Value(format!("card {card_id} not found")));
+    }
+    let mut stmt = conn.prepare(
+        "SELECT lb.id, lb.title FROM card_labels cl JOIN labels lb ON lb.id = cl.label_id \
+         WHERE cl.card_id = ?1 ORDER BY lb.position, lb.id",
+    )?;
+    let rows = stmt
+        .query_map([card_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    let wanted = title.to_lowercase();
+    for (label_id, label_title) in rows {
+        if py_strip(&label_title).to_lowercase() != wanted {
+            continue;
+        }
+        conn.execute(
+            "DELETE FROM card_labels WHERE card_id = ?1 AND label_id = ?2",
+            rusqlite::params![card_id, label_id],
+        )?;
+    }
+    Ok(())
+}
+
+/// `kanban.edit_label` (`kanban.py:807-826`) and the provider's `edit_label`
+/// (`sqlite.py:1351-1386`) inside `_write`'s transaction.
+///
+/// Order matters: the row is resolved first (404), then the new title/color are
+/// validated, then the bridge guards run, then a rename may not collide with
+/// another label. `updated_at` is bumped on every accepted edit.
+pub fn edit_label(
+    conn: &Connection,
+    label_id: &str,
+    title: Option<&str>,
+    color: Option<&str>,
+    trigger_label: &str,
+) -> Result<Label, DbError> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match update_label(conn, label_id, title, color, trigger_label) {
+        Ok(label) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(label)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(err)
+        }
+    }
+}
+
+fn update_label(
+    conn: &Connection,
+    label_id: &str,
+    title: Option<&str>,
+    color: Option<&str>,
+    trigger_label: &str,
+) -> Result<Label, DbError> {
+    let current: Option<(String, String)> = conn
+        .query_row(
+            "SELECT board_id, title FROM labels WHERE id = ?1",
+            [label_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                ))
+            },
+        )
+        .optional()?;
+    // `kanban.label` (`kanban.py:802-804`) raises the KeyError that becomes 404.
+    let Some((board_id, current_title)) = current else {
+        return Err(DbError::Key(format!("label {label_id} not found")));
+    };
+    let mut fields: Vec<(&str, String)> = Vec::new();
+    if let Some(title) = title {
+        fields.push(("title", label_title(title)?));
+    }
+    if let Some(color) = color {
+        fields.push(("color", label_color(color)?));
+    }
+    if fields.is_empty() {
+        // `kanban.py:818-819`; unreachable through HTTP (`server.py:1200-1201`).
+        return Err(DbError::Value("title or color is required".to_string()));
+    }
+    guard_label_title(&current_title, trigger_label)?;
+    // A rename must not mint a bridge-managed name the bridge would trust later.
+    if let Some((_, new_title)) = fields.iter().find(|(name, _)| *name == "title") {
+        guard_label_title(new_title, trigger_label)?;
+        // Case-only renames are legal; any other collision hits
+        // `idx_labels_board_title`, so it is reported as a clear ValueError.
+        if new_title.to_lowercase() != py_strip(&current_title).to_lowercase() {
+            let clash = conn
+                .query_row(
+                    "SELECT 1 FROM labels WHERE board_id = ?1 AND id != ?2 \
+                     AND lower(trim(title)) = ?3",
+                    rusqlite::params![board_id, label_id, new_title.to_lowercase()],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if clash {
+                return Err(DbError::Value(
+                    "a label with that name already exists".to_string(),
+                ));
+            }
+        }
+    }
+    let assignments = fields
+        .iter()
+        .map(|(name, _)| format!("{name} = ?"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut values: Vec<rusqlite::types::Value> = fields
+        .into_iter()
+        .map(|(_, value)| rusqlite::types::Value::from(value))
+        .collect();
+    values.push(now_iso().into());
+    values.push(label_id.to_string().into());
+    conn.execute(
+        &format!("UPDATE labels SET {assignments}, updated_at = ? WHERE id = ?"),
+        rusqlite::params_from_iter(values),
+    )?;
+    label_row(conn, label_id)
+}
+
+/// `kanban.delete_label` (`kanban.py:829-836`) and the provider's `delete_label`
+/// (`sqlite.py:1388-1399`) inside `_write`'s transaction.
+pub fn delete_label(conn: &Connection, label_id: &str, trigger_label: &str) -> Result<(), DbError> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match delete_label_row(conn, label_id, trigger_label) {
+        Ok(()) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(err)
+        }
+    }
+}
+
+fn delete_label_row(conn: &Connection, label_id: &str, trigger_label: &str) -> Result<(), DbError> {
+    let title: Option<Option<String>> = conn
+        .query_row(
+            "SELECT title FROM labels WHERE id = ?1",
+            [label_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(title) = title else {
+        return Err(DbError::Key(format!("label {label_id} not found")));
+    };
+    guard_label_title(&title.unwrap_or_default(), trigger_label)?;
+    // The schema cascades, but detaching explicitly mirrors the provider.
+    conn.execute("DELETE FROM card_labels WHERE label_id = ?1", [label_id])?;
+    conn.execute("DELETE FROM labels WHERE id = ?1", [label_id])?;
+    Ok(())
+}
+
+/// The provider's `label` row (`sqlite.py:1338-1349`) as the API returns it.
+fn label_row(conn: &Connection, label_id: &str) -> Result<Label, DbError> {
+    conn.query_row(
+        "SELECT id, title, color FROM labels WHERE id = ?1",
+        [label_id],
+        |row| {
+            Ok(Label {
+                id: row.get(0)?,
+                title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                color: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| DbError::Key(format!("label {label_id} not found")))
 }
 
 /// `_new_id` (`sqlite.py:98-116`): a 19-digit monotonic id from `time_ns`.

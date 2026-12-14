@@ -1949,6 +1949,874 @@ async fn edit_card_post_secures_the_board_files() {
     }
 }
 
+/// A label row's own timestamps: only `edit_label` may bump `updated_at`, an
+/// attach or detach never touches the board label (`sqlite.py:1246-1291,1351-1399`).
+fn label_stamps(db: &Path, label_id: &str) -> (String, String) {
+    let conn = Connection::open(db).unwrap();
+    conn.query_row(
+        "SELECT created_at, updated_at FROM labels WHERE id = ?1",
+        [label_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+/// Seed a board-level label the routes did not create (the bridge-managed ones
+/// `add` refuses to attach by hand).
+fn insert_label(db: &Path, id: &str, title: &str, color: &str) {
+    let conn = Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT INTO labels(id, board_id, title, color, position, created_at, updated_at) \
+         VALUES (?1, 'b1', ?2, ?3, 100, ?4, ?4)",
+        rusqlite::params![id, title, color, NOW],
+    )
+    .unwrap();
+}
+
+/// The `AI` seed label id (`seed_db`).
+const AI_LABEL: &str = "1797000000000000010";
+
+#[tokio::test]
+async fn labels_add_creates_reuses_and_attaches_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let second = "1797000000000000002";
+
+    // `add` creates the board label (trimmed title, given color) a `65536` step
+    // past the last one and links it, answering the refreshed card detail.
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        &format!(r##"{{"action":"add","card_id":"{first}","title":"  Bug  ","color":"#00ff00"}}"##),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    // `{"ok": True}` + `kanban.add_label`'s card detail (`server.py:1304-1311`).
+    assert_eq!(
+        keys_in_order(&response),
+        ["ok", "card", "runs", "workspace"]
+    );
+    assert_eq!(response["ok"], true);
+    let labels = response["card"]["labels"].as_array().unwrap();
+    assert_eq!(labels.len(), 1);
+    assert_eq!(keys_in_order(&labels[0]), ["id", "title", "color"]);
+    assert_eq!(labels[0]["title"], "Bug");
+    assert_eq!(labels[0]["color"], "#00ff00");
+    let created_id = labels[0]["id"].as_str().unwrap().to_string();
+    // The response is the same detail body the read route returns.
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={first}")).await;
+    assert_eq!(status, StatusCode::OK);
+    for key in ["card", "runs", "workspace"] {
+        assert_eq!(response[key], detail[key], "{key}");
+    }
+    // Read back both tables.
+    assert_eq!(
+        board_label_rows(&db, "b1"),
+        vec![
+            (
+                AI_LABEL.to_string(),
+                "ai".to_string(),
+                "4f7cff".to_string(),
+                1.0
+            ),
+            (
+                created_id.clone(),
+                "Bug".to_string(),
+                "#00ff00".to_string(),
+                65537.0
+            ),
+        ]
+    );
+    assert_eq!(card_label_ids(&db, first), vec![created_id.clone()]);
+    assert_eq!(card_label_ids(&db, second), vec![AI_LABEL.to_string()]);
+    let (created_at, updated_at) = label_stamps(&db, &created_id);
+    assert_fresh_timestamp(&created_at);
+    assert_fresh_timestamp(&updated_at);
+    // Attaching never touches the card's own timestamps.
+    assert_eq!(edited_card_row(&db, first).2, NOW);
+
+    // Re-adding with different casing/whitespace reuses the label, keeps its
+    // color and ignores the duplicate link (`INSERT OR IGNORE`).
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        &format!(r##"{{"action":"add","card_id":"{first}","title":"  bUg ","color":"#ff0000"}}"##),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(response["card"]["labels"][0]["id"], created_id.as_str());
+    assert_eq!(response["card"]["labels"][0]["color"], "#00ff00");
+    assert_eq!(board_label_rows(&db, "b1").len(), 2);
+    assert_eq!(card_label_ids(&db, first), vec![created_id.clone()]);
+    assert_eq!(label_stamps(&db, &created_id).1, updated_at);
+
+    // Attaching an existing board label keeps the board's color, not the asked one.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        &format!(r#"{{"action":"add","card_id":"{first}","title":"AI","color":"ff0000"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    let titles: Vec<&str> = response["card"]["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|label| label["title"].as_str().unwrap())
+        .collect();
+    // Board position order: the seed label first, the created one second.
+    assert_eq!(titles, ["ai", "Bug"]);
+    assert_eq!(response["card"]["labels"][0]["color"], "4f7cff");
+    let mut expected = vec![AI_LABEL.to_string(), created_id.clone()];
+    expected.sort();
+    assert_eq!(card_label_ids(&db, first), expected);
+    assert_eq!(board_label_rows(&db, "b1").len(), 2);
+    assert_eq!(edited_card_row(&db, first).2, NOW);
+
+    // No color means the provider's `4f7cff` default.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        &format!(r#"{{"action":"add","card_id":"{second}","title":"ops"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(response["card"]["labels"][1]["title"], "ops");
+    assert_eq!(response["card"]["labels"][1]["color"], "4f7cff");
+    let rows = board_label_rows(&db, "b1");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2].1, "ops");
+    assert_eq!(rows[2].2, "4f7cff");
+    assert_eq!(rows[2].3, 131073.0, "MAX(position) + 65536");
+    assert_eq!(edited_card_row(&db, second).2, NOW);
+}
+
+#[tokio::test]
+async fn labels_remove_detaches_case_insensitively_and_keeps_the_board_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let second = "1797000000000000002";
+
+    // The seeded card carries `ai`; detaching matches case- and space-insensitively.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        &format!(r#"{{"action":"remove","card_id":"{second}","title":"  AI "}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        keys_in_order(&response),
+        ["ok", "card", "runs", "workspace"]
+    );
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["card"]["labels"], serde_json::json!([]));
+    // The card's session footer still supplies its run entry.
+    assert_eq!(response["runs"][0]["session_id"], "ses_abc");
+    // The link goes; the board label and every timestamp stay.
+    assert!(card_label_ids(&db, second).is_empty());
+    assert_eq!(
+        board_label_rows(&db, "b1"),
+        vec![(
+            AI_LABEL.to_string(),
+            "ai".to_string(),
+            "4f7cff".to_string(),
+            1.0
+        )]
+    );
+    assert_eq!(
+        label_stamps(&db, AI_LABEL),
+        (NOW.to_string(), NOW.to_string())
+    );
+    assert_eq!(edited_card_row(&db, second).2, NOW);
+
+    // Detaching a label the card does not carry is still a success.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        &format!(r#"{{"action":"remove","card_id":"{second}","title":"gone"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(board_label_rows(&db, "b1").len(), 1);
+    assert!(card_label_ids(&db, second).is_empty());
+}
+
+#[tokio::test]
+async fn labels_edit_updates_the_row_and_bumps_only_its_timestamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    insert_label(&db, "1797000000000000011", "bug", "ff0000");
+    insert_label(&db, "1797000000000000012", "feature", "#112233");
+    let app = app_for(&db);
+
+    // The board's trigger label is bridge-managed: recoloring it is refused
+    // after validation, before any write.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        &format!(r##"{{"action":"edit","label_id":"{AI_LABEL}","color":"#00ff00"}}"##),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "bridge-managed labels cannot be edited from the board"}"#
+    );
+    assert_eq!(
+        label_stamps(&db, AI_LABEL),
+        (NOW.to_string(), NOW.to_string())
+    );
+
+    // Title and color are stripped/validated and stored; `updated_at` bumps.
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        r##"{"action":"edit","label_id":"1797000000000000011","title":"  Defect  ","color":"#ABCDEF"}"##,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    // `{"ok": True, "label": <row>}` (`server.py:1202-1205`).
+    assert_eq!(keys_in_order(&response), ["ok", "label"]);
+    assert_eq!(response["ok"], true);
+    assert_eq!(keys_in_order(&response["label"]), ["id", "title", "color"]);
+    assert_eq!(response["label"]["id"], "1797000000000000011");
+    assert_eq!(response["label"]["title"], "Defect");
+    assert_eq!(response["label"]["color"], "#ABCDEF");
+    let (created_at, updated_at) = label_stamps(&db, "1797000000000000011");
+    assert_eq!(created_at, NOW, "created_at never moves");
+    assert_fresh_timestamp(&updated_at);
+    let rows = board_label_rows(&db, "b1");
+    let edited = rows
+        .iter()
+        .find(|row| row.0 == "1797000000000000011")
+        .unwrap();
+    assert_eq!(
+        (edited.1.as_str(), edited.2.as_str()),
+        ("Defect", "#ABCDEF")
+    );
+    assert_eq!(edited.3, 100.0, "position is untouched");
+    // Editing a board label never touches a card row.
+    assert_eq!(edited_card_row(&db, "1797000000000000001").2, NOW);
+
+    // A case-only rename is legal even though the index is case-insensitive.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        r#"{"action":"edit","label_id":"1797000000000000011","title":"DEFECT"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(response["label"]["title"], "DEFECT");
+    assert_eq!(response["label"]["color"], "#ABCDEF");
+    let renamed_stamp = label_stamps(&db, "1797000000000000011").1;
+    assert_fresh_timestamp(&renamed_stamp);
+
+    // Any other collision is a clear 400 and writes nothing.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        r#"{"action":"edit","label_id":"1797000000000000011","title":" Feature "}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "a label with that name already exists"}"#
+    );
+    assert_eq!(
+        board_label_rows(&db, "b1")
+            .into_iter()
+            .find(|row| row.0 == "1797000000000000011")
+            .unwrap()
+            .1,
+        "DEFECT"
+    );
+    assert_eq!(label_stamps(&db, "1797000000000000011").1, renamed_stamp);
+
+    // An empty color clears it and keeps the label attached to its cards.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        r#"{"action":"edit","label_id":"1797000000000000011","color":""}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(response["label"]["color"], "");
+    assert_eq!(response["label"]["title"], "DEFECT");
+
+    // `action` is stripped and lowercased before it is matched.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        r##"{"action":" EDIT ","label_id":"1797000000000000011","color":"#abc"}"##,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["label"]["color"],
+        "#abc"
+    );
+}
+
+#[tokio::test]
+async fn labels_edit_and_delete_refuse_bridge_managed_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    insert_label(&db, "1797000000000000011", "bug", "ff0000");
+    for (id, title) in [
+        ("1797000000000000012", "audited"),
+        ("1797000000000000013", "audit-request"),
+        ("1797000000000000014", "model:gpt"),
+        ("1797000000000000015", "repo:foo"),
+    ] {
+        insert_label(&db, id, title, "ff0000");
+    }
+    let app = app_for(&db);
+    let bridge = r#"{"error": "bridge-managed labels cannot be edited from the board"}"#;
+
+    // Editing/deleting a bridge label, and renaming into one, is refused.
+    for (label_id, body) in [
+        (
+            "1797000000000000012",
+            r##"{"action":"edit","label_id":"1797000000000000012","color":"#123456"}"##,
+        ),
+        (
+            "1797000000000000013",
+            r#"{"action":"edit","label_id":"1797000000000000013","title":"x"}"#,
+        ),
+        (
+            "1797000000000000014",
+            r#"{"action":"delete","label_id":"1797000000000000014"}"#,
+        ),
+        (
+            "1797000000000000015",
+            r#"{"action":"delete","label_id":"1797000000000000015"}"#,
+        ),
+        (
+            "1797000000000000011",
+            r#"{"action":"edit","label_id":"1797000000000000011","title":"audited"}"#,
+        ),
+        (
+            "1797000000000000011",
+            r#"{"action":"edit","label_id":"1797000000000000011","title":"repo:x"}"#,
+        ),
+        (
+            "1797000000000000011",
+            r#"{"action":"edit","label_id":"1797000000000000011","title":"ai"}"#,
+        ),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/labels", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(String::from_utf8(bytes).unwrap(), bridge, "{body}");
+        assert_eq!(
+            label_stamps(&db, label_id),
+            (NOW.to_string(), NOW.to_string()),
+            "{body} must not write"
+        );
+    }
+    assert_eq!(board_label_rows(&db, "b1").len(), 6);
+
+    // The same guard rejects attaching or detaching them.
+    let first = "1797000000000000001";
+    for title in [
+        "audited",
+        "audit-request",
+        "model:gpt",
+        "session:ses_1",
+        "access:pr",
+        "audit:flag",
+        "AUDITED",
+    ] {
+        for action in ["add", "remove"] {
+            let body = format!(r#"{{"action":"{action}","card_id":"{first}","title":"{title}"}}"#);
+            let (status, _, bytes) = post_json(&app, "/api/kanban/labels", &body, None, None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(String::from_utf8(bytes).unwrap(), bridge, "{body}");
+        }
+    }
+    assert!(card_label_ids(&db, first).is_empty());
+}
+
+#[tokio::test]
+async fn labels_delete_detaches_links_and_returns_the_python_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+
+    // Make a label through the route, then delete it: the response echoes the id.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        &format!(r##"{{"action":"add","card_id":"{first}","title":"bug","color":"#ff0000"}}"##),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    let label_id = response["card"]["labels"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        &format!(r#"{{"action":"delete","label_id":"{label_id}"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    // `server.py:1187-1191`: the id, not a bool.
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!(r#"{{"ok": true, "deleted": "{label_id}"}}"#)
+    );
+    // The row and its links are gone; the seed label and the card stay untouched.
+    assert_eq!(
+        board_label_rows(&db, "b1"),
+        vec![(
+            AI_LABEL.to_string(),
+            "ai".to_string(),
+            "4f7cff".to_string(),
+            1.0
+        )]
+    );
+    assert!(card_label_ids(&db, first).is_empty());
+    assert_eq!(edited_card_row(&db, first).2, NOW);
+
+    // An unknown id is the provider's KeyError: 404 with Python's repr text.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        r#"{"action":"delete","label_id":"nope"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "'label nope not found'"}"#
+    );
+
+    // The trigger label cannot be deleted either.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        &format!(r#"{{"action":"delete","label_id":"{AI_LABEL}"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "bridge-managed labels cannot be edited from the board"}"#
+    );
+    assert_eq!(board_label_rows(&db, "b1").len(), 1);
+}
+
+#[tokio::test]
+async fn labels_post_matches_python_errors_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    insert_label(&db, "1797000000000000011", "bug", "ff0000");
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let label_id = "1797000000000000011";
+    let unknown_card = "1797000000000000999";
+
+    for (body, error) in [
+        // Ids are opaque strings: one that breaks `_ID_RE` is invalid, a
+        // numeric-looking one is a valid id for a card that does not exist.
+        (
+            r#"{"action":"add","card_id":"1.5","title":"x"}"#.to_string(),
+            r#"{"error": "invalid card_id"}"#.to_string(),
+        ),
+        (
+            format!(r#"{{"action":"add","card_id":"{unknown_card}","title":"x"}}"#),
+            format!(r#"{{"error": "card {unknown_card} not found"}}"#),
+        ),
+        (
+            r#"{"action":"add","card_id":-5,"title":"x"}"#.to_string(),
+            r#"{"error": "card -5 not found"}"#.to_string(),
+        ),
+        (
+            format!(r#"{{"action":"remove","card_id":"{unknown_card}","title":"x"}}"#),
+            format!(r#"{{"error": "card {unknown_card} not found"}}"#),
+        ),
+        (
+            format!(r#"{{"action":"remove","card_id":"{first}"}}"#),
+            r#"{"error": "label title is required"}"#.to_string(),
+        ),
+        (
+            format!(r#"{{"action":"add","card_id":"{first}","title":"   "}}"#),
+            r#"{"error": "label title is required"}"#.to_string(),
+        ),
+        (
+            format!(
+                r#"{{"action":"add","card_id":"{first}","title":"{}"}}"#,
+                "x".repeat(129)
+            ),
+            r#"{"error": "label title is too long"}"#.to_string(),
+        ),
+        (
+            format!(r#"{{"action":"add","card_id":"{first}","title":"x","color":12}}"#),
+            r#"{"error": "color must be a string"}"#.to_string(),
+        ),
+        (
+            format!(r#"{{"action":"add","card_id":"{first}","title":"x","color":true}}"#),
+            r#"{"error": "color must be a string"}"#.to_string(),
+        ),
+        // `edit`/`delete` parse first and never look at the card fields.
+        (
+            r#"{"action":"edit"}"#.to_string(),
+            r#"{"error": "label_id is required"}"#.to_string(),
+        ),
+        (
+            r#"{"action":"delete","label_id":"  "}"#.to_string(),
+            r#"{"error": "label_id is required"}"#.to_string(),
+        ),
+        (
+            r#"{"action":"delete","label_id":0}"#.to_string(),
+            r#"{"error": "label_id is required"}"#.to_string(),
+        ),
+        (
+            format!(r#"{{"action":"edit","label_id":"{label_id}"}}"#),
+            r#"{"error": "title or color is required"}"#.to_string(),
+        ),
+        (
+            format!(r#"{{"action":"edit","label_id":"{label_id}","title":12}}"#),
+            r#"{"error": "title must be a string"}"#.to_string(),
+        ),
+        (
+            format!(r#"{{"action":"edit","label_id":"{label_id}","color":12}}"#),
+            r#"{"error": "color must be a string"}"#.to_string(),
+        ),
+        (
+            format!(r#"{{"action":"edit","label_id":"{label_id}","title":"   "}}"#),
+            r#"{"error": "label title is required"}"#.to_string(),
+        ),
+        (
+            format!(
+                r#"{{"action":"edit","label_id":"{label_id}","title":"{}"}}"#,
+                "x".repeat(129)
+            ),
+            r#"{"error": "label title is too long"}"#.to_string(),
+        ),
+        (
+            format!(r#"{{"action":"frobnicate","card_id":"{first}","title":"x"}}"#),
+            r##"{"error": "action must be 'add' or 'remove'"}"##.to_string(),
+        ),
+        (
+            format!(r#"{{"action":5,"card_id":"{first}","title":"x"}}"#),
+            r##"{"error": "action must be 'add' or 'remove'"}"##.to_string(),
+        ),
+        (
+            // A non-empty container action becomes its `str()`, so it matches
+            // neither branch (an empty one is falsy and defaults to `add`).
+            r#"{"action":["x"],"card_id":"x","title":"y"}"#.to_string(),
+            r##"{"error": "action must be 'add' or 'remove'"}"##.to_string(),
+        ),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/labels", &body, None, None).await;
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            error,
+            "body {body} status {status}"
+        );
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body {body}");
+    }
+    // Invalid colors are only checked by an edit.
+    for color in ["red", "12345", "#", "#12345", "zzzzzz", "#abcdefa"] {
+        let body = format!(r#"{{"action":"edit","label_id":"{label_id}","color":"{color}"}}"#);
+        let (status, _, bytes) = post_json(&app, "/api/kanban/labels", &body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "color {color}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "invalid label color"}"#,
+            "color {color}"
+        );
+    }
+    // Nothing above wrote: the label row and the card's links are as seeded.
+    assert_eq!(
+        label_stamps(&db, label_id),
+        (NOW.to_string(), NOW.to_string())
+    );
+    assert_eq!(
+        board_label_rows(&db, "b1")
+            .into_iter()
+            .find(|row| row.0 == label_id)
+            .unwrap()
+            .1,
+        "bug"
+    );
+    assert!(card_label_ids(&db, first).is_empty());
+
+    // An unknown label is the provider's KeyError, before the color is checked.
+    for (body, label) in [
+        (
+            r#"{"action":"edit","label_id":"nope","title":"x"}"#.to_string(),
+            "nope",
+        ),
+        (
+            r#"{"action":"edit","label_id":"nope","color":"red"}"#.to_string(),
+            "nope",
+        ),
+        (
+            r#"{"action":"edit","label_id":-5,"title":"x"}"#.to_string(),
+            "-5",
+        ),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/labels", &body, None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!(r#"{{"error": "'label {label} not found'"}}"#),
+            "{body}"
+        );
+    }
+
+    // A 128-code-point title and a valid color are accepted; `action` defaults
+    // when absent or falsy, and non-string fields read as `str()`.
+    for body in [
+        format!(
+            r#"{{"action":"add","card_id":"{first}","title":"{}"}}"#,
+            "é".repeat(128)
+        ),
+        format!(r#"{{"card_id":"{first}","title":"no-action"}}"#),
+        format!(r#"{{"action":false,"card_id":"{first}","title":"false-action"}}"#),
+        // The label was never attached, so detaching it is a no-op success.
+        format!(r#"{{"action":"remove","card_id":"{first}","title":"never"}}"#),
+        format!(r#"{{"action":"add","card_id":"{first}","title":7}}"#),
+        format!(r##"{{"action":"add","card_id":"{first}","title":"colors","color":"#abcd"}}"##),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/labels", &body, None, None).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{body}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+    // The seed label, the `bug` fixture, and the five created here; only the
+    // five created ones are attached.
+    let rows = board_label_rows(&db, "b1");
+    assert_eq!(rows.len(), 7);
+    assert!(rows.iter().any(|row| row.1 == "no-action"));
+    assert!(rows.iter().any(|row| row.1 == "false-action"));
+    assert!(rows.iter().any(|row| row.1 == "7"));
+    assert!(rows.iter().any(|row| row.1 == "é".repeat(128)));
+    assert!(rows.iter().any(|row| row.1 == "colors" && row.2 == "#abcd"));
+    assert_eq!(card_label_ids(&db, first).len(), 5);
+    assert!(!card_label_ids(&db, first).contains(&label_id.to_string()));
+}
+
+#[tokio::test]
+async fn labels_post_rejects_cross_origin_and_keeps_every_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let rejection = r#"{"error": "cross-origin writes are not allowed"}"#;
+
+    for body in [
+        format!(r#"{{"action":"add","card_id":"{first}","title":"bug"}}"#),
+        format!(r#"{{"action":"remove","card_id":"{first}","title":"ai"}}"#),
+        format!(r#"{{"action":"edit","label_id":"{AI_LABEL}","title":"x"}}"#),
+        format!(r#"{{"action":"delete","label_id":"{AI_LABEL}"}}"#),
+        // The origin gate runs before the body is parsed.
+        "{not json".to_string(),
+    ] {
+        for (origin, host) in [
+            (Some("http://evil.test"), Some("localhost:8788")),
+            (Some("http://localhost:9999"), Some("localhost:8788")),
+            (Some("http://localhost:8788"), None),
+        ] {
+            let (status, _, bytes) =
+                post_json(&app, "/api/kanban/labels", &body, origin, host).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "origin {origin:?} body {body}"
+            );
+            assert_eq!(String::from_utf8(bytes).unwrap(), rejection);
+        }
+    }
+    // Nothing was written by any rejected request.
+    assert_eq!(
+        board_label_rows(&db, "b1"),
+        vec![(
+            AI_LABEL.to_string(),
+            "ai".to_string(),
+            "4f7cff".to_string(),
+            1.0
+        )]
+    );
+    assert_eq!(card_label_ids(&db, "1797000000000000002").len(), 1);
+    assert!(card_label_ids(&db, first).is_empty());
+    assert_eq!(
+        label_stamps(&db, AI_LABEL),
+        (NOW.to_string(), NOW.to_string())
+    );
+
+    // A same-origin write passes the gate.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        &format!(r#"{{"action":"add","card_id":"{first}","title":"bug"}}"#),
+        Some("http://localhost:8788"),
+        Some("localhost:8788"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+
+    // Non-POST methods keep the bare 404 of the fallback.
+    for method in [
+        Method::GET,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+    ] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/kanban/labels").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+        assert!(body.is_empty(), "{method} body");
+        assert!(headers.get(header::CONTENT_TYPE).is_none(), "{method}");
+    }
+
+    // Non-object bodies and broken JSON take the shared body errors.
+    let (status, _, bytes) = post_json(&app, "/api/kanban/labels", "[]", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "Expected JSON object"}"#
+    );
+    let (status, _, bytes) = post_json(&app, "/api/kanban/labels", "{", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "Invalid JSON body: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"}"#
+    );
+}
+
 #[tokio::test]
 async fn missing_database_is_a_500_json_error() {
     let dir = tempfile::tempdir().unwrap();

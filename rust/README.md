@@ -1,7 +1,8 @@
 # belphegord — Phase 1a/2a board API (Rust skeleton)
 
 Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
-`POST /api/kanban/edit`, `POST /api/kanban/comments`, `POST /api/kanban/move`). **Python is still the default backend**: nothing in
+`POST /api/kanban/edit`, `POST /api/kanban/comments`, `POST /api/kanban/move`,
+`POST /api/kanban/labels`). **Python is still the default backend**: nothing in
 `bridge.py`, `install.sh`, the systemd unit, or the frontend calls this binary.
 
 ## Works now
@@ -51,6 +52,33 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
   `MAX(position)+65536` with `4f7cff` as the default color. An unknown list and a list on another
   board are the one `400 {"error": "list does not belong to the requested board"}`. Same `403`/`404`
   gates and `0600` handoff as the other writes.
+- `POST /api/kanban/labels` → the four label actions (`server.py:1181-1216`, `kanban.py:696-726` +
+  `807-836`, `sqlite.py:1246-1291` + `1324-1336` + `1338-1399`). `action` is
+  `str(... or "add").strip().lower()`, so it defaults to `add` when absent or falsy (`null`, `false`,
+  `0`, `""`, `[]`) and `edit`/`delete` are matched before any card field is read.
+  `add`/`remove` answer `200 {"ok": true, "card": <detail card>, "runs": [...], "workspace": null}`
+  (`server.py:1303-1309`), the `POST /api/kanban/edit` body under `ok`; `edit` answers
+  `200 {"ok": true, "label": {id, title, color}}` and `delete` `200 {"ok": true, "deleted": "<label_id>"}`
+  (the id, not a bool). `card_id` and `title` are stripped, `title` is then the validated label title
+  (required, at most 128 code points), and `add` turns `color` into
+  `str(...).strip() or "4f7cff"` while only `add` type-checks it. `add` reuses a board label whose
+  title matches case-insensitively (keeping that label's color) and otherwise creates one at
+  `MAX(position)+65536`; the link is `INSERT OR IGNORE`, so a repeat attach is a no-op and neither
+  the board label's nor the card's timestamps move. `remove` detaches every case-insensitively
+  matching link and leaves the board label and its timestamps alone. Errors, in Python's order:
+  `label_id is required` → `title or color is required` → `title must be a string`/`color must be a
+  string` → `label title is required`/`label title is too long` → `invalid label color` (optional
+  `#` plus 3, 4, 6 or 8 hex digits, empty clears it) → `a label with that name already exists` (any
+  board collision except a case-only rename) → `action must be 'add' or 'remove'`; `invalid card_id`
+  (`[A-Za-z0-9_-]{1,128}`) and `card … not found` are `400`, and an unknown label id is the
+  provider's `KeyError` as `404 {"error": "'label … not found'"}` (the repr, quotes included).
+  Bridge-managed names are refused with `400 {"error": "bridge-managed labels cannot be edited from
+  the board"}`: attach/detach refuse the `model:`/`session:`/`access:`/`audit:` prefixes,
+  `audited` and `audit-request` (`_BRIDGE_LABEL_RE`), while edit/delete also refuse `repo:` labels
+  and the configured trigger label, and a rename may not mint any of those names. Same POST-only
+  bare `404`, `403` foreign-`Origin` before body and database, 1 MiB declared-`Content-Length` and
+  `0600`-on-open rules as the other writes; each action is one `BEGIN IMMEDIATE` (`ROLLBACK` on
+  error) touching only `labels`/`card_labels`.
 - Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0`; `GET /static/<path>` and the four root icon aliases
   serve the console assets with Python's content-type map and `Cache-Control: no-cache`; traversal,
@@ -70,7 +98,7 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 21 unit + 37 HTTP contract tests (58)
+cargo test                               # 21 unit + 44 HTTP contract tests (65)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -113,11 +141,12 @@ bare base; set it at runtime to serve the bare base even from a metadata-bearing
 
 ## Not implemented
 All writes except `POST /api/kanban/cards`, `POST /api/kanban/edit`,
-`POST /api/kanban/comments` and `POST /api/kanban/move`, runner/jobs/liveness, SSE,
+`POST /api/kanban/comments`, `POST /api/kanban/move` and `POST /api/kanban/labels`,
+runner/jobs/liveness, SSE,
 reports, audit, approvals,
 workspace/git inspection. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
-tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, edit, comment and
-move routes open read-write.
+tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, edit, comment,
+move and label routes open read-write.
 
 ## Known divergence (parity gaps to close before shadow mode)
 - **`active` on snapshot cards:** Python stamps live run state (`run`/`plan`/`audit`/`queued`) in
@@ -129,7 +158,7 @@ move routes open read-write.
   aliases and the seven console pages) return that bare `404` for every non-GET method and `404` for
   `POST` (the webhook is not ported). The four read JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
   body and other methods `405`; aligning those is deferred until the webhook lives here. The write
-  routes (`cards`, `edit`, `comments`, `move`) are method-gated by hand (`POST` only, bare `404` otherwise),
+  routes (`cards`, `edit`, `comments`, `move`, `labels`) are method-gated by hand (`POST` only, bare `404` otherwise),
   so they can never answer `405`.
 - **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's
   common messages — `expecting value`, `key must be a string`, `trailing characters`,
@@ -181,6 +210,12 @@ move routes open read-write.
   inspection (`kanban.py:348-424`), neither of which is ported: `runs` carries only the
   session-attached entry the card's own description footer implies (the same entry the read route
   returns) and `workspace` is always `null`.
+- **Label side effects and `runs`:** Python's `kanban.add_label` (`kanban.py:708`) enqueues a run
+  when `add` attaches the trigger label, and all four label actions drop the snapshot cache
+  (`kanban.py:709,725,825,835`). The job queue and cache live in the Python runner and reader
+  (Phase 3), so this route only writes the rows: adding the trigger label here starts no run, and
+  `add`/`remove` carry the same `runs`/`workspace` baseline as the read route (only the
+  session-attached entry, `workspace` always `null`).
 - **Per-request connection:** every read request opens a read-only connection, which creates `-wal`/`-shm`
   sidecars next to the DB. It fails on an unwritable board directory, and a WAL that needs recovery
   requires a writer (Python's provider holds one). Fix before shadow mode.
