@@ -14,6 +14,20 @@ frontend calls this binary.
 
 ## Works now
 - `GET /health` → `{ok, board, agent, version}` (`server.py:503-507`).
+- `GET /api/status` → `{ok, board, agent, version, trigger_label, max_concurrent,
+  run_timeout, shutting_down, uptime_sec, active_jobs, repos, board_url, config_path,
+  env_path, pricing}` in that order (`server.py:508-529`), GET-only with the same JSON
+  headers and a bare `404` for every other method. `board` is `"builtin"`, `board_url`
+  `"/kanban"`, `repos` the sorted names from the preview route's repo discovery,
+  `config_path`/`env_path` the resolved TOML/legacy-env paths, `active_jobs` the
+  runtime map (always `{}` here until the runner slice wires jobs), `shutting_down`
+  always `false` until `POST /api/service` sets it, and `uptime_sec` monotonic process
+  uptime (`Instant`; the clock-derived value is masked in parity). `pricing` is
+  `get_pricing_overview`'s `{cached_models_count, cache_age_sec, cache_fetched_at,
+  cache_stale, configured}` over the startup settings snapshot, **cache-only** like
+  `/api/models` (Python may refresh/write the cache when a URL is enabled; both sides
+  answer the same fields and key order). Parity:
+  `python3 tools/parity/status_parity.py` (4/4 scenarios).
 - `GET /api/tasks?force=1` → `{root, exists, total_bytes, count, dirs: [{name, size_bytes, mtime}]}`
   (`server.py:534-537`, `overview.py:100-111`, `ui_backend/tasks.py:40-87`): direct children of
   `paths.tasks_root` (`BELPHEGOR_TASKS_ROOT`, default `~/workspace/kanban-tasks`) sorted by name.
@@ -347,10 +361,20 @@ frontend calls this binary.
   `/static/pages/settings.js`.
 - JSON bytes match `json.dumps` (default separators, `ensure_ascii=True`), key order included; `rust/tests/http.rs` asserts the ordered key set of every response and of each snapshot card.
 
+## Shadow mode (Python serves, Rust shadows)
+With `BELPHEGOR_BACKEND=rust` the Python bridge keeps serving every response and,
+for JSON `GET` read routes (`/health` and `/api/*` except
+`/api/kanban/transcript/stream` and `/api/kanban/attachment`), sends the same request
+to `BELPHEGOR_SHADOW_URL` (default `http://127.0.0.1:8788`) from a daemon thread and
+logs only non-empty diffs (`DIFF <path>` at warning; fetch failures log
+`ERROR shadow <path>: …` without a traceback). Any other or unset value disables
+shadow work; the comparison reuses `check_parity.normalize` (clock keys, build
+metadata, ids) and never alters the Python response.
+
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 113 unit + 110 HTTP contract tests (223)
+cargo test                               # 118 unit + 112 HTTP contract tests (230)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -496,8 +520,9 @@ comment, move, label, link and attachment routes open read-write.
   an upload starts no run in either backend.
 - **Service actions answer only the shape:** `runtime.request_service_action` (`runtime.py:123-133`)
   sets the shutdown flag and reason, so Python actually drains and exits (reload/stop). The Rust
-  port returns the identical `{ok, message}` and never touches a shutdown flag; wiring the drain
-  belongs to the runner slice, so `POST /api/service` here is informational only.
+  port returns the identical `{ok, message}` and never touches a shutdown flag (so `/api/status`
+  keeps `shutting_down: false`); wiring the drain belongs to the runner slice, so
+  `POST /api/service` here is informational only.
 - **Settings write cache invalidation:** Python's write also updates `runtime.ENV` and drops the
   pricing/catalog caches the Settings page reads (`ui_backend`/`pricing` refreshes are Phase 3).
   This port merges the values into its env map and rebuilds the settings snapshot, so both GET
@@ -507,7 +532,8 @@ comment, move, label, link and attachment routes open read-write.
   Python runner. `AppState.active_jobs` exists and is threaded through `POST /api/tasks/delete`,
   but the binary starts with it empty and never mutates it until the runner slice lands, so its two
   `409` refusals are unreachable there (the HTTP contract tests seed the map and pin the exact
-  messages). `delete_card_busy` is still always `None` for the same reason.
+  messages). `delete_card_busy` is still always `None` and `/api/status` keeps `active_jobs: {}`
+  for the same reason.
 - **Board create side effects:** Python clears its `_BOARDS_CACHE` after a successful create and the
   tasks cache after a task delete (`overview.py`). Those caches live in the Python reader, and this
   port walks/re-reads per request, so there is nothing to invalidate; the rows and directories are

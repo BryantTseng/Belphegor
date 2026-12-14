@@ -15,6 +15,7 @@ pub mod purge;
 pub mod routes;
 pub mod settings;
 pub mod settings_write;
+pub mod status;
 pub mod tools;
 pub mod ui_backend;
 pub mod version_format;

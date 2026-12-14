@@ -449,8 +449,10 @@ impl IntoResponse for ApiError {
 }
 
 pub fn router(state: AppState) -> Router {
+    crate::status::init_start_time();
     Router::new()
         .route("/health", get(health))
+        .route("/api/status", any(crate::status::status_route))
         .route("/api/tasks", any(tasks))
         .route("/api/logs", any(logs))
         .route("/api/settings", any(settings_payload))

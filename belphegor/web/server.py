@@ -36,7 +36,7 @@ from ui_backend import (
 )
 from version import VERSION
 
-from belphegor import approvals, intake, jobs, overview, prompt_build, reports, runtime, workspace
+from belphegor import approvals, intake, jobs, overview, prompt_build, reports, runtime, shadow, workspace
 from belphegor.web import attachment_preview
 
 log = logging.getLogger("bridge")
@@ -260,6 +260,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+        shadow.observe(
+            getattr(self, "command", ""),
+            self.path,
+            status,
+            {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "no-store",
+            },
+            payload,
+        )
 
     def _kanban_error(self, exc: Exception):
         """Map native-board exceptions to JSON error responses."""

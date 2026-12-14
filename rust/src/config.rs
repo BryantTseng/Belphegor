@@ -61,6 +61,9 @@ pub struct Config {
     pub max_attachment_bytes: i64,
     /// The TOML path actually resolved (`tools/__init__.py` re-reads it).
     pub config_file: PathBuf,
+    /// `runtime.ENV_FILE_PATH` (`config.legacy_env_path`): `BELPHEGOR_ENV_FILE`
+    /// else `~/.config/belphegor/env`, home-expanded.
+    pub env_file: PathBuf,
     /// `[pricing] url` / `BELPHEGOR_PRICING_URL` (`providers/pricing.py:97-98`).
     pub pricing_url: String,
     /// `[pricing] cache_ttl` / `BELPHEGOR_PRICING_CACHE_TTL`, seconds.
@@ -73,6 +76,8 @@ pub struct Config {
     pub path_env: String,
     /// `runtime.RUN_TIMEOUT`: `[runtime] run_timeout` / `BELPHEGOR_RUN_TIMEOUT`, seconds.
     pub run_timeout: i64,
+    /// `runtime.MAX_CONCURRENT`: `[runtime] max_concurrent` / `BELPHEGOR_MAX_CONCURRENT`.
+    pub max_concurrent: i64,
     /// `runtime.EXPLICIT_REPOS`: `BELPHEGOR_REPOS` / `[paths] extra_repos`,
     /// `name = resolved path` in declaration order (duplicates replace in place).
     pub extra_repos: Vec<(String, PathBuf)>,
@@ -134,6 +139,15 @@ impl Config {
         )
         .and_then(|raw| raw.parse::<i64>().ok())
         .unwrap_or(3600);
+        let max_concurrent = setting(
+            &table,
+            env,
+            "runtime",
+            "max_concurrent",
+            "BELPHEGOR_MAX_CONCURRENT",
+        )
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .unwrap_or(2);
         let just_do_it_label = setting(
             &table,
             env,
@@ -243,12 +257,14 @@ impl Config {
             agent,
             max_attachment_bytes,
             config_file: config_file.to_path_buf(),
+            env_file: crate::settings::env_path(env),
             pricing_url,
             pricing_cache_ttl,
             catalog_timeout,
             opencode_bin,
             path_env,
             run_timeout,
+            max_concurrent,
             extra_repos,
             just_do_it_label,
         }
@@ -617,6 +633,46 @@ mod tests {
         }
         let env = HashMap::from([("BELPHEGOR_PRICING_CACHE_TTL".to_string(), "0".to_string())]);
         assert_eq!(Config::resolve(&env, &absent).pricing_cache_ttl, 0);
+    }
+
+    #[test]
+    fn max_concurrent_and_env_file_resolve_like_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_file = dir.path().join("config.toml");
+        std::fs::write(&config_file, "[runtime]\nmax_concurrent = 7\n").unwrap();
+        let env = HashMap::from([
+            ("BELPHEGOR_MAX_CONCURRENT".to_string(), "3".to_string()),
+            (
+                "BELPHEGOR_ENV_FILE".to_string(),
+                "  /tmp/custom-bell.env  ".to_string(),
+            ),
+        ]);
+        let cfg = Config::resolve(&env, &config_file);
+        assert_eq!(cfg.max_concurrent, 7);
+        assert_eq!(cfg.env_file, PathBuf::from("/tmp/custom-bell.env"));
+
+        let absent = dir.path().join("absent.toml");
+        let cfg = Config::resolve(&env, &absent);
+        assert_eq!(cfg.max_concurrent, 3);
+        assert_eq!(cfg.env_file, PathBuf::from("/tmp/custom-bell.env"));
+
+        let home = dir.path().join("home");
+        let env = HashMap::from([("HOME".to_string(), home.display().to_string())]);
+        let cfg = Config::resolve(&env, &absent);
+        assert_eq!(cfg.max_concurrent, 2);
+        assert_eq!(cfg.env_file, home.join(".config/belphegor/env"));
+
+        let env = HashMap::from([
+            ("BELPHEGOR_MAX_CONCURRENT".to_string(), "  ".to_string()),
+            ("BELPHEGOR_ENV_FILE".to_string(), "  ".to_string()),
+            ("HOME".to_string(), home.display().to_string()),
+        ]);
+        let cfg = Config::resolve(&env, &absent);
+        assert_eq!(cfg.max_concurrent, 2);
+        assert_eq!(cfg.env_file, home.join(".config/belphegor/env"));
+
+        let env = HashMap::from([("BELPHEGOR_MAX_CONCURRENT".to_string(), "nope".to_string())]);
+        assert_eq!(Config::resolve(&env, &absent).max_concurrent, 2);
     }
 
     #[test]

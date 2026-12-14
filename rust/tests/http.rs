@@ -209,12 +209,14 @@ fn base_config(db: &Path) -> Config {
         agent: "opencode".to_string(),
         max_attachment_bytes: 100 * 1024 * 1024,
         config_file: db.parent().unwrap().join("config.toml"),
+        env_file: db.parent().unwrap().join("env"),
         pricing_url: "off".to_string(),
         pricing_cache_ttl: 21_600,
         catalog_timeout: 10.0,
         opencode_bin: None,
         path_env: String::new(),
         run_timeout: 3600,
+        max_concurrent: 2,
         extra_repos: Vec::new(),
         just_do_it_label: "just-do-it".to_string(),
     }
@@ -449,6 +451,208 @@ async fn health_reports_the_python_key_set() {
     let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["agent", "board", "ok", "version"]);
+}
+
+fn status_app(dir: &Path) -> (Router, std::path::PathBuf, std::path::PathBuf) {
+    let config_file = dir.join("config.toml");
+    let env_file = dir.join("custom.env");
+    let state_root = dir.join("state");
+    let repos_root = dir.join("repos");
+    let extra_repo = dir.join("elsewhere/beta");
+    for path in [
+        state_root.clone(),
+        repos_root.join("alpha/.git"),
+        repos_root.join("charlie/.git"),
+        repos_root.join("zeta/.git"),
+        repos_root.join(".hidden/.git"),
+        repos_root.join("plain"),
+        extra_repo.clone(),
+    ] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::write(
+        &config_file,
+        "[runtime]\nmax_concurrent = 4\nrun_timeout = 90\n\
+         [board]\ntrigger_label = \"triage\"\n\
+         [pricing]\ncache_ttl = 1000000000\nurl = \"off\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        state_root.join("openrouter-pricing-cache.json"),
+        r#"{"fetched_at": 1700000000, "models": {
+            "google/gemini-2.5-flash": [0.3e-6, 2.5e-6, 0.075e-6, 0.0],
+            "gemini-2.5-flash": [0.3e-6, 2.5e-6, 0.075e-6, 0.0],
+            "anthropic/claude-haiku-5.5": [0.1e-6, 0.5e-6, 0.0, 0.0],
+            "bare-unique": [1e-6, 2e-6, 3e-6, 0.0]
+        }}"#,
+    )
+    .unwrap();
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.display().to_string()),
+        (
+            "BELPHEGOR_CONFIG_FILE".to_string(),
+            config_file.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_ENV_FILE".to_string(),
+            env_file.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            state_root.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_REPOS_ROOT".to_string(),
+            repos_root.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_REPOS".to_string(),
+            format!("beta={}", extra_repo.display()),
+        ),
+        (
+            "BELPHEGOR_OPENCODE_MODEL".to_string(),
+            "openrouter/google/gemini-2.5-flash, openrouter/missing".to_string(),
+        ),
+        (
+            "BELPHEGOR_REVIEWER_MODEL".to_string(),
+            "openrouter/anthropic/claude-haiku-5.5".to_string(),
+        ),
+    ]);
+    let active = HashMap::from([
+        ("b".to_string(), "run".to_string()),
+        ("a".to_string(), "audit".to_string()),
+    ]);
+    let app = app_with_env_active(&config_file, env, active);
+    (app, config_file, env_file)
+}
+
+#[tokio::test]
+async fn status_route_matches_python_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, config_file, env_file) = status_app(dir.path());
+    let (status, headers, bytes) = send(&app, Method::GET, "/api/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        keys_in_order(&body),
+        [
+            "ok",
+            "board",
+            "agent",
+            "version",
+            "trigger_label",
+            "max_concurrent",
+            "run_timeout",
+            "shutting_down",
+            "uptime_sec",
+            "active_jobs",
+            "repos",
+            "board_url",
+            "config_path",
+            "env_path",
+            "pricing"
+        ]
+    );
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["board"], "builtin");
+    assert_eq!(body["agent"], "opencode");
+    assert_eq!(body["version"], VERSION.trim());
+    assert_eq!(body["trigger_label"], "triage");
+    assert_eq!(body["max_concurrent"], 4);
+    assert_eq!(body["run_timeout"], 90);
+    assert_eq!(body["shutting_down"], false);
+    assert!(body["uptime_sec"].as_i64().unwrap() >= 0);
+    assert_eq!(keys_in_order(&body["active_jobs"]), ["a", "b"]);
+    assert_eq!(
+        body["active_jobs"],
+        serde_json::json!({"a": "audit", "b": "run"})
+    );
+    assert_eq!(
+        body["repos"],
+        serde_json::json!(["alpha", "beta", "charlie", "zeta"])
+    );
+    assert_eq!(body["board_url"], "/kanban");
+    assert_eq!(body["config_path"], config_file.display().to_string());
+    assert_eq!(body["env_path"], env_file.display().to_string());
+
+    let pricing = &body["pricing"];
+    assert_eq!(
+        keys_in_order(pricing),
+        [
+            "cached_models_count",
+            "cache_age_sec",
+            "cache_fetched_at",
+            "cache_stale",
+            "configured"
+        ]
+    );
+    assert_eq!(pricing["cached_models_count"], 3);
+    assert!(pricing["cache_age_sec"].as_i64().unwrap() >= 0);
+    assert_eq!(pricing["cache_fetched_at"], 1_700_000_000);
+    assert_eq!(pricing["cache_stale"], false);
+    let configured = &pricing["configured"];
+    assert_eq!(
+        keys_in_order(configured),
+        [
+            "BELPHEGOR_OPENCODE_MODEL",
+            "BELPHEGOR_WORKER_MODEL",
+            "BELPHEGOR_REVIEWER_MODEL",
+            "BELPHEGOR_ORCHESTRATOR_MODEL",
+            "BELPHEGOR_AUDITOR_MODEL",
+            "BELPHEGOR_CLAUDE_MODEL"
+        ]
+    );
+    let opencode = configured["BELPHEGOR_OPENCODE_MODEL"].as_array().unwrap();
+    assert_eq!(
+        opencode,
+        &[
+            serde_json::json!({
+                "model": "openrouter/google/gemini-2.5-flash",
+                "input_per_m": 0.3,
+                "output_per_m": 2.5,
+                "cache_read_per_m": 0.075
+            }),
+            serde_json::json!({
+                "model": "openrouter/missing",
+                "input_per_m": null,
+                "output_per_m": null,
+                "cache_read_per_m": null
+            })
+        ]
+    );
+    assert_eq!(
+        keys_in_order(&opencode[0]),
+        ["model", "input_per_m", "output_per_m", "cache_read_per_m"]
+    );
+    assert_eq!(
+        configured["BELPHEGOR_REVIEWER_MODEL"],
+        serde_json::json!([{
+            "model": "openrouter/anthropic/claude-haiku-5.5",
+            "input_per_m": 0.1,
+            "output_per_m": 0.5,
+            "cache_read_per_m": 0.0
+        }])
+    );
+    assert_eq!(configured["BELPHEGOR_WORKER_MODEL"], serde_json::json!([]));
+    assert_eq!(configured["BELPHEGOR_CLAUDE_MODEL"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn status_route_is_get_only_bare_404() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _, _) = status_app(dir.path());
+    for method in [
+        Method::POST,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::HEAD,
+        Method::OPTIONS,
+    ] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/status").await;
+        assert_bare_404(status, &headers, &body, &format!("{method} /api/status"));
+    }
 }
 
 #[tokio::test]
