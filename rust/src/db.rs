@@ -6,7 +6,7 @@
 //! (`add_comment`, `move_card`) run on their own read-write connection.
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -37,11 +37,19 @@ pub enum DbError {
     /// Python's `KeyError` branch: 404 with `str(exc)`, the repr of the message.
     Key(String),
     Db(rusqlite::Error),
+    /// An `OSError` from attachment storage; `_kanban_error` maps it to 500.
+    Io(std::io::Error),
 }
 
 impl From<rusqlite::Error> for DbError {
     fn from(err: rusqlite::Error) -> Self {
         DbError::Db(err)
+    }
+}
+
+impl From<std::io::Error> for DbError {
+    fn from(err: std::io::Error) -> Self {
+        DbError::Io(err)
     }
 }
 
@@ -181,6 +189,587 @@ fn link_card_board(conn: &Connection, card_id: &str) -> Result<String, DbError> 
     .optional()?
     .ok_or_else(|| DbError::Value("unknown card".to_string()))
 }
+
+/// `kanban.upload_attachment` (`kanban.py:1163-1249`) plus the provider's
+/// `upload_attachment` (`sqlite.py:1675-1756`): sanitize the name, give an
+/// extensionless name the suffix its MIME type implies, store the bytes under
+/// `<attachments_dir>/<id[:2]>/<id>`, then insert the `attachments` row in one
+/// `BEGIN IMMEDIATE` transaction.
+///
+/// The caller has already enforced the size cap and `_ID_RE`. `header_mime` is
+/// the request's `Content-Type`, which Python only uses to pick the suffix for
+/// an extensionless name; the stored MIME type comes from the name suffix, then
+/// the magic bytes (`sqlite.py:173-203`).
+pub fn upload_attachment(
+    conn: &Connection,
+    card_id: &str,
+    raw_name: &str,
+    data: &[u8],
+    header_mime: &str,
+    attachments_dir: &Path,
+) -> Result<Attachment, DbError> {
+    let name = upload_name(raw_name, header_mime);
+    // `display_name = (raw_name or path.name)[:128]` (`sqlite.py:1690`): the row
+    // and the response carry the truncated name, the temp path keeps the full
+    // one, so the suffix lookup still sees the whole extension.
+    let display_name: String = name.chars().take(128).collect();
+    let mime_type = resolve_attachment_mime(&name, &display_name, &data[..data.len().min(32)]);
+    let id = new_id();
+    let parent = attachments_dir.join(&id[..2]);
+    // `sqlite.py:382`: the provider secures the root at construction, which this
+    // skeleton has no equivalent of, so a fresh store is created `0700` here.
+    ensure_directory(attachments_dir)?;
+    ensure_directory(&parent)?;
+    let final_path = parent.join(&id);
+    write_attachment_file(&parent, &final_path, &id, data)?;
+    // Python stores `str(Path(...))`, absolute when the configured dir is.
+    let storage_path = final_path.to_string_lossy().into_owned();
+    if let Err(err) = insert_attachment(
+        conn,
+        card_id,
+        &id,
+        &display_name,
+        &mime_type,
+        data.len(),
+        &storage_path,
+    ) {
+        // `sqlite.py:1743-1747`: a failed row write leaves no orphan file.
+        let _ = std::fs::remove_file(&final_path);
+        return Err(err);
+    }
+    Ok(Attachment {
+        is_image: is_inline_image(&mime_type),
+        url: format!("/api/kanban/attachment?id={id}"),
+        id,
+        name: display_name,
+        size_bytes: data.len() as i64,
+    })
+}
+
+fn insert_attachment(
+    conn: &Connection,
+    card_id: &str,
+    id: &str,
+    name: &str,
+    mime_type: &str,
+    size_bytes: usize,
+    storage_path: &str,
+) -> Result<(), DbError> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let result = (|| {
+        let exists = conn
+            .query_row(
+                "SELECT 1 FROM cards c JOIN boards b ON b.id = c.board_id \
+                 JOIN lists l ON l.id = c.list_id WHERE c.id = ?1",
+                [card_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !exists {
+            // `_ensure_card` (`sqlite.py:633-637`) raises ValueError -> 400.
+            return Err(DbError::Value(format!("card {card_id} not found")));
+        }
+        conn.execute(
+            "INSERT INTO attachments \
+                (id, card_id, name, kind, url, mime_type, size_bytes, storage_path, created_at) \
+             VALUES (?1, ?2, ?3, 'file', '', ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                id,
+                card_id,
+                name,
+                mime_type,
+                size_bytes as i64,
+                storage_path,
+                now_iso()
+            ],
+        )?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(err)
+        }
+    }
+}
+
+/// `_ensure_directory` (`sqlite.py:426-431`): `mkdir -p` then `chmod 0700`.
+fn ensure_directory(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    set_mode(path, 0o700)
+}
+
+/// `mkstemp` + `fsync` + `os.chmod` + `os.replace` (`sqlite.py:1703-1717`). The
+/// temp file lives in the destination dir so the rename stays atomic; a failure
+/// removes it and Python never fsyncs the directory.
+fn write_attachment_file(
+    parent: &Path,
+    final_path: &Path,
+    id: &str,
+    data: &[u8],
+) -> std::io::Result<()> {
+    let mut temp_path = PathBuf::new();
+    let mut opened = None;
+    for attempt in 0..100 {
+        let candidate = parent.join(format!(".{id}.{attempt}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                temp_path = candidate;
+                opened = Some(file);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    let Some(mut file) = opened else {
+        return Err(std::io::Error::other(
+            "could not create an attachment temp file",
+        ));
+    };
+    let written = file
+        .write_all(data)
+        .and_then(|()| file.flush())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let result = written
+        .and_then(|()| set_mode(&temp_path, 0o600))
+        .and_then(|()| std::fs::rename(&temp_path, final_path))
+        .and_then(|()| set_mode(final_path, 0o600));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    result
+}
+
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Ok(())
+    }
+}
+
+/// `kanban._sanitize_filename` (`kanban.py:1150-1161`): basename, drop control
+/// characters, strip whitespace and dots, then cap the extension at 16 and the
+/// whole name at 120 code points.
+pub(crate) fn sanitize_filename(raw: &str) -> String {
+    let slashed = raw.replace('\\', "/");
+    let base = slashed.rsplit('/').next().unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .filter(|ch| !matches!(*ch as u32, 0x00..=0x1f | 0x7f))
+        .collect();
+    let base = py_strip(&cleaned).trim_matches('.');
+    if base.is_empty() {
+        return "attachment".to_string();
+    }
+    let (mut stem, mut ext) = python_splitext(base);
+    if stem.is_empty() {
+        stem = base.to_string();
+        ext = String::new();
+    }
+    let ext: String = ext.chars().take(16).collect();
+    let keep = 120usize.saturating_sub(ext.chars().count()).max(1);
+    let stem: String = stem.chars().take(keep).collect();
+    let stem = py_strip(&stem);
+    let stem = if stem.is_empty() { "attachment" } else { stem };
+    format!("{stem}{ext}")
+}
+
+/// `kanban.upload_attachment`'s extensionless-name step (`kanban.py:1190-1201`):
+/// when the request `Content-Type` names a real type, append the extension
+/// `mimetypes.guess_extension` picks for it so the provider can infer the MIME.
+fn upload_name(raw_name: &str, header_mime: &str) -> String {
+    let mut name = sanitize_filename(raw_name);
+    if !python_splitext(&name).1.is_empty() {
+        return name;
+    }
+    let header = header_mime.trim().to_lowercase();
+    let base_type = header.split(';').next().unwrap_or("").trim();
+    if !is_generic_mime(base_type)
+        && let Some(extension) = guess_extension(base_type)
+    {
+        name.push_str(extension);
+    }
+    name
+}
+
+/// `_resolve_attachment_mime` (`sqlite.py:173-203`) with `stored = ""`: the
+/// source path suffix wins, then the magic bytes, then the display name.
+fn resolve_attachment_mime(path_name: &str, display_name: &str, head: &[u8]) -> String {
+    if let Some(mime) = guess_mime_from_name(path_name) {
+        return mime.to_string();
+    }
+    if let Some(mime) = sniff_image_bytes(head) {
+        return mime.to_string();
+    }
+    if let Some(mime) = guess_mime_from_name(display_name) {
+        return mime.to_string();
+    }
+    "application/octet-stream".to_string()
+}
+
+/// `_guess_mime_from_name` (`sqlite.py:161-170`): a generic guess (`.bin` and
+/// friends) carries no information, so it falls through to sniffing.
+fn guess_mime_from_name(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return None;
+    }
+    let mime = guess_type(name)?;
+    (!is_generic_mime(mime)).then_some(mime)
+}
+
+/// `mimetypes.guess_type(name)[0]` (`mimetypes.py`): compound suffixes
+/// (`.tgz` -> `.tar.gz`), then the case-sensitive encoding suffix, then a
+/// case-insensitive type lookup. Only the type is needed here.
+fn guess_type(name: &str) -> Option<&'static str> {
+    let mut base = name.to_string();
+    let mut ext = python_splitext(&base).1;
+    loop {
+        let lower = ext.to_lowercase();
+        let Some(mapped) = SUFFIX_MAP
+            .iter()
+            .find(|(suffix, _)| *suffix == lower)
+            .map(|(_, mapped)| *mapped)
+        else {
+            break;
+        };
+        base = format!("{}{mapped}", python_splitext(&base).0);
+        ext = python_splitext(&base).1;
+    }
+    if ENCODINGS.contains(&ext.as_str()) {
+        base = python_splitext(&base).0;
+        ext = python_splitext(&base).1;
+    }
+    let ext = ext.to_lowercase();
+    let key = ext.strip_prefix('.')?;
+    TYPES
+        .iter()
+        .find(|(suffix, _)| *suffix == key)
+        .map(|(_, mime)| *mime)
+}
+
+/// `mimetypes.guess_extension(type)`: the first suffix Python's builtin map
+/// associates with the (lowercased) type.
+fn guess_extension(mime: &str) -> Option<&'static str> {
+    let lowered = mime.to_lowercase();
+    EXTENSIONS
+        .iter()
+        .find(|(name, _)| *name == lowered)
+        .map(|(_, ext)| *ext)
+}
+
+/// `os.path.splitext` for a name: everything from the last dot that is not the
+/// first character of the final path component (`".bashrc"` has no extension).
+fn python_splitext(name: &str) -> (String, String) {
+    let start = name.rfind('/').map_or(0, |index| index + 1);
+    match name[start..].rfind('.') {
+        Some(offset) if offset > 0 => {
+            let index = start + offset;
+            (name[..index].to_string(), name[index..].to_string())
+        }
+        _ => (name.to_string(), String::new()),
+    }
+}
+
+/// `mimetypes._suffix_map_default`: compound suffixes Python expands first.
+const SUFFIX_MAP: [(&str, &str); 6] = [
+    (".svgz", ".svg.gz"),
+    (".tgz", ".tar.gz"),
+    (".taz", ".tar.gz"),
+    (".tz", ".tar.gz"),
+    (".tbz2", ".tar.bz2"),
+    (".txz", ".tar.xz"),
+];
+
+/// `mimetypes._encodings_map_default`: encoding suffixes stripped before the
+/// type lookup, matched case-sensitively like Python.
+const ENCODINGS: [&str; 5] = [".gz", ".Z", ".bz2", ".xz", ".br"];
+
+/// Python's builtin `mimetypes.types_map` (suffix without the dot -> type).
+///
+/// shortcut: only the 154 builtin entries are listed; a host's
+/// `/etc/mime.types` (which Python's `mimetypes.init` also loads, overriding 37
+/// of them and adding ~1450 suffixes) is not read. Both maps agree on every
+/// inline raster type and on every common document suffix (`.txt`, `.pdf`,
+/// `.md`, `.csv`, `.zip`, `.json`, ...). Upgrade if a parity corpus needs a
+/// suffix only the system file defines (`.docx`, `.xlsx`, `.heic`).
+const TYPES: &[(&str, &str)] = &[
+    ("3g2", "audio/3gpp2"),
+    ("3gp", "audio/3gpp"),
+    ("3gpp", "audio/3gpp"),
+    ("3gpp2", "audio/3gpp2"),
+    ("a", "application/octet-stream"),
+    ("aac", "audio/aac"),
+    ("adts", "audio/aac"),
+    ("ai", "application/postscript"),
+    ("aif", "audio/x-aiff"),
+    ("aifc", "audio/x-aiff"),
+    ("aiff", "audio/x-aiff"),
+    ("ass", "audio/aac"),
+    ("au", "audio/basic"),
+    ("avi", "video/x-msvideo"),
+    ("avif", "image/avif"),
+    ("bat", "text/plain"),
+    ("bcpio", "application/x-bcpio"),
+    ("bin", "application/octet-stream"),
+    ("bmp", "image/bmp"),
+    ("c", "text/plain"),
+    ("cdf", "application/x-netcdf"),
+    ("cpio", "application/x-cpio"),
+    ("csh", "application/x-csh"),
+    ("css", "text/css"),
+    ("csv", "text/csv"),
+    ("dll", "application/octet-stream"),
+    ("doc", "application/msword"),
+    ("dot", "application/msword"),
+    ("dvi", "application/x-dvi"),
+    ("eml", "message/rfc822"),
+    ("eps", "application/postscript"),
+    ("etx", "text/x-setext"),
+    ("exe", "application/octet-stream"),
+    ("gif", "image/gif"),
+    ("gtar", "application/x-gtar"),
+    ("h", "text/plain"),
+    ("h5", "application/x-hdf5"),
+    ("hdf", "application/x-hdf"),
+    ("heic", "image/heic"),
+    ("heif", "image/heif"),
+    ("htm", "text/html"),
+    ("html", "text/html"),
+    ("ico", "image/vnd.microsoft.icon"),
+    ("ief", "image/ief"),
+    ("jpe", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("jpg", "image/jpeg"),
+    ("js", "text/javascript"),
+    ("json", "application/json"),
+    ("ksh", "text/plain"),
+    ("latex", "application/x-latex"),
+    ("loas", "audio/aac"),
+    ("m1v", "video/mpeg"),
+    ("m3u", "application/vnd.apple.mpegurl"),
+    ("m3u8", "application/vnd.apple.mpegurl"),
+    ("man", "application/x-troff-man"),
+    ("markdown", "text/markdown"),
+    ("md", "text/markdown"),
+    ("me", "application/x-troff-me"),
+    ("mht", "message/rfc822"),
+    ("mhtml", "message/rfc822"),
+    ("mif", "application/x-mif"),
+    ("mjs", "text/javascript"),
+    ("mov", "video/quicktime"),
+    ("movie", "video/x-sgi-movie"),
+    ("mp2", "audio/mpeg"),
+    ("mp3", "audio/mpeg"),
+    ("mp4", "video/mp4"),
+    ("mpa", "video/mpeg"),
+    ("mpe", "video/mpeg"),
+    ("mpeg", "video/mpeg"),
+    ("mpg", "video/mpeg"),
+    ("ms", "application/x-troff-ms"),
+    ("n3", "text/n3"),
+    ("nc", "application/x-netcdf"),
+    ("nq", "application/n-quads"),
+    ("nt", "application/n-triples"),
+    ("nws", "message/rfc822"),
+    ("o", "application/octet-stream"),
+    ("obj", "application/octet-stream"),
+    ("oda", "application/oda"),
+    ("opus", "audio/opus"),
+    ("p12", "application/x-pkcs12"),
+    ("p7c", "application/pkcs7-mime"),
+    ("pbm", "image/x-portable-bitmap"),
+    ("pdf", "application/pdf"),
+    ("pfx", "application/x-pkcs12"),
+    ("pgm", "image/x-portable-graymap"),
+    ("pl", "text/plain"),
+    ("png", "image/png"),
+    ("pnm", "image/x-portable-anymap"),
+    ("pot", "application/vnd.ms-powerpoint"),
+    ("ppa", "application/vnd.ms-powerpoint"),
+    ("ppm", "image/x-portable-pixmap"),
+    ("pps", "application/vnd.ms-powerpoint"),
+    ("ppt", "application/vnd.ms-powerpoint"),
+    ("ps", "application/postscript"),
+    ("pwz", "application/vnd.ms-powerpoint"),
+    ("py", "text/x-python"),
+    ("pyc", "application/x-python-code"),
+    ("pyo", "application/x-python-code"),
+    ("qt", "video/quicktime"),
+    ("ra", "audio/x-pn-realaudio"),
+    ("ram", "application/x-pn-realaudio"),
+    ("ras", "image/x-cmu-raster"),
+    ("rdf", "application/xml"),
+    ("rgb", "image/x-rgb"),
+    ("roff", "application/x-troff"),
+    ("rst", "text/x-rst"),
+    ("rtf", "text/rtf"),
+    ("rtx", "text/richtext"),
+    ("sgm", "text/x-sgml"),
+    ("sgml", "text/x-sgml"),
+    ("sh", "application/x-sh"),
+    ("shar", "application/x-shar"),
+    ("snd", "audio/basic"),
+    ("so", "application/octet-stream"),
+    ("src", "application/x-wais-source"),
+    ("srt", "text/plain"),
+    ("sv4cpio", "application/x-sv4cpio"),
+    ("sv4crc", "application/x-sv4crc"),
+    ("svg", "image/svg+xml"),
+    ("swf", "application/x-shockwave-flash"),
+    ("t", "application/x-troff"),
+    ("tar", "application/x-tar"),
+    ("tcl", "application/x-tcl"),
+    ("tex", "application/x-tex"),
+    ("texi", "application/x-texinfo"),
+    ("texinfo", "application/x-texinfo"),
+    ("tif", "image/tiff"),
+    ("tiff", "image/tiff"),
+    ("tr", "application/x-troff"),
+    ("trig", "application/trig"),
+    ("tsv", "text/tab-separated-values"),
+    ("txt", "text/plain"),
+    ("ustar", "application/x-ustar"),
+    ("vcf", "text/x-vcard"),
+    ("vtt", "text/vtt"),
+    ("wasm", "application/wasm"),
+    ("wav", "audio/x-wav"),
+    ("webm", "video/webm"),
+    ("webmanifest", "application/manifest+json"),
+    ("webp", "image/webp"),
+    ("wiz", "application/msword"),
+    ("wsdl", "application/xml"),
+    ("xbm", "image/x-xbitmap"),
+    ("xlb", "application/vnd.ms-excel"),
+    ("xls", "application/vnd.ms-excel"),
+    ("xml", "text/xml"),
+    ("xpdl", "application/xml"),
+    ("xpm", "image/x-xpixmap"),
+    ("xsl", "application/xml"),
+    ("xwd", "image/x-xwindowdump"),
+    ("zip", "application/zip"),
+];
+
+/// `mimetypes.guess_extension` over the same builtin map: the first extension
+/// Python associates with each type (dict order matters: `image/jpeg` -> `.jpg`).
+const EXTENSIONS: &[(&str, &str)] = &[
+    ("application/json", ".json"),
+    ("application/manifest+json", ".webmanifest"),
+    ("application/msword", ".doc"),
+    ("application/n-quads", ".nq"),
+    ("application/n-triples", ".nt"),
+    ("application/octet-stream", ".bin"),
+    ("application/oda", ".oda"),
+    ("application/pdf", ".pdf"),
+    ("application/pkcs7-mime", ".p7c"),
+    ("application/postscript", ".ps"),
+    ("application/trig", ".trig"),
+    ("application/vnd.apple.mpegurl", ".m3u"),
+    ("application/vnd.ms-excel", ".xls"),
+    ("application/vnd.ms-powerpoint", ".ppt"),
+    ("application/wasm", ".wasm"),
+    ("application/x-bcpio", ".bcpio"),
+    ("application/x-cpio", ".cpio"),
+    ("application/x-csh", ".csh"),
+    ("application/x-dvi", ".dvi"),
+    ("application/x-gtar", ".gtar"),
+    ("application/x-hdf", ".hdf"),
+    ("application/x-hdf5", ".h5"),
+    ("application/x-latex", ".latex"),
+    ("application/x-mif", ".mif"),
+    ("application/x-netcdf", ".cdf"),
+    ("application/x-pkcs12", ".p12"),
+    ("application/x-pn-realaudio", ".ram"),
+    ("application/x-python-code", ".pyc"),
+    ("application/x-sh", ".sh"),
+    ("application/x-shar", ".shar"),
+    ("application/x-shockwave-flash", ".swf"),
+    ("application/x-sv4cpio", ".sv4cpio"),
+    ("application/x-sv4crc", ".sv4crc"),
+    ("application/x-tar", ".tar"),
+    ("application/x-tcl", ".tcl"),
+    ("application/x-tex", ".tex"),
+    ("application/x-texinfo", ".texi"),
+    ("application/x-troff", ".roff"),
+    ("application/x-troff-man", ".man"),
+    ("application/x-troff-me", ".me"),
+    ("application/x-troff-ms", ".ms"),
+    ("application/x-ustar", ".ustar"),
+    ("application/x-wais-source", ".src"),
+    ("application/xml", ".xsl"),
+    ("application/zip", ".zip"),
+    ("audio/3gpp", ".3gp"),
+    ("audio/3gpp2", ".3g2"),
+    ("audio/aac", ".aac"),
+    ("audio/basic", ".au"),
+    ("audio/mpeg", ".mp3"),
+    ("audio/opus", ".opus"),
+    ("audio/x-aiff", ".aif"),
+    ("audio/x-pn-realaudio", ".ra"),
+    ("audio/x-wav", ".wav"),
+    ("image/avif", ".avif"),
+    ("image/bmp", ".bmp"),
+    ("image/gif", ".gif"),
+    ("image/heic", ".heic"),
+    ("image/heif", ".heif"),
+    ("image/ief", ".ief"),
+    ("image/jpeg", ".jpg"),
+    ("image/png", ".png"),
+    ("image/svg+xml", ".svg"),
+    ("image/tiff", ".tiff"),
+    ("image/vnd.microsoft.icon", ".ico"),
+    ("image/webp", ".webp"),
+    ("image/x-cmu-raster", ".ras"),
+    ("image/x-portable-anymap", ".pnm"),
+    ("image/x-portable-bitmap", ".pbm"),
+    ("image/x-portable-graymap", ".pgm"),
+    ("image/x-portable-pixmap", ".ppm"),
+    ("image/x-rgb", ".rgb"),
+    ("image/x-xbitmap", ".xbm"),
+    ("image/x-xpixmap", ".xpm"),
+    ("image/x-xwindowdump", ".xwd"),
+    ("message/rfc822", ".eml"),
+    ("text/css", ".css"),
+    ("text/csv", ".csv"),
+    ("text/html", ".html"),
+    ("text/javascript", ".js"),
+    ("text/markdown", ".md"),
+    ("text/n3", ".n3"),
+    ("text/plain", ".txt"),
+    ("text/richtext", ".rtx"),
+    ("text/rtf", ".rtf"),
+    ("text/tab-separated-values", ".tsv"),
+    ("text/vtt", ".vtt"),
+    ("text/x-python", ".py"),
+    ("text/x-rst", ".rst"),
+    ("text/x-setext", ".etx"),
+    ("text/x-sgml", ".sgm"),
+    ("text/x-vcard", ".vcf"),
+    ("text/xml", ".xml"),
+    ("video/mp4", ".mp4"),
+    ("video/mpeg", ".mpeg"),
+    ("video/quicktime", ".mov"),
+    ("video/webm", ".webm"),
+    ("video/x-msvideo", ".avi"),
+    ("video/x-sgi-movie", ".movie"),
+];
 
 /// `add_card_link` (`sqlite.py:1101-1128`): the cycle probe and the insert share
 /// the caller's write transaction, so two concurrent adds cannot store a cycle.
@@ -1535,7 +2124,12 @@ fn sniff_image_mime(path: &Path) -> Option<&'static str> {
     let mut head = [0u8; 32];
     let mut file = std::fs::File::open(path).ok()?;
     let read = file.read(&mut head).ok()?;
-    let data = &head[..read];
+    sniff_image_bytes(&head[..read])
+}
+
+/// `sniff_image_mime` (`sqlite.py:131-154`): only the five inline-safe raster
+/// formats are recognised; SVG/HTML and anything else fall through.
+fn sniff_image_bytes(data: &[u8]) -> Option<&'static str> {
     if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some("image/png");
     }
@@ -1717,5 +2311,90 @@ mod tests {
         assert_eq!(civil_from_days(19_723), (2024, 1, 1));
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
         assert_eq!(civil_from_days(20_801), (2026, 12, 14));
+    }
+
+    /// `kanban._sanitize_filename`; every expected value is what Python produced
+    /// for the same input.
+    #[test]
+    fn filenames_sanitize_like_kanban() {
+        for (raw, expected) in [
+            ("../../Badge.PNG", "Badge.PNG"),
+            ("dir\\sub\\pic.png", "pic.png"),
+            ("a\u{1}b\u{7f}.txt", "ab.txt"),
+            ("report...", "report"),
+            ("../", "attachment"),
+            ("\u{fffd}.png", "\u{fffd}.png"),
+            ("  spaced.txt  ", "spaced.txt"),
+            ("clipboard", "clipboard"),
+            ("", "attachment"),
+            (".", "attachment"),
+            ("a.b/c", "c"),
+        ] {
+            assert_eq!(sanitize_filename(raw), expected, "{raw:?}");
+        }
+        assert_eq!(
+            sanitize_filename(&format!("{}.png", "a".repeat(200))),
+            format!("{}.png", "a".repeat(116))
+        );
+        // The 16-character extension cap counts its leading dot.
+        assert_eq!(
+            sanitize_filename(&format!("file.{}", "x".repeat(20))),
+            format!("file.{}", "x".repeat(15))
+        );
+    }
+
+    /// `_resolve_attachment_mime` with `stored = ""`: the source suffix, then the
+    /// magic bytes, then the display name (`sqlite.py:173-203`).
+    #[test]
+    fn attachment_mime_uses_suffix_then_magic_then_name() {
+        assert_eq!(
+            resolve_attachment_mime("pic.png", "pic.png", b"\xff\xd8\xff"),
+            "image/png"
+        );
+        assert_eq!(resolve_attachment_mime("X.PNG", "X.PNG", b""), "image/png");
+        assert_eq!(
+            resolve_attachment_mime("blob.bin", "blob.bin", b"\x89PNG\r\n\x1a\n"),
+            "image/png"
+        );
+        assert_eq!(
+            resolve_attachment_mime("blob", "pic.webp", b"nope"),
+            "image/webp"
+        );
+        assert_eq!(
+            resolve_attachment_mime("blob", "blob", b"nope"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            resolve_attachment_mime("x.tar.gz", "x.tar.gz", b""),
+            "application/x-tar"
+        );
+        assert_eq!(
+            resolve_attachment_mime("x.tgz", "x.tgz", b""),
+            "application/x-tar"
+        );
+        assert_eq!(
+            resolve_attachment_mime("x.unknownext", "x.unknownext", b""),
+            "application/octet-stream"
+        );
+    }
+
+    /// `kanban.upload_attachment` appends `guess_extension`'s suffix only when
+    /// the `Content-Type` is a real (non-generic) type.
+    #[test]
+    fn extensionless_names_take_the_content_type_suffix() {
+        assert_eq!(upload_name("clipboard", "image/png"), "clipboard.png");
+        assert_eq!(upload_name("clipboard", "IMAGE/JPEG; q=1"), "clipboard.jpg");
+        assert_eq!(
+            upload_name("clipboard", "application/octet-stream"),
+            "clipboard"
+        );
+        assert_eq!(upload_name("clipboard", ""), "clipboard");
+        assert_eq!(
+            upload_name("clipboard", "application/x-unknown"),
+            "clipboard"
+        );
+        assert_eq!(upload_name("pic.png", "image/jpeg"), "pic.png");
+        // The suffix survives, then sanitization caps the whole name.
+        assert_eq!(upload_name("report", "text/plain"), "report.txt");
     }
 }

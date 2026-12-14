@@ -1,6 +1,6 @@
 //! JSON shapes and handlers for the board API: the read routes plus the writes
 //! (`POST /api/kanban/cards`, `/comments`, `/move`, `/edit`, `/labels`,
-//! `/links`).
+//! `/links`) and the raw-body attachment upload (`/attachments`).
 //!
 //! Shapes and key order mirror `belphegor/web/server.py:503-623` and
 //! `providers/sqlite.py::board_snapshot` / `card_detail`.
@@ -233,6 +233,14 @@ pub struct LinkResponse {
     pub card: DetailCard,
 }
 
+/// `{"ok": true, "attachment": <frontend shape>}` for an upload
+/// (`server.py:1060-1061`, `kanban.py:1227-1249`).
+#[derive(Serialize)]
+pub struct UploadResponse {
+    pub ok: bool,
+    pub attachment: Attachment,
+}
+
 /// Success/error JSON with Python's headers (`server.py:255-262`).
 pub struct JsonBody<T>(pub StatusCode, pub T);
 
@@ -341,6 +349,7 @@ impl ApiError {
                 message: format!("'{message}'"),
             },
             DbError::Db(err) => Self::internal(err.to_string()),
+            DbError::Io(err) => Self::internal(err.to_string()),
         }
     }
 }
@@ -369,6 +378,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/comments", any(comments))
         .route("/api/kanban/move", any(move_card))
         .route("/api/kanban/links", any(links))
+        .route("/api/kanban/attachments", any(attachments))
         .fallback(crate::routes::fallback)
         .with_state(state)
 }
@@ -692,6 +702,109 @@ fn link_error(err: DbError) -> ApiError {
             ApiError { status, message }
         }
         other => ApiError::from_db(other),
+    }
+}
+
+/// `POST /api/kanban/attachments` (`server.py:1025-1063`): a raw-body upload
+/// with `?card_id&name`, answered with `{ok, attachment}`.
+///
+/// The order matches Python exactly: the origin gate, then the Content-Length
+/// checks (413 before any byte is read), the required-field gate, then
+/// `kanban.upload_attachment` (`kanban.py:1163`). The job queue and the snapshot
+/// cache Python also touches live in the Python runner (Phase 3).
+async fn attachments(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let query = request.uri().query().unwrap_or("").to_string();
+    let card_id = query_value(&query, "card_id")
+        .map_or_else(String::new, |raw| db::py_strip(&raw).to_string());
+    let name =
+        query_value(&query, "name").map_or_else(String::new, |raw| db::py_strip(&raw).to_string());
+    // `int(self.headers.get("Content-Length", 0) or 0)` (`server.py:1031-1034`):
+    // an absent or blank header is 0, anything unparseable or negative is 400.
+    let declared = match request.headers().get(header::CONTENT_LENGTH) {
+        None => 0,
+        Some(raw) => {
+            let text = raw.to_str().unwrap_or("").trim();
+            if text.is_empty() {
+                0
+            } else {
+                match text.parse::<i64>() {
+                    Ok(length) => length,
+                    Err(_) => {
+                        return ApiError::bad_request("Invalid Content-Length header")
+                            .into_response();
+                    }
+                }
+            }
+        }
+    };
+    if declared < 0 {
+        return ApiError::bad_request("Invalid Content-Length header").into_response();
+    }
+    let cap = state.config.max_attachment_bytes;
+    if declared > cap {
+        return JsonBody(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            ErrorBody {
+                error: format!("attachment exceeds the maximum allowed size ({cap} bytes)"),
+            },
+        )
+        .into_response();
+    }
+    // `data = self.rfile.read(length) if length else b""` (`server.py:1047`).
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let data = if declared == 0 {
+        Vec::new()
+    } else {
+        match axum::body::to_bytes(request.into_body(), declared as usize).await {
+            Ok(bytes) => bytes.to_vec(),
+            // hyper frames the body at exactly Content-Length, so a read error
+            // here is a broken or truncated request, never a partial upload.
+            Err(_) => {
+                return ApiError::bad_request("Invalid Content-Length header").into_response();
+            }
+        }
+    };
+    if card_id.is_empty() || name.is_empty() || data.is_empty() {
+        return ApiError::bad_request("card_id, name and file data are required").into_response();
+    }
+    // `kanban._ID_RE.fullmatch` (`kanban.py:1171-1173`) runs before the provider.
+    if !valid_card_id(&card_id) {
+        return ApiError::bad_request("invalid card_id").into_response();
+    }
+    let attachments_dir = state.config.attachments_dir.clone();
+    let uploaded = with_write_db(state.config.db_path.clone(), move |conn| {
+        db::upload_attachment(
+            conn,
+            &card_id,
+            &name,
+            &data,
+            &content_type,
+            &attachments_dir,
+        )
+        .map_err(ApiError::from_db)
+    })
+    .await;
+    match uploaded {
+        Ok(attachment) => JsonBody(
+            StatusCode::OK,
+            UploadResponse {
+                ok: true,
+                attachment,
+            },
+        )
+        .into_response(),
+        Err(err) => err.into_response(),
     }
 }
 

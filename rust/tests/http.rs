@@ -179,20 +179,29 @@ fn app_for(db: &Path) -> Router {
 }
 
 fn app_for_static(db: &Path, static_dir: &Path) -> Router {
+    app_with_cap(db, static_dir, 100 * 1024 * 1024)
+}
+
+fn app_with_cap(db: &Path, static_dir: &Path, max_attachment_bytes: i64) -> Router {
     router(AppState {
         config: Arc::new(Config {
             bind: "127.0.0.1".to_string(),
             port: 8788,
             db_path: db.to_path_buf(),
-            attachments_dir: db.parent().unwrap().join("attachments"),
+            attachments_dir: attachments_root(db),
             public_url: String::new(),
             trigger_label: "ai".to_string(),
             agent: "opencode".to_string(),
+            max_attachment_bytes,
         }),
         version: Arc::from(VERSION.trim()),
         build_id: Arc::from("testbuild"),
         static_dir: static_dir.to_path_buf(),
     })
+}
+
+fn attachments_root(db: &Path) -> std::path::PathBuf {
+    db.parent().unwrap().join("attachments")
 }
 
 /// Status, headers and raw body, so tests can assert the exact response bytes.
@@ -238,6 +247,32 @@ async fn post_json(
         builder = builder.header(header::HOST, host);
     }
     send_request(app, builder.body(Body::from(body.to_string())).unwrap()).await
+}
+
+/// POST a raw body (attachments take bytes, not JSON), optionally carrying
+/// `Content-Type`, `Origin` and a `Host` header.
+async fn post_raw(
+    app: &Router,
+    uri: &str,
+    body: &[u8],
+    content_type: Option<&str>,
+    origin: Option<&str>,
+    host: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_LENGTH, body.len().to_string());
+    if let Some(value) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, value);
+    }
+    if let Some(value) = origin {
+        builder = builder.header(header::ORIGIN, value);
+    }
+    if let Some(value) = host {
+        builder = builder.header(header::HOST, value);
+    }
+    send_request(app, builder.body(Body::from(body.to_vec())).unwrap()).await
 }
 
 async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
@@ -3213,6 +3248,522 @@ async fn links_post_rejects_cross_origin_and_keeps_the_table() {
         assert!(body.is_empty(), "{method} body");
         assert!(headers.get(header::CONTENT_TYPE).is_none(), "{method}");
     }
+}
+
+/// `POST /api/kanban/attachments` (`server.py:1025-1063`): a PNG upload stores
+/// `<attachments_dir>/<id[:2]>/<id>` at `0600` under a `0700` dir, writes the
+/// provider's exact row, and answers the frontend shape.
+#[tokio::test]
+async fn attachments_upload_stores_a_png_like_the_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+    let png = b"\x89PNG\r\n\x1a\nimage-bytes";
+
+    let (status, headers, bytes) = post_raw(
+        &app,
+        &format!("/api/kanban/attachments?card_id={card}&name=pic.png"),
+        png,
+        Some("image/png"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["ok", "attachment"]);
+    let attachment = &body["attachment"];
+    assert_eq!(
+        keys_in_order(attachment),
+        ["id", "name", "is_image", "size_bytes", "url"]
+    );
+    let id = attachment["id"].as_str().unwrap().to_string();
+    assert_eq!(id.len(), 19, "{id}");
+    assert!(id.chars().all(|ch| ch.is_ascii_digit()), "{id}");
+    assert_eq!(attachment["name"], "pic.png");
+    assert_eq!(attachment["is_image"], true);
+    assert_eq!(attachment["size_bytes"], png.len());
+    assert_eq!(attachment["url"], format!("/api/kanban/attachment?id={id}"));
+    // Python's `json.dumps` spacing and key order, with the generated id in place.
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!(
+            "{{\"ok\": true, \"attachment\": {{\"id\": \"{id}\", \"name\": \"pic.png\", \
+             \"is_image\": true, \"size_bytes\": {}, \
+             \"url\": \"/api/kanban/attachment?id={id}\"}}}}",
+            png.len()
+        )
+    );
+
+    // `<attachments_dir>/<id[:2]>/<id>`: no extension, 0600 in a 0700 dir.
+    let stored = attachments_root(&db).join(&id[..2]).join(&id);
+    assert_eq!(std::fs::read(&stored).unwrap(), png);
+    #[cfg(unix)]
+    {
+        assert_eq!(file_mode(&stored), 0o600);
+        assert_eq!(file_mode(stored.parent().unwrap()), 0o700);
+        // The provider secures the root too (`sqlite.py:382`), which a fresh
+        // store only reaches through this route.
+        assert_eq!(file_mode(&attachments_root(&db)), 0o700);
+    }
+
+    // `kind='file'`, empty `url` column, absolute `storage_path`, second `Z` stamp.
+    let row = attachment_row(&db, &id);
+    assert_eq!(row.0, card);
+    assert_eq!(row.1, "pic.png");
+    assert_eq!(row.2, "file");
+    assert_eq!(row.3, "");
+    assert_eq!(row.4, "image/png");
+    assert_eq!(row.5, png.len() as i64);
+    assert_eq!(row.6, stored.to_str().unwrap());
+    assert_eq!(row.7.len(), 20, "{}", row.7);
+    assert!(row.7.ends_with('Z'), "{}", row.7);
+
+    // The card detail lists it with the same shape the upload answered.
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={card}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = detail["card"]["attachments"].as_array().unwrap();
+    let found = listed
+        .iter()
+        .find(|item| item["id"] == id.as_str())
+        .expect("uploaded attachment is listed");
+    assert_eq!(
+        *found,
+        serde_json::json!({
+            "id": id,
+            "name": "pic.png",
+            "is_image": true,
+            "size_bytes": png.len(),
+            "url": format!("/api/kanban/attachment?id={id}"),
+        })
+    );
+}
+
+/// The stored MIME type is resolved from the name suffix first, so an unknown
+/// binary stays generic while a `.txt` upload is `text/plain` without sniffing.
+#[tokio::test]
+async fn attachments_upload_unknown_binary_is_not_inline() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+
+    let (status, _, bytes) = post_raw(
+        &app,
+        &format!("/api/kanban/attachments?card_id={card}&name=blob.bin"),
+        b"\x00\x01\x02\x03",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let id = body["attachment"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["attachment"]["name"], "blob.bin");
+    assert_eq!(body["attachment"]["is_image"], false);
+    assert_eq!(attachment_row(&db, &id).4, "application/octet-stream");
+
+    let (status, _, bytes) = post_raw(
+        &app,
+        &format!("/api/kanban/attachments?card_id={card}&name=notes.txt"),
+        b"# notes\n",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let id = body["attachment"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["attachment"]["name"], "notes.txt");
+    assert_eq!(body["attachment"]["is_image"], false);
+    assert_eq!(attachment_row(&db, &id).4, "text/plain");
+}
+
+/// `kanban.upload_attachment` gives an extensionless name the suffix its
+/// `Content-Type` implies; without a header the magic bytes pick the type but
+/// the name keeps no suffix (`kanban.py:1190-1201`, `sqlite.py:173-203`).
+#[tokio::test]
+async fn attachments_upload_extensionless_names_use_the_content_type_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+    let png = b"\x89PNG\r\n\x1a\nclipboard";
+
+    let (status, _, bytes) = post_raw(
+        &app,
+        &format!("/api/kanban/attachments?card_id={card}&name=clipboard"),
+        png,
+        Some("image/png"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let id = body["attachment"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["attachment"]["name"], "clipboard.png");
+    assert_eq!(body["attachment"]["is_image"], true);
+    assert_eq!(attachment_row(&db, &id).4, "image/png");
+
+    // No header at all: the suffix stays off, the sniff still finds a PNG.
+    let (status, _, bytes) = post_raw(
+        &app,
+        &format!("/api/kanban/attachments?card_id={card}&name=clipboard"),
+        png,
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let id = body["attachment"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["attachment"]["name"], "clipboard");
+    assert_eq!(body["attachment"]["is_image"], true);
+    assert_eq!(attachment_row(&db, &id).4, "image/png");
+
+    // A non-raster header type stays out of the inline set, SVG included.
+    let (status, _, bytes) = post_raw(
+        &app,
+        &format!("/api/kanban/attachments?card_id={card}&name=diagram"),
+        b"<svg/>",
+        Some("image/svg+xml"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let id = body["attachment"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["attachment"]["name"], "diagram.svg");
+    assert_eq!(body["attachment"]["is_image"], false);
+    assert_eq!(attachment_row(&db, &id).4, "image/svg+xml");
+    // The stored name is capped at 128 code points even when the guessed suffix
+    // pushes it past that, so the extension itself is cut (`sqlite.py:1690`).
+    let long_name = "a".repeat(120);
+    let (status, _, bytes) = post_raw(
+        &app,
+        &format!("/api/kanban/attachments?card_id={card}&name={long_name}"),
+        b"manifest",
+        Some("application/manifest+json"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let id = body["attachment"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        body["attachment"]["name"],
+        format!("{}.webmani", "a".repeat(120))
+    );
+    assert_eq!(attachment_row(&db, &id).4, "application/manifest+json");
+}
+
+/// Filename sanitization (`kanban.py:1150-1161`): basename, control characters
+/// dropped, dot/space stripping, 16-char extension and 120-char name caps.
+#[tokio::test]
+async fn attachments_upload_sanitizes_names_like_python() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+    let long_name = format!("{}.png", "a".repeat(200));
+    let long_ext = format!("file.{}", "x".repeat(20));
+
+    for (query, expected) in [
+        ("..%2F..%2FBadge.PNG", "Badge.PNG"),
+        ("dir%5Csub%5Cpic.png", "pic.png"),
+        ("a%01b%7f.txt", "ab.txt"),
+        ("report...", "report"),
+        ("%2E%2E%2F", "attachment"),
+        ("%FF.png", "\u{fffd}.png"),
+        (long_name.as_str(), &format!("{}.png", "a".repeat(116))),
+        // The 16-character cap counts the dot, so 15 characters survive.
+        (long_ext.as_str(), &format!("file.{}", "x".repeat(15))),
+    ] {
+        let (status, _, bytes) = post_raw(
+            &app,
+            &format!("/api/kanban/attachments?card_id={card}&name={query}"),
+            b"bytes",
+            None,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{query}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["attachment"]["name"], *expected, "query {query}");
+        let id = body["attachment"]["id"].as_str().unwrap();
+        assert_eq!(attachment_row(&db, id).1, *expected, "row name {query}");
+    }
+}
+
+/// The gates Python applies before touching the provider, in the same order.
+#[tokio::test]
+async fn attachments_upload_matches_python_errors_and_writes_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+    let required = r#"{"error": "card_id, name and file data are required"}"#;
+
+    for (uri, body) in [
+        (
+            "/api/kanban/attachments?name=pic.png".to_string(),
+            b"png".as_slice(),
+        ),
+        (format!("/api/kanban/attachments?card_id={card}"), b"png"),
+        (
+            format!("/api/kanban/attachments?card_id={card}&name=pic.png"),
+            b"",
+        ),
+        (
+            "/api/kanban/attachments?card_id=+&name=pic.png".to_string(),
+            b"png",
+        ),
+        (
+            "/api/kanban/attachments?card_id=%20%20&name=pic.png".to_string(),
+            b"png",
+        ),
+    ] {
+        let (status, _, bytes) = post_raw(&app, &uri, body, None, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(String::from_utf8(bytes).unwrap(), required, "{uri}");
+    }
+
+    // `kanban._ID_RE` rejects anything but `[A-Za-z0-9_-]{1,128}`.
+    for bad in ["a.b", "a%2Fb", &"9".repeat(129)] {
+        let (status, _, bytes) = post_raw(
+            &app,
+            &format!("/api/kanban/attachments?card_id={bad}&name=pic.png"),
+            b"png",
+            None,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "card {bad}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "invalid card_id"}"#,
+            "card {bad}"
+        );
+    }
+
+    // `_ensure_card` is a ValueError, so an unknown card is a 400, not a 404.
+    let (status, _, bytes) = post_raw(
+        &app,
+        "/api/kanban/attachments?card_id=nope&name=pic.png",
+        b"png",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "card nope not found"}"#
+    );
+
+    // Content-Length: unparseable or negative is 400 before any read.
+    for length in ["abc", "-1"] {
+        let (status, _, bytes) = post_raw_with_length(
+            &app,
+            &format!("/api/kanban/attachments?card_id={card}&name=pic.png"),
+            b"png",
+            length,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "length {length}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "Invalid Content-Length header"}"#,
+            "length {length}"
+        );
+    }
+
+    // 413 uses the configured cap and never creates a file.
+    let tiny = app_with_cap(&db, &belphegord::routes::static_dir(), 4);
+    let (status, _, bytes) = post_raw(
+        &tiny,
+        &format!("/api/kanban/attachments?card_id={card}&name=pic.png"),
+        b"12345",
+        Some("image/png"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "attachment exceeds the maximum allowed size (4 bytes)"}"#
+    );
+
+    // Only the seeded attachment row exists, and no file reached the store.
+    assert_eq!(attachment_count(&db), 1);
+    assert_eq!(files_under(&attachments_root(&db)).len(), 0);
+}
+
+/// A foreign `Origin` is refused before the body or the database is touched.
+#[tokio::test]
+async fn attachments_upload_rejects_cross_origin_and_keeps_the_store_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+    let uri = format!("/api/kanban/attachments?card_id={card}&name=pic.png");
+    let rejection = r#"{"error": "cross-origin writes are not allowed"}"#;
+
+    for (origin, host) in [
+        (Some("http://evil.test"), Some("localhost:8788")),
+        (Some("http://localhost:9999"), Some("localhost:8788")),
+        (Some("http://localhost:8788"), None),
+    ] {
+        let (status, _, bytes) =
+            post_raw(&app, &uri, b"\x89PNG", Some("image/png"), origin, host).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "origin {origin:?}");
+        assert_eq!(String::from_utf8(bytes).unwrap(), rejection);
+    }
+    assert_eq!(attachment_count(&db), 1);
+    assert_eq!(files_under(&attachments_root(&db)).len(), 0);
+
+    // A same-origin write passes the gate.
+    let (status, _, bytes) = post_raw(
+        &app,
+        &uri,
+        b"\x89PNG",
+        Some("image/png"),
+        Some("http://localhost:8788"),
+        Some("localhost:8788"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(attachment_count(&db), 2);
+    assert_eq!(files_under(&attachments_root(&db)).len(), 1);
+}
+
+/// Only POST is routed here; every other method keeps the bare fallback 404.
+#[tokio::test]
+async fn attachments_route_is_post_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    for method in [
+        Method::GET,
+        Method::HEAD,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+    ] {
+        let (status, headers, body) = send(
+            &app,
+            method.clone(),
+            "/api/kanban/attachments?card_id=1&name=a.png",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+        assert!(body.is_empty(), "{method} body");
+        assert!(headers.get(header::CONTENT_TYPE).is_none(), "{method}");
+    }
+}
+
+fn post_raw_with_length<'a>(
+    app: &'a Router,
+    uri: &str,
+    body: &'a [u8],
+    length: &str,
+) -> impl std::future::Future<Output = (StatusCode, HeaderMap, Vec<u8>)> + 'a {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_LENGTH, length)
+        .body(Body::from(body.to_vec()))
+        .unwrap();
+    send_request(app, request)
+}
+
+/// `(card_id, name, kind, url, mime_type, size_bytes, storage_path, created_at)`
+fn attachment_row(
+    db: &Path,
+    id: &str,
+) -> (String, String, String, String, String, i64, String, String) {
+    let conn = Connection::open(db).unwrap();
+    conn.query_row(
+        "SELECT card_id, name, kind, url, mime_type, size_bytes, storage_path, created_at \
+         FROM attachments WHERE id = ?1",
+        [id],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+            ))
+        },
+    )
+    .unwrap()
+}
+
+fn attachment_count(db: &Path) -> i64 {
+    let conn = Connection::open(db).unwrap();
+    conn.query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0))
+        .unwrap()
+}
+
+fn files_under(root: &Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return files;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(files_under(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
+#[cfg(unix)]
+fn file_mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
 #[tokio::test]

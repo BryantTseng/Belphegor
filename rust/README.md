@@ -2,7 +2,8 @@
 
 Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
 `POST /api/kanban/edit`, `POST /api/kanban/comments`, `POST /api/kanban/move`,
-`POST /api/kanban/labels`, `POST /api/kanban/links`). **Python is still the
+`POST /api/kanban/labels`, `POST /api/kanban/links`, `POST /api/kanban/attachments`).
+**Python is still the
 default backend**: nothing in `bridge.py`, `install.sh`, the systemd unit, or the
 frontend calls this binary.
 
@@ -98,6 +99,34 @@ frontend calls this binary.
   Only the `card_links` row is written (`created_at` in the `…Z` seconds format): no card timestamp
   moves. Same POST-only bare `404`, `403` foreign-`Origin` before body and database, 1 MiB
   declared-`Content-Length` and `0600`-on-open rules as the other writes.
+- `POST /api/kanban/attachments` → `200 {"ok": true, "attachment": {id, name, is_image,
+  size_bytes, url}}` (`server.py:1025-1063`, `kanban.py:1163-1249`, `sqlite.py:1675-1756`): a
+  raw-body upload framed by the declared `Content-Length` only (a missing or blank header is `0`,
+  so a chunked/no-length POST is the required-field `400`), capped at
+  `runtime.MAX_ATTACHMENT_BYTES` — `BELPHEGOR_MAX_ATTACHMENT_MB` (default `100`, in MiB; not the
+  1 MiB JSON-body cap) — with
+  `413 {"error": "attachment exceeds the maximum allowed size (N bytes)"}` answered before any
+  byte is read. `card_id` and `name` come from the query string and are `strip`ped; an
+  unparseable or negative length is `400 {"error": "Invalid Content-Length header"}`, an empty
+  field or body `400 {"error": "card_id, name and file data are required"}`, a bad `_ID_RE`
+  `400 {"error": "invalid card_id"}` and an unknown card (the provider's `ValueError`)
+  `400 {"error": "card … not found"}`. `name` is reduced to a basename (`\` counts as `/`),
+  control characters are dropped, whitespace and trailing dots stripped, the extension capped at
+  16 and the rest at 120 code points (empty → `attachment`), and an extensionless name then takes
+  `mimetypes.guess_extension` for its `Content-Type` (`clipboard` + `image/png` →
+  `clipboard.png`); the row/response name is the first 128 code points. The stored MIME type is
+  the name suffix, then the first 32 magic bytes, then the display name
+  (`sqlite.py:173-203`), so an unknown binary stays `application/octet-stream` and only the five
+  raster types are `is_image`. Bytes land at `<attachments_dir>/<id[:2]>/<id>`: the root and
+  prefix dir are `0700`, the file goes through a `.<id>.<n>` temp beside it (fsync, `0600`,
+  rename, `0600` again) and a failed row write removes it; the `attachments` row (`kind='file'`,
+  empty `url`, absolute `storage_path`, 19-digit id, `…Z` seconds stamp) is one `BEGIN IMMEDIATE`.
+  Same POST-only bare `404`, `403` foreign-`Origin` before body and database, and `0600`-on-open
+  board rules as the other writes. Divergences: an unparseable `Content-Length` over a real
+  socket is hyper's framing-level `400` before the handler (Python's JSON 400 is only reachable
+  for a well-framed request), only Python's builtin `mimetypes` table is replicated (no host
+  `/etc/mime.types`), and the directory is never fsynced (as in Python); the `/tmp/kb-upload-*`
+  copy Python makes before the provider is skipped.
 - Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0`; `GET /static/<path>` and the four root icon aliases
   serve the console assets with Python's content-type map and `Cache-Control: no-cache`; traversal,
@@ -117,7 +146,7 @@ frontend calls this binary.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 21 unit + 47 HTTP contract tests (68)
+cargo test                               # 25 unit + 54 HTTP contract tests (79)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -160,13 +189,13 @@ bare base; set it at runtime to serve the bare base even from a metadata-bearing
 
 ## Not implemented
 All writes except `POST /api/kanban/cards`, `POST /api/kanban/edit`,
-`POST /api/kanban/comments`, `POST /api/kanban/move`, `POST /api/kanban/labels`
-and `POST /api/kanban/links`,
+`POST /api/kanban/comments`, `POST /api/kanban/move`, `POST /api/kanban/labels`,
+`POST /api/kanban/links` and `POST /api/kanban/attachments`,
 runner/jobs/liveness, SSE,
 reports, audit, approvals,
 workspace/git inspection. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
 tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, edit, comment,
-move, label and link routes open read-write.
+move, label, link and attachment routes open read-write.
 
 ## Known divergence (parity gaps to close before shadow mode)
 - **`active` on snapshot cards:** Python stamps live run state (`run`/`plan`/`audit`/`queued`) in
@@ -178,7 +207,7 @@ move, label and link routes open read-write.
   aliases and the seven console pages) return that bare `404` for every non-GET method and `404` for
   `POST` (the webhook is not ported). The four read JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
   body and other methods `405`; aligning those is deferred until the webhook lives here. The write
-  routes (`cards`, `edit`, `comments`, `move`, `labels`, `links`) are method-gated by hand (`POST` only, bare `404` otherwise),
+  routes (`cards`, `edit`, `comments`, `move`, `labels`, `links`, `attachments`) are method-gated by hand (`POST` only, bare `404` otherwise),
   so they can never answer `405`.
 - **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's
   common messages — `expecting value`, `key must be a string`, `trailing characters`,
@@ -239,6 +268,9 @@ move, label and link routes open read-write.
 - **Link side effects:** Python's `kanban._link` (`kanban.py:753`) only drops the snapshot cache
   after a link write; that cache lives in the Python reader (Phase 3), so nothing is invalidated
   here. A link write starts no run in either backend.
+- **Attachment side effects:** Python's `kanban.upload_attachment` (`kanban.py:1245`) also drops
+  the snapshot cache, which lives in the Python reader (Phase 3), so nothing is invalidated here;
+  an upload starts no run in either backend.
 - **Per-request connection:** every read request opens a read-only connection, which creates `-wal`/`-shm`
   sidecars next to the DB. It fails on an unwritable board directory, and a WAL that needs recovery
   requires a writer (Python's provider holds one). Fix before shadow mode.
