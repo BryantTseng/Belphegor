@@ -439,6 +439,55 @@ class TestWriteParityCases(unittest.TestCase):
         self.assertEqual(json.loads(case["body"])["card_id"], WRITE_CARD)
 
 
+WRITE_CARD2 = "1700000000000000007"
+DOING_LIST = "1700000000000000003"
+
+
+class TestWriteMoveCases(unittest.TestCase):
+    def test_cases_are_the_six_move_requests(self):
+        cases = write_parity.move_cases(WRITE_CARD, WRITE_CARD2, DOING_LIST)
+        self.assertEqual(
+            [case["name"] for case in cases],
+            [
+                "valid_move",
+                "default_position_move",
+                "negative_position",
+                "non_numeric_position",
+                "move_unknown_card",
+                "move_cross_origin",
+            ],
+        )
+        self.assertEqual({case["path"] for case in cases}, {"/api/kanban/move"})
+        self.assertEqual([case["expect"] for case in cases], [200, 200, 400, 400, 200, 403])
+        self.assertEqual(json.loads(cases[0]["body"]), {
+            "card_id": WRITE_CARD,
+            "list_id": DOING_LIST,
+            "position": 1.5,
+        })
+        # No position at all: Python's default must be what both backends store.
+        self.assertEqual(json.loads(cases[1]["body"]), {
+            "card_id": WRITE_CARD2,
+            "list_id": DOING_LIST,
+        })
+        self.assertEqual(json.loads(cases[2]["body"])["position"], -1)
+        self.assertEqual(json.loads(cases[3]["body"])["position"], "abc")
+        self.assertEqual(cases[2]["error"], write_parity.POSITION_ERROR)
+        self.assertEqual(cases[3]["error"], write_parity.POSITION_ERROR)
+        self.assertEqual(json.loads(cases[4]["body"])["card_id"], write_parity.UNKNOWN_CARD)
+        # Python answers an unresolvable card with 200 and `result: false`.
+        self.assertNotIn("error", cases[4])
+
+    def test_cross_origin_move_must_not_write(self):
+        case = write_parity.move_cases(WRITE_CARD, WRITE_CARD2, DOING_LIST)[-1]
+        self.assertEqual(case["origin"], "http://evil.example")
+        self.assertEqual(case["expect"], 403)
+        self.assertTrue(case["no_write"])
+        self.assertEqual(json.loads(case["body"])["position"], 7.0)
+        # Only the cross-origin probe is a no-write assertion.
+        others = write_parity.move_cases(WRITE_CARD, WRITE_CARD2, DOING_LIST)[:-1]
+        self.assertFalse(any(item.get("no_write") for item in others))
+
+
 class TestWriteParityRows(unittest.TestCase):
     def _row(self, **overrides) -> dict:
         row = {
@@ -490,6 +539,59 @@ class TestWriteParityRows(unittest.TestCase):
         self.assertTrue(write_parity.diff_comments(base, changed))
         self.assertTrue(
             any("row count" in line for line in write_parity.diff_comments(base, (2, [])))
+        )
+
+
+class TestWriteParityCardRows(unittest.TestCase):
+    def _card(self, **overrides) -> dict:
+        row = {
+            "id": WRITE_CARD,
+            "board_id": "1700000000000000001",
+            "list_id": "1700000000000000002",
+            "title": "First card",
+            "description": "hello **world**",
+            "position": 65536.0,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+        row.update(overrides)
+        return row
+
+    def test_normalize_card_row_masks_only_updated_at(self):
+        masked = write_parity.normalize_card_row(self._card())
+        self.assertEqual(set(masked), set(write_parity.CARD_COLUMNS))
+        self.assertEqual(masked["updated_at"], check_parity.TIMESTAMP_MASK)
+        # Everything a move must not touch stays exact, ids included.
+        self.assertEqual(masked["created_at"], "2026-01-01T00:00:00Z")
+        self.assertEqual(masked["title"], "First card")
+        self.assertEqual(masked["position"], 65536.0)
+
+    def test_moved_list_or_position_is_a_diff(self):
+        left = (3, [write_parity.normalize_card_row(self._card())])
+        same = (
+            3,
+            [
+                write_parity.normalize_card_row(
+                    self._card(updated_at="2026-02-02T03:04:05Z")
+                )
+            ],
+        )
+        self.assertEqual(write_parity.diff_state("cards", left, same), [])
+        for changed in (
+            self._card(list_id="1700000000000000003"),
+            self._card(position=1.5),
+            self._card(title="Renamed"),
+        ):
+            with self.subTest(changed=changed):
+                diffs = write_parity.diff_state(
+                    "cards", left, (3, [write_parity.normalize_card_row(changed)])
+                )
+                self.assertTrue(diffs)
+        self.assertTrue(
+            any(
+                "cards row count" in line
+                for line in write_parity.diff_state("cards", left, (2, []))
+            )
         )
 
 
@@ -580,29 +682,89 @@ class TestWriteParityStubDiff(unittest.TestCase):
         self.assertIn("python status 500", output)
 
 
-class TestWriteParityPythonSide(unittest.TestCase):
-    """The real Python handler answers every case as frozen and writes one row."""
+class TestWriteParityStoredRows(unittest.TestCase):
+    """`check_cases` compares the stored rows after every case it sends."""
 
-    def test_python_contract_and_the_single_comment_row(self):
+    def _serve(self, responses) -> str:
+        handler = type("Stub", (_WriteStub,), {"responses": responses})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def test_a_rust_write_on_a_no_write_case_is_a_diff(self):
+        case = write_parity.move_cases(WRITE_CARD, WRITE_CARD2, DOING_LIST)[-1]
+        responses = {(case["origin"], case["body"]): (403, b'{"error": "no"}')}
+        state_calls: list[int] = []
+
+        def state():
+            # Second call (after the case): rust wrote one card row.
+            state_calls.append(1)
+            return (3, []), (3 if len(state_calls) < 2 else 4, [])
+
+        output = io.StringIO()
+        failed = write_parity.check_cases(
+            [case],
+            self._serve(responses),
+            self._serve(responses),
+            stream=output,
+            state=state,
+            table="cards",
+        )
+        self.assertEqual(failed, 1, output.getvalue())
+        self.assertIn("rust wrote on a 403", output.getvalue())
+        self.assertIn("cards row count: 3 != 4", output.getvalue())
+
+    def test_same_rows_after_every_case_are_ok(self):
+        case = write_parity.request_cases(WRITE_CARD)[0]
+        responses = {("", case["body"]): (200, b'{"ok": true, "result": true}')}
+        state = lambda: ((3, [{"id": WRITE_CARD}]), (3, [{"id": WRITE_CARD}]))
+        output = io.StringIO()
+        failed = write_parity.check_cases(
+            [case],
+            self._serve(responses),
+            self._serve(responses),
+            stream=output,
+            state=state,
+            table="cards",
+        )
+        self.assertEqual(failed, 0, output.getvalue())
+        self.assertIn("OK valid_comment", output.getvalue())
+
+
+class TestWriteParityPythonSide(unittest.TestCase):
+    """The real Python handler answers every case as frozen and writes the rows."""
+
+    def test_python_contract_and_the_rows_it_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fixture = capture_goldens.build_fixture(root / "fixture")
-            card_id = fixture["card_ids"][0]
+            card_id, other_card = fixture["card_ids"][:2]
+            columns = fixture["board"].board_snapshot(fixture["board_id"])["columns"]
+            doing = next(column["id"] for column in columns if column["name"] == "Doing")
             fixture["board"].close()
             python_db = root / "python" / "board.sqlite3"
             write_parity.clone_db(root / "fixture" / "board.sqlite3", python_db)
             with write_parity.PythonServer(
                 python_db, root / "python" / "attachments", root / "python"
             ) as server:
-                for case in write_parity.request_cases(card_id) + [
+                cases = write_parity.request_cases(card_id) + [
                     write_parity.cross_origin_case(card_id),
                     write_parity.chunked_case(card_id),
-                ]:
+                ]
+                cases += write_parity.move_cases(card_id, other_card, doing)
+                for case in cases:
                     with self.subTest(case=case["name"]):
                         response = write_parity.send_request(server.base_url, case)
                         self.assertEqual(response["status"], case["expect"], response)
                         self.assertIsInstance(response["body"], dict, response)
+                        if case["name"] in ("valid_move", "default_position_move"):
+                            self.assertIs(response["body"]["result"], True)
+                        if case["name"] == "move_unknown_card":
+                            self.assertIs(response["body"]["result"], False)
             total, rows = write_parity.read_comments(python_db, card_id)
+            cards_total, cards = write_parity.read_cards(python_db)
         self.assertEqual(total, 3)  # two fixture comments plus the "hello" one
         self.assertEqual([row["body_text"] for row in rows], [
             "a human note",
@@ -610,6 +772,12 @@ class TestWriteParityPythonSide(unittest.TestCase):
             "hello",
         ])
         self.assertEqual(rows[-1]["author_kind"], "human")
+        self.assertEqual(cards_total, 3)  # moves never add or drop a card
+        moved = {row["id"]: (row["list_id"], row["position"]) for row in cards}
+        self.assertEqual(moved[card_id], (doing, 1.5))
+        # No position: Python's 65536 default, and the cross-origin 7.0 never land.
+        self.assertEqual(moved[other_card], (doing, 65536.0))
+        self.assertEqual(moved[fixture["card_ids"][2]], (doing, 65536.0))
 
 
 class TestWriteParitySetup(unittest.TestCase):
@@ -633,7 +801,7 @@ class TestWriteParitySetup(unittest.TestCase):
     "set BELPHEGOR_RUST_PARITY=1 to build belphegord and compare the write path",
 )
 class TestWriteParityRust(unittest.TestCase):
-    def test_rust_writes_the_same_comments(self):
+    def test_rust_writes_the_same_comments_and_moves(self):
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools" / "parity" / "write_parity.py")],
             cwd=ROOT,
@@ -642,6 +810,7 @@ class TestWriteParityRust(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OK comments_rows", result.stdout)
+        self.assertIn("OK cards_rows", result.stdout)
 
 
 def _golden_payloads() -> dict[str, bytes]:

@@ -1,6 +1,7 @@
 # belphegord — Phase 1a/2a board API (Rust skeleton)
 
-Read endpoints plus the first write (`POST /api/kanban/comments`). **Python is still the default backend**: nothing in
+Read endpoints plus the writes ported so far (`POST /api/kanban/comments`,
+`POST /api/kanban/move`). **Python is still the default backend**: nothing in
 `bridge.py`, `install.sh`, the systemd unit, or the frontend calls this binary.
 
 ## Works now
@@ -18,6 +19,14 @@ Read endpoints plus the first write (`POST /api/kanban/comments`). **Python is s
   enforced before reading. Same `400`s (required fields, unknown card, the malformed-JSON wordings listed below),
   same `403` for a foreign `Origin`, bare `404` for other methods; a missing board is the same `500` as the read
   routes, with no file or directory created.
+- `POST /api/kanban/move` → `200 {"ok": true, "result": true|false}` (`server.py:1217-1242`,
+  `kanban.py:853-868`, `sqlite.py:2251-2270`): `BEGIN IMMEDIATE` + one `UPDATE cards` (`list_id`,
+  `position`, `updated_at` in the `…Z` seconds format), committed even when the answer is `false`
+  (unknown card or list, or a target list on another board), board files left `0600`. `position` is
+  optional: missing or `null` keeps the provider's `65536` default, otherwise it must be a finite
+  non-negative JSON number, so a negative number, string, bool or container is the same
+  `400 {"error": "position must be a finite non-negative number"}` (the serde-rejected `Infinity`
+  literal is the malformed-JSON case in the divergences below). Same `403`/`404`/`400` gates.
 - Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0`; `GET /static/<path>` and the four root icon aliases
   serve the console assets with Python's content-type map and `Cache-Control: no-cache`; traversal,
@@ -37,7 +46,7 @@ Read endpoints plus the first write (`POST /api/kanban/comments`). **Python is s
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 18 unit + 23 HTTP contract tests (41)
+cargo test                               # 18 unit + 28 HTTP contract tests (46)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -79,10 +88,11 @@ git index changes. Set `BELPHEGOR_VERSION_BUILD=off` (or `0`/`false`/`no`) at bu
 bare base; set it at runtime to serve the bare base even from a metadata-bearing binary.
 
 ## Not implemented
-All writes except `POST /api/kanban/comments`, runner/jobs/liveness, SSE, reports, audit, approvals,
+All writes except `POST /api/kanban/comments` and `POST /api/kanban/move`, runner/jobs/liveness, SSE,
+reports, audit, approvals,
 workspace/git inspection. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
-tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the comment route opens
-read-write.
+tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the comment and move
+routes open read-write.
 
 ## Known divergence (parity gaps to close before shadow mode)
 - **`active` on snapshot cards:** Python stamps live run state (`run`/`plan`/`audit`/`queued`) in
@@ -109,7 +119,9 @@ read-write.
   a truncated object after a value (`EOF while parsing an object` vs
   `Expecting ',' delimiter`). Python's `json` also accepts the bare constants
   `NaN`, `Infinity` and `-Infinity`; serde rejects them, so those are `400` here
-  where Python stores `nan`/`inf` as text.
+  where Python stores `nan`/`inf` as text (for a `position` Python reads `inf`
+  and then rejects it with the position message; this port answers the
+  malformed-JSON `400` instead, and neither writes).
 - **`Origin` with an unusable port:** `urlsplit(...).port` raises an unhandled
   `ValueError` in `_cross_origin_write`, so Python drops the connection without an
   answer; this port returns `403` (`split_url` treats the URL as foreign), which
@@ -126,6 +138,10 @@ read-write.
 - **Comment write side effects:** Python's `kanban.comment` (`kanban.py:936-937`) also enqueues a
   follow-up run and invalidates the snapshot cache; the job queue stays in the Python runner
   (Phase 3), so a comment written here posts no run.
+- **Move side effects:** Python's `kanban.move_card` (`kanban.py:853-868`) likewise invalidates the
+  snapshot cache and enqueues a run when the card lands in an action column (`to-do`/`todo`,
+  `planning`, `doing`, `need action`). This route only writes the row, so a move here starts no run
+  (the same Phase-3 reason).
 - **Per-request connection:** every read request opens a read-only connection, which creates `-wal`/`-shm`
   sidecars next to the DB. It fails on an unwritable board directory, and a WAL that needs recovery
   requires a writer (Python's provider holds one). Fix before shadow mode.
