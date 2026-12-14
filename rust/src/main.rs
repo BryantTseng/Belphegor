@@ -23,13 +23,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cfg = Config::from_process();
     apply_cli_overrides(&mut cfg)?;
 
-    // One read of env + config.toml at startup: the settings routes never
-    // re-read the file (no reload, no writes).
-    let settings = Settings::load(&std::env::vars().collect());
+    // One read of env + config.toml at startup: the settings routes keep this
+    // snapshot (POST /api/settings refreshes it after a write).
+    let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+    let settings = Settings::load(&env);
 
     let state = AppState {
         config: Arc::new(cfg.clone()),
-        settings: Arc::new(settings),
+        settings: Arc::new(std::sync::RwLock::new(settings)),
+        env: Arc::new(std::sync::Mutex::new(env)),
+        active_jobs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         version: Arc::from(config::version()),
         build_id: Arc::from(build_id()),
         static_dir: belphegord::routes::static_dir(),

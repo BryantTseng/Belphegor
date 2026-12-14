@@ -14,80 +14,90 @@ use std::path::Path;
 
 use serde_json::Value;
 
-/// `settings_schema.Setting.kind`, folded to the decode behavior it selects
-/// (`settings_schema.py:450-470`): `select`/`path`/`url`/`model`/`text` all
-/// decode as `str(value)`.
+/// `settings_schema.Setting.kind`; validation picks the branch, while decode
+/// folds `select`/`path`/`url`/`model`/`text` to `str(value)`
+/// (`settings_schema.py:450-470`).
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
+    Select,
     Int,
     Float,
     Bool,
     List,
+    Models,
+    Model,
     Json,
+    Path,
+    Url,
     Text,
 }
 
-/// One `settings_schema.Setting` row: only the fields the read payloads use.
-struct Setting {
-    key: &'static str,
+/// One `settings_schema.Setting` row, in schema order.
+pub(crate) struct Setting {
+    pub(crate) key: &'static str,
     /// `toml_section_for(key)`; `None` for the derived settings.
-    section: Option<&'static str>,
+    pub(crate) section: Option<&'static str>,
     /// `toml_key_for(key)`; `None` for the derived settings.
-    toml_key: Option<&'static str>,
-    kind: Kind,
-    secret: bool,
-    read_only: bool,
-    restart: bool,
+    pub(crate) toml_key: Option<&'static str>,
+    pub(crate) kind: Kind,
+    pub(crate) secret: bool,
+    pub(crate) read_only: bool,
+    pub(crate) restart: bool,
+    pub(crate) default: &'static str,
+    pub(crate) choices: &'static [&'static str],
+    pub(crate) minimum: Option<f64>,
+    pub(crate) maximum: Option<f64>,
+    pub(crate) help: &'static str,
 }
 
 /// Every `settings_schema.SETTINGS` row in schema order (`settings_schema.py:54-298`).
 #[rustfmt::skip]
-const SETTINGS: [Setting; 45] = [
-    Setting { key: "BELPHEGOR_AGENT_PROVIDER", section: Some("runtime"), toml_key: Some("agent_provider"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_MAX_CONCURRENT", section: Some("runtime"), toml_key: Some("max_concurrent"), kind: Kind::Int, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_RUN_TIMEOUT", section: Some("runtime"), toml_key: Some("run_timeout"), kind: Kind::Int, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_REQUIRE_INTAKE", section: Some("runtime"), toml_key: Some("require_intake"), kind: Kind::Bool, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_NOTIFY", section: Some("runtime"), toml_key: Some("notify"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_MAX_ATTACHMENT_MB", section: Some("runtime"), toml_key: Some("max_attachment_mb"), kind: Kind::Int, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_RECONCILE_EVERY", section: Some("runtime"), toml_key: Some("reconcile_every"), kind: Kind::Int, secret: false, read_only: false, restart: true },
-    Setting { key: "SSL_CERT_FILE", section: Some("runtime"), toml_key: Some("ssl_cert_file"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_PORT", section: Some("runtime"), toml_key: Some("port"), kind: Kind::Int, secret: false, read_only: true, restart: true },
-    Setting { key: "BELPHEGOR_BIND", section: Some("runtime"), toml_key: Some("bind"), kind: Kind::Text, secret: false, read_only: true, restart: true },
-    Setting { key: "BELPHEGOR_PUBLIC_URL", section: Some("runtime"), toml_key: Some("public_url"), kind: Kind::Text, secret: false, read_only: true, restart: true },
-    Setting { key: "BELPHEGOR_OPENCODE_MODEL", section: Some("models"), toml_key: Some("opencode"), kind: Kind::List, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_OPENCODE_AGENT", section: Some("models"), toml_key: Some("opencode_agent"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_OPENCODE_BIN", section: Some("models"), toml_key: Some("opencode_bin"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_WORKER_MODEL", section: Some("models"), toml_key: Some("worker"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_REVIEWER_MODEL", section: Some("models"), toml_key: Some("reviewer"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_ORCHESTRATOR_MODEL", section: Some("models"), toml_key: Some("orchestrator"), kind: Kind::List, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_AUDITOR_MODEL", section: Some("models"), toml_key: Some("auditor"), kind: Kind::List, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_CLAUDE_MODEL", section: Some("models"), toml_key: Some("claude"), kind: Kind::List, secret: false, read_only: false, restart: true },
-    Setting { key: "CLAUDE_BIN", section: Some("models"), toml_key: Some("claude_bin"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "OPENCODE_CONFIG", section: Some("models"), toml_key: Some("opencode_config"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_TRIGGER_LABEL", section: Some("board"), toml_key: Some("trigger_label"), kind: Kind::Text, secret: false, read_only: true, restart: true },
-    Setting { key: "BOT_USERNAME", section: Some("board"), toml_key: Some("bot_username"), kind: Kind::Text, secret: false, read_only: true, restart: true },
-    Setting { key: "BELPHEGOR_BACKLOG_BUCKET", section: Some("board"), toml_key: Some("backlog_bucket"), kind: Kind::Text, secret: false, read_only: true, restart: true },
-    Setting { key: "BELPHEGOR_QUEUE_BUCKET", section: Some("board"), toml_key: Some("queue_bucket"), kind: Kind::Text, secret: false, read_only: true, restart: true },
-    Setting { key: "BELPHEGOR_PLANNING_BUCKET", section: Some("board"), toml_key: Some("planning_bucket"), kind: Kind::Text, secret: false, read_only: true, restart: true },
-    Setting { key: "BELPHEGOR_JUST_DO_IT_LABEL", section: Some("board"), toml_key: Some("just_do_it_label"), kind: Kind::Text, secret: false, read_only: true, restart: true },
-    Setting { key: "BELPHEGOR_DEFAULT_BOARD_NAME", section: Some("board"), toml_key: Some("default_board_name"), kind: Kind::Text, secret: false, read_only: true, restart: true },
-    Setting { key: "BELPHEGOR_TASKS_ROOT", section: Some("paths"), toml_key: Some("tasks_root"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_STATE_ROOT", section: Some("paths"), toml_key: Some("state_root"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_REPOS_ROOT", section: Some("paths"), toml_key: Some("repos_root"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_REPOS", section: Some("paths"), toml_key: Some("extra_repos"), kind: Kind::List, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_SHARE_CARGO_TARGET", section: Some("paths"), toml_key: Some("share_cargo_target"), kind: Kind::Bool, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_PROMPTS_FILE", section: Some("paths"), toml_key: Some("prompts_file"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_BOARD_DB", section: Some("paths"), toml_key: Some("board_db"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_BOARD_ATTACHMENTS", section: Some("paths"), toml_key: Some("board_attachments"), kind: Kind::Text, secret: false, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_MODEL_CATALOG_TIMEOUT", section: Some("pricing"), toml_key: Some("catalog_timeout"), kind: Kind::Float, secret: false, read_only: false, restart: false },
-    Setting { key: "BELPHEGOR_PRICING_URL", section: Some("pricing"), toml_key: Some("url"), kind: Kind::Text, secret: false, read_only: false, restart: false },
-    Setting { key: "BELPHEGOR_PRICING_CACHE_TTL", section: Some("pricing"), toml_key: Some("cache_ttl"), kind: Kind::Int, secret: false, read_only: false, restart: false },
-    Setting { key: "BELPHEGOR_MODEL_PRICING", section: Some("pricing"), toml_key: Some("model_pricing"), kind: Kind::Json, secret: false, read_only: false, restart: false },
-    Setting { key: "WEBHOOK_SECRET", section: Some("secrets"), toml_key: Some("webhook_secret"), kind: Kind::Text, secret: true, read_only: false, restart: true },
-    Setting { key: "OPENCODE_CONFIG_CONTENT", section: Some("secrets"), toml_key: Some("opencode_config_content"), kind: Kind::Json, secret: true, read_only: false, restart: true },
-    Setting { key: "BELPHEGOR_CONFIG_FILE", section: None, toml_key: None, kind: Kind::Text, secret: false, read_only: true, restart: true },
-    Setting { key: "BELPHEGOR_VERSION", section: None, toml_key: None, kind: Kind::Text, secret: false, read_only: true, restart: true },
-    Setting { key: "BELPHEGOR_ENV_FILE", section: None, toml_key: None, kind: Kind::Text, secret: false, read_only: true, restart: true },
+pub(crate) const SETTINGS: [Setting; 45] = [
+    Setting { key: "BELPHEGOR_AGENT_PROVIDER", section: Some("runtime"), toml_key: Some("agent_provider"), kind: Kind::Select, secret: false, read_only: false, restart: true, default: "opencode", choices: &["opencode", "claude"], minimum: None, maximum: None, help: "Headless agent runtime used to run cards." },
+    Setting { key: "BELPHEGOR_MAX_CONCURRENT", section: Some("runtime"), toml_key: Some("max_concurrent"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "2", choices: &[], minimum: Some(1.0), maximum: Some(16.0), help: "Maximum number of task directories running at once (1-16)." },
+    Setting { key: "BELPHEGOR_RUN_TIMEOUT", section: Some("runtime"), toml_key: Some("run_timeout"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "3600", choices: &[], minimum: Some(30.0), maximum: Some(86400.0), help: "Per-run wall-clock timeout (30-86400 seconds)." },
+    Setting { key: "BELPHEGOR_REQUIRE_INTAKE", section: Some("runtime"), toml_key: Some("require_intake"), kind: Kind::Bool, secret: false, read_only: false, restart: true, default: "1", choices: &[], minimum: None, maximum: None, help: "Park cards in Need Action when a run's workspace cannot be inferred." },
+    Setting { key: "BELPHEGOR_NOTIFY", section: Some("runtime"), toml_key: Some("notify"), kind: Kind::Select, secret: false, read_only: false, restart: true, default: "auto", choices: &["auto", "off"], minimum: None, maximum: None, help: "auto uses notify-send when available; off disables desktop popups." },
+    Setting { key: "BELPHEGOR_MAX_ATTACHMENT_MB", section: Some("runtime"), toml_key: Some("max_attachment_mb"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "100", choices: &[], minimum: Some(1.0), maximum: Some(1024.0), help: "Largest inbound/outbound card attachment accepted (1-1024 MB)." },
+    Setting { key: "BELPHEGOR_RECONCILE_EVERY", section: Some("runtime"), toml_key: Some("reconcile_every"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "60", choices: &[], minimum: Some(5.0), maximum: Some(3600.0), help: "How often the bridge reconciles board cards (5-3600 seconds)." },
+    Setting { key: "SSL_CERT_FILE", section: Some("runtime"), toml_key: Some("ssl_cert_file"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Optional CA bundle path used for outbound TLS requests." },
+    Setting { key: "BELPHEGOR_PORT", section: Some("runtime"), toml_key: Some("port"), kind: Kind::Int, secret: false, read_only: true, restart: true, default: "8787", choices: &[], minimum: Some(1.0), maximum: Some(65535.0), help: "Lockout-risk: edit config.toml and restart the bridge." },
+    Setting { key: "BELPHEGOR_BIND", section: Some("runtime"), toml_key: Some("bind"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "127.0.0.1", choices: &[], minimum: None, maximum: None, help: "Lockout-risk: edit config.toml and restart the bridge." },
+    Setting { key: "BELPHEGOR_PUBLIC_URL", section: Some("runtime"), toml_key: Some("public_url"), kind: Kind::Url, secret: false, read_only: true, restart: true, default: "http://localhost:8787", choices: &[], minimum: None, maximum: None, help: "Lockout-risk: edit config.toml and restart the bridge." },
+    Setting { key: "BELPHEGOR_OPENCODE_MODEL", section: Some("models"), toml_key: Some("opencode"), kind: Kind::Models, secret: false, read_only: false, restart: true, default: "openrouter/anthropic/claude-haiku-5.5", choices: &[], minimum: None, maximum: None, help: "Comma-separated fallback list, tried in order." },
+    Setting { key: "BELPHEGOR_OPENCODE_AGENT", section: Some("models"), toml_key: Some("opencode_agent"), kind: Kind::Text, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Optional --agent name passed to opencode." },
+    Setting { key: "BELPHEGOR_OPENCODE_BIN", section: Some("models"), toml_key: Some("opencode_bin"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "opencode", choices: &[], minimum: None, maximum: None, help: "Path or command name for the opencode binary." },
+    Setting { key: "BELPHEGOR_WORKER_MODEL", section: Some("models"), toml_key: Some("worker"), kind: Kind::Model, secret: false, read_only: false, restart: true, default: "openrouter/mistralai/devstral-2512", choices: &[], minimum: None, maximum: None, help: "Model used by built-in general/explore subagents." },
+    Setting { key: "BELPHEGOR_REVIEWER_MODEL", section: Some("models"), toml_key: Some("reviewer"), kind: Kind::Model, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Read-only reviewer subagent; falls back to the worker/parent model." },
+    Setting { key: "BELPHEGOR_ORCHESTRATOR_MODEL", section: Some("models"), toml_key: Some("orchestrator"), kind: Kind::Models, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Model used by the orchestrator/coordinator; blank uses the provider default." },
+    Setting { key: "BELPHEGOR_AUDITOR_MODEL", section: Some("models"), toml_key: Some("auditor"), kind: Kind::Models, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Model used by the read-only auditor; comma-separated fallbacks." },
+    Setting { key: "BELPHEGOR_CLAUDE_MODEL", section: Some("models"), toml_key: Some("claude"), kind: Kind::Models, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Comma-separated fallback list for Claude Code runs." },
+    Setting { key: "CLAUDE_BIN", section: Some("models"), toml_key: Some("claude_bin"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Blank auto-detects claude on PATH or ~/.local/bin/claude." },
+    Setting { key: "OPENCODE_CONFIG", section: Some("models"), toml_key: Some("opencode_config"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Optional opencode.json config file path." },
+    Setting { key: "BELPHEGOR_TRIGGER_LABEL", section: Some("board"), toml_key: Some("trigger_label"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "ai", choices: &[], minimum: None, maximum: None, help: "Label that starts a run; edit config.toml and restart." },
+    Setting { key: "BOT_USERNAME", section: Some("board"), toml_key: Some("bot_username"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "belphegor", choices: &[], minimum: None, maximum: None, help: "Author name used for bot comments; edit config.toml and restart." },
+    Setting { key: "BELPHEGOR_BACKLOG_BUCKET", section: Some("board"), toml_key: Some("backlog_bucket"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "backlog", choices: &[], minimum: None, maximum: None, help: "Cards here stay parked; edit config.toml and restart." },
+    Setting { key: "BELPHEGOR_QUEUE_BUCKET", section: Some("board"), toml_key: Some("queue_bucket"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "queue", choices: &[], minimum: None, maximum: None, help: "Column shown while a run waits for a free slot; edit config.toml and restart." },
+    Setting { key: "BELPHEGOR_PLANNING_BUCKET", section: Some("board"), toml_key: Some("planning_bucket"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "planning", choices: &[], minimum: None, maximum: None, help: "Plan-first runs park here while the orchestrator gathers info and plans." },
+    Setting { key: "BELPHEGOR_JUST_DO_IT_LABEL", section: Some("board"), toml_key: Some("just_do_it_label"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "just-do-it", choices: &[], minimum: None, maximum: None, help: "Optional legacy label with no effect on mode or orchestration (every card is plan-first + orchestrated); edit config.toml and restart." },
+    Setting { key: "BELPHEGOR_DEFAULT_BOARD_NAME", section: Some("board"), toml_key: Some("default_board_name"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "General", choices: &[], minimum: None, maximum: None, help: "Board created by the built-in backend on first start; edit config.toml and restart." },
+    Setting { key: "BELPHEGOR_TASKS_ROOT", section: Some("paths"), toml_key: Some("tasks_root"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/workspace/kanban-tasks", choices: &[], minimum: None, maximum: None, help: "Root directory for per-card task directories." },
+    Setting { key: "BELPHEGOR_STATE_ROOT", section: Some("paths"), toml_key: Some("state_root"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/.local/share/belphegor", choices: &[], minimum: None, maximum: None, help: "Directory for logs, reports, and runtime state." },
+    Setting { key: "BELPHEGOR_REPOS_ROOT", section: Some("paths"), toml_key: Some("repos_root"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/workspace/belphegor/repos", choices: &[], minimum: None, maximum: None, help: "Directory scanned for repos (BELPHEGOR_REPOS_ROOT/*/.git)." },
+    Setting { key: "BELPHEGOR_REPOS", section: Some("paths"), toml_key: Some("extra_repos"), kind: Kind::List, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Comma-separated name=path entries for extra repositories." },
+    Setting { key: "BELPHEGOR_SHARE_CARGO_TARGET", section: Some("paths"), toml_key: Some("share_cargo_target"), kind: Kind::Bool, secret: false, read_only: false, restart: true, default: "1", choices: &[], minimum: None, maximum: None, help: "Share CARGO_TARGET_DIR across worktrees to speed up Rust builds." },
+    Setting { key: "BELPHEGOR_PROMPTS_FILE", section: Some("paths"), toml_key: Some("prompts_file"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/.local/share/belphegor/prompt-overrides.json", choices: &[], minimum: None, maximum: None, help: "Where console prompt overrides are stored." },
+    Setting { key: "BELPHEGOR_BOARD_DB", section: Some("paths"), toml_key: Some("board_db"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/.local/share/belphegor/board/board.sqlite3", choices: &[], minimum: None, maximum: None, help: "SQLite database used by the built-in board." },
+    Setting { key: "BELPHEGOR_BOARD_ATTACHMENTS", section: Some("paths"), toml_key: Some("board_attachments"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/.local/share/belphegor/board/attachments", choices: &[], minimum: None, maximum: None, help: "Directory for files attached to built-in board cards." },
+    Setting { key: "BELPHEGOR_MODEL_CATALOG_TIMEOUT", section: Some("pricing"), toml_key: Some("catalog_timeout"), kind: Kind::Float, secret: false, read_only: false, restart: false, default: "10", choices: &[], minimum: Some(1.0), maximum: Some(60.0), help: "Catalog refresh timeout when the Settings page loads (1-60s)." },
+    Setting { key: "BELPHEGOR_PRICING_URL", section: Some("pricing"), toml_key: Some("url"), kind: Kind::Url, secret: false, read_only: false, restart: false, default: "https://openrouter.ai/api/v1/models", choices: &[], minimum: None, maximum: None, help: "Blank uses the OpenRouter catalog URL. Set to off in config.toml to disable pricing fetches." },
+    Setting { key: "BELPHEGOR_PRICING_CACHE_TTL", section: Some("pricing"), toml_key: Some("cache_ttl"), kind: Kind::Int, secret: false, read_only: false, restart: false, default: "21600", choices: &[], minimum: Some(0.0), maximum: Some(2592000.0), help: "How long cached pricing is considered fresh (0-2592000s)." },
+    Setting { key: "BELPHEGOR_MODEL_PRICING", section: Some("pricing"), toml_key: Some("model_pricing"), kind: Kind::Json, secret: false, read_only: false, restart: false, default: "", choices: &[], minimum: None, maximum: None, help: "JSON object: {\"model-name\": [input, output, cache_read, cache_write]}." },
+    Setting { key: "WEBHOOK_SECRET", section: Some("secrets"), toml_key: Some("webhook_secret"), kind: Kind::Text, secret: true, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Signs report, approval, and setup links." },
+    Setting { key: "OPENCODE_CONFIG_CONTENT", section: Some("secrets"), toml_key: Some("opencode_config_content"), kind: Kind::Json, secret: true, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Inline JSON merged into opencode's headless config; may contain provider API keys, so it is status-only here." },
+    Setting { key: "BELPHEGOR_CONFIG_FILE", section: None, toml_key: None, kind: Kind::Path, secret: false, read_only: true, restart: true, default: "~/.config/belphegor/config.toml", choices: &[], minimum: None, maximum: None, help: "Active TOML configuration file." },
+    Setting { key: "BELPHEGOR_VERSION", section: None, toml_key: None, kind: Kind::Text, secret: false, read_only: true, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Belphegor application version: VERSION base plus git build metadata." },
+    Setting { key: "BELPHEGOR_ENV_FILE", section: None, toml_key: None, kind: Kind::Path, secret: false, read_only: true, restart: true, default: "~/.config/belphegor/env", choices: &[], minimum: None, maximum: None, help: "KEY=VALUE fallback; only read when config.toml is absent." },
 ];
 
 /// The startup settings snapshot served by both routes.
@@ -102,6 +112,14 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Rebuild the snapshot after a successful settings write: mirrors Python's
+    /// `runtime.ENV.update(updated)` + fresh `read_editable_settings` reads.
+    /// Callers must also merge `updated` into their env map (see
+    /// `merge_updates_into_env`) before calling this.
+    pub fn refresh(&mut self, env: &HashMap<String, String>) {
+        *self = Settings::load(env);
+    }
+
     /// Resolve the paths, read `config.toml` once, and build both payloads.
     pub fn load(env: &HashMap<String, String>) -> Settings {
         let config_file = config_path(env);
@@ -171,6 +189,28 @@ impl Settings {
     }
 }
 
+pub(crate) fn setting_by_key(key: &str) -> Option<&'static Setting> {
+    SETTINGS.iter().find(|setting| setting.key == key)
+}
+
+pub(crate) fn setting_by_toml(section: &str, key: &str) -> Option<&'static Setting> {
+    SETTINGS
+        .iter()
+        .find(|setting| setting.section == Some(section) && setting.toml_key == Some(key))
+}
+
+/// `runtime.ENV.update(updated)`: the POST body values are all strings.
+pub fn merge_updates_into_env(
+    env: &mut HashMap<String, String>,
+    updated: &serde_json::Map<String, Value>,
+) {
+    for (key, value) in updated {
+        if let Some(text) = value.as_str() {
+            env.insert(key.clone(), text.to_string());
+        }
+    }
+}
+
 /// One key's env value (stripped, missing -> `""`) overridden by the TOML file.
 fn resolve(
     setting: &Setting,
@@ -186,7 +226,7 @@ fn resolve(
 
 /// `config.config_path` (`config.py:76-86`): `BELPHEGOR_CONFIG_FILE` else
 /// `~/.config/belphegor/config.toml`, home-expanded.
-fn config_path(env: &HashMap<String, String>) -> std::path::PathBuf {
+pub(crate) fn config_path(env: &HashMap<String, String>) -> std::path::PathBuf {
     match env
         .get("BELPHEGOR_CONFIG_FILE")
         .map(|raw| crate::db::py_strip(raw))
@@ -198,7 +238,7 @@ fn config_path(env: &HashMap<String, String>) -> std::path::PathBuf {
 
 /// `config.legacy_env_path` (`config.py:89-99`): `BELPHEGOR_ENV_FILE` else
 /// `~/.config/belphegor/env`, home-expanded.
-fn env_path(env: &HashMap<String, String>) -> std::path::PathBuf {
+pub(crate) fn env_path(env: &HashMap<String, String>) -> std::path::PathBuf {
     match env
         .get("BELPHEGOR_ENV_FILE")
         .map(|raw| crate::db::py_strip(raw))
@@ -210,7 +250,7 @@ fn env_path(env: &HashMap<String, String>) -> std::path::PathBuf {
 
 /// `os.path.expanduser` for `~` / `~/...`. The env snapshot supplies `HOME`
 /// (it *is* `os.environ` in production); the process value is the fallback.
-fn expand_home(raw: &str, env: &HashMap<String, String>) -> std::path::PathBuf {
+pub(crate) fn expand_home(raw: &str, env: &HashMap<String, String>) -> std::path::PathBuf {
     let home = || {
         env.get("HOME")
             .filter(|value| !value.is_empty())
@@ -229,7 +269,7 @@ fn expand_home(raw: &str, env: &HashMap<String, String>) -> std::path::PathBuf {
 
 /// `config.read_config_values` (`config.py:212-215`): the flat `KEY=value` view
 /// of the file, or `{}` for a missing, unreadable, invalid or undecodable one.
-fn read_config_values(path: &Path) -> HashMap<String, String> {
+pub(crate) fn read_config_values(path: &Path) -> HashMap<String, String> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return HashMap::new();
     };
@@ -245,7 +285,9 @@ fn read_config_values(path: &Path) -> HashMap<String, String> {
 /// `config.flatten_config` (`config.py:189-209`): map `(section, key)` to its
 /// setting and decode it; `[extra]` copies each key verbatim. `None` means a
 /// value Python would raise on, which empties the whole map.
-fn flatten(table: &toml::map::Map<String, toml::Value>) -> Option<HashMap<String, String>> {
+pub(crate) fn flatten(
+    table: &toml::map::Map<String, toml::Value>,
+) -> Option<HashMap<String, String>> {
     let mut flat = HashMap::new();
     for (section, value) in table {
         if section == "config_version" {
@@ -279,18 +321,20 @@ fn flatten(table: &toml::map::Map<String, toml::Value>) -> Option<HashMap<String
 
 /// `settings_schema.decode_setting_value` (`settings_schema.py:450-470`).
 /// `None` is the `TypeError`/`ValueError` Python turns into an empty map.
-fn decode_setting_value(setting: &Setting, value: &toml::Value) -> Option<String> {
+pub(crate) fn decode_setting_value(setting: &Setting, value: &toml::Value) -> Option<String> {
     match setting.kind {
         Kind::Int => py_int_value(value),
         Kind::Float => py_float_value(value),
         Kind::Bool => Some(py_bool_value(value)),
-        Kind::List => Some(match value {
+        Kind::List | Kind::Models => Some(match value {
             // `",".join(str(part) for part in value)`: `str()`, not `repr()`.
             toml::Value::Array(items) => items.iter().map(py_str).collect::<Vec<_>>().join(","),
             other => py_str(other),
         }),
         // `json` and every text-ish kind are `str(value)`.
-        Kind::Json | Kind::Text => Some(py_str(value)),
+        Kind::Json | Kind::Text | Kind::Select | Kind::Model | Kind::Path | Kind::Url => {
+            Some(py_str(value))
+        }
     }
 }
 
@@ -339,7 +383,7 @@ fn py_float_value(value: &toml::Value) -> Option<String> {
 
 /// Python's `str(float)` for the integral case and Rust's shortest round-trip
 /// decimal otherwise.
-fn py_float_str(number: f64) -> String {
+pub(crate) fn py_float_str(number: f64) -> String {
     if number.is_nan() {
         return "nan".to_string();
     }
@@ -364,7 +408,7 @@ fn py_float_str(number: f64) -> String {
 
 /// Python's `str(float)` — and its `repr`, which agrees in Python 3 — where a
 /// finite integral value keeps its `.0`.
-fn py_float_text(number: f64) -> String {
+pub(crate) fn py_float_text(number: f64) -> String {
     if number.is_nan() {
         return "nan".to_string();
     }
@@ -404,7 +448,7 @@ fn py_bool_value(value: &toml::Value) -> String {
 const TRUE_VALUES: [&str; 4] = ["1", "true", "yes", "on"];
 
 /// Python's `str(value)` for a TOML value.
-fn py_str(value: &toml::Value) -> String {
+pub(crate) fn py_str(value: &toml::Value) -> String {
     match value {
         toml::Value::String(text) => text.clone(),
         toml::Value::Integer(number) => number.to_string(),
@@ -418,7 +462,7 @@ fn py_str(value: &toml::Value) -> String {
 }
 
 /// Python's `repr(value)` for containers and their elements.
-fn py_repr(value: &toml::Value) -> String {
+pub(crate) fn py_repr(value: &toml::Value) -> String {
     match value {
         toml::Value::String(text) => py_quote(text),
         toml::Value::Array(items) => format!(
@@ -438,7 +482,7 @@ fn py_repr(value: &toml::Value) -> String {
 }
 
 /// `repr(str)`: single quotes unless the text itself contains one.
-fn py_quote(text: &str) -> String {
+pub(crate) fn py_quote(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {

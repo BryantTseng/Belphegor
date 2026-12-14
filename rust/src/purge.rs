@@ -2,17 +2,13 @@
 //! `kanban._purge_card_artifacts` (`kanban.py:595-648`). Each step is isolated
 //! so a leftover file never turns a completed delete into a failure.
 
-use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
-
-const MAX_STORE_BYTES: usize = 512 * 1024;
 
 /// Remove every bridge-side artifact stored for `card_id`. Never fails: each
 /// step logs and continues.
@@ -89,192 +85,10 @@ fn remove_verification_receipt(state_root: &Path, cid: &str) -> io::Result<bool>
     }
 }
 
-/// `prompts._read_store` (`prompts.py:543-571`): a missing, unreadable or
-/// corrupt store reads as the empty default.
-#[derive(Default)]
-struct PromptStore {
-    cards: BTreeMap<String, String>,
-    overrides: BTreeMap<String, String>,
-}
-
-fn read_prompt_store(path: &Path) -> PromptStore {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            if err.kind() != io::ErrorKind::NotFound {
-                tracing::warn!(path = %path.display(), %err, "could not read prompt overrides");
-            }
-            return PromptStore::default();
-        }
-    };
-    let text = match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(err) => {
-            tracing::warn!(path = %path.display(), %err, "ignoring corrupt prompt overrides");
-            return PromptStore::default();
-        }
-    };
-    let value: serde_json::Value = match serde_json::from_str(&text) {
-        Ok(value) => value,
-        Err(err) => {
-            tracing::warn!(path = %path.display(), %err, "ignoring corrupt prompt overrides");
-            return PromptStore::default();
-        }
-    };
-    let Some(object) = value.as_object() else {
-        tracing::warn!(path = %path.display(), "ignoring prompt overrides: expected a JSON object");
-        return PromptStore::default();
-    };
-    let map_of_strings = |key: &str| -> BTreeMap<String, String> {
-        object
-            .get(key)
-            .and_then(|value| value.as_object())
-            .map(|map| {
-                map.iter()
-                    .filter_map(|(k, v)| v.as_str().map(|text| (k.clone(), text.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    PromptStore {
-        cards: map_of_strings("cards"),
-        overrides: map_of_strings("overrides"),
-    }
-}
-
-fn json_string(value: &str) -> String {
-    serde_json::to_string(value).expect("strings always serialize")
-}
-
-/// `json.dumps(store, ensure_ascii=False, indent=2, sort_keys=True) + "\n"`.
-fn serialize_prompt_store(store: &PromptStore) -> String {
-    fn push_map(out: &mut String, key: &str, map: &BTreeMap<String, String>, comma: bool) {
-        out.push_str("  \"");
-        out.push_str(key);
-        out.push_str("\": ");
-        if map.is_empty() {
-            out.push_str("{}");
-        } else {
-            out.push_str("{\n");
-            let len = map.len();
-            for (index, (k, v)) in map.iter().enumerate() {
-                out.push_str("    ");
-                out.push_str(&json_string(k));
-                out.push_str(": ");
-                out.push_str(&json_string(v));
-                if index + 1 < len {
-                    out.push(',');
-                }
-                out.push('\n');
-            }
-            out.push_str("  }");
-        }
-        if comma {
-            out.push(',');
-        }
-        out.push('\n');
-    }
-
-    let mut out = String::from("{\n");
-    push_map(&mut out, "cards", &store.cards, true);
-    push_map(&mut out, "overrides", &store.overrides, true);
-    out.push_str("  \"version\": 1\n}\n");
-    out
-}
-
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// `prompts._write_store` (`prompts.py:574-613`): atomic temp file `0600`,
-/// fsync, rename, then best-effort parent fsync.
-fn write_prompt_store(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid prompt store path"))?;
-    let pid = std::process::id();
-    let mut temp = PathBuf::new();
-    let mut opened = None;
-    for _ in 0..100 {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = path.with_file_name(format!(".{name}.{pid}.{seq}.tmp"));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&candidate) {
-            Ok(file) => {
-                temp = candidate;
-                opened = Some(file);
-                break;
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    let Some(mut file) = opened else {
-        return Err(io::Error::other(
-            "could not create a prompt store temp file",
-        ));
-    };
-    let written = (|| -> io::Result<()> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(bytes)?;
-        file.flush()?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    drop(file);
-    if let Err(err) = written.and_then(|()| fs::rename(&temp, path)) {
-        let _ = fs::remove_file(&temp);
-        return Err(err);
-    }
-    if let Some(parent) = path.parent() {
-        let dir = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
-        if let Ok(handle) = fs::File::open(dir) {
-            let _ = handle.sync_all();
-        }
-    }
-    Ok(())
-}
-
-static PROMPT_STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// `prompts.set_card_extra(cid, "")` (`prompts.py:713-729`): drop the entry,
 /// then always rewrite the store (creating it when absent).
 fn remove_prompt_extra(path: &Path, card_id: &str) -> Result<(), String> {
-    let cid = crate::db::py_strip(card_id);
-    if cid.is_empty() {
-        return Err("card_id is required".to_string());
-    }
-    let _guard = PROMPT_STORE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut store = read_prompt_store(path);
-    store.cards.remove(cid);
-    let payload = serialize_prompt_store(&store);
-    if payload.len() > MAX_STORE_BYTES {
-        return Err(format!(
-            "prompt store would be {} bytes (limit {MAX_STORE_BYTES})",
-            payload.len()
-        ));
-    }
-    write_prompt_store(path, payload.as_bytes()).map_err(|err| err.to_string())
+    crate::prompts::set_card_extra(path, card_id, "")
 }
 
 /// `run_events._slug(raw, "task")` (`run_events.py:141-143`).
