@@ -3604,6 +3604,22 @@ async fn attachments_upload_matches_python_errors_and_writes_no_file() {
         );
     }
 
+    // `int()` is arbitrary precision (`server.py:1031-1036`): a positive length
+    // above `i64::MAX` is over the cap, so Python answers the 413, not the
+    // unparseable 400 a fixed-width parse would give.
+    let (status, _, bytes) = post_raw_with_length(
+        &app,
+        &format!("/api/kanban/attachments?card_id={card}&name=pic.png"),
+        b"",
+        "9223372036854775808",
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "attachment exceeds the maximum allowed size (104857600 bytes)"}"#
+    );
+
     // 413 uses the configured cap and never creates a file.
     let tiny = app_with_cap(&db, &belphegord::routes::static_dir(), 4);
     let (status, _, bytes) = post_raw(

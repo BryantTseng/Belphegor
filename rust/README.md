@@ -124,9 +124,16 @@ frontend calls this binary.
   Same POST-only bare `404`, `403` foreign-`Origin` before body and database, and `0600`-on-open
   board rules as the other writes. Divergences: an unparseable `Content-Length` over a real
   socket is hyper's framing-level `400` before the handler (Python's JSON 400 is only reachable
-  for a well-framed request), only Python's builtin `mimetypes` table is replicated (no host
-  `/etc/mime.types`), and the directory is never fsynced (as in Python); the `/tmp/kb-upload-*`
-  copy Python makes before the provider is skipped.
+  for a well-framed request); only Python's builtin `mimetypes` table is replicated (no host
+  `/etc/mime.types`), and the two tables disagree on 37 suffixes — `.xml` is `text/xml` (host
+  `application/xml`), `.bat/.c/.h/.sh/.pl` are `text/plain` (host `text/x-*`), `.rtf` is
+  `text/rtf` (host `application/rtf`), `.pot` is `application/vnd.ms-powerpoint` (host
+  `text/plain`), `.vcf` is `text/x-vcard` and `.m3u` `application/vnd.apple.mpegurl`; the reverse
+  lookup an extensionless upload uses can therefore pick a different office suffix (`text/plain`
+  → `.pot` on a host whose `/etc/mime.types` shadows `.txt`, where the builtin table gives
+  `.txt`), while every inline raster type — and so `is_image` — agrees on both tables; and the
+  directory is never fsynced (as in Python); the `/tmp/kb-upload-*` copy Python makes before the
+  provider is skipped.
 - Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0`; `GET /static/<path>` and the four root icon aliases
   serve the console assets with Python's content-type map and `Cache-Control: no-cache`; traversal,

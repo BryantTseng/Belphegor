@@ -299,9 +299,20 @@ fn insert_attachment(
 }
 
 /// `_ensure_directory` (`sqlite.py:426-431`): `mkdir -p` then `chmod 0700`.
+/// Python swallows a chmod `OSError` (the directory still exists), so a mode
+/// the filesystem refuses must not fail the upload either. Not reachable in a
+/// test without a filesystem that rejects chmod, so the swallow is asserted by
+/// inspection only.
 fn ensure_directory(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)?;
-    set_mode(path, 0o700)
+    if let Err(err) = set_mode(path, 0o700) {
+        tracing::warn!(
+            path = %path.display(),
+            %err,
+            "attachments directory could not be chmod 0700"
+        );
+    }
+    Ok(())
 }
 
 /// `mkstemp` + `fsync` + `os.chmod` + `os.replace` (`sqlite.py:1703-1717`). The

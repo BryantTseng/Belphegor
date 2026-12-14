@@ -751,10 +751,17 @@ PNG_BYTES = bytes.fromhex(
 # application/octet-stream instead of guessing a type.
 BLOB_BYTES = b"\x00\x01\x02\x03parity blob\x00\xff"
 PASTE_BYTES = b"hello paste\n"
-ATTACHMENT_PAYLOADS = (PNG_BYTES, BLOB_BYTES, PASTE_BYTES)
+# A fourth upload: 19-digit ids are nanosecond stamps, so every id minted in a
+# run starts with the same two digits and two of these files share one
+# `<id[:2]>` prefix dir. The second payload keeps the four rows distinct.
+SECOND_PASTE_BYTES = b"second paste\n"
+ATTACHMENT_PAYLOADS = (PNG_BYTES, BLOB_BYTES, PASTE_BYTES, SECOND_PASTE_BYTES)
 ATTACHMENT_FILE_HASHES = tuple(
     hashlib.sha256(raw).hexdigest() for raw in ATTACHMENT_PAYLOADS
 )
+# The id-free form of a `storage_path` that points at the stored file: the
+# absolute prefix is per run and the id (and its two-digit dir) per backend.
+STORAGE_PATH_MASK = "<attachments>/<id[:2]>/<id>"
 
 
 def _upload_path(card_id: str, name: str | None) -> str:
@@ -769,14 +776,15 @@ def attachment_cases(card_id: str) -> list[dict]:
     """Every upload and refusal `POST /api/kanban/attachments` makes.
 
     The body is the raw file (the route reads `Content-Length` bytes and never
-    parses JSON), so each case carries its own `content_type`. The three real
+    parses JSON), so each case carries its own `content_type`. The four real
     uploads exercise the three ways a type is decided: a real PNG by its suffix,
-    an unknown binary by the sniffing fallback, and an extensionless paste whose
-    type comes from `Content-Type` (the route appends the guessed suffix, so
-    `paste` is stored as `paste.txt`). The rest are refusals that must store no
-    row and leave no file behind: `oversize_upload` declares a `Content-Length`
-    one byte over the pinned 1 MiB cap and sends no body, because the route
-    rejects on the declared length before it reads anything.
+    an unknown binary by the sniffing fallback, and two extensionless pastes
+    whose type comes from `Content-Type` (the route appends the guessed suffix,
+    so `paste` is stored as `paste.txt`); the two pastes also prove two files
+    share one `<id[:2]>` dir. The rest are refusals that must store no row and
+    leave no file behind: `oversize_upload` declares a `Content-Length` one byte
+    over the pinned 1 MiB cap and sends no body, because the route rejects on
+    the declared length before it reads anything.
     """
     return [
         _case(
@@ -803,6 +811,17 @@ def attachment_cases(card_id: str) -> list[dict]:
             PASTE_BYTES,
             200,
             path=_upload_path(card_id, "paste"),
+            content_type="text/plain",
+            mask=mask_attachment,
+        ),
+        _case(
+            # Two uploads land in one `<id[:2]>` dir: ids are nanosecond stamps,
+            # so every id minted in this run shares its leading digits.
+            "upload_second_paste",
+            None,
+            SECOND_PASTE_BYTES,
+            200,
+            path=_upload_path(card_id, "paste-two"),
             content_type="text/plain",
             mask=mask_attachment,
         ),
@@ -1315,21 +1334,41 @@ def read_card_links(db: Path) -> tuple[int, list[dict]]:
     return int(total), [normalize_card_link_row(dict(row)) for row in rows]
 
 
+def stored_attachment_path(row: dict) -> Path:
+    """The row's `storage_path` as a path (one place for the contract check)."""
+    return Path(str(row["storage_path"]))
+
+
+def storage_path_points_at_file(path: Path, attachment_id: str) -> bool:
+    """The row must point at `<...>/attachments/<id[:2]>/<id>`, absolutely."""
+    return (
+        path.is_absolute()
+        and path.name == attachment_id
+        and path.parent.name == attachment_id[:2]
+        and path.parent.parent.name == "attachments"
+    )
+
+
 def normalize_attachment_row(row: dict) -> dict:
-    """Mask the minted id, its stored path and the timestamp; keep the rest exact.
+    """Mask the minted id and the id inside its path; keep the rest exact.
 
     `name`, `kind`, `mime_type` and `size_bytes` are what an upload must get
     right; the id suffix inside `url` (empty for a stored upload) is masked with
-    the id, and `storage_path` (a per-run temp path) is masked to `<tmp-path>`.
-    The on-disk layout that path encodes is asserted by
-    :func:`attachment_files` instead.
+    the id. `storage_path` must be the absolute `<attachments>/<id[:2]>/<id>` the
+    file was written to, so only the per-run prefix and the id are masked: a
+    relative or differently laid-out path stays visible as a DIFF instead of
+    hiding behind a whole-path mask. :func:`attachment_storage_paths` asserts
+    that contract on both sides' raw rows.
     """
     masked = {name: row[name] for name in ATTACHMENT_COLUMNS}
     attachment_id = str(row["id"])
     masked["id"] = check_parity.ID_MASK
     masked["url"] = str(row["url"]).replace(attachment_id, check_parity.ID_MASK)
-    # The temp tree is per run; a relative path would stay visible as a DIFF.
-    masked["storage_path"] = check_parity.normalize(str(row["storage_path"]))
+    masked["storage_path"] = (
+        STORAGE_PATH_MASK
+        if storage_path_points_at_file(stored_attachment_path(row), attachment_id)
+        else check_parity.normalize(str(row["storage_path"]))
+    )
     masked["created_at"] = check_parity.TIMESTAMP_MASK
     return masked
 
@@ -1352,28 +1391,42 @@ def read_attachments(db: Path) -> tuple[int, list[dict]]:
     return int(total), [normalize_attachment_row(dict(row)) for row in rows]
 
 
+def _octal_mode(path: Path) -> str:
+    """`0o700`-style mode string for a file or directory."""
+    return oct(path.stat().st_mode & 0o777)
+
+
 def scan_attachment_files(directory: Path) -> list[dict]:
-    """Every stored file as id-free evidence: payload hash, mode and layout.
+    """Every stored file as id-free evidence: payload hash, modes and layout.
 
     Ids are minted per backend, so only what the contract fixes is kept: the
-    bytes (`sha256`), the file mode, and whether the file sits one directory
-    deep under the attachments dir, named after its own two-character prefix.
+    bytes (`sha256`), the file mode, the `0700` mode of its `<id[:2]>` dir and of
+    the attachments root, whether the file sits one directory deep under the
+    root named after its own two-character prefix, and whether its prefix dir
+    holds more than one file. A missing root scans empty.
     """
     rows: list[dict] = []
     if not directory.is_dir():
         return rows
-    for path in directory.rglob("*"):
-        if not path.is_file():
-            continue
+    root_mode = _octal_mode(directory)
+    files = [path for path in directory.rglob("*") if path.is_file()]
+    per_dir = collections.Counter(path.parent for path in files)
+    for path in files:
         rows.append(
             {
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                "mode": oct(path.stat().st_mode & 0o777),
+                "mode": _octal_mode(path),
+                "dir_mode": _octal_mode(path.parent),
+                "root_mode": root_mode,
                 "layout": path.parent.parent == directory
                 and path.parent.name == path.name[:2],
+                "shared_prefix": per_dir[path.parent] > 1,
             }
         )
-    return sorted(rows, key=lambda row: (row["sha256"], row["mode"]))
+    return sorted(
+        rows,
+        key=lambda row: (row["sha256"], row["mode"], row["dir_mode"], row["layout"]),
+    )
 
 
 def read_attachment_files(db: Path) -> tuple[int, list[dict]]:
@@ -1388,11 +1441,13 @@ def read_attachment_files(db: Path) -> tuple[int, list[dict]]:
 
 
 def attachment_files(python_db: Path, rust_db: Path) -> list[str]:
-    """Both sides stored exactly the three uploads, 0600, at `<id[:2]>/<id>`.
+    """Both sides stored the four uploads, 0600, under 0700 dirs.
 
     The table diff only proves the sides agree; this pins the contract: the real
-    payload bytes, mode 0600, and one prefix directory per file (a rejection
-    that leaks a file would also break the expected list).
+    payload bytes, file mode 0600, attachments root and prefix dir 0700, one
+    prefix directory per file, and at least one prefix dir holding two files
+    (ids are 19-digit nanosecond stamps, so every id minted in a run shares the
+    leading two digits — a rejection that leaks a file would break the list).
     """
     expected = sorted((digest, "0o600") for digest in ATTACHMENT_FILE_HASHES)
     diffs: list[str] = []
@@ -1403,6 +1458,41 @@ def attachment_files(python_db: Path, rust_db: Path) -> list[str]:
             diffs.append(f"{side} files: {stored!r} != {expected!r}")
         if not all(row["layout"] for row in rows):
             diffs.append(f"{side} files are not stored as <id[:2]>/<id>: {rows!r}")
+        if not rows or any(
+            row["root_mode"] != "0o700" or row["dir_mode"] != "0o700" for row in rows
+        ):
+            diffs.append(f"{side} attachments dirs are not 0700: {rows!r}")
+        if not any(row["shared_prefix"] for row in rows):
+            diffs.append(f"{side} uploads did not share an <id[:2]> dir: {rows!r}")
+    return diffs
+
+
+def attachment_storage_paths(python_db: Path, rust_db: Path) -> list[str]:
+    """Every raw `attachments` row points at the file it stored, on both sides.
+
+    The masked table diff cannot assert this: the run prefix differs per backend
+    and the id is masked, so only a raw read proves `storage_path` is absolute
+    and ends with `attachments/<id[:2]>/<id>` (a relative path or a path spliced
+    onto the wrong directory would leave the file orphaned).
+    """
+    diffs: list[str] = []
+    for side, db in (("python", python_db), ("rust", rust_db)):
+        conn = sqlite3.connect(str(db))
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                "SELECT id, storage_path FROM attachments ORDER BY card_id, name"
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            attachment_id = str(row["id"])
+            path = Path(str(row["storage_path"]))
+            if not storage_path_points_at_file(path, attachment_id):
+                diffs.append(
+                    f"{side} {attachment_id} storage_path: {row['storage_path']!r} "
+                    "is not absolute <attachments>/<id[:2]>/<id>"
+                )
     return diffs
 
 
@@ -1661,13 +1751,17 @@ def endpoint_groups(
             # Uploads run last: they write no card row, so the earlier groups'
             # final state is untouched. The files beside each DB are a table
             # too, so a refused upload that leaks one is a no-write DIFF, and
-            # `attachment_layout` pins bytes/mode/layout beyond side parity.
+            # `attachment_layout` pins bytes/mode/dirs beyond side parity while
+            # `attachment_storage` proves each raw row points at its file.
             "cases": attachment_cases(edit_card),
             "tables": {
                 "attachments": read_attachments,
                 "attachment_files": read_attachment_files,
             },
-            "checks": {"attachment_layout": attachment_files},
+            "checks": {
+                "attachment_layout": attachment_files,
+                "attachment_storage": attachment_storage_paths,
+            },
         },
     ]
 

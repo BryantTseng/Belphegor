@@ -726,28 +726,39 @@ async fn attachments(State(state): State<AppState>, request: Request) -> Respons
         query_value(&query, "name").map_or_else(String::new, |raw| db::py_strip(&raw).to_string());
     // `int(self.headers.get("Content-Length", 0) or 0)` (`server.py:1031-1034`):
     // an absent or blank header is 0, anything unparseable or negative is 400.
+    // `int()` is arbitrary precision, so only the sign and the decimal magnitude
+    // matter: a positive length of any width above the cap is a 413, never the
+    // unparseable 400 a fixed-width `i64`/`u64` parse would answer.
     let declared = match request.headers().get(header::CONTENT_LENGTH) {
-        None => 0,
+        None => 0_u128,
         Some(raw) => {
             let text = raw.to_str().unwrap_or("").trim();
             if text.is_empty() {
                 0
             } else {
-                match text.parse::<i64>() {
-                    Ok(length) => length,
-                    Err(_) => {
+                let unsigned = text.strip_prefix('+').unwrap_or(text);
+                let (negative, digits) = match unsigned.strip_prefix('-') {
+                    Some(rest) => (true, rest),
+                    None => (false, unsigned),
+                };
+                if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return ApiError::bad_request("Invalid Content-Length header").into_response();
+                }
+                match digits.trim_start_matches('0') {
+                    "" => 0,
+                    _ if negative => {
                         return ApiError::bad_request("Invalid Content-Length header")
                             .into_response();
                     }
+                    // More digits than `u128` holds is far over any cap; keep the
+                    // value saturated so the 413 below still answers.
+                    significant => significant.parse::<u128>().unwrap_or(u128::MAX),
                 }
             }
         }
     };
-    if declared < 0 {
-        return ApiError::bad_request("Invalid Content-Length header").into_response();
-    }
     let cap = state.config.max_attachment_bytes;
-    if declared > cap {
+    if declared > cap as u128 {
         return JsonBody(
             StatusCode::PAYLOAD_TOO_LARGE,
             ErrorBody {
@@ -756,6 +767,7 @@ async fn attachments(State(state): State<AppState>, request: Request) -> Respons
         )
         .into_response();
     }
+    let declared = declared as usize;
     // `data = self.rfile.read(length) if length else b""` (`server.py:1047`).
     let content_type = request
         .headers()
@@ -766,7 +778,7 @@ async fn attachments(State(state): State<AppState>, request: Request) -> Respons
     let data = if declared == 0 {
         Vec::new()
     } else {
-        match axum::body::to_bytes(request.into_body(), declared as usize).await {
+        match axum::body::to_bytes(request.into_body(), declared).await {
             Ok(bytes) => bytes.to_vec(),
             // hyper frames the body at exactly Content-Length, so a read error
             // here is a broken or truncated request, never a partial upload.
