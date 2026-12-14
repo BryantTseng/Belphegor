@@ -2817,6 +2817,404 @@ async fn labels_post_rejects_cross_origin_and_keeps_every_row() {
     );
 }
 
+// ------------------------------------------------------------- card links
+
+/// `(blocker_id, blocked_id, created_at)` for every link, the provider's order
+/// (`sqlite.py:1975`).
+fn link_rows(db: &Path) -> Vec<(String, String, String)> {
+    let conn = Connection::open(db).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT blocker_id, blocked_id, created_at FROM card_links \
+             ORDER BY created_at, blocker_id, blocked_id",
+        )
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+/// A second board with one list and card, so "cross board" is reachable.
+fn seed_foreign_card(db: &Path) -> &'static str {
+    let conn = Connection::open(db).unwrap();
+    conn.execute_batch(&format!(
+        r#"
+INSERT INTO boards(id, name, position, created_at, updated_at)
+    VALUES ('b2', 'Other', 1, '{NOW}', '{NOW}');
+INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at)
+    VALUES ('l9', 'b2', 'To-Do', 'active', 1, '{NOW}', '{NOW}');
+INSERT INTO cards(id, board_id, list_id, title, description, position, created_at, updated_at)
+    VALUES ('1797000000000000009', 'b2', 'l9', 'Foreign', '', 1, '{NOW}', '{NOW}');
+"#
+    ))
+    .unwrap();
+    "1797000000000000009"
+}
+
+#[tokio::test]
+async fn links_add_and_remove_write_one_row_and_answer_the_refreshed_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let second = "1797000000000000002";
+    let third = "1797000000000000003";
+    // The seed already has `first` blocking `second`.
+    assert_eq!(
+        link_rows(&db),
+        vec![(first.to_string(), second.to_string(), NOW.to_string())]
+    );
+
+    // `add` records that `third` blocks `second` and answers the card of
+    // `card_id`, the blocked side (`kanban.py:750-754`, `server.py:1281-1283`).
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/kanban/links",
+        &format!(r#"{{"card_id":"{second}","blocker_id":"{third}","action":"add"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    // Only `ok` and the detail card: `runs`/`workspace` are not echoed.
+    assert_eq!(keys_in_order(&response), ["ok", "card"]);
+    assert_eq!(response["ok"], true);
+    let card = &response["card"];
+    assert_eq!(
+        keys_in_order(card),
+        [
+            "id",
+            "title",
+            "description",
+            "comment_count",
+            "list_id",
+            "list_name",
+            "position",
+            "index",
+            "done",
+            "has_session",
+            "session_id",
+            "labels",
+            "body_html",
+            "comments",
+            "checklists",
+            "attachments",
+            "blocked_by",
+            "blocks",
+            "active",
+            "last_run_status"
+        ]
+    );
+    // Both blockers, oldest link first, in the provider's `LinkRef` shape.
+    let links = card["blocked_by"].as_array().unwrap();
+    let ids: Vec<&str> = links
+        .iter()
+        .map(|link| link["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [first, third]);
+    assert_eq!(
+        keys_in_order(&links[1]),
+        ["id", "title", "list_name", "done"]
+    );
+    assert_eq!(links[1]["title"], "Third");
+    assert_eq!(links[1]["list_name"], "Done");
+    assert_eq!(links[1]["done"], true);
+    assert_eq!(card["blocks"], serde_json::json!([]));
+    // The response card is the one the read route returns.
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={second}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["card"], detail["card"]);
+
+    // The row landed with a fresh `…Z` stamp; no card timestamp moved.
+    let rows = link_rows(&db);
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[1].0.as_str(), rows[1].1.as_str()), (third, second));
+    assert_fresh_timestamp(&rows[1].2);
+    assert_eq!(edited_card_row(&db, second).2, NOW);
+    assert_eq!(edited_card_row(&db, third).2, NOW);
+
+    // A repeated add is `INSERT OR IGNORE`: same row, same stamp.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/links",
+        &format!(r#"{{"card_id":" {second} ","blocker_id":"{third}","action":" ADD "}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(link_rows(&db), rows);
+
+    // `remove` drops exactly that edge and answers the card again.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/links",
+        &format!(r#"{{"card_id":"{second}","blocker_id":"{third}","action":"remove"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(response["card"]["blocked_by"][0]["id"], first);
+    assert_eq!(response["card"]["blocked_by"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        link_rows(&db),
+        vec![(first.to_string(), second.to_string(), NOW.to_string())]
+    );
+
+    // Removing an edge that is not there is still a 200, and writes nothing.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/links",
+        &format!(r#"{{"card_id":"{second}","blocker_id":"{third}","action":"remove"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        link_rows(&db),
+        vec![(first.to_string(), second.to_string(), NOW.to_string())]
+    );
+}
+
+#[tokio::test]
+async fn links_post_matches_python_errors_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let foreign = seed_foreign_card(&db);
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let second = "1797000000000000002";
+    let third = "1797000000000000003";
+    let seeded = link_rows(&db);
+
+    // The three fields are type-checked strictly (`server.py:1255-1266`), so a
+    // number, bool or null, a blank id and a bad action share one refusal.
+    for body in [
+        format!(r#"{{"card_id":"{second}","blocker_id":"{first}"}}"#),
+        format!(r#"{{"card_id":"{second}","blocker_id":"{first}","action":"frobnicate"}}"#),
+        format!(r#"{{"card_id":"{second}","blocker_id":"{first}","action":"adds"}}"#),
+        format!(r#"{{"card_id":"{second}","blocker_id":"{first}","action":true}}"#),
+        format!(r#"{{"card_id":"{second}","blocker_id":"{first}","action":[]}}"#),
+        format!(r#"{{"card_id":12,"blocker_id":"{first}","action":"add"}}"#),
+        format!(r#"{{"card_id":null,"blocker_id":"{first}","action":"add"}}"#),
+        format!(r#"{{"blocker_id":"{first}","action":"add"}}"#),
+        format!(r#"{{"card_id":"{second}","action":"add"}}"#),
+        format!(r#"{{"card_id":"   ","blocker_id":"{first}","action":"add"}}"#),
+        format!(r#"{{"card_id":"{second}","blocker_id":"","action":"add"}}"#),
+        format!(r#"{{"card_id":"{second}","blocker_id":["x"],"action":"add"}}"#),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/links", &body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body {body}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "invalid request"}"#,
+            "body {body}"
+        );
+    }
+
+    // An unknown or malformed id is `unknown card` on either side (`_link`).
+    for body in [
+        format!(r#"{{"card_id":"nope2","blocker_id":"{first}","action":"add"}}"#),
+        format!(r#"{{"card_id":"{second}","blocker_id":"nope2","action":"add"}}"#),
+        format!(r#"{{"card_id":"{second}","blocker_id":"nope2","action":"remove"}}"#),
+        // A dot or 129 characters breaks `_ID_RE`.
+        format!(r#"{{"card_id":"1.5","blocker_id":"{first}","action":"add"}}"#),
+        format!(
+            r#"{{"card_id":"{}","blocker_id":"{first}","action":"add"}}"#,
+            "9".repeat(129)
+        ),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/links", &body, None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "body {body}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "unknown card"}"#,
+            "body {body}"
+        );
+    }
+
+    // A self link is refused before either card is resolved, so equal ids that
+    // exist nowhere are still a 409.
+    for card in [second, "nope2"] {
+        let body = format!(r#"{{"card_id":"{card}","blocker_id":"{card}","action":"add"}}"#);
+        let (status, _, bytes) = post_json(&app, "/api/kanban/links", &body, None, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "body {body}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "self link"}"#,
+            "body {body}"
+        );
+    }
+
+    // Another board is refused on both actions.
+    for action in ["add", "remove"] {
+        let (status, _, bytes) = post_json(
+            &app,
+            "/api/kanban/links",
+            &format!(r#"{{"card_id":"{first}","blocker_id":"{foreign}","action":"{action}"}}"#),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "action {action}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "cross board"}"#,
+            "action {action}"
+        );
+    }
+
+    // `first` blocks `second` in the seed: the reverse edge is a cycle, and so
+    // is closing a two-hop chain (`sqlite.py:1109-1121`).
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/links",
+        &format!(r#"{{"card_id":"{first}","blocker_id":"{second}","action":"add"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(String::from_utf8(bytes).unwrap(), r#"{"error": "cycle"}"#);
+    // `second` blocks `third`, then `third` blocking `first` would loop back.
+    let (status, _, _) = post_json(
+        &app,
+        "/api/kanban/links",
+        &format!(r#"{{"card_id":"{third}","blocker_id":"{second}","action":"add"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/links",
+        &format!(r#"{{"card_id":"{first}","blocker_id":"{third}","action":"add"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(String::from_utf8(bytes).unwrap(), r#"{"error": "cycle"}"#);
+    // Only the accepted hop was written.
+    let mut expected = seeded.clone();
+    expected.push((second.to_string(), third.to_string(), String::new()));
+    let rows = link_rows(&db);
+    assert_eq!(rows.len(), expected.len());
+    assert_eq!(rows[0], expected[0]);
+    assert_eq!((rows[1].0.as_str(), rows[1].1.as_str()), (second, third));
+
+    // Non-object bodies and broken JSON take the shared body errors.
+    let (status, _, bytes) = post_json(&app, "/api/kanban/links", "[]", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "Expected JSON object"}"#
+    );
+    let (status, _, bytes) = post_json(&app, "/api/kanban/links", "{", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "Invalid JSON body: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"}"#
+    );
+}
+
+#[tokio::test]
+async fn links_post_rejects_cross_origin_and_keeps_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let second = "1797000000000000002";
+    let third = "1797000000000000003";
+    let seeded = link_rows(&db);
+    let rejection = r#"{"error": "cross-origin writes are not allowed"}"#;
+
+    for body in [
+        format!(r#"{{"card_id":"{second}","blocker_id":"{third}","action":"add"}}"#),
+        format!(r#"{{"card_id":"{second}","blocker_id":"{first}","action":"remove"}}"#),
+        // The origin gate runs before the body is parsed.
+        "{not json".to_string(),
+    ] {
+        for (origin, host) in [
+            (Some("http://evil.test"), Some("localhost:8788")),
+            (Some("http://localhost:9999"), Some("localhost:8788")),
+            (Some("http://localhost:8788"), None),
+        ] {
+            let (status, _, bytes) =
+                post_json(&app, "/api/kanban/links", &body, origin, host).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "origin {origin:?} body {body}"
+            );
+            assert_eq!(String::from_utf8(bytes).unwrap(), rejection);
+        }
+    }
+    assert_eq!(link_rows(&db), seeded);
+
+    // A same-origin write passes the gate.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/links",
+        &format!(r#"{{"card_id":"{second}","blocker_id":"{third}","action":"add"}}"#),
+        Some("http://localhost:8788"),
+        Some("localhost:8788"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(link_rows(&db).len(), 2);
+
+    // Non-POST methods keep the bare 404 of the fallback.
+    for method in [
+        Method::GET,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+    ] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/kanban/links").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+        assert!(body.is_empty(), "{method} body");
+        assert!(headers.get(header::CONTENT_TYPE).is_none(), "{method}");
+    }
+}
+
 #[tokio::test]
 async fn missing_database_is_a_500_json_error() {
     let dir = tempfile::tempdir().unwrap();

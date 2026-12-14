@@ -2,8 +2,9 @@
 
 Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
 `POST /api/kanban/edit`, `POST /api/kanban/comments`, `POST /api/kanban/move`,
-`POST /api/kanban/labels`). **Python is still the default backend**: nothing in
-`bridge.py`, `install.sh`, the systemd unit, or the frontend calls this binary.
+`POST /api/kanban/labels`, `POST /api/kanban/links`). **Python is still the
+default backend**: nothing in `bridge.py`, `install.sh`, the systemd unit, or the
+frontend calls this binary.
 
 ## Works now
 - `GET /health` → `{ok, board, agent, version}` (`server.py:503-507`).
@@ -79,6 +80,24 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
   bare `404`, `403` foreign-`Origin` before body and database, 1 MiB declared-`Content-Length` and
   `0600`-on-open rules as the other writes; each action is one `BEGIN IMMEDIATE` (`ROLLBACK` on
   error) touching only `labels`/`card_labels`.
+- `POST /api/kanban/links` → `200 {"ok": true, "card": <detail card>}` (`server.py:1254-1283`,
+  `kanban.py:729-763` + `_link` `736-754`, `sqlite.py:1101-1136`): `card_id` is the blocked side
+  and `blocker_id` the card it waits for, so `add` stores `(blocker_id, card_id)` and `remove`
+  deletes that pair; the answer is the refreshed card of `card_id` (the `GET /api/kanban/card`
+  card, `active`/`last_run_status` `null`, its `blocked_by`/`blocks` in
+  `created_at, blocker_id, blocked_id` order). This is the one write that type-checks strictly
+  (`server.py:1255-1266`): a non-string or blank `card_id`/`blocker_id`/`action`, or an `action`
+  other than `add`/`remove` (case- and space-insensitive), is the one
+  `400 {"error": "invalid request"}`. Then `kanban._link` runs in Python's order — `_ID_RE` on both
+  ids and both cards resolved (`404 {"error": "unknown card"}`), a shared id
+  (`409 {"error": "self link"}`), a blocker on another board
+  (`409 {"error": "cross board"}`) — and `add` probes the graph inside its `BEGIN IMMEDIATE`
+  (`409 {"error": "cycle"}`), walking the blocker chain with the provider's recursive CTE so the
+  check and the insert share one transaction. `add` is `INSERT OR IGNORE` (a repeat add keeps the
+  original `created_at`); `remove` never probes the graph and answers 200 even when no row matched.
+  Only the `card_links` row is written (`created_at` in the `…Z` seconds format): no card timestamp
+  moves. Same POST-only bare `404`, `403` foreign-`Origin` before body and database, 1 MiB
+  declared-`Content-Length` and `0600`-on-open rules as the other writes.
 - Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0`; `GET /static/<path>` and the four root icon aliases
   serve the console assets with Python's content-type map and `Cache-Control: no-cache`; traversal,
@@ -98,7 +117,7 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 21 unit + 44 HTTP contract tests (65)
+cargo test                               # 21 unit + 47 HTTP contract tests (68)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -141,12 +160,13 @@ bare base; set it at runtime to serve the bare base even from a metadata-bearing
 
 ## Not implemented
 All writes except `POST /api/kanban/cards`, `POST /api/kanban/edit`,
-`POST /api/kanban/comments`, `POST /api/kanban/move` and `POST /api/kanban/labels`,
+`POST /api/kanban/comments`, `POST /api/kanban/move`, `POST /api/kanban/labels`
+and `POST /api/kanban/links`,
 runner/jobs/liveness, SSE,
 reports, audit, approvals,
 workspace/git inspection. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
 tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, edit, comment,
-move and label routes open read-write.
+move, label and link routes open read-write.
 
 ## Known divergence (parity gaps to close before shadow mode)
 - **`active` on snapshot cards:** Python stamps live run state (`run`/`plan`/`audit`/`queued`) in
@@ -158,7 +178,7 @@ move and label routes open read-write.
   aliases and the seven console pages) return that bare `404` for every non-GET method and `404` for
   `POST` (the webhook is not ported). The four read JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
   body and other methods `405`; aligning those is deferred until the webhook lives here. The write
-  routes (`cards`, `edit`, `comments`, `move`, `labels`) are method-gated by hand (`POST` only, bare `404` otherwise),
+  routes (`cards`, `edit`, `comments`, `move`, `labels`, `links`) are method-gated by hand (`POST` only, bare `404` otherwise),
   so they can never answer `405`.
 - **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's
   common messages — `expecting value`, `key must be a string`, `trailing characters`,
@@ -216,6 +236,9 @@ move and label routes open read-write.
   (Phase 3), so this route only writes the rows: adding the trigger label here starts no run, and
   `add`/`remove` carry the same `runs`/`workspace` baseline as the read route (only the
   session-attached entry, `workspace` always `null`).
+- **Link side effects:** Python's `kanban._link` (`kanban.py:753`) only drops the snapshot cache
+  after a link write; that cache lives in the Python reader (Phase 3), so nothing is invalidated
+  here. A link write starts no run in either backend.
 - **Per-request connection:** every read request opens a read-only connection, which creates `-wal`/`-shm`
   sidecars next to the DB. It fails on an unwritable board directory, and a WAL that needs recovery
   requires a writer (Python's provider holds one). Fix before shadow mode.

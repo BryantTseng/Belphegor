@@ -130,6 +130,99 @@ fn insert_comment(conn: &Connection, card_id: &str, text: &str) -> Result<(), Db
     Ok(())
 }
 
+/// `kanban._link` (`kanban.py:736-754`) plus the provider's `add_card_link` /
+/// `remove_card_link` (`sqlite.py:1101-1136`) inside `_write`'s `BEGIN IMMEDIATE`
+/// / `COMMIT`, then the detail re-read `kanban.card` takes (`kanban.py:462-481`).
+///
+/// `card_id` is the blocked side and `blocker_id` the card it waits for, like
+/// Python's `add_card_link(bid, cid)`. Removal never probes the graph and never
+/// reports whether a row went (`sqlite.py:1130-1136`).
+pub fn link_card(
+    conn: &Connection,
+    card_id: &str,
+    blocker_id: &str,
+    add: bool,
+    attachments_dir: &Path,
+) -> Result<CardDetail, DbError> {
+    // `_ID_RE.fullmatch` on both ids is one "unknown card" (`kanban.py:739-740`),
+    // checked before the self-link test.
+    if !crate::api::valid_card_id(card_id) || !crate::api::valid_card_id(blocker_id) {
+        return Err(DbError::Value("unknown card".to_string()));
+    }
+    if card_id == blocker_id {
+        return Err(DbError::Value("self link".to_string()));
+    }
+    // `_link_task` resolves each side (`kanban.py:743-744`), then the board.
+    let blocked_board = link_card_board(conn, card_id)?;
+    let blocker_board = link_card_board(conn, blocker_id)?;
+    if blocked_board != blocker_board {
+        return Err(DbError::Value("cross board".to_string()));
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match write_card_link(conn, blocker_id, card_id, add) {
+        Ok(()) => conn.execute_batch("COMMIT")?,
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(err);
+        }
+    }
+    card(conn, card_id, attachments_dir)
+}
+
+/// The `get_task` lookup behind `_link_task` (`sqlite.py:971-979`): a card the
+/// board and list joins cannot resolve is "unknown card".
+fn link_card_board(conn: &Connection, card_id: &str) -> Result<String, DbError> {
+    conn.query_row(
+        "SELECT c.board_id FROM cards c JOIN boards b ON b.id = c.board_id \
+         JOIN lists l ON l.id = c.list_id WHERE c.id = ?1",
+        [card_id],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| DbError::Value("unknown card".to_string()))
+}
+
+/// `add_card_link` (`sqlite.py:1101-1128`): the cycle probe and the insert share
+/// the caller's write transaction, so two concurrent adds cannot store a cycle.
+/// The probe asks whether the blocked card already (transitively) blocks the
+/// blocker, walking `card_links` exactly like Python's recursive CTE.
+fn write_card_link(
+    conn: &Connection,
+    blocker_id: &str,
+    blocked_id: &str,
+    add: bool,
+) -> Result<(), DbError> {
+    if !add {
+        conn.execute(
+            "DELETE FROM card_links WHERE blocker_id = ?1 AND blocked_id = ?2",
+            rusqlite::params![blocker_id, blocked_id],
+        )?;
+        return Ok(());
+    }
+    let cycle = conn
+        .query_row(
+            "WITH RECURSIVE blockers(id) AS ( \
+                SELECT blocker_id FROM card_links WHERE blocked_id = ?1 \
+                UNION \
+                SELECT cl.blocker_id FROM card_links cl \
+                JOIN blockers ON cl.blocked_id = blockers.id \
+             ) SELECT 1 FROM blockers WHERE id = ?2",
+            rusqlite::params![blocker_id, blocked_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if cycle {
+        return Err(DbError::Value("cycle".to_string()));
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO card_links(blocker_id, blocked_id, created_at) \
+         VALUES (?1, ?2, ?3)",
+        rusqlite::params![blocker_id, blocked_id, now_iso()],
+    )?;
+    Ok(())
+}
+
 /// The provider's default `65536`: a move with no drop position
 /// (`sqlite.py:2257`) and the first card of an empty list (`sqlite.py:2227`).
 const DEFAULT_POSITION: f64 = 65536.0;
