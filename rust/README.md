@@ -1,7 +1,7 @@
 # belphegord — Phase 1a/2a board API (Rust skeleton)
 
 Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
-`POST /api/kanban/comments`, `POST /api/kanban/move`). **Python is still the default backend**: nothing in
+`POST /api/kanban/edit`, `POST /api/kanban/comments`, `POST /api/kanban/move`). **Python is still the default backend**: nothing in
 `bridge.py`, `install.sh`, the systemd unit, or the frontend calls this binary.
 
 ## Works now
@@ -27,6 +27,19 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
   non-negative JSON number, so a negative number, string, bool or container is the same
   `400 {"error": "position must be a finite non-negative number"}` (the serde-rejected `Infinity`
   literal is the malformed-JSON case in the divergences below). Same `403`/`404`/`400` gates.
+- `POST /api/kanban/edit` → `200 {"ok": true, "card": <detail card>, "runs": [...], "workspace": null}`
+  (`server.py:1149-1168`, `kanban.py:548-573`, `sqlite.py:2279-2330`): the `kanban.edit_card` dict
+  merged under `ok`, so the payload is exactly the `GET /api/kanban/card` body plus `ok` first.
+  `card_id` is stripped and required, only the fields present are written, and the field gates run
+  in Python's order: `title or description is required` → `{name} must be a string` →
+  `invalid card_id` (`[A-Za-z0-9_-]{1,128}`) → `card title cannot be empty` →
+  `description is too long` (over 20000 code points) → `card … not found`. One `BEGIN IMMEDIATE`
+  updates only the given columns plus `updated_at` (the `…Z` seconds format), then the detail card
+  is re-read from the same transaction; an unknown card rolls the write back. The title is
+  stripped; the description is stored verbatim apart from Python's `_strip_session_tags` rstrip,
+  and a session footer already on the row is re-attached exactly as written (a new description of
+  `""` leaves just the footer), while a session tag sent in the new text is dropped. Same
+  `403`/`404`/`400` gates and `0600` handoff as the other writes.
 - `POST /api/kanban/cards` → `200 {"ok": true, "card": <detail card>}` (`server.py:1133-1148`,
   `kanban.py:508-545`, `sqlite.py:2203-2249` + `add_label` `1246-1291`): the response card is the
   re-read detail card (the `GET /api/kanban/card` shape, `active`/`last_run_status` `null`), so
@@ -57,7 +70,7 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 19 unit + 32 HTTP contract tests (51)
+cargo test                               # 20 unit + 36 HTTP contract tests (56)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -99,12 +112,12 @@ git index changes. Set `BELPHEGOR_VERSION_BUILD=off` (or `0`/`false`/`no`) at bu
 bare base; set it at runtime to serve the bare base even from a metadata-bearing binary.
 
 ## Not implemented
-All writes except `POST /api/kanban/cards`, `POST /api/kanban/comments` and
-`POST /api/kanban/move`, runner/jobs/liveness, SSE,
+All writes except `POST /api/kanban/cards`, `POST /api/kanban/edit`,
+`POST /api/kanban/comments` and `POST /api/kanban/move`, runner/jobs/liveness, SSE,
 reports, audit, approvals,
 workspace/git inspection. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
-tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, comment and move
-routes open read-write.
+tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, edit, comment and
+move routes open read-write.
 
 ## Known divergence (parity gaps to close before shadow mode)
 - **`active` on snapshot cards:** Python stamps live run state (`run`/`plan`/`audit`/`queued`) in
@@ -116,7 +129,7 @@ routes open read-write.
   aliases and the seven console pages) return that bare `404` for every non-GET method and `404` for
   `POST` (the webhook is not ported). The four read JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
   body and other methods `405`; aligning those is deferred until the webhook lives here. The write
-  routes (`cards`, `comments`, `move`) are method-gated by hand (`POST` only, bare `404` otherwise),
+  routes (`cards`, `edit`, `comments`, `move`) are method-gated by hand (`POST` only, bare `404` otherwise),
   so they can never answer `405`.
 - **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's
   common messages — `expecting value`, `key must be a string`, `trailing characters`,
@@ -162,6 +175,12 @@ routes open read-write.
   snapshot cache and enqueues a run when the card lands in an action column (`to-do`/`todo`,
   `planning`, `doing`, `need action`). This route only writes the row, so a move here starts no run
   (the same Phase-3 reason).
+- **Edit side effects and `runs`:** Python's `kanban.edit_card` (`kanban.py:572`) drops the snapshot
+  cache, which lives in the Python reader (Phase 3), so nothing is invalidated here. Its response's
+  `runs` comes from the run journal (`kanban.py:426-442`) and `workspace` from git/workspace
+  inspection (`kanban.py:348-424`), neither of which is ported: `runs` carries only the
+  session-attached entry the card's own description footer implies (the same entry the read route
+  returns) and `workspace` is always `null`.
 - **Per-request connection:** every read request opens a read-only connection, which creates `-wal`/`-shm`
   sidecars next to the DB. It fails on an unwritable board directory, and a WAL that needs recovery
   requires a writer (Python's provider holds one). Fix before shadow mode.

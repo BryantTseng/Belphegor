@@ -1534,6 +1534,369 @@ INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at)
     assert_eq!(board_label_rows(&db, "b1").len(), 1);
 }
 
+/// The `cards` columns an edit may touch, so a rejected request proving it wrote
+/// nothing and a real one proving it left the rest alone see the same row.
+fn edited_card_row(db: &Path, card_id: &str) -> (String, String, String, f64) {
+    let conn = Connection::open(db).unwrap();
+    conn.query_row(
+        "SELECT title, description, updated_at, position FROM cards WHERE id = ?1",
+        [card_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )
+    .unwrap()
+}
+
+fn assert_fresh_timestamp(stamp: &str) {
+    assert_ne!(stamp, NOW, "updated_at must be bumped");
+    assert_eq!(stamp.len(), 20, "{stamp}");
+    assert!(stamp.ends_with('Z'), "{stamp}");
+}
+
+#[tokio::test]
+async fn edit_card_post_updates_only_the_given_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let second = "1797000000000000002";
+
+    // Title only: stripped, and the description (footer included) is untouched.
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/kanban/edit",
+        &format!(r#"{{"card_id":"{first}","title":"  Renamed  "}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    // `{"ok": true, **kanban.edit_card(...)}` (`server.py:1165-1168`).
+    assert_eq!(
+        keys_in_order(&response),
+        ["ok", "card", "runs", "workspace"]
+    );
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["card"]["title"], "Renamed");
+    assert_eq!(response["card"]["description"], "");
+    assert_eq!(response["runs"], Value::Array(Vec::new()));
+    assert_eq!(response["workspace"], Value::Null);
+    // The response is the same detail body the read route returns.
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={first}")).await;
+    assert_eq!(status, StatusCode::OK);
+    for key in ["card", "runs", "workspace"] {
+        assert_eq!(response[key], detail[key], "{key}");
+    }
+    let (title, description, updated_at, position) = edited_card_row(&db, first);
+    assert_eq!(title, "Renamed");
+    assert_eq!(description, "", "title-only must not touch the description");
+    assert_fresh_timestamp(&updated_at);
+    assert_eq!(position, 1.0);
+
+    // Description only: the row's footer is re-attached exactly as written, so
+    // the detail card still carries the session, and the title is untouched.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/edit",
+        &format!(r#"{{"card_id":"{second}","description":"  new body  "}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    // `_strip_session_tags` rstrips the new text (`sqlite.py:224-225,2308-2313`).
+    assert_eq!(response["card"]["description"], "  new body");
+    assert_eq!(response["card"]["has_session"], true);
+    assert_eq!(response["card"]["session_id"], "ses_abc");
+    assert_eq!(
+        response["runs"],
+        serde_json::json!([{
+            "session_id": "ses_abc",
+            "kind": "session",
+            "status": "attached",
+            "active": false,
+        }])
+    );
+    let (title, description, updated_at, _) = edited_card_row(&db, second);
+    assert_eq!(title, "Second é", "description-only keeps the title");
+    assert_eq!(
+        description,
+        "  new body\n\n<!-- opencode-session:ses_abc -->"
+    );
+    assert_fresh_timestamp(&updated_at);
+
+    // Both fields in one write.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/edit",
+        &format!(r#"{{"card_id":"{second}","title":"Both","description":"D"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(response["card"]["title"], "Both");
+    assert_eq!(response["card"]["description"], "D");
+    assert_eq!(
+        edited_card_row(&db, second).1,
+        "D\n\n<!-- opencode-session:ses_abc -->"
+    );
+
+    // An empty description leaves just the tag; a tag in the new text on a card
+    // without a footer is dropped, and no footer is invented.
+    for (card, body, stored, has_session) in [
+        (
+            second,
+            r#""description":"""#,
+            "<!-- opencode-session:ses_abc -->",
+            true,
+        ),
+        (
+            first,
+            r#""description":"with tag\n\n<!-- claude-session:ses_xyz -->""#,
+            "with tag",
+            false,
+        ),
+    ] {
+        let (status, _, bytes) = post_json(
+            &app,
+            "/api/kanban/edit",
+            &format!(r#"{{"card_id":"{card}",{body}}}"#),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let response: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(response["card"]["has_session"], has_session);
+        assert_eq!(edited_card_row(&db, card).1, stored);
+    }
+}
+
+#[tokio::test]
+async fn edit_card_post_accepts_the_description_cap_and_reports_oversize() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+
+    // `len(description) > 20000` counts code points (`kanban.py:569-570`).
+    let at_cap = "é".repeat(20_000);
+    let payload = serde_json::json!({"card_id": card, "description": at_cap}).to_string();
+    let (status, _, bytes) = post_json(&app, "/api/kanban/edit", &payload, None, None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(edited_card_row(&db, card).1, at_cap);
+
+    for description in ["x".repeat(20_001), "é".repeat(20_000) + "x"] {
+        let payload = serde_json::json!({"card_id": card, "description": description}).to_string();
+        let (status, _, bytes) = post_json(&app, "/api/kanban/edit", &payload, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "description is too long"}"#
+        );
+    }
+    assert_eq!(
+        edited_card_row(&db, card).1,
+        at_cap,
+        "rejections must not write"
+    );
+}
+
+#[tokio::test]
+async fn edit_card_post_matches_python_errors_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let second = "1797000000000000002";
+    let before = (
+        edited_card_row(&db, first),
+        edited_card_row(&db, second),
+        cards_count(&db),
+    );
+
+    for (body, message) in [
+        (r#"{"title":"x"}"#, "card_id is required"),
+        (r#"{"card_id":"  ","title":"x"}"#, "card_id is required"),
+        (r#"{"card_id":null,"title":"x"}"#, "card_id is required"),
+        (
+            r#"{"card_id":"1797000000000000001"}"#,
+            "title or description is required",
+        ),
+        // Config field checks run in `("title", "description")` order, before
+        // the missing-field error and before the id gate (`server.py:1154-1164`).
+        (
+            r#"{"card_id":"1797000000000000001","title":1}"#,
+            "title must be a string",
+        ),
+        (
+            r#"{"card_id":"1797000000000000001","title":null}"#,
+            "title must be a string",
+        ),
+        (
+            r#"{"card_id":"1797000000000000001","title":true}"#,
+            "title must be a string",
+        ),
+        (
+            r#"{"card_id":"1797000000000000001","title":["x"]}"#,
+            "title must be a string",
+        ),
+        (r#"{"card_id":"a/b","title":1}"#, "title must be a string"),
+        (
+            r#"{"card_id":"1797000000000000001","description":{}}"#,
+            "description must be a string",
+        ),
+        (
+            r#"{"card_id":"1797000000000000001","title":" ","description":3}"#,
+            "description must be a string",
+        ),
+        // `kanban.edit_card` (`kanban.py:555-570`): the id regex, then the
+        // stripped title, then the description cap, all before the provider.
+        (r#"{"card_id":"a/b","title":"x"}"#, "invalid card_id"),
+        (
+            r#"{"card_id":"1797000000000000999","title":"x"}"#,
+            "card 1797000000000000999 not found",
+        ),
+        (
+            r#"{"card_id":"1797000000000000001","title":"   "}"#,
+            "card title cannot be empty",
+        ),
+        (
+            r#"{"card_id":"1797000000000000999","title":""}"#,
+            "card title cannot be empty",
+        ),
+        (r#"[]"#, "Expected JSON object"),
+        ("", "card_id is required"),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/edit", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body {body:?}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!(r#"{{"error": "{message}"}}"#),
+            "body {body:?}"
+        );
+    }
+
+    // A 129-character id fails the regex; a 128-character one reaches the
+    // provider and only then comes back as missing.
+    let long = "a".repeat(129);
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/edit",
+        &format!(r#"{{"card_id":"{long}","title":"x"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "invalid card_id"}"#
+    );
+
+    // The origin gate runs before the body is read (`server.py:1115-1121`).
+    let rejection = r#"{"error": "cross-origin writes are not allowed"}"#;
+    for (origin, host) in [
+        (Some("http://evil.test"), Some("localhost:8788")),
+        (Some("http://localhost:9999"), Some("localhost:8788")),
+        (Some("http://localhost:8788"), None),
+    ] {
+        let (status, _, bytes) = post_json(
+            &app,
+            "/api/kanban/edit",
+            &format!(r#"{{"card_id":"{first}","title":"cross"}}"#),
+            origin,
+            host,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "origin {origin:?}");
+        assert_eq!(String::from_utf8(bytes).unwrap(), rejection);
+    }
+
+    // Only POST reaches the handler; every other method keeps the bare 404.
+    for method in [Method::GET, Method::PUT, Method::DELETE] {
+        let (status, _, body) = send(&app, method, "/api/kanban/edit").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.is_empty());
+    }
+
+    assert_eq!(
+        (
+            edited_card_row(&db, first),
+            edited_card_row(&db, second),
+            cards_count(&db),
+        ),
+        before,
+        "rejected requests must not write"
+    );
+}
+
+#[tokio::test]
+async fn edit_card_post_secures_the_board_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    // A board the provider finds group/world-readable, as an older write left it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let app = app_for(&db);
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/edit",
+        r#"{"card_id":"1797000000000000001","title":"x"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&db).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the edited board stays private");
+    }
+}
+
 #[tokio::test]
 async fn missing_database_is_a_500_json_error() {
     let dir = tempfile::tempdir().unwrap();

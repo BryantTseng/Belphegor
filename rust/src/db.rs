@@ -188,6 +188,94 @@ fn update_move(
     Ok(changed > 0)
 }
 
+/// `BuiltinBoard.edit_card` (`sqlite.py:2279-2330`) inside `_write`'s
+/// `BEGIN IMMEDIATE` / `COMMIT` (`sqlite.py:472-482`), then the detail re-read
+/// `kanban.edit_card` returns (`kanban.py:571-573`).
+pub fn edit_card(
+    conn: &Connection,
+    card_id: &str,
+    title: Option<&str>,
+    description: Option<&str>,
+    attachments_dir: &Path,
+) -> Result<CardDetail, DbError> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match update_card(conn, card_id, title, description) {
+        Ok(()) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(card(conn, card_id, attachments_dir)?)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(err)
+        }
+    }
+}
+
+fn update_card(
+    conn: &Connection,
+    card_id: &str,
+    title: Option<&str>,
+    description: Option<&str>,
+) -> Result<(), DbError> {
+    let name = match title {
+        Some(title) => {
+            let name = title.trim();
+            if name.is_empty() {
+                return Err(DbError::Value("card title cannot be empty".to_string()));
+            }
+            Some(name.to_string())
+        }
+        None => None,
+    };
+    let old: Option<Option<String>> = conn
+        .query_row(
+            "SELECT description FROM cards WHERE id = ?1",
+            [card_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(old) = old else {
+        return Err(DbError::Value(format!("card {card_id} not found")));
+    };
+    let mut fields: Vec<(&str, String)> = Vec::new();
+    if let Some(name) = name {
+        fields.push(("title", name));
+    }
+    if let Some(description) = description {
+        // `sqlite.py:2306-2313`: every session tag in the new text is dropped,
+        // and the footer already on the row is re-attached exactly as written.
+        let clean = strip_session_tags(description);
+        let value = match trailing_session_tag(old.as_deref().unwrap_or("")) {
+            Some((_, tag, _)) if clean.is_empty() => tag,
+            Some((_, tag, _)) => format!("{clean}\n\n{tag}"),
+            None => clean,
+        };
+        fields.push(("description", value));
+    }
+    if fields.is_empty() {
+        // `sqlite.py:2314-2315`; unreachable through HTTP (`server.py:1163`).
+        return Err(DbError::Value(
+            "title or description is required".to_string(),
+        ));
+    }
+    let assignments = fields
+        .iter()
+        .map(|(column, _)| format!("{column} = ?"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut values: Vec<rusqlite::types::Value> = fields
+        .into_iter()
+        .map(|(_, value)| rusqlite::types::Value::from(value))
+        .collect();
+    values.push(now_iso().into());
+    values.push(card_id.to_string().into());
+    conn.execute(
+        &format!("UPDATE cards SET {assignments}, updated_at = ? WHERE id = ?"),
+        rusqlite::params_from_iter(values),
+    )?;
+    Ok(())
+}
+
 /// `provider.create_card` (`sqlite.py:2203-2249`) plus the label attach loop of
 /// `kanban.create_card` (`kanban.py:508-545`), inside `_write`'s
 /// `BEGIN IMMEDIATE` / `COMMIT` (`sqlite.py:472-482`). The returned card is the
@@ -844,7 +932,15 @@ fn split_session(raw: &str) -> (String, Option<String>) {
 }
 
 fn parse_session_footer(raw: &str) -> Option<(String, String)> {
-    let body = raw.trim_end().strip_suffix("-->")?;
+    let (description, _tag, session) = trailing_session_tag(raw)?;
+    Some((description, session))
+}
+
+/// The trailing footer of `SESSION_TAG_RE` (`sqlite.py:86-88`) as
+/// `(description before it, the tag text, its session id)`.
+fn trailing_session_tag(raw: &str) -> Option<(String, String, String)> {
+    let trimmed = raw.trim_end();
+    let body = trimmed.strip_suffix("-->")?;
     let start = body.rfind("<!--")?;
     let inner = body[start + 4..].trim();
     let (provider, session) = inner.split_once("-session:")?;
@@ -861,7 +957,92 @@ fn parse_session_footer(raw: &str) -> Option<(String, String)> {
     if !provider_ok || !session_ok {
         return None;
     }
-    Some((raw[..start].trim_end().to_string(), session.to_string()))
+    Some((
+        raw[..start].trim_end().to_string(),
+        raw[start..trimmed.len()].to_string(),
+        session.to_string(),
+    ))
+}
+
+/// `_strip_session_tags` (`sqlite.py:224-225`): every session tag removed, then
+/// the result right-stripped.
+fn strip_session_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        match session_tag_at(&rest[start..]) {
+            Some(length) => rest = &rest[start + length..],
+            None => {
+                out.push_str("<!--");
+                rest = &rest[start + 4..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim_end().to_string()
+}
+
+/// Match length of `SESSION_TAG_ANYWHERE_RE` (`sqlite.py:89-91`) at `raw`:
+/// `<!--\s*[A-Za-z][A-Za-z0-9_-]{0,31}-session:[A-Za-z0-9._-]+\s*-->`.
+fn session_tag_at(raw: &str) -> Option<usize> {
+    let rest = raw.strip_prefix("<!--")?;
+    let mut index = raw.len() - rest.len() + skip_space(rest);
+    let provider = class_run(&raw[index..], |ch| {
+        ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
+    });
+    if provider == 0
+        || !raw[index..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    // `-` is a provider char, so the name may end inside the run: try the
+    // longest the `{0,31}` budget allows, then backtrack like the regex.
+    let mut split = None;
+    for length in (1..=provider.min(32)).rev() {
+        if raw[index + length..].starts_with("-session:") {
+            split = Some(length);
+            break;
+        }
+    }
+    index += split? + "-session:".len();
+    let session = class_run(&raw[index..], |ch| {
+        ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-')
+    });
+    if session == 0 {
+        return None;
+    }
+    // The session class also matches the footer's own dashes, so shorten it
+    // until `\s*-->` fits (session chars are ASCII, so one byte per step).
+    let mut end = index + session;
+    while end > index {
+        let gap = skip_space(&raw[end..]);
+        if raw[end + gap..].starts_with("-->") {
+            return Some(end + gap + 3);
+        }
+        end -= 1;
+    }
+    None
+}
+
+/// Python's `\s` for a `str` pattern: Unicode whitespace plus the separator
+/// controls `char::is_whitespace` leaves out.
+fn is_py_space(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '\u{1c}'..='\u{1f}')
+}
+
+/// Byte length of the leading run of `text` whose chars `allowed` accepts.
+fn class_run(text: &str, allowed: impl Fn(char) -> bool) -> usize {
+    text.char_indices()
+        .find(|(_, ch)| !allowed(*ch))
+        .map_or(text.len(), |(index, _)| index)
+}
+
+fn skip_space(text: &str) -> usize {
+    class_run(text, is_py_space)
 }
 
 fn attachment_is_image(
@@ -977,6 +1158,51 @@ mod tests {
             split_session("body <!-- bad provider!:x -->"),
             ("body <!-- bad provider!:x -->".to_string(), None)
         );
+    }
+
+    /// `_strip_session_tags` (`sqlite.py:224-225`) and the tag `edit_card`
+    /// re-attaches (`sqlite.py:2306-2313`), against the same inputs Python's
+    /// `SESSION_TAG_ANYWHERE_RE` / `SESSION_TAG_RE` see.
+    #[test]
+    fn session_tags_strip_and_reattach_like_the_provider() {
+        assert_eq!(
+            strip_session_tags("body <!-- opencode-session:ses_abc -->  "),
+            "body"
+        );
+        assert_eq!(strip_session_tags("a<!--opencode-session:ses_1-->b"), "ab");
+        assert_eq!(
+            strip_session_tags("two <!--a-session:x--><!--b-session:y--> tags  "),
+            "two  tags"
+        );
+        // Not tags: a provider name must start with a letter and a session id
+        // may not contain spaces.
+        for text in [
+            "body <!-- 1bad-session:x -->",
+            "body <!-- opencode-session:bad id -->",
+            "body <!-- opencode-session: -->",
+            "body <!-- opencode-session:ok",
+        ] {
+            assert_eq!(strip_session_tags(text), text.trim_end(), "{text:?}");
+        }
+        assert_eq!(
+            trailing_session_tag("Body\n\n<!--opencode-session:ses_abc-->"),
+            Some((
+                "Body".to_string(),
+                "<!--opencode-session:ses_abc-->".to_string(),
+                "ses_abc".to_string(),
+            ))
+        );
+        // `-` belongs to the session class too, so the regex backtracks to
+        // leave the closing `-->` for the pattern.
+        assert_eq!(
+            trailing_session_tag("<!--x-session:ses-->"),
+            Some((
+                String::new(),
+                "<!--x-session:ses-->".to_string(),
+                "ses".to_string(),
+            ))
+        );
+        assert_eq!(trailing_session_tag("body <!--x-session:ses--> tail"), None);
     }
 
     #[test]
