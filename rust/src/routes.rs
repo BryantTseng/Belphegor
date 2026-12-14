@@ -1,9 +1,9 @@
-//! Non-API routes: entry redirects and console static files.
+//! Non-API routes: entry redirects, console static files and console pages.
 //!
-//! Mirrors `belphegor/web/server.py:427-480` (route order, method gates) and
+//! Mirrors `belphegor/web/server.py:427-503` (route order, method gates) and
 //! `console/assets.py:44-73` (`resolve_static`). Everything here is reached
 //! through the router fallback, so axum's implicit `HEAD`-serves-`GET` rule
-//! cannot apply.
+//! cannot apply. Page markup lives in [`crate::console`].
 
 use std::path::{Path, PathBuf};
 
@@ -53,7 +53,21 @@ pub async fn fallback(State(state): State<AppState>, req: Request) -> Response {
     if ROOT_ICON_ALIASES.contains(&path) {
         return static_response(&state.static_dir, path.trim_start_matches('/'));
     }
+    if let Some(page) = crate::console::document(path, &crate::config::version(), &state.static_dir)
+    {
+        return html_response(page);
+    }
     StatusCode::NOT_FOUND.into_response()
+}
+
+/// `_send_html` (`server.py:201-213`): content type and length, no `Cache-Control`.
+fn html_response(body: String) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CONTENT_LENGTH, body.len())
+        .body(Body::from(body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 /// `/`, `/ui`, `/board` and every `/board/...` (`server.py:432-447`).

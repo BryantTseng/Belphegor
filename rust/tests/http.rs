@@ -677,9 +677,10 @@ async fn non_get_methods_get_a_bare_404() {
     let root = static_fixture(dir.path());
     let app = app_for_static(&db, &root);
 
-    for uri in ["/", "/static/console.css"] {
+    for uri in ["/", "/static/console.css", "/kanban", "/boards", "/prompts"] {
         for method in [
             Method::HEAD,
+            Method::POST,
             Method::PUT,
             Method::PATCH,
             Method::DELETE,
@@ -694,4 +695,80 @@ async fn non_get_methods_get_a_bare_404() {
             );
         }
     }
+}
+
+/// `console.render(...)` output, captured from Python. The pill carries a
+/// `__VERSION__` token because the served version depends on git metadata.
+const KANBAN_HTML: &str = include_str!("fixtures/console/kanban.html");
+const BOARDS_HTML: &str = include_str!("fixtures/console/boards.html");
+const TOOLS_HTML: &str = include_str!("fixtures/console/tools.html");
+const TASKS_HTML: &str = include_str!("fixtures/console/tasks.html");
+const PROMPTS_HTML: &str = include_str!("fixtures/console/prompts.html");
+const LOGS_HTML: &str = include_str!("fixtures/console/logs.html");
+
+fn expected_console(fixture: &str) -> String {
+    fixture.replace("__VERSION__", &belphegord::config::version())
+}
+
+#[tokio::test]
+async fn console_pages_match_python_byte_for_byte() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    // The repo checkout ships the built board bundle, so the static root here
+    // carries it too and `/kanban` links its stylesheet.
+    let root = dir.path().join("static");
+    std::fs::create_dir_all(root.join("kanban/assets")).unwrap();
+    std::fs::write(root.join("kanban/assets/app.css"), "body{}\n").unwrap();
+    let app = app_for_static(&db, &root);
+
+    for (uri, fixture) in [
+        ("/kanban", KANBAN_HTML),
+        ("/boards", BOARDS_HTML),
+        ("/tools", TOOLS_HTML),
+        ("/tasks", TASKS_HTML),
+        ("/prompts", PROMPTS_HTML),
+        ("/logs", LOGS_HTML),
+    ] {
+        let (status, headers, body) = send(&app, Method::GET, uri).await;
+        let expected = expected_console(fixture);
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8",
+            "{uri} content type"
+        );
+        assert!(
+            headers.get(header::CACHE_CONTROL).is_none(),
+            "{uri} must not send Cache-Control (console pages send none)"
+        );
+        assert_eq!(
+            headers.get(header::CONTENT_LENGTH).unwrap(),
+            expected.len().to_string().as_str(),
+            "{uri} content length"
+        );
+        assert_eq!(String::from_utf8(body).unwrap(), expected, "{uri} body");
+    }
+}
+
+#[tokio::test]
+async fn kanban_stylesheet_link_follows_the_built_asset() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let root = dir.path().join("static");
+    std::fs::create_dir_all(root.join("kanban/assets")).unwrap();
+    std::fs::write(root.join("kanban/assets/app.css"), "body{}\n").unwrap();
+    let app = app_for_static(&db, &root);
+
+    let link = "  <link rel=\"stylesheet\" href=\"/static/kanban/assets/app.css\">\n";
+    let (_, _, body) = send(&app, Method::GET, "/kanban").await;
+    let with_asset = String::from_utf8(body).unwrap();
+    assert!(with_asset.contains(link), "a built bundle must be linked");
+
+    // No bundle yet: the page still renders, just without the stylesheet.
+    std::fs::remove_dir_all(root.join("kanban")).unwrap();
+    let (status, _, body) = send(&app, Method::GET, "/kanban").await;
+    assert_eq!(status, StatusCode::OK);
+    let without_asset = String::from_utf8(body).unwrap();
+    assert_eq!(without_asset, with_asset.replacen(link, "", 1));
+    assert!(!without_asset.contains("/static/kanban/assets/app.css"));
 }

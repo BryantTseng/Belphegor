@@ -32,6 +32,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 import capture_goldens  # noqa: E402
 import check_parity  # noqa: E402
 import check_rust  # noqa: E402
+import console  # noqa: E402
 import route_gates  # noqa: E402
 import shadow  # noqa: E402
 from belphegor import kanban, runtime  # noqa: E402
@@ -701,6 +702,48 @@ class TestShadowMain(unittest.TestCase):
         self.assertIn("4 OK, 0 DIFF, 0 ERROR", text)
 
 
+class TestVersionPillNormalization(unittest.TestCase):
+    """The pill mask must be tight: only the pill's own value, nothing else."""
+
+    def test_pill_value_is_masked(self):
+        page = (
+            '<h1>Belphegor Console <span id="version-pill" class="pill" '
+            'title="Belphegor version">v1.0.0+build.572.fbb72fc</span> '
+            '<span id="status-pill" class="pill ok">Online</span></h1>'
+        )
+        self.assertEqual(
+            route_gates.normalize_html(page),
+            '<h1>Belphegor Console <span id="version-pill" class="pill" '
+            'title="Belphegor version">v<version></span> '
+            '<span id="status-pill" class="pill ok">Online</span></h1>',
+        )
+
+    def test_version_like_text_elsewhere_is_untouched(self):
+        page = (
+            '<p>Rust port v1.2.3 of the console</p>'
+            '<span id="version-pill">v9</span>'
+            '<p>still v1.2.3</p>'
+        )
+        self.assertEqual(
+            route_gates.normalize_html(page),
+            '<p>Rust port v1.2.3 of the console</p>'
+            '<span id="version-pill">v<version></span>'
+            '<p>still v1.2.3</p>',
+        )
+
+    def test_normalization_is_idempotent(self):
+        once = route_gates.normalize_html('<span id="version-pill">v1.0.0</span>')
+        self.assertEqual(route_gates.normalize_html(once), once)
+
+    def test_only_html_bodies_are_normalized(self):
+        page = b'<span id="version-pill">v1.0.0</span>'
+        self.assertEqual(
+            route_gates.normalize_body(page, "text/html; charset=utf-8"),
+            b'<span id="version-pill">v<version></span>',
+        )
+        self.assertEqual(route_gates.normalize_body(page, "text/plain"), page)
+
+
 class TestRouteGatesCapture(unittest.TestCase):
     """The route corpus must freeze real handler answers and stay byte-stable."""
 
@@ -725,11 +768,11 @@ class TestRouteGatesCapture(unittest.TestCase):
     def test_every_frozen_route_is_captured(self):
         self.assertEqual(len(self.by_request), len(route_gates.requests_for()))
         self.assertEqual(set(self.by_request), set(route_gates.requests_for()))
-        self.assertEqual(len(self.records), 23)
+        self.assertEqual(len(self.records), 29)
         statuses = {}
         for record in self.records:
             statuses[record["status"]] = statuses.get(record["status"], 0) + 1
-        self.assertEqual(statuses, {302: 4, 200: 7, 404: 12})
+        self.assertEqual(statuses, {302: 4, 200: 13, 404: 12})
 
     def test_capture_is_byte_stable(self):
         self.assertEqual(self.first, self.second)
@@ -795,6 +838,37 @@ class TestRouteGatesCapture(unittest.TestCase):
             large["body_sha256"],
             hashlib.sha256((assets.STATIC_DIR / "kanban" / "app.js").read_bytes()).hexdigest(),
         )
+
+    def test_console_pages_are_frozen_as_masked_html(self):
+        for path in ("/kanban", "/boards", "/tools", "/tasks", "/logs", "/prompts"):
+            with self.subTest(path=path):
+                record = self.by_request[("GET", path)]
+                self.assertEqual(record["status"], 200)
+                self.assertEqual(
+                    record["headers"], {"Content-Type": "text/html; charset=utf-8"}
+                )
+                # Stored as text (not a hash) so a typo in the body shows a diff.
+                self.assertEqual(
+                    record["body_text"],
+                    route_gates.normalize_html(console.render(path.lstrip("/"))),
+                )
+
+    def test_the_version_pill_is_masked_and_nothing_else(self):
+        text = self.by_request[("GET", "/boards")]["body_text"]
+        pill = (
+            '<span id="version-pill" class="pill" title="Belphegor version">'
+            "v<version></span>"
+        )
+        self.assertIn(pill, text)
+        # Only the pill value was replaced: the rest of the page is exact.
+        self.assertEqual(
+            text.replace("v<version>", f"v{console.layout.APP_VERSION}"),
+            console.render("boards"),
+        )
+
+    def test_settings_is_not_frozen_yet(self):
+        self.assertNotIn("/settings", route_gates.HTML_PAGES)
+        self.assertNotIn(("GET", "/settings"), self.by_request)
 
     def test_misses_are_plain_text_not_found(self):
         for path in route_gates.MISSES:
@@ -910,12 +984,33 @@ class TestRouteGatesCheck(unittest.TestCase):
     def test_stub_matching_the_goldens_exits_zero(self):
         self.assertEqual(self._run(self._serve()), 0, self.output)
         lines = [line for line in self.output.splitlines() if line.startswith("OK ")]
-        self.assertEqual(len(lines), 23)
+        self.assertEqual(len(lines), 29)
         self.assertIn("OK GET /", self.output)
+        self.assertIn("OK GET /kanban", self.output)
         self.assertIn("OK HEAD /", self.output)
         self.assertIn("OK PATCH /static/console.css", self.output)
         self.assertIn("OK OPTIONS /", self.output)
         self.assertIn("OK DELETE /static/console.css", self.output)
+
+    def test_mutated_nav_label_in_a_page_body_is_a_diff(self):
+        key = ("GET", "/kanban")
+        status, headers, body = self.responses[key]
+        mutated = body.replace(b">Tasks</a>", b">Jobs</a>")
+        self.assertNotEqual(mutated, body)
+        self.assertEqual(
+            self._run(self._serve({key: (status, headers, mutated)})), 1
+        )
+        self.assertIn("DIFF GET /kanban", self.output)
+        self.assertIn("diff: body", self.output)
+
+    def test_a_new_version_stamp_in_a_page_is_not_a_diff(self):
+        key = ("GET", "/kanban")
+        status, headers, body = self.responses[key]
+        bumped = body.replace(b"v<version>", b"v9.9.9+build.999.deadbee")
+        self.assertNotEqual(bumped, body)
+        self.assertEqual(
+            self._run(self._serve({key: (status, headers, bumped)})), 0, self.output
+        )
 
     def test_mutated_status_is_a_diff(self):
         key = ("GET", "/")
@@ -982,6 +1077,8 @@ class TestRouteGatesCheck(unittest.TestCase):
         base_url = f"http://127.0.0.1:{server.server_address[1]}"
         self.assertEqual(self._run(base_url), 0, self.output)
         self.assertIn("OK GET /api/does-not-exist", self.output)
+        self.assertIn("OK GET /kanban", self.output)
+        self.assertIn("OK GET /prompts", self.output)
 
 
 if __name__ == "__main__":
