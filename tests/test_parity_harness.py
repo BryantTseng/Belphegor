@@ -35,6 +35,7 @@ import check_rust  # noqa: E402
 import console  # noqa: E402
 import route_gates  # noqa: E402
 import shadow  # noqa: E402
+import write_parity  # noqa: E402
 from belphegor import kanban, runtime  # noqa: E402
 from belphegor.web import server as web_server  # noqa: E402
 from console import assets  # noqa: E402
@@ -399,6 +400,239 @@ class TestRustReplay(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OK kanban_board.json", result.stdout)
+
+
+WRITE_CARD = "1700000000000000006"
+
+
+class TestWriteParityCases(unittest.TestCase):
+    def test_cases_are_the_four_comment_requests(self):
+        cases = write_parity.request_cases(WRITE_CARD)
+        self.assertEqual(
+            [case["name"] for case in cases],
+            ["valid_comment", "missing_text", "unknown_card", "malformed_json"],
+        )
+        self.assertEqual({case["path"] for case in cases}, {"/api/kanban/comments"})
+        self.assertEqual([case["expect"] for case in cases], [200, 400, 400, 400])
+        self.assertEqual(
+            json.loads(cases[0]["body"]), {"card_id": WRITE_CARD, "text": "hello"}
+        )
+        self.assertNotIn("text", json.loads(cases[1]["body"]))
+        self.assertNotEqual(json.loads(cases[2]["body"])["card_id"], WRITE_CARD)
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(cases[3]["body"])
+        self.assertFalse(any("origin" in case for case in cases))
+
+    def test_cross_origin_case_is_a_rejected_write(self):
+        case = write_parity.cross_origin_case(WRITE_CARD)
+        self.assertEqual(case["path"], "/api/kanban/comments")
+        self.assertEqual(case["origin"], "http://evil.example")
+        self.assertEqual(case["expect"], 403)
+        self.assertEqual(json.loads(case["body"])["text"], "hello")
+
+
+class TestWriteParityRows(unittest.TestCase):
+    def _row(self, **overrides) -> dict:
+        row = {
+            "seq": 3,
+            "id": "1700000000000000010",
+            "card_id": WRITE_CARD,
+            "body_text": "hello",
+            "body_raw": "hello",
+            "author_kind": "human",
+            "author_username": "you",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+        row.update(overrides)
+        return row
+
+    def test_normalize_row_masks_only_ids_and_timestamps(self):
+        masked = write_parity.normalize_row(self._row())
+        self.assertEqual(set(masked), set(write_parity.COMMENT_COLUMNS))
+        self.assertEqual(masked["id"], check_parity.ID_MASK)
+        self.assertEqual(masked["created_at"], "<timestamp>")
+        self.assertEqual(masked["updated_at"], "<timestamp>")
+        self.assertEqual(masked["body_text"], "hello")
+        self.assertEqual(masked["author_kind"], "human")
+        self.assertEqual(masked["seq"], 3)
+
+    def test_new_ids_and_timestamps_are_not_a_diff(self):
+        left = (3, [write_parity.normalize_row(self._row())])
+        right = (
+            3,
+            [
+                write_parity.normalize_row(
+                    self._row(
+                        id="1700000000000000099",
+                        created_at="2026-02-02T03:04:05Z",
+                        updated_at="2026-02-02T03:04:05Z",
+                    )
+                )
+            ],
+        )
+        self.assertEqual(write_parity.diff_comments(left, right), [])
+
+    def test_changed_body_or_count_is_a_diff(self):
+        base = (3, [write_parity.normalize_row(self._row())])
+        changed = (
+            3,
+            [write_parity.normalize_row(self._row(body_text="hi", body_raw="hi"))],
+        )
+        self.assertTrue(write_parity.diff_comments(base, changed))
+        self.assertTrue(
+            any("row count" in line for line in write_parity.diff_comments(base, (2, [])))
+        )
+
+
+class _WriteStub(http.server.BaseHTTPRequestHandler):
+    """Answer each POST from a ``(Origin, raw body)`` → ``(status, body)`` table."""
+
+    responses: dict[tuple[str, bytes], tuple[int, bytes]] = {}
+
+    def do_POST(self):  # noqa: N802 - http.server API
+        raw = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+        status, body = self.responses.get(
+            (self.headers.get("Origin", ""), raw), (500, b'{"error": "unstubbed"}')
+        )
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+def _write_responses() -> dict[tuple[str, bytes], tuple[int, bytes]]:
+    cases = write_parity.request_cases(WRITE_CARD) + [
+        write_parity.cross_origin_case(WRITE_CARD)
+    ]
+    return {
+        (case.get("origin", ""), case["body"]): (
+            case["expect"],
+            json.dumps({"case": case["name"]}).encode("utf-8"),
+        )
+        for case in cases
+    }
+
+
+class TestWriteParityStubDiff(unittest.TestCase):
+    def _serve(self, responses) -> str:
+        handler = type("Stub", (_WriteStub,), {"responses": responses})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def _run(self, python_url: str, rust_url: str) -> tuple[int, str]:
+        output = io.StringIO()
+        failed = write_parity.check_cases(
+            write_parity.request_cases(WRITE_CARD), python_url, rust_url, stream=output
+        )
+        return failed, output.getvalue()
+
+    def test_identical_answers_are_ok(self):
+        failed, output = self._run(self._serve(_write_responses()), self._serve(_write_responses()))
+        self.assertEqual(failed, 0, output)
+        ok = [line for line in output.splitlines() if line.startswith("OK ")]
+        self.assertEqual(len(ok), 4)
+        self.assertIn("OK valid_comment", output)
+
+    def test_a_different_body_is_a_diff(self):
+        responses = _write_responses()
+        key = ("", write_parity.request_cases(WRITE_CARD)[0]["body"])
+        mutated = dict(responses)
+        mutated[key] = (200, b'{"case": "mutated"}')
+        failed, output = self._run(self._serve(responses), self._serve(mutated))
+        self.assertEqual(failed, 1)
+        self.assertIn("DIFF valid_comment", output)
+        self.assertIn("mutated", output)
+
+    def test_a_different_status_is_a_diff(self):
+        responses = _write_responses()
+        key = ("", write_parity.request_cases(WRITE_CARD)[0]["body"])
+        mutated = dict(responses)
+        mutated[key] = (500, responses[key][1])
+        failed, output = self._run(self._serve(responses), self._serve(mutated))
+        self.assertEqual(failed, 1)
+        self.assertIn("DIFF valid_comment", output)
+        self.assertIn("$.status: 200 != 500", output)
+
+    def test_python_status_must_match_the_case_contract(self):
+        responses = _write_responses()
+        key = ("", write_parity.request_cases(WRITE_CARD)[0]["body"])
+        mutated = dict(responses)
+        mutated[key] = (500, responses[key][1])
+        # Both sides agree on 500, but Python is supposed to answer 200 here.
+        failed, output = self._run(self._serve(mutated), self._serve(mutated))
+        self.assertEqual(failed, 1)
+        self.assertIn("python status 500", output)
+
+
+class TestWriteParityPythonSide(unittest.TestCase):
+    """The real Python handler answers every case as frozen and writes one row."""
+
+    def test_python_contract_and_the_single_comment_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture = capture_goldens.build_fixture(root / "fixture")
+            card_id = fixture["card_ids"][0]
+            fixture["board"].close()
+            python_db = root / "python" / "board.sqlite3"
+            write_parity.clone_db(root / "fixture" / "board.sqlite3", python_db)
+            with write_parity.PythonServer(
+                python_db, root / "python" / "attachments", root / "python"
+            ) as server:
+                for case in write_parity.request_cases(card_id) + [
+                    write_parity.cross_origin_case(card_id)
+                ]:
+                    with self.subTest(case=case["name"]):
+                        response = write_parity.send_request(server.base_url, case)
+                        self.assertEqual(response["status"], case["expect"], response)
+                        self.assertIsInstance(response["body"], dict, response)
+            total, rows = write_parity.read_comments(python_db, card_id)
+        self.assertEqual(total, 3)  # two fixture comments plus the "hello" one
+        self.assertEqual([row["body_text"] for row in rows], [
+            "a human note",
+            "a bot note",
+            "hello",
+        ])
+        self.assertEqual(rows[-1]["author_kind"], "human")
+
+
+class TestWriteParitySetup(unittest.TestCase):
+    def test_missing_binary_is_a_setup_failure(self):
+        with mock.patch.object(check_rust, "BINARY", Path("/nonexistent/belphegord")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(write_parity.main(["--no-build"]), 2)
+        self.assertIn("binary missing", err.getvalue())
+
+    def test_missing_cargo_is_a_setup_failure(self):
+        err = io.StringIO()
+        with mock.patch.object(write_parity.shutil, "which", return_value=None):
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(write_parity.main([]), 2)
+        self.assertIn("cargo not found", err.getvalue())
+
+
+@unittest.skipUnless(
+    os.environ.get("BELPHEGOR_RUST_PARITY") == "1",
+    "set BELPHEGOR_RUST_PARITY=1 to build belphegord and compare the write path",
+)
+class TestWriteParityRust(unittest.TestCase):
+    def test_rust_writes_the_same_comments(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "parity" / "write_parity.py")],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK comments_rows", result.stdout)
 
 
 def _golden_payloads() -> dict[str, bytes]:
