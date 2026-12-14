@@ -1,5 +1,5 @@
 //! Console page shell, byte-identical to `console/layout.py` and
-//! `console/pages/*.py` (`/settings` is not ported yet).
+//! `console/pages/*.py`.
 //!
 //! Pages are reached through `routes::fallback`, so axum's implicit
 //! `HEAD`-serves-`GET` rule cannot apply, and they carry Python's `_send_html`
@@ -74,7 +74,7 @@ struct Page {
 }
 
 /// Page registry from `console/__init__.py:17-25`, keyed by path without the slash.
-static PAGES: [(&str, Page); 6] = [
+static PAGES: [(&str, Page); 7] = [
     (
         "kanban",
         Page {
@@ -109,6 +109,15 @@ static PAGES: [(&str, Page); 6] = [
             nav: "tasks",
             body: TASKS_BODY,
             scripts: &["/static/pages/tasks.js"],
+        },
+    ),
+    (
+        "settings",
+        Page {
+            title: "Settings",
+            nav: "settings",
+            body: SETTINGS_BODY,
+            scripts: &["/static/pages/settings.js"],
         },
     ),
     (
@@ -271,6 +280,13 @@ const TASKS_BODY: &str = r#"  <div class="card">
     </div>
   </div>
 "#;
+
+/// Generated from `console/pages/settings.py:261` (`BODY`): the exact bytes
+/// between the shell's `<main>` and its `\n  </main>`, so the trailing newline
+/// belongs to [`SHELL`]. Refresh with
+/// `python3 -c "import console; p=console.render('settings'); print(p.split('<main>\n',1)[1].rsplit('\n  </main>',1)[0], end='')"`
+/// (before `route_gates.py --capture`).
+const SETTINGS_BODY: &str = include_str!("../assets/settings.html");
 
 const PROMPTS_BODY: &str = r#"  <div class="card">
     <h2>Prompt Editor</h2>

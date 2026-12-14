@@ -677,7 +677,14 @@ async fn non_get_methods_get_a_bare_404() {
     let root = static_fixture(dir.path());
     let app = app_for_static(&db, &root);
 
-    for uri in ["/", "/static/console.css", "/kanban", "/boards", "/prompts"] {
+    for uri in [
+        "/",
+        "/static/console.css",
+        "/kanban",
+        "/boards",
+        "/prompts",
+        "/settings",
+    ] {
         for method in [
             Method::HEAD,
             Method::POST,
@@ -748,6 +755,55 @@ async fn console_pages_match_python_byte_for_byte() {
         );
         assert_eq!(String::from_utf8(body).unwrap(), expected, "{uri} body");
     }
+}
+
+/// `console/pages/settings.py:261` body, generated verbatim: the bytes between
+/// the shell's `<main>` and its `\n  </main>`.
+const SETTINGS_BODY: &str = include_str!("../assets/settings.html");
+
+#[tokio::test]
+async fn settings_page_is_the_python_body_in_the_shared_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let (status, headers, body) = send(&app, Method::GET, "/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
+    assert!(
+        headers.get(header::CACHE_CONTROL).is_none(),
+        "/settings must not send Cache-Control (console pages send none)"
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_LENGTH).unwrap(),
+        body.len().to_string().as_str()
+    );
+
+    let page = String::from_utf8(body).unwrap();
+    assert!(page.starts_with("<!doctype html>\n<html lang=\"en\">\n"));
+    assert!(page.contains("<title>Belphegor Console · Settings</title>"));
+    assert!(page.contains("<body data-page=\"settings\">"));
+    assert!(page.contains("<a href=\"/settings\" class=\"active\">Settings</a>"));
+    // The page body and both script tags are exact: the body asset is spliced
+    // between the shell's `<main>` lines, and only the settings script follows
+    // the shared `common.js`.
+    let tail = concat!(
+        "  <main>\n",
+        "{body}",
+        "\n  </main>\n</div>\n",
+        "<script src=\"/static/common.js\" defer></script>\n",
+        "<script src=\"/static/pages/settings.js\" defer></script>\n",
+        "</body>\n</html>\n",
+    );
+    let expected_tail = tail.replace("{body}", SETTINGS_BODY);
+    assert!(
+        page.ends_with(&expected_tail),
+        "/settings body must be exact"
+    );
+    assert_eq!(page.matches(SETTINGS_BODY).count(), 1);
 }
 
 #[tokio::test]
