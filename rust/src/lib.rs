@@ -6,5 +6,6 @@ pub mod console;
 pub mod db;
 pub mod markdown;
 pub mod routes;
+pub mod settings;
 pub mod ui_backend;
 pub mod version_format;
