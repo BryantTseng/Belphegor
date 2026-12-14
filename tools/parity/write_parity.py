@@ -4,15 +4,15 @@
 Seeds the parity fixture (:mod:`capture_goldens`), clones its SQLite file twice
 with SQLite's backup API (one DB per backend), starts the real Python handler
 in-process over the first copy and ``belphegord`` over the second, then sends the
-same ``POST /api/kanban/comments``, ``POST /api/kanban/move`` and
-``POST /api/kanban/cards`` requests to both. For every case it compares the HTTP
-status and normalized JSON body, then the rows the backend actually wrote (ids
-and timestamps masked) plus the table count: ``comments`` for the comment group,
-the whole ``cards`` table for the move group, and ``cards`` plus ``card_labels``
-for the create group. One cross-origin request per group proves both answer 403
-and neither writes; one chunked request with no ``Content-Length`` proves both
-read an empty body (Python reads the declared length only), answer 400, and
-write nothing.
+same ``POST /api/kanban/comments``, ``POST /api/kanban/move``,
+``POST /api/kanban/cards`` and ``POST /api/kanban/edit`` requests to both. For
+every case it compares the HTTP status and normalized JSON body, then the rows
+the backend actually wrote (ids and timestamps masked) plus the table count:
+``comments`` for the comment group, the whole ``cards`` table for the move and
+edit groups, and ``cards`` plus ``card_labels`` for the create group. One
+cross-origin request per group proves both answer 403 and neither writes; one
+chunked request with no ``Content-Length`` proves both read an empty body
+(Python reads the declared length only), answer 400, and write nothing.
 
     python3 tools/parity/write_parity.py            # build + compare
     python3 tools/parity/write_parity.py --no-build # reuse the binary
@@ -53,6 +53,7 @@ from providers.sqlite import BuiltinBoard  # noqa: E402
 COMMENTS_PATH = "/api/kanban/comments"
 MOVE_PATH = "/api/kanban/move"
 CARDS_PATH = "/api/kanban/cards"
+EDIT_PATH = "/api/kanban/edit"
 DEFAULT_TIMEOUT = 10.0
 CROSS_ORIGIN = "http://evil.example"
 # In neither fixture; the unknown-card cases in both groups must never resolve.
@@ -60,6 +61,7 @@ UNKNOWN_CARD = "1700000000000000999"
 # In neither fixture: an unknown list must reject, an unknown label is a title.
 UNKNOWN_LIST = "1700000000000000998"
 UNKNOWN_LABEL = "1700000000000000997"
+UNKNOWN_CARD_ERROR = f"card {UNKNOWN_CARD} not found"
 # Every comment column, in table order: the diff shows exactly what was written.
 COMMENT_COLUMNS = (
     "seq",
@@ -320,6 +322,96 @@ def mask_created_card(body):
         if isinstance(label, dict):
             label["id"] = check_parity.ID_MASK
     return body
+
+
+EDIT_FIELDS_ERROR = "title or description is required"
+TITLE_TYPE_ERROR = "title must be a string"
+# ``kanban.edit_card`` rejects a longer description (belphegor/kanban.py:569).
+DESCRIPTION_LIMIT = 20000
+DESCRIPTION_ERROR = "description is too long"
+
+
+def edit_cases(card_id: str) -> list[dict]:
+    """Three real edits plus every rejection `/api/kanban/edit` makes.
+
+    ``card_id`` is the fixture's third card: the one card the harness never
+    moves, because a move into an action column enqueues a run whose ``runs``
+    entry would then show up in the edit response. Edits run last, so every
+    other row is final and only this card's title/description may change. The
+    title-only case pins that an omitted field is left alone; the
+    description-only case pins the same for the title. ``title: 12`` is a real
+    case because the route coerces nothing: a non-string title is a 400, never
+    ``str()``. The last five cases are rejections that must not touch the table,
+    the cross-origin one included.
+    """
+    return [
+        _case(
+            "edit_title",
+            {"card_id": card_id, "title": "Edited title"},
+            None,
+            200,
+            path=EDIT_PATH,
+        ),
+        _case(
+            "edit_description",
+            {"card_id": card_id, "description": "hello **edited**"},
+            None,
+            200,
+            path=EDIT_PATH,
+        ),
+        _case(
+            "edit_both",
+            {"card_id": card_id, "title": "Both fields", "description": "both **fields**"},
+            None,
+            200,
+            path=EDIT_PATH,
+        ),
+        _case(
+            "edit_no_fields",
+            {"card_id": card_id},
+            None,
+            400,
+            path=EDIT_PATH,
+            error=EDIT_FIELDS_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "edit_title_not_a_string",
+            {"card_id": card_id, "title": 12},
+            None,
+            400,
+            path=EDIT_PATH,
+            error=TITLE_TYPE_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "edit_description_too_long",
+            {"card_id": card_id, "description": "x" * (DESCRIPTION_LIMIT + 1)},
+            None,
+            400,
+            path=EDIT_PATH,
+            error=DESCRIPTION_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "edit_unknown_card",
+            {"card_id": UNKNOWN_CARD, "title": "Ghost"},
+            None,
+            400,
+            path=EDIT_PATH,
+            error=UNKNOWN_CARD_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "edit_cross_origin",
+            {"card_id": card_id, "title": "Cross origin"},
+            None,
+            403,
+            path=EDIT_PATH,
+            origin=CROSS_ORIGIN,
+            no_write=True,
+        ),
+    ]
 
 
 def _normalized(status: int, raw: bytes) -> dict:
@@ -690,12 +782,13 @@ class RustServer:
 
 
 def endpoint_groups(
-    card_id: str, other_card: str, doing: str, board_id: str, todo: str
+    card_id: str, other_card: str, doing: str, board_id: str, todo: str, edit_card: str
 ) -> list[dict]:
     """One group per write endpoint: its cases and the tables they must leave.
 
-    Creates run last: they add cards with generated ids, so the move group's
-    strict card rows (ids compared exactly) only see fixture cards.
+    Creates run after the moves, so they add cards with generated ids to the
+    list the moves emptied; edits run last, on the card no move enqueued, so the
+    whole-table diff only sees that card's title/description change.
     """
     return [
         {
@@ -714,6 +807,12 @@ def endpoint_groups(
                 "card_labels": read_card_labels,
             },
         },
+        {
+            # Same whole-table view as a create: ids and timestamps masked, so
+            # the edited card's title/description/list/position must still match.
+            "cases": edit_cases(edit_card),
+            "tables": {"edited_cards": read_created_cards},
+        },
     ]
 
 
@@ -727,13 +826,14 @@ def run(
     doing: str,
     board_id: str,
     todo: str,
+    edit_card: str,
     timeout: float = DEFAULT_TIMEOUT,
     stream=sys.stdout,
 ) -> int:
     """Compare every case, then the tables each group left in both clones."""
     failed = 0
     reports = 0
-    for group in endpoint_groups(card_id, other_card, doing, board_id, todo):
+    for group in endpoint_groups(card_id, other_card, doing, board_id, todo, edit_card):
         tables = group["tables"]
 
         def state(tables=tables) -> tuple[dict, dict]:
@@ -759,9 +859,9 @@ def run(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Compare POST /api/kanban/comments, POST /api/kanban/move and "
-            "POST /api/kanban/cards on the Python handler and belphegord: HTTP "
-            "answer plus the rows actually written."
+            "Compare POST /api/kanban/comments, POST /api/kanban/move, "
+            "POST /api/kanban/cards and POST /api/kanban/edit on the Python "
+            "handler and belphegord: HTTP answer plus the rows actually written."
         )
     )
     parser.add_argument(
@@ -791,6 +891,7 @@ def main(argv: list[str] | None = None) -> int:
         fixture = capture_goldens.build_fixture(tmp / "fixture")
         board_id = fixture["board_id"]
         card_id, other_card = fixture["card_ids"][:2]
+        edit_card = fixture["card_ids"][2]
         columns = fixture["board"].board_snapshot(board_id)["columns"]
         lists = {column["name"]: column["id"] for column in columns}
         fixture["board"].close()
@@ -813,6 +914,7 @@ def main(argv: list[str] | None = None) -> int:
                     lists["Doing"],
                     board_id,
                     lists["To-Do"],
+                    edit_card,
                 )
         except SetupError as exc:
             print(f"write_parity: {exc}", file=sys.stderr)

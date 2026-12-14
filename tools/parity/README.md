@@ -204,6 +204,44 @@ group ends with `created_cards_rows` and `card_labels_rows`, and
 `create_cross_origin` is the no-write probe: 403 with both tables identical
 before and after.
 
+### Edits (`POST /api/kanban/edit`)
+
+| case | body | Python status |
+|------|------|---------------|
+| `edit_title` | `{"card_id": <third fixture card>, "title": "Edited title"}` | 200 |
+| `edit_description` | `{"card_id": <third fixture card>, "description": "hello **edited**"}` | 200 |
+| `edit_both` | title `"Both fields"` and description `"both **fields**"` | 200 |
+| `edit_no_fields` | `{"card_id": <third fixture card>}` | 400 |
+| `edit_title_not_a_string` | `"title": 12` | 400 |
+| `edit_description_too_long` | `"description": "<20001 x>"` | 400 |
+| `edit_unknown_card` | `{"card_id": "1700000000000000999", "title": "Ghost"}` | 400 |
+| `edit_cross_origin` | a valid edit with `Origin: http://evil.example` | 403 |
+
+Edits run **last**, after the creates, on the third fixture card (in Doing at
+position `65536`, untouched by the move group) — that card is the one the
+harness never moves, because a move into an action column enqueues a run whose
+entry would then show up in the edit response's `runs`. Every other row is
+already final, so only this card's title/description may change. An omitted
+field is absent from the body, never `null`: `edit_title` pins that the
+description survives and `edit_description` that the title (now
+`"Edited title"`) does.
+The route coerces nothing, so `"title": 12` is a 400 `title must be a string`,
+never `str(12)`. The length limit lives in the service
+(`belphegor/kanban.py:569`, 20000 characters), so a 20001-character description
+is a 400 `description is too long`. No title/description at all is a 400
+`title or description is required`, and an unknown card is a 400
+`card 1700000000000000999 not found` (the provider's `ValueError`, not a 404).
+
+After every case it diffs the whole `cards` table exactly like the create group
+(`edited_cards`, ordered by list/position/title, `id`, `created_at` and
+`updated_at` masked), and prints it as `edited_cards_rows`. The five rejections
+are no-write probes: each must leave that table identical before and after.
+The 200 body is the card-detail envelope `{ok, card, runs, workspace}` — the
+same `card` the read goldens freeze, compared with only timestamps masked
+(`<timestamp>`), so title, description, `body_html`, labels, checklists and
+attachments stay exact; `runs` is `[]` and `workspace` is `null` in the fixture
+and those shapes are frozen too, for the Rust port to match.
+
 Exit codes: 0 clean, 1 any diff, 2 setup failure (no cargo, no binary, server
 not ready within 10 s). Servers and the temp tree are always torn down.
 The Rust endpoints are written by separate changes; while a route is missing the

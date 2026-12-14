@@ -440,6 +440,9 @@ class TestWriteParityCases(unittest.TestCase):
 
 
 WRITE_CARD2 = "1700000000000000007"
+# The third fixture card: edits target it because it is the one card the
+# harness never moves (a move into an action column enqueues a run).
+WRITE_CARD3 = "1700000000000000008"
 DOING_LIST = "1700000000000000003"
 BOARD_ID = "1700000000000000001"
 TODO_LIST = "1700000000000000002"
@@ -549,6 +552,76 @@ class TestWriteCreateCases(unittest.TestCase):
         self.assertEqual(case["expect"], 403)
         self.assertTrue(case["no_write"])
         self.assertEqual(json.loads(case["body"])["title"], "Cross origin")
+
+
+class TestWriteEditCases(unittest.TestCase):
+    def test_cases_are_the_eight_edit_requests(self):
+        cases = write_parity.edit_cases(WRITE_CARD3)
+        self.assertEqual(
+            [case["name"] for case in cases],
+            [
+                "edit_title",
+                "edit_description",
+                "edit_both",
+                "edit_no_fields",
+                "edit_title_not_a_string",
+                "edit_description_too_long",
+                "edit_unknown_card",
+                "edit_cross_origin",
+            ],
+        )
+        self.assertEqual({case["path"] for case in cases}, {"/api/kanban/edit"})
+        self.assertEqual(
+            [case["expect"] for case in cases],
+            [200, 200, 200, 400, 400, 400, 400, 403],
+        )
+        self.assertEqual(
+            json.loads(cases[0]["body"]),
+            {"card_id": WRITE_CARD3, "title": "Edited title"},
+        )
+        # An omitted field is absent, never sent as null: both are left alone.
+        self.assertNotIn("description", json.loads(cases[0]["body"]))
+        self.assertNotIn("title", json.loads(cases[1]["body"]))
+        self.assertEqual(
+            json.loads(cases[2]["body"]),
+            {
+                "card_id": WRITE_CARD3,
+                "title": "Both fields",
+                "description": "both **fields**",
+            },
+        )
+        self.assertEqual(json.loads(cases[3]["body"]), {"card_id": WRITE_CARD3})
+        self.assertEqual(cases[3]["error"], write_parity.EDIT_FIELDS_ERROR)
+        # A number is rejected, never coerced with str().
+        self.assertEqual(json.loads(cases[4]["body"])["title"], 12)
+        self.assertEqual(cases[4]["error"], write_parity.TITLE_TYPE_ERROR)
+        self.assertEqual(
+            len(json.loads(cases[5]["body"])["description"]),
+            write_parity.DESCRIPTION_LIMIT + 1,
+        )
+        self.assertEqual(cases[5]["error"], write_parity.DESCRIPTION_ERROR)
+        self.assertEqual(
+            json.loads(cases[6]["body"])["card_id"], write_parity.UNKNOWN_CARD
+        )
+        self.assertEqual(cases[6]["error"], write_parity.UNKNOWN_CARD_ERROR)
+
+    def test_every_rejection_must_not_write(self):
+        cases = write_parity.edit_cases(WRITE_CARD3)
+        self.assertEqual(
+            [case["name"] for case in cases if case.get("no_write")],
+            [
+                "edit_no_fields",
+                "edit_title_not_a_string",
+                "edit_description_too_long",
+                "edit_unknown_card",
+                "edit_cross_origin",
+            ],
+        )
+        # Fixture ids are deterministic and timestamps are masked by normalize,
+        # so a real edit needs no mask of its own: title/description stay exact.
+        self.assertFalse(any(case.get("mask") for case in cases))
+        self.assertEqual(cases[-1]["origin"], "http://evil.example")
+        self.assertEqual(json.loads(cases[-1]["body"])["title"], "Cross origin")
 
 
 class TestWriteCreateMasking(unittest.TestCase):
@@ -993,6 +1066,7 @@ class TestWriteParityPythonSide(unittest.TestCase):
             fixture = capture_goldens.build_fixture(root / "fixture")
             board_id = fixture["board_id"]
             card_id, other_card = fixture["card_ids"][:2]
+            edit_card = fixture["card_ids"][2]
             columns = fixture["board"].board_snapshot(board_id)["columns"]
             lists = {column["name"]: column["id"] for column in columns}
             doing, todo = lists["Doing"], lists["To-Do"]
@@ -1008,6 +1082,7 @@ class TestWriteParityPythonSide(unittest.TestCase):
                 ]
                 cases += write_parity.move_cases(card_id, other_card, doing)
                 cases += write_parity.create_cases(board_id, todo)
+                cases += write_parity.edit_cases(edit_card)
                 for case in cases:
                     with self.subTest(case=case["name"]):
                         response = write_parity.send_request(server.base_url, case)
@@ -1035,6 +1110,36 @@ class TestWriteParityPythonSide(unittest.TestCase):
                                 [(label["title"], label["color"]) for label in labels],
                                 [(write_parity.UNKNOWN_LABEL, "4f7cff")],
                             )
+                        if case["name"].startswith("edit_") and case["expect"] == 200:
+                            # The card detail envelope, whole: runs/workspace keep
+                            # their fixture shape for the Rust port to match.
+                            self.assertEqual(
+                                set(response["body"]), {"ok", "card", "runs", "workspace"}
+                            )
+                            self.assertEqual(response["body"]["runs"], [])
+                            self.assertIsNone(response["body"]["workspace"])
+                            card = response["body"]["card"]
+                            expected = {
+                                "edit_title": (
+                                    "Edited title",
+                                    "doing",
+                                    "<p>doing</p>",
+                                ),
+                                "edit_description": (
+                                    "Edited title",
+                                    "hello **edited**",
+                                    "<p>hello <strong>edited</strong></p>",
+                                ),
+                                "edit_both": (
+                                    "Both fields",
+                                    "both **fields**",
+                                    "<p>both <strong>fields</strong></p>",
+                                ),
+                            }[case["name"]]
+                            self.assertEqual(
+                                (card["title"], card["description"], card["body_html"]),
+                                expected,
+                            )
             total, rows = write_parity.read_comments(python_db, card_id)
             cards_total, cards = write_parity.read_cards(python_db)
             created_total, created = write_parity.read_created_cards(python_db)
@@ -1055,9 +1160,15 @@ class TestWriteParityPythonSide(unittest.TestCase):
         self.assertEqual(created_total, cards_total)
         created_by_title = {row["title"]: row for row in created}
         self.assertEqual(
-            set(created_by_title) - {"First card", "Second card", "Third card"},
+            set(created_by_title) - {"First card", "Second card", "Both fields"},
             {"Labeled card", "Minimal card", "Unknown label"},
         )
+        # The edit group renamed the third fixture card in place: still in Doing
+        # at its fixture position, with the new title/description.
+        edited = created_by_title["Both fields"]
+        self.assertEqual(edited["id"], check_parity.ID_MASK)
+        self.assertEqual(edited["description"], "both **fields**")
+        self.assertEqual((edited["list_id"], edited["position"]), (doing, 65536.0))
         # Appended to the To-Do list the moves emptied, one position apart.
         self.assertEqual(
             [
@@ -1107,7 +1218,7 @@ class TestWriteParitySetup(unittest.TestCase):
     "set BELPHEGOR_RUST_PARITY=1 to build belphegord and compare the write path",
 )
 class TestWriteParityRust(unittest.TestCase):
-    def test_rust_writes_the_same_comments_moves_and_creates(self):
+    def test_rust_writes_the_same_comments_moves_creates_and_edits(self):
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools" / "parity" / "write_parity.py")],
             cwd=ROOT,
@@ -1119,6 +1230,7 @@ class TestWriteParityRust(unittest.TestCase):
         self.assertIn("OK cards_rows", result.stdout)
         self.assertIn("OK created_cards_rows", result.stdout)
         self.assertIn("OK card_labels_rows", result.stdout)
+        self.assertIn("OK edited_cards_rows", result.stdout)
 
 
 def _golden_payloads() -> dict[str, bytes]:
