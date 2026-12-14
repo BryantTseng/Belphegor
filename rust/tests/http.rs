@@ -192,13 +192,15 @@ fn app_with_cap(db: &Path, static_dir: &Path, max_attachment_bytes: i64) -> Rout
 
 /// The config a seeded board gets: no task or state tree unless a test sets one.
 fn base_config(db: &Path) -> Config {
+    let state_root = db.parent().unwrap().join("state");
     Config {
         bind: "127.0.0.1".to_string(),
         port: 8788,
         db_path: db.to_path_buf(),
         attachments_dir: attachments_root(db),
         tasks_root: db.parent().unwrap().join("tasks"),
-        state_root: db.parent().unwrap().join("state"),
+        prompts_file: state_root.join("prompt-overrides.json"),
+        state_root,
         public_url: String::new(),
         trigger_label: "ai".to_string(),
         agent: "opencode".to_string(),
@@ -4457,6 +4459,340 @@ fn file_mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
+/// Seed every bridge-side artifact the delete purge owns for `cid`, plus an
+/// unrelated counterpart and a session log that must survive.
+fn seed_delete_artifacts(db: &Path, cid: &str) {
+    let state = db.parent().unwrap().join("state");
+    let tasks = db.parent().unwrap().join("tasks");
+    for dir in [
+        state.join("reports"),
+        state.join("verification"),
+        state.join("runs").join(cid).join("session"),
+        state.join("runs").join("other"),
+        state.join("logs"),
+        tasks.join(format!("repo-task-{cid}-wip")),
+        tasks.join(format!("task-{cid}-slug")),
+        tasks.join("unrelated-dir"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(
+        state.join("reports").join(format!("{cid}_latest.json")),
+        b"{}",
+    )
+    .unwrap();
+    std::fs::write(state.join("reports").join(format!("{cid}.prs.json")), b"{}").unwrap();
+    std::fs::write(state.join("reports").join("other_latest.json"), b"{}").unwrap();
+    std::fs::write(
+        state.join("verification").join(format!("{cid}.json")),
+        b"{}",
+    )
+    .unwrap();
+    std::fs::write(state.join("verification").join("other.json"), b"{}").unwrap();
+    std::fs::write(
+        state.join("prompt-overrides.json"),
+        format!(
+            r#"{{"version":1,"overrides":{{"unit":"keep"}},"cards":{{"{cid}":"trash","other":"keep"}}}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        state.join("runs").join(cid).join("session/events.jsonl"),
+        b"{}\n",
+    )
+    .unwrap();
+    std::fs::write(state.join("runs").join("other/events.jsonl"), b"{}\n").unwrap();
+    std::fs::write(tasks.join(format!("repo-task-{cid}-wip/file")), b"x").unwrap();
+    std::fs::write(tasks.join(format!("task-{cid}-slug/file")), b"x").unwrap();
+    std::fs::write(tasks.join("unrelated-dir/keep"), b"x").unwrap();
+    std::fs::write(state.join("logs/ses_keep.jsonl"), b"{\"kept\":true}\n").unwrap();
+}
+
+fn delete_artifacts_exist(db: &Path, cid: &str) -> bool {
+    let state = db.parent().unwrap().join("state");
+    let tasks = db.parent().unwrap().join("tasks");
+    state
+        .join("reports")
+        .join(format!("{cid}_latest.json"))
+        .exists()
+        && state
+            .join("reports")
+            .join(format!("{cid}.prs.json"))
+            .exists()
+        && state
+            .join("verification")
+            .join(format!("{cid}.json"))
+            .exists()
+        && state.join("runs").join(cid).exists()
+        && tasks.join(format!("repo-task-{cid}-wip")).exists()
+}
+
+#[tokio::test]
+async fn delete_card_removes_rows_attachment_and_artifacts_and_keeps_session_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let target = "1797000000000000002";
+    let attachments = attachments_root(&db);
+    let attachment_id = "1797000000000000040";
+    let attachment_dir = attachments.join(&attachment_id[..2]);
+    std::fs::create_dir_all(&attachment_dir).unwrap();
+    let attachment_path = attachment_dir.join(attachment_id);
+    std::fs::write(&attachment_path, b"png").unwrap();
+    let outside = dir.path().join("outside.bin");
+    std::fs::write(&outside, b"keep").unwrap();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute(
+        "UPDATE attachments SET storage_path = ?1 WHERE id = ?2",
+        rusqlite::params![attachment_path.to_string_lossy(), attachment_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO attachments \
+            (id, card_id, name, kind, url, mime_type, size_bytes, storage_path, created_at) \
+         VALUES ('1797000000000000041', ?1, 'outside.bin', 'file', '', '', 4, ?2, ?3)",
+        rusqlite::params![target, outside.to_string_lossy(), NOW],
+    )
+    .unwrap();
+    drop(conn);
+    seed_delete_artifacts(&db, target);
+    let app = app_for(&db);
+
+    let body = format!(r#"{{"card_id":"  {target}  ","unknown":"ignored"}}"#);
+    let (status, headers, bytes) = post_json(&app, "/api/kanban/delete", &body, None, None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!(r#"{{"ok": true, "card_id": "{target}", "deleted": true}}"#)
+    );
+
+    let conn = Connection::open(&db).unwrap();
+    for (table, column) in [
+        ("cards", "id"),
+        ("card_labels", "card_id"),
+        ("comments", "card_id"),
+        ("checklists", "card_id"),
+        ("attachments", "card_id"),
+    ] {
+        let count: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE {column} = ?1"),
+                [target],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "{table} cascade for {target}");
+    }
+    let items: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM checklist_items WHERE checklist_id = '1797000000000000030'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(items, 0);
+    let links: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM card_links WHERE blocker_id = ?1 OR blocked_id = ?1",
+            [target],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(links, 0);
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM cards", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(remaining, 2);
+    let labels: i64 = conn
+        .query_row("SELECT COUNT(*) FROM labels", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(labels, 1);
+    drop(conn);
+
+    assert!(!attachment_path.exists(), "owned attachment file removed");
+    assert!(outside.exists(), "outside path must never be unlinked");
+    assert!(!delete_artifacts_exist(&db, target));
+    let state = dir.path().join("state");
+    let tasks = dir.path().join("tasks");
+    assert!(state.join("reports/other_latest.json").exists());
+    assert!(state.join("verification/other.json").exists());
+    assert!(state.join("runs/other/events.jsonl").exists());
+    assert!(tasks.join("unrelated-dir/keep").exists());
+    assert!(state.join("logs/ses_keep.jsonl").exists());
+    let store: Value = serde_json::from_str(
+        &std::fs::read_to_string(state.join("prompt-overrides.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(store["cards"], serde_json::json!({"other": "keep"}));
+    assert_eq!(store["overrides"], serde_json::json!({"unit": "keep"}));
+}
+
+#[tokio::test]
+async fn delete_card_missing_returns_404_without_purging_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let missing = "1797000000000000999";
+    seed_delete_artifacts(&db, missing);
+    let prompt_before =
+        std::fs::read(db.parent().unwrap().join("state/prompt-overrides.json")).unwrap();
+    let app = app_for(&db);
+
+    let body = format!(r#"{{"card_id":"{missing}"}}"#);
+    let (status, _, bytes) = post_json(&app, "/api/kanban/delete", &body, None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!(r#"{{"error": "card {missing} not found"}}"#)
+    );
+    assert_eq!(cards_count(&db), 3);
+    assert!(delete_artifacts_exist(&db, missing));
+    assert_eq!(
+        std::fs::read(db.parent().unwrap().join("state/prompt-overrides.json")).unwrap(),
+        prompt_before
+    );
+}
+
+#[tokio::test]
+async fn delete_card_matches_python_field_body_origin_and_method_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let target = "1797000000000000002";
+    seed_delete_artifacts(&db, target);
+    let app = app_for(&db);
+
+    let mut cases = vec![
+        (String::new(), StatusCode::BAD_REQUEST, "card_id is required".to_string()),
+        ("{}".to_string(), StatusCode::BAD_REQUEST, "card_id is required".to_string()),
+        (
+            r#"{"card_id":"   "}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "card_id is required".to_string(),
+        ),
+        (
+            r#"{"card_id":null}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "card_id is required".to_string(),
+        ),
+        (
+            r#"{"card_id":false}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "card_id is required".to_string(),
+        ),
+        (
+            r#"{"card_id":[]}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "card_id is required".to_string(),
+        ),
+        (
+            "[]".to_string(),
+            StatusCode::BAD_REQUEST,
+            "Expected JSON object".to_string(),
+        ),
+        (
+            r#"{"card_id":"bad/id"}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "invalid card_id".to_string(),
+        ),
+        (
+            format!(r#"{{"card_id":"{}"}}"#, "a".repeat(129)),
+            StatusCode::BAD_REQUEST,
+            "invalid card_id".to_string(),
+        ),
+        (
+            r#"{"card_id":12}"#.to_string(),
+            StatusCode::NOT_FOUND,
+            "card 12 not found".to_string(),
+        ),
+        (
+            r#"{"card_id":"1797000000000000999"}"#.to_string(),
+            StatusCode::NOT_FOUND,
+            "card 1797000000000000999 not found".to_string(),
+        ),
+        (
+            "{not json".to_string(),
+            StatusCode::BAD_REQUEST,
+            "Invalid JSON body: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)".to_string(),
+        ),
+    ];
+    for (body, expected_status, expected_error) in cases.drain(..) {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/delete", &body, None, None).await;
+        assert_eq!(status, expected_status, "body {body:?}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!(r#"{{"error": "{expected_error}"}}"#),
+            "body {body:?}"
+        );
+    }
+
+    let payload = format!(r#"{{"card_id":"{target}"}}"#);
+    let rejection = r#"{"error": "cross-origin writes are not allowed"}"#;
+    for body in [payload.as_str(), "{not json"] {
+        for (origin, host) in [
+            (Some("http://evil.test"), Some("localhost:8788")),
+            (Some("http://localhost:9999"), Some("localhost:8788")),
+            (Some("http://localhost:8788"), None),
+        ] {
+            let (status, _, bytes) =
+                post_json(&app, "/api/kanban/delete", body, origin, host).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "origin {origin:?} body {body}"
+            );
+            assert_eq!(String::from_utf8(bytes).unwrap(), rejection);
+        }
+    }
+
+    // Chunked framing declares no Content-Length, so the body reads as `{}`.
+    let (status, _, bytes) = send_request(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/kanban/delete")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .body(Body::from(payload))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "card_id is required"}"#
+    );
+
+    for method in [
+        Method::GET,
+        Method::HEAD,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+    ] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/kanban/delete").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+        assert!(body.is_empty(), "{method} body");
+        assert!(headers.get(header::CONTENT_TYPE).is_none(), "{method}");
+    }
+
+    assert_eq!(cards_count(&db), 3);
+    assert!(delete_artifacts_exist(&db, target));
+    let store: Value = serde_json::from_str(
+        &std::fs::read_to_string(db.parent().unwrap().join("state/prompt-overrides.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(store["cards"][target], "trash");
+}
+
 #[tokio::test]
 async fn missing_database_is_a_500_json_error() {
     let dir = tempfile::tempdir().unwrap();
@@ -4503,6 +4839,21 @@ async fn missing_database_is_a_500_json_error() {
         !missing_parent.exists(),
         "a write must not create the directory"
     );
+    let (status, _, bytes) = post_json(
+        &write_app,
+        "/api/kanban/delete",
+        r#"{"card_id": "1797000000000000001"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .contains("board database unavailable")
+    );
+    assert!(!missing_parent.exists());
 }
 
 /// Hermetic static tree: one text asset, one binary asset, plus a file *outside*

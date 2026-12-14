@@ -509,3 +509,69 @@ missing (until they land, the comparison reports `DIFF` for both endpoint
 groups by design). The matching tests are gated the same way:
 `BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p
 'test_parity_harness.py' -v`.
+
+## Delete parity
+`tools/parity/delete_parity.py` proves `POST /api/kanban/delete` and its
+artifact purge behave identically: HTTP answer, all remaining SQLite rows, and
+the resulting files under each side's `state_root`, `tasks_root` and attachments
+directory. `python3 tools/parity/delete_parity.py` (or `--no-build` to reuse
+`rust/target/debug/belphegord`; `--verbose` streams the server's output).
+It seeds the read fixture plus one target card, user comment and attachment
+through the real Python provider, closes it, and clones the DB twice with
+SQLite's backup API (`python/board.sqlite3` and `rust/board.sqlite3`). Each clone
+gets its own attachments directory copy and its `attachments.storage_path` is
+rewritten to point at that side's copy, so deleting one side can never unlink
+the other's file. Both sides then get the same bridge-side artifacts:
+`state/reports/<cid>_latest.json`, `state/reports/<cid>.prs.json` and an
+unrelated report; `state/verification/<cid>.json` and an unrelated receipt;
+`state/prompt-overrides.json` with the target card's extra, another card's extra
+and a unit override; a finished run journal
+`state/runs/<slug>/<session>/events.jsonl` for the target and an unrelated card;
+task dirs `<repo>-task-<cid>-wip` and `task-<cid>-slug` plus an unrelated dir;
+and the session log `state/logs/ses_keep.jsonl`, which must survive. The target
+and unrelated attachments are written in the same `<id[:2]>/<id>` layout with
+`0600` files and `0700` dirs.
+The real Python handler runs in-process over the Python copy (runtime globals
+`REPORTS_DIR`, `VERIFICATION_DIR`, `STATE_ROOT`, `LOGS_DIR`, `TASKS_ROOT`,
+`BOARD`, and the prompt-store env keys), and `belphegord` starts over the Rust
+copy on a free port with the `check_rust.server_env` whitelist plus
+`BELPHEGOR_BOARD_ATTACHMENTS`, `BELPHEGOR_STATE_ROOT`,
+`BELPHEGOR_TASKS_ROOT` and `BELPHEGOR_PROMPTS_FILE`.
+
+| case | body | Python status |
+|------|------|---------------|
+| `missing_card_id` | `{}` | 400 `card_id is required` |
+| `invalid_card_id` | `{"card_id": "bad/id"}` | 400 `invalid card_id` |
+| `unknown_card` | `{"card_id": "1700000000000000999"}` | 404 `card 1700000000000000999 not found` |
+| `cross_origin` | the target card with `Origin: http://evil.example` | 403 `cross-origin writes are not allowed` |
+| `chunked_no_length` | the target card, chunked over a raw socket, no `Content-Length` | 400 `card_id is required` |
+| `delete_card` | `{"card_id": <target card>}` | 200 `{"ok": true, "card_id": <target card>, "deleted": true}` |
+
+The first five cases are no-write probes: before and after each one, every
+SQLite table and all three relative file trees must be identical on each side.
+`chunked_no_length` is the same framing contract as the write harness: Python
+reads only a declared `Content-Length`, sees an empty body and rejects the
+missing `card_id`; Rust must not read the chunked stream. The success case runs
+last, its response status and normalized JSON body are diffed (the success body
+is pinned exactly), then the harness compares `tables_after_delete` (every
+non-internal SQLite table, count and normalized rows, ordered by rowid),
+`state_tree_after_delete`, `tasks_tree_after_delete` and
+`attachments_tree_after_delete` (full relative trees with dirs, file modes,
+sizes and sha256s). Side-specific absolute roots in DB rows (the attachments
+`storage_path`) are masked as `<root>`; relative file paths and all other values
+compare exactly. `prompt_store` checks the parsed store content and `0600` mode
+(`<card>_*` target extras gone, other card extra and override kept); and
+`delete_invariants` independently checks both sides against their pre-delete
+snapshot: target card/comment/attachment rows and card-owned report, receipt,
+journal, task-dir and attachment files are gone, while the session log,
+unrelated reports/receipts/journals/task dir, other card data and the unrelated
+attachment remain unchanged. `initial_state` is diffed before any request.
+The 409 live-run case is a documented gap: Rust liveness lands in Phase 3, so
+this harness does not fake an active run and leaves that refusal to the liveness
+parity work. `--python-only` starts no Rust side and pins every Python status
+plus the no-write and post-delete invariants as a standalone fixture self-check
+(no Rust build needed). Exit codes: 0 clean, 1
+any diff, 2 setup failure (cargo, binary, server not ready, fixture). The
+matching test is gated the same way:
+`BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p
+'test_parity_harness.py' -v`.
