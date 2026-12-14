@@ -9,6 +9,24 @@ frontend calls this binary.
 
 ## Works now
 - `GET /health` → `{ok, board, agent, version}` (`server.py:503-507`).
+- `GET /api/tasks?force=1` → `{root, exists, total_bytes, count, dirs: [{name, size_bytes, mtime}]}`
+  (`server.py:534-537`, `overview.py:100-111`, `ui_backend/tasks.py:40-87`): direct children of
+  `paths.tasks_root` (`BELPHEGOR_TASKS_ROOT`, default `~/workspace/kanban-tasks`) sorted by name.
+  A real child directory contributes its recursive size — symlinks are neither followed nor
+  counted, unreadable entries are skipped — plus `int(st_mtime)`; child files add to `total_bytes`
+  only, and a symlinked child is skipped entirely. A missing root answers `exists: false` with
+  zeroes. `root` is the resolved absolute path (`Path.resolve()`), and `force` only bypasses
+  Python's 15 s cache, so this port accepts it and walks every request.
+- `GET /api/logs` → `{recent_logs: [{session_id, size_bytes, mtime}]}`, or with `?id=` a single
+  `{session_id, total_lines, lines}` (`server.py:576-590`, `ui_backend/logs.py:12-61`). The list
+  is every `*.jsonl` file under `<paths.state_root>/logs` (`BELPHEGOR_STATE_ROOT`, default
+  `~/.local/share/belphegor`), newest mtime first, at most 30; a missing directory is `[]`. `id`
+  must match `^[A-Za-z0-9_.-]+$` (else `400 {"error": "Invalid session_id"}`), is stripped, and may
+  not resolve outside the logs dir through a symlink (`400 {"error": "Invalid log path"}`); a
+  missing log is `404 {"error": "Log not found: <id>"}`. The tail is the last
+  `max(1, min(1000, tail))` lines (default 200, an unparseable `tail` also 200) split like
+  `str.splitlines()`, with invalid UTF-8 replaced. Both routes are GET-only (bare `404` otherwise)
+  and answer `application/json; charset=utf-8` + `Cache-Control: no-store`.
 - `GET /api/kanban/boards` → `{boards: [{id, name, url, columns, card_count}]}` (`sqlite.py:880-915`).
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
 - `GET /api/kanban/card?card_id=` → `{card, runs, workspace}` (`server.py:613-623`, `sqlite.py:2084-2201`).
@@ -153,7 +171,7 @@ frontend calls this binary.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 25 unit + 54 HTTP contract tests (79)
+cargo test                               # 28 unit + 60 HTTP contract tests (88)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -281,6 +299,12 @@ move, label, link and attachment routes open read-write.
 - **Per-request connection:** every read request opens a read-only connection, which creates `-wal`/`-shm`
   sidecars next to the DB. It fails on an unwritable board directory, and a WAL that needs recovery
   requires a writer (Python's provider holds one). Fix before shadow mode.
+- **`/api/tasks` and `/api/logs` inputs:** the `tail` query goes through a plain decimal parse, so
+  Python's `int()` extras (`_` separators, non-ASCII digits) fall back to 200 here (`py_int`
+  `shortcut:` note); the recent-log list stats each file once, where Python stats twice and would
+  list size `0` for a file deleted between the two calls; and an empty `[paths] tasks_root`/
+  `state_root` value falls through to the default here, where `Path(ENV.get(...))` would mean the
+  process cwd (the same empty-value convention every key in `config.rs` already follows).
 - **Whitespace on the read path:** Python's `str.strip()`/`str.rstrip()` also trims U+001C–U+001F
   (`str.isspace()` takes them, `char::is_whitespace` does not). The write path goes through
   `db::py_strip`/`db::py_rstrip` (`is_py_space`) for every title, description and `card_id` strip
