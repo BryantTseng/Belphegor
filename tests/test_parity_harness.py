@@ -1242,8 +1242,172 @@ class TestWriteLabelRows(unittest.TestCase):
         )
 
 
+class TestWriteLinkCases(unittest.TestCase):
+    def test_cases_are_the_ten_link_requests(self):
+        cases = write_parity.link_cases(
+            WRITE_CARD3, WRITE_CARD, write_parity.FOREIGN_CARD
+        )
+        self.assertEqual(
+            [case["name"] for case in cases],
+            [
+                "add_blocker",
+                "remove_blocker",
+                "self_link",
+                "cross_board",
+                "add_cycle_first",
+                "cycle_rejected",
+                "link_unknown_card",
+                "missing_action",
+                "invalid_action",
+                "link_cross_origin",
+            ],
+        )
+        self.assertEqual({case["path"] for case in cases}, {"/api/kanban/links"})
+        self.assertEqual(
+            [case["expect"] for case in cases],
+            [200, 200, 409, 409, 200, 409, 404, 400, 400, 403],
+        )
+        self.assertEqual(
+            json.loads(cases[0]["body"]),
+            {"card_id": WRITE_CARD3, "blocker_id": WRITE_CARD, "action": "add"},
+        )
+        self.assertEqual(json.loads(cases[1]["body"])["action"], "remove")
+        # A card cannot block itself, and a foreign card is a 409, not a 404.
+        self.assertEqual(
+            json.loads(cases[2]["body"])["blocker_id"], WRITE_CARD3
+        )
+        self.assertEqual(cases[2]["error"], write_parity.SELF_LINK_ERROR)
+        self.assertEqual(
+            json.loads(cases[3]["body"])["blocker_id"], write_parity.FOREIGN_CARD
+        )
+        self.assertEqual(cases[3]["error"], write_parity.CROSS_BOARD_ERROR)
+        # A blocks B, then B blocks A: the second add is the cycle.
+        self.assertEqual(
+            json.loads(cases[4]["body"]),
+            {"card_id": WRITE_CARD3, "blocker_id": WRITE_CARD, "action": "add"},
+        )
+        self.assertEqual(
+            json.loads(cases[5]["body"]),
+            {"card_id": WRITE_CARD, "blocker_id": WRITE_CARD3, "action": "add"},
+        )
+        self.assertEqual(cases[5]["error"], write_parity.CYCLE_ERROR)
+        self.assertEqual(
+            json.loads(cases[6]["body"])["card_id"], write_parity.UNKNOWN_CARD
+        )
+        self.assertEqual(cases[6]["error"], write_parity.UNKNOWN_LINK_ERROR)
+        # Python's exact shape: a missing and a bad action are the same 400.
+        self.assertNotIn("action", json.loads(cases[7]["body"]))
+        self.assertEqual(json.loads(cases[8]["body"])["action"], "frobnicate")
+        for case in (cases[7], cases[8]):
+            self.assertEqual(case["error"], write_parity.LINK_ERROR)
+
+    def test_every_rejection_must_not_write(self):
+        cases = write_parity.link_cases(
+            WRITE_CARD3, WRITE_CARD, write_parity.FOREIGN_CARD
+        )
+        self.assertEqual(
+            [case["name"] for case in cases if case.get("no_write")],
+            [
+                "self_link",
+                "cross_board",
+                "cycle_rejected",
+                "link_unknown_card",
+                "missing_action",
+                "invalid_action",
+                "link_cross_origin",
+            ],
+        )
+        # The three 200s answer with the refreshed card, so they diffuse labels.
+        self.assertEqual(
+            [case["name"] for case in cases if case.get("mask")],
+            ["add_blocker", "remove_blocker", "add_cycle_first"],
+        )
+        self.assertEqual(cases[-1]["origin"], "http://evil.example")
+
+
+class TestWriteLinkRows(unittest.TestCase):
+    def _row(self, **overrides) -> dict:
+        row = {
+            "blocker_id": WRITE_CARD,
+            "blocked_id": WRITE_CARD3,
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+        row.update(overrides)
+        return row
+
+    def test_normalize_card_link_row_masks_only_created_at(self):
+        masked = write_parity.normalize_card_link_row(self._row())
+        self.assertEqual(set(masked), set(write_parity.LINK_COLUMNS))
+        self.assertEqual(masked["created_at"], check_parity.TIMESTAMP_MASK)
+        # Both endpoints stay exact: linking never mints a card id.
+        self.assertEqual(masked["blocker_id"], WRITE_CARD)
+        self.assertEqual(masked["blocked_id"], WRITE_CARD3)
+
+    def test_a_new_stamp_is_not_a_diff_but_a_rewired_edge_is(self):
+        left = (1, [write_parity.normalize_card_link_row(self._row())])
+        same = (
+            1,
+            [
+                write_parity.normalize_card_link_row(
+                    self._row(created_at="2026-12-14T10:00:00Z")
+                )
+            ],
+        )
+        self.assertEqual(write_parity.diff_state("card_links", left, same), [])
+        reversed_edge = (
+            1,
+            [
+                write_parity.normalize_card_link_row(
+                    self._row(blocker_id=WRITE_CARD3, blocked_id=WRITE_CARD)
+                )
+            ],
+        )
+        self.assertTrue(write_parity.diff_state("card_links", left, reversed_edge))
+        self.assertTrue(
+            any(
+                "card_links row count" in line
+                for line in write_parity.diff_state("card_links", left, (0, []))
+            )
+        )
+
+
+class TestWriteForeignCardSeed(unittest.TestCase):
+    def test_the_foreign_board_and_card_are_seeded_into_both_clones(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture = capture_goldens.build_fixture(root / "fixture")
+            fixture["board"].close()
+            source = root / "fixture" / "board.sqlite3"
+            left = root / "python" / "board.sqlite3"
+            right = root / "rust" / "board.sqlite3"
+            write_parity.clone_db(source, left)
+            write_parity.clone_db(source, right)
+            write_parity.seed_foreign_card(left)
+            write_parity.seed_foreign_card(right)
+            self.assertEqual(
+                write_parity.read_card_links(left),
+                write_parity.read_card_links(right),
+            )
+            self.assertEqual(write_parity.read_card_links(left), (0, []))
+            conn = sqlite3.connect(str(left))
+            try:
+                row = conn.execute(
+                    "SELECT board_id, list_id, title FROM cards WHERE id = ?",
+                    (write_parity.FOREIGN_CARD,),
+                ).fetchone()
+                board = conn.execute(
+                    "SELECT name FROM boards WHERE id = ?", (write_parity.FOREIGN_BOARD,)
+                ).fetchone()
+            finally:
+                conn.close()
+        self.assertEqual(
+            row, (write_parity.FOREIGN_BOARD, write_parity.FOREIGN_LIST, "Foreign card")
+        )
+        self.assertEqual(board, ("Foreign",))
+
+
 class TestWriteParityGroups(unittest.TestCase):
-    def test_labels_run_after_the_edits(self):
+    def test_links_run_after_the_labels(self):
         groups = write_parity.endpoint_groups(
             WRITE_CARD,
             WRITE_CARD2,
@@ -1262,12 +1426,26 @@ class TestWriteParityGroups(unittest.TestCase):
                 ["/api/kanban/cards"],
                 ["/api/kanban/edit"],
                 ["/api/kanban/labels"],
+                ["/api/kanban/links"],
             ],
         )
         # Every label answer is diffed against the whole label picture.
         self.assertEqual(
-            set(groups[-1]["tables"]), {"labels", "card_labels", "label_cards"}
+            set(groups[-2]["tables"]), {"labels", "card_labels", "label_cards"}
         )
+
+    def test_links_diff_the_whole_edge_table(self):
+        groups = write_parity.endpoint_groups(
+            WRITE_CARD,
+            WRITE_CARD2,
+            DOING_LIST,
+            BOARD_ID,
+            TODO_LIST,
+            WRITE_CARD3,
+            {"bug": BUG_LABEL, "ai": TRIGGER_LABEL_ID},
+        )
+        # One edge table, no group-level row check: the cases carry the arrays.
+        self.assertEqual(set(groups[-1]["tables"]), {"card_links"})
 
 
 class _WriteStub(http.server.BaseHTTPRequestHandler):
@@ -1465,6 +1643,7 @@ class TestWriteParityPythonSide(unittest.TestCase):
             python_db = root / "python" / "board.sqlite3"
             write_parity.clone_db(root / "fixture" / "board.sqlite3", python_db)
             write_parity.seed_footer_card(python_db, board_id, doing)
+            write_parity.seed_foreign_card(python_db)
             with write_parity.PythonServer(
                 python_db, root / "python" / "attachments", root / "python"
             ) as server:
@@ -1477,6 +1656,9 @@ class TestWriteParityPythonSide(unittest.TestCase):
                 cases += write_parity.edit_cases(edit_card)
                 cases += write_parity.label_cases(
                     edit_card, label_ids["bug"], label_ids[capture_goldens.TRIGGER_LABEL]
+                )
+                cases += write_parity.link_cases(
+                    edit_card, card_id, write_parity.FOREIGN_CARD
                 )
                 for case in cases:
                     with self.subTest(case=case["name"]):
@@ -1591,11 +1773,37 @@ class TestWriteParityPythonSide(unittest.TestCase):
                             self.assertEqual(
                                 response["body"], {"ok": True, "deleted": BUG_LABEL}
                             )
+                        if case["path"] == write_parity.LINKS_PATH:
+                            if case["expect"] == 200:
+                                # The refreshed blocked card, direction exact.
+                                blocked = response["body"]["card"]["blocked_by"]
+                                if case["name"] == "remove_blocker":
+                                    self.assertEqual(blocked, [])
+                                else:
+                                    self.assertEqual(
+                                        blocked,
+                                        [
+                                            {
+                                                "id": card_id,
+                                                "title": "First card",
+                                                "list_name": "Doing",
+                                                "done": False,
+                                            }
+                                        ],
+                                    )
+                                    self.assertEqual(
+                                        response["body"]["card"]["blocks"], []
+                                    )
+                            else:
+                                self.assertEqual(
+                                    set(response["body"]), {"error"}
+                                )
             total, rows = write_parity.read_comments(python_db, card_id)
             cards_total, cards = write_parity.read_cards(python_db)
             created_total, created = write_parity.read_created_cards(python_db)
             label_total, card_labels = write_parity.read_card_labels(python_db)
             labels_total, label_rows = write_parity.read_labels(python_db)
+            link_total, link_rows = write_parity.read_card_links(python_db)
             # The footer edit re-attached the seeded footer and bumped the stamp.
             footer_description = write_parity.read_description(
                 python_db, write_parity.FOOTER_CARD
@@ -1611,7 +1819,9 @@ class TestWriteParityPythonSide(unittest.TestCase):
             "hello",
         ])
         self.assertEqual(rows[-1]["author_kind"], "human")
-        self.assertEqual(cards_total, 7)  # three fixture cards, the footer, three creates
+        self.assertEqual(
+            cards_total, 8
+        )  # three fixture cards, the footer, the foreign card, three creates
         moved = {row["id"]: (row["list_id"], row["position"]) for row in cards}
         self.assertEqual(moved[card_id], (doing, 1.5))
         # No position: Python's 65536 default, and the cross-origin 7.0 never land.
@@ -1622,7 +1832,13 @@ class TestWriteParityPythonSide(unittest.TestCase):
         created_by_title = {row["title"]: row for row in created}
         self.assertEqual(
             set(created_by_title) - {"First card", "Second card", "Both fields"},
-            {"Labeled card", "Minimal card", "Unknown label", "Session card"},
+            {
+                "Labeled card",
+                "Minimal card",
+                "Unknown label",
+                "Session card",
+                "Foreign card",
+            },
         )
         # The edit group renamed the third fixture card in place: still in Doing
         # at its fixture position, with the new title/description.
@@ -1682,6 +1898,19 @@ class TestWriteParityPythonSide(unittest.TestCase):
         )
         for stamp in (footer_stamp, edited_stamp):
             self.assertNotEqual(stamp, capture_goldens.FIXED_NOW)
+        # The link group's add was removed, re-added for the cycle probe and the
+        # cycle was refused: exactly one edge, both endpoints exact.
+        self.assertEqual(link_total, 1)
+        self.assertEqual(
+            link_rows,
+            [
+                {
+                    "blocker_id": card_id,
+                    "blocked_id": edit_card,
+                    "created_at": check_parity.TIMESTAMP_MASK,
+                }
+            ],
+        )
 
 
 class TestWriteParitySetup(unittest.TestCase):
@@ -1720,6 +1949,7 @@ class TestWriteParityRust(unittest.TestCase):
         self.assertIn("OK edited_cards_rows", result.stdout)
         self.assertIn("OK labels_rows", result.stdout)
         self.assertIn("OK label_cards_rows", result.stdout)
+        self.assertIn("OK card_links_rows", result.stdout)
 
 
 def _golden_payloads() -> dict[str, bytes]:

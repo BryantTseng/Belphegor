@@ -6,13 +6,15 @@ with SQLite's backup API (one DB per backend), inserts one footer card directly
 into both clones, starts the real Python handler in-process over the first copy
 and ``belphegord`` over the second, then sends the same
 ``POST /api/kanban/comments``, ``POST /api/kanban/move``,
-``POST /api/kanban/cards``, ``POST /api/kanban/edit`` and
-``POST /api/kanban/labels`` requests to both. For every case it compares the
+``POST /api/kanban/cards``, ``POST /api/kanban/edit``,
+``POST /api/kanban/labels`` and ``POST /api/kanban/links`` requests to both.
+For every case it compares the
 HTTP status and normalized JSON body, then the rows the backend actually wrote
 (ids and timestamps masked) plus the table count: ``comments`` for the comment
 group, the whole ``cards`` table for the move and edit groups, ``cards`` plus
-``card_labels`` for the create group, and
-``labels``/``card_labels``/``label_cards`` for the label group. The edit group
+``card_labels`` for the create group,
+``labels``/``card_labels``/``label_cards`` for the label group, and the whole
+``card_links`` table for the link group. The edit group
 also asserts the ``updated_at`` bump on the raw rows and that the footer card's
 session footer survives the edit in both DBs. One cross-origin request per group proves both answer 403 and neither
 writes; one chunked request with no ``Content-Length`` proves both read an empty
@@ -59,6 +61,7 @@ MOVE_PATH = "/api/kanban/move"
 CARDS_PATH = "/api/kanban/cards"
 EDIT_PATH = "/api/kanban/edit"
 LABELS_PATH = "/api/kanban/labels"
+LINKS_PATH = "/api/kanban/links"
 DEFAULT_TIMEOUT = 10.0
 CROSS_ORIGIN = "http://evil.example"
 # In neither fixture; the unknown-card cases in both groups must never resolve.
@@ -77,6 +80,14 @@ FOOTER_CARD = "1700000000000000900"
 FOOTER_SESSION = "ses_fixture123"
 FOOTER_TAG = f"<!-- opencode-session:{FOOTER_SESSION} -->"
 FOOTER_BODY = "new body"
+# A second board, its list and one card, seeded into both clones after the clone
+# (never into `build_fixture`, whose shape the read goldens freeze): the only
+# card outside the fixture board, so the link group can prove "cross board".
+FOREIGN_BOARD = "1700000000000000910"
+FOREIGN_LIST = "1700000000000000911"
+FOREIGN_CARD = "1700000000000000912"
+# Every card-link column, in table order: a link write must land exactly these.
+LINK_COLUMNS = ("blocker_id", "blocked_id", "created_at")
 # Every comment column, in table order: the diff shows exactly what was written.
 COMMENT_COLUMNS = (
     "seq",
@@ -592,6 +603,118 @@ def label_cases(card_id: str, bug_label: str, trigger_label: str) -> list[dict]:
     ]
 
 
+LINK_ERROR = "invalid request"
+UNKNOWN_LINK_ERROR = "unknown card"
+SELF_LINK_ERROR = "self link"
+CROSS_BOARD_ERROR = "cross board"
+CYCLE_ERROR = "cycle"
+
+
+def link_cases(blocked_card: str, blocker_card: str, foreign_card: str) -> list[dict]:
+    """Every link write and refusal `/api/kanban/links` makes.
+
+    ``/api/kanban/links`` adds/removes one edge and answers the refreshed card
+    of ``card_id`` (the blocked side), so the body diff covers its
+    ``blocked_by``/``blocks`` arrays; both cards are fixture rows, so their ids
+    stay exact. The 200 answers reuse ``mask_label_ids`` only because the label
+    group left a per-backend ``urgent`` label on the echoed card.
+
+    Order matters: the add is removed again, then re-added for the cycle probe
+    (A blocks B, then B blocks A is a 409 and must store nothing), so the group
+    ends with exactly one row. The six refusals plus the cross-origin probe must
+    not touch the table.
+    """
+    return [
+        _case(
+            "add_blocker",
+            {"card_id": blocked_card, "blocker_id": blocker_card, "action": "add"},
+            None,
+            200,
+            path=LINKS_PATH,
+            mask=mask_label_ids,
+        ),
+        _case(
+            "remove_blocker",
+            {"card_id": blocked_card, "blocker_id": blocker_card, "action": "remove"},
+            None,
+            200,
+            path=LINKS_PATH,
+            mask=mask_label_ids,
+        ),
+        _case(
+            "self_link",
+            {"card_id": blocked_card, "blocker_id": blocked_card, "action": "add"},
+            None,
+            409,
+            path=LINKS_PATH,
+            error=SELF_LINK_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "cross_board",
+            {"card_id": blocked_card, "blocker_id": foreign_card, "action": "add"},
+            None,
+            409,
+            path=LINKS_PATH,
+            error=CROSS_BOARD_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "add_cycle_first",
+            {"card_id": blocked_card, "blocker_id": blocker_card, "action": "add"},
+            None,
+            200,
+            path=LINKS_PATH,
+            mask=mask_label_ids,
+        ),
+        _case(
+            "cycle_rejected",
+            {"card_id": blocker_card, "blocker_id": blocked_card, "action": "add"},
+            None,
+            409,
+            path=LINKS_PATH,
+            error=CYCLE_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "link_unknown_card",
+            {"card_id": UNKNOWN_CARD, "blocker_id": blocker_card, "action": "add"},
+            None,
+            404,
+            path=LINKS_PATH,
+            error=UNKNOWN_LINK_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "missing_action",
+            {"card_id": blocked_card, "blocker_id": blocker_card},
+            None,
+            400,
+            path=LINKS_PATH,
+            error=LINK_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "invalid_action",
+            {"card_id": blocked_card, "blocker_id": blocker_card, "action": "frobnicate"},
+            None,
+            400,
+            path=LINKS_PATH,
+            error=LINK_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "link_cross_origin",
+            {"card_id": blocked_card, "blocker_id": blocker_card, "action": "add"},
+            None,
+            403,
+            path=LINKS_PATH,
+            origin=CROSS_ORIGIN,
+            no_write=True,
+        ),
+    ]
+
+
 def seed_footer_card(db: Path, board_id: str, list_id: str) -> None:
     """Insert the footer card into one clone, after the clone.
 
@@ -615,6 +738,38 @@ def seed_footer_card(db: Path, board_id: str, list_id: str) -> None:
                 capture_goldens.FIXED_NOW,
                 capture_goldens.FIXED_NOW,
             ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def seed_foreign_card(db: Path) -> None:
+    """Insert a second board, one list and one card into one clone.
+
+    Same reasoning as :func:`seed_footer_card`: the read goldens freeze the
+    fixture's single-board shape, so the cross-board probe gets its own board
+    here. Both clones get the same rows, so the whole-table diffs still see like
+    with like and the card id stays comparable between backends.
+    """
+    conn = sqlite3.connect(str(db))
+    try:
+        now = capture_goldens.FIXED_NOW
+        conn.execute(
+            "INSERT INTO boards (id, name, position, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (FOREIGN_BOARD, "Foreign", 65536.0, now, now),
+        )
+        conn.execute(
+            "INSERT INTO lists (id, board_id, name, type, position, created_at,"
+            " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (FOREIGN_LIST, FOREIGN_BOARD, "To-Do", "active", 65536.0, now, now),
+        )
+        conn.execute(
+            "INSERT INTO cards (id, board_id, list_id, title, description,"
+            " position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (FOREIGN_CARD, FOREIGN_BOARD, FOREIGN_LIST, "Foreign card", "",
+             65536.0, now, now),
         )
         conn.commit()
     finally:
@@ -925,6 +1080,28 @@ def read_labels(db: Path) -> tuple[int, list[dict]]:
     return int(total), [normalize_label_row(dict(row)) for row in rows]
 
 
+def normalize_card_link_row(row: dict) -> dict:
+    """Mask only `created_at`; both card ids stay exact (all are fixture rows)."""
+    masked = {name: row[name] for name in LINK_COLUMNS}
+    masked["created_at"] = check_parity.TIMESTAMP_MASK
+    return masked
+
+
+def read_card_links(db: Path) -> tuple[int, list[dict]]:
+    """Return the whole-table link count and every normalized link row."""
+    conn = sqlite3.connect(str(db))
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            f"SELECT {', '.join(LINK_COLUMNS)} FROM card_links"
+            " ORDER BY blocker_id, blocked_id"
+        ).fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM card_links").fetchone()[0]
+    finally:
+        conn.close()
+    return int(total), [normalize_card_link_row(dict(row)) for row in rows]
+
+
 def read_updated_at(db: Path) -> dict[str, str]:
     """Every card's raw `updated_at`, unmasked: a bump is visible only here."""
     conn = sqlite3.connect(str(db))
@@ -1110,15 +1287,18 @@ def endpoint_groups(
     todo: str,
     edit_card: str,
     labels: dict[str, str],
+    foreign_card: str = FOREIGN_CARD,
 ) -> list[dict]:
     """One group per write endpoint: its cases, tables and row checks.
 
     Creates run after the moves, so they add cards with generated ids to the
     list the moves emptied; edits run next, on the card no move enqueued plus
     the footer card seeded into both clones, so the whole-table diff sees only
-    those two cards' title/description change. Labels run last, on that same
-    untouched card, and diff the board labels they add/rename/delete. ``checks``
-    are group-level assertions on the raw rows the masked diffs hide.
+    those two cards' title/description change. Labels run next, on that same
+    untouched card, and diff the board labels they add/rename/delete; links run
+    last because they need the final graph state, and diff the whole
+    ``card_links`` table. ``checks`` are group-level assertions on the raw rows
+    the masked diffs hide.
     """
     return [
         {
@@ -1159,6 +1339,13 @@ def endpoint_groups(
                 "label_cards": read_created_cards,
             },
         },
+        {
+            # The edge table only: both card ids are fixture rows (one seeded
+            # foreign board), so only `created_at` is masked and the response's
+            # `blocked_by`/`blocks` arrays compare exactly in the body diff.
+            "cases": link_cases(edit_card, card_id, foreign_card),
+            "tables": {"card_links": read_card_links},
+        },
     ]
 
 
@@ -1176,12 +1363,14 @@ def run(
     labels: dict[str, str],
     timeout: float = DEFAULT_TIMEOUT,
     stream=sys.stdout,
+    *,
+    foreign_card: str = FOREIGN_CARD,
 ) -> int:
     """Compare every case, then the tables each group left in both clones."""
     failed = 0
     reports = 0
     for group in endpoint_groups(
-        card_id, other_card, doing, board_id, todo, edit_card, labels
+        card_id, other_card, doing, board_id, todo, edit_card, labels, foreign_card
     ):
         tables = group["tables"]
 
@@ -1220,9 +1409,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Compare POST /api/kanban/comments, POST /api/kanban/move, "
-            "POST /api/kanban/cards, POST /api/kanban/edit and "
-            "POST /api/kanban/labels on the Python handler and belphegord: "
-            "HTTP answer plus the rows actually written."
+            "POST /api/kanban/cards, POST /api/kanban/edit, "
+            "POST /api/kanban/labels and POST /api/kanban/links on the Python "
+            "handler and belphegord: HTTP answer plus the rows actually written."
         )
     )
     parser.add_argument(
@@ -1266,6 +1455,9 @@ def main(argv: list[str] | None = None) -> int:
         # edit group can assert the session footer Python re-attaches.
         seed_footer_card(python_db, board_id, lists["Doing"])
         seed_footer_card(rust_db, board_id, lists["Doing"])
+        # A second board with one card, so the link group has a real foreign card.
+        seed_foreign_card(python_db)
+        seed_foreign_card(rust_db)
         try:
             with PythonServer(
                 python_db, tmp / "python" / "attachments", tmp / "python"
