@@ -49,9 +49,11 @@ frontend calls this binary.
   with `preserve_order`, including nested inline tables such as `zeta = {…}`), while retired keys (`enabled`,
   `aws_readonly_profiles`, `ap_bin`), invalid kinds (`^[a-z0-9][a-z0-9_-]{0,31}$`) and non-table
   entries are skipped. `description` and `check` follow Python's `str(value or "")` (a nonempty
-  TOML array such as `["x"]` renders as `"['x']"`); `check` runs
-  through `/bin/sh -c` with a 30 s timeout and stdin closed, exiting 0 is `enabled`, anything else
-  (or empty check -> enabled) is `unavailable`. Rows carry no `variants` key, matching Python.
+  TOML array such as `["x"]` renders as `"['x']"`, and floats follow Python `str()`'s shortest
+  round-trip and exponent thresholds such as `1e+20` / `1e-05`); `check` runs through
+  `/bin/sh -c` with a 30 s timeout and stdin closed: an empty `check` means `enabled`; otherwise
+  exit 0 is `enabled`, and a nonzero exit, timeout or spawn failure is `unavailable`. Rows carry
+  no `variants` key, matching Python.
 - `GET /api/models` → `{models, opencode_models, catalogs}` (`server.py:546-558`,
   `ui_backend/pricing.py:78-99`, `ui_backend/catalog.py`, `providers/pricing.py:87-159`): `q` is
   stripped and lowercased for a substring match over canonical model ids (only ids containing `/`
@@ -220,7 +222,7 @@ frontend calls this binary.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 50 unit + 76 HTTP contract tests (126)
+cargo test                               # 51 unit + 76 HTTP contract tests (127)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 

@@ -241,6 +241,10 @@ fn py_datetime_str(datetime: &toml::value::Datetime) -> String {
     out
 }
 
+/// Match Python's `str(float)` / `repr(float)`: shortest round-trip digits,
+/// scientific notation when the decimal exponent is below -4 or at least 16
+/// (`1e+20`, `1e-05`, `1.5e+20`), otherwise fixed decimal with `.0` for
+/// integral values (`100000.0`, `0.0`, `-0.0`).
 fn py_float_str(number: f64) -> String {
     if number.is_nan() {
         return "nan".to_string();
@@ -248,12 +252,66 @@ fn py_float_str(number: f64) -> String {
     if number.is_infinite() {
         return if number > 0.0 { "inf" } else { "-inf" }.to_string();
     }
-    let text = number.to_string();
-    if text.contains('.') || text.contains('e') || text.contains('E') {
-        text
-    } else {
-        format!("{text}.0")
+    if number == 0.0 {
+        return if number.is_sign_negative() {
+            "-0.0"
+        } else {
+            "0.0"
+        }
+        .to_string();
     }
+    let scientific = format!("{number:e}");
+    let (negative, rest) = match scientific.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, scientific.as_str()),
+    };
+    let Some((mantissa_raw, exp_raw)) = rest.split_once('e') else {
+        return number.to_string();
+    };
+    let Ok(exponent) = exp_raw.parse::<i32>() else {
+        return number.to_string();
+    };
+    let (int_part, frac_raw) = mantissa_raw.split_once('.').unwrap_or((mantissa_raw, ""));
+    let frac = frac_raw.trim_end_matches('0');
+    let mut digits = int_part.to_string();
+    digits.push_str(frac);
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    if !(-4..16).contains(&exponent) {
+        let mantissa = if frac.is_empty() {
+            int_part.to_string()
+        } else {
+            format!("{int_part}.{frac}")
+        };
+        let sign = if exponent < 0 { '-' } else { '+' };
+        let magnitude = exponent.unsigned_abs();
+        out.push_str(&format!("{mantissa}e{sign}{magnitude:02}"));
+        return out;
+    }
+    let point = exponent + 1;
+    if point <= 0 {
+        out.push_str("0.");
+        for _ in 0..(-point) {
+            out.push('0');
+        }
+        out.push_str(&digits);
+    } else {
+        let point = point as usize;
+        if point >= digits.len() {
+            out.push_str(&digits);
+            for _ in 0..(point - digits.len()) {
+                out.push('0');
+            }
+            out.push_str(".0");
+        } else {
+            out.push_str(&digits[..point]);
+            out.push('.');
+            out.push_str(&digits[point..]);
+        }
+    }
+    out
 }
 
 /// Run a command in its own process group, draining stdout/stderr until both
@@ -444,6 +502,14 @@ mod tests {
             "[1, True, 2.5, ['x'], {'k': 'v'}]"
         );
         assert_eq!(
+            py_str_or_empty(Some(&toml_value("v = [1e20, 1e-5, 1.5e20]"))),
+            "[1e+20, 1e-05, 1.5e+20]"
+        );
+        assert_eq!(
+            py_str_or_empty(Some(&toml_value("v = { k = 1e20, z = 1e-5 }"))),
+            "{'k': 1e+20, 'z': 1e-05}"
+        );
+        assert_eq!(
             py_str_or_empty(Some(&toml_value("v = 1979-05-27T07:32:00Z"))),
             "1979-05-27 07:32:00+00:00"
         );
@@ -455,6 +521,29 @@ mod tests {
             py_str_or_empty(Some(&toml_value("v = 07:32:00.123"))),
             "07:32:00.123000"
         );
+    }
+
+    #[test]
+    fn float_string_matches_python_str_thresholds() {
+        for (value, expected) in [
+            (1e20, "1e+20"),
+            (1e-5, "1e-05"),
+            (1.5e20, "1.5e+20"),
+            (-1e20, "-1e+20"),
+            (100000.0, "100000.0"),
+            (0.0, "0.0"),
+            (-0.0, "-0.0"),
+            (0.0001, "0.0001"),
+            (1e15, "1000000000000000.0"),
+            (1e16, "1e+16"),
+            (123.45, "123.45"),
+            (1.66185e-6, "1.66185e-06"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+            (f64::NAN, "nan"),
+        ] {
+            assert_eq!(py_float_str(value), expected, "{value:?}");
+        }
     }
 
     #[test]
