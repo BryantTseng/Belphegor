@@ -1,5 +1,5 @@
-//! JSON shapes and handlers for the board API: four read-only routes plus the
-//! writes (`POST /api/kanban/cards`, `/comments`, `/move`).
+//! JSON shapes and handlers for the board API: the read routes plus the writes
+//! (`POST /api/kanban/cards`, `/comments`, `/move`, `/edit`, `/labels`).
 //!
 //! Shapes and key order mirror `belphegor/web/server.py:503-623` and
 //! `providers/sqlite.py::board_snapshot` / `card_detail`.
@@ -200,6 +200,21 @@ pub struct OkResponse {
     pub ok: bool,
 }
 
+/// `{"ok": true, "label": <row>}` for a label edit (`server.py:1202-1205`).
+#[derive(Serialize)]
+pub struct EditLabelResponse {
+    pub ok: bool,
+    pub label: Label,
+}
+
+/// `{"ok": true, "deleted": <label_id>}` for a label delete
+/// (`server.py:1187-1191`): the id Python echoes, not a bool.
+#[derive(Serialize)]
+pub struct DeleteLabelResponse {
+    pub ok: bool,
+    pub deleted: String,
+}
+
 /// The `{"ok": true, "result": <scalar>}` envelope for a write whose service
 /// result is not a dict (`server.py:1304-1311`).
 #[derive(Serialize)]
@@ -309,6 +324,12 @@ impl ApiError {
         match err {
             // `server.py:264-271`: ValueError -> 400, everything else -> 500.
             DbError::Value(message) => Self::bad_request(message),
+            // A KeyError answers 404 with `str(exc)`, which Python renders as the
+            // repr of the exception's single argument (so it keeps its quotes).
+            DbError::Key(message) => Self {
+                status: StatusCode::NOT_FOUND,
+                message: format!("'{message}'"),
+            },
             DbError::Db(err) => Self::internal(err.to_string()),
         }
     }
@@ -334,6 +355,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/card", get(card))
         .route("/api/kanban/cards", any(create_card))
         .route("/api/kanban/edit", any(edit_card))
+        .route("/api/kanban/labels", any(labels))
         .route("/api/kanban/comments", any(comments))
         .route("/api/kanban/move", any(move_card))
         .fallback(crate::routes::fallback)
@@ -665,9 +687,135 @@ async fn edit_card(State(state): State<AppState>, request: Request) -> Response 
     }
 }
 
+/// `POST /api/kanban/labels` (`server.py:1181-1216`): the four label actions.
+///
+/// `add`/`remove` go through `kanban.add_label`/`remove_label`
+/// (`kanban.py:696-726`) and answer the refreshed card detail; `edit`/`delete`
+/// go through `kanban.edit_label`/`delete_label` (`kanban.py:807-836`) and
+/// answer the label row / the deleted id. Python also enqueues a run when `add`
+/// attaches the trigger label (`kanban.py:706-708`); the job queue stays in the
+/// Python runner (Phase 3), so this route only writes the rows.
+async fn labels(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    // The origin gate runs before the body and the database, like every write
+    // (`server.py:1122-1123`).
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    // `str(data.get("action") or "add").strip().lower()` (`server.py:1182`):
+    // `edit`/`delete` are matched first, and `add` is the default.
+    let action = match data.get("action") {
+        None => "add".to_string(),
+        Some(value) if py_falsy(value) => "add".to_string(),
+        Some(value) => db::py_strip(&py_repr(value)).to_lowercase(),
+    };
+    if action == "edit" || action == "delete" {
+        let label_id = py_text(data.get("label_id"));
+        if label_id.is_empty() {
+            return ApiError::bad_request("label_id is required").into_response();
+        }
+        if action == "delete" {
+            let trigger_label = state.config.trigger_label.clone();
+            let deleted_id = label_id.clone();
+            let deleted = with_write_db(state.config.db_path.clone(), move |conn| {
+                db::delete_label(conn, &label_id, &trigger_label)
+            })
+            .await;
+            return match deleted {
+                Ok(()) => JsonBody(
+                    StatusCode::OK,
+                    DeleteLabelResponse {
+                        ok: true,
+                        deleted: deleted_id,
+                    },
+                )
+                .into_response(),
+                Err(err) => err.into_response(),
+            };
+        }
+        // `for name in ("title", "color")` (`server.py:1192-1201`): only the
+        // fields present are checked, and `bool`/numbers/`null` are not strings.
+        let mut title: Option<String> = None;
+        let mut color: Option<String> = None;
+        for name in ["title", "color"] {
+            let Some(value) = data.get(name) else {
+                continue;
+            };
+            let Value::String(value) = value else {
+                return ApiError::bad_request(format!("{name} must be a string")).into_response();
+            };
+            if name == "title" {
+                title = Some(value.clone());
+            } else {
+                color = Some(value.clone());
+            }
+        }
+        if title.is_none() && color.is_none() {
+            return ApiError::bad_request("title or color is required").into_response();
+        }
+        let trigger_label = state.config.trigger_label.clone();
+        let edited = with_write_db(state.config.db_path.clone(), move |conn| {
+            db::edit_label(
+                conn,
+                &label_id,
+                title.as_deref(),
+                color.as_deref(),
+                &trigger_label,
+            )
+        })
+        .await;
+        return match edited {
+            Ok(label) => {
+                JsonBody(StatusCode::OK, EditLabelResponse { ok: true, label }).into_response()
+            }
+            Err(err) => err.into_response(),
+        };
+    }
+    // Both card fields are `str(... or "").strip()` (`server.py:1206-1207`), so
+    // numbers and `true` arrive as text and falsy values as an empty string.
+    let card_id = py_text(data.get("card_id"));
+    let title = py_text(data.get("title"));
+    if action != "add" && action != "remove" {
+        return ApiError::bad_request("action must be 'add' or 'remove'").into_response();
+    }
+    let attachments_dir = state.config.attachments_dir.clone();
+    let written = if action == "add" {
+        // `color is not None and not isinstance(color, str)` (`server.py:1211-1213`).
+        let color = match data.get("color") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) => Some(value.clone()),
+            Some(_) => return ApiError::bad_request("color must be a string").into_response(),
+        };
+        with_write_db(state.config.db_path.clone(), move |conn| {
+            db::add_label(conn, &card_id, &title, color.as_deref(), &attachments_dir)
+        })
+        .await
+    } else {
+        with_write_db(state.config.db_path.clone(), move |conn| {
+            db::remove_label(conn, &card_id, &title, &attachments_dir)
+        })
+        .await
+    };
+    match written {
+        Ok(detail) => {
+            JsonBody(StatusCode::OK, EditCardResponse { ok: true, detail }).into_response()
+        }
+        Err(err) => err.into_response(),
+    }
+}
+
 /// `kanban._ID_RE` (`kanban.py:31`): `[A-Za-z0-9_-]{1,128}`. The classes are
 /// ASCII, so the byte length is the character count.
-fn valid_card_id(card_id: &str) -> bool {
+pub(crate) fn valid_card_id(card_id: &str) -> bool {
     !card_id.is_empty()
         && card_id.len() <= 128
         && card_id
