@@ -575,3 +575,39 @@ any diff, 2 setup failure (cargo, binary, server not ready, fixture). The
 matching test is gated the same way:
 `BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p
 'test_parity_harness.py' -v`.
+
+## Prompts parity
+`tools/parity/prompts_parity.py` proves `GET /api/prompts` and
+`GET /api/prompts/preview` answer alike on Python and Rust over one shared
+temp tree per scenario (no goldens): the fixed-id board fixture from
+`capture_goldens.build_fixture`, `state/prompt-overrides.json` with a
+`system.identity` override (`{{task_id}}`) and two per-card extras in
+non-sorted order, and a seeded git repo under `repos/parity` so the approved
+card previews a worktree with `system.repo_summary`. The first card carries
+`access:gh` plus legacy labels (`direct`, `worktree`, `scratch`), an old user
+comment, a bot comment and a new pending user comment; the approved card has a
+fixed `run.started` `kind: "implement"` journal under
+`state/runs/<slug>/ses_parity/events.jsonl`. Scenarios: `opencode` and `claude`
+(agent provider wrapper) with the seeded store, and `corrupt_store` with
+invalid JSON falling back to defaults.
+Eight requests run per scenario (24 total): `GET /api/prompts` at the start
+and as a repeat, preview of the plan-turn card, preview of the approved-plan
+card, synthetic preview with no/blank `card_id`, an invalid id
+(`bad id` -> 400 `invalid task id`) and a missing id (400 `card <id> not found`).
+Both backends get the same config, `BELPHEGOR_PROMPTS_FILE`,
+`STATE_ROOT`/`TASKS_ROOT`/`REPOS_ROOT`, board DB and env; only ISO timestamps
+are masked (`<timestamp>`) in parsed strings and raw bodies, while paths, ids,
+build/version and temp roots stay exact and compare byte-for-byte. For each
+case the harness diffs status, `Content-Type` and `Cache-Control`, parsed JSON
+with ordered keys, and the masked raw body; Python statuses/payload shapes
+(24 units, preview key order, synthetic warning, 400 messages) are pinned.
+`python3 tools/parity/prompts_parity.py` (or `--no-build`, `--verbose`) prints
+`OK <case>`/`DIFF <case>` and ends with
+`prompts parity: 24/24 requests OK`; exit 0 clean, 1 any diff, 2 setup failure.
+`--python-only` starts no Rust side, pins every Python status/shape and checks
+timestamp-mask idempotence, ending
+`prompts parity: 24/24 requests OK (python-only)`. Until the Rust prompt
+routes land, the comparison reports `DIFF` for both endpoint groups by design.
+The matching test is gated the same way:
+`BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p
+'test_parity_harness.py' -v`.

@@ -213,6 +213,10 @@ fn base_config(db: &Path) -> Config {
         catalog_timeout: 10.0,
         opencode_bin: None,
         path_env: String::new(),
+        run_timeout: 3600,
+        repos_root: db.parent().unwrap().join("repos"),
+        extra_repos: Vec::new(),
+        just_do_it_label: "just-do-it".to_string(),
     }
 }
 
@@ -6343,4 +6347,420 @@ async fn tools_and_models_routes_are_get_only() {
             );
         }
     }
+}
+
+// -------------------------------------------------------------------- prompts
+const PROMPTS_UNIT_IDS: [&str; 24] = [
+    "system.identity",
+    "system.workspace",
+    "system.repo_summary",
+    "system.plan_summary",
+    "system.branch_naming",
+    "system.standalone",
+    "system.limits",
+    "system.questions",
+    "system.plan_first",
+    "system.orchestrator",
+    "system.skills",
+    "system.access_granted",
+    "system.access_request",
+    "system.access_none",
+    "system.checklist",
+    "system.attachments",
+    "system.report",
+    "system.status",
+    "system.card_extra",
+    "task.header",
+    "task.comments",
+    "task.attachments_intro",
+    "auditor.prompt",
+    "intake.body",
+];
+
+const PROMPTS_UNIT_KEYS: [&str; 9] = [
+    "id",
+    "group",
+    "title",
+    "description",
+    "placeholders",
+    "default_text",
+    "text",
+    "is_overridden",
+    "structural",
+];
+
+const PROMPTS_PREVIEW_KEYS: [&str; 8] = [
+    "system_prompt",
+    "task_prompt",
+    "card_extra",
+    "provider",
+    "wrapped_prompt",
+    "card_id",
+    "card_title",
+    "warning",
+];
+
+fn assert_python_json_headers(headers: &HeaderMap) {
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+}
+
+/// Seed a "clerk" repo board card plus a fake `.git` repo so previews take the
+/// repo workspace path without creating a real worktree.
+fn seed_repo_preview_card(dir: &Path) -> (Router, Config) {
+    let db = seed_db(dir);
+    let config = base_config(&db);
+    std::fs::create_dir_all(config.repos_root.join("clerk").join(".git")).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(&format!(
+        r#"
+INSERT INTO boards(id, name, position, created_at, updated_at)
+    VALUES ('brepo', 'clerk', 1, '{NOW}', '{NOW}');
+INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at)
+    VALUES ('lrepo', 'brepo', 'Doing', 'active', 1, '{NOW}', '{NOW}');
+INSERT INTO cards(id, board_id, list_id, title, description, position, created_at, updated_at)
+    VALUES ('1700000000000000008', 'brepo', 'lrepo', 'Third card', 'Doing', 1, '{NOW}', '{NOW}');
+"#
+    ))
+    .unwrap();
+    drop(conn);
+    let app = app_with_config(config.clone(), &belphegord::routes::static_dir());
+    (app, config)
+}
+
+fn write_implement_journal(dir: &Path, card_id: &str) {
+    let session = dir
+        .join("state")
+        .join("runs")
+        .join(card_id)
+        .join("ses_test");
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(
+        session.join("events.jsonl"),
+        "{\"type\":\"run.started\",\"run_id\":\"r1\",\"kind\":\"implement\"}\n{\"type\":\"run.finished\",\"run_id\":\"r1\",\"status\":\"done\"}\n",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn prompts_route_serves_ordered_units_and_fresh_store_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let prompts_file = dir.path().join("state/prompt-overrides.json");
+
+    // Missing store: defaults, no file created on the read path.
+    let (status, headers, bytes) = send(&app, Method::GET, "/api/prompts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_python_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["path", "units", "cards"]);
+    assert_eq!(body["path"], prompts_file.display().to_string());
+    let units = body["units"].as_array().unwrap();
+    assert_eq!(units.len(), 24);
+    let ids: Vec<&str> = units
+        .iter()
+        .map(|unit| unit["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, PROMPTS_UNIT_IDS);
+    for unit in units {
+        assert_eq!(keys_in_order(unit), PROMPTS_UNIT_KEYS);
+        assert_eq!(unit["text"], unit["default_text"]);
+        assert_eq!(unit["is_overridden"], false);
+    }
+    assert_eq!(body["cards"], serde_json::json!({}));
+    assert!(!prompts_file.exists());
+
+    // Corrupt store falls back to defaults without failing the request.
+    std::fs::create_dir_all(prompts_file.parent().unwrap()).unwrap();
+    std::fs::write(&prompts_file, "{not json").unwrap();
+    let (status, body) = get_json(&app, "/api/prompts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["cards"], serde_json::json!({}));
+    let identity = &body["units"][0];
+    assert_eq!(identity["text"], identity["default_text"]);
+    assert_eq!(identity["is_overridden"], false);
+
+    // Overrides and card extras are read fresh per request from the config path.
+    std::fs::write(
+        &prompts_file,
+        r#"{"version": 1, "overrides": {"system.identity": "custom {{task_id}}", "system.report": 42}, "cards": {"zeta": "last", "alpha": "first", "num": 7}}"#,
+    )
+    .unwrap();
+    let (status, headers, bytes) = send(&app, Method::GET, "/api/prompts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_python_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["path", "units", "cards"]);
+    assert_eq!(body["path"], prompts_file.display().to_string());
+    assert_eq!(keys_in_order(&body["cards"]), ["zeta", "alpha"]);
+    assert_eq!(
+        body["cards"],
+        serde_json::json!({"zeta": "last", "alpha": "first"})
+    );
+    let identity = &body["units"][0];
+    assert_eq!(identity["text"], "custom {{task_id}}");
+    assert_eq!(identity["is_overridden"], true);
+    let report = body["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|unit| unit["id"] == "system.report")
+        .unwrap();
+    assert_eq!(report["text"], report["default_text"]);
+    assert_eq!(report["is_overridden"], false);
+}
+
+#[tokio::test]
+async fn prompts_preview_synthetic_and_wrapper_variants() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    for uri in [
+        "/api/prompts/preview",
+        "/api/prompts/preview?card_id=",
+        "/api/prompts/preview?card_id=%20%20",
+    ] {
+        let (status, headers, bytes) = send(&app, Method::GET, uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_python_json_headers(&headers);
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(keys_in_order(&body), PROMPTS_PREVIEW_KEYS, "{uri}");
+        assert_eq!(body["card_id"], "123", "{uri}");
+        assert_eq!(body["card_title"], "Example task", "{uri}");
+        assert_eq!(body["provider"], "opencode", "{uri}");
+        assert_eq!(body["card_extra"], "", "{uri}");
+        let warning = body["warning"].as_str().unwrap();
+        assert!(warning.contains("Synthetic example task"), "{uri}");
+        assert!(warning.contains("new-session"), "{uri}");
+        let task_prompt = body["task_prompt"].as_str().unwrap();
+        assert!(task_prompt.contains("Example task"), "{uri}");
+        assert!(task_prompt.contains("Example description"), "{uri}");
+        assert_eq!(
+            body["wrapped_prompt"],
+            format!(
+                "<bridge_instructions>\n{}\n</bridge_instructions>\n\n{}",
+                body["system_prompt"].as_str().unwrap(),
+                task_prompt
+            ),
+            "{uri}"
+        );
+    }
+
+    // Claude wrapper and turns note.
+    let mut config = base_config(&db);
+    config.agent = "claude".to_string();
+    let claude = app_with_config(config, &belphegord::routes::static_dir());
+    let (status, headers, bytes) = send(&claude, Method::GET, "/api/prompts/preview").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_python_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["provider"], "claude");
+    let system = body["system_prompt"].as_str().unwrap();
+    assert!(system.contains("at most 100 agent turns"));
+    assert!(system.contains("the `Agent` tool"));
+    assert_eq!(
+        body["wrapped_prompt"],
+        format!(
+            "[claude --append-system-prompt]\n{system}\n\n[claude -p prompt]\n{}",
+            body["task_prompt"].as_str().unwrap()
+        )
+    );
+}
+
+#[tokio::test]
+async fn prompts_preview_seeded_card_uses_pending_comments_and_plan_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let card_id = "1797000000000000002";
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(&format!(
+            r#"
+INSERT INTO comments(id, card_id, body_text, body_raw, author_kind, author_username, created_at, updated_at)
+    VALUES ('1797000000000000021', '{card_id}', 'Old user note', '', 'human', 'btsg', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+           ('1797000000000000022', '{card_id}', 'Bot reply', '', 'bot', 'bridge', '2026-01-01T00:00:02Z', '2026-01-01T00:00:02Z'),
+           ('1797000000000000023', '{card_id}', 'Pending note', '', 'human', 'btsg', '2026-01-01T00:00:03Z', '2026-01-01T00:00:03Z');
+"#
+        ))
+        .unwrap();
+    }
+    let prompts_file = dir.path().join("state/prompt-overrides.json");
+    std::fs::create_dir_all(prompts_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &prompts_file,
+        format!(r#"{{"cards": {{"{card_id}": "Extra rule."}}}}"#),
+    )
+    .unwrap();
+    let app = app_for(&db);
+
+    let (status, headers, bytes) = send(
+        &app,
+        Method::GET,
+        &format!("/api/prompts/preview?card_id={card_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_python_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), PROMPTS_PREVIEW_KEYS);
+    assert_eq!(body["card_id"], card_id);
+    assert_eq!(body["card_title"], "Second é");
+    assert_eq!(body["card_extra"], "Extra rule.");
+    let task_prompt = body["task_prompt"].as_str().unwrap();
+    assert!(task_prompt.starts_with("# Second é\n\nBody text"));
+    assert!(task_prompt.contains("Comments from the user:\nPending note"));
+    for stale in ["Hello **there**", "Old user note", "Bot reply"] {
+        assert!(!task_prompt.contains(stale), "leaked {stale}");
+    }
+    let system = body["system_prompt"].as_str().unwrap();
+    let plan = system
+        .find("PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE")
+        .expect("plan-first section");
+    let orchestrator = system
+        .find("ORCHESTRATOR / COORDINATOR MODE IS ACTIVE")
+        .expect("orchestrator section");
+    let report = system.find("Report formatting").expect("report section");
+    let extra = system
+        .find("## Card-specific instructions\n\nExtra rule.")
+        .expect("card extra section");
+    let status_text = belphegord::prompts::list_units(&prompts_file)
+        .into_iter()
+        .find(|unit| unit.id == "system.status")
+        .unwrap()
+        .text;
+    assert!(plan < orchestrator);
+    assert!(report < extra);
+    assert!(extra < system.rfind(status_text.trim_end()).unwrap());
+    assert!(system.trim_end().ends_with(status_text.trim_end()));
+    assert!(system.contains("standalone task directory"));
+    assert!(!system.contains("If you implemented changes"));
+}
+
+#[tokio::test]
+async fn prompts_preview_switches_to_implement_after_approved_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _config) = seed_repo_preview_card(dir.path());
+    let card_id = "1700000000000000008";
+
+    let (status, body) = get_json(&app, &format!("/api/prompts/preview?card_id={card_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["card_title"], "Third card");
+    let plan_system = body["system_prompt"].as_str().unwrap();
+    assert!(plan_system.contains("PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE"));
+    assert!(plan_system.contains("isolated `git worktree` of repository `clerk`"));
+    assert!(plan_system.contains("Plan turn:"));
+    assert!(!plan_system.contains("If you implemented changes"));
+
+    write_implement_journal(dir.path(), card_id);
+    let (status, headers, bytes) = send(
+        &app,
+        Method::GET,
+        &format!("/api/prompts/preview?card_id={card_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_python_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), PROMPTS_PREVIEW_KEYS);
+    let implement_system = body["system_prompt"].as_str().unwrap();
+    assert!(!implement_system.contains("PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE"));
+    assert!(implement_system.contains("If you implemented changes"));
+    assert!(implement_system.contains("PR_URL"));
+    assert!(implement_system.contains("isolated `git worktree` of repository `clerk`"));
+    let warning = body["warning"].as_str().unwrap();
+    assert!(warning.contains("new-session"));
+    assert!(!warning.contains("Synthetic"));
+}
+
+#[tokio::test]
+async fn prompts_preview_errors_and_get_only_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let (status, headers, bytes) =
+        send(&app, Method::GET, "/api/prompts/preview?card_id=bad%20id").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_python_json_headers(&headers);
+    assert_eq!(bytes, br#"{"error": "invalid task id"}"#);
+
+    let missing = "1700000000000000999";
+    let (status, headers, bytes) = send(
+        &app,
+        Method::GET,
+        &format!("/api/prompts/preview?card_id=%20{missing}%20"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_python_json_headers(&headers);
+    assert_eq!(
+        bytes,
+        format!(r#"{{"error": "card {missing} not found"}}"#).into_bytes()
+    );
+
+    for uri in ["/api/prompts", "/api/prompts/preview"] {
+        let (status, _) = get_json(&app, uri).await;
+        assert_eq!(status, StatusCode::OK, "GET {uri}");
+        for method in [
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::HEAD,
+            Method::OPTIONS,
+        ] {
+            let (status, headers, body) = send(&app, method.clone(), uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert!(body.is_empty(), "{method} {uri} body");
+            assert!(
+                headers.get(header::CONTENT_TYPE).is_none(),
+                "{method} {uri}"
+            );
+        }
+    }
+}
+
+const MAX_SYSTEM_PROMPT_CHARS: usize = 13_800;
+
+#[tokio::test]
+async fn prompt_contract_keeps_status_last_and_both_phases_under_the_ceiling() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, config) = seed_repo_preview_card(dir.path());
+    let card_id = "1700000000000000008";
+    let status_text = belphegord::prompts::list_units(&config.prompts_file)
+        .into_iter()
+        .find(|unit| unit.id == "system.status")
+        .unwrap()
+        .text;
+
+    let check = |text: &str, phase: &str| {
+        assert!(
+            text.trim_end().ends_with(status_text.trim_end()),
+            "{phase}: status must be last"
+        );
+        assert!(
+            text.rfind(status_text.trim_end()).unwrap() > text.find("Report formatting").unwrap(),
+            "{phase}: status after report"
+        );
+        assert!(
+            text.len() <= MAX_SYSTEM_PROMPT_CHARS,
+            "{phase}: {}",
+            text.len()
+        );
+        assert!(text.len() > 8_000, "{phase}: {}", text.len());
+    };
+
+    let (status, body) = get_json(&app, &format!("/api/prompts/preview?card_id={card_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    check(body["system_prompt"].as_str().unwrap(), "plan");
+
+    write_implement_journal(dir.path(), card_id);
+    let (status, body) = get_json(&app, &format!("/api/prompts/preview?card_id={card_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    check(body["system_prompt"].as_str().unwrap(), "implement");
 }

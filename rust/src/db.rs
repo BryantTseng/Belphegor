@@ -1987,7 +1987,7 @@ fn card_count(conn: &Connection, board_id: &str) -> Result<i64, DbError> {
     Ok(conn.query_row(&sql, [board_id], |row| row.get(0))?)
 }
 
-fn label_dicts(conn: &Connection, card_id: &str) -> Result<Vec<Label>, DbError> {
+pub(crate) fn label_dicts(conn: &Connection, card_id: &str) -> Result<Vec<Label>, DbError> {
     let mut stmt = conn.prepare(
         "SELECT lb.id, lb.title, lb.color FROM card_labels cl \
          JOIN labels lb ON lb.id = cl.label_id WHERE cl.card_id = ?1 \
@@ -2141,7 +2141,7 @@ fn card_core(
 
 /// Split the trailing `<!-- <provider>-session:<id> -->` footer
 /// (`sqlite.py:86-96,216-221`).
-fn split_session(raw: &str) -> (String, Option<String>) {
+pub(crate) fn split_session(raw: &str) -> (String, Option<String>) {
     match parse_session_footer(raw) {
         Some((description, session_id)) => (description, Some(session_id)),
         None => (py_strip(raw).to_string(), None),

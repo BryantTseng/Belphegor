@@ -68,6 +68,15 @@ pub struct Config {
     pub opencode_bin: Option<String>,
     /// The `PATH` used for binary lookups (`shutil.which`).
     pub path_env: String,
+    /// `runtime.RUN_TIMEOUT`: `[runtime] run_timeout` / `BELPHEGOR_RUN_TIMEOUT`, seconds.
+    pub run_timeout: i64,
+    /// `runtime.REPOS_ROOT`: `[paths] repos_root` / `BELPHEGOR_REPOS_ROOT`.
+    pub repos_root: PathBuf,
+    /// `runtime.EXPLICIT_REPOS`: `BELPHEGOR_REPOS` / `[paths] extra_repos`,
+    /// `name = resolved path` in declaration order (duplicates replace in place).
+    pub extra_repos: Vec<(String, PathBuf)>,
+    /// `runtime.JUST_DO_IT_LABEL`: `[board] just_do_it_label` / `BELPHEGOR_JUST_DO_IT_LABEL`.
+    pub just_do_it_label: String,
 }
 
 impl Config {
@@ -115,6 +124,23 @@ impl Config {
             "BELPHEGOR_AGENT_PROVIDER",
         )
         .unwrap_or_else(|| "opencode".to_string());
+        let run_timeout = setting(
+            &table,
+            env,
+            "runtime",
+            "run_timeout",
+            "BELPHEGOR_RUN_TIMEOUT",
+        )
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .unwrap_or(3600);
+        let just_do_it_label = setting(
+            &table,
+            env,
+            "board",
+            "just_do_it_label",
+            "BELPHEGOR_JUST_DO_IT_LABEL",
+        )
+        .unwrap_or_else(|| "just-do-it".to_string());
 
         let db_path = expand_home(
             &setting(&table, env, "paths", "board_db", "BELPHEGOR_BOARD_DB")
@@ -141,6 +167,11 @@ impl Config {
             &setting(&table, env, "paths", "tasks_root", "BELPHEGOR_TASKS_ROOT")
                 .unwrap_or_else(|| "~/workspace/kanban-tasks".to_string()),
         );
+        let repos_root = expand_home(
+            &setting(&table, env, "paths", "repos_root", "BELPHEGOR_REPOS_ROOT")
+                .unwrap_or_else(|| "~/workspace/belphegor/repos".to_string()),
+        );
+        let extra_repos = parse_extra_repos(&setting_extra_repos(&table, env).unwrap_or_default());
         let prompts_file = match setting(
             &table,
             env,
@@ -215,6 +246,10 @@ impl Config {
             catalog_timeout,
             opencode_bin,
             path_env,
+            run_timeout,
+            repos_root,
+            extra_repos,
+            just_do_it_label,
         }
     }
 
@@ -257,6 +292,102 @@ fn setting(
         });
     let raw = from_toml.or_else(|| env.get(env_key).map(|value| value.trim().to_string()))?;
     if raw.is_empty() { None } else { Some(raw) }
+}
+
+/// `[paths] extra_repos` is a list setting: TOML arrays join their `str()`
+/// forms with `,` (`settings_schema.py:464-467`) before `_parse_repos` splits.
+fn setting_extra_repos(
+    table: &Option<toml::Value>,
+    env: &HashMap<String, String>,
+) -> Option<String> {
+    let from_toml = table
+        .as_ref()
+        .and_then(|t| t.get("paths"))
+        .and_then(|s| s.get("extra_repos"))
+        .map(|value| match value {
+            toml::Value::Array(items) => items
+                .iter()
+                .map(|item| match item {
+                    toml::Value::String(text) => text.clone(),
+                    toml::Value::Integer(number) => number.to_string(),
+                    toml::Value::Float(number) => number.to_string(),
+                    toml::Value::Boolean(flag) => if *flag { "True" } else { "False" }.to_string(),
+                    other => other.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+            toml::Value::String(text) => text.trim().to_string(),
+            other => other.to_string(),
+        });
+    let raw = match from_toml {
+        Some(value) => value,
+        None => env.get("BELPHEGOR_REPOS")?.trim().to_string(),
+    };
+    if raw.is_empty() { None } else { Some(raw) }
+}
+
+/// `runtime._parse_repos` (`runtime.py:79-89`): comma-separated `name=path`
+/// entries, lowercased names, expanded and resolved paths; later duplicates
+/// replace the path at their first position like Python's `dict`.
+fn parse_extra_repos(raw: &str) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for entry in raw.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((name, path_text)) = entry.split_once('=') else {
+            continue;
+        };
+        let name = name.trim().to_lowercase();
+        if name.is_empty() {
+            continue;
+        }
+        let path = python_resolve_path(path_text.trim());
+        if let Some(existing) = out.iter_mut().find(|(key, _)| *key == name) {
+            existing.1 = path;
+        } else {
+            out.push((name, path));
+        }
+    }
+    out
+}
+
+/// `Path(raw).expanduser().resolve()` for the common cases: canonicalize when
+/// the path exists, else return a lexically normalized absolute path.
+pub(crate) fn python_resolve_path(raw: &str) -> PathBuf {
+    let expanded = expand_home(raw);
+    let candidate = if expanded.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        expanded
+    };
+    if let Ok(path) = std::fs::canonicalize(&candidate) {
+        return path;
+    }
+    let absolute = if candidate.is_absolute() {
+        candidate
+    } else {
+        std::env::current_dir().unwrap_or_default().join(candidate)
+    };
+    lexical_normalize(&absolute)
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(Component::RootDir.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    out
 }
 
 pub fn expand_home(raw: &str) -> PathBuf {
@@ -483,5 +614,81 @@ mod tests {
         }
         let env = HashMap::from([("BELPHEGOR_PRICING_CACHE_TTL".to_string(), "0".to_string())]);
         assert_eq!(Config::resolve(&env, &absent).pricing_cache_ttl, 0);
+    }
+
+    #[test]
+    fn preview_runtime_paths_and_repo_settings_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_file = dir.path().join("config.toml");
+        let one = dir.path().join("one");
+        let two = dir.path().join("two");
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        std::fs::write(
+            &config_file,
+            format!(
+                "[runtime]\nrun_timeout = 120\n\n[board]\njust_do_it_label = \"jdi\"\n\n[paths]\nrepos_root = \"~/repos-here\"\nextra_repos = [\"One={}\", \"two={}\"]\n",
+                one.display(),
+                two.display()
+            ),
+        )
+        .unwrap();
+        let env = HashMap::from([
+            ("BELPHEGOR_RUN_TIMEOUT".to_string(), "9".to_string()),
+            (
+                "BELPHEGOR_REPOS_ROOT".to_string(),
+                "/tmp/from-env".to_string(),
+            ),
+            (
+                "BELPHEGOR_JUST_DO_IT_LABEL".to_string(),
+                "from-env".to_string(),
+            ),
+            ("BELPHEGOR_REPOS".to_string(), "env=/tmp/env".to_string()),
+        ]);
+        let cfg = Config::resolve(&env, &config_file);
+        assert_eq!(cfg.run_timeout, 120);
+        assert_eq!(cfg.just_do_it_label, "jdi");
+        assert!(cfg.repos_root.ends_with("repos-here"));
+        assert!(cfg.repos_root.is_absolute());
+        assert_eq!(
+            cfg.extra_repos,
+            vec![
+                ("one".to_string(), std::fs::canonicalize(&one).unwrap()),
+                ("two".to_string(), std::fs::canonicalize(&two).unwrap()),
+            ]
+        );
+
+        let absent = dir.path().join("absent.toml");
+        let cfg = Config::resolve(&HashMap::new(), &absent);
+        assert_eq!(cfg.run_timeout, 3600);
+        assert_eq!(cfg.just_do_it_label, "just-do-it");
+        assert!(cfg.repos_root.ends_with("workspace/belphegor/repos"));
+        assert!(cfg.repos_root.is_absolute());
+        assert!(cfg.extra_repos.is_empty());
+
+        let env = HashMap::from([
+            ("BELPHEGOR_RUN_TIMEOUT".to_string(), "nope".to_string()),
+            (
+                "BELPHEGOR_REPOS".to_string(),
+                format!(
+                    " A = {} , bad, B={}, a={}",
+                    one.display(),
+                    two.display(),
+                    one.display()
+                ),
+            ),
+        ]);
+        let cfg = Config::resolve(&env, &absent);
+        assert_eq!(cfg.run_timeout, 3600);
+        assert_eq!(
+            cfg.extra_repos,
+            vec![
+                ("a".to_string(), std::fs::canonicalize(&one).unwrap()),
+                ("b".to_string(), std::fs::canonicalize(&two).unwrap()),
+            ]
+        );
+
+        let env = HashMap::from([("BELPHEGOR_RUN_TIMEOUT".to_string(), "-5".to_string())]);
+        assert_eq!(Config::resolve(&env, &absent).run_timeout, -5);
     }
 }

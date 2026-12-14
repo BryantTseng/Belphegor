@@ -4,7 +4,8 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
 `POST /api/kanban/edit`, `POST /api/kanban/delete`, `POST /api/kanban/comments`,
 `POST /api/kanban/move`, `POST /api/kanban/labels`, `POST /api/kanban/links`,
 `POST /api/kanban/attachments`), the attachment download
-(`GET /api/kanban/attachment`).
+(`GET /api/kanban/attachment`), and the editable prompt registry/preview
+(`GET /api/prompts`, `GET /api/prompts/preview`).
 **Python is still the
 default backend**: nothing in `bridge.py`, `install.sh`, the systemd unit, or the
 frontend calls this binary.
@@ -81,6 +82,39 @@ frontend calls this binary.
   divergence), and both routes use the same JSON headers as the other API routes. Query parsing
   matches Python's `parse_qs`: blank values are dropped (`q=&q=gemini` filters on gemini), the
   first non-blank value wins, values are percent-decoded, and `q=&limit=` falls back to defaults.
+- `GET /api/prompts` → `{path, units, cards}` (that key order; `server.py:559-567`,
+  `prompts.py`): `path` is the resolved prompt-store path string, `units` is the 24 embedded
+  registry entries in registry order (`{id, group, title, description, placeholders, default_text,
+  text, is_overridden, structural}`, `system.status` the only structural unit), and `cards` maps
+  per-card ids to their string extras in store-file order. The store (`BELPHEGOR_PROMPTS_FILE` /
+  `[paths] prompts_file`, default `<state_root>/prompt-overrides.json`) is read fresh on every
+  request; a missing, unreadable, corrupt or non-object store falls back to empty overrides/cards
+  with defaults, and a GET never creates the file. Non-string overrides or card extras are
+  ignored, and an override may be the empty string (kept as `text: ""`, `is_overridden: true`).
+  GET-only with a bare `404` for every other method (Python's `POST /api/prompts`,
+  `/api/prompts/reset` and `/api/prompts/card` write routes are not ported), with the same JSON
+  headers as the other API routes. Parity: `python3 tools/parity/prompts_parity.py` (24/24
+  requests across `opencode`, `claude` and `corrupt_store` scenarios; `--python-only` pins the
+  Python fixture alone).
+- `GET /api/prompts/preview?card_id=` → the new-session prompt payload in Python's key order
+  `{system_prompt, task_prompt, card_extra, provider, wrapped_prompt, card_id, card_title, warning}`
+  (`server.py:568-576`, `belphegor/prompt_build.py::preview_prompts`, `prompts.py`): `card_id` is
+  stripped and blank/missing selects a synthetic example (`card_id: "123"`, `card_title:
+  "Example task"`, warning mentioning the synthetic example) without reading the board. A
+  present card loads its session-stripped title/description, labels in board order, pending
+  user comments after the last bot comment, and the card's extra; without an approved plan
+  (`run.started` with `kind: "implement"` in any `<state_root>/runs/<slug>/events.jsonl`) it
+  uses plan-first ordering and plan summary, otherwise implement ordering and the repo summary.
+  The workspace is derived read-only from the board label/repo labels/repos root (worktree,
+  in-place, multi-repo and scratch modes) with the Python fallback warning when derivation
+  fails; provider wrapping matches Python (`opencode` `<bridge_instructions>`, `claude`
+  `[claude --append-system-prompt]` + `[claude -p prompt]` with the Claude `max_turns = 100`
+  limits note, others `system\n\ntask`). Preview errors answer `400 {"error": "<msg>"}` with
+  the same headers, including `invalid task id` and `card <id> not found`; GET-only with a bare
+  `404` for every other method (Python's POST falls through to the unported webhook). Known
+  divergences: a workdir directory name containing glob metacharacters is matched literally
+  rather than as a glob (`shortcut:` in `preview_support.rs`), and uncommon workspace/git IO
+  failures may word their warning differently from Python's exception text.
 - `GET /api/kanban/boards` → `{boards: [{id, name, url, columns, card_count}]}` (`sqlite.py:880-915`).
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
 - `GET /api/kanban/card?card_id=` → `{card, runs, workspace}` (`server.py:613-623`, `sqlite.py:2084-2201`).
@@ -261,7 +295,7 @@ frontend calls this binary.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 79 unit + 91 HTTP contract tests (170)
+cargo test                               # 95 unit + 97 HTTP contract tests (192)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -324,8 +358,9 @@ comment, move, label, link and attachment routes open read-write.
   `/api/kanban/boards`, `/api/kanban/board`, `/api/kanban/card`) are still plain axum `get()`
   handlers, so `HEAD` answers `200` with no body and other methods `405`; aligning those is
   deferred until the webhook lives here. The hand-gated GET routes (`tasks`, `logs`, `settings`,
-  `settings/meta`, `tools`, `models`) return a bare `404` for HEAD/PUT/PATCH/DELETE/OPTIONS, as
-  does `GET /api/kanban/attachment`, so their only gap is that same `POST`-to-webhook difference
+  `settings/meta`, `tools`, `models`, `prompts`, `prompts/preview`) return a bare `404` for
+  HEAD/PUT/PATCH/DELETE/OPTIONS, as does `GET /api/kanban/attachment`, so their only gap is that
+  same `POST`-to-webhook difference
   (`POST` is bare `404` here while Python falls through to the 401 webhook catch-all). The write
   routes (`cards`, `edit`, `delete`, `comments`, `move`, `labels`, `links`, `attachments`) are
   method-gated by hand (`POST` only, bare `404` otherwise), so they can never answer `405`.
@@ -422,3 +457,7 @@ comment, move, label, link and attachment routes open read-write.
   Latin Extended-A (U+00A0–U+017F) only, so a compatibility character outside that range is dropped
   from the plain name instead of expanded; the RFC 5987 `filename*` parameter still carries the
   exact UTF-8 name.
+- **Prompt preview workspace derivation:** a workdir directory name containing glob
+  metacharacters is matched literally instead of as a glob (`preview_support.rs` `shortcut:`
+  comment), and uncommon workspace/git IO failures can word the fallback warning differently
+  from Python's exception text.

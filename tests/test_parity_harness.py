@@ -41,6 +41,7 @@ import check_parity  # noqa: E402
 import check_rust  # noqa: E402
 import console  # noqa: E402
 import overview_parity  # noqa: E402
+import prompts_parity  # noqa: E402
 import route_gates  # noqa: E402
 import settings_parity  # noqa: E402
 import shadow  # noqa: E402
@@ -4643,6 +4644,435 @@ class TestDeleteParityRust(unittest.TestCase):
         self.assertIn("OK attachments_tree_after_delete", result.stdout)
         self.assertIn("OK prompt_store", result.stdout)
         self.assertIn("OK delete_invariants", result.stdout)
+
+
+class TestPromptsMask(unittest.TestCase):
+    """Only ISO timestamps may be masked; paths, ids, versions stay exact."""
+
+    ROOT = "/tmp/belphegor-prompts-parity-abc/opencode"
+
+    def test_only_timestamps_are_masked(self):
+        payload = {
+            "at": "2026-01-01T00:00:00Z",
+            "nested": [
+                "2026-01-01T00:00:00.123456+02:00",
+                "2026-01-01T00:00:00",
+            ],
+            "path": f"{self.ROOT}/state/prompt-overrides.json",
+            "card_id": "1700000000000000006",
+            "version": "1.0.0+build.610.434af87",
+        }
+        self.assertEqual(
+            prompts_parity.normalize(payload),
+            {
+                "at": "<timestamp>",
+                "nested": ["<timestamp>", "2026-01-01T00:00:00"],
+                "path": f"{self.ROOT}/state/prompt-overrides.json",
+                "card_id": "1700000000000000006",
+                "version": "1.0.0+build.610.434af87",
+            },
+        )
+
+    def test_raw_body_masks_timestamps_only(self):
+        raw = (
+            '{"at":"2026-01-01T00:00:00Z",'
+            f'"path":"{self.ROOT}/x","id":"1700000000000000006"}}'
+        )
+        masked = prompts_parity.mask_raw(raw)
+        self.assertEqual(
+            masked,
+            '{"at":"<timestamp>",'
+            f'"path":"{self.ROOT}/x","id":"1700000000000000006"}}',
+        )
+        self.assertEqual(prompts_parity.mask_raw(masked), masked)
+
+    def test_a_changed_value_is_still_a_diff(self):
+        left = prompts_parity.normalize({"warning": "a"})
+        right = prompts_parity.normalize({"warning": "b"})
+        self.assertTrue(check_parity.compare(left, right))
+
+    def test_reordered_keys_and_separators_are_still_diffs(self):
+        left = {"card_id": "1", "warning": "x"}
+        right = {"warning": "x", "card_id": "1"}
+        self.assertEqual(
+            check_parity.compare(
+                prompts_parity.normalize(left), prompts_parity.normalize(right)
+            ),
+            [],
+        )
+        self.assertTrue(
+            check_parity.compare_key_order(
+                check_parity.key_order(left), check_parity.key_order(right)
+            )
+        )
+        self.assertEqual(
+            prompts_parity.diff_bodies('{"a":"1"}', '{"a":"1"}'), []
+        )
+        self.assertTrue(
+            prompts_parity.diff_bodies('{"a":"1"}', '{"a": "1"}')
+        )
+        self.assertTrue(
+            prompts_parity.diff_bodies('{"a":"1","b":"2"}', '{"b":"2","a":"1"}')
+        )
+
+    def test_header_and_status_differences_are_diffs(self):
+        python = {
+            "status": 200,
+            "body": {"a": 1},
+            "raw": '{"a": 1}',
+            "headers": {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "no-store",
+            },
+            "error": None,
+        }
+        rust = {
+            **python,
+            "headers": {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "no-cache",
+            },
+        }
+        self.assertTrue(
+            any("Cache-Control" in line for line in prompts_parity.diff_answers(python, rust))
+        )
+        self.assertTrue(
+            any(
+                "status" in line
+                for line in prompts_parity.diff_answers(
+                    python, {**python, "status": 400}
+                )
+            )
+        )
+
+    def test_timestamps_in_answers_are_masked_but_other_values_stay_exact(self):
+        left = {
+            "status": 200,
+            "body": {"warning": "at 2026-01-01T00:00:00Z"},
+            "raw": '{"warning": "at 2026-01-01T00:00:00Z"}',
+            "headers": {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "no-store",
+            },
+            "error": None,
+        }
+        right = {
+            **left,
+            "body": {"warning": "at 2026-01-01T00:00:01Z"},
+            "raw": '{"warning": "at 2026-01-01T00:00:01Z"}',
+        }
+        self.assertEqual(prompts_parity.diff_answers(left, right), [])
+        changed = {**right, "body": {"warning": "at 2026-01-01T00:00:01Z!"}}
+        changed["raw"] = '{"warning": "at 2026-01-01T00:00:01Z!"}'
+        self.assertTrue(prompts_parity.diff_answers(left, changed))
+
+
+class TestPromptsCases(unittest.TestCase):
+    """The seeded fixture, scenarios and pinned Python statuses/shape."""
+
+    def test_cases_pin_the_eight_requests_and_statuses(self):
+        self.assertEqual(
+            [
+                (case["path"], case["expect"])
+                for case in prompts_parity.request_cases()
+            ],
+            [
+                ("/api/prompts", 200),
+                ("/api/prompts/preview?card_id=1700000000000000006", 200),
+                ("/api/prompts/preview?card_id=1700000000000000008", 200),
+                ("/api/prompts/preview", 200),
+                ("/api/prompts/preview?card_id=", 200),
+                ("/api/prompts/preview?card_id=bad%20id", 400),
+                ("/api/prompts/preview?card_id=1700000000000000999", 400),
+                ("/api/prompts", 200),
+            ],
+        )
+
+    def test_scenarios_pin_provider_and_store_mode(self):
+        self.assertEqual(
+            [
+                (item["name"], item["provider"], item["store"])
+                for item in prompts_parity.scenarios()
+            ],
+            [
+                ("opencode", "opencode", "seeded"),
+                ("claude", "claude", "seeded"),
+                ("corrupt_store", "opencode", "corrupt"),
+            ],
+        )
+        self.assertEqual(prompts_parity.UNIT_COUNT, 24)
+        self.assertEqual(
+            list(prompts_parity.CARD_EXTRAS),
+            [
+                prompts_parity.CARD_SECOND,
+                prompts_parity.CARD_MAIN,
+            ],
+        )
+
+    def test_seed_scenario_builds_one_shared_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp).resolve()
+            config_path, env = prompts_parity.seed_scenario(
+                tree, prompts_parity.scenarios()[0]
+            )
+            self.assertEqual(config_path, tree / "config.toml")
+            config_text = config_path.read_text(encoding="utf-8")
+            self.assertIn('agent_provider = "opencode"', config_text)
+            self.assertIn("run_timeout = 7200", config_text)
+            self.assertEqual(env["BELPHEGOR_CONFIG_FILE"], str(config_path))
+            self.assertEqual(
+                env["BELPHEGOR_PROMPTS_FILE"],
+                str(tree / "state" / "prompt-overrides.json"),
+            )
+            self.assertEqual(env["BELPHEGOR_BOARD_DB"], str(tree / "board.sqlite3"))
+            self.assertEqual(env["BELPHEGOR_STATE_ROOT"], str(tree / "state"))
+            self.assertEqual(env["BELPHEGOR_TASKS_ROOT"], str(tree / "tasks"))
+            self.assertEqual(env["BELPHEGOR_REPOS_ROOT"], str(tree / "repos"))
+
+            store = json.loads(
+                (tree / "state" / "prompt-overrides.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                store,
+                {
+                    "version": 1,
+                    "overrides": {"system.identity": prompts_parity.OVERRIDE_TEXT},
+                    "cards": prompts_parity.CARD_EXTRAS,
+                },
+            )
+            self.assertEqual(
+                list(store["cards"]),
+                [prompts_parity.CARD_SECOND, prompts_parity.CARD_MAIN],
+            )
+            self.assertIn(
+                "{{task_id}}", store["overrides"]["system.identity"]
+            )
+            self.assertEqual(store["overrides"]["system.identity"], prompts_parity.OVERRIDE_TEXT)
+
+            slug = prompts_parity.run_events._slug(
+                prompts_parity.CARD_APPROVED, "task"
+            )
+            events_path = (
+                tree / "state" / "runs" / slug / "ses_parity" / "events.jsonl"
+            )
+            events = [
+                json.loads(line)
+                for line in events_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual(events[0]["type"], "run.started")
+            self.assertEqual(events[0]["kind"], "implement")
+            self.assertTrue((tree / "repos" / "parity" / ".git").exists())
+
+            conn = sqlite3.connect(str(tree / "board.sqlite3"))
+            conn.row_factory = sqlite3.Row
+            try:
+                labels = {
+                    row["title"]
+                    for row in conn.execute(
+                        "SELECT l.title FROM labels l JOIN card_labels cl "
+                        "ON cl.label_id = l.id WHERE cl.card_id = ?",
+                        (prompts_parity.CARD_MAIN,),
+                    )
+                }
+                comments = [
+                    row["body_text"]
+                    for row in conn.execute(
+                        "SELECT body_text FROM comments WHERE card_id = ? "
+                        "ORDER BY created_at, seq",
+                        (prompts_parity.CARD_MAIN,),
+                    )
+                ]
+            finally:
+                conn.close()
+            self.assertTrue(
+                {
+                    "bug",
+                    "access:gh",
+                    "direct",
+                    "worktree",
+                    "scratch",
+                }.issubset(labels),
+                labels,
+            )
+            self.assertEqual(
+                comments,
+                ["a human note", "a bot note", prompts_parity.PENDING_COMMENT],
+            )
+
+    def test_corrupt_store_seeds_invalid_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp).resolve()
+            prompts_parity.seed_scenario(tree, prompts_parity.scenarios()[2])
+            self.assertEqual(
+                (tree / "state" / "prompt-overrides.json").read_text(encoding="utf-8"),
+                prompts_parity.CORRUPT_STORE_TEXT,
+            )
+
+    def test_python_server_answers_every_pinned_case_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp).resolve() / "opencode"
+            config_path, env = prompts_parity.seed_scenario(
+                tree, prompts_parity.scenarios()[0]
+            )
+            with prompts_parity.PythonServer(tree, config_path, env) as server:
+                for case in prompts_parity.request_cases():
+                    with self.subTest(path=case["path"]):
+                        result = prompts_parity.request(server.base_url, case["path"])
+                        self.assertEqual(
+                            prompts_parity.diff_reference(case, result, "opencode"),
+                            [],
+                        )
+                        self.assertIn(
+                            "application/json",
+                            result["headers"]["Content-Type"].lower(),
+                        )
+                        self.assertEqual(
+                            result["headers"]["Cache-Control"].lower(), "no-store"
+                        )
+                prompts = prompts_parity.request(
+                    server.base_url, prompts_parity.PROMPTS_PATH
+                )
+                self.assertEqual(
+                    list(prompts["body"]), prompts_parity.PROMPTS_KEYS
+                )
+                self.assertEqual(len(prompts["body"]["units"]), 24)
+                synthetic = prompts_parity.request(
+                    server.base_url, prompts_parity.PREVIEW_PATH
+                )
+                self.assertEqual(
+                    list(synthetic["body"]), prompts_parity.PREVIEW_KEYS
+                )
+                self.assertIn("Synthetic example task", synthetic["body"]["warning"])
+
+
+class TestPromptsCompare(unittest.TestCase):
+    """A stub pair proves OK and DIFF without cargo or belphegord."""
+
+    CASES = [
+        {"path": "/api/prompts", "expect": 200},
+        {"path": "/api/prompts/preview", "expect": 200},
+    ]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tree = Path(self.tmp.name).resolve()
+
+    def _server(self, payloads: dict[str, bytes]) -> str:
+        handler = type("Stub", (_StubServer,), {"payloads": payloads})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def _payloads(self, stamp: str, card_title: str = "Example task"):
+        store = str(self.tree / "state" / "prompt-overrides.json")
+        units = prompts.list_units(
+            env={"BELPHEGOR_PROMPTS_FILE": str(self.tree / "missing.json")}
+        )
+        prompts_body = json.dumps(
+            {"path": store, "units": units, "cards": {}}
+        ).encode("utf-8")
+        system_prompt = "SYSTEM"
+        task_prompt = "# Example task\n\nExample description"
+        preview_body = json.dumps(
+            {
+                "system_prompt": system_prompt,
+                "task_prompt": task_prompt,
+                "card_extra": "",
+                "provider": "opencode",
+                "wrapped_prompt": (
+                    f"<bridge_instructions>\n{system_prompt}\n</bridge_instructions>\n\n"
+                    f"{task_prompt}"
+                ),
+                "card_id": "123",
+                "card_title": card_title,
+                "warning": (
+                    f"Synthetic example task: new-session prompt at {stamp}"
+                ),
+            }
+        ).encode("utf-8")
+        return {
+            "/api/prompts": prompts_body,
+            "/api/prompts/preview": preview_body,
+        }
+
+    def _run(self, python_payloads, rust_payloads):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = prompts_parity.run_compare(
+                self._server(python_payloads),
+                self._server(rust_payloads),
+                self.CASES,
+                "corrupt_store",
+            )
+        self.output = output.getvalue()
+        return result
+
+    def test_identical_answers_with_different_timestamps_are_ok(self):
+        self.assertEqual(
+            self._run(
+                self._payloads("2026-01-01T00:00:00Z"),
+                self._payloads("2026-01-01T00:00:01Z"),
+            ),
+            (2, 2),
+        )
+        self.assertIn("OK /api/prompts", self.output)
+        self.assertIn("OK /api/prompts/preview", self.output)
+
+    def test_a_changed_value_is_a_diff(self):
+        self.assertEqual(
+            self._run(
+                self._payloads("2026-01-01T00:00:00Z"),
+                self._payloads("2026-01-01T00:00:00Z", card_title="Mutated"),
+            ),
+            (1, 2),
+        )
+        self.assertIn("DIFF /api/prompts/preview", self.output)
+
+
+class TestPromptsPythonOnly(unittest.TestCase):
+    """`--python-only` proves the fixture and mask without belphegord."""
+
+    def test_python_only_run_pins_every_case(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "parity" / "prompts_parity.py"),
+                "--python-only",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK /api/prompts/preview", result.stdout)
+        self.assertIn(
+            "OK /api/prompts/preview?card_id=1700000000000000006",
+            result.stdout,
+        )
+        self.assertIn("24/24 requests OK (python-only)", result.stdout)
+
+
+@unittest.skipUnless(
+    os.environ.get("BELPHEGOR_RUST_PARITY") == "1",
+    "set BELPHEGOR_RUST_PARITY=1 to build belphegord and compare the prompts endpoints",
+)
+class TestPromptsParityRust(unittest.TestCase):
+    def test_belphegord_matches_the_python_prompts(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "parity" / "prompts_parity.py"),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK /api/prompts", result.stdout)
 
 
 if __name__ == "__main__":
