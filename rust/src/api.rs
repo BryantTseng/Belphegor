@@ -412,8 +412,10 @@ async fn health(State(state): State<AppState>) -> JsonBody<Health> {
 /// port walks every request and accepts the parameter without reading it.
 async fn tasks(State(state): State<AppState>, method: Method) -> Response {
     if method != Method::GET {
-        // Python's route table only lists GET; `do_HEAD` and friends answer the
-        // bare 404 (`server.py:455-466`).
+        // Python's route table only lists GET, so `do_HEAD` and friends answer
+        // the bare 404 (`server.py:455-466`); Python's POST instead falls
+        // through to the webhook catch-all, which is not ported, so this port
+        // answers the same bare 404 there.
         return StatusCode::NOT_FOUND.into_response();
     }
     let root = state.config.tasks_root.clone();
@@ -431,6 +433,8 @@ async fn logs(
     RawQuery(query): RawQuery,
 ) -> Response {
     if method != Method::GET {
+        // Same as `/api/tasks`: bare 404 for every non-GET, while Python's POST
+        // falls through to the unported webhook (`server.py:455-466`).
         return StatusCode::NOT_FOUND.into_response();
     }
     let raw = query.as_deref().unwrap_or("");

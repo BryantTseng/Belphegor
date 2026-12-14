@@ -4352,6 +4352,55 @@ async fn logs_tail_refuses_a_symlink_out_of_the_logs_dir() {
     assert_eq!(body["error"], "Invalid log path");
 }
 
+/// A dangling symlink resolves to its missing target, which Python's
+/// `Path.resolve()` also follows: outside the logs dir it is the same 400.
+#[cfg(unix)]
+#[tokio::test]
+async fn logs_tail_refuses_a_dangling_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let state = dir.path().join("state");
+    let logs = state.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("missing.jsonl"), logs.join("dl.jsonl")).unwrap();
+
+    let app = app_for_ui(&db, &dir.path().join("tasks"), &state);
+    let (status, body) = get_json(&app, "/api/logs?id=dl").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "Invalid log path");
+}
+
+/// `p.is_file()` follows symlinks (`logs.py:19`): a linked `*.jsonl` inside the
+/// logs dir is listed (target's size) and readable, and the outside link is
+/// listed too even though reading it is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn logs_list_and_read_follow_symlinked_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let state = dir.path().join("state");
+    let logs = state.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    write_with_mtime(&logs.join("ses_alpha.jsonl"), b"a\nb\nc\n", 10);
+    std::os::unix::fs::symlink("ses_alpha.jsonl", logs.join("link.jsonl")).unwrap();
+
+    let app = app_for_ui(&db, &dir.path().join("tasks"), &state);
+    let (status, body) = get_json(&app, "/api/logs").await;
+    assert_eq!(status, StatusCode::OK);
+    let recent = body["recent_logs"].as_array().unwrap();
+    let link = recent
+        .iter()
+        .find(|log| log["session_id"] == "link")
+        .expect("a symlinked log is listed");
+    assert_eq!(link["size_bytes"], 6, "the target's size, not the link's");
+    assert_eq!(link["mtime"], 10);
+
+    let (status, body) = get_json(&app, "/api/logs?id=link").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["session_id"], "link");
+    assert_eq!(body["lines"], serde_json::json!(["a", "b", "c"]));
+}
+
 /// Both routes are `GET`-only JSON with `_send_json`'s headers; a missing tree is
 /// an empty result, not an error.
 #[tokio::test]
@@ -4375,18 +4424,19 @@ async fn tasks_and_logs_are_get_only_json_with_python_headers() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, serde_json::json!({"recent_logs": []}));
 
-    // Python answers a bare 404 for every non-GET method (`server.py:455-466`).
-    for method in [
-        Method::POST,
-        Method::PUT,
-        Method::PATCH,
-        Method::DELETE,
-        Method::HEAD,
-    ] {
+    // HEAD/PUT/PATCH/DELETE get a bare 404 here, as Python answers them
+    // (`server.py:455-466`); POST does too, but Python's POST falls through to
+    // the webhook catch-all instead, which this port does not have.
+    for method in [Method::PUT, Method::PATCH, Method::DELETE, Method::HEAD] {
         for uri in ["/api/tasks", "/api/logs"] {
             let (status, _, body) = send(&app, method.clone(), uri).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
             assert!(body.is_empty(), "{method} {uri}");
         }
+    }
+    for uri in ["/api/tasks", "/api/logs"] {
+        let (status, _, body) = send(&app, Method::POST, uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "POST {uri}");
+        assert!(body.is_empty(), "POST {uri}");
     }
 }

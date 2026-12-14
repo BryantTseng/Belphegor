@@ -20,13 +20,17 @@ frontend calls this binary.
 - `GET /api/logs` → `{recent_logs: [{session_id, size_bytes, mtime}]}`, or with `?id=` a single
   `{session_id, total_lines, lines}` (`server.py:576-590`, `ui_backend/logs.py:12-61`). The list
   is every `*.jsonl` file under `<paths.state_root>/logs` (`BELPHEGOR_STATE_ROOT`, default
-  `~/.local/share/belphegor`), newest mtime first, at most 30; a missing directory is `[]`. `id`
+  `~/.local/share/belphegor`), newest mtime first, at most 30; a missing directory is `[]` and a
+  symlinked `*.jsonl` counts as the file it points at. `id`
   must match `^[A-Za-z0-9_.-]+$` (else `400 {"error": "Invalid session_id"}`), is stripped, and may
-  not resolve outside the logs dir through a symlink (`400 {"error": "Invalid log path"}`); a
+  not resolve outside the logs dir through a symlink — including a dangling one, whose target
+  cannot be proven inside (`400 {"error": "Invalid log path"}`); a
   missing log is `404 {"error": "Log not found: <id>"}`. The tail is the last
   `max(1, min(1000, tail))` lines (default 200, an unparseable `tail` also 200) split like
-  `str.splitlines()`, with invalid UTF-8 replaced. Both routes are GET-only (bare `404` otherwise)
-  and answer `application/json; charset=utf-8` + `Cache-Control: no-store`.
+  `str.splitlines()`, with invalid UTF-8 replaced. Both routes are GET-only here (bare `404` for
+  every other method); the same is true of Python for HEAD/PUT/PATCH/DELETE/OPTIONS, while its
+  POST falls through to the webhook catch-all, which is not ported. Both answer
+  `application/json; charset=utf-8` + `Cache-Control: no-store`.
 - `GET /api/kanban/boards` → `{boards: [{id, name, url, columns, card_count}]}` (`sqlite.py:880-915`).
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
 - `GET /api/kanban/card?card_id=` → `{card, runs, workspace}` (`server.py:613-623`, `sqlite.py:2084-2201`).
@@ -231,7 +235,9 @@ move, label, link and attachment routes open read-write.
   `server.py:1314-1322`). The ported non-API routes (`/`, `/ui`, `/board*`, `/static/*`, the icon
   aliases and the seven console pages) return that bare `404` for every non-GET method and `404` for
   `POST` (the webhook is not ported). The four read JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
-  body and other methods `405`; aligning those is deferred until the webhook lives here. The write
+  body and other methods `405`; aligning those is deferred until the webhook lives here. The
+  filesystem routes (`tasks`, `logs`) are GET-only by hand (bare `404` otherwise), so their only
+  gap is that same `POST`-to-webhook difference. The write
   routes (`cards`, `edit`, `comments`, `move`, `labels`, `links`, `attachments`) are method-gated by hand (`POST` only, bare `404` otherwise),
   so they can never answer `405`.
 - **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's

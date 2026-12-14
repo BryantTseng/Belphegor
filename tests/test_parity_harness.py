@@ -3251,23 +3251,50 @@ class TestOverviewFixture(unittest.TestCase):
             [("empty-dir", 0), ("repo-task-a-wip", 12), ("task-b", 3)],
         )
 
-    def test_logs_tree_lists_three_sessions_newest_first(self):
+    def test_logs_tree_lists_the_three_sessions_and_the_linked_logs(self):
         entries = ui_logs.list_recent_logs(self.logs)
+        ids = [entry["session_id"] for entry in entries]
+        self.assertEqual(ids[:2], ["ses_gamma", "ses_beta"])
+        # The escape link carries its target's (older) stamp; `ses_alpha` and the
+        # inside link share one, so only the stable readdir order decides between
+        # them, and `dl` dangles so it is never listed. Each linked log reports
+        # the file it points at, never the link.
+        self.assertEqual(ids[-1], "escape")
         self.assertEqual(
-            [entry["session_id"] for entry in entries],
-            ["ses_gamma", "ses_beta", "ses_alpha"],
+            {entry["session_id"]: entry["size_bytes"] for entry in entries},
+            {
+                "ses_gamma": (self.logs / "ses_gamma.jsonl").stat().st_size,
+                "ses_beta": (self.logs / "ses_beta.jsonl").stat().st_size,
+                "ses_alpha": (self.logs / "ses_alpha.jsonl").stat().st_size,
+                "link": (self.logs / "ses_alpha.jsonl").stat().st_size,
+                "escape": (self.tree / "outside.jsonl").stat().st_size,
+            },
         )
-        for entry in entries:
-            path = self.logs / f"{entry['session_id']}.jsonl"
-            self.assertEqual(entry["size_bytes"], path.stat().st_size)
 
     def test_the_ignored_suffix_and_nested_dir_are_not_sessions(self):
         self.assertTrue((self.logs / "notes.txt").is_file())
         self.assertTrue((self.logs / "nested" / "ses_nested.jsonl").is_file())
         self.assertEqual(
             {entry["session_id"] for entry in ui_logs.list_recent_logs(self.logs)},
-            {"ses_alpha", "ses_beta", "ses_gamma"},
+            {"ses_alpha", "ses_beta", "ses_gamma", "link", "escape"},
         )
+
+    def test_the_links_prove_following_listing_and_the_escape_refusal(self):
+        # The escape link points at a real file outside the logs dir: it is
+        # listed (`p.is_file()` follows) but reading it is the invalid path.
+        listed = {
+            entry["session_id"]: entry["size_bytes"]
+            for entry in ui_logs.list_recent_logs(self.logs)
+        }
+        self.assertEqual(listed["escape"], (self.tree / "outside.jsonl").stat().st_size)
+        for name in ("escape", "dl"):
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError) as caught:
+                    ui_logs.read_log_tail(self.logs, name)
+                self.assertEqual(str(caught.exception), "Invalid log path")
+        inside = ui_logs.read_log_tail(self.logs, "link")
+        self.assertEqual(inside["session_id"], "link")
+        self.assertEqual(inside["total_lines"], 3)
 
     def test_the_long_log_pins_both_tail_clamps(self):
         self.assertEqual(overview_parity.LONG_LOG_LINES, 1205)
@@ -3280,7 +3307,7 @@ class TestOverviewFixture(unittest.TestCase):
 
 
 class TestOverviewCases(unittest.TestCase):
-    def test_the_ten_requests_and_their_python_statuses(self):
+    def test_the_fifteen_requests_and_their_python_statuses(self):
         self.assertEqual(
             [
                 (case["path"], case["expect"])
@@ -3294,6 +3321,11 @@ class TestOverviewCases(unittest.TestCase):
                 ("/api/logs?id=ses_gamma&tail=2", 200),
                 ("/api/logs?id=ses_alpha&tail=0", 200),
                 ("/api/logs?id=ses_gamma&tail=99999", 200),
+                ("/api/logs?id=ses_gamma", 200),
+                ("/api/logs?id=ses_gamma&tail=nope", 200),
+                ("/api/logs?id=link", 200),
+                ("/api/logs?id=escape", 400),
+                ("/api/logs?id=dl", 400),
                 ("/api/logs?id=missing", 404),
                 ("/api/logs?id=../etc/passwd", 400),
                 ("/api/logs?id=bad/name", 400),
@@ -3391,7 +3423,7 @@ class TestOverviewPythonOnly(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OK /api/tasks?force=1", result.stdout)
-        self.assertIn("10/10 requests OK (python-only)", result.stdout)
+        self.assertIn("15/15 requests OK (python-only)", result.stdout)
 
 
 @unittest.skipUnless(

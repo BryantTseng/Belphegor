@@ -2,11 +2,13 @@
 """Prove ``/api/tasks`` and ``/api/logs`` answer alike on Python and Rust.
 
 Seeds one temp tree both backends read — ``state/logs/`` (three ``.jsonl``
-logs of different sizes, an ignored ``.txt``, an ignored nested dir) and
-``tasks/`` (nested dirs/files, a symlinked dir, a symlinked file, an empty dir,
-a plain file at the root) — starts the real Python handler in-process over it
-(``runtime.STATE_ROOT``/``LOGS_DIR``/``TASKS_ROOT``) and ``belphegord`` with
-``BELPHEGOR_STATE_ROOT``/``BELPHEGOR_TASKS_ROOT``, then sends the same ten
+logs of different sizes, an ignored ``.txt``, an ignored nested dir, one link to
+a log inside the dir, one link out of it, one dangling link, plus the file the
+escape link targets) and ``tasks/`` (nested dirs/files, a symlinked dir, a
+symlinked file, an empty dir, a plain file at the root) — starts the real Python
+handler in-process over it (``runtime.STATE_ROOT``/``LOGS_DIR``/``TASKS_ROOT``)
+and ``belphegord`` with
+``BELPHEGOR_STATE_ROOT``/``BELPHEGOR_TASKS_ROOT``, then sends the same fifteen
 requests to both. Status and the masked JSON body are diffed; only the seeded
 roots, ``mtime`` values and stray absolute paths are masked, while sizes,
 counts, names, line contents and ordering must match exactly.
@@ -126,6 +128,13 @@ def build_tree(root: Path) -> None:
     # Neither is a session log: one other suffix, one nested dir.
     _write(logs / "notes.txt", "not a log\n", LOG_EPOCH + 30)
     _write(logs / "nested" / "ses_nested.jsonl", '{"i": -1}\n', LOG_EPOCH + 40)
+    # `p.is_file()` follows links, so the inside link is listed and readable as
+    # `link` (its target's size/mtime), while reading `escape`/`dl` is refused:
+    # one leads out of the logs dir, the other dangles at a target outside it.
+    _write(root / "outside.jsonl", '{"i": 99}\n', LOG_EPOCH - 10)
+    (logs / "link.jsonl").symlink_to(logs / f"{KNOWN_LOG}.jsonl")
+    (logs / "escape.jsonl").symlink_to(root / "outside.jsonl")
+    (logs / "dl.jsonl").symlink_to(root / "missing.jsonl")
 
     tasks = root / "tasks"
     nested = tasks / "repo-task-a-wip"
@@ -144,7 +153,7 @@ def build_tree(root: Path) -> None:
 
 
 def request_cases() -> list[dict]:
-    """The ten requests; ``expect`` is the Python status each must answer."""
+    """The fifteen requests; ``expect`` is the Python status each must answer."""
     return [
         {"path": TASKS_PATH, "expect": 200},
         {"path": TASKS_PATH + "?force=1", "expect": 200},
@@ -153,6 +162,14 @@ def request_cases() -> list[dict]:
         {"path": f"{LOGS_PATH}?id={LONG_LOG}&tail=2", "expect": 200},
         {"path": f"{LOGS_PATH}?id={KNOWN_LOG}&tail=0", "expect": 200},  # clamps to 1
         {"path": f"{LOGS_PATH}?id={LONG_LOG}&tail=99999", "expect": 200},  # clamps to 1000
+        # No tail at all and a non-numeric one both fall back to 200 lines.
+        {"path": f"{LOGS_PATH}?id={LONG_LOG}", "expect": 200},
+        {"path": f"{LOGS_PATH}?id={LONG_LOG}&tail=nope", "expect": 200},
+        # A link inside the logs dir is a readable log; the escape and the
+        # dangling link both resolve outside it.
+        {"path": f"{LOGS_PATH}?id=link", "expect": 200},
+        {"path": f"{LOGS_PATH}?id=escape", "expect": 400},
+        {"path": f"{LOGS_PATH}?id=dl", "expect": 400},
         {"path": f"{LOGS_PATH}?id=missing", "expect": 404},
         {"path": f"{LOGS_PATH}?id=../etc/passwd", "expect": 400},
         {"path": f"{LOGS_PATH}?id=bad/name", "expect": 400},

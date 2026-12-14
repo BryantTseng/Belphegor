@@ -201,8 +201,10 @@ pub fn list_recent_logs(logs_dir: &Path, limit: usize) -> Vec<RecentLog> {
     };
     let mut found: Vec<(SystemTime, RecentLog)> = Vec::new();
     for entry in entries.flatten() {
-        // `p.is_file()` follows symlinks (`logs.py:19`).
-        let Ok(meta) = entry.metadata() else {
+        // `p.is_file()`/`p.stat()` follow symlinks (`logs.py:19-21`), so a linked
+        // log is listed with its target's size and mtime: `fs::metadata`, not
+        // `DirEntry::metadata` (which is `lstat`).
+        let Ok(meta) = std::fs::metadata(entry.path()) else {
             continue;
         };
         if !meta.is_file() {
@@ -246,7 +248,20 @@ pub fn read_log_tail(logs_dir: &Path, session_id: &str, tail: i64) -> Result<Log
         return Err(LogError::Invalid("Invalid session_id".to_string()));
     }
     let root = PathBuf::from(resolved_display(logs_dir));
-    let path = PathBuf::from(resolved_display(&logs_dir.join(format!("{sid}.jsonl"))));
+    let raw = logs_dir.join(format!("{sid}.jsonl"));
+    let path = match std::fs::canonicalize(&raw) {
+        Ok(resolved) => resolved,
+        // Python's `resolve()` follows a dangling symlink to its missing target,
+        // so an unresolvable link is not provably inside: refuse it (fails closed).
+        Err(_)
+            if std::fs::symlink_metadata(&raw)
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(false) =>
+        {
+            return Err(LogError::Invalid("Invalid log path".to_string()));
+        }
+        Err(_) => PathBuf::from(resolved_display(&raw)),
+    };
     // `root not in path.parents` (`logs.py:50`): a symlink may not lead out.
     if path == root || !path.starts_with(&root) {
         return Err(LogError::Invalid("Invalid log path".to_string()));
