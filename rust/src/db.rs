@@ -1500,6 +1500,108 @@ fn delete_label_row(conn: &Connection, label_id: &str, trigger_label: &str) -> R
     Ok(())
 }
 
+/// `BuiltinBoard.delete_card` (`sqlite.py:1063-1090`) inside `_write`'s
+/// `BEGIN IMMEDIATE` / `COMMIT`: collect non-empty attachment paths before the
+/// cascading row delete, commit, then unlink files only if a card row went.
+pub fn delete_card(
+    conn: &Connection,
+    card_id: &str,
+    attachments_dir: &Path,
+) -> Result<bool, DbError> {
+    let tid = py_strip(card_id);
+    if tid.is_empty() {
+        return Err(DbError::Value("invalid card id".to_string()));
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let result = (|| -> Result<(bool, Vec<String>), DbError> {
+        let mut stmt = conn.prepare(
+            "SELECT storage_path FROM attachments \
+             WHERE card_id = ?1 AND storage_path != ''",
+        )?;
+        let paths = stmt
+            .query_map([tid], |row| row.get::<_, Option<String>>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|path| path.unwrap_or_default())
+            .collect::<Vec<_>>();
+        drop(stmt);
+        let deleted = conn.execute("DELETE FROM cards WHERE id = ?1", [tid])? > 0;
+        Ok((deleted, paths))
+    })();
+    match result {
+        Ok((deleted, paths)) => {
+            conn.execute_batch("COMMIT")?;
+            if !deleted {
+                return Ok(false);
+            }
+            for storage_path in paths {
+                unlink_attachment_file(&storage_path, attachments_dir);
+            }
+            Ok(true)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(err)
+        }
+    }
+}
+
+/// `_attachment_path` + `_unlink_attachment_file` (`sqlite.py:1631-1667`):
+/// resolve against the store, refuse empty/base/outside paths (including
+/// symlink escapes), ignore a missing file, then rmdir the prefix dir best
+/// effort. Never fails the delete.
+fn unlink_attachment_file(storage_path: &str, attachments_dir: &Path) {
+    let raw = py_strip(storage_path);
+    if raw.is_empty() {
+        return;
+    }
+    let Ok(base) = std::fs::canonicalize(attachments_dir) else {
+        tracing::warn!(
+            path = %attachments_dir.display(),
+            "attachment cleanup: could not resolve attachments directory"
+        );
+        return;
+    };
+    let raw_path = PathBuf::from(raw);
+    let joined = if raw_path.is_absolute() {
+        raw_path
+    } else {
+        attachments_dir.join(raw_path)
+    };
+    let path = match std::fs::canonicalize(&joined) {
+        Ok(path) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => {
+            tracing::warn!(
+                path = %joined.display(),
+                %err,
+                "attachment cleanup: could not resolve path"
+            );
+            return;
+        }
+    };
+    if path == base || !path.starts_with(&base) {
+        tracing::warn!(
+            base = %base.display(),
+            path = %path.display(),
+            "attachment cleanup: refusing path outside attachments store"
+        );
+        return;
+    }
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => {
+            tracing::warn!(path = %path.display(), %err, "attachment cleanup: could not remove file");
+            return;
+        }
+    }
+    if let Some(parent) = path.parent() {
+        // Per-attachment prefix dirs hold siblings; rmdir is a no-op unless empty.
+        let _ = std::fs::remove_dir(parent);
+    }
+}
+
 /// The provider's `label` row (`sqlite.py:1338-1349`) as the API returns it.
 fn label_row(conn: &Connection, label_id: &str) -> Result<Label, DbError> {
     conn.query_row(
@@ -2678,5 +2780,203 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    fn delete_schema() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE boards (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, position REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE lists (
+                id TEXT PRIMARY KEY, board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'active',
+                position REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE cards (
+                id TEXT PRIMARY KEY,
+                board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+                list_id TEXT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+                title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                position REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE labels (
+                id TEXT PRIMARY KEY,
+                board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+                title TEXT NOT NULL, color TEXT NOT NULL DEFAULT '',
+                position REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE card_labels (
+                card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+                label_id TEXT NOT NULL REFERENCES labels(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL, PRIMARY KEY (card_id, label_id)
+             );
+             CREATE TABLE comments (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+                body_text TEXT NOT NULL DEFAULT '', body_raw TEXT NOT NULL DEFAULT '',
+                author_kind TEXT NOT NULL DEFAULT 'bot', author_username TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE checklists (
+                id TEXT PRIMARY KEY,
+                card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, position REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE checklist_items (
+                id TEXT PRIMARY KEY,
+                checklist_id TEXT NOT NULL REFERENCES checklists(id) ON DELETE CASCADE,
+                text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+                position REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE attachments (
+                id TEXT PRIMARY KEY,
+                card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+                name TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'file',
+                url TEXT NOT NULL DEFAULT '', mime_type TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0, storage_path TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+             );
+             CREATE TABLE card_links (
+                blocker_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+                blocked_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL, PRIMARY KEY (blocker_id, blocked_id)
+             );
+             INSERT INTO boards VALUES ('b1', 'General', 0, 'now', 'now');
+             INSERT INTO lists VALUES ('l1', 'b1', 'To-Do', 'active', 0, 'now', 'now');
+             INSERT INTO cards VALUES ('c1', 'b1', 'l1', 'one', '', 0, 'now', 'now');
+             INSERT INTO cards VALUES ('c2', 'b1', 'l1', 'two', '', 1, 'now', 'now');
+             INSERT INTO labels VALUES ('lab1', 'b1', 'x', '', 0, 'now', 'now');
+             INSERT INTO card_labels VALUES ('c1', 'lab1', 'now'), ('c2', 'lab1', 'now');
+             INSERT INTO comments (id, card_id, created_at, updated_at) VALUES ('m1', 'c1', 'now', 'now');
+             INSERT INTO comments (id, card_id, created_at, updated_at) VALUES ('m2', 'c2', 'now', 'now');
+             INSERT INTO checklists VALUES ('cl1', 'c1', 'list', 0, 'now', 'now');
+             INSERT INTO checklist_items VALUES ('ci1', 'cl1', 'item', 0, 0, 'now', 'now');
+             INSERT INTO attachments (id, card_id, storage_path, created_at)
+                VALUES ('a1', 'c1', 'ab/one', 'now'), ('a2', 'c2', 'cd/two', 'now');
+             INSERT INTO card_links VALUES ('c1', 'c2', 'now');",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn delete_card_cascades_and_unlinks_after_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let attachments = dir.path().join("attachments");
+        std::fs::create_dir_all(attachments.join("ab")).unwrap();
+        std::fs::create_dir_all(attachments.join("cd")).unwrap();
+        let one = attachments.join("ab/one");
+        let two = attachments.join("cd/two");
+        std::fs::write(&one, b"one").unwrap();
+        std::fs::write(&two, b"two").unwrap();
+        let conn = delete_schema();
+
+        assert!(delete_card(&conn, " c1 ", &attachments).unwrap());
+        assert!(!one.exists());
+        assert!(!attachments.join("ab").exists());
+        assert!(two.exists(), "another card's attachment stays");
+        let count = |table: &str, clause: &str| -> i64 {
+            conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE {clause}"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(count("cards", "id = 'c1'"), 0);
+        assert_eq!(count("cards", "id = 'c2'"), 1);
+        assert_eq!(count("card_labels", "card_id = 'c1'"), 0);
+        assert_eq!(count("card_labels", "card_id = 'c2'"), 1);
+        assert_eq!(count("comments", "card_id = 'c1'"), 0);
+        assert_eq!(count("comments", "card_id = 'c2'"), 1);
+        assert_eq!(count("checklists", "card_id = 'c1'"), 0);
+        assert_eq!(count("checklist_items", "checklist_id = 'cl1'"), 0);
+        assert_eq!(count("attachments", "card_id = 'c1'"), 0);
+        assert_eq!(count("attachments", "card_id = 'c2'"), 1);
+        assert_eq!(
+            count("card_links", "blocker_id = 'c1' OR blocked_id = 'c1'"),
+            0
+        );
+    }
+
+    #[test]
+    fn delete_card_missing_returns_false_without_touching_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let attachments = dir.path().join("attachments");
+        std::fs::create_dir_all(&attachments).unwrap();
+        let file = attachments.join("keep");
+        std::fs::write(&file, b"keep").unwrap();
+        let conn = delete_schema();
+        assert!(!delete_card(&conn, "missing", &attachments).unwrap());
+        assert!(file.exists());
+        assert!(matches!(
+            delete_card(&conn, "   ", &attachments),
+            Err(DbError::Value(message)) if message == "invalid card id"
+        ));
+        assert!(
+            conn.execute("DELETE FROM cards WHERE id = 'nope'", [])
+                .unwrap()
+                == 0
+        );
+    }
+
+    #[test]
+    fn unlink_attachment_file_refuses_outside_and_cleans_prefix_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let attachments = dir.path().join("attachments");
+        std::fs::create_dir_all(attachments.join("ab")).unwrap();
+        std::fs::write(attachments.join("ab/one"), b"one").unwrap();
+        // Relative storage path removes the file and its now-empty prefix dir.
+        unlink_attachment_file("ab/one", &attachments);
+        assert!(!attachments.join("ab/one").exists());
+        assert!(!attachments.join("ab").exists());
+
+        // Absolute path inside the store is allowed.
+        std::fs::create_dir_all(attachments.join("cd")).unwrap();
+        let inside = attachments.join("cd/two");
+        std::fs::write(&inside, b"two").unwrap();
+        unlink_attachment_file(&inside.to_string_lossy(), &attachments);
+        assert!(!inside.exists());
+        assert!(!attachments.join("cd").exists());
+
+        // Missing file and empty/non-empty prefix dir are harmless no-ops.
+        std::fs::create_dir_all(attachments.join("ef")).unwrap();
+        std::fs::write(attachments.join("ef/sibling"), b"s").unwrap();
+        unlink_attachment_file("ef/missing", &attachments);
+        assert!(attachments.join("ef/sibling").exists());
+        unlink_attachment_file("", &attachments);
+        unlink_attachment_file("   ", &attachments);
+
+        // Base itself is never removed.
+        unlink_attachment_file(".", &attachments);
+        unlink_attachment_file(&attachments.to_string_lossy(), &attachments);
+        assert!(attachments.is_dir());
+
+        // Outside paths, relative and absolute, stay untouched.
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, b"outside").unwrap();
+        unlink_attachment_file("../outside.txt", &attachments);
+        unlink_attachment_file(&outside.to_string_lossy(), &attachments);
+        assert!(outside.exists());
+
+        // A symlink pointing outside resolves outside and is refused.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = attachments.join("escape");
+            symlink(&outside, &link).unwrap();
+            unlink_attachment_file("escape", &attachments);
+            assert!(outside.exists());
+            assert!(link.symlink_metadata().is_ok());
+            let existing_dir = attachments.join("existing");
+            std::fs::create_dir_all(&existing_dir).unwrap();
+            symlink(&outside, existing_dir.join("link")).unwrap();
+            unlink_attachment_file("existing/link", &attachments);
+            assert!(outside.exists());
+        }
     }
 }

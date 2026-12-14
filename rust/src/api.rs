@@ -1,6 +1,6 @@
 //! JSON shapes and handlers for the board API: the read routes plus the writes
-//! (`POST /api/kanban/cards`, `/comments`, `/move`, `/edit`, `/labels`,
-//! `/links`) and the raw-body attachment upload (`/attachments`).
+//! (`POST /api/kanban/cards`, `/comments`, `/move`, `/edit`, `/delete`,
+//! `/labels`, `/links`) and the raw-body attachment upload (`/attachments`).
 //!
 //! Shapes and key order mirror `belphegor/web/server.py:503-623` and
 //! `providers/sqlite.py::board_snapshot` / `card_detail`.
@@ -19,6 +19,7 @@ use serde_json::Value;
 use crate::attachment;
 use crate::config::Config;
 use crate::db::{self, DbError};
+use crate::purge;
 use crate::settings;
 use crate::ui_backend::{self, LogError};
 
@@ -233,6 +234,15 @@ pub struct DeleteLabelResponse {
     pub deleted: String,
 }
 
+/// `{"ok": true, "card_id": <id>, "deleted": true}` for a card delete
+/// (`server.py:1169-1180`, `kanban.py:679`).
+#[derive(Serialize)]
+pub struct DeleteCardResponse {
+    pub ok: bool,
+    pub card_id: String,
+    pub deleted: bool,
+}
+
 /// The `{"ok": true, "result": <scalar>}` envelope for a write whose service
 /// result is not a dict (`server.py:1304-1311`).
 #[derive(Serialize)]
@@ -402,6 +412,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/card", get(card))
         .route("/api/kanban/cards", any(create_card))
         .route("/api/kanban/edit", any(edit_card))
+        .route("/api/kanban/delete", any(delete_card))
         .route("/api/kanban/labels", any(labels))
         .route("/api/kanban/comments", any(comments))
         .route("/api/kanban/move", any(move_card))
@@ -1331,6 +1342,87 @@ async fn labels(State(state): State<AppState>, request: Request) -> Response {
         Ok(detail) => {
             JsonBody(StatusCode::OK, EditCardResponse { ok: true, detail }).into_response()
         }
+        Err(err) => err.into_response(),
+    }
+}
+
+/// Busy gate for `kanban.delete_card` (`kanban.py:651-681`): Python refuses
+/// with `CardBusy` -> 409 while an audit is live
+/// (`an audit is running; wait for it to finish`) or a turn is live, claimed or
+/// has registered processes (`stop the running turn before deleting this card`),
+/// after draining queued work and re-checking.
+///
+/// Liveness, jobs and the process registry are Phase 3, so this seam has no
+/// live state to inspect yet and always returns `None`.
+fn delete_card_busy(_card_id: &str) -> Option<&'static str> {
+    None
+}
+
+/// `POST /api/kanban/delete` (`server.py:1169-1180`): `kanban.delete_card`
+/// (`kanban.py:651-681`) -> the provider's `delete_card`
+/// (`sqlite.py:1063-1090`) -> `kanban._purge_card_artifacts`.
+///
+/// The provider row goes first; the best-effort artifact purge (reports,
+/// receipt, prompt extra, journal, task dirs) runs only after a card was
+/// actually deleted. Session logs are never touched.
+async fn delete_card(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_id = py_text(data.get("card_id"));
+    if card_id.is_empty() {
+        return ApiError::bad_request("card_id is required").into_response();
+    }
+    if !valid_card_id(&card_id) {
+        return ApiError::bad_request("invalid card_id").into_response();
+    }
+    if let Some(message) = delete_card_busy(&card_id) {
+        return JsonBody(
+            StatusCode::CONFLICT,
+            ErrorBody {
+                error: message.to_string(),
+            },
+        )
+        .into_response();
+    }
+    let attachments_dir = state.config.attachments_dir.clone();
+    let lookup_id = card_id.clone();
+    let deleted = with_write_db(state.config.db_path.clone(), move |conn| {
+        db::delete_card(conn, &lookup_id, &attachments_dir).map_err(ApiError::from_db)
+    })
+    .await;
+    match deleted {
+        Ok(true) => {
+            let config = state.config.clone();
+            let purge_id = card_id.clone();
+            if let Err(err) = tokio::task::spawn_blocking(move || {
+                purge::purge_card_artifacts(&config, &purge_id);
+            })
+            .await
+            {
+                tracing::warn!(card = %card_id, %err, "card artifact purge failed");
+            }
+            JsonBody(
+                StatusCode::OK,
+                DeleteCardResponse {
+                    ok: true,
+                    card_id,
+                    deleted: true,
+                },
+            )
+            .into_response()
+        }
+        Ok(false) => ApiError::not_found(format!("card {card_id} not found")).into_response(),
         Err(err) => err.into_response(),
     }
 }

@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -35,6 +36,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 import capture_goldens  # noqa: E402
 import attachment_parity  # noqa: E402
+import delete_parity  # noqa: E402
 import check_parity  # noqa: E402
 import check_rust  # noqa: E402
 import console  # noqa: E402
@@ -43,6 +45,7 @@ import route_gates  # noqa: E402
 import settings_parity  # noqa: E402
 import shadow  # noqa: E402
 import write_parity  # noqa: E402
+import prompts  # noqa: E402
 from belphegor import kanban, runtime  # noqa: E402
 from belphegor.web import attachment_preview  # noqa: E402
 from belphegor.web import server as web_server  # noqa: E402
@@ -3831,6 +3834,533 @@ class TestSettingsParityRust(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OK /api/settings", result.stdout)
+
+
+DELETE_TARGET_CARD = "1700000000000000123"
+DELETE_OTHER_CARD = "1700000000000000006"
+DELETE_TARGET_ATTACHMENT = "1798000000000000101"
+DELETE_FIXTURE_ATTACHMENT = "1700000000000000012"
+
+
+class TestDeleteParityCases(unittest.TestCase):
+    def _cases(self):
+        return delete_parity.request_cases(DELETE_TARGET_CARD)
+
+    def test_cases_are_the_five_refusals_then_success(self):
+        cases = self._cases()
+        self.assertEqual(
+            [case["name"] for case in cases],
+            [
+                "missing_card_id",
+                "invalid_card_id",
+                "unknown_card",
+                "cross_origin",
+                "chunked_no_length",
+                "delete_card",
+            ],
+        )
+        self.assertEqual({case["path"] for case in cases}, {delete_parity.DELETE_PATH})
+        self.assertEqual(
+            [case["expect"] for case in cases],
+            [400, 400, 404, 403, 400, 200],
+        )
+        self.assertEqual(json.loads(cases[0]["body"]), {})
+        self.assertEqual(json.loads(cases[1]["body"]), {"card_id": "bad/id"})
+        self.assertEqual(
+            json.loads(cases[2]["body"]), {"card_id": delete_parity.UNKNOWN_CARD}
+        )
+        self.assertEqual(cases[2]["error"], delete_parity.UNKNOWN_CARD_ERROR)
+        self.assertEqual(cases[3]["origin"], write_parity.CROSS_ORIGIN)
+        self.assertEqual(cases[3]["error"], write_parity.CROSS_ORIGIN_ERROR)
+        self.assertEqual(json.loads(cases[3]["body"]), {"card_id": DELETE_TARGET_CARD})
+        self.assertIs(cases[4]["chunked"], True)
+        self.assertEqual(json.loads(cases[4]["body"]), {"card_id": DELETE_TARGET_CARD})
+        self.assertEqual(
+            json.loads(cases[5]["body"]), {"card_id": DELETE_TARGET_CARD}
+        )
+
+    def test_only_refusals_are_no_write(self):
+        cases = self._cases()
+        self.assertEqual(
+            [case["name"] for case in cases if case.get("no_write")],
+            [
+                "missing_card_id",
+                "invalid_card_id",
+                "unknown_card",
+                "cross_origin",
+                "chunked_no_length",
+            ],
+        )
+        self.assertEqual(
+            {
+                case["name"]: case["error"]
+                for case in cases
+                if case.get("error")
+            },
+            {
+                "missing_card_id": "card_id is required",
+                "invalid_card_id": "invalid card_id",
+                "unknown_card": delete_parity.UNKNOWN_CARD_ERROR,
+                "cross_origin": write_parity.CROSS_ORIGIN_ERROR,
+                "chunked_no_length": "card_id is required",
+            },
+        )
+
+    def test_success_body_is_pinned_exactly(self):
+        case = self._cases()[-1]
+        verify = case["verify"]
+        self.assertEqual(
+            verify(
+                {
+                    "body": {
+                        "ok": True,
+                        "card_id": DELETE_TARGET_CARD,
+                        "deleted": True,
+                    }
+                }
+            ),
+            [],
+        )
+        for bad in (
+            {"body": {"ok": True, "card_id": DELETE_TARGET_CARD, "deleted": False}},
+            {"body": {"ok": True, "deleted": True}},
+            {"body": None},
+        ):
+            with self.subTest(bad=bad):
+                self.assertTrue(verify(bad))
+
+
+def _make_private_dir(path: Path) -> None:
+    missing: list[Path] = []
+    current = path
+    while not current.exists():
+        missing.append(current)
+        current = current.parent
+    for directory in reversed(missing):
+        directory.mkdir()
+        os.chmod(directory, 0o700)
+    os.chmod(path, 0o700)
+
+
+class TestDeleteArtifactsSeed(unittest.TestCase):
+    def test_seed_artifacts_matches_both_sides_and_keeps_prompt_store_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            info = delete_parity.build_info(
+                DELETE_TARGET_CARD,
+                DELETE_OTHER_CARD,
+                DELETE_TARGET_ATTACHMENT,
+                DELETE_FIXTURE_ATTACHMENT,
+            )
+            sides = {}
+            for name in ("python", "rust"):
+                side = delete_parity.Side(name, root / name)
+                delete_parity.seed_artifacts(
+                    side, DELETE_TARGET_CARD, DELETE_OTHER_CARD
+                )
+                sides[name] = side
+            for attr in ("state", "tasks"):
+                self.assertEqual(
+                    delete_parity.scan_tree(getattr(sides["python"], attr)),
+                    delete_parity.scan_tree(getattr(sides["rust"], attr)),
+                )
+            state_paths = {
+                row["path"] for row in delete_parity.scan_tree(sides["python"].state)
+            }
+            for path in (
+                f"reports/{DELETE_TARGET_CARD}_latest.json",
+                f"reports/{DELETE_TARGET_CARD}.prs.json",
+                f"reports/{DELETE_OTHER_CARD}_latest.json",
+                f"verification/{DELETE_TARGET_CARD}.json",
+                f"verification/{DELETE_OTHER_CARD}.json",
+                f"runs/{DELETE_TARGET_CARD}/{delete_parity.TARGET_SESSION}/events.jsonl",
+                f"runs/{DELETE_OTHER_CARD}/{delete_parity.OTHER_SESSION}/events.jsonl",
+                f"logs/{delete_parity.SESSION_LOG_NAME}",
+                "prompt-overrides.json",
+            ):
+                self.assertIn(path, state_paths)
+            task_paths = {
+                row["path"] for row in delete_parity.scan_tree(sides["python"].tasks)
+            }
+            for path in (
+                f"parity-repo-task-{DELETE_TARGET_CARD}-wip/file.txt",
+                f"task-{DELETE_TARGET_CARD}-slug/file.txt",
+                f"{delete_parity.UNRELATED_TASK_DIR}/keep.txt",
+            ):
+                self.assertIn(path, task_paths)
+            prompt = sides["python"].state / "prompt-overrides.json"
+            self.assertEqual(
+                oct(prompt.stat().st_mode & 0o777), "0o600"
+            )
+            self.assertEqual(
+                json.loads(prompt.read_text(encoding="utf-8")),
+                {
+                    "version": 1,
+                    "overrides": {
+                        delete_parity.PROMPT_OVERRIDE_UNIT: delete_parity.PROMPT_OVERRIDE_TEXT
+                    },
+                    "cards": {
+                        DELETE_TARGET_CARD: delete_parity.TARGET_EXTRA,
+                        DELETE_OTHER_CARD: delete_parity.OTHER_EXTRA,
+                    },
+                },
+            )
+            self.assertEqual(
+                info["prompt_store_expected"],
+                {
+                    "version": 1,
+                    "overrides": {
+                        delete_parity.PROMPT_OVERRIDE_UNIT: delete_parity.PROMPT_OVERRIDE_TEXT
+                    },
+                    "cards": {DELETE_OTHER_CARD: delete_parity.OTHER_EXTRA},
+                },
+            )
+
+
+class TestDeleteSnapshotMasking(unittest.TestCase):
+    def _build_side(self, root: Path, name: str):
+        side = delete_parity.Side(name, root / name)
+        for directory in (
+            side.root,
+            side.state / "logs",
+            side.tasks / "unrelated-dir",
+            side.attachments / "17",
+        ):
+            _make_private_dir(directory)
+        log = side.state / "logs" / "ses_keep.jsonl"
+        log.write_bytes(b'{"kept": true}\n')
+        os.chmod(log, 0o600)
+        keep = side.tasks / "unrelated-dir" / "keep.txt"
+        keep.write_text("keep\n", encoding="utf-8")
+        os.chmod(keep, 0o600)
+        attachment = side.attachments / "17" / DELETE_TARGET_ATTACHMENT
+        attachment.write_bytes(b"payload\n")
+        os.chmod(attachment, 0o600)
+        conn = sqlite3.connect(str(side.db))
+        try:
+            conn.execute(
+                "CREATE TABLE attachments (id TEXT, storage_path TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO attachments VALUES (?, ?)",
+                (DELETE_TARGET_ATTACHMENT, str(attachment)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return side
+
+    def test_side_roots_are_masked_but_rows_and_trees_still_compare(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            python_side = self._build_side(root, "python")
+            rust_side = self._build_side(root, "rust")
+            python = delete_parity.snapshot_side(python_side)
+            rust = delete_parity.snapshot_side(rust_side)
+            self.assertEqual(delete_parity.diff_snapshots(python, rust), [])
+            self.assertEqual(
+                delete_parity.normalize_rows(
+                    [{"storage_path": str(python_side.attachments / "17" / "x")}],
+                    python_side.root,
+                ),
+                [{"storage_path": "<root>/attachments/17/x"}],
+            )
+            self.assertEqual(
+                delete_parity.normalize_rows(
+                    [{"storage_path": str(rust_side.attachments / "17" / "x")}],
+                    rust_side.root,
+                ),
+                [{"storage_path": "<root>/attachments/17/x"}],
+            )
+
+    def test_changed_table_file_mode_content_and_extra_path_are_diffs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            python_side = self._build_side(root, "python")
+            rust_side = self._build_side(root, "rust")
+            base = delete_parity.snapshot_side(python_side)
+
+            extra = python_side.attachments / "17" / "extra"
+            extra.write_bytes(b"extra\n")
+            os.chmod(extra, 0o600)
+            diffs = delete_parity.diff_snapshots(
+                base, delete_parity.snapshot_side(python_side)
+            )
+            self.assertTrue(any("attachments_tree" in line for line in diffs), diffs)
+            extra.unlink()
+
+            log = python_side.state / "logs" / "ses_keep.jsonl"
+            os.chmod(log, 0o644)
+            diffs = delete_parity.diff_snapshots(
+                base, delete_parity.snapshot_side(python_side)
+            )
+            self.assertTrue(any("0o644" in line for line in diffs), diffs)
+            os.chmod(log, 0o600)
+
+            log.write_bytes(b'{"kept": false}\n')
+            diffs = delete_parity.diff_snapshots(
+                base, delete_parity.snapshot_side(python_side)
+            )
+            self.assertTrue(any("sha256" in line for line in diffs), diffs)
+            log.write_bytes(b'{"kept": true}\n')
+
+            conn = sqlite3.connect(str(python_side.db))
+            try:
+                conn.execute(
+                    "UPDATE attachments SET storage_path = ?",
+                    ("17/elsewhere",),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            diffs = delete_parity.diff_snapshots(
+                base, delete_parity.snapshot_side(python_side)
+            )
+            self.assertTrue(any("table attachments" in line for line in diffs), diffs)
+            self.assertEqual(
+                delete_parity.diff_snapshots(
+                    delete_parity.snapshot_side(rust_side),
+                    delete_parity.snapshot_side(rust_side),
+                ),
+                [],
+            )
+
+
+def _build_invariant_side(root: Path):
+    side = delete_parity.Side("python", root)
+    _make_private_dir(side.root)
+    for directory in (side.state, side.tasks, side.attachments):
+        _make_private_dir(directory)
+    info = delete_parity.build_info(
+        DELETE_TARGET_CARD,
+        DELETE_OTHER_CARD,
+        DELETE_TARGET_ATTACHMENT,
+        DELETE_FIXTURE_ATTACHMENT,
+    )
+    target_path = attachment_parity.write_seed_file(
+        side.attachments,
+        DELETE_TARGET_ATTACHMENT,
+        delete_parity.TARGET_ATTACHMENT_BYTES,
+    )
+    fixture_path = attachment_parity.write_seed_file(
+        side.attachments,
+        DELETE_FIXTURE_ATTACHMENT,
+        delete_parity.FIXTURE_ATTACHMENT_BYTES,
+    )
+    conn = sqlite3.connect(str(side.db))
+    try:
+        conn.execute("CREATE TABLE cards (id TEXT PRIMARY KEY, title TEXT)")
+        conn.execute(
+            "CREATE TABLE comments (id TEXT PRIMARY KEY, card_id TEXT, body TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE attachments (id TEXT PRIMARY KEY, card_id TEXT,"
+            " storage_path TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO cards VALUES (?, ?)",
+            [
+                (DELETE_TARGET_CARD, "Delete me"),
+                (DELETE_OTHER_CARD, "Other card"),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO comments VALUES (?, ?, ?)",
+            [
+                ("c1", DELETE_TARGET_CARD, "delete"),
+                ("c2", DELETE_OTHER_CARD, "keep"),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO attachments VALUES (?, ?, ?)",
+            [
+                (
+                    DELETE_TARGET_ATTACHMENT,
+                    DELETE_TARGET_CARD,
+                    str(target_path),
+                ),
+                (
+                    DELETE_FIXTURE_ATTACHMENT,
+                    DELETE_OTHER_CARD,
+                    str(fixture_path),
+                ),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    delete_parity.seed_artifacts(side, DELETE_TARGET_CARD, DELETE_OTHER_CARD)
+    initial = delete_parity.snapshot_side(side)
+    for rel in (
+        f"reports/{DELETE_TARGET_CARD}_latest.json",
+        f"reports/{DELETE_TARGET_CARD}.prs.json",
+        f"verification/{DELETE_TARGET_CARD}.json",
+    ):
+        (side.state / rel).unlink()
+    shutil.rmtree(side.state / "runs" / info["target_slug"])
+    for name in info["target_task_dirs"]:
+        shutil.rmtree(side.tasks / name)
+    (side.attachments / DELETE_TARGET_ATTACHMENT[:2] / DELETE_TARGET_ATTACHMENT).unlink()
+    prompts.set_card_extra(
+        DELETE_TARGET_CARD, "", env={"BELPHEGOR_STATE_ROOT": str(side.state)}
+    )
+    conn = sqlite3.connect(str(side.db))
+    try:
+        conn.execute("DELETE FROM cards WHERE id = ?", (DELETE_TARGET_CARD,))
+        conn.execute(
+            "DELETE FROM comments WHERE card_id = ?", (DELETE_TARGET_CARD,)
+        )
+        conn.execute(
+            "DELETE FROM attachments WHERE card_id = ?", (DELETE_TARGET_CARD,)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    final = delete_parity.snapshot_side(side)
+    return side, info, initial, final
+
+
+class TestDeleteFinalInvariants(unittest.TestCase):
+    def test_clean_delete_passes_all_invariants(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            side, info, initial, final = _build_invariant_side(Path(tmp) / "python")
+            self.assertEqual(
+                delete_parity.verify_final_snapshot(
+                    "python", initial, final, info
+                ),
+                [],
+            )
+            self.assertEqual(
+                delete_parity.verify_prompt_store(side, info, label="python"), []
+            )
+
+    def test_leftover_missing_or_changed_artifacts_are_diffs(self):
+        def leftover_attachment(side, info):
+            path = (
+                side.attachments
+                / DELETE_TARGET_ATTACHMENT[:2]
+                / DELETE_TARGET_ATTACHMENT
+            )
+            path.write_bytes(delete_parity.TARGET_ATTACHMENT_BYTES)
+            os.chmod(path, 0o600)
+
+        def missing_session_log(side, info):
+            (side.state / "logs" / delete_parity.SESSION_LOG_NAME).unlink()
+
+        def changed_unrelated_report(side, info):
+            (side.state / "reports" / f"{DELETE_OTHER_CARD}_latest.json").write_text(
+                "mutated\n", encoding="utf-8"
+            )
+
+        def leftover_card_row(side, info):
+            conn = sqlite3.connect(str(side.db))
+            try:
+                conn.execute(
+                    "INSERT INTO cards VALUES (?, ?)",
+                    (DELETE_TARGET_CARD, "Delete me"),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        for label, mutate in (
+            ("leftover attachment", leftover_attachment),
+            ("missing session log", missing_session_log),
+            ("changed unrelated report", changed_unrelated_report),
+            ("leftover card row", leftover_card_row),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                side, info, initial, _final = _build_invariant_side(
+                    Path(tmp) / "python"
+                )
+                mutate(side, info)
+                mutated = delete_parity.snapshot_side(side)
+                diffs = delete_parity.verify_final_snapshot(
+                    "python", initial, mutated, info
+                )
+                self.assertTrue(diffs, label)
+
+    def test_prompt_store_mode_and_content_are_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            side, info, _initial, _final = _build_invariant_side(
+                Path(tmp) / "python"
+            )
+            store = side.state / "prompt-overrides.json"
+            os.chmod(store, 0o644)
+            diffs = delete_parity.verify_prompt_store(
+                side, info, label="python"
+            )
+            self.assertTrue(any("mode" in line for line in diffs), diffs)
+            os.chmod(store, 0o600)
+        with tempfile.TemporaryDirectory() as tmp:
+            side, info, _initial, _final = _build_invariant_side(
+                Path(tmp) / "python"
+            )
+            prompts.set_card_extra(
+                DELETE_TARGET_CARD,
+                "still present",
+                env={"BELPHEGOR_STATE_ROOT": str(side.state)},
+            )
+            self.assertTrue(
+                delete_parity.verify_prompt_store(side, info, label="python")
+            )
+
+
+class TestDeleteParitySetup(unittest.TestCase):
+    def test_missing_binary_is_a_setup_failure(self):
+        with mock.patch.object(check_rust, "BINARY", Path("/nonexistent/belphegord")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(delete_parity.main(["--no-build"]), 2)
+        self.assertIn("binary missing", err.getvalue())
+
+    def test_missing_cargo_is_a_setup_failure(self):
+        err = io.StringIO()
+        with mock.patch.object(delete_parity.shutil, "which", return_value=None):
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(delete_parity.main([]), 2)
+        self.assertIn("cargo not found", err.getvalue())
+
+
+class TestDeleteParityPythonOnly(unittest.TestCase):
+    def test_python_only_run_pins_every_case_and_invariant(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "parity" / "delete_parity.py"),
+                "--python-only",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK delete_card", result.stdout)
+        self.assertIn("OK prompt_store", result.stdout)
+        self.assertIn("OK delete_invariants", result.stdout)
+        self.assertIn("delete parity: 8/8 checks OK (python-only)", result.stdout)
+
+
+@unittest.skipUnless(
+    os.environ.get("BELPHEGOR_RUST_PARITY") == "1",
+    "set BELPHEGOR_RUST_PARITY=1 to build belphegord and compare delete parity",
+)
+class TestDeleteParityRust(unittest.TestCase):
+    def test_belphegord_matches_python_delete_and_artifact_purge(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "parity" / "delete_parity.py")],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK delete_card", result.stdout)
+        self.assertIn("OK tables_after_delete", result.stdout)
+        self.assertIn("OK state_tree_after_delete", result.stdout)
+        self.assertIn("OK tasks_tree_after_delete", result.stdout)
+        self.assertIn("OK attachments_tree_after_delete", result.stdout)
+        self.assertIn("OK prompt_store", result.stdout)
+        self.assertIn("OK delete_invariants", result.stdout)
 
 
 if __name__ == "__main__":
