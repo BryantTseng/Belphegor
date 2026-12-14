@@ -19,11 +19,14 @@ use serde_json::Value;
 use crate::attachment;
 use crate::config::Config;
 use crate::db::{self, DbError};
+use crate::settings;
 use crate::ui_backend::{self, LogError};
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
+    /// Settings snapshot read once at startup (`settings::Settings::load`).
+    pub settings: Arc<settings::Settings>,
     pub version: Arc<str>,
     pub build_id: Arc<str>,
     /// Console asset root served under `/static/` (`routes::static_dir`).
@@ -41,6 +44,17 @@ pub struct Health {
     pub board: &'static str,
     pub agent: String,
     pub version: String,
+}
+
+/// `GET /api/settings/meta` body (`ui_backend/settings.py:75-83`), in Python's
+/// key order.
+#[derive(Serialize)]
+pub struct SettingsMeta<'a> {
+    pub env_path: &'a str,
+    pub config_path: &'a str,
+    pub values: &'a serde_json::Map<String, Value>,
+    pub secrets: &'a serde_json::Map<String, Value>,
+    pub restart_keys: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -381,6 +395,8 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/api/tasks", any(tasks))
         .route("/api/logs", any(logs))
+        .route("/api/settings", any(settings_payload))
+        .route("/api/settings/meta", any(settings_meta))
         .route("/api/kanban/boards", get(boards))
         .route("/api/kanban/board", get(board))
         .route("/api/kanban/card", get(card))
@@ -472,6 +488,37 @@ async fn logs(
         Ok(Err(LogError::Failed(message))) => ApiError::internal(message).into_response(),
         Err(err) => ApiError::internal(format!("log read failed: {err}")).into_response(),
     }
+}
+
+/// `GET /api/settings` (`server.py:540-541`, `ui_backend/settings.py:35-41`): the
+/// 30 editable (non-secret, non-read-only) keys from the startup snapshot.
+async fn settings_payload(State(state): State<AppState>, method: Method) -> Response {
+    if method != Method::GET {
+        // Same bare 404 as `/api/tasks` (`server.py:455-466`).
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    JsonBody(StatusCode::OK, &state.settings.editable).into_response()
+}
+
+/// `GET /api/settings/meta` (`server.py:542-543`, `ui_backend/settings.py:75-83`):
+/// every non-secret value, the two secret status booleans, and the sorted restart
+/// keys.
+async fn settings_meta(State(state): State<AppState>, method: Method) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let settings = &state.settings;
+    JsonBody(
+        StatusCode::OK,
+        SettingsMeta {
+            env_path: &settings.env_path,
+            config_path: &settings.config_path,
+            values: &settings.values,
+            secrets: &settings.secrets,
+            restart_keys: &settings.restart_keys,
+        },
+    )
+    .into_response()
 }
 
 async fn boards(State(state): State<AppState>) -> Result<JsonBody<BoardsResponse>, ApiError> {

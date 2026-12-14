@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use belphegord::api::{self, AppState};
 use belphegord::config::{self, Config};
+use belphegord::settings::Settings;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -22,8 +23,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cfg = Config::from_process();
     apply_cli_overrides(&mut cfg)?;
 
+    // One read of env + config.toml at startup: the settings routes never
+    // re-read the file (no reload, no writes).
+    let settings = Settings::load(&std::env::vars().collect());
+
     let state = AppState {
         config: Arc::new(cfg.clone()),
+        settings: Arc::new(settings),
         version: Arc::from(config::version()),
         build_id: Arc::from(build_id()),
         static_dir: belphegord::routes::static_dir(),
