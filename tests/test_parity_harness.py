@@ -12,6 +12,7 @@ import http.server
 import io
 import json
 import os
+import re
 import socket
 import sqlite3
 import subprocess
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import threading
 import types
+import unicodedata
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -32,6 +34,7 @@ for path in (str(ROOT), str(ROOT / "tests"), str(ROOT / "tools" / "parity")):
 os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 import capture_goldens  # noqa: E402
+import attachment_parity  # noqa: E402
 import check_parity  # noqa: E402
 import check_rust  # noqa: E402
 import console  # noqa: E402
@@ -40,6 +43,7 @@ import route_gates  # noqa: E402
 import shadow  # noqa: E402
 import write_parity  # noqa: E402
 from belphegor import kanban, runtime  # noqa: E402
+from belphegor.web import attachment_preview  # noqa: E402
 from belphegor.web import server as web_server  # noqa: E402
 from console import assets  # noqa: E402
 from ui_backend import logs as ui_logs  # noqa: E402
@@ -3440,6 +3444,220 @@ class TestOverviewParityRust(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OK /api/tasks", result.stdout)
+
+
+class TestAttachmentCases(unittest.TestCase):
+    """The pinned request set: 49 requests, ids mirrored, statuses fixed."""
+
+    IDS = {
+        key: f"1798{index:015d}"
+        for index, (key, _name, _data, _mime) in enumerate(attachment_parity.UPLOADS)
+    }
+
+    def cases(self) -> list[dict]:
+        return attachment_parity.build_cases(self.IDS)
+
+    def test_the_forty_nine_requests_and_their_python_statuses(self):
+        cases = self.cases()
+        self.assertEqual(len(cases), 49)
+        statuses = {case["name"]: case["expect"] for case in cases}
+        self.assertEqual(statuses["default_png"], 200)
+        self.assertEqual(statuses["default_charset"], 200)
+        self.assertEqual(statuses["default_bigjson"], 200)
+        self.assertEqual(statuses["download_html"], 200)
+        self.assertEqual(statuses["reject_empty_id"], 400)
+        self.assertEqual(statuses["reject_not_an_id"], 404)
+        self.assertEqual(statuses["reject_traversal"], 400)
+        self.assertEqual(statuses["reject_traversal_encoded"], 400)
+        self.assertEqual(statuses["reject_unknown_id"], 404)
+        self.assertEqual(statuses["reject_link_row"], 404)
+        self.assertEqual(statuses["reject_missing_file"], 404)
+        self.assertEqual(statuses["reject_row_over_cap"], 400)
+        self.assertEqual(statuses["reject_file_over_cap"], 400)
+        self.assertEqual(statuses["whitespace_id"], 200)
+        for method in attachment_parity.METHODS:
+            self.assertEqual(statuses[f"method_{method.lower()}"], 404)
+
+    def test_the_paths_carry_the_mirrored_and_pinned_ids(self):
+        cases = {case["name"]: case for case in self.cases()}
+        self.assertEqual(
+            cases["default_png"]["path"],
+            f"{attachment_parity.ATTACHMENT_PATH}?id={self.IDS['png']}",
+        )
+        self.assertEqual(
+            cases["download_png"]["path"],
+            f"{attachment_parity.ATTACHMENT_PATH}?id={self.IDS['png']}&download=1",
+        )
+        self.assertEqual(
+            cases["reject_unknown_id"]["path"],
+            f"{attachment_parity.ATTACHMENT_PATH}?id={attachment_parity.UNKNOWN_ID}",
+        )
+        self.assertEqual(
+            cases["method_head"]["method"], "HEAD"
+        )
+        self.assertEqual(
+            cases["reject_row_over_cap"]["path"],
+            f"{attachment_parity.ATTACHMENT_PATH}?id={attachment_parity.ROW_CAP_ID}",
+        )
+        self.assertEqual(
+            cases["reject_file_over_cap"]["path"],
+            f"{attachment_parity.ATTACHMENT_PATH}?id={attachment_parity.FILE_CAP_ID}",
+        )
+
+
+class TestAttachmentAssets(unittest.TestCase):
+    """The embedded assets must be the Python source, byte for byte."""
+
+    def test_the_stylesheet_is_python_page_css(self):
+        expected = attachment_preview._page_css().encode("utf-8")
+        self.assertEqual(
+            (ROOT / "rust" / "assets" / "attachment_preview.css").read_bytes(), expected
+        )
+
+    def test_the_latin_fold_table_matches_unicodedata(self):
+        text = (ROOT / "rust" / "assets" / "nfkd_latin.rs").read_text(encoding="utf-8")
+        rows = re.findall(
+            r"\('\\u\{([0-9a-f]+)\}', \"((?:[^\"\\\\]|\\\\.)*)\"\),", text
+        )
+        expected = []
+        for cp in range(0xA0, 0x180):
+            folded = (
+                unicodedata.normalize("NFKD", chr(cp))
+                .encode("ascii", "ignore")
+                .decode("ascii")
+            )
+            if folded:
+                expected.append((cp, folded))
+        self.assertEqual([(int(cp, 16), value) for cp, value in rows], expected)
+        # `binary_search_by_key` in `attachment.rs` needs the rows sorted.
+        codepoints = [int(cp, 16) for cp, _value in rows]
+        self.assertEqual(codepoints, sorted(codepoints))
+
+
+class _AttachmentStub(http.server.BaseHTTPRequestHandler):
+    responses: dict[str, tuple[int, dict[str, str], bytes]] = {}
+
+    def do_GET(self):  # noqa: N802 - http.server API
+        status, headers, body = self.responses.get(self.path, (404, {}, b""))
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):  # keep the test output clean
+        pass
+
+
+class TestAttachmentCompare(unittest.TestCase):
+    """A stub pair proves OK and DIFF without cargo or belphegord."""
+
+    CASES = [
+        {
+            "name": "raster",
+            "path": "/api/kanban/attachment?id=1",
+            "expect": 200,
+            "method": "GET",
+        }
+    ]
+    HEADERS = {"Content-Type": "image/png", "X-Content-Type-Options": "nosniff"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def _server(self, responses: dict[str, tuple[int, dict[str, str], bytes]]) -> str:
+        handler = type("Stub", (_AttachmentStub,), {"responses": responses})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def _run(self, rust_body: bytes = b"png") -> int:
+        python = self._server(
+            {"/api/kanban/attachment?id=1": (200, self.HEADERS, b"png")}
+        )
+        rust = self._server(
+            {"/api/kanban/attachment?id=1": (200, self.HEADERS, rust_body)}
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = attachment_parity.run_compare(
+                python, rust, self.CASES, self.tmp.name
+            )
+        self.output = output.getvalue()
+        return code
+
+    def test_matching_downloads_are_ok(self):
+        self.assertEqual(self._run(), 0, self.output)
+        self.assertIn("OK raster", self.output)
+        self.assertIn("1/1 requests OK", self.output)
+
+    def test_a_mutated_body_is_a_diff(self):
+        self.assertEqual(self._run(rust_body=b"png!"), 1)
+        self.assertIn("DIFF raster", self.output)
+        self.assertIn("body 3 != 4 bytes", self.output)
+
+    def test_a_missing_header_is_a_diff(self):
+        python = {
+            "status": 200,
+            "headers": {"content-type": "image/png"},
+            "body": b"png",
+            "error": None,
+        }
+        rust = {"status": 200, "headers": {}, "body": b"png", "error": None}
+        self.assertEqual(
+            attachment_parity.diff_answers(python, rust),
+            ["header content-type: 'image/png' != None"],
+        )
+
+    def test_a_bare_404_ignores_the_framing_content_length(self):
+        python = {"status": 404, "headers": {}, "body": b"", "error": None}
+        rust = {
+            "status": 404,
+            "headers": {"content-length": "0"},
+            "body": b"",
+            "error": None,
+        }
+        self.assertEqual(attachment_parity.diff_answers(python, rust), [])
+
+
+class TestAttachmentPythonOnly(unittest.TestCase):
+    """`--python-only` proves the fixture and mask without belphegord."""
+
+    def test_python_only_run_pins_every_case(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "parity" / "attachment_parity.py"),
+                "--python-only",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK reject_traversal", result.stdout)
+        self.assertIn("49/49 requests OK (python-only)", result.stdout)
+
+
+@unittest.skipUnless(
+    os.environ.get("BELPHEGOR_RUST_PARITY") == "1",
+    "set BELPHEGOR_RUST_PARITY=1 to build belphegord and compare the attachment route",
+)
+class TestAttachmentParityRust(unittest.TestCase):
+    def test_belphegord_serves_attachments_like_python(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "parity" / "attachment_parity.py")],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK default_png", result.stdout)
+        self.assertIn("49/49 requests OK", result.stdout)
 
 
 if __name__ == "__main__":

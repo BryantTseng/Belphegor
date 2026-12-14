@@ -1,6 +1,7 @@
 //! Library surface for `belphegord`, shared by the binary and the tests.
 
 pub mod api;
+pub mod attachment;
 pub mod config;
 pub mod console;
 pub mod db;

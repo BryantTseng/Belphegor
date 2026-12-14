@@ -298,6 +298,75 @@ fn insert_attachment(
     }
 }
 
+/// `BuiltinBoard.attachment_bytes` (`sqlite.py:1758-1790`): the stored bytes
+/// for an attachment id, its MIME type, and the download filename.
+pub fn attachment_bytes(
+    conn: &Connection,
+    attachment_id: &str,
+    max_bytes: i64,
+    attachments_dir: &Path,
+) -> Result<Option<(Vec<u8>, String, String)>, DbError> {
+    let aid = py_strip(attachment_id);
+    if !crate::api::valid_card_id(aid) {
+        return Err(DbError::Value("invalid attachment id".into()));
+    }
+    let row = conn
+        .query_row(
+            "SELECT kind, name, mime_type, size_bytes, storage_path \
+             FROM attachments WHERE id = ?1",
+            [aid],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                ))
+            },
+        )
+        .optional()?;
+    let Some((kind, name, stored, size_bytes, storage_path)) = row else {
+        return Ok(None);
+    };
+    if kind != "file" {
+        return Ok(None);
+    }
+    // Python checks the row's size before touching the filesystem.
+    if size_bytes > max_bytes {
+        return Err(DbError::Value(
+            "attachment exceeds the maximum allowed size".into(),
+        ));
+    }
+    let Ok(data) = std::fs::read(attachment_path(&storage_path, attachments_dir)) else {
+        return Ok(None);
+    };
+    if data.len() as i64 > max_bytes {
+        return Err(DbError::Value(
+            "attachment exceeds the maximum allowed size".into(),
+        ));
+    }
+    let stored = py_strip(&stored);
+    // `_resolve_attachment_mime(name, stored, head=...)` has no path on the read
+    // side, so the magic bytes come before the display-name suffix.
+    let head = &data[..data.len().min(32)];
+    let mime_type = if !is_generic_mime(stored) {
+        stored.to_string()
+    } else if let Some(mime) = sniff_image_bytes(head) {
+        mime.to_string()
+    } else if let Some(mime) = guess_mime_from_name(&name) {
+        mime.to_string()
+    } else {
+        "application/octet-stream".to_string()
+    };
+    let filename = if name.is_empty() {
+        aid.to_string()
+    } else {
+        name
+    };
+    Ok(Some((data, mime_type, filename)))
+}
+
 /// `_ensure_directory` (`sqlite.py:426-431`): `mkdir -p` then `chmod 0700`.
 /// Python swallows a chmod `OSError` (the directory still exists), so a mode
 /// the filesystem refuses must not fail the upload either. Not reachable in a
@@ -2407,5 +2476,207 @@ mod tests {
         assert_eq!(upload_name("pic.png", "image/jpeg"), "pic.png");
         // The suffix survives, then sanitization caps the whole name.
         assert_eq!(upload_name("report", "text/plain"), "report.txt");
+    }
+
+    /// Minimal `attachments` table plus the temp dir the relative
+    /// `storage_path` values resolve under.
+    fn attachment_store() -> (Connection, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE attachments (
+                id TEXT PRIMARY KEY,
+                card_id TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT 'file',
+                url TEXT NOT NULL DEFAULT '',
+                mime_type TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                storage_path TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT ''
+            );",
+        )
+        .unwrap();
+        (conn, dir)
+    }
+
+    fn insert_attachment_row(
+        conn: &Connection,
+        id: &str,
+        name: &str,
+        kind: &str,
+        mime_type: &str,
+        size_bytes: i64,
+        storage_path: &str,
+    ) {
+        conn.execute(
+            "INSERT INTO attachments (id, name, kind, mime_type, size_bytes, storage_path) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![id, name, kind, mime_type, size_bytes, storage_path],
+        )
+        .unwrap();
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest-of-the-bytes";
+
+    #[test]
+    fn attachment_bytes_rejects_ids_outside_the_pattern() {
+        let (conn, dir) = attachment_store();
+        for bad in ["../x", "", "a/b", "id with space"] {
+            assert!(
+                matches!(
+                    attachment_bytes(&conn, bad, 1024, dir.path()),
+                    Err(DbError::Value(message)) if message == "invalid attachment id"
+                ),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn attachment_bytes_strips_the_id_and_resolves_a_relative_path() {
+        let (conn, dir) = attachment_store();
+        std::fs::write(dir.path().join("stored"), PNG).unwrap();
+        insert_attachment_row(&conn, "a1", "", "file", "image/png", 0, "stored");
+        let (data, mime, filename) = attachment_bytes(&conn, " a1\t", 1024, dir.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(data, PNG);
+        assert_eq!(mime, "image/png");
+        // An empty name falls back to the id.
+        assert_eq!(filename, "a1");
+    }
+
+    #[test]
+    fn attachment_bytes_prefers_a_stored_mime_type() {
+        let (conn, dir) = attachment_store();
+        std::fs::write(dir.path().join("stored"), b"a,b\n").unwrap();
+        insert_attachment_row(&conn, "a1", "pic.png", "file", "text/csv", 0, "stored");
+        assert_eq!(
+            attachment_bytes(&conn, "a1", 1024, dir.path()).unwrap(),
+            Some((
+                b"a,b\n".to_vec(),
+                "text/csv".to_string(),
+                "pic.png".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn attachment_bytes_prefers_magic_bytes_over_the_name_suffix() {
+        let (conn, dir) = attachment_store();
+        std::fs::write(dir.path().join("one"), b"a,b\n").unwrap();
+        insert_attachment_row(&conn, "a1", "notes.csv", "file", "", 0, "one");
+        assert_eq!(
+            attachment_bytes(&conn, "a1", 1024, dir.path())
+                .unwrap()
+                .unwrap()
+                .1,
+            "text/csv"
+        );
+        // `application/octet-stream` carries no information either.
+        insert_attachment_row(
+            &conn,
+            "a2",
+            "notes.csv",
+            "file",
+            "application/octet-stream",
+            0,
+            "one",
+        );
+        assert_eq!(
+            attachment_bytes(&conn, "a2", 1024, dir.path())
+                .unwrap()
+                .unwrap()
+                .1,
+            "text/csv"
+        );
+        // Bytes win over a misleading suffix: Python passes no path on reads.
+        std::fs::write(dir.path().join("png"), PNG).unwrap();
+        insert_attachment_row(&conn, "a3", "photo.txt", "file", "", 0, "png");
+        assert_eq!(
+            attachment_bytes(&conn, "a3", 1024, dir.path())
+                .unwrap()
+                .unwrap()
+                .1,
+            "image/png"
+        );
+        // A name with no suffix also falls through to the header bytes.
+        insert_attachment_row(
+            &conn,
+            "a4",
+            "clipboard",
+            "file",
+            "",
+            PNG.len() as i64,
+            "png",
+        );
+        assert_eq!(
+            attachment_bytes(&conn, "a4", 1024, dir.path())
+                .unwrap()
+                .unwrap()
+                .1,
+            "image/png"
+        );
+        // Nothing to go on: the generic default.
+        std::fs::write(dir.path().join("three"), b"\x00\x01").unwrap();
+        insert_attachment_row(&conn, "a5", "clipboard", "file", "", 0, "three");
+        assert_eq!(
+            attachment_bytes(&conn, "a5", 1024, dir.path())
+                .unwrap()
+                .unwrap()
+                .1,
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn attachment_bytes_returns_none_for_unknown_link_or_missing_file() {
+        let (conn, dir) = attachment_store();
+        assert_eq!(
+            attachment_bytes(&conn, "nope", 1024, dir.path()).unwrap(),
+            None
+        );
+        insert_attachment_row(&conn, "a1", "x", "link", "", 0, "");
+        assert_eq!(
+            attachment_bytes(&conn, "a1", 1024, dir.path()).unwrap(),
+            None
+        );
+        insert_attachment_row(&conn, "a2", "x", "file", "", 0, "missing");
+        assert_eq!(
+            attachment_bytes(&conn, "a2", 1024, dir.path()).unwrap(),
+            None
+        );
+        // An empty storage path joins to the directory, which cannot be read.
+        insert_attachment_row(&conn, "a3", "x", "file", "", 0, "");
+        assert_eq!(
+            attachment_bytes(&conn, "a3", 1024, dir.path()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn attachment_bytes_enforces_the_cap_before_and_after_reading() {
+        let (conn, dir) = attachment_store();
+        std::fs::write(dir.path().join("stored"), PNG).unwrap();
+        // The row's size is checked before the filesystem is touched.
+        insert_attachment_row(&conn, "a1", "x", "file", "", 4096, "missing");
+        // The real bytes are checked when the row lies.
+        insert_attachment_row(&conn, "a2", "x", "file", "", 0, "stored");
+        for id in ["a1", "a2"] {
+            assert!(
+                matches!(
+                    attachment_bytes(&conn, id, 8, dir.path()),
+                    Err(DbError::Value(message))
+                        if message == "attachment exceeds the maximum allowed size"
+                ),
+                "{id}"
+            );
+        }
+        assert!(
+            attachment_bytes(&conn, "a2", PNG.len() as i64, dir.path())
+                .unwrap()
+                .is_some()
+        );
     }
 }

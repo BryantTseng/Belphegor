@@ -8,13 +8,15 @@
 use std::sync::Arc;
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{RawQuery, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::attachment;
 use crate::config::Config;
 use crate::db::{self, DbError};
 use crate::ui_backend::{self, LogError};
@@ -389,6 +391,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/move", any(move_card))
         .route("/api/kanban/links", any(links))
         .route("/api/kanban/attachments", any(attachments))
+        .route("/api/kanban/attachment", any(attachment_get))
         .fallback(crate::routes::fallback)
         .with_state(state)
 }
@@ -894,6 +897,178 @@ async fn attachments(State(state): State<AppState>, request: Request) -> Respons
         .into_response(),
         Err(err) => err.into_response(),
     }
+}
+
+/// Types a browser renders inline without a sandbox (`server.py:48-62`).
+const NATIVE_INLINE_TYPES: [&str; 7] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+    "application/pdf",
+    "text/plain",
+];
+
+/// Active content (`server.py:60-62`): inline only under a sandbox CSP.
+const ACTIVE_CONTENT_TYPES: [&str; 3] = ["text/html", "application/xhtml+xml", "image/svg+xml"];
+
+/// `GET /api/kanban/attachment?id=` (`server.py:703-775`): one smart endpoint.
+///
+/// Without a flag: natively renderable types are inline, active content is
+/// inline under the sandbox CSP, text-ish types get a `<pre>` preview page and
+/// everything else a "no inline preview" page with a Download button. The
+/// legacy `inline=1` is accepted and ignored, and `download=1` forces the
+/// attachment download.
+///
+/// Python's route table lists only GET, so `do_HEAD` and friends answer the
+/// bare 404 (`server.py:453-466`). Python's POST instead falls through to the
+/// webhook catch-all, which is not ported, so this port answers the same bare
+/// 404 there (the same convention as every other route here).
+async fn attachment_get(
+    State(state): State<AppState>,
+    method: Method,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let query = query.unwrap_or_default();
+    let id =
+        query_value(&query, "id").map_or_else(String::new, |raw| db::py_strip(&raw).to_string());
+    if id.is_empty() {
+        return ApiError::bad_request("id is required").into_response();
+    }
+    let download = query_value(&query, "download").is_some_and(|raw| {
+        matches!(
+            db::py_strip(&raw).to_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
+    let cap = state.config.max_attachment_bytes;
+    let attachments_dir = state.config.attachments_dir.clone();
+    let lookup_id = id.clone();
+    let found = with_db(state.config.db_path.clone(), move |conn| {
+        db::attachment_bytes(conn, &lookup_id, cap, &attachments_dir)
+    })
+    .await;
+    let (data, content_type, filename) = match found {
+        Ok(Some(found)) => found,
+        // `if not result` (`server.py:739-740`): unknown id, wrong kind, no file.
+        Ok(None) => return ApiError::not_found("attachment not found").into_response(),
+        Err(err) => return err.into_response(),
+    };
+    let filename = if filename.is_empty() {
+        "attachment".to_string()
+    } else {
+        filename
+    };
+    let lowered = content_type.to_lowercase();
+    let base_type = lowered.split(';').next().unwrap_or("").trim();
+    if download {
+        return send_attachment(&data, &content_type, &filename, false, false);
+    }
+    if NATIVE_INLINE_TYPES.contains(&base_type) {
+        return send_attachment(&data, &content_type, &filename, true, false);
+    }
+    if ACTIVE_CONTENT_TYPES.contains(&base_type) {
+        return send_attachment(&data, &content_type, &filename, true, true);
+    }
+    let download_url = format!("/api/kanban/attachment?id={id}&download=1");
+    let (text, truncated) = if attachment::is_text_preview_type(base_type) {
+        let (text, truncated) = attachment::preview_text(&data);
+        (Some(text), truncated)
+    } else {
+        (None, false)
+    };
+    let mime = if content_type.is_empty() {
+        "application/octet-stream"
+    } else {
+        &content_type
+    };
+    let page = attachment::render_preview_page(
+        &filename,
+        mime,
+        data.len() as i64,
+        &download_url,
+        text.as_deref(),
+        truncated,
+    );
+    send_attachment_page(&page)
+}
+
+/// `_send_attachment` (`server.py:333-369`): the exact download contract.
+///
+/// Without `sandbox` an active stored type is downgraded to
+/// `application/octet-stream` (the forced-download path), and only a sandboxed
+/// or natively renderable response is ever `inline`.
+fn send_attachment(
+    data: &[u8],
+    content_type: &str,
+    filename: &str,
+    inline: bool,
+    sandbox: bool,
+) -> Response {
+    let stored = content_type.trim();
+    let safe_type = if stored.is_empty() {
+        "application/octet-stream"
+    } else {
+        stored
+    };
+    let lowered = safe_type.to_lowercase();
+    let base_type = lowered.split(';').next().unwrap_or("").trim();
+    let safe_type = if !sandbox && ACTIVE_CONTENT_TYPES.contains(&base_type) {
+        "application/octet-stream"
+    } else {
+        safe_type
+    };
+    let renderable = sandbox || NATIVE_INLINE_TYPES.contains(&base_type);
+    let disposition = if inline && renderable {
+        "inline"
+    } else {
+        "attachment"
+    };
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type_value(safe_type))
+        .header(header::CONTENT_LENGTH, data.len())
+        .header(
+            header::CONTENT_DISPOSITION,
+            header_value(&attachment::content_disposition(disposition, filename)),
+        )
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    if sandbox {
+        builder = builder.header(header::CONTENT_SECURITY_POLICY, attachment::SANDBOX_CSP);
+    }
+    builder
+        .body(Body::from(data.to_vec()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// `_send_attachment_page` (`server.py:371-380`): a generated preview page,
+/// non-cacheable and `nosniff`.
+fn send_attachment_page(page: &str) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::CONTENT_LENGTH, page.len())
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::from(page.to_string()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// A stored header value; an empty fallback keeps an unencodable byte from
+/// panicking (the stored MIME type and the disposition are ASCII by contract).
+fn header_value(value: &str) -> HeaderValue {
+    HeaderValue::from_str(value).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+/// `Content-Type` falls back to the generic type (`_send_attachment`'s
+/// `content_type or "application/octet-stream"`), never to an empty header.
+fn content_type_value(value: &str) -> HeaderValue {
+    HeaderValue::from_str(value)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"))
 }
 
 /// `POST /api/kanban/edit` (`server.py:1149-1168`): the field gates, then
