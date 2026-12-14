@@ -4,8 +4,10 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
 `POST /api/kanban/edit`, `POST /api/kanban/delete`, `POST /api/kanban/comments`,
 `POST /api/kanban/move`, `POST /api/kanban/labels`, `POST /api/kanban/links`,
 `POST /api/kanban/attachments`), the attachment download
-(`GET /api/kanban/attachment`), and the editable prompt registry/preview
-(`GET /api/prompts`, `GET /api/prompts/preview`).
+(`GET /api/kanban/attachment`), the maintenance writes (`POST /api/settings`,
+`POST /api/boards`, `POST /api/service`, `GET`/`POST /api/prompts`,
+`POST /api/prompts/reset`, `POST /api/prompts/card`, `POST /api/tasks/delete`),
+and the prompt preview (`GET /api/prompts/preview`).
 **Python is still the
 default backend**: nothing in `bridge.py`, `install.sh`, the systemd unit, or the
 frontend calls this binary.
@@ -34,6 +36,55 @@ frontend calls this binary.
   every other method); the same is true of Python for HEAD/PUT/PATCH/DELETE/OPTIONS, while its
   POST falls through to the webhook catch-all, which is not ported. Both answer
   `application/json; charset=utf-8` + `Cache-Control: no-store`.
+- `GET /api/prompts` / `POST /api/prompts` / `POST /api/prompts/reset` /
+  `POST /api/prompts/card` (`server.py:559-566`, `848-885`, `belphegor/prompts.py`):
+  GET answers `{path, units, cards}` directly, with the 24 units in schema order
+  (`{id, group, title, description, placeholders, default_text, text,
+  is_overridden, structural}`) and the stored per-card extras in insertion order.
+  The three POSTs save one override (`{ok, unit}`), reset one unit or every unit
+  when `all is true` (`{ok, path, units, cards}`), and save/blank-delete a card
+  extra (`{ok, cards}`). The store is the Python JSON contract — missing, corrupt
+  or non-object files read as empty, overrides/cards keep only string values,
+  `json.dumps(ensure_ascii=False, indent=2, sort_keys=True) + "\n"` bytes, a
+  `0600` atomic temp+rename, a 64 KiB unit/card cap and a 512 KiB store cap, and
+  placeholder names validated against the unit's allowed set. Bodies use
+  `_read_json_body` (1 MiB cap, `Invalid JSON body:` prefix, empty body `{}`), all
+  errors are `400 {"error": …}`. Writes parity:
+  `python3 tools/parity/prompts_parity.py` (39/39 cases).
+- `POST /api/boards` (`server.py:903-917`, `overview.py:119-178`): `200 {"ok":
+  true, "board": {id, name, url, columns, card_count}, "path": …, "mode": …}`.
+  `scratch` boards write the 7 standard columns plus the trigger/`just-do-it`
+  labels into the board DB and point `path` at the tasks root; `worktree` boards
+  `git init -b main` + an initial commit (or `git clone` when `git_url` is set)
+  under `paths.repos_root` (`BELPHEGOR_REPOS_ROOT`, default
+  `~/workspace/belphegor/repos`) before the same DB rows, `path` naming the repo.
+  A duplicate board name, an existing repo dir and a bad name/mode are `400`
+  with Python's text; a failed git step cleans the directory and answers
+  `400 {"error": "git failed: …"}`; a truthy non-string `git_url` is the
+  `500 {"error": "'int' object has no attribute 'strip'"}` shape (a non-object
+  body the same `AttributeError` style). The body is read with the declared
+  `Content-Length` only, no 1 MiB cap, and `json.loads(body or "{}")`, so an
+  empty body is `{}` and malformed JSON answers the decoder text directly.
+- `POST /api/service` (`server.py:918-926`, `runtime.py:123-133`):
+  `200 {"ok": true, "message": …}` for `restart`/`stop` (`str(... or
+  "").strip().lower()`), else `400 {"error": "Unsupported service action: '<x>'"}`.
+  **The answer is only the shape**: this port never sets a shutdown flag, so the
+  process keeps serving (see Known divergence).
+- `POST /api/tasks/delete` (`server.py:927-975`, `ui_backend/tasks.py:1-234`):
+  one task dir (`200 {"ok": true, "deleted", "path", "freed_bytes",
+  "tasks_overview"}`) or `all is true` (`"deleted"` list + `"failed"` list instead
+  of `path`), with the fresh tasks overview last. Names are stripped and must be
+  `[A-Za-z0-9][A-Za-z0-9._-]{0,255}` (`400 Invalid task directory name`), the
+  resolved target must be a direct child (`400 Invalid task directory path`), a
+  missing dir is `404 Task directory not found: <name>`, and a file or symlink
+  target is skipped/refused exactly like Python; `all` deletes real child dirs
+  only, skips files/symlinks, records per-child failures and prunes a linked
+  worktree's main repo. Active-run refusals are `409` with Python's exact text,
+  driven by a state-backed `runtime.active_jobs()` map that is **empty until the
+  runner slice wires jobs** (tests seed it). The body is the declared
+  `Content-Length` only, `json.loads(body or "{}")`, and any parse/decode error is
+  the literal `400 {"error": "Invalid JSON body"}`; a non-object is
+  `400 {"error": "Expected JSON object"}`.
 - `GET /api/settings` → the 30 editable keys, and `GET /api/settings/meta` →
   `{env_path, config_path, values, secrets, restart_keys}` (`server.py:540-543`,
   `ui_backend/settings.py:27-84`, `settings_schema.py:54-315,324-470`): `values` carries the 43
@@ -41,10 +92,26 @@ frontend calls this binary.
   `OPENCODE_CONFIG_CONTENT`) as set/not-set booleans only — their values never enter the payload —
   and `restart_keys` the 26 restart-required keys, sorted. Per key the TOML file wins over process
   env; a missing, unreadable or invalid file (including a value Python's decoder raises on, such as
-  `[runtime] port = "abc"`) drops the whole map back to env and still answers `200`. Env and
-  `config.toml` are read **once at startup**, so editing the file needs a restart. Both routes are
-  GET-only (bare `404` for every other method, Python's `POST /api/settings` write is not ported),
-  with the same JSON headers as the other API routes.
+  `[runtime] port = "abc"`) drops the whole map back to env and still answers `200`. The snapshot is
+  read once at startup and rebuilt after a successful `POST /api/settings`, so a write is visible to
+  the next GET (see below); editing the file outside the API still needs a restart.
+- `POST /api/settings` → `200 {ok, updated, restarting, restart_required,
+  restart_keys}` (`server.py:816-847`, `ui_backend/settings.py:86-231`,
+  `config.py:348-589`). The body is the declared `Content-Length` only, **no
+  1 MiB cap**, and `json.loads` text direct (no `Invalid JSON body:` prefix);
+  `data.settings` must be an object or `400 Expected JSON object with 'settings'`,
+  and `data.restart` is Python truthiness, echoed as `restarting` without any
+  restart. Validation runs in JSON insertion order — unknown/secret/read-only key,
+  single-line, then the kind rules (select/bool/int/float/url/path/list/json/
+  model) — before any file is read or written, and every rejection is
+  `400 {"error": …}` with the config bytes untouched. A successful write updates
+  `config.toml` atomically (`0600`, parent `0700` best-effort, comments/unknown
+  tables kept), merges the values into the runtime env map and refreshes the
+  settings snapshot so the next GET sees them. A **missing** config is created
+  from schema defaults seeded with the legacy env file's known keys (retired
+  `PLANKA_*` dropped, malformed values skipped), mirroring
+  `config.load_config_env`. Settings/meta and the prompts routes are hand-gated
+  (`GET` + `POST`, bare `404` otherwise) with the same JSON headers.
 - `GET /api/tools` → `[{kind, description, state}]` (`server.py:538-539`, `tools/__init__.py:116-157`):
   re-reads the resolved `config.toml` on every request, so edits need no restart. A missing or
   invalid file, or a non-table `[tools]`, answers `[]`. Valid `[tools.<kind>]` tables and entries
@@ -82,20 +149,6 @@ frontend calls this binary.
   divergence), and both routes use the same JSON headers as the other API routes. Query parsing
   matches Python's `parse_qs`: blank values are dropped (`q=&q=gemini` filters on gemini), the
   first non-blank value wins, values are percent-decoded, and `q=&limit=` falls back to defaults.
-- `GET /api/prompts` → `{path, units, cards}` (that key order; `server.py:559-567`,
-  `prompts.py`): `path` is the resolved prompt-store path string, `units` is the 24 embedded
-  registry entries in registry order (`{id, group, title, description, placeholders, default_text,
-  text, is_overridden, structural}`, `system.status` the only structural unit), and `cards` maps
-  per-card ids to their string extras in store-file order. The store (`BELPHEGOR_PROMPTS_FILE` /
-  `[paths] prompts_file`, default `<state_root>/prompt-overrides.json`) is read fresh on every
-  request; a missing, unreadable, corrupt or non-object store falls back to empty overrides/cards
-  with defaults, and a GET never creates the file. Non-string overrides or card extras are
-  ignored, and an override may be the empty string (kept as `text: ""`, `is_overridden: true`).
-  GET-only with a bare `404` for every other method (Python's `POST /api/prompts`,
-  `/api/prompts/reset` and `/api/prompts/card` write routes are not ported), with the same JSON
-  headers as the other API routes. Parity: `python3 tools/parity/prompts_parity.py` (24/24
-  requests across `opencode`, `claude` and `corrupt_store` scenarios; `--python-only` pins the
-  Python fixture alone).
 - `GET /api/prompts/preview?card_id=` → the new-session prompt payload in Python's key order
   `{system_prompt, task_prompt, card_extra, provider, wrapped_prompt, card_id, card_title, warning}`
   (`server.py:568-576`, `belphegor/prompt_build.py::preview_prompts`, `prompts.py`): `card_id` is
@@ -114,7 +167,9 @@ frontend calls this binary.
   `404` for every other method (Python's POST falls through to the unported webhook). Known
   divergences: a workdir directory name containing glob metacharacters is matched literally
   rather than as a glob (`shortcut:` in `preview_support.rs`), and uncommon workspace/git IO
-  failures may word their warning differently from Python's exception text.
+  failures may word their warning differently from Python's exception text. Parity:
+  `python3 tools/parity/prompt_preview_parity.py` (24/24 requests across `opencode`, `claude`
+  and `corrupt_store` scenarios; `--python-only` pins the Python fixture alone).
 - `GET /api/kanban/boards` → `{boards: [{id, name, url, columns, card_count}]}` (`sqlite.py:880-915`).
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
 - `GET /api/kanban/card?card_id=` → `{card, runs, workspace}` (`server.py:613-623`, `sqlite.py:2084-2201`).
@@ -295,7 +350,7 @@ frontend calls this binary.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 95 unit + 97 HTTP contract tests (192)
+cargo test                               # 113 unit + 110 HTTP contract tests (223)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -337,10 +392,12 @@ git index changes. Set `BELPHEGOR_VERSION_BUILD=off` (or `0`/`false`/`no`) at bu
 bare base; set it at runtime to serve the bare base even from a metadata-bearing binary.
 
 ## Not implemented
-All writes except `POST /api/kanban/cards`, `POST /api/kanban/edit`,
-`POST /api/kanban/delete`, `POST /api/kanban/comments`, `POST /api/kanban/move`,
-`POST /api/kanban/labels`, `POST /api/kanban/links` and `POST /api/kanban/attachments`,
-runner/jobs/liveness, SSE, the delete 409 busy gate (see Known divergence),
+All writes except the kanban writes above plus `POST /api/settings`,
+`POST /api/boards`, `POST /api/service`, `GET`/`POST /api/prompts`,
+`GET /api/prompts/preview`, `POST /api/prompts/reset`, `POST /api/prompts/card`
+and `POST /api/tasks/delete`; `GET /api/boards` (repo discovery) is out of this
+slice and keeps the bare `404`; runner/jobs/liveness, SSE, the delete 409 busy
+gate (see Known divergence),
 reports, audit, approvals,
 workspace/git inspection. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
 tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, edit, delete,
@@ -360,10 +417,11 @@ comment, move, label, link and attachment routes open read-write.
   deferred until the webhook lives here. The hand-gated GET routes (`tasks`, `logs`, `settings`,
   `settings/meta`, `tools`, `models`, `prompts`, `prompts/preview`) return a bare `404` for
   HEAD/PUT/PATCH/DELETE/OPTIONS, as does `GET /api/kanban/attachment`, so their only gap is that
-  same `POST`-to-webhook difference
-  (`POST` is bare `404` here while Python falls through to the 401 webhook catch-all). The write
-  routes (`cards`, `edit`, `delete`, `comments`, `move`, `labels`, `links`, `attachments`) are
-  method-gated by hand (`POST` only, bare `404` otherwise), so they can never answer `405`.
+  same `POST`-to-webhook difference (`POST` is bare `404` here while Python falls through to the
+  401 webhook catch-all, except `/api/settings` and the prompt writes which are POST-gated by
+  hand). The write routes (`cards`, `edit`, `delete`, `comments`, `move`, `labels`, `links`,
+  `attachments`, board create, `service`, task delete) are method-gated by hand (`POST` only,
+  bare `404` otherwise), so they can never answer `405`.
 - **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's
   common messages — `expecting value`, `key must be a string`, `trailing characters`,
   a missing `:`/`,`, and the empty-input cases — into Python's
@@ -373,7 +431,9 @@ comment, move, label, link and attachment routes open read-write.
   end of object`), a truncated literal such as `tru`, a bare exponent `1e`,
   an invalid string escape (`invalid escape` vs `Invalid \escape`), a UTF-8 BOM
   (`Expecting value` vs `Unexpected UTF-8 BOM (decode using utf-8-sig)`),
-  non-UTF8 bytes (serde's `invalid utf-8 sequence` vs Python's codec message) and
+  non-UTF8 bytes (serde's `invalid utf-8 sequence` vs Python's codec message; the
+  raw-`json.loads` maintenance routes do format the common codec cases like
+  CPython but `_read_json_body` keeps serde's wording) and
   a truncated object after a value (`EOF while parsing an object` vs
   `Expecting ',' delimiter`). Python's `json` also accepts the bare constants
   `NaN`, `Infinity` and `-Infinity`; serde rejects them, so those are `400` here
@@ -434,6 +494,24 @@ comment, move, label, link and attachment routes open read-write.
 - **Attachment side effects:** Python's `kanban.upload_attachment` (`kanban.py:1245`) also drops
   the snapshot cache, which lives in the Python reader (Phase 3), so nothing is invalidated here;
   an upload starts no run in either backend.
+- **Service actions answer only the shape:** `runtime.request_service_action` (`runtime.py:123-133`)
+  sets the shutdown flag and reason, so Python actually drains and exits (reload/stop). The Rust
+  port returns the identical `{ok, message}` and never touches a shutdown flag; wiring the drain
+  belongs to the runner slice, so `POST /api/service` here is informational only.
+- **Settings write cache invalidation:** Python's write also updates `runtime.ENV` and drops the
+  pricing/catalog caches the Settings page reads (`ui_backend`/`pricing` refreshes are Phase 3).
+  This port merges the values into its env map and rebuilds the settings snapshot, so both GET
+  routes reflect the write, but it caches no pricing state to invalidate. The config file itself is
+  byte-identical to Python's (same renderer), modes included.
+- **Active-run state:** `runtime.active_jobs()` (task id -> `run`/`plan`/`audit`) is owned by the
+  Python runner. `AppState.active_jobs` exists and is threaded through `POST /api/tasks/delete`,
+  but the binary starts with it empty and never mutates it until the runner slice lands, so its two
+  `409` refusals are unreachable there (the HTTP contract tests seed the map and pin the exact
+  messages). `delete_card_busy` is still always `None` for the same reason.
+- **Board create side effects:** Python clears its `_BOARDS_CACHE` after a successful create and the
+  tasks cache after a task delete (`overview.py`). Those caches live in the Python reader, and this
+  port walks/re-reads per request, so there is nothing to invalidate; the rows and directories are
+  identical.
 - **Per-request connection:** every read request opens a read-only connection, which creates `-wal`/`-shm`
   sidecars next to the DB. It fails on an unwritable board directory, and a WAL that needs recovery
   requires a writer (Python's provider holds one). Fix before shadow mode.

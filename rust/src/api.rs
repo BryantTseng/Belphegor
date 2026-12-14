@@ -5,7 +5,8 @@
 //! Shapes and key order mirror `belphegor/web/server.py:503-623` and
 //! `providers/sqlite.py::board_snapshot` / `card_detail`.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
 
 use axum::Router;
 use axum::body::Body;
@@ -17,6 +18,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::attachment;
+use crate::boards;
 use crate::catalog;
 use crate::config::Config;
 use crate::db::{self, DbError};
@@ -24,20 +26,36 @@ use crate::prompt_build;
 use crate::prompts;
 use crate::purge;
 use crate::settings;
+use crate::settings_write;
 use crate::tools;
 use crate::ui_backend::{self, LogError};
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
-    /// Settings snapshot read once at startup (`settings::Settings::load`).
-    pub settings: Arc<settings::Settings>,
+    /// Settings snapshot; `POST /api/settings` refreshes it after a write.
+    pub settings: Arc<RwLock<settings::Settings>>,
+    /// Env snapshot the settings routes resolve against; a successful write
+    /// merges into it (`runtime.ENV.update`) so the next GET sees the values.
+    pub env: Arc<Mutex<HashMap<String, String>>>,
+    /// `runtime.active_jobs()`: task id -> `run`/`plan`/`audit`. Empty until the
+    /// runner slice wires jobs; tests seed it to exercise the 409 refusals.
+    pub active_jobs: Arc<Mutex<HashMap<String, String>>>,
     pub version: Arc<str>,
     pub build_id: Arc<str>,
     /// Console asset root served under `/static/` (`routes::static_dir`).
     pub static_dir: std::path::PathBuf,
     /// In-process pricing/catalog cache shared by `/api/models` requests.
     pub catalog: Arc<catalog::CatalogState>,
+}
+
+impl AppState {
+    /// The snapshot behind the two settings GET routes.
+    fn settings(&self) -> std::sync::RwLockReadGuard<'_, settings::Settings> {
+        self.settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 #[derive(Serialize)]
@@ -274,6 +292,30 @@ pub struct UploadResponse {
     pub attachment: Attachment,
 }
 
+/// `{"ok": true, "unit": <payload>}` for a prompt override save
+/// (`server.py:856-860`).
+#[derive(Serialize)]
+pub struct PromptUnitResponse {
+    pub ok: bool,
+    pub unit: prompts::UnitPayload,
+}
+
+/// `{"ok": true, "path", "units", "cards"}` for a reset (`server.py:865-875`).
+#[derive(Serialize)]
+pub struct PromptResetResponse {
+    pub ok: bool,
+    pub path: String,
+    pub units: Vec<prompts::UnitPayload>,
+    pub cards: serde_json::Map<String, Value>,
+}
+
+/// `{"ok": true, "cards"}` for a per-card extra (`server.py:882-884`).
+#[derive(Serialize)]
+pub struct PromptCardResponse {
+    pub ok: bool,
+    pub cards: serde_json::Map<String, Value>,
+}
+
 /// Success/error JSON with Python's headers (`server.py:255-262`).
 pub struct JsonBody<T>(pub StatusCode, pub T);
 
@@ -413,9 +455,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/logs", any(logs))
         .route("/api/settings", any(settings_payload))
         .route("/api/settings/meta", any(settings_meta))
+        .route("/api/prompts", any(prompts_route))
+        .route("/api/prompts/reset", any(prompts_reset_route))
+        .route("/api/prompts/card", any(prompts_card_route))
+        .route("/api/boards", any(create_board_route))
+        .route("/api/service", any(service_route))
+        .route("/api/tasks/delete", any(delete_tasks_route))
         .route("/api/tools", any(access_tools))
         .route("/api/models", any(models))
-        .route("/api/prompts", any(prompts_payload))
         .route("/api/prompts/preview", any(prompts_preview))
         .route("/api/kanban/boards", get(boards))
         .route("/api/kanban/board", get(board))
@@ -511,14 +558,78 @@ async fn logs(
     }
 }
 
-/// `GET /api/settings` (`server.py:540-541`, `ui_backend/settings.py:35-41`): the
-/// 30 editable (non-secret, non-read-only) keys from the startup snapshot.
-async fn settings_payload(State(state): State<AppState>, method: Method) -> Response {
-    if method != Method::GET {
+/// `GET` / `POST /api/settings` (`server.py:540-541`, `816-847`,
+/// `ui_backend/settings.py:35-41`): the editable keys, or a validated write that
+/// persists `config.toml`, merges the values into the env map and refreshes the
+/// snapshot. Only `restarting` echoes the request flag; the process never
+/// restarts here.
+async fn settings_payload(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() == Method::GET {
+        return JsonBody(StatusCode::OK, state.settings().editable.clone()).into_response();
+    }
+    if request.method() != Method::POST {
         // Same bare 404 as `/api/tasks` (`server.py:455-466`).
         return StatusCode::NOT_FOUND.into_response();
     }
-    JsonBody(StatusCode::OK, &state.settings.editable).into_response()
+    let bytes = match read_declared_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return err.into_response(),
+    };
+    let text = match decode_utf8(&bytes) {
+        Ok(text) => text,
+        Err(message) => return ApiError::bad_request(message).into_response(),
+    };
+    let data: Value = match serde_json::from_str(&text) {
+        Ok(data) => data,
+        Err(err) => {
+            return ApiError::bad_request(python_json_error(&err, &text)).into_response();
+        }
+    };
+    let raw_settings = match data
+        .as_object()
+        .and_then(|object| object.get("settings"))
+        .and_then(Value::as_object)
+    {
+        Some(settings) => settings,
+        None => {
+            return ApiError::bad_request("Expected JSON object with 'settings'").into_response();
+        }
+    };
+    let restart = data.get("restart").is_some_and(|value| !py_falsy(value));
+    let (config_path, env_path, env_snapshot) = {
+        let env = state
+            .env
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (
+            settings::config_path(&env),
+            settings::env_path(&env),
+            env.clone(),
+        )
+    };
+    let response = match settings_write::update_settings(
+        &config_path,
+        &env_path,
+        &env_snapshot,
+        raw_settings,
+        restart,
+    ) {
+        Ok(response) => response,
+        Err(message) => return ApiError::bad_request(message).into_response(),
+    };
+    {
+        let mut env = state
+            .env
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        settings::merge_updates_into_env(&mut env, &response.updated);
+        let mut snapshot = state
+            .settings
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        snapshot.refresh(&env);
+    }
+    JsonBody(StatusCode::OK, response).into_response()
 }
 
 /// `GET /api/tools` (`server.py:538-539`, `tools/__init__.py:116-157`): the
@@ -553,25 +664,6 @@ async fn models(
     JsonBody(StatusCode::OK, response).into_response()
 }
 
-#[derive(Serialize)]
-pub struct PromptsPayload {
-    pub path: String,
-    pub units: Vec<prompts::UnitPayload>,
-    pub cards: serde_json::Map<String, Value>,
-}
-
-/// `GET /api/prompts` (`server.py:559-567`, `prompts.py`): the prompt store's
-/// registry and per-card extras, read fresh from disk without creating a store.
-async fn prompts_payload(State(state): State<AppState>, method: Method) -> Response {
-    if method != Method::GET {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let path = state.config.prompts_file.display().to_string();
-    let units = prompts::list_units(&state.config.prompts_file);
-    let cards = prompts::list_cards(&state.config.prompts_file);
-    JsonBody(StatusCode::OK, PromptsPayload { path, units, cards }).into_response()
-}
-
 /// `GET /api/prompts/preview?card_id=` (`server.py:568-576`,
 /// `belphegor/prompt_build.py::preview_prompts`): the exact prompt a new session
 /// would receive, or a synthetic example when no card id is given.
@@ -600,7 +692,7 @@ async fn settings_meta(State(state): State<AppState>, method: Method) -> Respons
     if method != Method::GET {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let settings = &state.settings;
+    let settings = state.settings();
     JsonBody(
         StatusCode::OK,
         SettingsMeta {
@@ -610,6 +702,218 @@ async fn settings_meta(State(state): State<AppState>, method: Method) -> Respons
             secrets: &settings.secrets,
             restart_keys: &settings.restart_keys,
         },
+    )
+    .into_response()
+}
+
+/// `GET` / `POST /api/prompts` (`server.py:559-566`, `848-860`): the unit list,
+/// or one override save. GET answers the payload directly (no `ok` wrapper).
+async fn prompts_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() == Method::GET {
+        let path = state.config.prompts_file.clone();
+        return JsonBody(StatusCode::OK, prompts::list_prompts(&path)).into_response();
+    }
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let unit_id = py_text(data.get("id"));
+    if unit_id.is_empty() {
+        return ApiError::bad_request("id is required").into_response();
+    }
+    let Some(Value::String(text)) = data.get("text") else {
+        return ApiError::bad_request("text must be a string").into_response();
+    };
+    match prompts::save_override(&state.config.prompts_file, &unit_id, text) {
+        Ok(unit) => JsonBody(StatusCode::OK, PromptUnitResponse { ok: true, unit }).into_response(),
+        Err(message) => ApiError::bad_request(message).into_response(),
+    }
+}
+
+/// `POST /api/prompts/reset` (`server.py:861-877`): `all is true` clears every
+/// override, anything else resets the named unit and answers the full state.
+async fn prompts_reset_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let path = &state.config.prompts_file;
+    if data.get("all") == Some(&Value::Bool(true)) {
+        if let Err(message) = prompts::reset_all(path) {
+            return ApiError::bad_request(message).into_response();
+        }
+    } else {
+        let unit_id = py_text(data.get("id"));
+        if unit_id.is_empty() {
+            return ApiError::bad_request("id or all=true is required").into_response();
+        }
+        if let Err(message) = prompts::reset_override(path, &unit_id) {
+            return ApiError::bad_request(message).into_response();
+        }
+    }
+    JsonBody(
+        StatusCode::OK,
+        PromptResetResponse {
+            ok: true,
+            path: prompts::store_path_string(path),
+            units: prompts::list_units(path),
+            cards: prompts::list_cards(path),
+        },
+    )
+    .into_response()
+}
+
+/// `POST /api/prompts/card` (`server.py:878-885`): save or blank-delete one
+/// card's prompt extra and answer the card map.
+async fn prompts_card_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_id = py_text(data.get("card_id"));
+    if card_id.is_empty() {
+        return ApiError::bad_request("card_id is required").into_response();
+    }
+    let Some(Value::String(text)) = data.get("text") else {
+        return ApiError::bad_request("text must be a string").into_response();
+    };
+    let path = &state.config.prompts_file;
+    if let Err(message) = prompts::set_card_extra(path, &card_id, text) {
+        return ApiError::bad_request(message).into_response();
+    }
+    JsonBody(
+        StatusCode::OK,
+        PromptCardResponse {
+            ok: true,
+            cards: prompts::list_cards(path),
+        },
+    )
+    .into_response()
+}
+
+/// `POST /api/boards` (`server.py:903-917`): create a board, plus a git repo
+/// under the repos root for worktree mode. Python's raw `json.loads` here means
+/// an empty body is `{}` while malformed JSON answers the decoder text directly.
+async fn create_board_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let bytes = match read_declared_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return err.into_response(),
+    };
+    let text = match decode_utf8(&bytes) {
+        Ok(text) => text,
+        Err(message) => return ApiError::bad_request(message).into_response(),
+    };
+    let source = if text.is_empty() { "{}" } else { text.as_str() };
+    let data: Value = match serde_json::from_str(source) {
+        Ok(data) => data,
+        Err(err) => {
+            return ApiError::bad_request(python_json_error(&err, source)).into_response();
+        }
+    };
+    let config = state.config.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        boards::handle_create_board(
+            &data,
+            &config.repos_root,
+            &config.tasks_root,
+            &config.db_path,
+            &config.public_url,
+            &config.trigger_label,
+        )
+    })
+    .await;
+    match result {
+        Ok((status, body)) => json_value(status, body),
+        Err(err) => ApiError::internal(format!("create board failed: {err}")).into_response(),
+    }
+}
+
+/// `POST /api/service` (`server.py:918-926`): report the restart/stop message.
+/// This slice performs no shutdown or restart; the response shape is all.
+async fn service_route(State(_state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let bytes = match read_declared_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return err.into_response(),
+    };
+    let text = match decode_utf8(&bytes) {
+        Ok(text) => text,
+        Err(message) => return ApiError::bad_request(message).into_response(),
+    };
+    let data: Value = match serde_json::from_str(&text) {
+        Ok(data) => data,
+        Err(err) => {
+            return ApiError::bad_request(python_json_error(&err, &text)).into_response();
+        }
+    };
+    let (status, body) = boards::handle_service(&data);
+    json_value(status, body)
+}
+
+/// `POST /api/tasks/delete` (`server.py:927-975`): delete one task directory or
+/// all of them after the active-run checks, then answer the fresh overview.
+async fn delete_tasks_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let bytes = match read_declared_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return err.into_response(),
+    };
+    let text = match decode_utf8(&bytes) {
+        Ok(text) => text,
+        // `except Exception: Invalid JSON body` also covers an undecodable body.
+        Err(_) => return ApiError::bad_request("Invalid JSON body").into_response(),
+    };
+    let source = if text.is_empty() { "{}" } else { text.as_str() };
+    let data: Value = match serde_json::from_str(source) {
+        Ok(data) => data,
+        Err(_) => return ApiError::bad_request("Invalid JSON body").into_response(),
+    };
+    let active = state
+        .active_jobs
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let tasks_root = state.config.tasks_root.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        ui_backend::handle_delete_task_dirs(&data, &active, &tasks_root)
+    })
+    .await;
+    match result {
+        Ok((status, body)) => json_value(status, body),
+        Err(err) => ApiError::internal(format!("task delete failed: {err}")).into_response(),
+    }
+}
+
+/// Wrap an already-ordered `(status, body)` pair from the maintenance handlers.
+fn json_value(status: u16, body: Value) -> Response {
+    JsonBody(
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        body,
     )
     .into_response()
 }
@@ -1537,6 +1841,69 @@ fn py_position(value: &Value) -> Option<f64> {
 
 /// Body cap shared with `_read_json_body` (`server.py:410-426`).
 const JSON_BODY_LIMIT: usize = 1024 * 1024;
+
+/// `int(self.headers.get("Content-Length", 0) or 0)`: only the declared bytes
+/// are the body, and a missing or blank header reads none. A chunked or
+/// no-length POST therefore reads an empty body and never consumes the stream,
+/// exactly like Python's `rfile.read(length) if length else b""`.
+async fn read_declared_body(request: Request) -> Result<Vec<u8>, ApiError> {
+    let declared = match request.headers().get(header::CONTENT_LENGTH) {
+        None => 0_u64,
+        Some(raw) => {
+            let text = raw.to_str().unwrap_or("").trim();
+            if text.is_empty() {
+                0
+            } else {
+                text.parse::<u64>()
+                    .map_err(|_| ApiError::bad_request("Invalid Content-Length header"))?
+            }
+        }
+    };
+    if declared == 0 {
+        return Ok(Vec::new());
+    }
+    let limit = usize::try_from(declared).unwrap_or(usize::MAX);
+    axum::body::to_bytes(request.into_body(), limit)
+        .await
+        .map(|bytes| bytes.to_vec())
+        .map_err(|_| ApiError::bad_request("Invalid Content-Length header"))
+}
+
+/// `body.decode("utf-8")` with Python's `UnicodeDecodeError` text, because the
+/// routes that skip `_read_json_body` answer the decoder message directly.
+fn decode_utf8(bytes: &[u8]) -> Result<String, String> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(text.to_string()),
+        // shortcut: names the error the way CPython's UTF-8 decoder does for the
+        // common invalid-lead / continuation / truncated cases only. Upgrade if
+        // a parity fixture sends a rarer malformed sequence.
+        Err(err) => {
+            let position = err.valid_up_to();
+            let message = match err.error_len() {
+                None => format!(
+                    "'utf-8' codec can't decode bytes in position {position}-{}: unexpected end of data",
+                    bytes.len().saturating_sub(1)
+                ),
+                Some(1) => {
+                    let byte = bytes[position];
+                    let reason = if matches!(byte, 0xc2..=0xf4) {
+                        "invalid continuation byte"
+                    } else {
+                        "invalid start byte"
+                    };
+                    format!(
+                        "'utf-8' codec can't decode byte 0x{byte:02x} in position {position}: {reason}"
+                    )
+                }
+                Some(len) => format!(
+                    "'utf-8' codec can't decode bytes in position {position}-{}: invalid continuation byte",
+                    position + len - 1
+                ),
+            };
+            Err(message)
+        }
+    }
+}
 
 /// `_read_json_body`: `Content-Length` checks, then UTF-8 JSON, with an empty
 /// body read as `{}`, and Python's error text from `python_json_error`.

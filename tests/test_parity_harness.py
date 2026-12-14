@@ -41,7 +41,7 @@ import check_parity  # noqa: E402
 import check_rust  # noqa: E402
 import console  # noqa: E402
 import overview_parity  # noqa: E402
-import prompts_parity  # noqa: E402
+import prompt_preview_parity as prompts_parity  # noqa: E402
 import route_gates  # noqa: E402
 import settings_parity  # noqa: E402
 import shadow  # noqa: E402
@@ -5040,7 +5040,7 @@ class TestPromptsPythonOnly(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "tools" / "parity" / "prompts_parity.py"),
+                str(ROOT / "tools" / "parity" / "prompt_preview_parity.py"),
                 "--python-only",
             ],
             cwd=ROOT,
@@ -5065,7 +5065,7 @@ class TestPromptsParityRust(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "tools" / "parity" / "prompts_parity.py"),
+                str(ROOT / "tools" / "parity" / "prompt_preview_parity.py"),
             ],
             cwd=ROOT,
             capture_output=True,
