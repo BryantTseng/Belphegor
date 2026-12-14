@@ -17,10 +17,12 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::attachment;
+use crate::catalog;
 use crate::config::Config;
 use crate::db::{self, DbError};
 use crate::purge;
 use crate::settings;
+use crate::tools;
 use crate::ui_backend::{self, LogError};
 
 #[derive(Clone)]
@@ -32,6 +34,8 @@ pub struct AppState {
     pub build_id: Arc<str>,
     /// Console asset root served under `/static/` (`routes::static_dir`).
     pub static_dir: std::path::PathBuf,
+    /// In-process pricing/catalog cache shared by `/api/models` requests.
+    pub catalog: Arc<catalog::CatalogState>,
 }
 
 #[derive(Serialize)]
@@ -407,6 +411,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/logs", any(logs))
         .route("/api/settings", any(settings_payload))
         .route("/api/settings/meta", any(settings_meta))
+        .route("/api/tools", any(access_tools))
+        .route("/api/models", any(models))
         .route("/api/kanban/boards", get(boards))
         .route("/api/kanban/board", get(board))
         .route("/api/kanban/card", get(card))
@@ -509,6 +515,38 @@ async fn settings_payload(State(state): State<AppState>, method: Method) -> Resp
         return StatusCode::NOT_FOUND.into_response();
     }
     JsonBody(StatusCode::OK, &state.settings.editable).into_response()
+}
+
+/// `GET /api/tools` (`server.py:538-539`, `tools/__init__.py:116-157`): the
+/// declared access tools in config order with their `check` state.
+async fn access_tools(State(state): State<AppState>, method: Method) -> Response {
+    if method != Method::GET {
+        // Same bare 404 as `/api/tasks` (`server.py:455-466`).
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let tools = tools::list_tools(&state.config.config_file).await;
+    JsonBody(StatusCode::OK, tools).into_response()
+}
+
+/// `GET /api/models` (`server.py:546-558`): cached pricing, the opencode model
+/// catalog, and catalog provenance. Pricing refresh is cache-only here.
+async fn models(
+    State(state): State<AppState>,
+    method: Method,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let raw = query.as_deref().unwrap_or("");
+    let q = query_value(raw, "q").unwrap_or_default();
+    let limit = query_value(raw, "limit")
+        .as_deref()
+        .and_then(py_int)
+        .map(|value| value.clamp(1, 2000) as usize)
+        .unwrap_or(2000);
+    let response = catalog::models_response(&state.catalog, &state.config, &q, limit).await;
+    JsonBody(StatusCode::OK, response).into_response()
 }
 
 /// `GET /api/settings/meta` (`server.py:542-543`, `ui_backend/settings.py:75-83`):
@@ -1755,11 +1793,13 @@ where
     .map_err(|err| ApiError::internal(format!("database task failed: {err}")))?
 }
 
-/// First `key=value` pair, like `parse_qs(...)[0]`.
+/// First non-blank `key=value` pair, like `parse_qs(...)[0]` (which drops
+/// blank values by default).
 fn query_value(raw: &str, key: &str) -> Option<String> {
     raw.split('&').find_map(|pair| {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (percent_decode(name) == key).then(|| percent_decode(value))
+        let (name, value) = pair.split_once('=')?;
+        let value = percent_decode(value);
+        (percent_decode(name) == key && !value.is_empty()).then_some(value)
     })
 }
 
@@ -1860,6 +1900,17 @@ mod tests {
         );
         assert_eq!(query_value("x=1", "board_id"), None);
         assert_eq!(query_value("board_id=a+b", "board_id"), Some("a b".into()));
+        assert_eq!(
+            query_value("board_id=&board_id=b1", "board_id"),
+            Some("b1".to_string())
+        );
+        assert_eq!(query_value("board_id=&board_id=", "board_id"), None);
+        assert_eq!(query_value("board_id", "board_id"), None);
+        assert_eq!(query_value("q=&q=gemini", "q"), Some("gemini".to_string()));
+        assert_eq!(
+            query_value("limit=&limit=2", "limit"),
+            Some("2".to_string())
+        );
     }
 
     /// `_normalize_labels` (`kanban.py:491-505`): dicts, pairs and plain titles,
