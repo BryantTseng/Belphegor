@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Prove ``/api/tools`` and ``/api/models`` answer alike on Python and Rust.
 
-Seeds three independent scenarios, each in its own temp tree both backends read:
+Seeds four independent scenarios, each in its own temp tree both backends read:
 (1) ``empty`` -- a config with no ``[tools]``, no pricing cache and no opencode
 binary in PATH; (2) ``one_tool`` -- one enabled ``[tools.gh]`` entry, a fresh
 seeded ``openrouter-pricing-cache.json`` with canonical and bare-slug model
 rates, and a temp-bin fake ``opencode`` emitting a fixture catalog (including
 CR/blank/no-slash lines) that fails if invoked more than once per server; (3)
-``unavailable_tool`` -- one declared tool whose ``check = "false"`` plus
-retired/invalid entries that must be skipped. Each scenario runs the real
+``unavailable_tool`` -- one declared tool whose ``check = "false"``, a nonempty
+array description that Python renders with ``str()``, plus retired/invalid
+entries that must be skipped; (4) ``inline_tools`` -- a top-level inline
+``tools = { zeta = ..., alpha = ... }`` table whose source order (zeta, alpha)
+must survive instead of sorting alphabetically. Each scenario runs the real
 Python handler in-process over the shared config/env and ``belphegord`` with
 the same controlled env. Only the scenario temp root (``<tmp>``) and
 ``catalogs.opencode.fetched_at`` (``<fetched_at>``) are masked; everything else,
@@ -137,6 +140,14 @@ check = "false"
 [tools."Bad Kind"]
 description = "invalid kind"
 check = "true"
+
+[tools.array]
+description = ["x"]
+check = "true"
+"""
+
+INLINE_TOOLS_TOML = """\
+tools = { zeta = { description = "Zeta", check = "true" }, alpha = { description = "Alpha", check = "true" } }
 """
 
 EXPECTED_TOOLS = {
@@ -153,7 +164,24 @@ EXPECTED_TOOLS = {
             "kind": "gh",
             "description": "GitHub CLI as the user",
             "state": "unavailable",
-        }
+        },
+        {
+            "kind": "array",
+            "description": "['x']",
+            "state": "enabled",
+        },
+    ],
+    "inline_tools": [
+        {
+            "kind": "zeta",
+            "description": "Zeta",
+            "state": "enabled",
+        },
+        {
+            "kind": "alpha",
+            "description": "Alpha",
+            "state": "enabled",
+        },
     ],
 }
 
@@ -171,6 +199,8 @@ ONE_TOOL_MODEL_COUNTS = {
     MODELS_PATH + "?limit=3.5": 4,
     MODELS_PATH + "?q=gemini&q=claude": 2,
     MODELS_PATH + "?limit=1&limit=2": 1,
+    MODELS_PATH + "?q=&q=gemini": 2,
+    MODELS_PATH + "?limit=&limit=2": 2,
     MODELS_PATH + "?q=&limit=": 4,
 }
 
@@ -296,7 +326,7 @@ def write_fake_opencode(tree: Path) -> None:
 
 
 def scenarios() -> list[dict]:
-    """The three scenarios; each config is written before either server starts."""
+    """The four scenarios; each config is written before either server starts."""
     return [
         {
             "name": "empty",
@@ -313,6 +343,12 @@ def scenarios() -> list[dict]:
         {
             "name": "unavailable_tool",
             "toml": UNAVAILABLE_TOOL_TOML,
+            "env": {},
+            "models": False,
+        },
+        {
+            "name": "inline_tools",
+            "toml": INLINE_TOOLS_TOML,
             "env": {},
             "models": False,
         },
@@ -335,7 +371,7 @@ def seed_scenario(tree: Path, scenario: dict) -> tuple[Path, dict[str, str]]:
 
 
 def request_cases() -> list[dict]:
-    """The fifteen requests; ``expect`` is the Python status each must answer."""
+    """The seventeen requests; ``expect`` is the Python status each must answer."""
     return [
         {"path": TOOLS_PATH, "expect": 200},
         {"path": MODELS_PATH, "expect": 200},
@@ -350,6 +386,8 @@ def request_cases() -> list[dict]:
         {"path": MODELS_PATH + "?limit=3.5", "expect": 200},
         {"path": MODELS_PATH + "?q=gemini&q=claude", "expect": 200},
         {"path": MODELS_PATH + "?limit=1&limit=2", "expect": 200},
+        {"path": MODELS_PATH + "?q=&q=gemini", "expect": 200},
+        {"path": MODELS_PATH + "?limit=&limit=2", "expect": 200},
         {"path": MODELS_PATH + "?q=&limit=", "expect": 200},
         # A repeat proves both sides reuse the loaded catalog instead of re-running
         # the fake opencode binary (which fails on a second invocation).

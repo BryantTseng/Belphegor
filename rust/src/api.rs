@@ -1526,11 +1526,13 @@ where
     .map_err(|err| ApiError::internal(format!("database task failed: {err}")))?
 }
 
-/// First `key=value` pair, like `parse_qs(...)[0]`.
+/// First non-blank `key=value` pair, like `parse_qs(...)[0]` (which drops
+/// blank values by default).
 fn query_value(raw: &str, key: &str) -> Option<String> {
     raw.split('&').find_map(|pair| {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (percent_decode(name) == key).then(|| percent_decode(value))
+        let (name, value) = pair.split_once('=')?;
+        let value = percent_decode(value);
+        (percent_decode(name) == key && !value.is_empty()).then_some(value)
     })
 }
 
@@ -1631,6 +1633,17 @@ mod tests {
         );
         assert_eq!(query_value("x=1", "board_id"), None);
         assert_eq!(query_value("board_id=a+b", "board_id"), Some("a b".into()));
+        assert_eq!(
+            query_value("board_id=&board_id=b1", "board_id"),
+            Some("b1".to_string())
+        );
+        assert_eq!(query_value("board_id=&board_id=", "board_id"), None);
+        assert_eq!(query_value("board_id", "board_id"), None);
+        assert_eq!(query_value("q=&q=gemini", "q"), Some("gemini".to_string()));
+        assert_eq!(
+            query_value("limit=&limit=2", "limit"),
+            Some("2".to_string())
+        );
     }
 
     /// `_normalize_labels` (`kanban.py:491-505`): dicts, pairs and plain titles,

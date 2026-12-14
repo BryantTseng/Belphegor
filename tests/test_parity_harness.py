@@ -3726,7 +3726,7 @@ class TestToolsModelsMask(unittest.TestCase):
 class TestToolsModelsScenarios(unittest.TestCase):
     """The seeded scenarios, their fixtures and the request corpus."""
 
-    def test_the_fifteen_requests_and_their_python_statuses(self):
+    def test_the_seventeen_requests_and_their_python_statuses(self):
         cases = tools_models_parity.request_cases()
         self.assertEqual({case["expect"] for case in cases}, {200})
         paths = [case["path"] for case in cases]
@@ -3744,19 +3744,21 @@ class TestToolsModelsScenarios(unittest.TestCase):
             "/api/models?limit=3.5",
             "/api/models?q=gemini&q=claude",
             "/api/models?limit=1&limit=2",
+            "/api/models?q=&q=gemini",
+            "/api/models?limit=&limit=2",
             "/api/models?q=&limit=",
         ):
             with self.subTest(path=path):
                 self.assertIn(path, paths)
         self.assertEqual(paths[-1], "/api/models")
 
-    def test_the_three_scenarios_and_their_configs(self):
+    def test_the_four_scenarios_and_their_configs(self):
         scenarios = tools_models_parity.scenarios()
         self.assertEqual(
             [scenario["name"] for scenario in scenarios],
-            ["empty", "one_tool", "unavailable_tool"],
+            ["empty", "one_tool", "unavailable_tool", "inline_tools"],
         )
-        empty, one_tool, unavailable = scenarios
+        empty, one_tool, unavailable, inline = scenarios
         self.assertNotIn("[tools", empty["toml"])
         self.assertFalse(empty["models"])
         self.assertIn("[tools.gh]", one_tool["toml"])
@@ -3768,7 +3770,20 @@ class TestToolsModelsScenarios(unittest.TestCase):
         self.assertIn('check = "false"', unavailable["toml"])
         self.assertIn("enabled = true", unavailable["toml"])
         self.assertIn('[tools."Bad Kind"]', unavailable["toml"])
+        self.assertIn('[tools.array]\ndescription = ["x"]', unavailable["toml"])
+        self.assertEqual(
+            tools_models_parity.EXPECTED_TOOLS["unavailable_tool"][1],
+            {"kind": "array", "description": "['x']", "state": "enabled"},
+        )
         self.assertNotIn("BELPHEGOR_OPENCODE_BIN", unavailable["env"])
+        self.assertFalse(inline["models"])
+        self.assertIn("tools = { zeta =", inline["toml"])
+        self.assertLess(inline["toml"].index("zeta"), inline["toml"].index("alpha"))
+        self.assertEqual(
+            [tool["kind"] for tool in tools_models_parity.EXPECTED_TOOLS["inline_tools"]],
+            ["zeta", "alpha"],
+        )
+        self.assertEqual(inline["env"], {})
 
     def test_seed_scenario_isolates_env_and_writes_fixtures(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3860,7 +3875,7 @@ class TestToolsModelsPythonOnly(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OK /api/tools", result.stdout)
         self.assertIn("OK /api/models?q=gemini", result.stdout)
-        self.assertIn("45/45 requests OK (python-only)", result.stdout)
+        self.assertIn("68/68 requests OK (python-only)", result.stdout)
 
 
 @unittest.skipUnless(

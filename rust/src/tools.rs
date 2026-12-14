@@ -6,8 +6,9 @@
 //! decides `enabled` vs `unavailable`.
 
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -70,21 +71,9 @@ fn load_tool_specs(path: &Path) -> Vec<ToolSpec> {
         return Vec::new();
     };
 
-    // The toml crate's map is sorted unless `preserve_order` is enabled, so
-    // recover `[tools.<name>]` declaration order from the file text.
-    let mut keys = scan_tool_key_order(&text);
-    for key in table.keys() {
-        if !keys.contains(key) {
-            keys.push(key.clone());
-        }
-    }
-
     let mut specs: Vec<ToolSpec> = Vec::new();
-    for raw_key in keys {
-        let Some(value) = table.get(&raw_key) else {
-            continue;
-        };
-        let kind = py_strip(&raw_key).to_string();
+    for (raw_key, value) in table {
+        let kind = py_strip(raw_key).to_string();
         if RETIRED_KEYS.contains(&kind.as_str()) {
             continue;
         }
@@ -127,23 +116,129 @@ fn valid_kind(kind: &str) -> bool {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
 }
 
-/// `str(spec.get(key) or "")`: Python truthiness plus `str()` for scalars.
+/// `str(spec.get(key) or "")`: Python truthiness, then `str()` semantics.
 fn py_str_or_empty(value: Option<&toml::Value>) -> String {
-    let Some(value) = value else {
-        return String::new();
-    };
+    match value {
+        Some(value) if !py_falsy(value) => py_str_value(value),
+        _ => String::new(),
+    }
+}
+
+fn py_falsy(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::String(text) => text.is_empty(),
+        toml::Value::Integer(number) => *number == 0,
+        toml::Value::Float(number) => *number == 0.0,
+        toml::Value::Boolean(flag) => !*flag,
+        toml::Value::Datetime(_) => false,
+        toml::Value::Array(items) => items.is_empty(),
+        toml::Value::Table(table) => table.is_empty(),
+    }
+}
+
+fn py_str_value(value: &toml::Value) -> String {
     match value {
         toml::Value::String(text) => text.clone(),
-        toml::Value::Boolean(false) => String::new(),
-        toml::Value::Boolean(true) => "True".to_string(),
-        toml::Value::Integer(0) => String::new(),
         toml::Value::Integer(number) => number.to_string(),
-        toml::Value::Float(number) if *number == 0.0 => String::new(),
         toml::Value::Float(number) => py_float_str(*number),
-        toml::Value::Array(items) if items.is_empty() => String::new(),
-        toml::Value::Table(table) if table.is_empty() => String::new(),
-        other => other.to_string(),
+        toml::Value::Boolean(flag) => if *flag { "True" } else { "False" }.to_string(),
+        toml::Value::Datetime(datetime) => py_datetime_str(datetime),
+        toml::Value::Array(_) | toml::Value::Table(_) => py_repr_value(value),
     }
+}
+
+fn py_repr_value(value: &toml::Value) -> String {
+    match value {
+        toml::Value::String(text) => py_str_repr(text),
+        toml::Value::Integer(number) => number.to_string(),
+        toml::Value::Float(number) => py_float_str(*number),
+        toml::Value::Boolean(flag) => if *flag { "True" } else { "False" }.to_string(),
+        // shortcut: datetime inside a container uses Python str() rather than
+        // datetime.datetime(...) repr; upgrade if a config puts one there.
+        toml::Value::Datetime(datetime) => py_datetime_str(datetime),
+        toml::Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(py_repr_value)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        toml::Value::Table(table) => format!(
+            "{{{}}}",
+            table
+                .iter()
+                .map(|(key, value)| format!("{}: {}", py_str_repr(key), py_repr_value(value)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn py_str_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::new();
+    out.push(quote);
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch == quote => {
+                out.push('\\');
+                out.push(ch);
+            }
+            ch if (ch as u32) < 0x20 || ch as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", ch as u32));
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+fn py_datetime_str(datetime: &toml::value::Datetime) -> String {
+    let mut out = String::new();
+    if let Some(date) = &datetime.date {
+        out.push_str(&format!(
+            "{:04}-{:02}-{:02}",
+            date.year, date.month, date.day
+        ));
+    }
+    if let Some(time) = &datetime.time {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let second = time.second.unwrap_or(0);
+        out.push_str(&format!(
+            "{:02}:{:02}:{:02}",
+            time.hour, time.minute, second
+        ));
+        let micros = time.nanosecond.unwrap_or(0) / 1_000;
+        if micros != 0 {
+            out.push_str(&format!(".{micros:06}"));
+        }
+    }
+    if let Some(offset) = &datetime.offset {
+        let minutes = match offset {
+            toml::value::Offset::Z => 0,
+            toml::value::Offset::Custom { minutes } => *minutes,
+        };
+        let sign = if minutes < 0 { '-' } else { '+' };
+        let magnitude = minutes.unsigned_abs();
+        out.push_str(&format!(
+            "{sign}{:02}:{:02}",
+            magnitude / 60,
+            magnitude % 60
+        ));
+    }
+    out
 }
 
 fn py_float_str(number: f64) -> String {
@@ -161,50 +256,80 @@ fn py_float_str(number: f64) -> String {
     }
 }
 
-/// Run `/bin/sh -c <check>` with stdin null and captured output; exit 0 is
-/// available. OSError, nonzero exit, and timeout are all unavailable.
-fn shell_exit_ok(check: &str, timeout: Duration) -> bool {
-    let child = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(check)
+/// Run a command in its own process group, draining stdout/stderr until both
+/// pipes close, all within `timeout`. On timeout the whole group is killed so a
+/// background descendant cannot keep the pipes open past the deadline.
+pub(crate) fn run_with_timeout(
+    mut command: Command,
+    timeout: Duration,
+) -> Option<(ExitStatus, Vec<u8>)> {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn();
-    let Ok(mut child) = child else {
-        return false;
-    };
+        .process_group(0);
+    let mut child = command.spawn().ok()?;
+    let pgid = child.id() as i32;
     let out = child.stdout.take().map(drain);
     let err = child.stderr.take().map(drain);
     let deadline = Instant::now() + timeout;
+
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                thread::sleep(Duration::from_millis(10));
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                kill_group(pgid, &mut child);
+                return None;
             }
+            Ok(None) => thread::sleep(Duration::from_millis(5)),
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
+                kill_group(pgid, &mut child);
+                return None;
             }
         }
     };
-    let Some(status) = status else {
-        return false;
+
+    let Some(stdout) = wait_drain(out, deadline) else {
+        kill_group(pgid, &mut child);
+        return None;
     };
-    if let Some(handle) = out {
-        let _ = handle.join();
+    if wait_drain(err, deadline).is_none() {
+        kill_group(pgid, &mut child);
+        return None;
     }
-    if let Some(handle) = err {
-        let _ = handle.join();
+    Some((status, stdout))
+}
+
+fn wait_drain(handle: Option<thread::JoinHandle<Vec<u8>>>, deadline: Instant) -> Option<Vec<u8>> {
+    let Some(handle) = handle else {
+        return Some(Vec::new());
+    };
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(5));
     }
-    status.success()
+    handle.join().ok()
+}
+
+fn kill_group(pgid: i32, child: &mut std::process::Child) {
+    let _ = Command::new("/bin/kill")
+        .args(["-KILL", "--", &format!("-{pgid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Run `/bin/sh -c <check>` with stdin null and captured output; exit 0 is
+/// available. OSError, nonzero exit, and timeout are all unavailable.
+fn shell_exit_ok(check: &str, timeout: Duration) -> bool {
+    let mut command = Command::new("/bin/sh");
+    command.arg("-c").arg(check);
+    run_with_timeout(command, timeout).is_some_and(|(status, _)| status.success())
 }
 
 fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
@@ -213,161 +338,6 @@ fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
         let _ = pipe.read_to_end(&mut bytes);
         bytes
     })
-}
-
-/// Recover the declaration order of tool keys from the raw TOML text:
-/// `[tools.<name>]` headers and `[tools]` key/value entries.
-fn scan_tool_key_order(text: &str) -> Vec<String> {
-    let mut order: Vec<String> = Vec::new();
-    let mut in_tools_section = false;
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('[') {
-            in_tools_section = false;
-            if trimmed.starts_with("[[") {
-                continue;
-            }
-            let Some(inner) = header_inner(trimmed) else {
-                continue;
-            };
-            let Some(segments) = split_header_segments(inner) else {
-                continue;
-            };
-            if segments.len() == 1 && segments[0] == "tools" {
-                in_tools_section = true;
-            } else if segments.len() >= 2 && segments[0] == "tools" {
-                push_unique(&mut order, segments[1].clone());
-            }
-            continue;
-        }
-        if in_tools_section && let Some(key) = line_key(trimmed) {
-            push_unique(&mut order, key);
-        }
-    }
-    order
-}
-
-fn push_unique(order: &mut Vec<String>, key: String) {
-    if !order.contains(&key) {
-        order.push(key);
-    }
-}
-
-/// The first dotted key segment before a top-level `=`.
-fn line_key(line: &str) -> Option<String> {
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    let mut equals = None;
-    for (index, ch) in line.char_indices() {
-        if let Some(q) = quote {
-            if q == '"' {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    quote = None;
-                }
-            } else if ch == '\'' {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' => quote = Some(ch),
-            '=' => {
-                equals = Some(index);
-                break;
-            }
-            _ => {}
-        }
-    }
-    let key = line[..equals?].trim();
-    if key.is_empty() {
-        return None;
-    }
-    split_header_segments(key)?.into_iter().next()
-}
-
-fn header_inner(line: &str) -> Option<&str> {
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for (index, ch) in line.char_indices().skip(1) {
-        if let Some(q) = quote {
-            if q == '"' {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    quote = None;
-                }
-            } else if ch == '\'' {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' => quote = Some(ch),
-            ']' => return Some(&line[1..index]),
-            '[' => return None,
-            _ => {}
-        }
-    }
-    None
-}
-
-fn split_header_segments(inner: &str) -> Option<Vec<String>> {
-    let mut raw_segments: Vec<String> = Vec::new();
-    let mut start = 0usize;
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for (index, ch) in inner.char_indices() {
-        if let Some(q) = quote {
-            if q == '"' {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    quote = None;
-                }
-            } else if ch == '\'' {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' => quote = Some(ch),
-            '.' => {
-                raw_segments.push(inner[start..index].trim().to_string());
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-    if quote.is_some() {
-        return None;
-    }
-    raw_segments.push(inner[start..].trim().to_string());
-
-    let mut segments = Vec::with_capacity(raw_segments.len());
-    for raw in raw_segments {
-        if raw.is_empty() {
-            return None;
-        }
-        segments.push(decode_key_segment(&raw)?);
-    }
-    Some(segments)
-}
-
-fn decode_key_segment(raw: &str) -> Option<String> {
-    if raw.starts_with('"') || raw.starts_with('\'') {
-        let parsed: toml::Table = toml::from_str(&format!("k = {raw}")).ok()?;
-        parsed.get("k")?.as_str().map(str::to_string)
-    } else {
-        Some(raw.to_string())
-    }
 }
 
 #[cfg(test)]
@@ -396,6 +366,27 @@ mod tests {
         let specs = load_tool_specs(&path);
         let kinds: Vec<&str> = specs.iter().map(|spec| spec.kind.as_str()).collect();
         assert_eq!(kinds, ["zeta", "alpha"]);
+
+        let path = dir.path().join("top-inline.toml");
+        std::fs::write(
+            &path,
+            "tools = { zeta = { description = \"z\" }, alpha = { check = \"\" } }\n",
+        )
+        .unwrap();
+        let specs = load_tool_specs(&path);
+        let kinds: Vec<&str> = specs.iter().map(|spec| spec.kind.as_str()).collect();
+        assert_eq!(kinds, ["zeta", "alpha"]);
+
+        // A multiline value mentioning another table must not reorder tools.
+        let path = dir.path().join("multiline.toml");
+        std::fs::write(
+            &path,
+            "[tools.zeta]\ndescription = \"\"\"\n[tools.gamma]\n\"\"\"\n\n[tools.alpha]\ncheck = \"\"\n\n[tools.gamma]\ncheck = \"\"\n",
+        )
+        .unwrap();
+        let specs = load_tool_specs(&path);
+        let kinds: Vec<&str> = specs.iter().map(|spec| spec.kind.as_str()).collect();
+        assert_eq!(kinds, ["zeta", "alpha", "gamma"]);
     }
 
     #[test]
@@ -416,6 +407,14 @@ mod tests {
 
     #[test]
     fn description_coercion_matches_python_or_empty() {
+        fn toml_value(source: &str) -> toml::Value {
+            toml::from_str::<toml::Table>(source)
+                .unwrap()
+                .get("v")
+                .unwrap()
+                .clone()
+        }
+
         assert_eq!(py_str_or_empty(None), "");
         assert_eq!(
             py_str_or_empty(Some(&toml::Value::String("hi".into()))),
@@ -427,10 +426,34 @@ mod tests {
         assert_eq!(py_str_or_empty(Some(&toml::Value::Integer(7))), "7");
         assert_eq!(py_str_or_empty(Some(&toml::Value::Float(0.0))), "");
         assert_eq!(py_str_or_empty(Some(&toml::Value::Float(1.5))), "1.5");
+        assert_eq!(py_str_or_empty(Some(&toml::Value::Float(1.0))), "1.0");
         assert_eq!(py_str_or_empty(Some(&toml::Value::Array(vec![]))), "");
         assert_eq!(
             py_str_or_empty(Some(&toml::Value::Table(toml::Table::new()))),
             ""
+        );
+        assert_eq!(py_str_or_empty(Some(&toml_value("v = [\"x\"]"))), "['x']");
+        assert_eq!(
+            py_str_or_empty(Some(&toml_value("v = { k = 1, z = \"v\" }"))),
+            "{'k': 1, 'z': 'v'}"
+        );
+        assert_eq!(
+            py_str_or_empty(Some(&toml_value(
+                "v = [1, true, 2.5, [\"x\"], { k = \"v\" }]"
+            ))),
+            "[1, True, 2.5, ['x'], {'k': 'v'}]"
+        );
+        assert_eq!(
+            py_str_or_empty(Some(&toml_value("v = 1979-05-27T07:32:00Z"))),
+            "1979-05-27 07:32:00+00:00"
+        );
+        assert_eq!(
+            py_str_or_empty(Some(&toml_value("v = 1979-05-27"))),
+            "1979-05-27"
+        );
+        assert_eq!(
+            py_str_or_empty(Some(&toml_value("v = 07:32:00.123"))),
+            "07:32:00.123000"
         );
     }
 
@@ -475,5 +498,41 @@ mod tests {
         let start = Instant::now();
         assert!(!shell_exit_ok("exec sleep 5", Duration::from_millis(50)));
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn timeout_kills_background_process_holding_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("bg.pid");
+        let check = format!("sleep 5 & echo $! > '{}'", pid_file.display());
+        let start = Instant::now();
+        assert!(!shell_exit_ok(&check, Duration::from_millis(50)));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut dead = false;
+        for _ in 0..100 {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+            match stat {
+                Err(_) => {
+                    dead = true;
+                    break;
+                }
+                Ok(stat)
+                    if stat
+                        .rsplit_once(')')
+                        .and_then(|(_, rest)| rest.split_whitespace().next())
+                        == Some("Z") =>
+                {
+                    dead = true;
+                    break;
+                }
+                Ok(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        assert!(dead, "background sleep {pid} is still running");
     }
 }

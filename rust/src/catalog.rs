@@ -5,19 +5,18 @@
 //! and `ui_backend/catalog.py:30-174`.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::Config;
 use crate::db::py_strip;
+use crate::tools::run_with_timeout;
 
 /// `ui_backend/catalog.py::MODEL_CATALOG_TTL`.
 const MODEL_CATALOG_TTL: f64 = 3600.0;
@@ -174,7 +173,12 @@ pub fn list_pricing_models(
 
 fn round_per_million(rate: f64) -> f64 {
     let scaled = rate * 1_000_000.0;
-    (scaled * 10_000.0).round_ties_even() / 10_000.0
+    if !scaled.is_finite() {
+        return scaled;
+    }
+    // Python's round(x, 4) rounds the exact binary value half-to-even without a
+    // second multiplication, so format directly and parse the 4-decimal text.
+    format!("{scaled:.4}").parse::<f64>().unwrap_or(scaled)
 }
 
 /// Cache-only `_load_openrouter_pricing` (`providers/pricing.py:87-159`):
@@ -409,44 +413,9 @@ fn clean_opencode_line(raw: &str) -> String {
 /// `_fetch_models_sync` (`ui_backend/catalog.py:40-60`): run `<bin> models`
 /// with a bounded timeout; return the parsed catalog or `None` on failure.
 fn fetch_models_sync(bin: &str, timeout: Duration) -> Option<Vec<OpenCodeModel>> {
-    let child = Command::new(bin)
-        .arg("models")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let Ok(mut child) = child else {
-        return None;
-    };
-    let out = child.stdout.take().map(drain);
-    let err = child.stderr.take().map(drain);
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    let status = status?;
-
-    let stdout = out
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
-    if let Some(handle) = err {
-        let _ = handle.join();
-    }
+    let mut command = Command::new(bin);
+    command.arg("models");
+    let (status, stdout) = run_with_timeout(command, timeout)?;
     if !status.success() || stdout.is_empty() {
         return None;
     }
@@ -457,14 +426,6 @@ fn fetch_models_sync(bin: &str, timeout: Duration) -> Option<Vec<OpenCodeModel>>
     } else {
         Some(parsed)
     }
-}
-
-fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = pipe.read_to_end(&mut bytes);
-        bytes
-    })
 }
 
 /// `model_catalog_info` (`ui_backend/catalog.py:159-174`): describe catalog
@@ -543,6 +504,7 @@ fn is_line_boundary(ch: char) -> bool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::time::Instant;
 
     fn test_config(state_root: &Path, pairs: &[(&str, &str)]) -> Config {
         let mut env = HashMap::new();
@@ -568,6 +530,17 @@ mod tests {
         perms.set_mode(0o755);
         std::fs::set_permissions(&path, perms).unwrap();
         path
+    }
+
+    #[test]
+    fn round_per_million_matches_python_round_4() {
+        assert_eq!(round_per_million(1.66185e-6), 1.6619);
+        assert_eq!(round_per_million(0.3e-6), 0.3);
+        assert_eq!(round_per_million(2.5e-6), 2.5);
+        assert_eq!(round_per_million(0.000000123456), 0.1235);
+        assert_eq!(round_per_million(0.00000123456), 1.2346);
+        assert_eq!(round_per_million(0.000002), 2.0);
+        assert_eq!(round_per_million(1.5e-6), 1.5);
     }
 
     #[test]
@@ -813,6 +786,20 @@ mod tests {
     fn fetch_timeout_kills_the_binary() {
         let dir = tempfile::tempdir().unwrap();
         let script = write_script(dir.path(), "opencode-slow", "#!/bin/sh\nexec sleep 5\n");
+        let start = Instant::now();
+        let result = fetch_models_sync(script.to_str().unwrap(), Duration::from_millis(50));
+        assert!(result.is_none());
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn fetch_timeout_kills_background_process_holding_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_script(
+            dir.path(),
+            "opencode-bg",
+            "#!/bin/sh\nprintf 'provider/model-a\\n'\nsleep 5 &\n",
+        );
         let start = Instant::now();
         let result = fetch_models_sync(script.to_str().unwrap(), Duration::from_millis(50));
         assert!(result.is_none());

@@ -6,7 +6,9 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -4970,6 +4972,55 @@ check = "true"
 }
 
 #[tokio::test]
+async fn tools_route_preserves_inline_table_order_and_collection_description() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    let env = models_env(dir.path(), &[]);
+
+    // Top-level inline table: declaration order (zeta, alpha), not alphabetical.
+    std::fs::write(
+        &config_file,
+        r#"tools = { zeta = { description = "Zeta", check = "true" }, alpha = { description = "Alpha", check = "true" } }
+"#,
+    )
+    .unwrap();
+    let app = models_app_for(&config_file, env.clone());
+    let (status, bytes) = {
+        let (status, headers, bytes) = send(&app, Method::GET, "/api/tools").await;
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).unwrap(),
+            "application/json; charset=utf-8"
+        );
+        (status, bytes)
+    };
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"[{"kind": "zeta", "description": "Zeta", "state": "enabled"}, {"kind": "alpha", "description": "Alpha", "state": "enabled"}]"#
+    );
+
+    // Nonempty TOML array description must render as Python str(["x"]) -> "['x']".
+    std::fs::write(
+        &config_file,
+        r#"[tools.array]
+description = ["x"]
+check = "true"
+"#,
+    )
+    .unwrap();
+    let app = models_app_for(&config_file, env);
+    let (status, bytes) = {
+        let (status, _headers, bytes) = send(&app, Method::GET, "/api/tools").await;
+        (status, bytes)
+    };
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"[{"kind": "array", "description": "['x']", "state": "enabled"}]"#
+    );
+}
+
+#[tokio::test]
 async fn models_route_with_empty_cache_uses_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let config_file = dir.path().join("config.toml");
@@ -5100,6 +5151,14 @@ async fn models_route_reads_cache_with_filter_and_limits() {
         ),
         ("?limit=1&limit=2", vec!["anthropic/claude-sonnet-4"]),
         (
+            "?q=&q=gemini",
+            vec!["google/gemini-2.5-flash", "google/gemini-2.5-pro"],
+        ),
+        (
+            "?limit=&limit=2",
+            vec!["anthropic/claude-sonnet-4", "google/gemini-2.5-flash"],
+        ),
+        (
             "?q=&limit=",
             vec![
                 "anthropic/claude-sonnet-4",
@@ -5120,6 +5179,85 @@ async fn models_route_reads_cache_with_filter_and_limits() {
             .collect();
         assert_eq!(ids, expected_ids, "{query}");
     }
+}
+
+#[tokio::test]
+async fn models_route_rounds_half_ties_like_python() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "# empty\n").unwrap();
+    let env = models_env(dir.path(), &[]);
+    std::fs::write(
+        dir.path().join("state/openrouter-pricing-cache.json"),
+        r#"{"fetched_at": 1700000000, "models": {
+            "x/tie": [1.66185e-6, 1.66185e-6, 0.0, 0.0]
+        }}"#,
+    )
+    .unwrap();
+    let app = models_app_for(&config_file, env);
+
+    let (status, body) = get_json(&app, "/api/models").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["models"],
+        serde_json::json!([
+            {"id": "x/tie", "openrouter_id": "openrouter/x/tie", "input_per_m": 1.6619, "output_per_m": 1.6619}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn models_route_catalog_timeout_bounds_background_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "# empty\n").unwrap();
+    let pid_file = dir.path().join("sleep.pid");
+    let script = dir.path().join("bin/opencode");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nsleep 5 &\necho $! > '{}'\n", pid_file.display()),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    use std::os::unix::fs::PermissionsExt;
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let env = models_env(
+        dir.path(),
+        &[
+            ("BELPHEGOR_OPENCODE_BIN", script.to_str().unwrap()),
+            ("BELPHEGOR_MODEL_CATALOG_TIMEOUT", "1"),
+        ],
+    );
+    let app = models_app_for(&config_file, env);
+    let started = Instant::now();
+    let (status, body) = get_json(&app, "/api/models").await;
+    let elapsed = started.elapsed();
+    if let Ok(pid) = std::fs::read_to_string(&pid_file) {
+        let _ = Command::new("kill")
+            .args(["-9", pid.trim()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "catalog timeout took {elapsed:?}"
+    );
+    assert_eq!(
+        body["opencode_models"],
+        serde_json::json!([
+            {"id": "opencode-go/deepseek-v4.1-flash", "label": "opencode-go/deepseek-v4.1-flash"},
+            {"id": "opencode/deepseek-v4.1-flash", "label": "opencode/deepseek-v4.1-flash"}
+        ])
+    );
+    let catalog = &body["catalogs"]["opencode"];
+    assert_eq!(catalog["source"], "default");
+    assert_eq!(catalog["available"], true);
+    assert_eq!(catalog["count"], 2);
 }
 
 #[tokio::test]
