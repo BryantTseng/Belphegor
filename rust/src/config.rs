@@ -48,6 +48,9 @@ pub struct Config {
     pub tasks_root: PathBuf,
     /// `runtime.STATE_ROOT` (`runtime.py:41`); session logs live in its `logs/`.
     pub state_root: PathBuf,
+    /// `runtime.REPOS_ROOT` (`runtime.py:39`): `POST /api/boards` puts a repo
+    /// board's worktree here.
+    pub repos_root: PathBuf,
     /// `prompts.store_path`: `[paths] prompts_file` / `BELPHEGOR_PROMPTS_FILE`,
     /// else `<state_root>/prompt-overrides.json`.
     pub prompts_file: PathBuf,
@@ -141,6 +144,10 @@ impl Config {
             &setting(&table, env, "paths", "tasks_root", "BELPHEGOR_TASKS_ROOT")
                 .unwrap_or_else(|| "~/workspace/kanban-tasks".to_string()),
         );
+        let repos_root = expand_home(
+            &setting(&table, env, "paths", "repos_root", "BELPHEGOR_REPOS_ROOT")
+                .unwrap_or_else(|| "~/workspace/belphegor/repos".to_string()),
+        );
         let prompts_file = match setting(
             &table,
             env,
@@ -204,6 +211,7 @@ impl Config {
             attachments_dir,
             tasks_root,
             state_root,
+            repos_root,
             prompts_file,
             public_url,
             trigger_label,
@@ -286,7 +294,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
-            "[runtime]\nport = 9911\n\n[board]\ntrigger_label = \"triage\"\n\n[paths]\nboard_db = \"~/db/board.sqlite3\"\n",
+            "[runtime]\nport = 9911\n\n[board]\ntrigger_label = \"triage\"\n\n[paths]\nboard_db = \"~/db/board.sqlite3\"\nrepos_root = \"/srv/repos\"\n",
         )
         .unwrap();
         let mut env = HashMap::new();
@@ -305,6 +313,7 @@ mod tests {
         assert!(cfg.db_path.ends_with("db/board.sqlite3"));
         assert!(cfg.db_path.is_absolute());
         assert!(cfg.attachments_dir.ends_with("db/attachments"));
+        assert_eq!(cfg.repos_root, PathBuf::from("/srv/repos"));
     }
 
     #[test]
@@ -323,6 +332,7 @@ mod tests {
         assert_eq!(cfg.db_path, PathBuf::from("/tmp/some-board.sqlite3"));
         assert_eq!(cfg.attachments_dir, PathBuf::from("/tmp/attachments"));
         assert_eq!(cfg.max_attachment_bytes, 100 * 1024 * 1024);
+        assert!(cfg.repos_root.ends_with("workspace/belphegor/repos"));
     }
 
     /// `runtime.MAX_ATTACHMENT_BYTES`: env only, in megabytes.

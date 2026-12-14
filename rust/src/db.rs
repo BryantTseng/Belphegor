@@ -1670,6 +1670,120 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (yoe as i64 + era * 400 + i64::from(month <= 2), month, day)
 }
 
+/// `BuiltinBoard.create_board` (`sqlite.py:917-967`) inside `_write`'s
+/// `BEGIN IMMEDIATE` / `COMMIT` (`sqlite.py:472-482`).
+///
+/// The board, its columns and the default labels (`_default_labels`,
+/// `sqlite.py:732-734`) land in one transaction; the provider commits and
+/// secures the board file after (`db::secure_db_files` is the caller's job).
+pub fn create_board(
+    conn: &Connection,
+    name: &str,
+    columns: &[&str],
+    trigger_label: &str,
+    public_url: &str,
+) -> Result<BoardSummary, DbError> {
+    let board_name = py_strip(name);
+    if board_name.is_empty() {
+        return Err(DbError::Value("board name is required".to_string()));
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let created = (|| -> Result<BoardSummary, DbError> {
+        let now = now_iso();
+        let board_id = new_id();
+        let max_board_pos: f64 =
+            conn.query_row("SELECT COALESCE(MAX(position), 0) FROM boards", [], |row| {
+                row.get(0)
+            })?;
+        conn.execute(
+            "INSERT INTO boards(id, name, position, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            rusqlite::params![board_id, board_name, max_board_pos + 65536.0, now],
+        )?;
+
+        let mut clean_columns = Vec::new();
+        for (index, column) in columns.iter().enumerate() {
+            let column_name = py_strip(column);
+            if column_name.is_empty() {
+                continue;
+            }
+            let list_type = if column_name.to_lowercase() == "done" {
+                "closed"
+            } else {
+                "active"
+            };
+            conn.execute(
+                "INSERT INTO lists \
+                    (id, board_id, name, type, position, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                rusqlite::params![
+                    new_id(),
+                    board_id,
+                    column_name,
+                    list_type,
+                    ((index + 1) * 65536) as f64,
+                    now
+                ],
+            )?;
+            clean_columns.push(column_name.to_string());
+        }
+
+        // `_seed_labels` (`sqlite.py:755-787`): existing titles are read once,
+        // then the trigger label (`4f7cff`) and `just-do-it` (`ad1457`) are
+        // appended at `MAX(position) + 65536` steps.
+        let trigger = if trigger_label.is_empty() {
+            "ai"
+        } else {
+            trigger_label
+        };
+        let defaults = [(trigger, "4f7cff"), ("just-do-it", "ad1457")];
+        let mut stmt = conn.prepare("SELECT title FROM labels WHERE board_id = ?1")?;
+        let existing: std::collections::HashSet<String> = stmt
+            .query_map([board_id.as_str()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|title| py_strip(&title).to_lowercase())
+            .collect();
+        drop(stmt);
+        let max_label_pos: f64 = conn.query_row(
+            "SELECT COALESCE(MAX(position), 0) FROM labels WHERE board_id = ?1",
+            [board_id.as_str()],
+            |row| row.get(0),
+        )?;
+        let mut position = max_label_pos.trunc() as i64;
+        for (title, color) in defaults {
+            if existing.contains(&py_strip(title).to_lowercase()) {
+                continue;
+            }
+            position += 65536;
+            conn.execute(
+                "INSERT INTO labels \
+                    (id, board_id, title, color, position, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                rusqlite::params![new_id(), board_id, title, color, position as f64, now],
+            )?;
+        }
+
+        Ok(BoardSummary {
+            url: board_url(public_url, &board_id),
+            id: board_id,
+            name: board_name.to_string(),
+            columns: clean_columns,
+            card_count: 0,
+        })
+    })();
+    match created {
+        Ok(board) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(board)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(err)
+        }
+    }
+}
+
 pub fn boards(conn: &Connection, public_url: &str) -> Result<Vec<BoardSummary>, DbError> {
     let mut stmt = conn.prepare("SELECT id, name FROM boards ORDER BY position, id")?;
     let rows = stmt
@@ -2260,6 +2374,39 @@ pub(crate) fn py_strip(text: &str) -> &str {
 /// `str.rstrip()`, for the description rstrip (`sqlite.py:224-225,2306-2313`).
 pub(crate) fn py_rstrip(text: &str) -> &str {
     text.trim_end_matches(is_py_space)
+}
+
+/// Python `repr(str)` for error messages (`{name!r}`): single quotes unless the
+/// text contains `'` and no `"`, with backslash/quote/control escapes.
+pub(crate) fn py_repr_str(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\x08"),
+            '\u{0b}' => out.push_str("\\x0b"),
+            '\u{0c}' => out.push_str("\\x0c"),
+            other if other == quote => {
+                out.push('\\');
+                out.push(other);
+            }
+            other if (other as u32) < 0x20 || other as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", other as u32));
+            }
+            other => out.push(other),
+        }
+    }
+    out.push(quote);
+    out
 }
 
 /// Byte length of the leading run of `text` whose chars `allowed` accepts.
@@ -2978,5 +3125,97 @@ mod tests {
             unlink_attachment_file("existing/link", &attachments);
             assert!(outside.exists());
         }
+    }
+
+    #[test]
+    fn create_board_inserts_board_columns_and_seed_labels_in_one_shape() {
+        let conn = delete_schema();
+        let columns = [
+            "Backlog",
+            "To-Do",
+            "Queue",
+            "Need Action",
+            "Planning",
+            "Doing",
+            "Done",
+        ];
+        let board = create_board(
+            &conn,
+            "ideas",
+            &columns,
+            "ai",
+            "http://localhost:8787/kanban",
+        )
+        .unwrap();
+        assert_eq!(board.name, "ideas");
+        assert_eq!(board.id.len(), 19);
+        assert_eq!(
+            board.url,
+            format!("http://localhost:8787/kanban#board={}", board.id)
+        );
+        assert_eq!(board.columns, columns);
+        assert_eq!(board.card_count, 0);
+
+        let (position, name, created_at, updated_at): (f64, String, String, String) = conn
+            .query_row(
+                "SELECT position, name, created_at, updated_at FROM boards WHERE id = ?1",
+                [&board.id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(position, 65536.0);
+        assert_eq!(name, "ideas");
+        assert_eq!(created_at, updated_at);
+        assert_eq!(created_at.len(), 20);
+        assert!(created_at.ends_with('Z'));
+
+        let lists: Vec<(String, String, f64)> = conn
+            .prepare("SELECT name, type, position FROM lists WHERE board_id = ?1 ORDER BY position")
+            .unwrap()
+            .query_map([&board.id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(lists.len(), columns.len());
+        assert_eq!(
+            lists[0],
+            ("Backlog".to_string(), "active".to_string(), 65536.0)
+        );
+        assert_eq!(
+            lists[6],
+            ("Done".to_string(), "closed".to_string(), 7.0 * 65536.0)
+        );
+
+        let labels: Vec<(String, String, String, f64)> = conn
+            .prepare(
+                "SELECT id, title, color, position FROM labels \
+                 WHERE board_id = ?1 ORDER BY position",
+            )
+            .unwrap()
+            .query_map([&board.id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(labels.len(), 2);
+        assert_eq!(labels[0].1, "ai");
+        assert_eq!(labels[0].2, "4f7cff");
+        assert_eq!(labels[0].3, 65536.0);
+        assert_eq!(labels[0].0.len(), 19);
+        assert_eq!(labels[1].1, "just-do-it");
+        assert_eq!(labels[1].2, "ad1457");
+        assert_eq!(labels[1].3, 131072.0);
+
+        assert!(matches!(
+            create_board(&conn, "  ", &columns, "ai", ""),
+            Err(DbError::Value(message)) if message == "board name is required"
+        ));
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM boards", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
     }
 }

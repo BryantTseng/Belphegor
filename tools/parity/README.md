@@ -575,3 +575,65 @@ any diff, 2 setup failure (cargo, binary, server not ready, fixture). The
 matching test is gated the same way:
 `BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p
 'test_parity_harness.py' -v`.
+
+## Settings write parity
+`tools/parity/settings_write_parity.py` proves `POST /api/settings` (and the
+following settings GET) behaves alike: HTTP status/body/key order, the resulting
+`config.toml` bytes (temp root masked), the config file and parent-dir modes,
+and no-write guarantees for every rejection. `python3
+tools/parity/settings_write_parity.py` (or `--no-build` to reuse
+`rust/target/debug/belphegord`; `--python-only` self-checks the fixture).
+Each scenario seeds identical temp trees for the in-process Python handler and
+`belphegord` (missing config, scrubbed `HOME`, `BELPHEGOR_CONFIG_FILE`,
+`BELPHEGOR_ENV_FILE`), sends the same requests in order, then diffs status, the
+exact JSON body/key order and the rewritten config bytes/modes after every case;
+rejections are marked `no_write` and must leave each side's tree byte-identical.
+55 requests cover an existing annotated config (update an existing key, insert
+a missing key, append a missing section, no-op same-value update, restart
+true/false/truthy, a GET after writes), a CRLF file (no-op/rejected keeps CRLF,
+a changing write rewrites LF), the full validation matrix (unknown/secret/
+read-only, single-line, select/bool/int/float/url/path/list/json/model rules
+(including an empty bool, which normalizes to `0`/`false`),
+bounds, malformed JSON, wrong request shapes), and a missing config seeded from
+schema defaults plus the legacy env file (known settings and secrets included,
+`[extra]` copied, retired `PLANKA_*` dropped, malformed known values skipped),
+ending with a refreshed GET. `settings write parity: 55/55 requests OK`.
+
+## Prompts parity
+`tools/parity/prompts_parity.py` proves `GET /api/prompts`, `POST /api/prompts`,
+`POST /api/prompts/reset` and `POST /api/prompts/card` answer alike and write the
+identical override store. `python3 tools/parity/prompts_parity.py` (or
+`--no-build`; `--python-only` self-checks the fixture) runs one stateful sequence
+against both backends over separate fresh temp trees (`BELPHEGOR_STATE_ROOT`
+isolated), comparing status, parsed JSON, key order and raw body after every
+case, then the store file's existence, exact bytes, `0600` mode and absence of
+leftover `.tmp` files. 39 cases cover the default GET, save/replace/reset one
+unit, reset all (leaving card extras), exact `all is true` handling (a string
+`"true"` falls through to the id gate), per-card save/order/blank-delete,
+unknown units and placeholders, unit/card/store byte caps, bad JSON, non-object
+and empty bodies, and the 1 MiB `_read_json_body` cap. `prompts parity: 39/39
+cases OK`.
+
+## Maintenance parity
+`tools/parity/maintenance_parity.py` proves `POST /api/boards`,
+`POST /api/service` and `POST /api/tasks/delete` behave alike: status, normalized
+JSON body, key order, the full normalized SQLite rows, and the task/repo/outside
+file trees after every case. `python3 tools/parity/maintenance_parity.py` (or
+`--no-build`, `--python-only`, `--verbose`) gives each side an isolated temp
+tree (cloned DB, `repos/`, `tasks/`, `state/`, `outside-dir/`, equal path
+lengths) with `belphegord` started using `BELPHEGOR_TASKS_ROOT` /
+`BELPHEGOR_REPOS_ROOT` / `BELPHEGOR_PUBLIC_URL` / `BELPHEGOR_TRIGGER_LABEL` and
+the missing config. Git pointer files (`.git`) embed the side's temp root, so
+`walk_tree` masks each side's root before hashing file bytes; otherwise the two
+seeded task trees could never compare equal. 33 checks cover boards (scratch
+creation with name trim/lower, worktree init+commit, local clone, duplicate,
+existing repo dir in both modes, bad mode/name, bad local git path and non-repo
+dir, non-string truthy `git_url`, non-object body), service (`restart`/`stop`
+with case/whitespace, bad action, empty/missing/null/list bodies, malformed
+JSON; Python's shutdown flags are reset after every request and Rust never
+shuts down), and tasks delete (single size accounting, all, repeated all, not
+found, invalid names/traversal, symlink escape, file target, git worktree
+mainrepo prune). The two active-run refusals (single conflict and delete-all
+with sorted active ids) are Python-only checks: the Rust binary's active map is
+empty until the runner slice wires jobs, so they are not sent to it.
+`maintenance parity: 33/33 checks OK`.
