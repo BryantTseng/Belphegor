@@ -1,4 +1,5 @@
-//! JSON shapes and handlers for the four read-only routes.
+//! JSON shapes and handlers for the board API: four read-only routes plus the
+//! first write (`POST /api/kanban/comments`).
 //!
 //! Shapes and key order mirror `belphegor/web/server.py:503-623` and
 //! `providers/sqlite.py::board_snapshot` / `card_detail`.
@@ -6,11 +7,12 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{RawQuery, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{RawQuery, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{any, get};
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::config::Config;
 use crate::db::{self, DbError};
@@ -175,6 +177,12 @@ pub struct CardDetail {
     pub workspace: Option<()>,
 }
 
+/// The `{"ok": true}` payload every native-board write returns (`server.py:1315`).
+#[derive(Serialize)]
+pub struct OkResponse {
+    pub ok: bool,
+}
+
 /// Success/error JSON with Python's headers (`server.py:255-262`).
 pub struct JsonBody<T>(pub StatusCode, pub T);
 
@@ -265,6 +273,13 @@ impl ApiError {
         }
     }
 
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            message: message.into(),
+        }
+    }
+
     fn from_db(err: DbError) -> Self {
         match err {
             // `server.py:264-271`: ValueError -> 400, everything else -> 500.
@@ -292,6 +307,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/boards", get(boards))
         .route("/api/kanban/board", get(board))
         .route("/api/kanban/card", get(card))
+        .route("/api/kanban/comments", any(comments))
         .fallback(crate::routes::fallback)
         .with_state(state)
 }
@@ -356,6 +372,276 @@ async fn card(
     Ok(JsonBody(StatusCode::OK, detail))
 }
 
+/// `POST /api/kanban/comments` (`server.py:1229-1240`), the first Phase-2 write.
+///
+/// Replaces `kanban.comment` (`kanban.py:930-938`) -> `post_user_comment`
+/// (`sqlite.py:1215-1226`). Python also enqueues a follow-up run for the card;
+/// the job queue stays in the Python runner (Phase 3), so this route only writes
+/// the comment row.
+async fn comments(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        // Python only dispatches POSTs here; every other method keeps the bare
+        // 404 of the fallback (`server.py:1310`, `routes::fallback`).
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_id = py_text(data.get("card_id"));
+    let text = py_text(data.get("text"));
+    if card_id.is_empty() || text.is_empty() {
+        return ApiError::bad_request("card_id and text are required").into_response();
+    }
+    let written = with_write_db(state.config.db_path.clone(), move |conn| {
+        db::add_comment(conn, &card_id, &text)
+    })
+    .await;
+    match written {
+        Ok(()) => JsonBody(StatusCode::OK, OkResponse { ok: true }).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// Body cap shared with `_read_json_body` (`server.py:410-426`).
+const JSON_BODY_LIMIT: usize = 1024 * 1024;
+
+/// `_read_json_body`: `Content-Length` checks, then UTF-8 JSON, with an empty
+/// body read as `{}`, and Python's error text from `python_json_error`.
+async fn read_json_body(request: Request) -> Result<Value, ApiError> {
+    let declared = match request.headers().get(header::CONTENT_LENGTH) {
+        Some(raw) => raw
+            .to_str()
+            .unwrap_or("")
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| ApiError::bad_request("Invalid Content-Length header"))?,
+        None => 0,
+    };
+    if declared < 0 {
+        return Err(ApiError::bad_request("Invalid Content-Length header"));
+    }
+    let too_large = || {
+        ApiError::bad_request(format!(
+            "Request body too large (limit {JSON_BODY_LIMIT} bytes)"
+        ))
+    };
+    if declared as usize > JSON_BODY_LIMIT {
+        return Err(too_large());
+    }
+    // `raw = self.rfile.read(length) if length else b""` (`server.py:419`): only
+    // the declared bytes are the body. A chunked or missing-length POST declares
+    // none, so it reads as `{}` and the stream is never consumed — the case that
+    // keeps a no-length body from being accepted here but rejected in Python.
+    let bytes = if declared == 0 {
+        Vec::new()
+    } else {
+        // hyper frames a `Content-Length` body at exactly `declared`, so the cap
+        // bounds the read to the declared length like Python's `read(length)`.
+        axum::body::to_bytes(request.into_body(), declared as usize)
+            .await
+            .map_err(|_| too_large())?
+            .to_vec()
+    };
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|err| ApiError::bad_request(format!("Invalid JSON body: {err}")))?;
+    let source = if text.is_empty() { "{}" } else { text };
+    serde_json::from_str(source).map_err(|err| {
+        ApiError::bad_request(format!(
+            "Invalid JSON body: {}",
+            python_json_error(&err, source)
+        ))
+    })
+}
+
+/// Python `json.JSONDecodeError` text for a serde error, because the write parity
+/// harness compares the parser's wording and position as answered
+/// (`server.py:420-424`).
+///
+/// The common wordings are translated and serde's byte column is turned into
+/// Python's code-point `line` / `column` / `char`; Python's end-of-input
+/// positions are re-derived from the body.
+fn python_json_error(err: &serde_json::Error, text: &str) -> String {
+    let raw = err.to_string();
+    let message = raw
+        .split_once(" at line ")
+        .map_or(raw.as_str(), |(head, _)| head);
+    let (translated, at_end) = match message {
+        "key must be a string" => ("Expecting property name enclosed in double quotes", false),
+        "expected value" => ("Expecting value", false),
+        "trailing characters" => ("Extra data", false),
+        "expected `:`" => ("Expecting ':' delimiter", false),
+        "expected `,` or `}`" | "expected `,` or `]`" => ("Expecting ',' delimiter", false),
+        "EOF while parsing a value" => match (last_significant(text), enclosing_opener(text)) {
+            // A dangling comma closed a pair inside an object, so Python wanted
+            // the next property name rather than a value.
+            (Some(','), Some('{')) => ("Expecting property name enclosed in double quotes", true),
+            _ => ("Expecting value", true),
+        },
+        // Python names the token it wanted next at the end of the body; a fresh
+        // container or a dangling comma says which one.
+        "EOF while parsing an object"
+            if matches!(last_significant(text), Some('{') | Some(',')) =>
+        {
+            ("Expecting property name enclosed in double quotes", true)
+        }
+        "EOF while parsing a list" if matches!(last_significant(text), Some('[') | Some(',')) => {
+            ("Expecting value", true)
+        }
+        // shortcut: the remaining wordings (unterminated string, a truncated
+        // object after a key or value, trailing comma, invalid escape, and EOF
+        // right after an object comma) keep serde's text. Upgrade only if a
+        // golden corpus sends one of those bodies.
+        other => (other, false),
+    };
+    let line = err.line().max(1);
+    let (column, char) = python_position(text, line, err.column(), at_end);
+    format!("{translated}: line {line} column {column} (char {char})")
+}
+
+/// Last non-whitespace character of a body, for Python's expected-token naming
+/// at end of input.
+fn last_significant(text: &str) -> Option<char> {
+    text.chars().rev().find(|ch| !ch.is_whitespace())
+}
+
+/// The `{` or `[` that opened the last unfinished nesting level (brace counting,
+/// which a brace inside a string can still fool; see the `shortcut:` note).
+fn enclosing_opener(text: &str) -> Option<char> {
+    let mut depth = 0usize;
+    for ch in text.chars().rev() {
+        match ch {
+            '}' | ']' => depth += 1,
+            '{' | '[' if depth == 0 => return Some(ch),
+            '{' | '[' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 1-based `column` and 0-based `char` for serde's 1-based *byte* column of
+/// `line`, or for the end of the body (`at_end`), which Python reports as the
+/// position of the last character it consumed.
+fn python_position(text: &str, line: usize, column: usize, at_end: bool) -> (usize, usize) {
+    let mut line_start = 0;
+    let mut line_no = 1;
+    for (index, ch) in text.char_indices() {
+        if line_no >= line {
+            break;
+        }
+        if ch == '\n' {
+            line_no += 1;
+            line_start = index + 1;
+        }
+    }
+    let offset = if at_end {
+        text.len()
+    } else {
+        (line_start + column.saturating_sub(1)).min(text.len())
+    };
+    let offset = text.floor_char_boundary(offset);
+    let before = text[..line_start].chars().count();
+    let within = text[line_start..offset].chars().count();
+    (within + 1, before + within)
+}
+
+/// `str(data.get(field) or "").strip()` (`server.py:1230-1231`): Python truthiness
+/// first, then `str()`, so numbers and `true` arrive as text and every falsy value
+/// (missing, `null`, `false`, `0`, `""`, `[]`, `{}`) as `""`.
+fn py_text(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return String::new();
+    };
+    let text = match value {
+        Value::Null | Value::Bool(false) => return String::new(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Number(number) if number.as_f64() == Some(0.0) => return String::new(),
+        // shortcut: `str()` on a Python number is not what serde prints — an f64
+        // reads `1e-7` here where Python stores `1e-07`, and a JSON integer too
+        // large for `i64`/`u64` falls back to f64 and loses digits. Upgrade if a
+        // client sends non-string numbers for these fields at those extremes.
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        Value::Array(items) if items.is_empty() => return String::new(),
+        Value::Object(map) if map.is_empty() => return String::new(),
+        // shortcut: Python `repr` spells containers (`[1, 2]`, `{'a': 1}`); JSON
+        // separators already match, only nested quotes differ. Upgrading is worth
+        // it only if a golden corpus sends containers for these text fields.
+        other => python_separators(&other.to_string()),
+    };
+    text.trim().to_string()
+}
+
+/// `_cross_origin_write` (`server.py:382-406`): reject a write whose `Origin`
+/// host:port differs from the request `Host`. A missing `Origin` (curl, agents)
+/// is allowed. An unparseable URL is treated as foreign.
+fn cross_origin_write(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return false;
+    };
+    let Ok(origin) = origin.to_str() else {
+        return true;
+    };
+    if origin.is_empty() {
+        return false;
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .trim();
+    let (Some((origin_scheme, origin_host, origin_port)), Some((_, host_name, host_port))) =
+        (split_url(origin), split_url(host))
+    else {
+        return true;
+    };
+    if origin_scheme.is_empty() || origin_host.is_empty() {
+        return true;
+    }
+    let default_port = if origin_scheme == "https" { 443 } else { 80 };
+    (origin_host, origin_port.unwrap_or(default_port))
+        != (host_name, host_port.unwrap_or(default_port))
+}
+
+/// `urlsplit` for the two things the origin gate needs: scheme, host and port.
+/// Userinfo is dropped, `[::1]` brackets are stripped, and an unusable port
+/// returns `None` -> the caller fails closed with a 403 (Python's unhandled
+/// `ValueError` there drops the connection instead).
+fn split_url(raw: &str) -> Option<(String, String, Option<u16>)> {
+    let (scheme, rest) = match raw.split_once("://") {
+        Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
+        None => (String::new(), raw),
+    };
+    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let (host, port) = match host_port.strip_prefix('[') {
+        Some(literal) => {
+            let (host, tail) = literal.split_once(']')?;
+            (host, tail.strip_prefix(':'))
+        }
+        None => match host_port.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (host_port, None),
+        },
+    };
+    let port = match port {
+        Some(port) => Some(port.parse::<u16>().ok()?),
+        None => None,
+    };
+    Some((scheme, host.to_ascii_lowercase(), port))
+}
+
 /// Run blocking SQLite work off the async runtime, one read-only connection per
 /// request (the Python provider keeps one per thread; `sqlite.py:433-450`).
 async fn with_db<T, F>(path: std::path::PathBuf, work: F) -> Result<T, ApiError>
@@ -371,6 +657,32 @@ where
             ))
         })?;
         work(&conn).map_err(ApiError::from_db)
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("database task failed: {err}")))?
+}
+
+/// Same as [`with_db`] but read-write, for the write routes. The board files are
+/// secured to `0600` right after opening (like `_connect`) and again after the
+/// work, like `_write`'s `_secure_db_files`.
+async fn with_write_db<T, F>(path: std::path::PathBuf, work: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> Result<T, DbError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let conn = db::open_rw(&path).map_err(|err| {
+            ApiError::internal(format!(
+                "board database unavailable ({}): {err}",
+                path.display()
+            ))
+        })?;
+        // `_connect` secures the files right after opening them (`sqlite.py:437-441`),
+        // so a rejected write still leaves a board that arrived 0644 at 0600.
+        db::secure_db_files(&path);
+        let out = work(&conn).map_err(ApiError::from_db)?;
+        db::secure_db_files(&path);
+        Ok(out)
     })
     .await
     .map_err(|err| ApiError::internal(format!("database task failed: {err}")))?
@@ -457,5 +769,53 @@ mod tests {
         );
         assert_eq!(query_value("x=1", "board_id"), None);
         assert_eq!(query_value("board_id=a+b", "board_id"), Some("a b".into()));
+    }
+
+    /// Expected strings are verbatim `json.loads` output for the same body.
+    #[test]
+    fn json_errors_use_python_wording_and_positions() {
+        for (body, expected) in [
+            (
+                "{not json",
+                "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+            ),
+            (
+                r#"{"card_id": "#,
+                "Expecting value: line 1 column 13 (char 12)",
+            ),
+            ("   ", "Expecting value: line 1 column 4 (char 3)"),
+            (r#"{"a":}"#, "Expecting value: line 1 column 6 (char 5)"),
+            (r#"{"a":1}x"#, "Extra data: line 1 column 8 (char 7)"),
+            (
+                "{",
+                "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+            ),
+            ("[", "Expecting value: line 1 column 2 (char 1)"),
+            ("[1,", "Expecting value: line 1 column 4 (char 3)"),
+            (
+                r#"{"a": 1,"#,
+                "Expecting property name enclosed in double quotes: line 1 column 9 (char 8)",
+            ),
+            (
+                r#"{"a": [1, 2}"#,
+                "Expecting ',' delimiter: line 1 column 12 (char 11)",
+            ),
+            (r#"{"a":"#, "Expecting value: line 1 column 6 (char 5)"),
+            (
+                "{\"\u{e9}\": x}",
+                "Expecting value: line 1 column 7 (char 6)",
+            ),
+            (
+                "{\"\u{e9}\":\n}",
+                "Expecting value: line 2 column 1 (char 6)",
+            ),
+            (
+                "\n\n  {not",
+                "Expecting property name enclosed in double quotes: line 3 column 4 (char 5)",
+            ),
+        ] {
+            let err = serde_json::from_str::<Value>(body).expect_err(body);
+            assert_eq!(python_json_error(&err, body), expected, "body {body:?}");
+        }
     }
 }

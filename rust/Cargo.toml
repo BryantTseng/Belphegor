@@ -3,7 +3,7 @@ name = "belphegord"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Read-only Rust/axum board API skeleton for the Belphegor migration"
+description = "Rust/axum board API skeleton for the Belphegor migration"
 
 [dependencies]
 axum = "0.8"

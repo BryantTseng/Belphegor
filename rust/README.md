@@ -1,6 +1,6 @@
-# belphegord — Phase 1a read-only board API (Rust skeleton)
+# belphegord — Phase 1a/2a board API (Rust skeleton)
 
-Read-only preview of the Belphegor board API. **Python is still the default backend**: nothing in
+Read endpoints plus the first write (`POST /api/kanban/comments`). **Python is still the default backend**: nothing in
 `bridge.py`, `install.sh`, the systemd unit, or the frontend calls this binary.
 
 ## Works now
@@ -9,6 +9,15 @@ Read-only preview of the Belphegor board API. **Python is still the default back
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
 - `GET /api/kanban/card?card_id=` → `{card, runs, workspace}` (`server.py:613-623`, `sqlite.py:2084-2201`).
 - Errors match Python: missing id → `400 {"error": "… is required"}`, unknown board/card → `400`, missing DB → `500` JSON.
+- `POST /api/kanban/comments` → `200 {"ok": true}` (`server.py:1229-1240`, `sqlite.py:1215-1226`): one `comments`
+  row (`author_kind='human'`, `author_username='you'`, 19-digit id, `…Z` timestamps) inside `BEGIN IMMEDIATE` on a
+  read-write connection, board files left `0600` — secured right after opening like `_connect`, so a write that
+  opens the board and is then rejected (unknown card) still leaves a `0644` board at `0600`. The body is the declared
+  `Content-Length` only, as in `_read_json_body`: a
+  missing or zero length reads as `{}` (so a chunked/no-length POST is a `400`, never a write) and the 1 MiB cap is
+  enforced before reading. Same `400`s (required fields, unknown card, the malformed-JSON wordings listed below),
+  same `403` for a foreign `Origin`, bare `404` for other methods; a missing board is the same `500` as the read
+  routes, with no file or directory created.
 - Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0`; `GET /static/<path>` and the four root icon aliases
   serve the console assets with Python's content-type map and `Cache-Control: no-cache`; traversal,
@@ -28,7 +37,7 @@ Read-only preview of the Belphegor board API. **Python is still the default back
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 15 unit + 17 HTTP contract tests (32)
+cargo test                               # 18 unit + 23 HTTP contract tests (41)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -70,9 +79,10 @@ git index changes. Set `BELPHEGOR_VERSION_BUILD=off` (or `0`/`false`/`no`) at bu
 bare base; set it at runtime to serve the bare base even from a metadata-bearing binary.
 
 ## Not implemented
-Writes, runner/jobs/liveness, SSE, reports, audit, approvals, workspace/git inspection. Card
-`body_html` is a Markdown subset (`report/markdown.py` differs for tables, images, SVG fences).
-The DB opens `SQLITE_OPEN_READ_ONLY`.
+All writes except `POST /api/kanban/comments`, runner/jobs/liveness, SSE, reports, audit, approvals,
+workspace/git inspection. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
+tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the comment route opens
+read-write.
 
 ## Known divergence (parity gaps to close before shadow mode)
 - **`active` on snapshot cards:** Python stamps live run state (`run`/`plan`/`audit`/`queued`) in
@@ -82,10 +92,40 @@ The DB opens `SQLITE_OPEN_READ_ONLY`.
   (`server.py:453-466`) and hands `POST` to the webhook catch-all (`401`, empty body,
   `server.py:1314-1322`). The ported non-API routes (`/`, `/ui`, `/board*`, `/static/*`, the icon
   aliases and the seven console pages) return that bare `404` for every non-GET method and `404` for
-  `POST` (the webhook is not ported). The four JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
-  body and other methods `405`; aligning those is deferred until the webhook lives here.
+  `POST` (the webhook is not ported). The four read JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
+  body and other methods `405`; aligning those is deferred until the webhook lives here. The
+  comments route is method-gated by hand (`POST` only, bare `404` otherwise), so it can never answer
+  `405`.
+- **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's
+  common messages — `expecting value`, `key must be a string`, `trailing characters`,
+  a missing `:`/`,`, and the empty-input cases — into Python's
+  `json.JSONDecodeError` text and positions. These families still keep serde's
+  wording (or reject at a different point) and are real `DIFF`s against Python:
+  a trailing comma in an object (`trailing comma` vs `Illegal trailing comma before
+  end of object`), a truncated literal such as `tru`, a bare exponent `1e`,
+  an invalid string escape (`invalid escape` vs `Invalid \escape`), a UTF-8 BOM
+  (`Expecting value` vs `Unexpected UTF-8 BOM (decode using utf-8-sig)`),
+  non-UTF8 bytes (serde's `invalid utf-8 sequence` vs Python's codec message) and
+  a truncated object after a value (`EOF while parsing an object` vs
+  `Expecting ',' delimiter`). Python's `json` also accepts the bare constants
+  `NaN`, `Infinity` and `-Infinity`; serde rejects them, so those are `400` here
+  where Python stores `nan`/`inf` as text.
+- **`Origin` with an unusable port:** `urlsplit(...).port` raises an unhandled
+  `ValueError` in `_cross_origin_write`, so Python drops the connection without an
+  answer; this port returns `403` (`split_url` treats the URL as foreign), which
+  fails closed.
+- **Numbers written as text:** `str()` on a Python number is not what serde prints.
+  `{"text": 1e-7}` stores `1e-7` here, Python stores `1e-07`; an integer literal too
+  large for `i64`/`u64` falls back to `f64`, so digits past its 2^53 precision are
+  lost (`123456789012345678901234` becomes `1.2345678901234567e+23`) while Python
+  keeps big ints exact. Marked with a `shortcut:` comment at the conversion in
+  `py_text`; a client that sends numbers rather than strings for `card_id`/`text`
+  hits this.
 - **Float formatting:** Rust's `serde_json` writes `1e16`, `json.dumps` writes `1e+16`, so a
   large/exponential `position` differs byte-wise.
-- **Per-request connection:** every request opens a read-only connection, which creates `-wal`/`-shm`
+- **Comment write side effects:** Python's `kanban.comment` (`kanban.py:936-937`) also enqueues a
+  follow-up run and invalidates the snapshot cache; the job queue stays in the Python runner
+  (Phase 3), so a comment written here posts no run.
+- **Per-request connection:** every read request opens a read-only connection, which creates `-wal`/`-shm`
   sidecars next to the DB. It fails on an unwritable board directory, and a WAL that needs recovery
   requires a writer (Python's provider holds one). Fix before shadow mode.

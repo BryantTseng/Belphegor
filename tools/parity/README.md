@@ -108,3 +108,49 @@ is for CI: exit 0 all match, 1 any diff, vacuous endpoint, or request error, and
 2 only when the base side answered at least once while every shadow request
 failed to connect (base never answering is an ordinary exit 1). `--goldens DIR`
 swaps the corpus; `--timeout SECONDS` bounds each request and must be > 0.
+
+## Write parity
+`tools/parity/write_parity.py` proves a write endpoint behaves identically on
+both backends: HTTP answer **and** stored rows.
+`python3 tools/parity/write_parity.py` (or `--no-build` to reuse
+`rust/target/debug/belphegord`; `--verbose` streams the server's output).
+It seeds the fixture from `capture_goldens.build_fixture`, closes it, and clones
+the SQLite file twice with SQLite's backup API — `python/board.sqlite3` and
+`rust/board.sqlite3` — never a raw file copy of a live DB. The real Python
+handler runs in-process over the Python copy (same runtime globals as
+`capture_goldens`), and `belphegord` starts over the Rust copy on a free port
+with the `check_rust.server_env` whitelist (`PATH`, scrubbed `HOME`,
+`BELPHEGOR_BOARD_DB`, missing `BELPHEGOR_CONFIG_FILE`).
+Cases, sent identically to both with `Content-Type: application/json`:
+
+| case | body | Python status |
+|------|------|---------------|
+| `valid_comment` | `{"card_id": <fixture card>, "text": "hello"}` | 200 |
+| `missing_text` | `{"card_id": <fixture card>}` | 400 |
+| `unknown_card` | `{"card_id": "1700000000000000999", "text": "hello"}` | 400 |
+| `malformed_json` | `{not json` | 400 |
+| `cross_origin` | the valid comment with `Origin: http://evil.example` | 403 |
+| `chunked_body` | the valid comment, chunked over a raw socket, no `Content-Length` | 400 |
+
+Per case it prints `OK <case>` or `DIFF <case>` plus the status/body diff
+(reusing `check_parity.normalize`/`compare`), and the Python status must also
+match the table above — agreeing on a wrong status is not parity. After the
+request cases it prints `comments_rows`: the whole-table comment count and the card's
+`comments` rows (`seq`, `card_id`, bodies, author kind/username compared exactly;
+`id` masked as `<id>`, timestamps as `<timestamp>`) from both DBs. The last two
+cases are no-write probes: the cross-origin one must answer 403 and add zero rows
+to either table, and the chunked one must answer 400
+`card_id and text are required` and add zero rows. Python reads only its declared
+`Content-Length` (`server.py:419`), so an undeclared chunked body is an empty
+body (`{}`) there; the Rust route must reject it the same way instead of reading
+the stream.
+Exit codes: 0 clean, 1 any diff, 2 setup failure (no cargo, no binary, server
+not ready within 10 s). Servers and the temp tree are always torn down.
+The Rust endpoint is written by a separate change; while it is missing the harness
+reports `404` diffs by design. The malformed-JSON case compares the parser's
+error text as answered, so a `serde_json` wording different from Python's
+`json` wording is a real DIFF (only ids and timestamps are masked, never
+messages); `rust/README.md` lists the malformed families whose wording still
+differs. The matching test is gated like the read replay:
+`BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p
+'test_parity_harness.py' -v`.
