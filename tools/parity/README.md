@@ -129,7 +129,9 @@ One runner serves every endpoint group: each case is sent identically to both
 with `Content-Type: application/json`, the status and normalized JSON body are
 diffed (reusing `check_parity.normalize`/`compare`), and the rows that group
 stores are diffed after **every** case. The Python status must also match the
-tables below — agreeing on a wrong status is not parity.
+tables below — agreeing on a wrong status is not parity. The five groups run in
+a fixed order — comments, moves, creates, edits, labels — because each one
+builds on the rows the previous group left behind.
 
 ### Comments (`POST /api/kanban/comments`)
 
@@ -265,10 +267,62 @@ same `card` the read goldens freeze, compared with only timestamps masked
 attachments stay exact; `runs` is `[]` and `workspace` is `null` in the fixture
 and those shapes are frozen too, for the Rust port to match.
 
+### Labels (`POST /api/kanban/labels`)
+
+| case | body | Python status |
+|------|------|---------------|
+| `add_existing_label` | `{"card_id": <third fixture card>, "title": "bug"}` | 200 |
+| `add_new_label` | `{"card_id": <third fixture card>, "title": "urgent", "color": "#00ff00"}` | 200 |
+| `remove_label` | `{"card_id": <third fixture card>, "title": "bug", "action": "remove"}` | 200 |
+| `edit_label_title_color` | `{"action": "edit", "label_id": <bug label>, "title": "defect", "color": "#112233"}` | 200 |
+| `edit_missing_label_id` | `{"action": "delete"}` | 400 |
+| `edit_no_fields` | `{"action": "edit", "label_id": <bug label>}` | 400 |
+| `bad_action` | `{"card_id": <card>, "title": "x", "action": "frobnicate"}` | 400 |
+| `bridge_managed_label` | `{"action": "edit", "label_id": <trigger label `ai`>, "title": "renamed"}` | 400 |
+| `unknown_label_id` | `{"action": "delete", "label_id": "1700000000000000997"}` | 404 |
+| `delete_label` | `{"action": "delete", "label_id": <bug label>}` | 200 |
+| `label_cross_origin` | a valid add (`{"card_id": …, "title": "cross"}`) with `Origin: http://evil.example` | 403 |
+
+Labels run **after** the edits, so every other row is final and this group adds
+only board labels. It uses the third fixture card — the one no move enqueued —
+so the add/remove answers keep `runs: []` and `workspace: null`. `bug` is the
+fixture label the first card carries, named by title for add/remove and by id
+(`1700000000000000009`) for edit/delete; the ids come from the fixture snapshot,
+never a literal. `add_new_label` mints `urgent` per backend (position
+`MAX(position)+65536`), so `add_new_label` and `remove_label` mask the label ids
+in the response with `mask_label_ids`; every other answer keeps fixture ids
+exact, `edit_label_title_color` echoing `label.id` and `delete_label` echoing
+`{"ok": true, "deleted": <bug label id>}`.
+
+The order inside the group is the contract: `bug` is attached, `urgent` is
+auto-created, `bug` is detached, renamed/recolored, then deleted — delete comes
+after the detach and also drops the links the first and `Labeled card` cards
+still held. `edit_missing_label_id`/`bad_action`/`edit_no_fields`/
+`bridge_managed_label` fail before any lookup, an unknown id is the provider's
+`KeyError` (`404 label 1700000000000000997 not found`), and the trigger label
+(`ai`, minted by `ensure_setup`) is refused with `bridge-managed labels cannot
+be edited from the board` — in the fixture board that guard is the one
+immutable label, so no extra label is seeded for it.
+
+After every case it diffs three tables and prints them as `labels_rows`,
+`card_labels_rows` and `label_cards_rows`. `labels` is every board label ordered
+by title with `id`, `created_at` and `updated_at` masked while `board_id`,
+`title`, `color` and `position` stay exact, so a wrong rename, color, position
+or a deleted/extra row is a DIFF. `card_labels` is the create group's join
+(`card_id`/`label_id`/`created_at` masked, both titles naming the row), so a
+missing detach or an extra link is a DIFF. `label_cards` is the whole `cards`
+table with the create-card mask — the created cards carry per-backend ids by
+now, but titles/lists/positions/descriptions still compare exactly, which pins
+that a label write never touches a card row (add/remove answer with the card).
+The five rejections and the cross-origin probe are no-write cases: all three
+tables must be identical before and after.
+
 Exit codes: 0 clean, 1 any diff, 2 setup failure (no cargo, no binary, server
 not ready within 10 s). Servers and the temp tree are always torn down.
 The Rust endpoints are written by separate changes; while a route is missing the
-harness reports `404` diffs for that group by design. The malformed-JSON case
+harness reports `404` diffs for that group by design, and a missing label route
+leaves `labels_rows`/`card_labels_rows` diffed while `label_cards_rows` still
+passes (nothing was written). The malformed-JSON case
 compares the parser's error text as answered, so a `serde_json` wording
 different from Python's `json` wording is a real DIFF (only ids and timestamps
 are masked, never messages); `rust/README.md` lists the malformed families whose

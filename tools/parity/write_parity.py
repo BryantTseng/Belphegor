@@ -6,16 +6,17 @@ with SQLite's backup API (one DB per backend), inserts one footer card directly
 into both clones, starts the real Python handler in-process over the first copy
 and ``belphegord`` over the second, then sends the same
 ``POST /api/kanban/comments``, ``POST /api/kanban/move``,
-``POST /api/kanban/cards`` and ``POST /api/kanban/edit`` requests to both. For
-every case it compares the HTTP status and normalized JSON body, then the rows
-the backend actually wrote (ids and timestamps masked) plus the table count:
-``comments`` for the comment group, the whole ``cards`` table for the move and
-edit groups, and ``cards`` plus ``card_labels`` for the create group. The edit
-group also asserts the ``updated_at`` bump on the raw rows and that the footer
-card's session footer survives the edit in both DBs. One cross-origin request
-per group proves both answer 403 and neither writes; one chunked request with no
-``Content-Length`` proves both read an empty body (Python reads the declared
-length only), answer 400, and write nothing.
+``POST /api/kanban/cards``, ``POST /api/kanban/edit`` and
+``POST /api/kanban/labels`` requests to both. For every case it compares the
+HTTP status and normalized JSON body, then the rows the backend actually wrote
+(ids and timestamps masked) plus the table count: ``comments`` for the comment
+group, the whole ``cards`` table for the move and edit groups, ``cards`` plus
+``card_labels`` for the create group, and
+``labels``/``card_labels``/``label_cards`` for the label group. The edit group
+also asserts the ``updated_at`` bump on the raw rows and that the footer card's
+session footer survives the edit in both DBs. One cross-origin request per group proves both answer 403 and neither
+writes; one chunked request with no ``Content-Length`` proves both read an empty
+body (Python reads the declared length only), answer 400, and write nothing.
 
     python3 tools/parity/write_parity.py            # build + compare
     python3 tools/parity/write_parity.py --no-build # reuse the binary
@@ -57,6 +58,7 @@ COMMENTS_PATH = "/api/kanban/comments"
 MOVE_PATH = "/api/kanban/move"
 CARDS_PATH = "/api/kanban/cards"
 EDIT_PATH = "/api/kanban/edit"
+LABELS_PATH = "/api/kanban/labels"
 DEFAULT_TIMEOUT = 10.0
 CROSS_ORIGIN = "http://evil.example"
 # In neither fixture; the unknown-card cases in both groups must never resolve.
@@ -65,6 +67,9 @@ UNKNOWN_CARD = "1700000000000000999"
 UNKNOWN_LIST = "1700000000000000998"
 UNKNOWN_LABEL = "1700000000000000997"
 UNKNOWN_CARD_ERROR = f"card {UNKNOWN_CARD} not found"
+# `_kanban_error` answers a `KeyError` with `str(exc)`, and `str()` of a
+# `KeyError("label … not found")` keeps the quotes.
+UNKNOWN_LABEL_ERROR = f"'label {UNKNOWN_LABEL} not found'"
 # Inserted into both clones after the clone, never into `build_fixture` (whose
 # shape and counts the read goldens freeze): the only card whose description
 # ends with a session footer, so the edit group can prove the footer survives.
@@ -92,6 +97,17 @@ CARD_COLUMNS = (
     "list_id",
     "title",
     "description",
+    "position",
+    "created_at",
+    "updated_at",
+)
+# Every board-label column: a label write must land the exact title/color/
+# position and leave every other row alone.
+LABEL_COLUMNS = (
+    "id",
+    "board_id",
+    "title",
+    "color",
     "position",
     "created_at",
     "updated_at",
@@ -440,6 +456,142 @@ def edit_cases(card_id: str) -> list[dict]:
     ]
 
 
+LABEL_ACTION_ERROR = "action must be 'add' or 'remove'"
+LABEL_FIELDS_ERROR = "title or color is required"
+LABEL_ID_ERROR = "label_id is required"
+BRIDGE_LABEL_ERROR = "bridge-managed labels cannot be edited from the board"
+
+
+def mask_label_ids(body):
+    """Mask the ids an auto-created label got; titles, colors and counts stay exact.
+
+    Only the label entries of the returned card are masked: the card itself is a
+    fixture row (its id is the same on both sides) and so are the labels that
+    already existed. ``urgent`` is minted per backend, so its id can never match.
+    """
+    card = body.get("card") if isinstance(body, dict) else None
+    if not isinstance(card, dict):
+        return body
+    for label in card.get("labels") or []:
+        if isinstance(label, dict):
+            label["id"] = check_parity.ID_MASK
+    return body
+
+
+def label_cases(card_id: str, bug_label: str, trigger_label: str) -> list[dict]:
+    """Every label write and refusal `/api/kanban/labels` makes.
+
+    ``card_id`` is the fixture's third card, the one no move enqueued, so the
+    returned card envelope keeps ``runs: []`` and ``workspace: null``. The two
+    ids come from the fixture snapshot: ``bug`` (the label the first card
+    carries) and the trigger label, which the bridge owns. ``add_new_label``
+    mints ``urgent`` per backend, so its response masks the label ids; the other
+    answers echo fixture ids and compare exactly.
+
+    Order matters: ``bug`` is still named "bug" when ``remove_label`` runs, then
+    renamed, then deleted, and every rejection names a label that still exists.
+    The five rejections plus the cross-origin probe must not touch a table.
+    """
+    return [
+        _case(
+            "add_existing_label",
+            {"card_id": card_id, "title": "bug"},
+            None,
+            200,
+            path=LABELS_PATH,
+        ),
+        _case(
+            "add_new_label",
+            {"card_id": card_id, "title": "urgent", "color": "#00ff00"},
+            None,
+            200,
+            path=LABELS_PATH,
+            mask=mask_label_ids,
+        ),
+        _case(
+            "remove_label",
+            {"card_id": card_id, "title": "bug", "action": "remove"},
+            None,
+            200,
+            path=LABELS_PATH,
+            mask=mask_label_ids,
+        ),
+        _case(
+            "edit_label_title_color",
+            {
+                "action": "edit",
+                "label_id": bug_label,
+                "title": "defect",
+                "color": "#112233",
+            },
+            None,
+            200,
+            path=LABELS_PATH,
+        ),
+        _case(
+            "edit_missing_label_id",
+            {"action": "delete"},
+            None,
+            400,
+            path=LABELS_PATH,
+            error=LABEL_ID_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "edit_no_fields",
+            {"action": "edit", "label_id": bug_label},
+            None,
+            400,
+            path=LABELS_PATH,
+            error=LABEL_FIELDS_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "bad_action",
+            {"card_id": card_id, "title": "x", "action": "frobnicate"},
+            None,
+            400,
+            path=LABELS_PATH,
+            error=LABEL_ACTION_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "bridge_managed_label",
+            {"action": "edit", "label_id": trigger_label, "title": "renamed"},
+            None,
+            400,
+            path=LABELS_PATH,
+            error=BRIDGE_LABEL_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "unknown_label_id",
+            {"action": "delete", "label_id": UNKNOWN_LABEL},
+            None,
+            404,
+            path=LABELS_PATH,
+            error=UNKNOWN_LABEL_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "delete_label",
+            {"action": "delete", "label_id": bug_label},
+            None,
+            200,
+            path=LABELS_PATH,
+        ),
+        _case(
+            "label_cross_origin",
+            {"card_id": card_id, "title": "cross"},
+            None,
+            403,
+            path=LABELS_PATH,
+            origin=CROSS_ORIGIN,
+            no_write=True,
+        ),
+    ]
+
+
 def seed_footer_card(db: Path, board_id: str, list_id: str) -> None:
     """Insert the footer card into one clone, after the clone.
 
@@ -746,6 +898,33 @@ def read_card_labels(db: Path) -> tuple[int, list[dict]]:
     return int(total), [normalize_card_label_row(dict(row)) for row in rows]
 
 
+def normalize_label_row(row: dict) -> dict:
+    """Mask the per-run id and timestamps; title, color and position stay exact."""
+    masked = {name: row[name] for name in LABEL_COLUMNS}
+    masked["id"] = check_parity.ID_MASK
+    masked["created_at"] = check_parity.TIMESTAMP_MASK
+    masked["updated_at"] = check_parity.TIMESTAMP_MASK
+    return masked
+
+
+def read_labels(db: Path) -> tuple[int, list[dict]]:
+    """Return the whole-table label count and every normalized label row.
+
+    Ordered by title, so an auto-created label and a rename show up where a
+    reader looks for them; `position` is still a column, so a wrong one diffs.
+    """
+    conn = sqlite3.connect(str(db))
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            f"SELECT {', '.join(LABEL_COLUMNS)} FROM labels ORDER BY title"
+        ).fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM labels").fetchone()[0]
+    finally:
+        conn.close()
+    return int(total), [normalize_label_row(dict(row)) for row in rows]
+
+
 def read_updated_at(db: Path) -> dict[str, str]:
     """Every card's raw `updated_at`, unmasked: a bump is visible only here."""
     conn = sqlite3.connect(str(db))
@@ -924,15 +1103,22 @@ class RustServer:
 
 
 def endpoint_groups(
-    card_id: str, other_card: str, doing: str, board_id: str, todo: str, edit_card: str
+    card_id: str,
+    other_card: str,
+    doing: str,
+    board_id: str,
+    todo: str,
+    edit_card: str,
+    labels: dict[str, str],
 ) -> list[dict]:
     """One group per write endpoint: its cases, tables and row checks.
 
     Creates run after the moves, so they add cards with generated ids to the
-    list the moves emptied; edits run last, on the card no move enqueued plus
+    list the moves emptied; edits run next, on the card no move enqueued plus
     the footer card seeded into both clones, so the whole-table diff sees only
-    those two cards' title/description change. ``checks`` are group-level
-    assertions on the raw rows the masked diffs hide.
+    those two cards' title/description change. Labels run last, on that same
+    untouched card, and diff the board labels they add/rename/delete. ``checks``
+    are group-level assertions on the raw rows the masked diffs hide.
     """
     return [
         {
@@ -959,6 +1145,20 @@ def endpoint_groups(
             "tables": {"edited_cards": read_created_cards},
             "checks": {"footer_rows": footer_rows},
         },
+        {
+            # `label_cards` is here because add/remove answer with the whole card
+            # envelope: a label write that also touched its card row is a DIFF.
+            # The create-card mask is required: by now the created cards carry
+            # per-backend ids, and the titles/positions still compare exactly.
+            "cases": label_cases(
+                edit_card, labels["bug"], labels[capture_goldens.TRIGGER_LABEL]
+            ),
+            "tables": {
+                "labels": read_labels,
+                "card_labels": read_card_labels,
+                "label_cards": read_created_cards,
+            },
+        },
     ]
 
 
@@ -973,13 +1173,16 @@ def run(
     board_id: str,
     todo: str,
     edit_card: str,
+    labels: dict[str, str],
     timeout: float = DEFAULT_TIMEOUT,
     stream=sys.stdout,
 ) -> int:
     """Compare every case, then the tables each group left in both clones."""
     failed = 0
     reports = 0
-    for group in endpoint_groups(card_id, other_card, doing, board_id, todo, edit_card):
+    for group in endpoint_groups(
+        card_id, other_card, doing, board_id, todo, edit_card, labels
+    ):
         tables = group["tables"]
 
         def state(tables=tables) -> tuple[dict, dict]:
@@ -1017,8 +1220,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Compare POST /api/kanban/comments, POST /api/kanban/move, "
-            "POST /api/kanban/cards and POST /api/kanban/edit on the Python "
-            "handler and belphegord: HTTP answer plus the rows actually written."
+            "POST /api/kanban/cards, POST /api/kanban/edit and "
+            "POST /api/kanban/labels on the Python handler and belphegord: "
+            "HTTP answer plus the rows actually written."
         )
     )
     parser.add_argument(
@@ -1049,8 +1253,9 @@ def main(argv: list[str] | None = None) -> int:
         board_id = fixture["board_id"]
         card_id, other_card = fixture["card_ids"][:2]
         edit_card = fixture["card_ids"][2]
-        columns = fixture["board"].board_snapshot(board_id)["columns"]
-        lists = {column["name"]: column["id"] for column in columns}
+        snapshot = fixture["board"].board_snapshot(board_id)
+        lists = {column["name"]: column["id"] for column in snapshot["columns"]}
+        labels = {label["title"]: label["id"] for label in snapshot["labels"]}
         fixture["board"].close()
         source = tmp / "fixture" / "board.sqlite3"
         python_db = tmp / "python" / "board.sqlite3"
@@ -1076,6 +1281,7 @@ def main(argv: list[str] | None = None) -> int:
                     board_id,
                     lists["To-Do"],
                     edit_card,
+                    labels,
                 )
         except SetupError as exc:
             print(f"write_parity: {exc}", file=sys.stderr)

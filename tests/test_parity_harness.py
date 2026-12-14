@@ -1024,6 +1024,252 @@ class TestWriteCreateRows(unittest.TestCase):
         self.assertTrue(write_parity.diff_tables(left, right))
 
 
+BUG_LABEL = "1700000000000000009"
+TRIGGER_LABEL_ID = "1700000000000000004"
+LABEL_NAMES = [
+    "add_existing_label",
+    "add_new_label",
+    "remove_label",
+    "edit_label_title_color",
+    "edit_missing_label_id",
+    "edit_no_fields",
+    "bad_action",
+    "bridge_managed_label",
+    "unknown_label_id",
+    "delete_label",
+    "label_cross_origin",
+]
+
+
+class TestWriteLabelCases(unittest.TestCase):
+    def _labels(self):
+        return write_parity.label_cases(WRITE_CARD3, BUG_LABEL, TRIGGER_LABEL_ID)
+
+    def test_cases_are_the_eleven_label_requests(self):
+        cases = self._labels()
+        self.assertEqual([case["name"] for case in cases], LABEL_NAMES)
+        self.assertEqual({case["path"] for case in cases}, {"/api/kanban/labels"})
+        self.assertEqual(
+            [case["expect"] for case in cases],
+            [200, 200, 200, 200, 400, 400, 400, 400, 404, 200, 403],
+        )
+
+    def test_every_label_write_names_the_third_card(self):
+        # The one fixture card no move enqueued: its envelope keeps `runs: []`.
+        for name in (
+            "add_existing_label",
+            "add_new_label",
+            "remove_label",
+            "bad_action",
+            "label_cross_origin",
+        ):
+            case = next(item for item in self._labels() if item["name"] == name)
+            self.assertEqual(json.loads(case["body"])["card_id"], WRITE_CARD3)
+        remove = json.loads(self._labels()[2]["body"])
+        self.assertEqual(remove, {"card_id": WRITE_CARD3, "title": "bug", "action": "remove"})
+
+    def test_only_the_auto_created_label_response_masks_ids(self):
+        # `urgent` is minted per backend; every other answer echoes fixture ids.
+        cases = self._labels()
+        self.assertIs(cases[1]["mask"], write_parity.mask_label_ids)
+        # ... and `remove_label` answers with the same minted label still attached.
+        self.assertIs(cases[2]["mask"], write_parity.mask_label_ids)
+        self.assertFalse(
+            any(case.get("mask") for case in cases[:1] + cases[3:])
+        )
+
+    def test_edit_and_delete_name_the_fixture_label_by_id(self):
+        cases = {case["name"]: json.loads(case["body"]) for case in self._labels()}
+        for name in ("edit_label_title_color", "delete_label"):
+            self.assertEqual(cases[name]["label_id"], BUG_LABEL)
+        self.assertEqual(cases["edit_label_title_color"]["action"], "edit")
+        self.assertEqual(cases["edit_label_title_color"]["title"], "defect")
+        self.assertEqual(cases["edit_label_title_color"]["color"], "#112233")
+        self.assertEqual(cases["delete_label"], {"action": "delete", "label_id": BUG_LABEL})
+
+    def test_every_rejection_and_the_cross_origin_probe_must_not_write(self):
+        cases = self._labels()
+        rejected = [case for case in cases if case["expect"] != 200]
+        self.assertEqual(len(rejected), 6)
+        for case in rejected:
+            self.assertTrue(case["no_write"], case["name"])
+        self.assertEqual(rejected[-1]["origin"], "http://evil.example")
+        self.assertEqual(json.loads(rejected[-1]["body"])["title"], "cross")
+
+    def test_the_error_contract(self):
+        errors = {
+            case["name"]: case["error"] for case in self._labels() if case.get("error")
+        }
+        self.assertEqual(
+            errors,
+            {
+                "edit_missing_label_id": "label_id is required",
+                "edit_no_fields": "title or color is required",
+                "bad_action": "action must be 'add' or 'remove'",
+                "bridge_managed_label": write_parity.BRIDGE_LABEL_ERROR,
+                "unknown_label_id": write_parity.UNKNOWN_LABEL_ERROR,
+            },
+        )
+        bridge = json.loads(
+            next(
+                case for case in self._labels() if case["name"] == "bridge_managed_label"
+            )["body"]
+        )
+        # The fixture trigger label: the bridge owns it, so a rename is refused.
+        self.assertEqual(bridge["label_id"], TRIGGER_LABEL_ID)
+        self.assertEqual(bridge["title"], "renamed")
+
+
+class TestWriteLabelMasking(unittest.TestCase):
+    def _body(self, label_ids=("1700000000000000009", "1797216681476605518")):
+        return {
+            "ok": True,
+            "card": {
+                "id": WRITE_CARD3,
+                "index": WRITE_CARD3[-4:],
+                "title": "Both fields",
+                "labels": [
+                    {"id": label_ids[0], "title": "bug", "color": "ff0000"},
+                    {"id": label_ids[1], "title": "urgent", "color": "#00ff00"},
+                ],
+            },
+            "runs": [],
+            "workspace": None,
+        }
+
+    def test_only_the_label_ids_are_masked(self):
+        body = write_parity.mask_label_ids(check_parity.normalize(self._body()))
+        card = body["card"]
+        self.assertEqual(
+            [label["id"] for label in card["labels"]],
+            [check_parity.ID_MASK, check_parity.ID_MASK],
+        )
+        # The card is a fixture row and every title/color is exact.
+        self.assertEqual(card["id"], WRITE_CARD3)
+        self.assertEqual(card["index"], WRITE_CARD3[-4:])
+        self.assertEqual(card["title"], "Both fields")
+        self.assertEqual(
+            [(label["title"], label["color"]) for label in card["labels"]],
+            [("bug", "ff0000"), ("urgent", "#00ff00")],
+        )
+        self.assertEqual(body["runs"], [])
+        self.assertIsNone(body["workspace"])
+
+    def test_a_minted_label_id_is_not_a_diff(self):
+        left = write_parity.mask_label_ids(check_parity.normalize(self._body()))
+        right = write_parity.mask_label_ids(
+            check_parity.normalize(
+                self._body(("1700000000000000009", "1797222563930358000"))
+            )
+        )
+        self.assertEqual(check_parity.compare(left, right), [])
+
+    def test_a_changed_title_or_color_is_still_a_diff(self):
+        left = write_parity.mask_label_ids(check_parity.normalize(self._body()))
+        for mutate in (
+            lambda card: card["labels"][1].update(color="#123456"),
+            lambda card: card["labels"][1].update(title="urgent2"),
+            lambda card: card["labels"].pop(),
+        ):
+            mutated = self._body()
+            mutate(mutated["card"])
+            right = write_parity.mask_label_ids(check_parity.normalize(mutated))
+            self.assertTrue(check_parity.compare(left, right))
+
+    def test_non_card_bodies_are_untouched(self):
+        error = {"error": "label_id is required"}
+        self.assertEqual(write_parity.mask_label_ids(error), error)
+        self.assertIsNone(write_parity.mask_label_ids(None))
+
+
+class TestWriteLabelRows(unittest.TestCase):
+    def _row(self, **overrides) -> dict:
+        row = {
+            "id": BUG_LABEL,
+            "board_id": BOARD_ID,
+            "title": "bug",
+            "color": "ff0000",
+            "position": 196608.0,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+        row.update(overrides)
+        return row
+
+    def test_normalize_label_row_masks_only_ids_and_timestamps(self):
+        masked = write_parity.normalize_label_row(self._row())
+        self.assertEqual(set(masked), set(write_parity.LABEL_COLUMNS))
+        self.assertEqual(masked["id"], check_parity.ID_MASK)
+        self.assertEqual(masked["created_at"], check_parity.TIMESTAMP_MASK)
+        self.assertEqual(masked["updated_at"], check_parity.TIMESTAMP_MASK)
+        self.assertEqual(masked["board_id"], BOARD_ID)
+        self.assertEqual((masked["title"], masked["color"]), ("bug", "ff0000"))
+        self.assertEqual(masked["position"], 196608.0)
+
+    def test_a_minted_id_and_a_bumped_stamp_are_not_a_diff(self):
+        left = (2, [write_parity.normalize_label_row(self._row())])
+        right = (
+            2,
+            [
+                write_parity.normalize_label_row(
+                    self._row(
+                        id="1797222563930358000",
+                        updated_at="2026-12-14T10:00:00Z",
+                    )
+                )
+            ],
+        )
+        self.assertEqual(write_parity.diff_state("labels", left, right), [])
+
+    def test_a_changed_title_color_or_position_is_a_diff(self):
+        left = (2, [write_parity.normalize_label_row(self._row())])
+        for changed in (
+            self._row(title="defect"),
+            self._row(color="#112233"),
+            self._row(position=131072.0),
+        ):
+            with self.subTest(changed=changed):
+                self.assertTrue(
+                    write_parity.diff_state(
+                        "labels", left, (2, [write_parity.normalize_label_row(changed)])
+                    )
+                )
+        self.assertTrue(
+            any(
+                "labels row count" in line
+                for line in write_parity.diff_state("labels", left, (1, []))
+            )
+        )
+
+
+class TestWriteParityGroups(unittest.TestCase):
+    def test_labels_run_after_the_edits(self):
+        groups = write_parity.endpoint_groups(
+            WRITE_CARD,
+            WRITE_CARD2,
+            DOING_LIST,
+            BOARD_ID,
+            TODO_LIST,
+            WRITE_CARD3,
+            {"bug": BUG_LABEL, "ai": TRIGGER_LABEL_ID},
+        )
+        paths = [sorted({case["path"] for case in group["cases"]}) for group in groups]
+        self.assertEqual(
+            paths,
+            [
+                ["/api/kanban/comments"],
+                ["/api/kanban/move"],
+                ["/api/kanban/cards"],
+                ["/api/kanban/edit"],
+                ["/api/kanban/labels"],
+            ],
+        )
+        # Every label answer is diffed against the whole label picture.
+        self.assertEqual(
+            set(groups[-1]["tables"]), {"labels", "card_labels", "label_cards"}
+        )
+
+
 class _WriteStub(http.server.BaseHTTPRequestHandler):
     """Answer each POST from a ``(Origin, raw body)`` → ``(status, body)`` table."""
 
@@ -1213,6 +1459,8 @@ class TestWriteParityPythonSide(unittest.TestCase):
             columns = fixture["board"].board_snapshot(board_id)["columns"]
             lists = {column["name"]: column["id"] for column in columns}
             doing, todo = lists["Doing"], lists["To-Do"]
+            snapshot = fixture["board"].board_snapshot(board_id)
+            label_ids = {label["title"]: label["id"] for label in snapshot["labels"]}
             fixture["board"].close()
             python_db = root / "python" / "board.sqlite3"
             write_parity.clone_db(root / "fixture" / "board.sqlite3", python_db)
@@ -1227,6 +1475,9 @@ class TestWriteParityPythonSide(unittest.TestCase):
                 cases += write_parity.move_cases(card_id, other_card, doing)
                 cases += write_parity.create_cases(board_id, todo)
                 cases += write_parity.edit_cases(edit_card)
+                cases += write_parity.label_cases(
+                    edit_card, label_ids["bug"], label_ids[capture_goldens.TRIGGER_LABEL]
+                )
                 for case in cases:
                     with self.subTest(case=case["name"]):
                         response = write_parity.send_request(server.base_url, case)
@@ -1247,14 +1498,14 @@ class TestWriteParityPythonSide(unittest.TestCase):
                         if case["name"] == "minimal_create":
                             self.assertEqual(response["body"]["card"]["description"], "")
                             self.assertEqual(response["body"]["card"]["labels"], [])
-                        if case["name"] == "unknown_label":
+                        if case["name"] == "unknown_label" and case["path"] == write_parity.CARDS_PATH:
                             # Python reads labels as titles: the id becomes one.
                             labels = response["body"]["card"]["labels"]
                             self.assertEqual(
                                 [(label["title"], label["color"]) for label in labels],
                                 [(write_parity.UNKNOWN_LABEL, "4f7cff")],
                             )
-                        if case["name"].startswith("edit_") and case["expect"] == 200:
+                        if case["path"] == write_parity.EDIT_PATH and case["expect"] == 200:
                             # The card detail envelope, whole: runs/workspace keep
                             # their fixture shape for the Rust port to match.
                             self.assertEqual(
@@ -1303,10 +1554,48 @@ class TestWriteParityPythonSide(unittest.TestCase):
                                 (card["title"], card["description"], card["body_html"]),
                                 expected,
                             )
+                        if case["name"] in ("add_existing_label", "add_new_label", "remove_label"):
+                            # Add/remove answer with the same card envelope.
+                            self.assertEqual(
+                                set(response["body"]), {"ok", "card", "runs", "workspace"}
+                            )
+                            self.assertEqual(response["body"]["runs"], [])
+                            self.assertEqual(
+                                response["body"]["card"]["title"], "Both fields"
+                            )
+                        if case["name"] == "add_existing_label":
+                            # Unmasked: the existing label keeps its fixture id.
+                            self.assertEqual(
+                                response["body"]["card"]["labels"],
+                                [{"id": BUG_LABEL, "title": "bug", "color": "ff0000"}],
+                            )
+                        if case["name"] == "add_new_label":
+                            self.assertEqual(
+                                [
+                                    (label["title"], label["color"])
+                                    for label in response["body"]["card"]["labels"]
+                                ],
+                                [("bug", "ff0000"), ("urgent", "#00ff00")],
+                            )
+                        if case["name"] == "remove_label":
+                            self.assertEqual(
+                                [label["title"] for label in response["body"]["card"]["labels"]],
+                                ["urgent"],
+                            )
+                        if case["name"] == "edit_label_title_color":
+                            self.assertEqual(
+                                response["body"]["label"],
+                                {"id": BUG_LABEL, "title": "defect", "color": "#112233"},
+                            )
+                        if case["name"] == "delete_label":
+                            self.assertEqual(
+                                response["body"], {"ok": True, "deleted": BUG_LABEL}
+                            )
             total, rows = write_parity.read_comments(python_db, card_id)
             cards_total, cards = write_parity.read_cards(python_db)
             created_total, created = write_parity.read_created_cards(python_db)
             label_total, card_labels = write_parity.read_card_labels(python_db)
+            labels_total, label_rows = write_parity.read_labels(python_db)
             # The footer edit re-attached the seeded footer and bumped the stamp.
             footer_description = write_parity.read_description(
                 python_db, write_parity.FOOTER_CARD
@@ -1355,18 +1644,38 @@ class TestWriteParityPythonSide(unittest.TestCase):
             self.assertEqual(
                 created_by_title[title]["created_at"], check_parity.TIMESTAMP_MASK
             )
-        self.assertEqual(label_total, 3)  # the fixture's "bug" plus two creates
+        # The label group deleted "bug" (detaching it everywhere) and minted
+        # "urgent" on the third card, so two links remain.
+        self.assertEqual(label_total, 2)
         self.assertEqual(
             [(row["card_title"], row["label_title"]) for row in card_labels],
             [
-                ("First card", "bug"),
-                ("Labeled card", "bug"),
+                ("Both fields", "urgent"),
                 ("Unknown label", write_parity.UNKNOWN_LABEL),
             ],
         )
         for row in card_labels:
             self.assertEqual(row["card_id"], check_parity.ID_MASK)
             self.assertEqual(row["label_id"], check_parity.ID_MASK)
+        # Four board labels: the two untouched fixture ones ("ai", "just-do-it"),
+        # the title one create minted and the edited/auto-created "urgent".
+        self.assertEqual(labels_total, 4)
+        self.assertEqual(
+            [
+                (row["title"], row["color"], row["position"])
+                for row in label_rows
+            ],
+            [
+                (write_parity.UNKNOWN_LABEL, "4f7cff", 262144.0),
+                (capture_goldens.TRIGGER_LABEL, "4f7cff", 65536.0),
+                ("just-do-it", "ad1457", 131072.0),
+                ("urgent", "#00ff00", 327680.0),
+            ],
+        )
+        for row in label_rows:
+            self.assertEqual(row["id"], check_parity.ID_MASK)
+            self.assertEqual(row["board_id"], board_id)
+            self.assertEqual(row["updated_at"], check_parity.TIMESTAMP_MASK)
         self.assertEqual(
             footer_description,
             f"{write_parity.FOOTER_BODY}\n\n{write_parity.FOOTER_TAG}",
@@ -1396,7 +1705,7 @@ class TestWriteParitySetup(unittest.TestCase):
     "set BELPHEGOR_RUST_PARITY=1 to build belphegord and compare the write path",
 )
 class TestWriteParityRust(unittest.TestCase):
-    def test_rust_writes_the_same_comments_moves_creates_and_edits(self):
+    def test_rust_writes_the_same_comments_moves_creates_edits_and_labels(self):
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools" / "parity" / "write_parity.py")],
             cwd=ROOT,
@@ -1409,6 +1718,8 @@ class TestWriteParityRust(unittest.TestCase):
         self.assertIn("OK created_cards_rows", result.stdout)
         self.assertIn("OK card_labels_rows", result.stdout)
         self.assertIn("OK edited_cards_rows", result.stdout)
+        self.assertIn("OK labels_rows", result.stdout)
+        self.assertIn("OK label_cards_rows", result.stdout)
 
 
 def _golden_payloads() -> dict[str, bytes]:
