@@ -35,12 +35,15 @@ import capture_goldens  # noqa: E402
 import check_parity  # noqa: E402
 import check_rust  # noqa: E402
 import console  # noqa: E402
+import overview_parity  # noqa: E402
 import route_gates  # noqa: E402
 import shadow  # noqa: E402
 import write_parity  # noqa: E402
 from belphegor import kanban, runtime  # noqa: E402
 from belphegor.web import server as web_server  # noqa: E402
 from console import assets  # noqa: E402
+from ui_backend import logs as ui_logs  # noqa: E402
+from ui_backend import tasks as ui_tasks  # noqa: E402
 
 
 class TestNormalize(unittest.TestCase):
@@ -3166,6 +3169,245 @@ class TestRouteGatesCheck(unittest.TestCase):
         self.assertIn("OK GET /api/does-not-exist", self.output)
         self.assertIn("OK GET /kanban", self.output)
         self.assertIn("OK GET /prompts", self.output)
+
+
+class TestOverviewMask(unittest.TestCase):
+    """Only the seeded roots, `mtime` and stray absolute paths may be masked."""
+
+    ROOTS = ("/tmp/parity-abc",)
+
+    def test_roots_and_mtimes_are_masked(self):
+        payload = {
+            "root": "/tmp/parity-abc/tasks",
+            "dirs": [{"name": "a", "size_bytes": 12, "mtime": 1700000000}],
+        }
+        self.assertEqual(
+            overview_parity.normalize(payload, self.ROOTS),
+            {
+                "root": "<tmp>/tasks",
+                "dirs": [{"name": "a", "size_bytes": 12, "mtime": "<mtime>"}],
+            },
+        )
+
+    def test_a_stray_absolute_path_is_masked(self):
+        self.assertEqual(
+            overview_parity.mask_string("see /etc/passwd", self.ROOTS), "see <path>"
+        )
+
+    def test_sizes_names_lines_and_order_stay_exact(self):
+        body = {
+            "total_bytes": 19,
+            "count": 2,
+            "lines": ['{"i": 0}', '{"i": 1}'],
+        }
+        self.assertEqual(overview_parity.normalize(body, self.ROOTS), body)
+
+    def test_two_seeded_roots_mask_to_the_same_body(self):
+        left = {"root": "/tmp/a/tasks", "dirs": [{"name": "d", "mtime": 1}]}
+        right = {"root": "/tmp/b/tasks", "dirs": [{"name": "d", "mtime": 2}]}
+        self.assertEqual(
+            check_parity.compare(
+                overview_parity.normalize(left, ("/tmp/a",)),
+                overview_parity.normalize(right, ("/tmp/b",)),
+            ),
+            [],
+        )
+
+    def test_a_different_size_is_still_a_diff(self):
+        left = overview_parity.normalize({"total_bytes": 19}, self.ROOTS)
+        right = overview_parity.normalize({"total_bytes": 18}, self.ROOTS)
+        self.assertTrue(check_parity.compare(left, right))
+
+    def test_normalize_is_idempotent(self):
+        once = overview_parity.normalize(
+            {"root": "/tmp/parity-abc/logs", "mtime": 5}, self.ROOTS
+        )
+        self.assertEqual(overview_parity.normalize(once, self.ROOTS), once)
+
+
+class TestOverviewFixture(unittest.TestCase):
+    """The seeded tree is the fixture both servers read; pin its shape."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tree = Path(self.tmp.name)
+        overview_parity.build_tree(self.tree)
+
+    @property
+    def logs(self) -> Path:
+        return self.tree / "state" / "logs"
+
+    def test_tasks_tree_counts_dirs_and_the_root_file_and_skips_symlinks(self):
+        result = ui_tasks.list_task_dirs(self.tree / "tasks")
+        self.assertTrue(result["exists"])
+        self.assertEqual(result["root"], str((self.tree / "tasks").resolve()))
+        self.assertEqual(result["count"], 3)
+        # 12 + 3 + 0 for the dirs, plus the 4-byte plain file at the root; the
+        # symlinked dir and file are skipped, so nothing is counted twice.
+        self.assertEqual(result["total_bytes"], 19)
+        self.assertEqual(
+            [(entry["name"], entry["size_bytes"]) for entry in result["dirs"]],
+            [("empty-dir", 0), ("repo-task-a-wip", 12), ("task-b", 3)],
+        )
+
+    def test_logs_tree_lists_three_sessions_newest_first(self):
+        entries = ui_logs.list_recent_logs(self.logs)
+        self.assertEqual(
+            [entry["session_id"] for entry in entries],
+            ["ses_gamma", "ses_beta", "ses_alpha"],
+        )
+        for entry in entries:
+            path = self.logs / f"{entry['session_id']}.jsonl"
+            self.assertEqual(entry["size_bytes"], path.stat().st_size)
+
+    def test_the_ignored_suffix_and_nested_dir_are_not_sessions(self):
+        self.assertTrue((self.logs / "notes.txt").is_file())
+        self.assertTrue((self.logs / "nested" / "ses_nested.jsonl").is_file())
+        self.assertEqual(
+            {entry["session_id"] for entry in ui_logs.list_recent_logs(self.logs)},
+            {"ses_alpha", "ses_beta", "ses_gamma"},
+        )
+
+    def test_the_long_log_pins_both_tail_clamps(self):
+        self.assertEqual(overview_parity.LONG_LOG_LINES, 1205)
+        full = ui_logs.read_log_tail(
+            self.logs, overview_parity.LONG_LOG, tail=99999
+        )
+        self.assertEqual(full["total_lines"], overview_parity.LONG_LOG_LINES)
+        self.assertEqual(len(full["lines"]), 1000)
+        self.assertEqual(len(ui_logs.read_log_tail(self.logs, overview_parity.LONG_LOG, tail=0)["lines"]), 1)
+
+
+class TestOverviewCases(unittest.TestCase):
+    def test_the_ten_requests_and_their_python_statuses(self):
+        self.assertEqual(
+            [
+                (case["path"], case["expect"])
+                for case in overview_parity.request_cases()
+            ],
+            [
+                ("/api/tasks", 200),
+                ("/api/tasks?force=1", 200),
+                ("/api/logs", 200),
+                ("/api/logs?id=ses_alpha", 200),
+                ("/api/logs?id=ses_gamma&tail=2", 200),
+                ("/api/logs?id=ses_alpha&tail=0", 200),
+                ("/api/logs?id=ses_gamma&tail=99999", 200),
+                ("/api/logs?id=missing", 404),
+                ("/api/logs?id=../etc/passwd", 400),
+                ("/api/logs?id=bad/name", 400),
+            ],
+        )
+
+    def test_the_known_logs_are_the_seeded_ones(self):
+        self.assertEqual(overview_parity.KNOWN_LOG, "ses_alpha")
+        self.assertEqual(overview_parity.LONG_LOG, "ses_gamma")
+
+
+class TestOverviewCompare(unittest.TestCase):
+    """A stub pair proves OK and DIFF without cargo or belphegord."""
+
+    CASES = [
+        {"path": "/api/tasks", "expect": 200},
+        {"path": "/api/logs", "expect": 200},
+    ]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.roots = (str(Path(self.tmp.name) / "py"), str(Path(self.tmp.name) / "rs"))
+
+    def _server(self, payloads: dict[str, bytes]) -> str:
+        handler = type("Stub", (_StubServer,), {"payloads": payloads})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def _run(self, root: str, total_bytes: int, mtime: int) -> int:
+        python_root, _rust_root = self.roots
+        python = {
+            "/api/tasks": json.dumps(
+                {
+                    "root": f"{python_root}/tasks",
+                    "exists": True,
+                    "total_bytes": 19,
+                    "count": 1,
+                    "dirs": [{"name": "task-b", "size_bytes": 3, "mtime": 1}],
+                }
+            ).encode("utf-8"),
+            "/api/logs": json.dumps(
+                {"recent_logs": [{"session_id": "ses_alpha", "size_bytes": 81, "mtime": 1}]}
+            ).encode("utf-8"),
+        }
+        rust = {
+            "/api/tasks": json.dumps(
+                {
+                    "root": f"{root}/tasks",
+                    "exists": True,
+                    "total_bytes": total_bytes,
+                    "count": 1,
+                    "dirs": [{"name": "task-b", "size_bytes": 3, "mtime": mtime}],
+                }
+            ).encode("utf-8"),
+            "/api/logs": json.dumps(
+                {"recent_logs": [{"session_id": "ses_alpha", "size_bytes": 81, "mtime": mtime}]}
+            ).encode("utf-8"),
+        }
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = overview_parity.run_compare(
+                self._server(python), self._server(rust), self.CASES, self.roots
+            )
+        self.output = output.getvalue()
+        return code
+
+    def test_a_different_root_and_mtime_are_not_a_diff(self):
+        self.assertEqual(self._run(self.roots[1], 19, 2), 0, self.output)
+        self.assertIn("OK /api/tasks", self.output)
+        self.assertIn("OK /api/logs", self.output)
+
+    def test_a_different_size_is_a_diff(self):
+        self.assertEqual(self._run(self.roots[1], 20, 2), 1)
+        self.assertIn("DIFF /api/tasks", self.output)
+        self.assertIn("$.total_bytes: 19 != 20", self.output)
+
+
+class TestOverviewPythonOnly(unittest.TestCase):
+    """`--python-only` proves the fixture and mask without belphegord."""
+
+    def test_python_only_run_pins_every_case(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "parity" / "overview_parity.py"),
+                "--python-only",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK /api/tasks?force=1", result.stdout)
+        self.assertIn("10/10 requests OK (python-only)", result.stdout)
+
+
+@unittest.skipUnless(
+    os.environ.get("BELPHEGOR_RUST_PARITY") == "1",
+    "set BELPHEGOR_RUST_PARITY=1 to build belphegord and compare the overview endpoints",
+)
+class TestOverviewParityRust(unittest.TestCase):
+    def test_belphegord_matches_the_python_overview(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "parity" / "overview_parity.py")],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK /api/tasks", result.stdout)
 
 
 if __name__ == "__main__":

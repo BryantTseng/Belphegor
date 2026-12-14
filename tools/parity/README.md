@@ -436,3 +436,33 @@ are masked, never messages); `rust/README.md` lists the malformed families whose
 wording still differs. The matching test is gated like the read replay:
 `BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p
 'test_parity_harness.py' -v`.
+
+## Overview filesystem parity
+`tools/parity/overview_parity.py` proves `GET /api/tasks` and `GET /api/logs`
+answer alike on both backends over **one** seeded temp tree (no goldens, no
+board rows): `state/logs/` with `ses_alpha.jsonl` (3 lines), `ses_beta.jsonl`
+(one long line), `ses_gamma.jsonl` (1205 lines), an ignored `notes.txt` and an
+ignored `nested/ses_nested.jsonl`; `tasks/` with `repo-task-a-wip/` (a file plus
+`sub/b.txt`), `task-b/c.bin`, an empty dir, a plain `plain.txt` at the root, a
+symlinked dir and a symlinked file.
+`python3 tools/parity/overview_parity.py` (or `--no-build` to reuse
+`rust/target/debug/belphegord`; `--verbose` streams the server output) starts the
+real Python handler in-process over that tree (`runtime.STATE_ROOT`/`LOGS_DIR`/
+`TASKS_ROOT`) and `belphegord` with `BELPHEGOR_STATE_ROOT`/`BELPHEGOR_TASKS_ROOT`
+plus the usual isolation (`check_rust.server_env`: scrubbed `HOME`, missing
+config, pinned board DB; static stays the repo `console/static` on both sides).
+Ten requests go to both: `/api/tasks` and `?force=1`, `/api/logs`, a known log,
+`tail=2`, `tail=0` (clamps to 1), `tail=99999` (clamps to 1000), a missing id
+(404), `../etc/passwd` (400) and `bad/name` (400). The Python status must match
+that table, so both sides agreeing on a wrong status is not parity.
+Only `overview_parity.normalize` masks: the seeded roots (`<tmp>`), every
+`mtime` (`<mtime>`) and stray absolute paths (`<path>`); sizes, counts, names,
+line contents and ordering compare exactly. Each case prints `OK <request>` or
+`DIFF <request>` plus its diff lines; exit 0 clean, 1 any diff, 2 setup failure
+(no cargo, no binary, server not ready). `--python-only` starts no Rust side: it
+pins every Python status and proves the mask erases the seeded root, which is
+how the fixture and normalizer are verified while the Rust routes are still
+missing (until they land, the comparison reports `DIFF` for both endpoint
+groups by design). The matching tests are gated the same way:
+`BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p
+'test_parity_harness.py' -v`.
