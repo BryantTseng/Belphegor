@@ -38,6 +38,8 @@ pub struct Config {
     pub public_url: String,
     pub trigger_label: String,
     pub agent: String,
+    /// `runtime.MAX_ATTACHMENT_BYTES` (`runtime.py:286`): env only, no TOML key.
+    pub max_attachment_bytes: i64,
 }
 
 impl Config {
@@ -104,6 +106,15 @@ impl Config {
                 .join("attachments"),
         };
 
+        // `int(ENV.get("BELPHEGOR_MAX_ATTACHMENT_MB", "100")) * 1024 * 1024`
+        // (`runtime.py:286`): an unparseable value aborts Python at import; a
+        // negative one makes every non-empty upload a 413.
+        let max_attachment_bytes = env
+            .get("BELPHEGOR_MAX_ATTACHMENT_MB")
+            .and_then(|raw| raw.trim().parse::<i64>().ok())
+            .unwrap_or(100)
+            .saturating_mul(1024 * 1024);
+
         Self {
             bind,
             port,
@@ -112,6 +123,7 @@ impl Config {
             public_url,
             trigger_label,
             agent,
+            max_attachment_bytes,
         }
     }
 }
@@ -214,5 +226,28 @@ mod tests {
         assert_eq!(cfg.public_url, "http://localhost:8787");
         assert_eq!(cfg.db_path, PathBuf::from("/tmp/some-board.sqlite3"));
         assert_eq!(cfg.attachments_dir, PathBuf::from("/tmp/attachments"));
+        assert_eq!(cfg.max_attachment_bytes, 100 * 1024 * 1024);
+    }
+
+    /// `runtime.MAX_ATTACHMENT_BYTES`: env only, in megabytes.
+    #[test]
+    fn attachment_cap_comes_from_the_env_in_megabytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_file = dir.path().join("absent.toml");
+        let mut env = HashMap::new();
+        env.insert("BELPHEGOR_MAX_ATTACHMENT_MB".to_string(), "4".to_string());
+        assert_eq!(
+            Config::resolve(&env, &config_file).max_attachment_bytes,
+            4 * 1024 * 1024
+        );
+        // Python aborts on a non-integer; the skeleton keeps its default.
+        env.insert(
+            "BELPHEGOR_MAX_ATTACHMENT_MB".to_string(),
+            "nope".to_string(),
+        );
+        assert_eq!(
+            Config::resolve(&env, &config_file).max_attachment_bytes,
+            100 * 1024 * 1024
+        );
     }
 }

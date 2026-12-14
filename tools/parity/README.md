@@ -127,14 +127,16 @@ refuse.
 The real Python handler runs in-process over the Python copy (same runtime
 globals as `capture_goldens`), and `belphegord` starts over the Rust copy on a
 free port with the `check_rust.server_env` whitelist (`PATH`, scrubbed `HOME`,
-`BELPHEGOR_BOARD_DB`, missing `BELPHEGOR_CONFIG_FILE`).
+`BELPHEGOR_BOARD_DB`, missing `BELPHEGOR_CONFIG_FILE`) plus the upload group's
+`BELPHEGOR_MAX_ATTACHMENT_MB=1`.
 One runner serves every endpoint group: each case is sent identically to both
-with `Content-Type: application/json`, the status and normalized JSON body are
-diffed (reusing `check_parity.normalize`/`compare`), and the rows that group
-stores are diffed after **every** case. The Python status must also match the
-tables below — agreeing on a wrong status is not parity. The six groups run in
-a fixed order — comments, moves, creates, edits, labels, links — because each
-one builds on the rows the previous group left behind.
+with `Content-Type: application/json` (the upload group sends its own type), the
+status and normalized JSON body are diffed (reusing
+`check_parity.normalize`/`compare`), and the rows that group stores are diffed
+after **every** case. The Python status must also match the
+tables below — agreeing on a wrong status is not parity. The seven groups run in
+a fixed order — comments, moves, creates, edits, labels, links, uploads —
+because each one builds on the rows the previous group left behind.
 
 ### Comments (`POST /api/kanban/comments`)
 
@@ -362,13 +364,72 @@ missing edge or an extra row is a DIFF, not just a wrong answer. The six
 refusals and the cross-origin probe are the no-write cases: the table must be
 identical before and after each one.
 
+### Attachments (`POST /api/kanban/attachments`)
+
+| case | request | Python status |
+|------|---------|---------------|
+| `upload_png` | `?card_id=<third fixture card>&name=shot.png`, body a 70-byte 1x1 PNG, `Content-Type: image/png` | 200 |
+| `upload_binary` | `name=blob.bin`, 17 unknown bytes, `Content-Type: application/octet-stream` | 200 |
+| `upload_extensionless` | `name=paste`, body `hello paste\n`, `Content-Type: text/plain` | 200 |
+| `oversize_upload` | `name=big.bin`, `Content-Length: 1048577`, no body | 413 |
+| `upload_missing_name` | the PNG without a `name` parameter | 400 |
+| `upload_missing_data` | `name=empty.txt` with an empty body | 400 |
+| `upload_unknown_card` | `card_id=1700000000000000999`, `name=shot.png` | 400 |
+| `upload_cross_origin` | the valid PNG upload with `Origin: http://evil.example` | 403 |
+
+Uploads run **last**, after the links: they write no card row, so the earlier
+groups' final state is untouched. The body is the raw file — the route reads
+`Content-Length` bytes and parses no JSON — so each case carries its own
+`Content-Type` and never a JSON payload. The three real uploads exercise the
+three ways a type is decided: a real PNG by its suffix (`image/png`), an unknown
+binary by the magic-byte fallback (`application/octet-stream`), and an
+extensionless paste whose type comes from `Content-Type` (the route appends the
+guessed suffix, so it is stored as `paste.txt` with `text/plain`).
+
+The harness pins the size cap at 1 MiB on both sides — `runtime.MAX_ATTACHMENT_BYTES`
+in-process for Python (saved and restored around the run, like the other runtime
+globals) and `BELPHEGOR_MAX_ATTACHMENT_MB=1` in `belphegord`'s env — so the
+oversize case stays cheap. It sends only the declared `Content-Length`, one byte
+over the cap, and no body: the route rejects on the declared length before it
+reads anything, and a real 1 MiB body would make the client abort with a broken
+pipe once the server answers first. Both sides must still answer 413 `attachment
+exceeds the maximum allowed size (1048576 bytes)` and store nothing. A Rust port
+that ignores the knob would read the body and answer differently, which is a
+DIFF by design.
+
+The response body is compared with only the minted `attachment.id` masked as
+`<id>` and that same id masked inside `attachment.url`; `name`, `is_image` and
+`size_bytes` stay exact, so a wrong sanitized name, a wrong image
+classification or a wrong stored size is a DIFF.
+
+After every case it diffs two tables and prints them as `attachments_rows` and
+`attachment_files_rows`. `attachments` is the whole table ordered by
+`card_id`/`name` with `id`, `url` (the id it carries), `storage_path` (per run,
+a temp path) and `created_at` masked, while `card_id`, `name`, `kind`,
+`mime_type` and `size_bytes` stay exact — the fixture's own `note.txt` row is in
+both clones and must stay untouched. `attachment_files` is the files under each
+backend's attachments directory (`<db dir>/attachments`, the default both sides
+resolve), read as id-free evidence: the payload's `sha256`, the file `mode` and
+a `layout` flag that is true only when the file sits exactly one directory deep
+under the attachments dir and is named after its own two-character prefix
+(`<id[:2]>/<id>`). Because the scan is a table, it is diffed after every case
+and included in the no-write probes, so a refused upload that still drops a
+file is a DIFF.
+
+The group ends with `attachment_layout`, the one check the side-by-side diff
+cannot make: each backend must have stored exactly the three uploaded payloads
+(by `sha256`), each mode `0600`, each in the `<id[:2]>/<id>` layout. The five
+refusals and the cross-origin probe are the no-write cases: no row and no file.
+
 Exit codes: 0 clean, 1 any diff, 2 setup failure (no cargo, no binary, server
 not ready within 10 s). Servers and the temp tree are always torn down.
 The Rust endpoints are written by separate changes; while a route is missing the
 harness reports `404` diffs for that group by design: a missing label route
 leaves `labels_rows`/`card_labels_rows` diffed while `label_cards_rows` still
-passes (nothing was written), and a missing link route leaves its ten cases plus
-`card_links_rows` diffed. The malformed-JSON case
+passes (nothing was written), a missing link route leaves its ten cases plus
+`card_links_rows` diffed, and a missing upload route leaves its eight cases,
+`attachments_rows`, `attachment_files_rows` and `attachment_layout` diffed
+(Python stored three files, the missing route none). The malformed-JSON case
 compares the parser's error text as answered, so a `serde_json` wording
 different from Python's `json` wording is a real DIFF (only ids and timestamps
 are masked, never messages); `rust/README.md` lists the malformed families whose

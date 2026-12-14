@@ -7,14 +7,16 @@ into both clones, starts the real Python handler in-process over the first copy
 and ``belphegord`` over the second, then sends the same
 ``POST /api/kanban/comments``, ``POST /api/kanban/move``,
 ``POST /api/kanban/cards``, ``POST /api/kanban/edit``,
-``POST /api/kanban/labels`` and ``POST /api/kanban/links`` requests to both.
+``POST /api/kanban/labels``, ``POST /api/kanban/links`` and
+``POST /api/kanban/attachments`` requests to both.
 For every case it compares the
 HTTP status and normalized JSON body, then the rows the backend actually wrote
 (ids and timestamps masked) plus the table count: ``comments`` for the comment
 group, the whole ``cards`` table for the move and edit groups, ``cards`` plus
 ``card_labels`` for the create group,
-``labels``/``card_labels``/``label_cards`` for the label group, and the whole
-``card_links`` table for the link group. The edit group
+``labels``/``card_labels``/``label_cards`` for the label group, the whole
+``card_links`` table for the link group, and the whole ``attachments`` table
+plus the files in each side's attachments directory for the upload group. The edit group
 also asserts the ``updated_at`` bump on the raw rows and that the footer card's
 session footer survives the edit in both DBs. One cross-origin request per group proves both answer 403 and neither
 writes; one chunked request with no ``Content-Length`` proves both read an empty
@@ -30,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import shutil
 import socket
@@ -62,6 +65,7 @@ CARDS_PATH = "/api/kanban/cards"
 EDIT_PATH = "/api/kanban/edit"
 LABELS_PATH = "/api/kanban/labels"
 LINKS_PATH = "/api/kanban/links"
+ATTACHMENTS_PATH = "/api/kanban/attachments"
 DEFAULT_TIMEOUT = 10.0
 CROSS_ORIGIN = "http://evil.example"
 # In neither fixture; the unknown-card cases in both groups must never resolve.
@@ -123,6 +127,18 @@ LABEL_COLUMNS = (
     "created_at",
     "updated_at",
 )
+# Every attachment column, in table order: an upload must land exactly these.
+ATTACHMENT_COLUMNS = (
+    "id",
+    "card_id",
+    "name",
+    "kind",
+    "url",
+    "mime_type",
+    "size_bytes",
+    "storage_path",
+    "created_at",
+)
 RUNTIME_GLOBALS = (
     "BOARD",
     "AGENT",
@@ -131,6 +147,8 @@ RUNTIME_GLOBALS = (
     "STATE_ROOT",
     "REPOS_ROOT",
     "EXPLICIT_REPOS",
+    # Pinned to ATTACHMENT_LIMIT for the upload group, restored on exit.
+    "MAX_ATTACHMENT_BYTES",
 )
 
 
@@ -715,6 +733,171 @@ def link_cases(blocked_card: str, blocker_card: str, foreign_card: str) -> list[
     ]
 
 
+# The harness pins the cap on both sides (1 MiB, see `ATTACHMENT_LIMIT_MB`), so
+# the oversize case is cheap instead of a 100 MiB body.
+ATTACHMENT_LIMIT_MB = 1
+ATTACHMENT_LIMIT = ATTACHMENT_LIMIT_MB * 1024 * 1024
+ATTACHMENT_FIELDS_ERROR = "card_id, name and file data are required"
+OVERSIZE_ERROR = (
+    f"attachment exceeds the maximum allowed size ({ATTACHMENT_LIMIT} bytes)"
+)
+CROSS_ORIGIN_ERROR = "cross-origin writes are not allowed"
+# A real 1x1 PNG: its magic bytes are what make both sides store image/png.
+PNG_BYTES = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000"
+    "000d4944415478da63fccfc0500f000485018084a98c210000000049454e44ae426082"
+)
+# No useful suffix and no image magic bytes: both sides must fall back to
+# application/octet-stream instead of guessing a type.
+BLOB_BYTES = b"\x00\x01\x02\x03parity blob\x00\xff"
+PASTE_BYTES = b"hello paste\n"
+# A fourth upload: 19-digit ids are nanosecond stamps, so every id minted in a
+# run starts with the same two digits and two of these files share one
+# `<id[:2]>` prefix dir. The second payload keeps the four rows distinct.
+SECOND_PASTE_BYTES = b"second paste\n"
+ATTACHMENT_PAYLOADS = (PNG_BYTES, BLOB_BYTES, PASTE_BYTES, SECOND_PASTE_BYTES)
+ATTACHMENT_FILE_HASHES = tuple(
+    hashlib.sha256(raw).hexdigest() for raw in ATTACHMENT_PAYLOADS
+)
+# The id-free form of a `storage_path` that points at the stored file: the
+# absolute prefix is per run and the id (and its two-digit dir) per backend.
+STORAGE_PATH_MASK = "<attachments>/<id[:2]>/<id>"
+
+
+def _upload_path(card_id: str, name: str | None) -> str:
+    """The route takes both fields as query parameters, not in the body."""
+    params = {"card_id": card_id}
+    if name is not None:
+        params["name"] = name
+    return f"{ATTACHMENTS_PATH}?{urllib.parse.urlencode(params)}"
+
+
+def attachment_cases(card_id: str) -> list[dict]:
+    """Every upload and refusal `POST /api/kanban/attachments` makes.
+
+    The body is the raw file (the route reads `Content-Length` bytes and never
+    parses JSON), so each case carries its own `content_type`. The four real
+    uploads exercise the three ways a type is decided: a real PNG by its suffix,
+    an unknown binary by the sniffing fallback, and two extensionless pastes
+    whose type comes from `Content-Type` (the route appends the guessed suffix,
+    so `paste` is stored as `paste.txt`); the two pastes also prove two files
+    share one `<id[:2]>` dir. The rest are refusals that must store no row and
+    leave no file behind: `oversize_upload` declares a `Content-Length` one byte
+    over the pinned 1 MiB cap and sends no body, because the route rejects on
+    the declared length before it reads anything.
+    """
+    return [
+        _case(
+            "upload_png",
+            None,
+            PNG_BYTES,
+            200,
+            path=_upload_path(card_id, "shot.png"),
+            content_type="image/png",
+            mask=mask_attachment,
+        ),
+        _case(
+            "upload_binary",
+            None,
+            BLOB_BYTES,
+            200,
+            path=_upload_path(card_id, "blob.bin"),
+            content_type="application/octet-stream",
+            mask=mask_attachment,
+        ),
+        _case(
+            "upload_extensionless",
+            None,
+            PASTE_BYTES,
+            200,
+            path=_upload_path(card_id, "paste"),
+            content_type="text/plain",
+            mask=mask_attachment,
+        ),
+        _case(
+            # Two uploads land in one `<id[:2]>` dir: ids are nanosecond stamps,
+            # so every id minted in this run shares its leading digits.
+            "upload_second_paste",
+            None,
+            SECOND_PASTE_BYTES,
+            200,
+            path=_upload_path(card_id, "paste-two"),
+            content_type="text/plain",
+            mask=mask_attachment,
+        ),
+        _case(
+            "oversize_upload",
+            None,
+            b"",
+            413,
+            path=_upload_path(card_id, "big.bin"),
+            content_type="application/octet-stream",
+            declared_length=ATTACHMENT_LIMIT + 1,
+            error=OVERSIZE_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "upload_missing_name",
+            None,
+            PNG_BYTES,
+            400,
+            path=_upload_path(card_id, None),
+            content_type="image/png",
+            error=ATTACHMENT_FIELDS_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "upload_missing_data",
+            None,
+            b"",
+            400,
+            path=_upload_path(card_id, "empty.txt"),
+            content_type="text/plain",
+            error=ATTACHMENT_FIELDS_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "upload_unknown_card",
+            None,
+            PNG_BYTES,
+            400,
+            path=_upload_path(UNKNOWN_CARD, "shot.png"),
+            content_type="image/png",
+            error=UNKNOWN_CARD_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "upload_cross_origin",
+            None,
+            PNG_BYTES,
+            403,
+            path=_upload_path(card_id, "shot.png"),
+            content_type="image/png",
+            origin=CROSS_ORIGIN,
+            error=CROSS_ORIGIN_ERROR,
+            no_write=True,
+        ),
+    ]
+
+
+def mask_attachment(body):
+    """Mask the attachment id the backend minted, including the one in its url.
+
+    Name, `is_image` and `size_bytes` stay exact: they are the contract the
+    upload must get right, while the id (and so the url) is per backend.
+    """
+    attachment = body.get("attachment") if isinstance(body, dict) else None
+    if not isinstance(attachment, dict):
+        return body
+    attachment_id = str(attachment.get("id", ""))
+    attachment["id"] = check_parity.ID_MASK
+    if attachment_id:
+        attachment["url"] = str(attachment.get("url", "")).replace(
+            attachment_id, check_parity.ID_MASK
+        )
+    return body
+
+
 def seed_footer_card(db: Path, board_id: str, list_id: str) -> None:
     """Insert the footer card into one clone, after the clone.
 
@@ -807,24 +990,30 @@ def _normalized(status: int, raw: bytes) -> dict:
         return {"status": status, "body": None, "invalid": f"{exc}: {raw[:200]!r}"}
 
 
-def send_chunked(base_url: str, case: dict, timeout: float = DEFAULT_TIMEOUT) -> dict:
-    """POST a chunked body over a raw socket, so no `Content-Length` is sent.
+def _raw_post(
+    base_url: str,
+    case: dict,
+    headers: list[str],
+    body: bytes,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> dict:
+    """POST over a raw socket and normalize the answer.
 
-    `urllib` refuses to send an unframed body, and the framing is the point here.
+    `urllib` cannot send some of the framings this harness must prove (an
+    unframed chunked body, a declared oversize body it would abort on).
     """
     url = urllib.parse.urlsplit(base_url.rstrip("/") + case["path"])
-    head = (
-        f"POST {case['path']} HTTP/1.1\r\n"
-        f"Host: {url.netloc}\r\n"
-        "Content-Type: application/json\r\n"
-        "Accept: application/json\r\n"
-        "Transfer-Encoding: chunked\r\n"
-        "Connection: close\r\n\r\n"
+    head = "".join(
+        [
+            f"POST {case['path']} HTTP/1.1\r\n",
+            f"Host: {url.netloc}\r\n",
+            *headers,
+            "Connection: close\r\n\r\n",
+        ]
     ).encode("ascii")
-    framed = b"%x\r\n%s\r\n0\r\n\r\n" % (len(case["body"]), case["body"])
     try:
         with socket.create_connection((url.hostname, url.port), timeout=timeout) as conn:
-            conn.sendall(head + framed)
+            conn.sendall(head + body)
             raw = b""
             while chunk := conn.recv(65536):
                 raw += chunk
@@ -838,11 +1027,54 @@ def send_chunked(base_url: str, case: dict, timeout: float = DEFAULT_TIMEOUT) ->
     return _normalized(status, payload)
 
 
+def send_chunked(base_url: str, case: dict, timeout: float = DEFAULT_TIMEOUT) -> dict:
+    """POST a chunked body over a raw socket, so no `Content-Length` is sent.
+
+    `urllib` refuses to send an unframed body, and the framing is the point here.
+    """
+    framed = b"%x\r\n%s\r\n0\r\n\r\n" % (len(case["body"]), case["body"])
+    return _raw_post(
+        base_url,
+        case,
+        [
+            "Content-Type: application/json\r\n",
+            "Accept: application/json\r\n",
+            "Transfer-Encoding: chunked\r\n",
+        ],
+        framed,
+        timeout,
+    )
+
+
+def send_declared(base_url: str, case: dict, timeout: float = DEFAULT_TIMEOUT) -> dict:
+    """POST a declared `Content-Length` over the cap, with no body on the wire.
+
+    The route rejects on the declared length alone; sending a real 1 MiB body
+    would make the client abort with a broken pipe once the server answers
+    first, and the unread body would earn an RST that can eat the 413.
+    """
+    return _raw_post(
+        base_url,
+        case,
+        [
+            f"Content-Type: {case.get('content_type', 'application/octet-stream')}\r\n",
+            f"Content-Length: {case['declared_length']}\r\n",
+        ],
+        b"",
+        timeout,
+    )
+
+
 def send_request(base_url: str, case: dict, timeout: float = DEFAULT_TIMEOUT) -> dict:
     """Send one case and return its status plus the normalized JSON body."""
     if case.get("chunked"):
         return send_chunked(base_url, case, timeout)
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if case.get("declared_length") is not None:
+        return send_declared(base_url, case, timeout)
+    headers = {
+        "Content-Type": case.get("content_type", "application/json"),
+        "Accept": "application/json",
+    }
     if case.get("origin"):
         headers["Origin"] = case["origin"]
     request = urllib.request.Request(
@@ -1102,6 +1334,168 @@ def read_card_links(db: Path) -> tuple[int, list[dict]]:
     return int(total), [normalize_card_link_row(dict(row)) for row in rows]
 
 
+def stored_attachment_path(row: dict) -> Path:
+    """The row's `storage_path` as a path (one place for the contract check)."""
+    return Path(str(row["storage_path"]))
+
+
+def storage_path_points_at_file(path: Path, attachment_id: str) -> bool:
+    """The row must point at `<...>/attachments/<id[:2]>/<id>`, absolutely."""
+    return (
+        path.is_absolute()
+        and path.name == attachment_id
+        and path.parent.name == attachment_id[:2]
+        and path.parent.parent.name == "attachments"
+    )
+
+
+def normalize_attachment_row(row: dict) -> dict:
+    """Mask the minted id and the id inside its path; keep the rest exact.
+
+    `name`, `kind`, `mime_type` and `size_bytes` are what an upload must get
+    right; the id suffix inside `url` (empty for a stored upload) is masked with
+    the id. `storage_path` must be the absolute `<attachments>/<id[:2]>/<id>` the
+    file was written to, so only the per-run prefix and the id are masked: a
+    relative or differently laid-out path stays visible as a DIFF instead of
+    hiding behind a whole-path mask. :func:`attachment_storage_paths` asserts
+    that contract on both sides' raw rows.
+    """
+    masked = {name: row[name] for name in ATTACHMENT_COLUMNS}
+    attachment_id = str(row["id"])
+    masked["id"] = check_parity.ID_MASK
+    masked["url"] = str(row["url"]).replace(attachment_id, check_parity.ID_MASK)
+    masked["storage_path"] = (
+        STORAGE_PATH_MASK
+        if storage_path_points_at_file(stored_attachment_path(row), attachment_id)
+        else check_parity.normalize(str(row["storage_path"]))
+    )
+    masked["created_at"] = check_parity.TIMESTAMP_MASK
+    return masked
+
+
+def read_attachments(db: Path) -> tuple[int, list[dict]]:
+    """Return the whole-table attachment count and every normalized row.
+
+    Ordered by the two columns a writer decides, never by the per-backend id.
+    """
+    conn = sqlite3.connect(str(db))
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            f"SELECT {', '.join(ATTACHMENT_COLUMNS)} FROM attachments"
+            " ORDER BY card_id, name"
+        ).fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM attachments").fetchone()[0]
+    finally:
+        conn.close()
+    return int(total), [normalize_attachment_row(dict(row)) for row in rows]
+
+
+def _octal_mode(path: Path) -> str:
+    """`0o700`-style mode string for a file or directory."""
+    return oct(path.stat().st_mode & 0o777)
+
+
+def scan_attachment_files(directory: Path) -> list[dict]:
+    """Every stored file as id-free evidence: payload hash, modes and layout.
+
+    Ids are minted per backend, so only what the contract fixes is kept: the
+    bytes (`sha256`), the file mode, the `0700` mode of its `<id[:2]>` dir and of
+    the attachments root, whether the file sits one directory deep under the
+    root named after its own two-character prefix, and whether its prefix dir
+    holds more than one file. A missing root scans empty.
+    """
+    rows: list[dict] = []
+    if not directory.is_dir():
+        return rows
+    root_mode = _octal_mode(directory)
+    files = [path for path in directory.rglob("*") if path.is_file()]
+    per_dir = collections.Counter(path.parent for path in files)
+    for path in files:
+        rows.append(
+            {
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "mode": _octal_mode(path),
+                "dir_mode": _octal_mode(path.parent),
+                "root_mode": root_mode,
+                "layout": path.parent.parent == directory
+                and path.parent.name == path.name[:2],
+                "shared_prefix": per_dir[path.parent] > 1,
+            }
+        )
+    return sorted(
+        rows,
+        key=lambda row: (row["sha256"], row["mode"], row["dir_mode"], row["layout"]),
+    )
+
+
+def read_attachment_files(db: Path) -> tuple[int, list[dict]]:
+    """Return the files in the attachments dir beside the DB (`<db>/../attachments`).
+
+    Both backends resolve that default the same way, which is why the scan can
+    be a group table: it is diffed after every case and is part of the no-write
+    probes, so a refused upload that still drops a file is a DIFF.
+    """
+    rows = scan_attachment_files(db.parent / "attachments")
+    return len(rows), rows
+
+
+def attachment_files(python_db: Path, rust_db: Path) -> list[str]:
+    """Both sides stored the four uploads, 0600, under 0700 dirs.
+
+    The table diff only proves the sides agree; this pins the contract: the real
+    payload bytes, file mode 0600, attachments root and prefix dir 0700, one
+    prefix directory per file, and at least one prefix dir holding two files
+    (ids are 19-digit nanosecond stamps, so every id minted in a run shares the
+    leading two digits — a rejection that leaks a file would break the list).
+    """
+    expected = sorted((digest, "0o600") for digest in ATTACHMENT_FILE_HASHES)
+    diffs: list[str] = []
+    for side, db in (("python", python_db), ("rust", rust_db)):
+        rows = scan_attachment_files(db.parent / "attachments")
+        stored = [(row["sha256"], row["mode"]) for row in rows]
+        if stored != expected:
+            diffs.append(f"{side} files: {stored!r} != {expected!r}")
+        if not all(row["layout"] for row in rows):
+            diffs.append(f"{side} files are not stored as <id[:2]>/<id>: {rows!r}")
+        if not rows or any(
+            row["root_mode"] != "0o700" or row["dir_mode"] != "0o700" for row in rows
+        ):
+            diffs.append(f"{side} attachments dirs are not 0700: {rows!r}")
+        if not any(row["shared_prefix"] for row in rows):
+            diffs.append(f"{side} uploads did not share an <id[:2]> dir: {rows!r}")
+    return diffs
+
+
+def attachment_storage_paths(python_db: Path, rust_db: Path) -> list[str]:
+    """Every raw `attachments` row points at the file it stored, on both sides.
+
+    The masked table diff cannot assert this: the run prefix differs per backend
+    and the id is masked, so only a raw read proves `storage_path` is absolute
+    and ends with `attachments/<id[:2]>/<id>` (a relative path or a path spliced
+    onto the wrong directory would leave the file orphaned).
+    """
+    diffs: list[str] = []
+    for side, db in (("python", python_db), ("rust", rust_db)):
+        conn = sqlite3.connect(str(db))
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                "SELECT id, storage_path FROM attachments ORDER BY card_id, name"
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            attachment_id = str(row["id"])
+            path = Path(str(row["storage_path"]))
+            if not storage_path_points_at_file(path, attachment_id):
+                diffs.append(
+                    f"{side} {attachment_id} storage_path: {row['storage_path']!r} "
+                    "is not absolute <attachments>/<id[:2]>/<id>"
+                )
+    return diffs
+
+
 def read_updated_at(db: Path) -> dict[str, str]:
     """Every card's raw `updated_at`, unmasked: a bump is visible only here."""
     conn = sqlite3.connect(str(db))
@@ -1210,6 +1604,8 @@ class PythonServer:
         runtime.STATE_ROOT = self.root / "state"
         runtime.REPOS_ROOT = self.root / "repos"
         runtime.EXPLICIT_REPOS = {}
+        # The upload group pins the cap so its oversize body stays cheap.
+        runtime.MAX_ATTACHMENT_BYTES = ATTACHMENT_LIMIT
         kanban.invalidate()
         self.server = web_server.DisconnectQuietHTTPServer(
             ("127.0.0.1", 0), web_server.Handler
@@ -1246,9 +1642,12 @@ class RustServer:
             raise SetupError(f"binary missing: {check_rust.BINARY}")
         port = check_rust.free_port()
         self.base_url = f"http://127.0.0.1:{port}"
+        env = check_rust.server_env(self.env_root, self.db)
+        # Same cap as the in-process Python side, so the oversize case is 1 MiB.
+        env["BELPHEGOR_MAX_ATTACHMENT_MB"] = str(ATTACHMENT_LIMIT_MB)
         self.proc = subprocess.Popen(
             [str(check_rust.BINARY), "--bind", "127.0.0.1", "--port", str(port)],
-            env=check_rust.server_env(self.env_root, self.db),
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1296,9 +1695,11 @@ def endpoint_groups(
     the footer card seeded into both clones, so the whole-table diff sees only
     those two cards' title/description change. Labels run next, on that same
     untouched card, and diff the board labels they add/rename/delete; links run
-    last because they need the final graph state, and diff the whole
-    ``card_links`` table. ``checks`` are group-level assertions on the raw rows
-    the masked diffs hide.
+    next because they need the final graph state, and diff the whole
+    ``card_links`` table. Uploads run last: they write no card row, and their
+    group compares the ``attachments`` table plus the files each backend stored
+    beside its DB. ``checks`` are group-level assertions on the raw rows the
+    masked diffs hide.
     """
     return [
         {
@@ -1345,6 +1746,22 @@ def endpoint_groups(
             # `blocked_by`/`blocks` arrays compare exactly in the body diff.
             "cases": link_cases(edit_card, card_id, foreign_card),
             "tables": {"card_links": read_card_links},
+        },
+        {
+            # Uploads run last: they write no card row, so the earlier groups'
+            # final state is untouched. The files beside each DB are a table
+            # too, so a refused upload that leaks one is a no-write DIFF, and
+            # `attachment_layout` pins bytes/mode/dirs beyond side parity while
+            # `attachment_storage` proves each raw row points at its file.
+            "cases": attachment_cases(edit_card),
+            "tables": {
+                "attachments": read_attachments,
+                "attachment_files": read_attachment_files,
+            },
+            "checks": {
+                "attachment_layout": attachment_files,
+                "attachment_storage": attachment_storage_paths,
+            },
         },
     ]
 
@@ -1410,8 +1827,9 @@ def main(argv: list[str] | None = None) -> int:
         description=(
             "Compare POST /api/kanban/comments, POST /api/kanban/move, "
             "POST /api/kanban/cards, POST /api/kanban/edit, "
-            "POST /api/kanban/labels and POST /api/kanban/links on the Python "
-            "handler and belphegord: HTTP answer plus the rows actually written."
+            "POST /api/kanban/labels, POST /api/kanban/links and "
+            "POST /api/kanban/attachments on the Python handler and belphegord: "
+            "HTTP answer plus the rows and files actually written."
         )
     )
     parser.add_argument(
