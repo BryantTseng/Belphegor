@@ -1,12 +1,14 @@
-//! Read-only board queries.
+//! Board queries and the first Phase-2 write.
 //!
 //! SQL mirrors `providers/sqlite.py` (`list_boards`, `board_snapshot`,
-//! `card_detail`) so the same SQLite file serves both backends. Nothing here
-//! writes: connections are opened `SQLITE_OPEN_READ_ONLY`.
+//! `card_detail`, `post_user_comment`) so the same SQLite file serves both
+//! backends. Reads open `SQLITE_OPEN_READ_ONLY`; `add_comment` is the only
+//! writer and uses its own read-write connection.
 
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -41,6 +43,9 @@ impl From<rusqlite::Error> for DbError {
     }
 }
 
+/// The provider's `user_username` default (`sqlite.py:365`); never env-driven.
+const USER_USERNAME: &str = "you";
+
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open_with_flags(
         path,
@@ -48,6 +53,130 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     )?;
     conn.busy_timeout(Duration::from_millis(5000))?;
     Ok(conn)
+}
+
+/// Read-write open for the write routes (`_connect`, `sqlite.py:437-451`), with
+/// the provider's pragmas. No `CREATE`: a missing board file stays missing, so a
+/// write can never seed a stray database.
+pub fn open_rw(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_millis(5000))?;
+    conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
+    Ok(conn)
+}
+
+/// `_secure_db_files` (`sqlite.py:452-458`): the board and its WAL sidecars stay
+/// `0600`, as the provider leaves them after a commit.
+pub fn secure_db_files(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        for suffix in ["", "-wal", "-shm"] {
+            let target = PathBuf::from(format!("{}{suffix}", path.display()));
+            if target.exists() {
+                let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// `post_user_comment` (`sqlite.py:1215-1226`) inside `_write`'s
+/// `BEGIN IMMEDIATE` / `COMMIT` (`sqlite.py:472-482`). Touches nothing else: no
+/// card timestamp, no board metadata, no label.
+pub fn add_comment(conn: &Connection, card_id: &str, text: &str) -> Result<(), DbError> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match insert_comment(conn, card_id, text) {
+        Ok(()) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(err)
+        }
+    }
+}
+
+fn insert_comment(conn: &Connection, card_id: &str, text: &str) -> Result<(), DbError> {
+    let exists = conn
+        .query_row(
+            "SELECT 1 FROM cards c JOIN boards b ON b.id = c.board_id \
+             JOIN lists l ON l.id = c.list_id WHERE c.id = ?1",
+            [card_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if !exists {
+        // `_ensure_card` (`sqlite.py:633-637`) raises ValueError -> 400.
+        return Err(DbError::Value(format!("card {card_id} not found")));
+    }
+    let now = now_iso();
+    conn.execute(
+        "INSERT INTO comments \
+            (id, card_id, body_text, body_raw, author_kind, author_username, \
+             created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?3, 'human', ?4, ?5, ?5)",
+        rusqlite::params![new_id(), card_id, text, USER_USERNAME, now],
+    )?;
+    Ok(())
+}
+
+/// `_new_id` (`sqlite.py:98-116`): a 19-digit monotonic id from `time_ns`.
+fn new_id() -> String {
+    static LAST_ID: Mutex<u128> = Mutex::new(0);
+
+    let mut last = LAST_ID.lock().unwrap_or_else(|err| err.into_inner());
+    let mut value = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    if value <= *last {
+        value = *last + 1;
+    }
+    *last = value;
+    let mut text = value.to_string();
+    while text.len() < 19 {
+        value *= 10;
+        text = value.to_string();
+    }
+    text.truncate(19);
+    text
+}
+
+/// `_now` (`sqlite.py:109-110`): UTC ISO-8601, seconds precision, `Z` suffix.
+fn now_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    let (year, month, day) = civil_from_days((secs / 86_400) as i64);
+    let rem = secs % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// Howard Hinnant's `civil_from_days` (days since 1970-01-01 -> y/m/d).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe as i64 + era * 400 + i64::from(month <= 2), month, day)
 }
 
 pub fn boards(conn: &Connection, public_url: &str) -> Result<Vec<BoardSummary>, DbError> {
@@ -681,5 +810,27 @@ mod tests {
             "http://localhost:8787/kanban#board=b1"
         );
         assert_eq!(board_url("/", "b1"), "/kanban#board=b1");
+    }
+
+    #[test]
+    fn comment_ids_and_timestamps_use_the_provider_format() {
+        let first = new_id();
+        let second = new_id();
+        assert_eq!(first.len(), 19, "19-digit numeric id");
+        assert!(first.chars().all(|c| c.is_ascii_digit()));
+        assert!(second > first, "ids must increase monotonically");
+
+        let now = now_iso();
+        assert_eq!(now.len(), 20, "seconds precision plus Z: {now}");
+        assert!(now.ends_with('Z'), "{now}");
+        assert_eq!(now.as_bytes()[10], b'T', "{now}");
+    }
+
+    #[test]
+    fn civil_from_days_matches_known_dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(19_723), (2024, 1, 1));
+        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
+        assert_eq!(civil_from_days(20_801), (2026, 12, 14));
     }
 }

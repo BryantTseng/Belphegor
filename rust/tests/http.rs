@@ -197,23 +197,47 @@ fn app_for_static(db: &Path, static_dir: &Path) -> Router {
 
 /// Status, headers and raw body, so tests can assert the exact response bytes.
 async fn send(app: &Router, method: Method, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(method)
-                .uri(uri)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    send_request(
+        app,
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+}
+
+async fn send_request(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let headers = response.headers().clone();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
     (status, headers, bytes.to_vec())
+}
+
+/// POST with a JSON body, optionally carrying `Origin` and a `Host` header.
+async fn post_json(
+    app: &Router,
+    uri: &str,
+    body: &str,
+    origin: Option<&str>,
+    host: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CONTENT_LENGTH, body.len().to_string());
+    if let Some(origin) = origin {
+        builder = builder.header(header::ORIGIN, origin);
+    }
+    if let Some(host) = host {
+        builder = builder.header(header::HOST, host);
+    }
+    send_request(app, builder.body(Body::from(body.to_string())).unwrap()).await
 }
 
 async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
@@ -526,6 +550,243 @@ async fn reads_never_touch_the_database_file() {
     if let Ok(meta) = std::fs::metadata(&wal) {
         assert_eq!(meta.len(), 0, "read-only reads must not append WAL frames");
     }
+}
+
+/// One comment row, in the order `post_user_comment` + `_insert_comment` write it.
+struct CommentRow {
+    id: String,
+    body_text: String,
+    body_raw: String,
+    author_kind: String,
+    author_username: String,
+    created_at: String,
+    updated_at: String,
+}
+
+fn comment_rows(db: &Path, card_id: &str) -> Vec<CommentRow> {
+    let conn = Connection::open(db).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, body_text, body_raw, author_kind, author_username, created_at, \
+                    updated_at FROM comments WHERE card_id = ?1 ORDER BY seq",
+        )
+        .unwrap();
+    stmt.query_map([card_id], |row| {
+        Ok(CommentRow {
+            id: row.get(0)?,
+            body_text: row.get(1)?,
+            body_raw: row.get(2)?,
+            author_kind: row.get(3)?,
+            author_username: row.get(4)?,
+            created_at: row.get(5)?,
+            updated_at: row.get(6)?,
+        })
+    })
+    .unwrap()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn comment_post_inserts_one_human_row_and_returns_python_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+
+    let (status, headers, body) = post_json(
+        &app,
+        "/api/kanban/comments",
+        &format!(r#"{{"card_id":"{card}","text":"  Hello **board**  "}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    // json.dumps default separators and `{"ok": true}` only (server.py:1315-1321).
+    assert_eq!(String::from_utf8(body).unwrap(), r#"{"ok": true}"#);
+
+    let rows = comment_rows(&db, card);
+    assert_eq!(rows.len(), 1, "exactly one comment row");
+    let row = &rows[0];
+    // The handler strips before writing, so both columns carry the trimmed text.
+    assert_eq!(row.body_text, "Hello **board**");
+    assert_eq!(row.body_raw, "Hello **board**");
+    assert_eq!(row.author_kind, "human");
+    assert_eq!(row.author_username, "you");
+    assert_eq!(row.created_at, row.updated_at);
+    assert_eq!(row.id.len(), 19, "19-digit numeric id: {}", row.id);
+    assert!(row.id.chars().all(|c| c.is_ascii_digit()));
+    assert_eq!(row.created_at.len(), 20, "{}", row.created_at);
+    assert!(row.created_at.ends_with('Z'), "{}", row.created_at);
+
+    // The read side surfaces it as a human comment by the default user.
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={card}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let comment = &detail["card"]["comments"][0];
+    assert_eq!(comment["body_text"], "Hello **board**");
+    assert_eq!(comment["author"], "you");
+    assert_eq!(comment["is_bot"], false);
+    assert_eq!(comment["is_self"], true);
+
+    // Python writes the board and its WAL sidecars 0600 (sqlite.py:452-458).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for suffix in ["", "-wal"] {
+            let path = dir.path().join(format!("board.sqlite3{suffix}"));
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{path:?} mode");
+        }
+    }
+}
+
+#[tokio::test]
+async fn comment_post_coerces_non_string_fields_like_python_str() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+
+    // `str(12).strip()` is "12" and `str(True)` is "True", so scalars are accepted.
+    for (body, expected) in [
+        (format!(r#"{{"card_id":"{card}","text":12}}"#), "12"),
+        (format!(r#"{{"card_id":"{card}","text":true}}"#), "True"),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/comments", &body, None, None).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let rows = comment_rows(&db, card);
+        let row = rows.last().unwrap();
+        assert_eq!(row.body_text, expected);
+    }
+    assert_eq!(comment_rows(&db, card).len(), 2);
+}
+
+#[tokio::test]
+async fn comment_post_matches_python_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+
+    let cases = [
+        // Missing card_id, then missing text, then whitespace-only text
+        // (server.py:1230-1233 + kanban.py:930-935).
+        (r#"{"text": "hi"}"#, "card_id and text are required"),
+        (r#"{"card_id": "c1"}"#, "card_id and text are required"),
+        (
+            r#"{"card_id": "1797000000000000001", "text": "   "}"#,
+            "card_id and text are required",
+        ),
+        // Falsy values (`null`, `false`, `[]`) become "" before `str()`.
+        (
+            r#"{"card_id": null, "text": "hi"}"#,
+            "card_id and text are required",
+        ),
+        (
+            r#"{"card_id": "c1", "text": []}"#,
+            "card_id and text are required",
+        ),
+        // Empty body is read as `{}` (`_read_json_body`, server.py:423).
+        ("", "card_id and text are required"),
+        // Unknown card -> ValueError -> 400 (server.py:264-271, sqlite.py:633-637).
+        (r#"{"card_id": "999", "text": "hi"}"#, "card 999 not found"),
+        // A non-object body is rejected before any field is read.
+        ("[]", "Expected JSON object"),
+        // Containers are coerced with Python's `repr` spelling ([1, 2]) and then
+        // fail the card lookup (oracle: `card [1, 2] not found`).
+        (
+            r#"{"card_id": [1, 2], "text": "hi"}"#,
+            "card [1, 2] not found",
+        ),
+    ];
+    for (body, message) in cases {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/comments", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body {body:?}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!(r#"{{"error": "{message}"}}"#),
+            "body {body:?}"
+        );
+    }
+    assert!(
+        comment_rows(&db, card).is_empty(),
+        "rejected requests must not write"
+    );
+
+    // Malformed JSON keeps Python's exact wrapper, wording and position: the
+    // write parity harness compares this text as answered.
+    for (body, expected) in [
+        (
+            "{not json",
+            "Invalid JSON body: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+        ),
+        (
+            r#"{"card_id": "#,
+            "Invalid JSON body: Expecting value: line 1 column 13 (char 12)",
+        ),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/comments", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!(r#"{{"error": "{expected}"}}"#),
+            "body {body:?}"
+        );
+    }
+
+    // Only POST reaches the handler: every other method keeps the bare 404.
+    for method in [Method::GET, Method::PUT, Method::DELETE] {
+        let (status, _, body) = send(&app, method, "/api/kanban/comments").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn comment_post_rejects_cross_origin_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+    let payload = format!(r#"{{"card_id":"{card}","text":"hi"}}"#);
+    let rejection = r#"{"error": "cross-origin writes are not allowed"}"#;
+
+    for (origin, host) in [
+        // Foreign host and foreign port both count as cross-origin.
+        (Some("http://evil.test"), Some("localhost:8788")),
+        (Some("http://localhost:9999"), Some("localhost:8788")),
+        // An `Origin` without a matching `Host` header fails closed.
+        (Some("http://localhost:8788"), None),
+    ] {
+        let (status, _, bytes) =
+            post_json(&app, "/api/kanban/comments", &payload, origin, host).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "origin {origin:?}");
+        assert_eq!(String::from_utf8(bytes).unwrap(), rejection);
+    }
+    assert!(comment_rows(&db, card).is_empty(), "403 must not write");
+
+    // A same-origin write passes the gate.
+    let (status, _, body) = post_json(
+        &app,
+        "/api/kanban/comments",
+        &payload,
+        Some("http://localhost:8788"),
+        Some("localhost:8788"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(comment_rows(&db, card).len(), 1);
 }
 
 #[tokio::test]

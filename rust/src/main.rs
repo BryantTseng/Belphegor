@@ -1,8 +1,9 @@
-//! `belphegord` — Phase 1a read-only board API skeleton.
+//! `belphegord` — board API skeleton with read routes and the first write.
 //!
-//! Serves `/health` plus the three read-only `/api/kanban` board routes from the
-//! existing SQLite board file. It never writes to the database and is not wired
-//! into the Python runtime: Python remains the default backend.
+//! Serves `/health`, the three read-only `/api/kanban` board routes and
+//! `POST /api/kanban/comments` from the existing SQLite board file. The comment
+//! write is the only one: everything else stays in Python, which remains the
+//! default backend and is not wired to this binary.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(
         %address,
         db = %cfg.db_path.display(),
-        "belphegord read-only board API"
+        "belphegord board API"
     );
 
     axum::serve(listener, api::router(state))

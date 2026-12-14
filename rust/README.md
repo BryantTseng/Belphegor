@@ -1,6 +1,6 @@
-# belphegord — Phase 1a read-only board API (Rust skeleton)
+# belphegord — Phase 1a/2a board API (Rust skeleton)
 
-Read-only preview of the Belphegor board API. **Python is still the default backend**: nothing in
+Read endpoints plus the first write (`POST /api/kanban/comments`). **Python is still the default backend**: nothing in
 `bridge.py`, `install.sh`, the systemd unit, or the frontend calls this binary.
 
 ## Works now
@@ -9,6 +9,10 @@ Read-only preview of the Belphegor board API. **Python is still the default back
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
 - `GET /api/kanban/card?card_id=` → `{card, runs, workspace}` (`server.py:613-623`, `sqlite.py:2084-2201`).
 - Errors match Python: missing id → `400 {"error": "… is required"}`, unknown board/card → `400`, missing DB → `500` JSON.
+- `POST /api/kanban/comments` → `200 {"ok": true}` (`server.py:1229-1240`, `sqlite.py:1215-1226`): one `comments`
+  row (`author_kind='human'`, `author_username='you'`, 19-digit id, `…Z` timestamps) inside `BEGIN IMMEDIATE` on a
+  read-write connection, board files left `0600`. Same `400`s (required fields, unknown card, malformed JSON with
+  Python's `json` wording), same `403` for a foreign `Origin`, bare `404` for other methods.
 - Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0`; `GET /static/<path>` and the four root icon aliases
   serve the console assets with Python's content-type map and `Cache-Control: no-cache`; traversal,
@@ -28,7 +32,7 @@ Read-only preview of the Belphegor board API. **Python is still the default back
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 15 unit + 17 HTTP contract tests (32)
+cargo test                               # 18 unit + 21 HTTP contract tests (39)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -70,9 +74,10 @@ git index changes. Set `BELPHEGOR_VERSION_BUILD=off` (or `0`/`false`/`no`) at bu
 bare base; set it at runtime to serve the bare base even from a metadata-bearing binary.
 
 ## Not implemented
-Writes, runner/jobs/liveness, SSE, reports, audit, approvals, workspace/git inspection. Card
-`body_html` is a Markdown subset (`report/markdown.py` differs for tables, images, SVG fences).
-The DB opens `SQLITE_OPEN_READ_ONLY`.
+All writes except `POST /api/kanban/comments`, runner/jobs/liveness, SSE, reports, audit, approvals,
+workspace/git inspection. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
+tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the comment route opens
+read-write.
 
 ## Known divergence (parity gaps to close before shadow mode)
 - **`active` on snapshot cards:** Python stamps live run state (`run`/`plan`/`audit`/`queued`) in
@@ -82,10 +87,15 @@ The DB opens `SQLITE_OPEN_READ_ONLY`.
   (`server.py:453-466`) and hands `POST` to the webhook catch-all (`401`, empty body,
   `server.py:1314-1322`). The ported non-API routes (`/`, `/ui`, `/board*`, `/static/*`, the icon
   aliases and the seven console pages) return that bare `404` for every non-GET method and `404` for
-  `POST` (the webhook is not ported). The four JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
-  body and other methods `405`; aligning those is deferred until the webhook lives here.
+  `POST` (the webhook is not ported). The four read JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
+  body and other methods `405`; aligning those is deferred until the webhook lives here. The
+  comments route is method-gated by hand (`POST` only, bare `404` otherwise), so it can never answer
+  `405`.
 - **Float formatting:** Rust's `serde_json` writes `1e16`, `json.dumps` writes `1e+16`, so a
   large/exponential `position` differs byte-wise.
-- **Per-request connection:** every request opens a read-only connection, which creates `-wal`/`-shm`
+- **Comment write side effects:** Python's `kanban.comment` (`kanban.py:936-937`) also enqueues a
+  follow-up run and invalidates the snapshot cache; the job queue stays in the Python runner
+  (Phase 3), so a comment written here posts no run.
+- **Per-request connection:** every read request opens a read-only connection, which creates `-wal`/`-shm`
   sidecars next to the DB. It fails on an unwritable board directory, and a WAL that needs recovery
   requires a writer (Python's provider holds one). Fix before shadow mode.
