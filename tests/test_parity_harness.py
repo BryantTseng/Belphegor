@@ -20,6 +20,7 @@ import tempfile
 import threading
 import types
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -1371,6 +1372,375 @@ class TestWriteLinkRows(unittest.TestCase):
         )
 
 
+class TestWriteAttachmentCases(unittest.TestCase):
+    def _cases(self):
+        return write_parity.attachment_cases(WRITE_CARD3)
+
+    def test_cases_are_the_eight_upload_requests(self):
+        cases = self._cases()
+        self.assertEqual(
+            [case["name"] for case in cases],
+            [
+                "upload_png",
+                "upload_binary",
+                "upload_extensionless",
+                "oversize_upload",
+                "upload_missing_name",
+                "upload_missing_data",
+                "upload_unknown_card",
+                "upload_cross_origin",
+            ],
+        )
+        self.assertEqual(
+            {case["path"].split("?")[0] for case in cases},
+            {"/api/kanban/attachments"},
+        )
+        self.assertEqual(
+            [case["expect"] for case in cases], [200, 200, 200, 413, 400, 400, 400, 403]
+        )
+
+    def test_every_upload_names_the_card_in_the_query_string(self):
+        # The route takes both fields from the query, never from the body.
+        cases = self._cases()
+        self.assertEqual(
+            [urllib.parse.parse_qs(case["path"].split("?", 1)[1])["card_id"] for case in cases],
+            [[WRITE_CARD3]] * 6
+            + [[write_parity.UNKNOWN_CARD], [WRITE_CARD3]],
+        )
+        self.assertEqual(cases[0]["body"], write_parity.PNG_BYTES)
+
+    def test_each_upload_carries_its_own_content_type(self):
+        cases = self._cases()
+        self.assertEqual(
+            [case["content_type"] for case in cases],
+            [
+                "image/png",
+                "application/octet-stream",
+                "text/plain",
+                "application/octet-stream",
+                "image/png",
+                "text/plain",
+                "image/png",
+                "image/png",
+            ],
+        )
+        self.assertEqual(
+            urllib.parse.parse_qs(cases[2]["path"].split("?", 1)[1])["name"],
+            ["paste"],
+        )
+
+    def test_only_real_uploads_mask_the_minted_id(self):
+        cases = self._cases()
+        self.assertEqual(
+            [case["name"] for case in cases if case.get("mask")],
+            ["upload_png", "upload_binary", "upload_extensionless"],
+        )
+        self.assertFalse(any(case.get("mask") for case in cases[3:]))
+
+    def test_the_oversize_case_declares_the_cap_and_sends_no_body(self):
+        case = self._cases()[3]
+        # Only the declared length crosses the wire: Python rejects on it alone
+        # and a real body would abort the client with a broken pipe.
+        self.assertEqual(case["declared_length"], write_parity.ATTACHMENT_LIMIT + 1)
+        self.assertEqual(case["body"], b"")
+        self.assertEqual(case["error"], write_parity.OVERSIZE_ERROR)
+        self.assertIn(str(write_parity.ATTACHMENT_LIMIT), case["error"])
+        self.assertFalse(any(item.get("declared_length") for item in self._cases()[:3]))
+
+    def test_every_rejection_must_not_write(self):
+        cases = self._cases()
+        self.assertEqual(
+            [case["name"] for case in cases if case.get("no_write")],
+            [
+                "oversize_upload",
+                "upload_missing_name",
+                "upload_missing_data",
+                "upload_unknown_card",
+                "upload_cross_origin",
+            ],
+        )
+        missing_name = cases[4]
+        self.assertEqual(
+            urllib.parse.parse_qs(missing_name["path"].split("?", 1)[1]),
+            {"card_id": [WRITE_CARD3]},
+        )
+        self.assertEqual(cases[5]["body"], b"")
+        self.assertIn(write_parity.UNKNOWN_CARD, cases[6]["path"])
+        self.assertEqual(cases[7]["origin"], "http://evil.example")
+        self.assertEqual(cases[7]["error"], write_parity.CROSS_ORIGIN_ERROR)
+
+
+class TestWriteAttachmentMasking(unittest.TestCase):
+    def _body(self, attachment_id="1797216681467680619"):
+        return {
+            "ok": True,
+            "attachment": {
+                "id": attachment_id,
+                "name": "shot.png",
+                "is_image": True,
+                "size_bytes": 70,
+                "url": f"/api/kanban/attachment?id={attachment_id}",
+            },
+        }
+
+    def test_only_the_id_and_the_url_id_are_masked(self):
+        body = write_parity.mask_attachment(check_parity.normalize(self._body()))
+        attachment = body["attachment"]
+        self.assertEqual(attachment["id"], check_parity.ID_MASK)
+        self.assertEqual(
+            attachment["url"], f"/api/kanban/attachment?id={check_parity.ID_MASK}"
+        )
+        # Everything an upload must get right stays exact.
+        self.assertEqual(attachment["name"], "shot.png")
+        self.assertIs(attachment["is_image"], True)
+        self.assertEqual(attachment["size_bytes"], 70)
+        self.assertIs(body["ok"], True)
+
+    def test_a_minted_id_is_not_a_diff(self):
+        left = write_parity.mask_attachment(check_parity.normalize(self._body()))
+        right = write_parity.mask_attachment(
+            check_parity.normalize(self._body("1797216681470407156"))
+        )
+        self.assertEqual(check_parity.compare(left, right), [])
+
+    def test_a_changed_name_size_or_type_is_still_a_diff(self):
+        left = write_parity.mask_attachment(check_parity.normalize(self._body()))
+        for mutate in (
+            lambda item: item["attachment"].update(name="shot.jpg"),
+            lambda item: item["attachment"].update(size_bytes=71),
+            lambda item: item["attachment"].update(is_image=False),
+        ):
+            mutated = self._body()
+            mutate(mutated)
+            right = write_parity.mask_attachment(check_parity.normalize(mutated))
+            self.assertTrue(check_parity.compare(left, right))
+
+    def test_non_attachment_bodies_are_untouched(self):
+        error = {"error": "card_id, name and file data are required"}
+        self.assertEqual(write_parity.mask_attachment(error), error)
+        self.assertIsNone(write_parity.mask_attachment(None))
+
+
+class TestWriteAttachmentRows(unittest.TestCase):
+    def _row(self, **overrides) -> dict:
+        row = {
+            "id": "1797216681467680619",
+            "card_id": WRITE_CARD3,
+            "name": "shot.png",
+            "kind": "file",
+            "url": "",
+            "mime_type": "image/png",
+            "size_bytes": 70,
+            "storage_path": "/tmp/run/python/attachments/17/1797216681467680619",
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+        row.update(overrides)
+        return row
+
+    def test_normalize_attachment_row_masks_only_the_volatile_columns(self):
+        masked = write_parity.normalize_attachment_row(self._row())
+        self.assertEqual(set(masked), set(write_parity.ATTACHMENT_COLUMNS))
+        self.assertEqual(masked["id"], check_parity.ID_MASK)
+        self.assertEqual(masked["storage_path"], check_parity.TEMP_PATH_MASK)
+        self.assertEqual(masked["created_at"], check_parity.TIMESTAMP_MASK)
+        self.assertEqual(masked["card_id"], WRITE_CARD3)
+        self.assertEqual(
+            (masked["name"], masked["kind"], masked["mime_type"], masked["size_bytes"]),
+            ("shot.png", "file", "image/png", 70),
+        )
+
+    def test_a_minted_id_and_a_bumped_stamp_are_not_a_diff(self):
+        left = (4, [write_parity.normalize_attachment_row(self._row())])
+        right = (
+            4,
+            [
+                write_parity.normalize_attachment_row(
+                    self._row(
+                        id="1797216681470407156",
+                        storage_path="/tmp/run/python/attachments/17/1797216681470407156",
+                        created_at="2026-12-14T10:00:00Z",
+                    )
+                )
+            ],
+        )
+        self.assertEqual(write_parity.diff_state("attachments", left, right), [])
+
+    def test_a_changed_name_type_size_or_path_is_a_diff(self):
+        left = (4, [write_parity.normalize_attachment_row(self._row())])
+        for changed in (
+            self._row(name="shot.jpg"),
+            self._row(mime_type="application/octet-stream"),
+            self._row(size_bytes=71),
+            self._row(kind="link"),
+            self._row(storage_path="17/shot.png"),
+        ):
+            with self.subTest(changed=changed):
+                self.assertTrue(
+                    write_parity.diff_state(
+                        "attachments",
+                        left,
+                        (4, [write_parity.normalize_attachment_row(changed)]),
+                    )
+                )
+        self.assertTrue(
+            any(
+                "attachments row count" in line
+                for line in write_parity.diff_state("attachments", left, (3, []))
+            )
+        )
+
+    def test_the_id_inside_a_url_is_masked_too(self):
+        # Stored link rows carry the id in `url`; it must not become a diff.
+        left = write_parity.normalize_attachment_row(
+            self._row(url="/api/kanban/attachment?id=1797216681467680619")
+        )
+        right = write_parity.normalize_attachment_row(
+            self._row(
+                id="1797216681470407156",
+                url="/api/kanban/attachment?id=1797216681470407156",
+            )
+        )
+        self.assertEqual(left["url"], right["url"])
+        self.assertIn(check_parity.ID_MASK, left["url"])
+
+
+class TestWriteAttachmentFiles(unittest.TestCase):
+    def test_a_missing_attachments_dir_scans_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(
+                write_parity.scan_attachment_files(Path(tmp) / "attachments"), []
+            )
+
+    def test_files_are_read_as_hash_mode_and_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "attachments"
+            path = directory / "ab" / "abcdef"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(write_parity.PNG_BYTES)
+            path.chmod(0o600)
+            self.assertEqual(
+                write_parity.scan_attachment_files(directory),
+                [
+                    {
+                        "sha256": hashlib.sha256(write_parity.PNG_BYTES).hexdigest(),
+                        "mode": "0o600",
+                        "layout": True,
+                    }
+                ],
+            )
+            # A flatter path is not the frozen layout, and its mode is kept.
+            flat = directory / "abcdef"
+            flat.write_bytes(write_parity.PNG_BYTES)
+            flat.chmod(0o644)
+            scanned = write_parity.scan_attachment_files(directory)
+            self.assertEqual(len(scanned), 2)
+            by_mode = {row["mode"]: row for row in scanned}
+            self.assertTrue(by_mode["0o600"]["layout"])
+            self.assertFalse(by_mode["0o644"]["layout"])
+
+    def test_attachment_files_pins_the_three_payloads_on_both_sides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sides = []
+            for side in ("python", "rust"):
+                for index, payload in enumerate(write_parity.ATTACHMENT_PAYLOADS):
+                    path = root / side / "attachments" / f"0{index}" / f"0{index}file"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(payload)
+                    path.chmod(0o600)
+                sides.append(root / side / "board.sqlite3")
+            self.assertEqual(write_parity.attachment_files(*sides), [])
+            first = root / "python" / "attachments" / "00" / "00file"
+            # A wrong mode on one side is a diff...
+            first.chmod(0o644)
+            self.assertIn("python files", "\n".join(write_parity.attachment_files(*sides)))
+            first.chmod(0o600)
+            self.assertEqual(write_parity.attachment_files(*sides), [])
+            # ... so is a missing payload, and a file outside <id[:2]>/<id>.
+            first.unlink()
+            self.assertTrue(write_parity.attachment_files(*sides))
+            extra = first.parent.parent / "00file"
+            extra.write_bytes(write_parity.PNG_BYTES)
+            extra.chmod(0o600)
+            self.assertTrue(write_parity.attachment_files(*sides))
+
+
+class TestWriteAttachmentsRealPython(unittest.TestCase):
+    """The real handler answers every upload case and stores row plus file."""
+
+    def test_statuses_rows_and_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture = capture_goldens.build_fixture(root / "fixture")
+            card = fixture["card_ids"][2]
+            fixture["board"].close()
+            db = root / "python" / "board.sqlite3"
+            write_parity.clone_db(root / "fixture" / "board.sqlite3", db)
+            with write_parity.PythonServer(
+                db, root / "python" / "attachments", root / "python"
+            ) as server:
+                # The harness pins the cap the oversize case is measured against.
+                self.assertEqual(
+                    runtime.MAX_ATTACHMENT_BYTES, write_parity.ATTACHMENT_LIMIT
+                )
+                bodies = {}
+                for case in write_parity.attachment_cases(card):
+                    with self.subTest(case=case["name"]):
+                        response = write_parity.send_request(server.base_url, case)
+                        self.assertEqual(response["status"], case["expect"], response)
+                        self.assertIsInstance(response["body"], dict, response)
+                        if case["expect"] == 200:
+                            bodies[case["name"]] = response["body"]["attachment"]
+            total, rows = write_parity.read_attachments(db)
+            files_total, files = write_parity.read_attachment_files(db)
+            layout = write_parity.attachment_files(db, db)
+
+        self.assertEqual(
+            {
+                name: (body["name"], body["is_image"], body["size_bytes"])
+                for name, body in bodies.items()
+            },
+            {
+                "upload_png": ("shot.png", True, len(write_parity.PNG_BYTES)),
+                "upload_binary": ("blob.bin", False, len(write_parity.BLOB_BYTES)),
+                "upload_extensionless": ("paste.txt", False, len(write_parity.PASTE_BYTES)),
+            },
+        )
+        self.assertEqual(
+            [body["id"] for body in bodies.values()], [check_parity.ID_MASK] * 3
+        )
+        for body in bodies.values():
+            self.assertEqual(
+                body["url"], f"/api/kanban/attachment?id={check_parity.ID_MASK}"
+            )
+        # The fixture row plus exactly the three uploads: no refusal wrote one.
+        self.assertEqual(total, 4)
+        self.assertEqual(
+            [
+                (row["card_id"], row["name"], row["mime_type"], row["size_bytes"])
+                for row in rows
+            ],
+            [
+                (WRITE_CARD, "note.txt", "text/plain", 17),
+                (card, "blob.bin", "application/octet-stream", len(write_parity.BLOB_BYTES)),
+                (card, "paste.txt", "text/plain", len(write_parity.PASTE_BYTES)),
+                (card, "shot.png", "image/png", len(write_parity.PNG_BYTES)),
+            ],
+        )
+        for row in rows:
+            self.assertEqual(row["id"], check_parity.ID_MASK)
+            self.assertEqual(row["kind"], "file")
+            self.assertEqual(row["created_at"], check_parity.TIMESTAMP_MASK)
+        # Exactly the three real payloads, mode 0600, at `<id[:2]>/<id>`.
+        self.assertEqual(files_total, 3)
+        self.assertTrue(all(item["layout"] for item in files))
+        self.assertEqual(
+            sorted((item["sha256"], item["mode"]) for item in files),
+            sorted((digest, "0o600") for digest in write_parity.ATTACHMENT_FILE_HASHES),
+        )
+        self.assertEqual(layout, [])
+
+
 class TestWriteForeignCardSeed(unittest.TestCase):
     def test_the_foreign_board_and_card_are_seeded_into_both_clones(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1407,7 +1777,7 @@ class TestWriteForeignCardSeed(unittest.TestCase):
 
 
 class TestWriteParityGroups(unittest.TestCase):
-    def test_links_run_after_the_labels(self):
+    def test_the_seven_groups_run_in_order(self):
         groups = write_parity.endpoint_groups(
             WRITE_CARD,
             WRITE_CARD2,
@@ -1417,9 +1787,11 @@ class TestWriteParityGroups(unittest.TestCase):
             WRITE_CARD3,
             {"bug": BUG_LABEL, "ai": TRIGGER_LABEL_ID},
         )
-        paths = [sorted({case["path"] for case in group["cases"]}) for group in groups]
         self.assertEqual(
-            paths,
+            [
+                sorted({case["path"].split("?")[0] for case in group["cases"]})
+                for group in groups
+            ],
             [
                 ["/api/kanban/comments"],
                 ["/api/kanban/move"],
@@ -1427,11 +1799,12 @@ class TestWriteParityGroups(unittest.TestCase):
                 ["/api/kanban/edit"],
                 ["/api/kanban/labels"],
                 ["/api/kanban/links"],
+                ["/api/kanban/attachments"],
             ],
         )
         # Every label answer is diffed against the whole label picture.
         self.assertEqual(
-            set(groups[-2]["tables"]), {"labels", "card_labels", "label_cards"}
+            set(groups[-3]["tables"]), {"labels", "card_labels", "label_cards"}
         )
 
     def test_links_diff_the_whole_edge_table(self):
@@ -1445,7 +1818,24 @@ class TestWriteParityGroups(unittest.TestCase):
             {"bug": BUG_LABEL, "ai": TRIGGER_LABEL_ID},
         )
         # One edge table, no group-level row check: the cases carry the arrays.
-        self.assertEqual(set(groups[-1]["tables"]), {"card_links"})
+        self.assertEqual(set(groups[-2]["tables"]), {"card_links"})
+        self.assertNotIn("checks", groups[-2])
+
+    def test_uploads_diff_the_table_and_the_files_beside_it(self):
+        groups = write_parity.endpoint_groups(
+            WRITE_CARD,
+            WRITE_CARD2,
+            DOING_LIST,
+            BOARD_ID,
+            TODO_LIST,
+            WRITE_CARD3,
+            {"bug": BUG_LABEL, "ai": TRIGGER_LABEL_ID},
+        )
+        uploads = groups[-1]
+        # The dir scan is a table on purpose: no-write probes include it.
+        self.assertEqual(set(uploads["tables"]), {"attachments", "attachment_files"})
+        self.assertIs(uploads["tables"]["attachment_files"], write_parity.read_attachment_files)
+        self.assertEqual(set(uploads["checks"]), {"attachment_layout"})
 
 
 class _WriteStub(http.server.BaseHTTPRequestHandler):
