@@ -768,11 +768,11 @@ class TestRouteGatesCapture(unittest.TestCase):
     def test_every_frozen_route_is_captured(self):
         self.assertEqual(len(self.by_request), len(route_gates.requests_for()))
         self.assertEqual(set(self.by_request), set(route_gates.requests_for()))
-        self.assertEqual(len(self.records), 29)
+        self.assertEqual(len(self.records), 30)
         statuses = {}
         for record in self.records:
             statuses[record["status"]] = statuses.get(record["status"], 0) + 1
-        self.assertEqual(statuses, {302: 4, 200: 13, 404: 12})
+        self.assertEqual(statuses, {302: 4, 200: 14, 404: 12})
 
     def test_capture_is_byte_stable(self):
         self.assertEqual(self.first, self.second)
@@ -840,7 +840,7 @@ class TestRouteGatesCapture(unittest.TestCase):
         )
 
     def test_console_pages_are_frozen_as_masked_html(self):
-        for path in ("/kanban", "/boards", "/tools", "/tasks", "/logs", "/prompts"):
+        for path in route_gates.HTML_PAGES:
             with self.subTest(path=path):
                 record = self.by_request[("GET", path)]
                 self.assertEqual(record["status"], 200)
@@ -866,9 +866,13 @@ class TestRouteGatesCapture(unittest.TestCase):
             console.render("boards"),
         )
 
-    def test_settings_is_not_frozen_yet(self):
-        self.assertNotIn("/settings", route_gates.HTML_PAGES)
-        self.assertNotIn(("GET", "/settings"), self.by_request)
+    def test_all_seven_console_pages_are_frozen(self):
+        self.assertEqual(
+            set(route_gates.HTML_PAGES),
+            {"/kanban", "/boards", "/tools", "/tasks", "/settings", "/logs", "/prompts"},
+        )
+        for path in route_gates.HTML_PAGES:
+            self.assertIn(("GET", path), self.by_request)
 
     def test_misses_are_plain_text_not_found(self):
         for path in route_gates.MISSES:
@@ -984,7 +988,7 @@ class TestRouteGatesCheck(unittest.TestCase):
     def test_stub_matching_the_goldens_exits_zero(self):
         self.assertEqual(self._run(self._serve()), 0, self.output)
         lines = [line for line in self.output.splitlines() if line.startswith("OK ")]
-        self.assertEqual(len(lines), 29)
+        self.assertEqual(len(lines), 30)
         self.assertIn("OK GET /", self.output)
         self.assertIn("OK GET /kanban", self.output)
         self.assertIn("OK HEAD /", self.output)
