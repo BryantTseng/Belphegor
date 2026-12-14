@@ -437,6 +437,44 @@ wording still differs. The matching test is gated like the read replay:
 `BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p
 'test_parity_harness.py' -v`.
 
+## Attachment GET parity
+`tools/parity/attachment_parity.py` proves `GET /api/kanban/attachment` answers
+alike on both backends, with no goldens: it seeds the fixture
+(`capture_goldens.build_fixture`), clones its SQLite file once per backend with
+SQLite's backup API, uploads a pinned set of real payloads **through the Python
+upload route** (PNG, PDF, text, HTML, XHTML, SVG, JSON, CSV, two unknown binaries,
+the em-dash/quote filenames and a 200_005-character JSON), then copies every
+stored file into the Rust side and rewrites that side's `storage_path`, so both
+serve the same ids from their own attachments directory and nothing needs
+masking. It also seeds the rows an upload cannot create — a charset-typed text
+file, an empty file, a `kind='link'` row, a missing file, and one row/file over
+the pinned 1 MiB cap — into both clones, starts the real Python handler
+in-process, and runs `belphegord` on the same data (`check_rust.server_env`, cap
+`BELPHEGOR_MAX_ATTACHMENT_MB=1`).
+49 cases go to both: the default group per type, the `download=1` group, the flag
+spellings (`true`/`yes`/`on`, `0`/`false`/`no`/`off`, legacy `inline=1`),
+empty/traversal/unknown ids, the wrong kind, the missing file, both caps, a
+whitespace-padded id, and HEAD/PUT/DELETE/OPTIONS. For each case it compares the
+status, the download contract header subset (`Content-Type`,
+`Content-Length`, `Content-Disposition`, `Content-Security-Policy`,
+`X-Content-Type-Options`, `Cache-Control`; missing vs present counts) and the raw
+body bytes. Ids are mirrored and stay exact, so they are part of the contract;
+only the per-run temp root is masked (`<tmp>`) wherever a body or header leaks it.
+The header subset is skipped for the four method cases only when both sides are a
+bodyless `404`, because Python sends no `Content-Length` there while hyper frames
+the empty body as `0`.
+`python3 tools/parity/attachment_parity.py` (or `--no-build`, `--verbose`)
+prints `OK <case>`/`DIFF <case>` and ends with
+`attachment parity: 49/49 requests OK`; exit 0 clean, 1 any diff, 2 setup
+failure (no cargo, no binary, server not ready, failed upload). `--python-only`
+starts no Rust side and pins every Python status plus mask idempotence, which is
+how the fixture is checked while the route is missing. **POST is excluded** from
+the method cases: Python hands an unmatched `POST` to the webhook catch-all, while
+`belphegord` answers the bare `404` until the webhook is ported, so comparing it
+would make a correct Rust implementation a DIFF. The matching test is gated the
+same way: `BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p
+'test_parity_harness.py' -v`.
+
 ## Overview filesystem parity
 `tools/parity/overview_parity.py` proves `GET /api/tasks` and `GET /api/logs`
 answer alike on both backends over **one** seeded temp tree (no goldens, no

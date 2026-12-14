@@ -2,7 +2,8 @@
 
 Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
 `POST /api/kanban/edit`, `POST /api/kanban/comments`, `POST /api/kanban/move`,
-`POST /api/kanban/labels`, `POST /api/kanban/links`, `POST /api/kanban/attachments`).
+`POST /api/kanban/labels`, `POST /api/kanban/links`, `POST /api/kanban/attachments`),
+the attachment download (`GET /api/kanban/attachment`).
 **Python is still the
 default backend**: nothing in `bridge.py`, `install.sh`, the systemd unit, or the
 frontend calls this binary.
@@ -167,6 +168,29 @@ frontend calls this binary.
   `.txt`), while every inline raster type — and so `is_image` — agrees on both tables; and the
   directory is never fsynced (as in Python); the `/tmp/kb-upload-*` copy Python makes before the
   provider is skipped.
+- `GET /api/kanban/attachment?id=` → the one smart download endpoint (`server.py:703-775`,
+  `sqlite.py:1758-1790`, `belphegor/web/attachment_preview.py`): `id` is stripped and required
+  (`400 {"error": "id is required"}`), a `_ID_RE`-invalid id is
+  `400 {"error": "invalid attachment id"}`, and an unknown id, a `kind='link'` row or a
+  `storage_path` without a file answer `404 {"error": "attachment not found"}`; a stored row size or
+  the real file size over `runtime.MAX_ATTACHMENT_BYTES` is
+  `400 {"error": "attachment exceeds the maximum allowed size"}`. The MIME type is the stored
+  non-generic one, else the first 32 magic bytes, else the display-name suffix, never empty. With no
+  flag, the five raster types + PDF + `text/plain` are `inline` with their stored type (parameters
+  kept), `text/html`, `application/xhtml+xml` and `image/svg+xml` are `inline` under
+  `Content-Security-Policy: sandbox allow-scripts allow-popups`, and every other type gets a
+  self-contained preview page (`text/html; charset=utf-8`, `Cache-Control: no-store`, `nosniff`, no
+  `Content-Disposition`): escaped `<pre>` text for text-ish types (JSON/XML/JS/YAML/CSV/TSV/Markdown
+  and any other `text/*`, capped at 200_000 characters with a "Preview truncated" note) or the
+  filename/MIME/size plus a "No inline preview" note for binaries, always with a
+  `?id=…&download=1` link. `download=1` (also `true`/`yes`/`on`, case- and space-insensitive) forces
+  `attachment` and downgrades active content to `application/octet-stream`; the legacy `inline=1` is
+  accepted and ignored. Byte-serving responses (inline and forced download) carry `Content-Length`,
+  `X-Content-Type-Options: nosniff`, an ASCII `filename=` plus RFC 5987 `filename*=UTF-8''…`
+  disposition, and no `Cache-Control`; preview pages answer `text/html; charset=utf-8` with
+  `Cache-Control: no-store` and `nosniff`, and no `Content-Disposition`. GET only: HEAD, POST, PUT,
+  DELETE and OPTIONS answer the bare `404`. Parity: `python3 tools/parity/attachment_parity.py`
+  (49/49 requests).
 - Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0`; `GET /static/<path>` and the four root icon aliases
   serve the console assets with Python's content-type map and `Cache-Control: no-cache`; traversal,
@@ -186,7 +210,7 @@ frontend calls this binary.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 31 unit + 67 HTTP contract tests (98)
+cargo test                               # 47 unit + 79 HTTP contract tests (126)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -248,7 +272,8 @@ move, label, link and attachment routes open read-write.
   `POST` (the webhook is not ported). The four read JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
   body and other methods `405`; aligning those is deferred until the webhook lives here. The
   filesystem routes (`tasks`, `logs`) are GET-only by hand (bare `404` otherwise), so their only
-  gap is that same `POST`-to-webhook difference. The write
+  gap is that same `POST`-to-webhook difference; `GET /api/kanban/attachment` is gated by hand the
+  same way. The write
   routes (`cards`, `edit`, `comments`, `move`, `labels`, `links`, `attachments`) are method-gated by hand (`POST` only, bare `404` otherwise),
   so they can never answer `405`.
 - **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's
@@ -328,3 +353,10 @@ move, label, link and attachment routes open read-write.
   and rstrip, so those match Python; trims that only shape a read still use Rust's `trim()`
   (`list_name` in the board snapshot, a comment's `body_text`, the Markdown subset), which keeps a
   separator control at the edge as text.
+- **Attachment GET:** an unmatched `POST` stays the bare `404` here, where Python hands it to the
+  webhook catch-all (not ported). Python's `501 {"error": "attachments are not supported by this
+  board"}` branch is unreachable here because the built-in provider always implements
+  `attachment_bytes`. And the NFKD folding behind the ASCII `filename=` fallback covers Latin-1 +
+  Latin Extended-A (U+00A0–U+017F) only, so a compatibility character outside that range is dropped
+  from the plain name instead of expanded; the RFC 5987 `filename*` parameter still carries the
+  exact UTF-8 name.
