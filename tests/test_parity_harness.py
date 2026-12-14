@@ -37,6 +37,7 @@ import check_rust  # noqa: E402
 import console  # noqa: E402
 import overview_parity  # noqa: E402
 import route_gates  # noqa: E402
+import settings_parity  # noqa: E402
 import shadow  # noqa: E402
 import write_parity  # noqa: E402
 from belphegor import kanban, runtime  # noqa: E402
@@ -3440,6 +3441,178 @@ class TestOverviewParityRust(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OK /api/tasks", result.stdout)
+
+
+class TestSettingsMask(unittest.TestCase):
+    """Only the scenario root and the build metadata may be masked."""
+
+    ROOTS = ("/tmp/settings-parity-abc/defaults",)
+
+    def test_the_root_and_build_metadata_are_masked(self):
+        raw = json.dumps(
+            {
+                "config_path": f"{self.ROOTS[0]}/config.toml",
+                "BELPHEGOR_VERSION": "1.0.0+build.610.434af87",
+            }
+        )
+        self.assertEqual(
+            settings_parity.mask_string(raw, self.ROOTS),
+            '{"config_path": "<tmp>/config.toml", '
+            '"BELPHEGOR_VERSION": "1.0.0<build>"}',
+        )
+
+    def test_dirty_build_metadata_is_masked(self):
+        self.assertEqual(
+            settings_parity.mask_string(
+                "1.0.0+build.610.434af87.dirty", self.ROOTS
+            ),
+            "1.0.0<build>",
+        )
+
+    def test_counts_booleans_and_lists_survive(self):
+        self.assertEqual(
+            (
+                settings_parity.EDITABLE_COUNT,
+                settings_parity.VALUE_COUNT,
+                settings_parity.SECRET_COUNT,
+                settings_parity.RESTART_COUNT,
+            ),
+            (30, 43, 2, 26),
+        )
+        body = {
+            "values": {f"VALUE_{i}": f"v{i}" for i in range(43)},
+            "secrets": {"WEBHOOK_SECRET": True, "OPENCODE_CONFIG_CONTENT": False},
+            "restart_keys": [f"KEY_{i}" for i in range(26)],
+            "editable": {f"EDITABLE_{i}": "" for i in range(30)},
+        }
+        self.assertEqual(settings_parity.normalize(body, self.ROOTS), body)
+
+    def test_a_changed_value_is_still_a_diff(self):
+        left = settings_parity.normalize({"BELPHEGOR_MAX_CONCURRENT": "5"}, self.ROOTS)
+        right = settings_parity.normalize({"BELPHEGOR_MAX_CONCURRENT": "7"}, self.ROOTS)
+        self.assertTrue(check_parity.compare(left, right))
+
+    def test_a_reordered_key_is_still_a_diff(self):
+        left = {"BELPHEGOR_AGENT_PROVIDER": "claude", "BELPHEGOR_MAX_CONCURRENT": "5"}
+        right = {"BELPHEGOR_MAX_CONCURRENT": "5", "BELPHEGOR_AGENT_PROVIDER": "claude"}
+        # The parsed compare sorts keys; the ordered walk and the raw body catch it.
+        self.assertEqual(
+            check_parity.compare(
+                settings_parity.normalize(left, self.ROOTS),
+                settings_parity.normalize(right, self.ROOTS),
+            ),
+            [],
+        )
+        self.assertTrue(
+            check_parity.compare_key_order(
+                check_parity.key_order(left), check_parity.key_order(right)
+            )
+        )
+        self.assertTrue(
+            settings_parity.diff_bodies(
+                json.dumps(left), json.dumps(right), self.ROOTS
+            )
+        )
+
+    def test_a_separator_change_is_still_a_diff(self):
+        self.assertEqual(
+            settings_parity.diff_bodies('{"a":"1"}', '{"a":"1"}', self.ROOTS), []
+        )
+        self.assertTrue(
+            settings_parity.diff_bodies('{"a":"1"}', '{"a": "1"}', self.ROOTS)
+        )
+
+    def test_normalize_is_idempotent(self):
+        once = settings_parity.normalize(
+            {
+                "config_path": f"{self.ROOTS[0]}/config.toml",
+                "BELPHEGOR_VERSION": "1.0.0+build.610.434af87",
+            },
+            self.ROOTS,
+        )
+        self.assertEqual(settings_parity.normalize(once, self.ROOTS), once)
+
+
+class TestSettingsCases(unittest.TestCase):
+    """The seeded scenarios and the three requests each one runs."""
+
+    def test_the_three_requests_and_their_python_statuses(self):
+        self.assertEqual(
+            [
+                (case["path"], case["expect"])
+                for case in settings_parity.request_cases()
+            ],
+            [
+                ("/api/settings", 200),
+                ("/api/settings/meta", 200),
+                ("/api/settings", 200),
+            ],
+        )
+
+    def test_the_two_scenarios_seed_the_stated_settings(self):
+        scenarios = settings_parity.scenarios()
+        self.assertEqual([scenario["name"] for scenario in scenarios], ["defaults", "secrets"])
+        defaults, secrets = scenarios
+        self.assertEqual(defaults["secrets"], ())
+        self.assertIn("max_concurrent = 5", defaults["toml"])
+        self.assertIn('opencode_agent = "  build  "', defaults["toml"])
+        self.assertNotIn("[secrets]", defaults["toml"])
+        self.assertIn("[secrets]", secrets["toml"])
+        self.assertEqual(secrets["secrets"], ("toml-s3cret-token", "env-s3cret-token"))
+        seeded = secrets["toml"] + json.dumps(secrets["env"])
+        for token in secrets["secrets"]:
+            self.assertIn(token, seeded)
+
+    def test_seed_scenario_writes_one_config_and_one_env_map(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp).resolve()
+            config_path, env = settings_parity.seed_scenario(
+                tree, settings_parity.scenarios()[0]
+            )
+            self.assertEqual(config_path, tree / "config.toml")
+            self.assertTrue(config_path.is_file())
+            self.assertNotIn("{root}", config_path.read_text(encoding="utf-8"))
+            self.assertEqual(env["BELPHEGOR_CONFIG_FILE"], str(config_path))
+            self.assertEqual(
+                env["BELPHEGOR_ENV_FILE"], str(tree / "home" / ".config" / "belphegor" / "env")
+            )
+            self.assertEqual(env["BELPHEGOR_REPOS_ROOT"], str(tree / "repos"))
+
+
+class TestSettingsParityPythonOnly(unittest.TestCase):
+    """`--python-only` proves the fixture and mask without belphegord."""
+
+    def test_python_only_run_pins_every_case(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "parity" / "settings_parity.py"),
+                "--python-only",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK /api/settings", result.stdout)
+        self.assertIn("OK /api/settings/meta", result.stdout)
+        self.assertIn("6/6 requests OK (python-only)", result.stdout)
+
+
+@unittest.skipUnless(
+    os.environ.get("BELPHEGOR_RUST_PARITY") == "1",
+    "set BELPHEGOR_RUST_PARITY=1 to build belphegord and compare the settings endpoints",
+)
+class TestSettingsParityRust(unittest.TestCase):
+    def test_belphegord_matches_the_python_settings(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "parity" / "settings_parity.py")],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK /api/settings", result.stdout)
 
 
 if __name__ == "__main__":

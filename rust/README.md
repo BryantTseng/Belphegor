@@ -31,6 +31,17 @@ frontend calls this binary.
   every other method); the same is true of Python for HEAD/PUT/PATCH/DELETE/OPTIONS, while its
   POST falls through to the webhook catch-all, which is not ported. Both answer
   `application/json; charset=utf-8` + `Cache-Control: no-store`.
+- `GET /api/settings` → the 30 editable keys, and `GET /api/settings/meta` →
+  `{env_path, config_path, values, secrets, restart_keys}` (`server.py:540-543`,
+  `ui_backend/settings.py:27-84`, `settings_schema.py:54-315,324-470`): `values` carries the 43
+  non-secret keys in schema order, `secrets` the two secret keys (`WEBHOOK_SECRET`,
+  `OPENCODE_CONFIG_CONTENT`) as set/not-set booleans only — their values never enter the payload —
+  and `restart_keys` the 26 restart-required keys, sorted. Per key the TOML file wins over process
+  env; a missing, unreadable or invalid file (including a value Python's decoder raises on, such as
+  `[runtime] port = "abc"`) drops the whole map back to env and still answers `200`. Env and
+  `config.toml` are read **once at startup**, so editing the file needs a restart. Both routes are
+  GET-only (bare `404` for every other method, Python's `POST /api/settings` write is not ported),
+  with the same JSON headers as the other API routes.
 - `GET /api/kanban/boards` → `{boards: [{id, name, url, columns, card_count}]}` (`sqlite.py:880-915`).
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
 - `GET /api/kanban/card?card_id=` → `{card, runs, workspace}` (`server.py:613-623`, `sqlite.py:2084-2201`).
@@ -175,7 +186,7 @@ frontend calls this binary.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 28 unit + 60 HTTP contract tests (88)
+cargo test                               # 31 unit + 67 HTTP contract tests (98)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 

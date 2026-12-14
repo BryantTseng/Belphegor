@@ -4,6 +4,7 @@
 //! `providers/sqlite.py:228-347` (boards, lists, cards, labels, card_labels,
 //! comments, checklists, checklist_items, attachments, card_links, board_meta).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -16,6 +17,7 @@ use tower::ServiceExt;
 
 use belphegord::api::{AppState, router};
 use belphegord::config::{Config, VERSION};
+use belphegord::settings::Settings;
 
 const SCHEMA: &str = r#"
 CREATE TABLE boards (
@@ -205,11 +207,35 @@ fn base_config(db: &Path) -> Config {
 }
 
 fn app_with_config(config: Config, static_dir: &Path) -> Router {
+    // Isolated settings snapshot: the config path lives beside the board and is
+    // never created, so no test reads the host's config.toml.
+    let dir = config.db_path.parent().unwrap().to_path_buf();
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.display().to_string()),
+        (
+            "BELPHEGOR_CONFIG_FILE".to_string(),
+            dir.join("config.toml").display().to_string(),
+        ),
+    ]);
+    let settings = Settings::load(&env);
     router(AppState {
         config: Arc::new(config),
+        settings: Arc::new(settings),
         version: Arc::from(VERSION.trim()),
         build_id: Arc::from("testbuild"),
         static_dir: static_dir.to_path_buf(),
+    })
+}
+
+/// A router whose settings snapshot comes from `config_file` + `env`.
+fn settings_app_for(config_file: &Path, env: HashMap<String, String>) -> Router {
+    let config = Config::resolve(&env, config_file);
+    router(AppState {
+        config: Arc::new(config),
+        settings: Arc::new(Settings::load(&env)),
+        version: Arc::from(VERSION.trim()),
+        build_id: Arc::from("testbuild"),
+        static_dir: belphegord::routes::static_dir(),
     })
 }
 
@@ -4438,5 +4464,394 @@ async fn tasks_and_logs_are_get_only_json_with_python_headers() {
         let (status, _, body) = send(&app, Method::POST, uri).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "POST {uri}");
         assert!(body.is_empty(), "POST {uri}");
+    }
+}
+
+// ------------------------------------------------------------------ settings
+
+const EDITABLE_KEYS: [&str; 30] = [
+    "BELPHEGOR_AGENT_PROVIDER",
+    "BELPHEGOR_MAX_CONCURRENT",
+    "BELPHEGOR_RUN_TIMEOUT",
+    "BELPHEGOR_REQUIRE_INTAKE",
+    "BELPHEGOR_NOTIFY",
+    "BELPHEGOR_MAX_ATTACHMENT_MB",
+    "BELPHEGOR_RECONCILE_EVERY",
+    "SSL_CERT_FILE",
+    "BELPHEGOR_OPENCODE_MODEL",
+    "BELPHEGOR_OPENCODE_AGENT",
+    "BELPHEGOR_OPENCODE_BIN",
+    "BELPHEGOR_WORKER_MODEL",
+    "BELPHEGOR_REVIEWER_MODEL",
+    "BELPHEGOR_ORCHESTRATOR_MODEL",
+    "BELPHEGOR_AUDITOR_MODEL",
+    "BELPHEGOR_CLAUDE_MODEL",
+    "CLAUDE_BIN",
+    "OPENCODE_CONFIG",
+    "BELPHEGOR_TASKS_ROOT",
+    "BELPHEGOR_STATE_ROOT",
+    "BELPHEGOR_REPOS_ROOT",
+    "BELPHEGOR_REPOS",
+    "BELPHEGOR_SHARE_CARGO_TARGET",
+    "BELPHEGOR_PROMPTS_FILE",
+    "BELPHEGOR_BOARD_DB",
+    "BELPHEGOR_BOARD_ATTACHMENTS",
+    "BELPHEGOR_MODEL_CATALOG_TIMEOUT",
+    "BELPHEGOR_PRICING_URL",
+    "BELPHEGOR_PRICING_CACHE_TTL",
+    "BELPHEGOR_MODEL_PRICING",
+];
+
+const VALUES_KEYS: [&str; 43] = [
+    "BELPHEGOR_AGENT_PROVIDER",
+    "BELPHEGOR_MAX_CONCURRENT",
+    "BELPHEGOR_RUN_TIMEOUT",
+    "BELPHEGOR_REQUIRE_INTAKE",
+    "BELPHEGOR_NOTIFY",
+    "BELPHEGOR_MAX_ATTACHMENT_MB",
+    "BELPHEGOR_RECONCILE_EVERY",
+    "SSL_CERT_FILE",
+    "BELPHEGOR_PORT",
+    "BELPHEGOR_BIND",
+    "BELPHEGOR_PUBLIC_URL",
+    "BELPHEGOR_OPENCODE_MODEL",
+    "BELPHEGOR_OPENCODE_AGENT",
+    "BELPHEGOR_OPENCODE_BIN",
+    "BELPHEGOR_WORKER_MODEL",
+    "BELPHEGOR_REVIEWER_MODEL",
+    "BELPHEGOR_ORCHESTRATOR_MODEL",
+    "BELPHEGOR_AUDITOR_MODEL",
+    "BELPHEGOR_CLAUDE_MODEL",
+    "CLAUDE_BIN",
+    "OPENCODE_CONFIG",
+    "BELPHEGOR_TRIGGER_LABEL",
+    "BOT_USERNAME",
+    "BELPHEGOR_BACKLOG_BUCKET",
+    "BELPHEGOR_QUEUE_BUCKET",
+    "BELPHEGOR_PLANNING_BUCKET",
+    "BELPHEGOR_JUST_DO_IT_LABEL",
+    "BELPHEGOR_DEFAULT_BOARD_NAME",
+    "BELPHEGOR_TASKS_ROOT",
+    "BELPHEGOR_STATE_ROOT",
+    "BELPHEGOR_REPOS_ROOT",
+    "BELPHEGOR_REPOS",
+    "BELPHEGOR_SHARE_CARGO_TARGET",
+    "BELPHEGOR_PROMPTS_FILE",
+    "BELPHEGOR_BOARD_DB",
+    "BELPHEGOR_BOARD_ATTACHMENTS",
+    "BELPHEGOR_MODEL_CATALOG_TIMEOUT",
+    "BELPHEGOR_PRICING_URL",
+    "BELPHEGOR_PRICING_CACHE_TTL",
+    "BELPHEGOR_MODEL_PRICING",
+    "BELPHEGOR_CONFIG_FILE",
+    "BELPHEGOR_VERSION",
+    "BELPHEGOR_ENV_FILE",
+];
+
+const RESTART_KEYS: [&str; 26] = [
+    "BELPHEGOR_AGENT_PROVIDER",
+    "BELPHEGOR_AUDITOR_MODEL",
+    "BELPHEGOR_BOARD_ATTACHMENTS",
+    "BELPHEGOR_BOARD_DB",
+    "BELPHEGOR_CLAUDE_MODEL",
+    "BELPHEGOR_MAX_ATTACHMENT_MB",
+    "BELPHEGOR_MAX_CONCURRENT",
+    "BELPHEGOR_NOTIFY",
+    "BELPHEGOR_OPENCODE_AGENT",
+    "BELPHEGOR_OPENCODE_BIN",
+    "BELPHEGOR_OPENCODE_MODEL",
+    "BELPHEGOR_ORCHESTRATOR_MODEL",
+    "BELPHEGOR_PROMPTS_FILE",
+    "BELPHEGOR_RECONCILE_EVERY",
+    "BELPHEGOR_REPOS",
+    "BELPHEGOR_REPOS_ROOT",
+    "BELPHEGOR_REQUIRE_INTAKE",
+    "BELPHEGOR_REVIEWER_MODEL",
+    "BELPHEGOR_RUN_TIMEOUT",
+    "BELPHEGOR_SHARE_CARGO_TARGET",
+    "BELPHEGOR_STATE_ROOT",
+    "BELPHEGOR_TASKS_ROOT",
+    "BELPHEGOR_WORKER_MODEL",
+    "CLAUDE_BIN",
+    "OPENCODE_CONFIG",
+    "SSL_CERT_FILE",
+];
+
+fn settings_env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+/// No config file and no setting in env: every editable key is `""` in schema
+/// order, `values` carries the 43 non-secret keys (derived three filled), both
+/// secrets are `false`, and the 26 restart keys are sorted.
+#[tokio::test]
+async fn settings_defaults_are_empty_and_keep_schema_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_path_buf();
+    let env = settings_env(&[("HOME", &home.display().to_string())]);
+    // No BELPHEGOR_CONFIG_FILE/BELPHEGOR_ENV_FILE: the defaults resolve under HOME.
+    let app = settings_app_for(&home.join(".config/belphegor/config.toml"), env);
+
+    let (status, headers, bytes) = send(&app, Method::GET, "/api/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let editable: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&editable), EDITABLE_KEYS);
+    for key in EDITABLE_KEYS {
+        assert_eq!(editable[key], "", "{key}");
+    }
+
+    let (status, meta) = get_json(&app, "/api/settings/meta").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        keys_in_order(&meta),
+        [
+            "env_path",
+            "config_path",
+            "values",
+            "secrets",
+            "restart_keys"
+        ]
+    );
+    let config_path = home.join(".config/belphegor/config.toml");
+    let env_path = home.join(".config/belphegor/env");
+    assert_eq!(meta["config_path"], config_path.display().to_string());
+    assert_eq!(meta["env_path"], env_path.display().to_string());
+
+    let values = &meta["values"];
+    assert_eq!(keys_in_order(values), VALUES_KEYS);
+    for key in VALUES_KEYS {
+        match key {
+            "BELPHEGOR_CONFIG_FILE" => assert_eq!(values[key], config_path.display().to_string()),
+            "BELPHEGOR_ENV_FILE" => assert_eq!(values[key], env_path.display().to_string()),
+            "BELPHEGOR_VERSION" => {
+                assert_eq!(values[key], belphegord::config::version());
+            }
+            _ => assert_eq!(values[key], "", "{key}"),
+        }
+    }
+
+    assert_eq!(
+        keys_in_order(&meta["secrets"]),
+        ["WEBHOOK_SECRET", "OPENCODE_CONFIG_CONTENT"]
+    );
+    assert_eq!(meta["secrets"]["WEBHOOK_SECRET"], false);
+    assert_eq!(meta["secrets"]["OPENCODE_CONFIG_CONTENT"], false);
+
+    let restart: Vec<&str> = meta["restart_keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key.as_str().unwrap())
+        .collect();
+    assert_eq!(restart, RESTART_KEYS);
+}
+
+/// TOML wins over env per key, every kind decodes to its env-style string, and
+/// keys the file omits still read the stripped env value.
+#[tokio::test]
+async fn settings_toml_overrides_env_and_decodes_each_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(
+        &config_file,
+        r#"config_version = 1
+
+[runtime]
+max_concurrent = 5
+require_intake = false
+notify = "off"
+
+[models]
+opencode = ["m1", "m2"]
+
+[board]
+trigger_label = "triage"
+
+[paths]
+tasks_root = "/srv/tasks"
+share_cargo_target = true
+
+[pricing]
+catalog_timeout = 2.5
+
+[secrets]
+opencode_config_content = "{\"providers\": {}}"
+
+[extra]
+CUSTOM_KEY = "custom"
+"#,
+    )
+    .unwrap();
+    let env = settings_env(&[
+        ("BELPHEGOR_CONFIG_FILE", &config_file.display().to_string()),
+        ("HOME", &dir.path().display().to_string()),
+        // Conflicts: the file wins.
+        ("BELPHEGOR_MAX_CONCURRENT", "9"),
+        ("BELPHEGOR_NOTIFY", "auto"),
+        ("BELPHEGOR_OPENCODE_MODEL", "env/model"),
+        ("OPENCODE_CONFIG_CONTENT", "{\"env\": true}"),
+        // File omitted: the env value (stripped) is used.
+        ("BELPHEGOR_RUN_TIMEOUT", " 120 "),
+        ("BELPHEGOR_AGENT_PROVIDER", "  claude  "),
+        // Blanks only: the secret stays unset.
+        ("WEBHOOK_SECRET", "   "),
+    ]);
+    let app = settings_app_for(&config_file, env);
+
+    let (status, editable) = get_json(&app, "/api/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(keys_in_order(&editable), EDITABLE_KEYS);
+    for (key, expected) in [
+        ("BELPHEGOR_MAX_CONCURRENT", "5"),
+        ("BELPHEGOR_REQUIRE_INTAKE", "0"),
+        ("BELPHEGOR_NOTIFY", "off"),
+        ("BELPHEGOR_OPENCODE_MODEL", "m1,m2"),
+        ("BELPHEGOR_TASKS_ROOT", "/srv/tasks"),
+        ("BELPHEGOR_SHARE_CARGO_TARGET", "1"),
+        ("BELPHEGOR_MODEL_CATALOG_TIMEOUT", "2.5"),
+        ("BELPHEGOR_RUN_TIMEOUT", "120"),
+        ("BELPHEGOR_AGENT_PROVIDER", "claude"),
+        ("BELPHEGOR_REPOS", ""),
+    ] {
+        assert_eq!(editable[key], expected, "{key}");
+    }
+
+    let (_, meta) = get_json(&app, "/api/settings/meta").await;
+    let values = &meta["values"];
+    assert_eq!(keys_in_order(values), VALUES_KEYS);
+    // Read-only keys are in `values` only.
+    assert_eq!(values["BELPHEGOR_TRIGGER_LABEL"], "triage");
+    assert!(
+        !editable
+            .as_object()
+            .unwrap()
+            .contains_key("BELPHEGOR_TRIGGER_LABEL")
+    );
+    for key in EDITABLE_KEYS {
+        assert_eq!(editable[key], values[key], "{key} agrees with values");
+    }
+    assert_eq!(
+        meta["secrets"],
+        serde_json::json!({"WEBHOOK_SECRET": false, "OPENCODE_CONFIG_CONTENT": true})
+    );
+}
+
+/// Secret keys are status booleans; neither secret value reaches either body.
+#[tokio::test]
+async fn settings_secrets_are_status_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(
+        &config_file,
+        "[secrets]\nopencode_config_content = \"toml-opencode-secret-value\"\n",
+    )
+    .unwrap();
+    let env = settings_env(&[
+        ("BELPHEGOR_CONFIG_FILE", &config_file.display().to_string()),
+        ("HOME", &dir.path().display().to_string()),
+        ("WEBHOOK_SECRET", "env-hook-secret-value"),
+    ]);
+    let app = settings_app_for(&config_file, env);
+
+    let (_, meta) = get_json(&app, "/api/settings/meta").await;
+    assert_eq!(
+        meta["secrets"],
+        serde_json::json!({"WEBHOOK_SECRET": true, "OPENCODE_CONFIG_CONTENT": true})
+    );
+    // No secret key appears among the values at all.
+    let values = meta["values"].as_object().unwrap();
+    assert!(!values.contains_key("WEBHOOK_SECRET"));
+    assert!(!values.contains_key("OPENCODE_CONFIG_CONTENT"));
+
+    for uri in ["/api/settings", "/api/settings/meta"] {
+        let (status, raw) = get(&app, uri).await;
+        assert_eq!(status, StatusCode::OK);
+        for secret in ["env-hook-secret-value", "toml-opencode-secret-value"] {
+            assert!(!raw.contains(secret), "{uri} leaked {secret}: {raw}");
+        }
+    }
+
+    // Neither secret set anywhere: both statuses are false.
+    let unset_env = settings_env(&[("HOME", &dir.path().display().to_string())]);
+    let unset = settings_app_for(&dir.path().join("absent.toml"), unset_env);
+    let (_, meta) = get_json(&unset, "/api/settings/meta").await;
+    assert_eq!(
+        meta["secrets"],
+        serde_json::json!({"WEBHOOK_SECRET": false, "OPENCODE_CONFIG_CONTENT": false})
+    );
+}
+
+/// A broken file, and one with a value Python would raise on (`int("abc")`),
+/// both drop the whole TOML map: env only, still `200`.
+#[tokio::test]
+async fn settings_invalid_toml_falls_back_to_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    let env = settings_env(&[
+        ("BELPHEGOR_CONFIG_FILE", &config_file.display().to_string()),
+        ("BELPHEGOR_AGENT_PROVIDER", "claude"),
+        ("HOME", &dir.path().display().to_string()),
+    ]);
+    for contents in [
+        "not toml [",
+        // `port` is an int setting: one bad value empties the good `max_concurrent`.
+        "[runtime]\nmax_concurrent = 4\nport = \"abc\"\n",
+    ] {
+        std::fs::write(&config_file, contents).unwrap();
+        let app = settings_app_for(&config_file, env.clone());
+
+        let (status, editable) = get_json(&app, "/api/settings").await;
+        assert_eq!(status, StatusCode::OK, "{contents:?}");
+        assert_eq!(keys_in_order(&editable), EDITABLE_KEYS, "{contents:?}");
+        assert_eq!(editable["BELPHEGOR_AGENT_PROVIDER"], "claude");
+        assert_eq!(editable["BELPHEGOR_MAX_CONCURRENT"], "", "{contents:?}");
+
+        let (status, meta) = get_json(&app, "/api/settings/meta").await;
+        assert_eq!(status, StatusCode::OK, "{contents:?}");
+        assert_eq!(meta["config_path"], config_file.display().to_string());
+        assert_eq!(
+            meta["env_path"],
+            dir.path()
+                .join(".config/belphegor/env")
+                .display()
+                .to_string()
+        );
+        assert_eq!(keys_in_order(&meta["values"]), VALUES_KEYS);
+        assert_eq!(meta["values"]["BELPHEGOR_MAX_CONCURRENT"], "");
+        assert_eq!(meta["values"]["BELPHEGOR_AGENT_PROVIDER"], "claude");
+        assert_eq!(
+            meta["secrets"],
+            serde_json::json!({"WEBHOOK_SECRET": false, "OPENCODE_CONFIG_CONTENT": false})
+        );
+    }
+}
+
+/// Both routes are GET-only: every other method is the bare 404 with no body.
+#[tokio::test]
+async fn settings_routes_are_get_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = settings_env(&[("HOME", &dir.path().display().to_string())]);
+    let app = settings_app_for(&dir.path().join("absent.toml"), env);
+
+    for uri in ["/api/settings", "/api/settings/meta"] {
+        let (status, _) = get_json(&app, uri).await;
+        assert_eq!(status, StatusCode::OK, "GET {uri}");
+        for method in [Method::POST, Method::PUT, Method::DELETE, Method::HEAD] {
+            let (status, headers, body) = send(&app, method.clone(), uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert!(body.is_empty(), "{method} {uri} body");
+            assert!(
+                headers.get(header::CONTENT_TYPE).is_none(),
+                "{method} {uri}"
+            );
+        }
     }
 }
