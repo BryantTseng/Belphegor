@@ -4,9 +4,10 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
 `POST /api/kanban/edit`, `POST /api/kanban/delete`, `POST /api/kanban/comments`,
 `POST /api/kanban/move`, `POST /api/kanban/labels`, `POST /api/kanban/links`,
 `POST /api/kanban/attachments`), the attachment download
-(`GET /api/kanban/attachment`), and the maintenance writes (`POST /api/settings`,
+(`GET /api/kanban/attachment`), the maintenance writes (`POST /api/settings`,
 `POST /api/boards`, `POST /api/service`, `GET`/`POST /api/prompts`,
-`POST /api/prompts/reset`, `POST /api/prompts/card`, `POST /api/tasks/delete`).
+`POST /api/prompts/reset`, `POST /api/prompts/card`, `POST /api/tasks/delete`),
+and the prompt preview (`GET /api/prompts/preview`).
 **Python is still the
 default backend**: nothing in `bridge.py`, `install.sh`, the systemd unit, or the
 frontend calls this binary.
@@ -48,8 +49,8 @@ frontend calls this binary.
   `0600` atomic temp+rename, a 64 KiB unit/card cap and a 512 KiB store cap, and
   placeholder names validated against the unit's allowed set. Bodies use
   `_read_json_body` (1 MiB cap, `Invalid JSON body:` prefix, empty body `{}`), all
-  errors are `400 {"error": …}`; `GET /api/prompts/preview` stays the bare `404`
-  (see Not implemented).
+  errors are `400 {"error": …}`. Writes parity:
+  `python3 tools/parity/prompts_parity.py` (39/39 cases).
 - `POST /api/boards` (`server.py:903-917`, `overview.py:119-178`): `200 {"ok":
   true, "board": {id, name, url, columns, card_count}, "path": …, "mode": …}`.
   `scratch` boards write the 7 standard columns plus the trigger/`just-do-it`
@@ -148,6 +149,27 @@ frontend calls this binary.
   divergence), and both routes use the same JSON headers as the other API routes. Query parsing
   matches Python's `parse_qs`: blank values are dropped (`q=&q=gemini` filters on gemini), the
   first non-blank value wins, values are percent-decoded, and `q=&limit=` falls back to defaults.
+- `GET /api/prompts/preview?card_id=` → the new-session prompt payload in Python's key order
+  `{system_prompt, task_prompt, card_extra, provider, wrapped_prompt, card_id, card_title, warning}`
+  (`server.py:568-576`, `belphegor/prompt_build.py::preview_prompts`, `prompts.py`): `card_id` is
+  stripped and blank/missing selects a synthetic example (`card_id: "123"`, `card_title:
+  "Example task"`, warning mentioning the synthetic example) without reading the board. A
+  present card loads its session-stripped title/description, labels in board order, pending
+  user comments after the last bot comment, and the card's extra; without an approved plan
+  (`run.started` with `kind: "implement"` in any `<state_root>/runs/<slug>/events.jsonl`) it
+  uses plan-first ordering and plan summary, otherwise implement ordering and the repo summary.
+  The workspace is derived read-only from the board label/repo labels/repos root (worktree,
+  in-place, multi-repo and scratch modes) with the Python fallback warning when derivation
+  fails; provider wrapping matches Python (`opencode` `<bridge_instructions>`, `claude`
+  `[claude --append-system-prompt]` + `[claude -p prompt]` with the Claude `max_turns = 100`
+  limits note, others `system\n\ntask`). Preview errors answer `400 {"error": "<msg>"}` with
+  the same headers, including `invalid task id` and `card <id> not found`; GET-only with a bare
+  `404` for every other method (Python's POST falls through to the unported webhook). Known
+  divergences: a workdir directory name containing glob metacharacters is matched literally
+  rather than as a glob (`shortcut:` in `preview_support.rs`), and uncommon workspace/git IO
+  failures may word their warning differently from Python's exception text. Parity:
+  `python3 tools/parity/prompt_preview_parity.py` (24/24 requests across `opencode`, `claude`
+  and `corrupt_store` scenarios; `--python-only` pins the Python fixture alone).
 - `GET /api/kanban/boards` → `{boards: [{id, name, url, columns, card_count}]}` (`sqlite.py:880-915`).
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
 - `GET /api/kanban/card?card_id=` → `{card, runs, workspace}` (`server.py:613-623`, `sqlite.py:2084-2201`).
@@ -328,7 +350,7 @@ frontend calls this binary.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 101 unit + 104 HTTP contract tests (205)
+cargo test                               # 113 unit + 110 HTTP contract tests (223)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -372,9 +394,9 @@ bare base; set it at runtime to serve the bare base even from a metadata-bearing
 ## Not implemented
 All writes except the kanban writes above plus `POST /api/settings`,
 `POST /api/boards`, `POST /api/service`, `GET`/`POST /api/prompts`,
-`POST /api/prompts/reset`, `POST /api/prompts/card` and `POST /api/tasks/delete`;
-`GET /api/boards` (repo discovery) and `GET /api/prompts/preview` are out of this
-slice and keep the bare `404`; runner/jobs/liveness, SSE, the delete 409 busy
+`GET /api/prompts/preview`, `POST /api/prompts/reset`, `POST /api/prompts/card`
+and `POST /api/tasks/delete`; `GET /api/boards` (repo discovery) is out of this
+slice and keeps the bare `404`; runner/jobs/liveness, SSE, the delete 409 busy
 gate (see Known divergence),
 reports, audit, approvals,
 workspace/git inspection. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
@@ -393,14 +415,13 @@ comment, move, label, link and attachment routes open read-write.
   `/api/kanban/boards`, `/api/kanban/board`, `/api/kanban/card`) are still plain axum `get()`
   handlers, so `HEAD` answers `200` with no body and other methods `405`; aligning those is
   deferred until the webhook lives here. The hand-gated GET routes (`tasks`, `logs`, `settings`,
-  `settings/meta`, `tools`, `models`, `prompts`) return a bare `404` for
+  `settings/meta`, `tools`, `models`, `prompts`, `prompts/preview`) return a bare `404` for
   HEAD/PUT/PATCH/DELETE/OPTIONS, as does `GET /api/kanban/attachment`, so their only gap is that
   same `POST`-to-webhook difference (`POST` is bare `404` here while Python falls through to the
   401 webhook catch-all, except `/api/settings` and the prompt writes which are POST-gated by
-  hand). The write
-  routes (`cards`, `edit`, `delete`, `comments`, `move`, `labels`, `links`, `attachments`, board
-  create, `service`, task delete) are method-gated by hand (`POST` only, bare `404` otherwise),
-  so they can never answer `405`.
+  hand). The write routes (`cards`, `edit`, `delete`, `comments`, `move`, `labels`, `links`,
+  `attachments`, board create, `service`, task delete) are method-gated by hand (`POST` only,
+  bare `404` otherwise), so they can never answer `405`.
 - **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's
   common messages — `expecting value`, `key must be a string`, `trailing characters`,
   a missing `:`/`,`, and the empty-input cases — into Python's
@@ -514,3 +535,7 @@ comment, move, label, link and attachment routes open read-write.
   Latin Extended-A (U+00A0–U+017F) only, so a compatibility character outside that range is dropped
   from the plain name instead of expanded; the RFC 5987 `filename*` parameter still carries the
   exact UTF-8 name.
+- **Prompt preview workspace derivation:** a workdir directory name containing glob
+  metacharacters is matched literally instead of as a glob (`preview_support.rs` `shortcut:`
+  comment), and uncommon workspace/git IO failures can word the fallback warning differently
+  from Python's exception text.

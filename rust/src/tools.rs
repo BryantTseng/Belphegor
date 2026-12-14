@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::config::Config;
 use crate::db::py_strip;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -46,7 +47,7 @@ pub fn list_tools_sync(config_file: &Path) -> Vec<ToolInfo> {
     load_tool_specs(config_file)
         .into_iter()
         .map(|spec| {
-            let available = spec.check.is_empty() || shell_exit_ok(&spec.check, CHECK_TIMEOUT);
+            let available = spec_available(&spec);
             ToolInfo {
                 kind: spec.kind,
                 description: spec.description,
@@ -54,6 +55,27 @@ pub fn list_tools_sync(config_file: &Path) -> Vec<ToolInfo> {
             }
         })
         .collect()
+}
+
+/// `tools.load_access_tools(env)` + `Tool.describe()` for agent prompts:
+/// the config file is re-read fresh, unavailable tools are dropped, and
+/// declaration order is preserved.
+pub fn available_access_tool_descriptions(config: &Config) -> Vec<String> {
+    load_tool_specs(&config.config_file)
+        .into_iter()
+        .filter(spec_available)
+        .map(|spec| {
+            if spec.description.is_empty() {
+                spec.kind
+            } else {
+                format!("{} ({})", spec.kind, spec.description)
+            }
+        })
+        .collect()
+}
+
+fn spec_available(spec: &ToolSpec) -> bool {
+    spec.check.is_empty() || shell_exit_ok(&spec.check, CHECK_TIMEOUT)
 }
 
 fn load_tool_specs(path: &Path) -> Vec<ToolSpec> {
@@ -419,6 +441,7 @@ fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
     fn declaration_order_is_preserved_even_for_quoted_and_nested_tables() {
@@ -673,5 +696,28 @@ mod tests {
             }
         }
         assert!(dead, "background sleep {pid} is still running");
+    }
+
+    #[test]
+    fn available_tool_descriptions_filter_and_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[tools.free]\ndescription = \"no check\"\n[tools.bare]\ncheck = \"exit 0\"\n[tools.gone]\ndescription = \"missing\"\ncheck = \"exit 1\"\n[tools.enabled]\ndescription = \"retired\"\ncheck = \"exit 0\"\n[tools.Bad]\ndescription = \"invalid\"\ncheck = \"exit 0\"\n",
+        )
+        .unwrap();
+        let cfg = Config::resolve(&HashMap::new(), &path);
+        assert_eq!(
+            available_access_tool_descriptions(&cfg),
+            vec!["free (no check)".to_string(), "bare".to_string()]
+        );
+        assert!(
+            available_access_tool_descriptions(&Config::resolve(
+                &HashMap::new(),
+                &dir.path().join("absent.toml")
+            ))
+            .is_empty()
+        );
     }
 }

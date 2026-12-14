@@ -1,0 +1,400 @@
+//! `GET /api/prompts/preview` payload: mirrors `belphegor/prompt_build.py::preview_prompts`
+//! (plus `system_prompt`, `build_task_prompt`, and `subagent_tool_hint`).
+
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::config::Config;
+use crate::preview_support::{self, CommentRow, RepoCtx, TaskRow, WorkspacePreview};
+use crate::prompts;
+use crate::tools;
+
+const SYNTHETIC_WARNING: &str = "Synthetic example task: plan-first is off, orchestrator is on, and no card/board lookups were made.";
+const NEW_SESSION_WARNING: &str = "Preview shows a new-session prompt; resume runs receive only new pending comments. Inbound attachments and container workdir mapping are not included.";
+const ATTACHMENTS_DIR_NAME: &str = ".kanban-attachments";
+
+/// Response body in Python's insertion-key order.
+#[derive(Serialize)]
+pub struct PreviewResponse {
+    pub system_prompt: String,
+    pub task_prompt: String,
+    pub card_extra: String,
+    pub provider: String,
+    pub wrapped_prompt: String,
+    pub card_id: String,
+    pub card_title: String,
+    pub warning: Option<String>,
+}
+
+/// `prompt_build.subagent_tool_hint` (`prompt_build.py:20-33`).
+pub fn subagent_tool_hint(agent_name: &str) -> String {
+    match agent_name.trim().to_lowercase().as_str() {
+        "claude" => "the `Agent` tool (issue independent `Agent` calls together to run children in parallel; use the read-only `reviewer` subagent for review)".to_string(),
+        "opencode" => "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use the read-only `reviewer` subagent for review; `general` / `explore` for implementation and research)".to_string(),
+        _ => "your provider's subagent/task tool".to_string(),
+    }
+}
+
+/// `task_model.pending_user_comments` (`task_model.py:69-78`).
+fn pending_user_comments(comments: &[CommentRow]) -> Vec<String> {
+    let mut pending = Vec::new();
+    for comment in comments.iter().rev() {
+        if comment.is_bot {
+            break;
+        }
+        let text = comment.body_text.trim();
+        if !text.is_empty() {
+            pending.push(text.to_string());
+        }
+    }
+    pending.reverse();
+    pending
+}
+
+/// `task_model.granted_access` (`task_model.py:277-278`).
+fn granted_access(task: &TaskRow) -> Vec<String> {
+    task.labels
+        .iter()
+        .filter_map(|label| label.strip_prefix("access:").map(str::to_string))
+        .collect()
+}
+
+/// `prompt_build.build_task_prompt` new-session branch (`prompt_build.py:61-87`).
+fn build_task_prompt(
+    prompts_file: &Path,
+    task: &TaskRow,
+    pending: &[String],
+) -> Result<String, String> {
+    let header = prompts::render_unit(
+        prompts_file,
+        "task.header",
+        &[
+            ("title", task.title.as_str()),
+            ("description", task.description.as_str()),
+        ],
+    )?
+    .trim()
+    .to_string();
+    let comments = if pending.is_empty() {
+        String::new()
+    } else {
+        let joined = pending.join("\n\n");
+        prompts::render_unit(
+            prompts_file,
+            "task.comments",
+            &[("comments", joined.as_str())],
+        )?
+    };
+    let parts: Vec<&str> = [header.as_str(), comments.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
+    Ok(parts.join("\n\n"))
+}
+
+fn location_line(ctx: &RepoCtx, view_cwd: &str) -> String {
+    if ctx.multi_repo {
+        let sub_desc = ctx
+            .repos
+            .iter()
+            .map(|r| {
+                format!(
+                    "`{}` (branch `{}`, base `{}`)",
+                    r.name, r.branch, r.base_ref
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "You are working inside multi-repo workspace `{}` at `{view_cwd}` containing `{}` repositories: {sub_desc}. Make commits inside each modified repository subdirectory rather than the parent folder. ",
+            ctx.name, ctx.mode
+        )
+    } else if ctx.mode == "in-place" {
+        format!(
+            "You are working **in-place** inside repository `{}` at `{view_cwd}` (current branch: `{}`). Do NOT discard unrelated uncommitted user changes; create or switch to a feature branch before making commits. ",
+            ctx.name, ctx.branch
+        )
+    } else {
+        format!(
+            "You are working inside an isolated `git worktree` of repository `{}` at `{view_cwd}` on feature branch `{}` (branched from `{}`). ",
+            ctx.name, ctx.branch, ctx.base_ref
+        )
+    }
+}
+
+/// `prompt_build.system_prompt` (`prompt_build.py:90-209`) for a new preview session.
+fn system_prompt(
+    config: &Config,
+    task: &TaskRow,
+    granted: &[String],
+    workspace: &WorkspacePreview,
+    plan_only: bool,
+) -> Result<String, String> {
+    let prompts_file = config.prompts_file.as_path();
+    let view_cwd = workspace.cwd.display().to_string();
+    let mut parts: Vec<String> = vec![prompts::render_unit(
+        prompts_file,
+        "system.identity",
+        &[("task_id", task.id.as_str())],
+    )?];
+
+    if let Some(repo_ctx) = &workspace.repo_ctx {
+        let loc_line = location_line(repo_ctx, &view_cwd);
+        let mut repo_part = prompts::render_unit(
+            prompts_file,
+            "system.workspace",
+            &[("location", loc_line.as_str())],
+        )?;
+        let summary = if plan_only {
+            prompts::render_unit(prompts_file, "system.plan_summary", &[])?
+        } else {
+            prompts::render_unit(prompts_file, "system.repo_summary", &[])?
+        };
+        repo_part.push('\n');
+        repo_part.push_str(&summary);
+        parts.push(repo_part);
+    } else {
+        parts.push(prompts::render_unit(
+            prompts_file,
+            "system.standalone",
+            &[("view_cwd", view_cwd.as_str())],
+        )?);
+    }
+
+    let timeout_minutes = (config.run_timeout / 60).max(1);
+    let timeout_text = timeout_minutes.to_string();
+    let turns_note = if config.agent == "claude" {
+        " and at most 100 agent turns"
+    } else {
+        ""
+    };
+    parts.push(prompts::render_unit(
+        prompts_file,
+        "system.limits",
+        &[
+            ("timeout_minutes", timeout_text.as_str()),
+            ("turns_note", turns_note),
+        ],
+    )?);
+
+    parts.push(prompts::render_unit(prompts_file, "system.questions", &[])?);
+
+    if plan_only {
+        parts.push(prompts::render_unit(
+            prompts_file,
+            "system.plan_first",
+            &[],
+        )?);
+        parts.push(prompts::render_unit(
+            prompts_file,
+            "system.branch_naming",
+            &[],
+        )?);
+    }
+
+    let hint = subagent_tool_hint(&config.agent);
+    parts.push(prompts::render_unit(
+        prompts_file,
+        "system.orchestrator",
+        &[("subagent_hint", hint.as_str())],
+    )?);
+
+    parts.push(prompts::render_unit(prompts_file, "system.skills", &[])?);
+
+    let granted_text = granted.join(", ");
+    let granted_value = if granted_text.is_empty() {
+        "none"
+    } else {
+        granted_text.as_str()
+    };
+    let granted_text = prompts::render_unit(
+        prompts_file,
+        "system.access_granted",
+        &[("granted", granted_value)],
+    )?;
+    let tools = tools::available_access_tool_descriptions(config);
+    let access_text = if tools.is_empty() {
+        prompts::render_unit(prompts_file, "system.access_none", &[])?
+    } else {
+        let items = tools.join(", ");
+        prompts::render_unit(
+            prompts_file,
+            "system.access_request",
+            &[("access_items", items.as_str())],
+        )?
+    };
+    parts.push(format!("{granted_text}\n{access_text}"));
+
+    parts.push(prompts::render_unit(prompts_file, "system.checklist", &[])?);
+
+    let attachments_dir = workspace
+        .cwd
+        .join(ATTACHMENTS_DIR_NAME)
+        .display()
+        .to_string();
+    parts.push(prompts::render_unit(
+        prompts_file,
+        "system.attachments",
+        &[("attachments_dir", attachments_dir.as_str())],
+    )?);
+
+    parts.push(prompts::render_unit(prompts_file, "system.report", &[])?);
+
+    let extra = prompts::get_card_extra(prompts_file, &task.id)
+        .trim()
+        .to_string();
+    if !extra.is_empty() {
+        parts.push(prompts::render_unit(
+            prompts_file,
+            "system.card_extra",
+            &[("extra", extra.as_str())],
+        )?);
+    }
+
+    parts.push(prompts::render_unit(prompts_file, "system.status", &[])?);
+
+    Ok(parts.join("\n\n"))
+}
+
+fn wrap_prompt(provider: &str, system: &str, task: &str) -> String {
+    match provider {
+        "opencode" => {
+            format!("<bridge_instructions>\n{system}\n</bridge_instructions>\n\n{task}")
+        }
+        "claude" => {
+            format!("[claude --append-system-prompt]\n{system}\n\n[claude -p prompt]\n{task}")
+        }
+        _ => format!("{system}\n\n{task}"),
+    }
+}
+
+/// Assemble the exact prompts a new-session run would receive (`prompt_build.py:212-285`).
+pub fn preview_prompts(config: &Config, card_id: Option<&str>) -> Result<PreviewResponse, String> {
+    let mut notes: Vec<String> = Vec::new();
+    let (task, pending, plan_only) = match card_id.filter(|id| !id.is_empty()) {
+        Some(id) => {
+            let (task, comments) = preview_support::load_task_and_comments(config, id)?;
+            let pending = pending_user_comments(&comments);
+            let plan_only = !preview_support::has_approved_plan(&config.state_root, &task.id);
+            (task, pending, plan_only)
+        }
+        None => {
+            notes.push(SYNTHETIC_WARNING.to_string());
+            let task = TaskRow {
+                id: "123".to_string(),
+                title: "Example task".to_string(),
+                description: "Example description".to_string(),
+                board_name: String::new(),
+                labels: Vec::new(),
+            };
+            (task, Vec::new(), false)
+        }
+    };
+
+    let task_prompt = build_task_prompt(&config.prompts_file, &task, &pending)?;
+    let workspace = preview_support::preview_workspace(config, &task);
+    if let Some(warning) = workspace.warning.as_deref().filter(|w| !w.is_empty()) {
+        notes.push(warning.to_string());
+    }
+    notes.push(NEW_SESSION_WARNING.to_string());
+
+    let granted = granted_access(&task);
+    let system_prompt_text = system_prompt(config, &task, &granted, &workspace, plan_only)?;
+    let provider = config.agent.clone();
+    let wrapped_prompt = wrap_prompt(&provider, &system_prompt_text, &task_prompt);
+    let card_extra = prompts::get_card_extra(&config.prompts_file, &task.id);
+
+    Ok(PreviewResponse {
+        system_prompt: system_prompt_text,
+        task_prompt,
+        card_extra,
+        provider,
+        wrapped_prompt,
+        card_id: task.id,
+        card_title: task.title,
+        warning: if notes.is_empty() {
+            None
+        } else {
+            Some(notes.join(" "))
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subagent_hint_matches_provider_strings() {
+        assert_eq!(
+            subagent_tool_hint("claude"),
+            "the `Agent` tool (issue independent `Agent` calls together to run children in parallel; use the read-only `reviewer` subagent for review)"
+        );
+        assert_eq!(
+            subagent_tool_hint("  OpenCode "),
+            "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use the read-only `reviewer` subagent for review; `general` / `explore` for implementation and research)"
+        );
+        assert_eq!(
+            subagent_tool_hint("unknown"),
+            "your provider's subagent/task tool"
+        );
+    }
+
+    #[test]
+    fn wrapping_matches_provider_framing() {
+        assert_eq!(
+            wrap_prompt("opencode", "S", "T"),
+            "<bridge_instructions>\nS\n</bridge_instructions>\n\nT"
+        );
+        assert_eq!(
+            wrap_prompt("claude", "S", "T"),
+            "[claude --append-system-prompt]\nS\n\n[claude -p prompt]\nT"
+        );
+        assert_eq!(wrap_prompt("other", "S", "T"), "S\n\nT");
+    }
+
+    #[test]
+    fn pending_comments_skip_before_bot_and_empty() {
+        let comments = vec![
+            CommentRow {
+                body_text: "old".to_string(),
+                is_bot: false,
+            },
+            CommentRow {
+                body_text: "bot".to_string(),
+                is_bot: true,
+            },
+            CommentRow {
+                body_text: "  first  ".to_string(),
+                is_bot: false,
+            },
+            CommentRow {
+                body_text: "   ".to_string(),
+                is_bot: false,
+            },
+            CommentRow {
+                body_text: "second".to_string(),
+                is_bot: false,
+            },
+        ];
+        assert_eq!(pending_user_comments(&comments), vec!["first", "second"]);
+    }
+
+    #[test]
+    fn granted_access_strips_prefix_in_order() {
+        let task = TaskRow {
+            id: "1".to_string(),
+            title: "T".to_string(),
+            description: String::new(),
+            board_name: String::new(),
+            labels: vec![
+                "repo:x".to_string(),
+                "access:gh".to_string(),
+                "ai".to_string(),
+                "access:deploy".to_string(),
+            ],
+        };
+        assert_eq!(granted_access(&task), vec!["gh", "deploy"]);
+    }
+}

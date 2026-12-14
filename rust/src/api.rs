@@ -22,6 +22,7 @@ use crate::boards;
 use crate::catalog;
 use crate::config::Config;
 use crate::db::{self, DbError};
+use crate::prompt_build;
 use crate::prompts;
 use crate::purge;
 use crate::settings;
@@ -462,6 +463,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tasks/delete", any(delete_tasks_route))
         .route("/api/tools", any(access_tools))
         .route("/api/models", any(models))
+        .route("/api/prompts/preview", any(prompts_preview))
         .route("/api/kanban/boards", get(boards))
         .route("/api/kanban/board", get(board))
         .route("/api/kanban/card", get(card))
@@ -660,6 +662,27 @@ async fn models(
         .unwrap_or(2000);
     let response = catalog::models_response(&state.catalog, &state.config, &q, limit).await;
     JsonBody(StatusCode::OK, response).into_response()
+}
+
+/// `GET /api/prompts/preview?card_id=` (`server.py:568-576`,
+/// `belphegor/prompt_build.py::preview_prompts`): the exact prompt a new session
+/// would receive, or a synthetic example when no card id is given.
+async fn prompts_preview(
+    State(state): State<AppState>,
+    method: Method,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let raw = query.as_deref().unwrap_or("");
+    let card_id = query_value(raw, "card_id")
+        .map(|raw| db::py_strip(&raw).to_string())
+        .filter(|id| !id.is_empty());
+    match prompt_build::preview_prompts(&state.config, card_id.as_deref()) {
+        Ok(response) => JsonBody(StatusCode::OK, response).into_response(),
+        Err(message) => ApiError::bad_request(message).into_response(),
+    }
 }
 
 /// `GET /api/settings/meta` (`server.py:542-543`, `ui_backend/settings.py:75-83`):
