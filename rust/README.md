@@ -50,7 +50,8 @@ frontend calls this binary.
   `aws_readonly_profiles`, `ap_bin`), invalid kinds (`^[a-z0-9][a-z0-9_-]{0,31}$`) and non-table
   entries are skipped. `description` and `check` follow Python's `str(value or "")` (a nonempty
   TOML array such as `["x"]` renders as `"['x']"`, and floats follow Python `str()`'s shortest
-  round-trip and exponent thresholds such as `1e+20` / `1e-05`); `check` runs through
+  round-trip digits (including half-even decimal ties) and exponent thresholds such as `1e+20` /
+  `1e-05`); `check` runs through
   `/bin/sh -c` with a 30 s timeout and stdin closed: an empty `check` means `enabled`; otherwise
   exit 0 is `enabled`, and a nonzero exit, timeout or spawn failure is `unavailable`. Rows carry
   no `variants` key, matching Python.
@@ -222,7 +223,7 @@ frontend calls this binary.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 51 unit + 76 HTTP contract tests (127)
+cargo test                               # 52 unit + 76 HTTP contract tests (128)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 

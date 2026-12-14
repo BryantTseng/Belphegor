@@ -260,7 +260,25 @@ fn py_float_str(number: f64) -> String {
         }
         .to_string();
     }
-    let scientific = format!("{number:e}");
+    let shortest = format!("{number:e}");
+    let unsigned = shortest.strip_prefix('-').unwrap_or(&shortest);
+    let Some((short_mantissa, _)) = unsigned.split_once('e') else {
+        return number.to_string();
+    };
+    let digit_count = short_mantissa
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .count()
+        .max(1);
+    // Rust's shortest formatter can pick the other side of an exact decimal
+    // midpoint (e.g. .25 between .2 and .3). Re-round the exact binary value to
+    // the same digit count with Rust's exact half-even formatter and keep it
+    // when it still round-trips; otherwise keep the shortest round-trip form.
+    let rounded = format!("{:.*e}", digit_count - 1, number);
+    let scientific = match rounded.parse::<f64>() {
+        Ok(parsed) if parsed.to_bits() == number.to_bits() => rounded,
+        _ => shortest,
+    };
     let (negative, rest) = match scientific.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, scientific.as_str()),
@@ -502,8 +520,10 @@ mod tests {
             "[1, True, 2.5, ['x'], {'k': 'v'}]"
         );
         assert_eq!(
-            py_str_or_empty(Some(&toml_value("v = [1e20, 1e-5, 1.5e20]"))),
-            "[1e+20, 1e-05, 1.5e+20]"
+            py_str_or_empty(Some(&toml_value(
+                "v = [1e20, 1e-5, 1.5e20, -887777373534812.2]"
+            ))),
+            "[1e+20, 1e-05, 1.5e+20, -887777373534812.2]"
         );
         assert_eq!(
             py_str_or_empty(Some(&toml_value("v = { k = 1e20, z = 1e-5 }"))),
@@ -526,6 +546,12 @@ mod tests {
     #[test]
     fn float_string_matches_python_str_thresholds() {
         for (value, expected) in [
+            (-887777373534812.2, "-887777373534812.2"),
+            (2139774337014592.2, "2139774337014592.2"),
+            (-1183798242844144.2, "-1183798242844144.2"),
+            (7.120236347223045e-307, "7.120236347223045e-307"),
+            (7.291122019556398e-304, "7.291122019556398e-304"),
+            (5.858190679279809e-244, "5.858190679279809e-244"),
             (1e20, "1e+20"),
             (1e-5, "1e-05"),
             (1.5e20, "1.5e+20"),
@@ -538,11 +564,35 @@ mod tests {
             (1e16, "1e+16"),
             (123.45, "123.45"),
             (1.66185e-6, "1.66185e-06"),
+            (f64::MAX, "1.7976931348623157e+308"),
+            (5e-324, "5e-324"),
+            (f64::MIN_POSITIVE, "2.2250738585072014e-308"),
+            (9999999999999998.0, "9999999999999998.0"),
+            (9007199254740992.0, "9007199254740992.0"),
             (f64::INFINITY, "inf"),
             (f64::NEG_INFINITY, "-inf"),
             (f64::NAN, "nan"),
         ] {
             assert_eq!(py_float_str(value), expected, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn float_string_roundtrips_deterministic_f64_corpus() {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..2000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            if (state >> 52) & 0x7ff == 0x7ff {
+                continue;
+            }
+            let value = f64::from_bits(state);
+            let text = py_float_str(value);
+            let parsed = text.parse::<f64>().unwrap_or_else(|err| {
+                panic!("{value:?} -> {text:?} did not parse: {err}");
+            });
+            assert_eq!(parsed.to_bits(), value.to_bits(), "{value:?} -> {text}");
         }
     }
 
