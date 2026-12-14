@@ -850,6 +850,279 @@ async fn comment_post_rejects_cross_origin_and_writes_nothing() {
     assert_eq!(comment_rows(&db, card).len(), 1);
 }
 
+/// The three `cards` columns `move_card` writes (`sqlite.py:2252-2266`).
+struct CardMoveRow {
+    list_id: String,
+    position: f64,
+    updated_at: String,
+}
+
+fn card_move_row(db: &Path, card_id: &str) -> CardMoveRow {
+    let conn = Connection::open(db).unwrap();
+    conn.query_row(
+        "SELECT list_id, position, updated_at FROM cards WHERE id = ?1",
+        [card_id],
+        |row| {
+            Ok(CardMoveRow {
+                list_id: row.get(0)?,
+                position: row.get(1)?,
+                updated_at: row.get(2)?,
+            })
+        },
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn move_post_writes_the_default_position_and_a_fresh_timestamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+
+    // A missing and an explicit `null` position both take the legacy
+    // two-argument call, so the provider writes its 65536 default
+    // (`server.py:1223-1225`, `sqlite.py:2257`).
+    for body in [
+        format!(r#"{{"card_id":"{card}","list_id":"l2"}}"#),
+        format!(r#"{{"card_id":"{card}","list_id":"l2","position":null}}"#),
+    ] {
+        let (status, headers, bytes) = post_json(&app, "/api/kanban/move", &body, None, None).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).unwrap(),
+            "application/json; charset=utf-8"
+        );
+        assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+        // `kanban.move_card` returns True, so the scalar lands under `result`
+        // (`server.py:1304-1311`).
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"ok": true, "result": true}"#
+        );
+
+        let row = card_move_row(&db, card);
+        assert_eq!(row.list_id, "l2");
+        assert_eq!(row.position, 65536.0);
+        // `_now()`: UTC ISO-8601, seconds precision, `Z` suffix.
+        assert_eq!(row.updated_at.len(), 20, "{}", row.updated_at);
+        assert!(row.updated_at.ends_with('Z'), "{}", row.updated_at);
+        assert_eq!(row.updated_at.as_bytes()[10], b'T', "{}", row.updated_at);
+        assert_ne!(row.updated_at, NOW, "the move must refresh updated_at");
+    }
+
+    // The read side serves the moved card from its new column.
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={card}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["card"]["list_id"], "l2");
+    assert_eq!(detail["card"]["list_name"], "Done");
+    assert_eq!(detail["card"]["position"], 65536.0);
+    assert_eq!(detail["card"]["done"], true);
+}
+
+#[tokio::test]
+async fn move_post_forwards_a_finite_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+
+    // `float(position)`: an integer literal and a float both arrive as f64.
+    for (literal, expected) in [("1234.5", 1234.5), ("42", 42.0), ("0", 0.0)] {
+        let body = format!(r#"{{"card_id":"{card}","list_id":"l2","position":{literal}}}"#);
+        let (status, _, bytes) = post_json(&app, "/api/kanban/move", &body, None, None).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "position {literal}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"ok": true, "result": true}"#
+        );
+        assert_eq!(
+            card_move_row(&db, card).position,
+            expected,
+            "position {literal}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn move_post_rejects_an_invalid_position_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+    let before = card_move_row(&db, card);
+
+    // `bool` is rejected before the numeric check (`server.py:1226-1228`).
+    for literal in ["-1", r#""x""#, "true", "[]", "{}"] {
+        let body = format!(r#"{{"card_id":"{card}","list_id":"l2","position":{literal}}}"#);
+        let (status, _, bytes) = post_json(&app, "/api/kanban/move", &body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "position {literal}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "position must be a finite non-negative number"}"#,
+            "position {literal}"
+        );
+    }
+
+    // Python's `json` reads the bare constant `Infinity` as a float and rejects it
+    // with the message above; serde rejects the literal itself, so this port
+    // answers the malformed-JSON 400 instead (README: JSON constants gap).
+    let body = format!(r#"{{"card_id":"{card}","list_id":"l2","position":Infinity}}"#);
+    let (status, _, bytes) = post_json(&app, "/api/kanban/move", &body, None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .contains("Invalid JSON body"),
+        "Infinity is malformed JSON for serde"
+    );
+
+    let after = card_move_row(&db, card);
+    assert_eq!(after.list_id, before.list_id);
+    assert_eq!(after.position, before.position);
+    assert_eq!(after.updated_at, before.updated_at);
+}
+
+#[tokio::test]
+async fn move_post_reports_false_for_an_unknown_card_list_or_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+    // A list on another board: the provider refuses a cross-board move
+    // (`sqlite.py:2264-2265`) instead of raising.
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(&format!(
+        r#"
+INSERT INTO boards(id, name, position, created_at, updated_at)
+    VALUES ('b2', 'Other', 1, '{NOW}', '{NOW}');
+INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at)
+    VALUES ('l9', 'b2', 'To-Do', 'active', 1, '{NOW}', '{NOW}');
+"#
+    ))
+    .unwrap();
+    drop(conn);
+    let before = card_move_row(&db, card);
+
+    for (body, label) in [
+        (
+            format!(r#"{{"card_id":"{card}","list_id":"nope"}}"#),
+            "unknown list",
+        ),
+        (
+            r#"{"card_id":"999","list_id":"l2"}"#.to_string(),
+            "unknown card",
+        ),
+        (
+            format!(r#"{{"card_id":"{card}","list_id":"l9"}}"#),
+            "cross board",
+        ),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/move", &body, None, None).await;
+        assert_eq!(status, StatusCode::OK, "{label}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"ok": true, "result": false}"#,
+            "{label}"
+        );
+    }
+
+    let after = card_move_row(&db, card);
+    assert_eq!(after.list_id, before.list_id);
+    assert_eq!(after.position, before.position);
+    assert_eq!(after.updated_at, before.updated_at);
+}
+
+#[tokio::test]
+async fn move_post_matches_python_field_errors_origin_gate_and_methods() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+    let before = card_move_row(&db, card);
+
+    for (body, message) in [
+        // Both fields are required, and falsy values become "" first
+        // (`server.py:1218-1221`).
+        (r#"{"list_id":"l2"}"#, "card_id and list_id are required"),
+        (
+            r#"{"card_id":"1797000000000000001"}"#,
+            "card_id and list_id are required",
+        ),
+        (
+            r#"{"card_id":null,"list_id":"l2"}"#,
+            "card_id and list_id are required",
+        ),
+        (
+            r#"{"card_id":"1797000000000000001","list_id":"  "}"#,
+            "card_id and list_id are required",
+        ),
+        ("[]", "Expected JSON object"),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/move", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body {body:?}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!(r#"{{"error": "{message}"}}"#),
+            "body {body:?}"
+        );
+    }
+
+    // The origin gate runs before the body is parsed: a foreign Origin gets the
+    // 403 even when the body is malformed (`server.py:1115-1121`).
+    let rejection = r#"{"error": "cross-origin writes are not allowed"}"#;
+    for (origin, host) in [
+        (Some("http://evil.test"), Some("localhost:8788")),
+        (Some("http://localhost:9999"), Some("localhost:8788")),
+        (Some("http://localhost:8788"), None),
+    ] {
+        let (status, _, bytes) =
+            post_json(&app, "/api/kanban/move", "{not json", origin, host).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "origin {origin:?}");
+        assert_eq!(String::from_utf8(bytes).unwrap(), rejection);
+    }
+
+    // A same-origin write passes the gate.
+    let payload = format!(r#"{{"card_id":"{card}","list_id":"l2"}}"#);
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/move",
+        &payload,
+        Some("http://localhost:8788"),
+        Some("localhost:8788"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+
+    // Only POST reaches the handler; every other method keeps the bare 404.
+    for method in [Method::GET, Method::PUT, Method::DELETE] {
+        let (status, _, body) = send(&app, method, "/api/kanban/move").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.is_empty());
+    }
+
+    // Every rejected attempt above left the row alone; only the same-origin
+    // move changed it.
+    let after = card_move_row(&db, card);
+    assert_eq!(after.list_id, "l2");
+    assert_ne!(after.updated_at, before.updated_at);
+}
+
 #[tokio::test]
 async fn missing_database_is_a_500_json_error() {
     let dir = tempfile::tempdir().unwrap();

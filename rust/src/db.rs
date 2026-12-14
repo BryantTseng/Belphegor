@@ -1,9 +1,9 @@
-//! Board queries and the first Phase-2 write.
+//! Board queries and the Phase-2 writes.
 //!
 //! SQL mirrors `providers/sqlite.py` (`list_boards`, `board_snapshot`,
-//! `card_detail`, `post_user_comment`) so the same SQLite file serves both
-//! backends. Reads open `SQLITE_OPEN_READ_ONLY`; `add_comment` is the only
-//! writer and uses its own read-write connection.
+//! `card_detail`, `post_user_comment`, `move_card`) so the same SQLite file
+//! serves both backends. Reads open `SQLITE_OPEN_READ_ONLY`; the writers
+//! (`add_comment`, `move_card`) run on their own read-write connection.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -126,6 +126,66 @@ fn insert_comment(conn: &Connection, card_id: &str, text: &str) -> Result<(), Db
         rusqlite::params![new_id(), card_id, text, USER_USERNAME, now],
     )?;
     Ok(())
+}
+
+/// The provider's position for a move with no drop position: Python's
+/// `65536 if position is None else float(position)` (`sqlite.py:2257`).
+const DEFAULT_POSITION: f64 = 65536.0;
+
+/// `move_card` (`sqlite.py:2251-2270`) inside `_write`'s `BEGIN IMMEDIATE` /
+/// `COMMIT` (`sqlite.py:472-482`). A card or list that does not resolve, or a
+/// list on another board, is a `false` result (still committed, like Python's
+/// normal exit from the `with` block), not an error.
+pub fn move_card(
+    conn: &Connection,
+    card_id: &str,
+    list_id: &str,
+    position: Option<f64>,
+) -> Result<bool, DbError> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match update_move(conn, card_id, list_id, position.unwrap_or(DEFAULT_POSITION)) {
+        Ok(moved) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(moved)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(err)
+        }
+    }
+}
+
+fn update_move(
+    conn: &Connection,
+    card_id: &str,
+    list_id: &str,
+    position: f64,
+) -> Result<bool, DbError> {
+    let card_board: Option<String> = conn
+        .query_row(
+            "SELECT board_id FROM cards WHERE id = ?1",
+            [card_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let list_board: Option<String> = conn
+        .query_row(
+            "SELECT board_id FROM lists WHERE id = ?1",
+            [list_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let (Some(card_board), Some(list_board)) = (card_board, list_board) else {
+        return Ok(false);
+    };
+    if card_board != list_board {
+        return Ok(false);
+    }
+    let changed = conn.execute(
+        "UPDATE cards SET list_id = ?, position = ?, updated_at = ? WHERE id = ?",
+        rusqlite::params![list_id, position, now_iso(), card_id],
+    )?;
+    Ok(changed > 0)
 }
 
 /// `_new_id` (`sqlite.py:98-116`): a 19-digit monotonic id from `time_ns`.

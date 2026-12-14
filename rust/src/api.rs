@@ -183,6 +183,14 @@ pub struct OkResponse {
     pub ok: bool,
 }
 
+/// The `{"ok": true, "result": <scalar>}` envelope for a write whose service
+/// result is not a dict (`server.py:1304-1311`).
+#[derive(Serialize)]
+pub struct MoveResponse {
+    pub ok: bool,
+    pub result: bool,
+}
+
 /// Success/error JSON with Python's headers (`server.py:255-262`).
 pub struct JsonBody<T>(pub StatusCode, pub T);
 
@@ -308,6 +316,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/board", get(board))
         .route("/api/kanban/card", get(card))
         .route("/api/kanban/comments", any(comments))
+        .route("/api/kanban/move", any(move_card))
         .fallback(crate::routes::fallback)
         .with_state(state)
 }
@@ -406,6 +415,64 @@ async fn comments(State(state): State<AppState>, request: Request) -> Response {
     match written {
         Ok(()) => JsonBody(StatusCode::OK, OkResponse { ok: true }).into_response(),
         Err(err) => err.into_response(),
+    }
+}
+
+/// `POST /api/kanban/move` (`server.py:1217-1242`): `kanban.move_card`
+/// (`kanban.py:853-868`) -> the provider's `move_card` (`sqlite.py:2251-2270`).
+///
+/// Python also invalidates the snapshot cache and enqueues a run when the card
+/// lands in an action column; both live in the Python runner (Phase 3), so this
+/// route only writes the card row.
+async fn move_card(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_id = py_text(data.get("card_id"));
+    let list_id = py_text(data.get("list_id"));
+    if card_id.is_empty() || list_id.is_empty() {
+        return ApiError::bad_request("card_id and list_id are required").into_response();
+    }
+    // `position is None` takes the legacy two-argument call, so the provider
+    // writes its own default (`server.py:1223-1225`, `sqlite.py:2257`).
+    let position = match data.get("position") {
+        None | Some(Value::Null) => None,
+        Some(value) => match py_position(value) {
+            Some(position) => Some(position),
+            None => return ApiError::bad_request(POSITION_ERROR).into_response(),
+        },
+    };
+    let moved = with_write_db(state.config.db_path.clone(), move |conn| {
+        db::move_card(conn, &card_id, &list_id, position)
+    })
+    .await;
+    match moved {
+        Ok(result) => JsonBody(StatusCode::OK, MoveResponse { ok: true, result }).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+const POSITION_ERROR: &str = "position must be a finite non-negative number";
+
+/// The `position` gate (`server.py:1226-1240`): a JSON number `float()` accepts
+/// and `math.isfinite` keeps non-negative. `bool` is not a number in Python, so
+/// `Value::Bool` is rejected along with strings and containers.
+fn py_position(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number
+            .as_f64()
+            .filter(|position| position.is_finite() && *position >= 0.0),
+        _ => None,
     }
 }
 
