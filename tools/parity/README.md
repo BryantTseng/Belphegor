@@ -22,34 +22,43 @@ Limits: capture drives the handler in-process (no sockets); only these four GET
 read paths are frozen, and `run`/`workspace`/liveness fields are still
 placeholders in the fixture (next iteration). The rest of the Phase 0 corpus
 (remaining handlers, SSE, signed links, HMAC/journal) is not covered yet; the
-console HTML pages are frozen by the route gates below, `/settings` excepted.
+console HTML pages are frozen by the route gates below.
 
 ## Route gates (non-JSON routes)
 `tools/parity/route_gates.py` freezes what the board API goldens skip: redirects,
-static assets, root icon aliases, misses, method gates, and the six console HTML
-pages (`GET /kanban`, `/boards`, `/tools`, `/tasks`, `/logs`, `/prompts`).
+static assets, root icon aliases, misses, method gates, and all seven console
+HTML pages (`GET /kanban`, `/boards`, `/tools`, `/tasks`, `/settings`, `/logs`,
+`/prompts`).
 Capture drives the real Python handler in-process (no socket, board, or config)
 and writes `tools/parity/route_goldens.json`; bodies up to 4096 bytes are frozen
 as exact UTF-8 text, larger ones as a sha256.
-HTML pages get a 16384-byte text budget so every page is frozen as text (a Rust
+HTML pages get a 32768-byte text budget so every page is frozen as text (a Rust
 typo then shows as a unified diff, not a hash mismatch), and the version pill is
 the one value masked, on **both** capture and check: the `<span
 id="version-pill" …>` value carries the git build stamp, so
 `v1.0.0+build.572.fbb72fc` is stored and compared as `v<version>`. The regex is
 anchored on `id="version-pill"`, so any other version-looking text in a page
-stays byte-exact, and `/settings` is **not** frozen yet (that page is still
-moving).
+stays byte-exact.
 `python3 tools/parity/route_gates.py --capture` (the default) rewrites it;
 `python3 tools/parity/route_gates.py --base-url http://127.0.0.1:8788` replays it
 against any server (the Rust port), printing `OK <method> <path>` or
 `DIFF <method> <path>` plus a header/status line or a unified text-body diff and
 exiting 1 on any diff. Redirects are never followed, and `..` segments are sent
 verbatim (no urljoin), because both are part of the contract.
+The `/settings` page is the one page whose Rust body is not embedded in
+`console.rs`: it comes from `rust/assets/settings.html`, the exact `<main>` slice
+of `console.render("settings")` with no trailing newline. Regenerate that asset
+from the repo root **before** `--capture`:
+`python3 -c "import console; p=console.render('settings'); print(p.split('<main>\n',1)[1].rsplit('\n  </main>',1)[0], end='')" > rust/assets/settings.html`.
+The ordering matters: capture freezes Python only, so refreshing the asset after
+a capture leaves the golden and the Rust body out of step with no diff to show
+it — and `tests/test_parity_harness.py` compares the asset byte for byte with the
+live slice, failing on a stale one.
 Frozen: `GET /`, `/ui`, `/board`, `/board/deep` → 302 `Location: /kanban`, no
 content type, empty body; `/static/console.css`, `/static/pages/kanban.js`,
 `/static/kanban/app.js` and `/favicon.svg` → 200 with `Cache-Control: no-cache`;
-the six console pages → 200 `text/html; charset=utf-8`, exact body with only the
-version pill masked; `/static/nope.css`, `/static/../Cargo.toml`,
+the seven console pages → 200 `text/html; charset=utf-8`, exact body with only
+the version pill masked; `/static/nope.css`, `/static/../Cargo.toml`,
 `/static/%2e%2e/Cargo.toml` → 404 `text/plain; charset=utf-8` `not found`;
 `HEAD /`, `PUT`/`DELETE` on a static path → bare 404 with no headers;
 `GET /api/does-not-exist` → bare 404 (Python sets no JSON error body for an

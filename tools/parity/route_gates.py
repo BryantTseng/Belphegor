@@ -45,12 +45,19 @@ HEADER_SUBSET = ("Content-Type", "Location", "Cache-Control")
 
 # Bodies up to this size are frozen as exact text, larger ones as a sha256.
 TEXT_LIMIT = 4096
-# Console pages are a few KB; 16 KB keeps every one of them diffable.
-HTML_TEXT_LIMIT = 16384
+# Console pages are up to 24 KB; 32768 keeps every one of them diffable.
+HTML_TEXT_LIMIT = 32768
 
-# The console HTML pages frozen so the Rust port can be byte-compared. `/settings`
-# is deliberately absent: it is still moving, so it is not frozen yet.
-HTML_PAGES = ("/kanban", "/boards", "/tools", "/tasks", "/logs", "/prompts")
+# The console HTML pages frozen so the Rust port can be byte-compared: all seven.
+HTML_PAGES = (
+    "/kanban",
+    "/boards",
+    "/tools",
+    "/tasks",
+    "/settings",
+    "/logs",
+    "/prompts",
+)
 
 # The version pill embeds the git build stamp, which changes every commit. Only
 # that span's value is masked; every other byte of the page stays exact.
