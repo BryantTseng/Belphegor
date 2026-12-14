@@ -4,14 +4,15 @@
 Seeds the parity fixture (:mod:`capture_goldens`), clones its SQLite file twice
 with SQLite's backup API (one DB per backend), starts the real Python handler
 in-process over the first copy and ``belphegord`` over the second, then sends the
-same ``POST /api/kanban/comments`` and ``POST /api/kanban/move`` requests to
-both. For every case it compares the HTTP status and normalized JSON body, then
-the rows the backend actually wrote (ids and timestamps masked) plus the table
-count: ``comments`` for the comment group and the whole ``cards`` table for the
-move group. One cross-origin request per group proves both answer 403 and
-neither writes; one chunked request with no ``Content-Length`` proves both read
-an empty body (Python reads the declared length only), answer 400, and write
-nothing.
+same ``POST /api/kanban/comments``, ``POST /api/kanban/move`` and
+``POST /api/kanban/cards`` requests to both. For every case it compares the HTTP
+status and normalized JSON body, then the rows the backend actually wrote (ids
+and timestamps masked) plus the table count: ``comments`` for the comment group,
+the whole ``cards`` table for the move group, and ``cards`` plus ``card_labels``
+for the create group. One cross-origin request per group proves both answer 403
+and neither writes; one chunked request with no ``Content-Length`` proves both
+read an empty body (Python reads the declared length only), answer 400, and
+write nothing.
 
     python3 tools/parity/write_parity.py            # build + compare
     python3 tools/parity/write_parity.py --no-build # reuse the binary
@@ -51,10 +52,14 @@ from providers.sqlite import BuiltinBoard  # noqa: E402
 
 COMMENTS_PATH = "/api/kanban/comments"
 MOVE_PATH = "/api/kanban/move"
+CARDS_PATH = "/api/kanban/cards"
 DEFAULT_TIMEOUT = 10.0
 CROSS_ORIGIN = "http://evil.example"
 # In neither fixture; the unknown-card cases in both groups must never resolve.
 UNKNOWN_CARD = "1700000000000000999"
+# In neither fixture: an unknown list must reject, an unknown label is a title.
+UNKNOWN_LIST = "1700000000000000998"
+UNKNOWN_LABEL = "1700000000000000997"
 # Every comment column, in table order: the diff shows exactly what was written.
 COMMENT_COLUMNS = (
     "seq",
@@ -208,6 +213,115 @@ def move_cases(card_id: str, other_card: str, list_id: str) -> list[dict]:
     ]
 
 
+TITLE_ERROR = "board_id, list_id and title are required"
+UNKNOWN_LIST_ERROR = "list does not belong to the requested board"
+
+
+def create_cases(board_id: str, list_id: str) -> list[dict]:
+    """Three real creates plus every rejection `/api/kanban/cards` makes.
+
+    ``valid_create`` carries a description and the fixture's existing ``bug``
+    label (the shape the UI sends), ``minimal_create`` only the required fields,
+    and ``unknown_label`` an id no label has: Python treats label entries as
+    titles, so it creates a label with that title instead of rejecting. The
+    created cards land in the empty To-Do list after the moves, so positions are
+    deterministic. The last case is the no-write probe.
+    """
+    return [
+        _case(
+            "valid_create",
+            {
+                "board_id": board_id,
+                "list_id": list_id,
+                "title": "Labeled card",
+                "description": "hello **parity**",
+                "labels": [{"title": "bug", "color": "ff0000"}],
+            },
+            None,
+            200,
+            path=CARDS_PATH,
+            mask=mask_created_card,
+        ),
+        _case(
+            "minimal_create",
+            {"board_id": board_id, "list_id": list_id, "title": "Minimal card"},
+            None,
+            200,
+            path=CARDS_PATH,
+            mask=mask_created_card,
+        ),
+        _case(
+            "missing_title",
+            {"board_id": board_id, "list_id": list_id, "description": "no title"},
+            None,
+            400,
+            path=CARDS_PATH,
+            error=TITLE_ERROR,
+        ),
+        _case(
+            "labels_not_a_list",
+            {
+                "board_id": board_id,
+                "list_id": list_id,
+                "title": "Bad labels",
+                "labels": "bug",
+            },
+            None,
+            400,
+            path=CARDS_PATH,
+            error="labels must be a list",
+        ),
+        _case(
+            "unknown_list",
+            {"board_id": board_id, "list_id": UNKNOWN_LIST, "title": "Unknown list"},
+            None,
+            400,
+            path=CARDS_PATH,
+            error=UNKNOWN_LIST_ERROR,
+        ),
+        _case(
+            "unknown_label",
+            {
+                "board_id": board_id,
+                "list_id": list_id,
+                "title": "Unknown label",
+                "labels": [UNKNOWN_LABEL],
+            },
+            None,
+            200,
+            path=CARDS_PATH,
+            mask=mask_created_card,
+        ),
+        _case(
+            "create_cross_origin",
+            {"board_id": board_id, "list_id": list_id, "title": "Cross origin"},
+            None,
+            403,
+            path=CARDS_PATH,
+            origin=CROSS_ORIGIN,
+            no_write=True,
+        ),
+    ]
+
+
+def mask_created_card(body):
+    """Mask the ids a fresh card and its labels got; every other field is exact.
+
+    Card ids, ``index`` (the id's last four digits) and label ids are generated
+    per backend, so they can never match; title, description, list, position,
+    labels' titles/colors, ``body_html`` and the counts still must.
+    """
+    card = body.get("card") if isinstance(body, dict) else None
+    if not isinstance(card, dict):
+        return body
+    card["id"] = check_parity.ID_MASK
+    card["index"] = check_parity.ID_MASK
+    for label in card.get("labels") or []:
+        if isinstance(label, dict):
+            label["id"] = check_parity.ID_MASK
+    return body
+
+
 def _normalized(status: int, raw: bytes) -> dict:
     """Normalize one raw response body the way `check_parity` compares it."""
     try:
@@ -267,7 +381,10 @@ def send_request(base_url: str, case: dict, timeout: float = DEFAULT_TIMEOUT) ->
         status, raw = exc.code, exc.read()
     except (urllib.error.URLError, OSError) as exc:
         return {"status": None, "body": None, "invalid": f"request failed: {exc}"}
-    return _normalized(status, raw)
+    result = _normalized(status, raw)
+    if case.get("mask"):
+        result["body"] = case["mask"](result["body"])
+    return result
 
 
 def diff_case(case: dict, python: dict, rust: dict) -> list[str]:
@@ -308,12 +425,12 @@ def check_cases(
     stream=sys.stdout,
     *,
     state=None,
-    table: str = "",
 ) -> int:
     """Send every case to both servers; print OK/DIFF; return the diff count.
 
-    ``state`` (when given) returns both backends' stored rows, compared after
-    every case; a case marked ``no_write`` must leave them untouched.
+    ``state`` (when given) returns both backends' tables as
+    ``{name: (count, rows)}``, compared after every case; a case marked
+    ``no_write`` must leave them untouched.
     """
     failed = 0
     for case in cases:
@@ -325,7 +442,7 @@ def check_cases(
         )
         if state is not None:
             after = state()
-            diffs.extend(diff_state(table, *after))
+            diffs.extend(diff_tables(*after))
             if case.get("no_write"):
                 for side, (was, now) in zip(("python", "rust"), zip(before, after)):
                     if was != now:
@@ -393,6 +510,62 @@ def read_cards(db: Path) -> tuple[int, list[dict]]:
     return int(total), [normalize_card_row(dict(row)) for row in rows]
 
 
+def normalize_created_card_row(row: dict) -> dict:
+    """Mask a created card's generated id and both timestamps."""
+    masked = {name: row[name] for name in CARD_COLUMNS}
+    masked["id"] = check_parity.ID_MASK
+    masked["created_at"] = check_parity.TIMESTAMP_MASK
+    masked["updated_at"] = check_parity.TIMESTAMP_MASK
+    return masked
+
+
+def read_created_cards(db: Path) -> tuple[int, list[dict]]:
+    """Return every card, ordered by list/position (ids are masked per backend)."""
+    conn = sqlite3.connect(str(db))
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            f"SELECT {', '.join(CARD_COLUMNS)} FROM cards"
+            " ORDER BY list_id, position, title"
+        ).fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM cards").fetchone()[0]
+    finally:
+        conn.close()
+    return int(total), [normalize_created_card_row(dict(row)) for row in rows]
+
+
+def normalize_card_label_row(row: dict) -> dict:
+    """Mask both generated ids and the timestamp; the titles name the row."""
+    return {
+        "card_id": check_parity.ID_MASK,
+        "label_id": check_parity.ID_MASK,
+        "created_at": check_parity.TIMESTAMP_MASK,
+        "card_title": row["card_title"],
+        "label_title": row["label_title"],
+    }
+
+
+def read_card_labels(db: Path) -> tuple[int, list[dict]]:
+    """Return every label link, titled by the card and label it joins."""
+    conn = sqlite3.connect(str(db))
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            """
+            SELECT cl.card_id, cl.label_id, cl.created_at,
+                   cards.title AS card_title, labels.title AS label_title
+            FROM card_labels cl
+            JOIN cards ON cards.id = cl.card_id
+            JOIN labels ON labels.id = cl.label_id
+            ORDER BY card_title, label_title
+            """
+        ).fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM card_labels").fetchone()[0]
+    finally:
+        conn.close()
+    return int(total), [normalize_card_label_row(dict(row)) for row in rows]
+
+
 def diff_state(table: str, python, rust) -> list[str]:
     """Diff one table as both backends stored it: row count, then rows."""
     (python_total, python_rows), (rust_total, rust_rows) = python, rust
@@ -401,6 +574,15 @@ def diff_state(table: str, python, rust) -> list[str]:
         diffs.append(f"{table} row count: {python_total} != {rust_total}")
     diffs.extend(check_parity.compare(python_rows, rust_rows))
     return diffs
+
+
+def diff_tables(python: dict, rust: dict) -> list[str]:
+    """Diff every table a group tracks, one `diff_state` call per table."""
+    return [
+        line
+        for name, rows in python.items()
+        for line in diff_state(name, rows, rust[name])
+    ]
 
 
 def diff_comments(python: tuple[int, list[dict]], rust: tuple[int, list[dict]]) -> list[str]:
@@ -507,19 +689,30 @@ class RustServer:
 # --- runner ------------------------------------------------------------------
 
 
-def endpoint_groups(card_id: str, other_card: str, list_id: str) -> list[dict]:
-    """One group per write endpoint: its cases and the rows they must leave."""
+def endpoint_groups(
+    card_id: str, other_card: str, doing: str, board_id: str, todo: str
+) -> list[dict]:
+    """One group per write endpoint: its cases and the tables they must leave.
+
+    Creates run last: they add cards with generated ids, so the move group's
+    strict card rows (ids compared exactly) only see fixture cards.
+    """
     return [
         {
             "cases": request_cases(card_id)
             + [cross_origin_case(card_id), chunked_case(card_id)],
-            "table": "comments",
-            "rows": lambda db: read_comments(db, card_id),
+            "tables": {"comments": lambda db: read_comments(db, card_id)},
         },
         {
-            "cases": move_cases(card_id, other_card, list_id),
-            "table": "cards",
-            "rows": read_cards,
+            "cases": move_cases(card_id, other_card, doing),
+            "tables": {"cards": read_cards},
+        },
+        {
+            "cases": create_cases(board_id, todo),
+            "tables": {
+                "created_cards": read_created_cards,
+                "card_labels": read_card_labels,
+            },
         },
     ]
 
@@ -531,29 +724,33 @@ def run(
     rust_db: Path,
     card_id: str,
     other_card: str,
-    list_id: str,
+    doing: str,
+    board_id: str,
+    todo: str,
     timeout: float = DEFAULT_TIMEOUT,
     stream=sys.stdout,
 ) -> int:
-    """Compare every case, then the rows each group left in both clones."""
+    """Compare every case, then the tables each group left in both clones."""
     failed = 0
     reports = 0
-    for group in endpoint_groups(card_id, other_card, list_id):
-        rows = group["rows"]
+    for group in endpoint_groups(card_id, other_card, doing, board_id, todo):
+        tables = group["tables"]
 
-        def state(rows=rows) -> tuple:
-            return rows(python_db), rows(rust_db)
+        def state(tables=tables) -> tuple[dict, dict]:
+            return (
+                {name: read(python_db) for name, read in tables.items()},
+                {name: read(rust_db) for name, read in tables.items()},
+            )
 
         failed += check_cases(
-            group["cases"], python_url, rust_url, timeout, stream,
-            state=state, table=group["table"],
+            group["cases"], python_url, rust_url, timeout, stream, state=state
         )
-        failed += _report(
-            f"{group['table']}_rows",
-            diff_state(group["table"], *state()),
-            stream,
-        )
-        reports += len(group["cases"]) + 1
+        python, rust = state()
+        for name in tables:
+            failed += _report(
+                f"{name}_rows", diff_state(name, python[name], rust[name]), stream
+            )
+        reports += len(group["cases"]) + len(tables)
 
     print(f"write_parity: {reports - failed} OK, {failed} DIFF", file=stream)
     return 1 if failed else 0
@@ -562,9 +759,9 @@ def run(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Compare POST /api/kanban/comments and POST /api/kanban/move on the "
-            "Python handler and belphegord: HTTP answer plus the rows actually "
-            "written."
+            "Compare POST /api/kanban/comments, POST /api/kanban/move and "
+            "POST /api/kanban/cards on the Python handler and belphegord: HTTP "
+            "answer plus the rows actually written."
         )
     )
     parser.add_argument(
@@ -592,9 +789,10 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="belphegor-write-parity-") as tmp_name:
         tmp = Path(tmp_name)
         fixture = capture_goldens.build_fixture(tmp / "fixture")
+        board_id = fixture["board_id"]
         card_id, other_card = fixture["card_ids"][:2]
-        columns = fixture["board"].board_snapshot(fixture["board_id"])["columns"]
-        doing = next(column["id"] for column in columns if column["name"] == "Doing")
+        columns = fixture["board"].board_snapshot(board_id)["columns"]
+        lists = {column["name"]: column["id"] for column in columns}
         fixture["board"].close()
         source = tmp / "fixture" / "board.sqlite3"
         python_db = tmp / "python" / "board.sqlite3"
@@ -612,7 +810,9 @@ def main(argv: list[str] | None = None) -> int:
                     rust_db,
                     card_id,
                     other_card,
-                    doing,
+                    lists["Doing"],
+                    board_id,
+                    lists["To-Do"],
                 )
         except SetupError as exc:
             print(f"write_parity: {exc}", file=sys.stderr)

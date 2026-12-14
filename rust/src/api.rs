@@ -1,5 +1,5 @@
 //! JSON shapes and handlers for the board API: four read-only routes plus the
-//! first write (`POST /api/kanban/comments`).
+//! writes (`POST /api/kanban/cards`, `/comments`, `/move`).
 //!
 //! Shapes and key order mirror `belphegor/web/server.py:503-623` and
 //! `providers/sqlite.py::board_snapshot` / `card_detail`.
@@ -177,6 +177,14 @@ pub struct CardDetail {
     pub workspace: Option<()>,
 }
 
+/// The `{"ok": true, "card": <detail card>}` envelope for card creation
+/// (`server.py:1305-1311`).
+#[derive(Serialize)]
+pub struct CreateCardResponse {
+    pub ok: bool,
+    pub card: DetailCard,
+}
+
 /// The `{"ok": true}` payload every native-board write returns (`server.py:1315`).
 #[derive(Serialize)]
 pub struct OkResponse {
@@ -315,6 +323,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/boards", get(boards))
         .route("/api/kanban/board", get(board))
         .route("/api/kanban/card", get(card))
+        .route("/api/kanban/cards", any(create_card))
         .route("/api/kanban/comments", any(comments))
         .route("/api/kanban/move", any(move_card))
         .fallback(crate::routes::fallback)
@@ -379,6 +388,102 @@ async fn card(
     })
     .await?;
     Ok(JsonBody(StatusCode::OK, detail))
+}
+
+/// `POST /api/kanban/cards` (`server.py:1133-1148`): `kanban.create_card`
+/// (`kanban.py:508-545`) -> the provider's `create_card` + `add_label`
+/// (`sqlite.py:2203-2249`, `1246-1291`).
+///
+/// Python also enqueues a run when the card carries the trigger label
+/// (`kanban.py:534-535`); the job queue stays in the Python runner (Phase 3), so
+/// this route only writes the card and its labels.
+async fn create_card(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let board_id = py_text(data.get("board_id"));
+    let list_id = py_text(data.get("list_id"));
+    let title = py_text(data.get("title"));
+    if board_id.is_empty() || list_id.is_empty() || title.is_empty() {
+        return ApiError::bad_request("board_id, list_id and title are required").into_response();
+    }
+    let labels = match data.get("labels") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => normalize_labels(items),
+        Some(_) => return ApiError::bad_request("labels must be a list").into_response(),
+    };
+    // `str(data.get("description") or "")` is not stripped (`server.py:1146`).
+    let description = py_str(data.get("description"));
+    let attachments_dir = state.config.attachments_dir.clone();
+    let created = with_write_db(state.config.db_path.clone(), move |conn| {
+        db::create_card(
+            conn,
+            &board_id,
+            &list_id,
+            &title,
+            &description,
+            &labels,
+            &attachments_dir,
+        )
+    })
+    .await;
+    match created {
+        Ok(card) => JsonBody(StatusCode::OK, CreateCardResponse { ok: true, card }).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// `_normalize_labels` (`kanban.py:491-505`): each entry becomes a
+/// `(title, color)` pair — dicts read `title`/`name` + `color`, arrays read
+/// `[title, color]`, anything else is its own title — and a blank title is
+/// dropped. Entries are not validated further: label creation is the provider's.
+fn normalize_labels(labels: &[Value]) -> Vec<(String, String)> {
+    const DEFAULT_COLOR: &str = "4f7cff";
+    let mut out = Vec::new();
+    for raw in labels {
+        let (title, color) = match raw {
+            Value::Object(map) => {
+                // `str(raw.get("title") or raw.get("name") or "")`: Python's `or`
+                // skips falsy values, so `{"title": 0, "name": "x"}` names "x".
+                let title = match (map.get("title"), map.get("name")) {
+                    (Some(value), _) if !py_falsy(value) => py_repr(value),
+                    (_, Some(value)) if !py_falsy(value) => py_repr(value),
+                    _ => String::new(),
+                };
+                let color = match map.get("color") {
+                    Some(value) if !py_falsy(value) => py_repr(value),
+                    _ => DEFAULT_COLOR.to_string(),
+                };
+                (title, color)
+            }
+            Value::Array(items) if !items.is_empty() => {
+                let title = py_str(Some(&items[0]));
+                // `str(raw[1] if len(raw) > 1 else "4f7cff")` has no `or`, so an
+                // explicit `null` color is Python's "None".
+                let color = match items.get(1) {
+                    Some(value) => py_repr(value),
+                    None => DEFAULT_COLOR.to_string(),
+                };
+                (title, color)
+            }
+            other => (py_str(Some(other)), DEFAULT_COLOR.to_string()),
+        };
+        let title = title.trim().to_string();
+        if !title.is_empty() {
+            out.push((title, color));
+        }
+    }
+    out
 }
 
 /// `POST /api/kanban/comments` (`server.py:1229-1240`), the first Phase-2 write.
@@ -623,27 +728,48 @@ fn python_position(text: &str, line: usize, column: usize, at_end: bool) -> (usi
 /// first, then `str()`, so numbers and `true` arrive as text and every falsy value
 /// (missing, `null`, `false`, `0`, `""`, `[]`, `{}`) as `""`.
 fn py_text(value: Option<&Value>) -> String {
-    let Some(value) = value else {
-        return String::new();
-    };
-    let text = match value {
-        Value::Null | Value::Bool(false) => return String::new(),
+    py_str(value).trim().to_string()
+}
+
+/// `str(value or "")` without the strip, for fields Python keeps verbatim
+/// (`description`, `server.py:1146`).
+fn py_str(value: Option<&Value>) -> String {
+    match value {
+        None => String::new(),
+        Some(value) if py_falsy(value) => String::new(),
+        Some(value) => py_repr(value),
+    }
+}
+
+/// Python truthiness for a JSON value: `null`, `false`, `0`, `""`, `[]` and `{}`.
+fn py_falsy(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::Bool(true) => false,
+        Value::Number(number) => number.as_f64() == Some(0.0),
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(map) => map.is_empty(),
+    }
+}
+
+/// `str(value)` for a JSON value, without the `or ""` truthiness gate.
+fn py_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".to_string(),
         Value::Bool(true) => "True".to_string(),
-        Value::Number(number) if number.as_f64() == Some(0.0) => return String::new(),
+        Value::Bool(false) => "False".to_string(),
         // shortcut: `str()` on a Python number is not what serde prints — an f64
         // reads `1e-7` here where Python stores `1e-07`, and a JSON integer too
         // large for `i64`/`u64` falls back to f64 and loses digits. Upgrade if a
         // client sends non-string numbers for these fields at those extremes.
         Value::Number(number) => number.to_string(),
         Value::String(text) => text.clone(),
-        Value::Array(items) if items.is_empty() => return String::new(),
-        Value::Object(map) if map.is_empty() => return String::new(),
         // shortcut: Python `repr` spells containers (`[1, 2]`, `{'a': 1}`); JSON
         // separators already match, only nested quotes differ. Upgrading is worth
-        // it only if a golden corpus sends containers for these text fields.
+        // it only if a golden corpus sends containers for these fields.
         other => python_separators(&other.to_string()),
-    };
-    text.trim().to_string()
+    }
 }
 
 /// `_cross_origin_write` (`server.py:382-406`): reject a write whose `Origin`
@@ -836,6 +962,48 @@ mod tests {
         );
         assert_eq!(query_value("x=1", "board_id"), None);
         assert_eq!(query_value("board_id=a+b", "board_id"), Some("a b".into()));
+    }
+
+    /// `_normalize_labels` (`kanban.py:491-505`): dicts, pairs and plain titles,
+    /// Python's `or`-truthiness for the name fallback, and blank titles dropped.
+    #[test]
+    fn labels_normalize_like_kanban_normalize_labels() {
+        let labels: Vec<Value> = serde_json::from_str(
+            r#"[
+                "  ai  ",
+                "",
+                "   ",
+                {"title": " bug ", "color": "ff0000"},
+                {"name": "from-name"},
+                {"title": "", "name": "fallback"},
+                {"title": 0, "name": "after-zero"},
+                {"color": "only-color"},
+                ["pair", "00ff00"],
+                ["one"],
+                [null, null],
+                [],
+                {"title": 7},
+                {"title": true}
+            ]"#,
+        )
+        .unwrap();
+        let pairs = super::normalize_labels(&labels);
+        let expected: Vec<(&str, &str)> = vec![
+            ("ai", "4f7cff"),
+            ("bug", "ff0000"),
+            ("from-name", "4f7cff"),
+            ("fallback", "4f7cff"),
+            ("after-zero", "4f7cff"),
+            ("pair", "00ff00"),
+            ("one", "4f7cff"),
+            ("7", "4f7cff"),
+            ("True", "4f7cff"),
+        ];
+        let actual: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(title, color)| (title.as_str(), color.as_str()))
+            .collect();
+        assert_eq!(actual, expected);
     }
 
     /// Expected strings are verbatim `json.loads` output for the same body.

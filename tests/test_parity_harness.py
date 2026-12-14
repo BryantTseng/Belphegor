@@ -441,6 +441,8 @@ class TestWriteParityCases(unittest.TestCase):
 
 WRITE_CARD2 = "1700000000000000007"
 DOING_LIST = "1700000000000000003"
+BOARD_ID = "1700000000000000001"
+TODO_LIST = "1700000000000000002"
 
 
 class TestWriteMoveCases(unittest.TestCase):
@@ -486,6 +488,138 @@ class TestWriteMoveCases(unittest.TestCase):
         # Only the cross-origin probe is a no-write assertion.
         others = write_parity.move_cases(WRITE_CARD, WRITE_CARD2, DOING_LIST)[:-1]
         self.assertFalse(any(item.get("no_write") for item in others))
+
+
+class TestWriteCreateCases(unittest.TestCase):
+    def test_cases_are_the_seven_create_requests(self):
+        cases = write_parity.create_cases(BOARD_ID, TODO_LIST)
+        self.assertEqual(
+            [case["name"] for case in cases],
+            [
+                "valid_create",
+                "minimal_create",
+                "missing_title",
+                "labels_not_a_list",
+                "unknown_list",
+                "unknown_label",
+                "create_cross_origin",
+            ],
+        )
+        self.assertEqual({case["path"] for case in cases}, {"/api/kanban/cards"})
+        self.assertEqual(
+            [case["expect"] for case in cases], [200, 200, 400, 400, 400, 200, 403]
+        )
+        self.assertEqual(
+            json.loads(cases[0]["body"]),
+            {
+                "board_id": BOARD_ID,
+                "list_id": TODO_LIST,
+                "title": "Labeled card",
+                "description": "hello **parity**",
+                "labels": [{"title": "bug", "color": "ff0000"}],
+            },
+        )
+        # Only the required fields: no description, no labels.
+        self.assertEqual(
+            json.loads(cases[1]["body"]),
+            {"board_id": BOARD_ID, "list_id": TODO_LIST, "title": "Minimal card"},
+        )
+        self.assertNotIn("title", json.loads(cases[2]["body"]))
+        self.assertEqual(cases[2]["error"], write_parity.TITLE_ERROR)
+        self.assertEqual(json.loads(cases[3]["body"])["labels"], "bug")
+        self.assertEqual(
+            json.loads(cases[4]["body"])["list_id"], write_parity.UNKNOWN_LIST
+        )
+        self.assertEqual(cases[4]["error"], write_parity.UNKNOWN_LIST_ERROR)
+        self.assertEqual(
+            json.loads(cases[5]["body"])["labels"], [write_parity.UNKNOWN_LABEL]
+        )
+
+    def test_only_real_creates_mask_generated_ids(self):
+        cases = write_parity.create_cases(BOARD_ID, TODO_LIST)
+        self.assertEqual(
+            [case["name"] for case in cases if case.get("mask")],
+            ["valid_create", "minimal_create", "unknown_label"],
+        )
+        self.assertFalse(any(case.get("no_write") for case in cases[:-1]))
+
+    def test_create_cross_origin_is_a_rejected_write(self):
+        case = write_parity.create_cases(BOARD_ID, TODO_LIST)[-1]
+        self.assertEqual(case["origin"], "http://evil.example")
+        self.assertEqual(case["expect"], 403)
+        self.assertTrue(case["no_write"])
+        self.assertEqual(json.loads(case["body"])["title"], "Cross origin")
+
+
+class TestWriteCreateMasking(unittest.TestCase):
+    def _body(self, card_id="1797216681467680619", label_id="1700000000000000009"):
+        return {
+            "ok": True,
+            "card": {
+                "id": card_id,
+                "title": "Labeled card",
+                "description": "hello **parity**",
+                "comment_count": 0,
+                "list_id": TODO_LIST,
+                "list_name": "To-Do",
+                "position": 65536.0,
+                "index": card_id[-4:],
+                "done": False,
+                "has_session": False,
+                "session_id": None,
+                "labels": [{"id": label_id, "title": "bug", "color": "ff0000"}],
+                "body_html": "<p>hello <strong>parity</strong></p>",
+                "comments": [],
+                "checklists": [],
+                "attachments": [],
+                "blocked_by": [],
+                "blocks": [],
+                "active": None,
+                "last_run_status": None,
+            },
+        }
+
+    def test_only_ids_are_masked(self):
+        body = write_parity.mask_created_card(check_parity.normalize(self._body()))
+        card = body["card"]
+        self.assertEqual(card["id"], check_parity.ID_MASK)
+        self.assertEqual(card["index"], check_parity.ID_MASK)
+        self.assertEqual(card["labels"][0]["id"], check_parity.ID_MASK)
+        # Everything a create must get right stays exact.
+        self.assertEqual(card["title"], "Labeled card")
+        self.assertEqual(card["description"], "hello **parity**")
+        self.assertEqual(card["list_id"], TODO_LIST)
+        self.assertEqual(card["list_name"], "To-Do")
+        self.assertEqual(card["position"], 65536.0)
+        self.assertEqual(card["body_html"], "<p>hello <strong>parity</strong></p>")
+        self.assertEqual(card["comment_count"], 0)
+        self.assertEqual(card["labels"][0]["title"], "bug")
+        self.assertEqual(card["labels"][0]["color"], "ff0000")
+
+    def test_generated_ids_are_not_a_diff(self):
+        left = write_parity.mask_created_card(check_parity.normalize(self._body()))
+        right = write_parity.mask_created_card(
+            check_parity.normalize(
+                self._body(
+                    card_id="1797216681470407156",
+                    label_id="1797216681476605518",
+                )
+            )
+        )
+        self.assertEqual(check_parity.compare(left, right), [])
+
+    def test_a_changed_field_is_still_a_diff(self):
+        left = write_parity.mask_created_card(check_parity.normalize(self._body()))
+        mutated = self._body()
+        mutated["card"]["body_html"] = "<p>different</p>"
+        right = write_parity.mask_created_card(check_parity.normalize(mutated))
+        diffs = check_parity.compare(left, right)
+        self.assertTrue(any("body_html" in line for line in diffs), diffs)
+
+    def test_non_card_bodies_are_untouched(self):
+        error = {"error": "labels must be a list"}
+        self.assertEqual(write_parity.mask_created_card(error), error)
+        self.assertIsNone(write_parity.mask_created_card(None))
 
 
 class TestWriteParityRows(unittest.TestCase):
@@ -595,6 +729,101 @@ class TestWriteParityCardRows(unittest.TestCase):
         )
 
 
+class TestWriteCreateRows(unittest.TestCase):
+    def _card(self, **overrides) -> dict:
+        row = {
+            "id": "1797216681467680619",
+            "board_id": BOARD_ID,
+            "list_id": TODO_LIST,
+            "title": "Labeled card",
+            "description": "hello **parity**",
+            "position": 65536.0,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+        row.update(overrides)
+        return row
+
+    def _label(self, **overrides) -> dict:
+        row = {
+            "card_id": "1797216681467680619",
+            "label_id": "1700000000000000009",
+            "created_at": "2026-01-01T00:00:00Z",
+            "card_title": "Labeled card",
+            "label_title": "bug",
+        }
+        row.update(overrides)
+        return row
+
+    def test_normalize_created_card_row_masks_id_and_timestamps(self):
+        masked = write_parity.normalize_created_card_row(self._card())
+        self.assertEqual(set(masked), set(write_parity.CARD_COLUMNS))
+        self.assertEqual(masked["id"], check_parity.ID_MASK)
+        self.assertEqual(masked["created_at"], check_parity.TIMESTAMP_MASK)
+        self.assertEqual(masked["updated_at"], check_parity.TIMESTAMP_MASK)
+        self.assertEqual(masked["title"], "Labeled card")
+        self.assertEqual(masked["position"], 65536.0)
+
+    def test_new_ids_and_timestamps_are_not_a_diff(self):
+        left = {
+            "created_cards": (1, [write_parity.normalize_created_card_row(self._card())])
+        }
+        right = {
+            "created_cards": (
+                1,
+                [
+                    write_parity.normalize_created_card_row(
+                        self._card(
+                            id="1797216681470407156",
+                            created_at="2026-02-02T03:04:05Z",
+                            updated_at="2026-02-02T03:04:05Z",
+                        )
+                    )
+                ],
+            )
+        }
+        self.assertEqual(write_parity.diff_tables(left, right), [])
+
+    def test_a_changed_card_row_is_a_diff(self):
+        left = {
+            "created_cards": (1, [write_parity.normalize_created_card_row(self._card())])
+        }
+        for changed in (
+            self._card(title="Renamed"),
+            self._card(list_id=DOING_LIST),
+            self._card(position=65537.0),
+            self._card(description="other"),
+        ):
+            with self.subTest(changed=changed):
+                right = {
+                    "created_cards": (1, [write_parity.normalize_created_card_row(changed)])
+                }
+                self.assertTrue(write_parity.diff_tables(left, right))
+        self.assertTrue(
+            any(
+                "created_cards row count" in line
+                for line in write_parity.diff_tables(left, {"created_cards": (2, [])})
+            )
+        )
+
+    def test_card_label_rows_keep_the_joined_titles(self):
+        masked = write_parity.normalize_card_label_row(self._label())
+        self.assertEqual(masked["card_id"], check_parity.ID_MASK)
+        self.assertEqual(masked["label_id"], check_parity.ID_MASK)
+        self.assertEqual(masked["created_at"], check_parity.TIMESTAMP_MASK)
+        self.assertEqual(masked["card_title"], "Labeled card")
+        self.assertEqual(masked["label_title"], "bug")
+        # A different card/label pair is a real diff, not masked away.
+        left = {"card_labels": (1, [masked])}
+        right = {
+            "card_labels": (
+                1,
+                [write_parity.normalize_card_label_row(self._label(label_title="ai"))],
+            )
+        }
+        self.assertTrue(write_parity.diff_tables(left, right))
+
+
 class _WriteStub(http.server.BaseHTTPRequestHandler):
     """Answer each POST from a ``(Origin, raw body)`` → ``(status, body)`` table."""
 
@@ -701,7 +930,10 @@ class TestWriteParityStoredRows(unittest.TestCase):
         def state():
             # Second call (after the case): rust wrote one card row.
             state_calls.append(1)
-            return (3, []), (3 if len(state_calls) < 2 else 4, [])
+            return (
+                {"cards": (3, [])},
+                {"cards": (3 if len(state_calls) < 2 else 4, [])},
+            )
 
         output = io.StringIO()
         failed = write_parity.check_cases(
@@ -710,7 +942,6 @@ class TestWriteParityStoredRows(unittest.TestCase):
             self._serve(responses),
             stream=output,
             state=state,
-            table="cards",
         )
         self.assertEqual(failed, 1, output.getvalue())
         self.assertIn("rust wrote on a 403", output.getvalue())
@@ -719,7 +950,10 @@ class TestWriteParityStoredRows(unittest.TestCase):
     def test_same_rows_after_every_case_are_ok(self):
         case = write_parity.request_cases(WRITE_CARD)[0]
         responses = {("", case["body"]): (200, b'{"ok": true, "result": true}')}
-        state = lambda: ((3, [{"id": WRITE_CARD}]), (3, [{"id": WRITE_CARD}]))
+        state = lambda: (
+            {"cards": (3, [{"id": WRITE_CARD}])},
+            {"cards": (3, [{"id": WRITE_CARD}])},
+        )
         output = io.StringIO()
         failed = write_parity.check_cases(
             [case],
@@ -727,10 +961,27 @@ class TestWriteParityStoredRows(unittest.TestCase):
             self._serve(responses),
             stream=output,
             state=state,
-            table="cards",
         )
         self.assertEqual(failed, 0, output.getvalue())
         self.assertIn("OK valid_comment", output.getvalue())
+
+    def test_every_tracked_table_is_diffed(self):
+        case = write_parity.request_cases(WRITE_CARD)[0]
+        responses = {("", case["body"]): (200, b'{"ok": true, "result": true}')}
+        state = lambda: (
+            {"cards": (3, []), "card_labels": (1, [{"card_title": "Card"}])},
+            {"cards": (3, []), "card_labels": (2, [])},
+        )
+        output = io.StringIO()
+        failed = write_parity.check_cases(
+            [case],
+            self._serve(responses),
+            self._serve(responses),
+            stream=output,
+            state=state,
+        )
+        self.assertEqual(failed, 1, output.getvalue())
+        self.assertIn("card_labels row count: 1 != 2", output.getvalue())
 
 
 class TestWriteParityPythonSide(unittest.TestCase):
@@ -740,9 +991,11 @@ class TestWriteParityPythonSide(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fixture = capture_goldens.build_fixture(root / "fixture")
+            board_id = fixture["board_id"]
             card_id, other_card = fixture["card_ids"][:2]
-            columns = fixture["board"].board_snapshot(fixture["board_id"])["columns"]
-            doing = next(column["id"] for column in columns if column["name"] == "Doing")
+            columns = fixture["board"].board_snapshot(board_id)["columns"]
+            lists = {column["name"]: column["id"] for column in columns}
+            doing, todo = lists["Doing"], lists["To-Do"]
             fixture["board"].close()
             python_db = root / "python" / "board.sqlite3"
             write_parity.clone_db(root / "fixture" / "board.sqlite3", python_db)
@@ -754,6 +1007,7 @@ class TestWriteParityPythonSide(unittest.TestCase):
                     write_parity.chunked_case(card_id),
                 ]
                 cases += write_parity.move_cases(card_id, other_card, doing)
+                cases += write_parity.create_cases(board_id, todo)
                 for case in cases:
                     with self.subTest(case=case["name"]):
                         response = write_parity.send_request(server.base_url, case)
@@ -763,8 +1017,28 @@ class TestWriteParityPythonSide(unittest.TestCase):
                             self.assertIs(response["body"]["result"], True)
                         if case["name"] == "move_unknown_card":
                             self.assertIs(response["body"]["result"], False)
+                        if case["name"] == "valid_create":
+                            card = response["body"]["card"]
+                            self.assertEqual(card["id"], check_parity.ID_MASK)
+                            self.assertEqual(
+                                card["body_html"], "<p>hello <strong>parity</strong></p>"
+                            )
+                            self.assertEqual(card["labels"][0]["title"], "bug")
+                            self.assertEqual(card["position"], 65536.0)
+                        if case["name"] == "minimal_create":
+                            self.assertEqual(response["body"]["card"]["description"], "")
+                            self.assertEqual(response["body"]["card"]["labels"], [])
+                        if case["name"] == "unknown_label":
+                            # Python reads labels as titles: the id becomes one.
+                            labels = response["body"]["card"]["labels"]
+                            self.assertEqual(
+                                [(label["title"], label["color"]) for label in labels],
+                                [(write_parity.UNKNOWN_LABEL, "4f7cff")],
+                            )
             total, rows = write_parity.read_comments(python_db, card_id)
             cards_total, cards = write_parity.read_cards(python_db)
+            created_total, created = write_parity.read_created_cards(python_db)
+            label_total, card_labels = write_parity.read_card_labels(python_db)
         self.assertEqual(total, 3)  # two fixture comments plus the "hello" one
         self.assertEqual([row["body_text"] for row in rows], [
             "a human note",
@@ -772,12 +1046,44 @@ class TestWriteParityPythonSide(unittest.TestCase):
             "hello",
         ])
         self.assertEqual(rows[-1]["author_kind"], "human")
-        self.assertEqual(cards_total, 3)  # moves never add or drop a card
+        self.assertEqual(cards_total, 6)  # three fixture cards plus three creates
         moved = {row["id"]: (row["list_id"], row["position"]) for row in cards}
         self.assertEqual(moved[card_id], (doing, 1.5))
         # No position: Python's 65536 default, and the cross-origin 7.0 never land.
         self.assertEqual(moved[other_card], (doing, 65536.0))
         self.assertEqual(moved[fixture["card_ids"][2]], (doing, 65536.0))
+        self.assertEqual(created_total, cards_total)
+        created_by_title = {row["title"]: row for row in created}
+        self.assertEqual(
+            set(created_by_title) - {"First card", "Second card", "Third card"},
+            {"Labeled card", "Minimal card", "Unknown label"},
+        )
+        # Appended to the To-Do list the moves emptied, one position apart.
+        self.assertEqual(
+            [
+                created_by_title[title]["position"]
+                for title in ("Labeled card", "Minimal card", "Unknown label")
+            ],
+            [65536.0, 65537.0, 65538.0],
+        )
+        for title in ("Labeled card", "Minimal card", "Unknown label"):
+            self.assertEqual(created_by_title[title]["list_id"], todo)
+            self.assertEqual(created_by_title[title]["id"], check_parity.ID_MASK)
+            self.assertEqual(
+                created_by_title[title]["created_at"], check_parity.TIMESTAMP_MASK
+            )
+        self.assertEqual(label_total, 3)  # the fixture's "bug" plus two creates
+        self.assertEqual(
+            [(row["card_title"], row["label_title"]) for row in card_labels],
+            [
+                ("First card", "bug"),
+                ("Labeled card", "bug"),
+                ("Unknown label", write_parity.UNKNOWN_LABEL),
+            ],
+        )
+        for row in card_labels:
+            self.assertEqual(row["card_id"], check_parity.ID_MASK)
+            self.assertEqual(row["label_id"], check_parity.ID_MASK)
 
 
 class TestWriteParitySetup(unittest.TestCase):
@@ -801,7 +1107,7 @@ class TestWriteParitySetup(unittest.TestCase):
     "set BELPHEGOR_RUST_PARITY=1 to build belphegord and compare the write path",
 )
 class TestWriteParityRust(unittest.TestCase):
-    def test_rust_writes_the_same_comments_and_moves(self):
+    def test_rust_writes_the_same_comments_moves_and_creates(self):
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools" / "parity" / "write_parity.py")],
             cwd=ROOT,
@@ -811,6 +1117,8 @@ class TestWriteParityRust(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OK comments_rows", result.stdout)
         self.assertIn("OK cards_rows", result.stdout)
+        self.assertIn("OK created_cards_rows", result.stdout)
+        self.assertIn("OK card_labels_rows", result.stdout)
 
 
 def _golden_payloads() -> dict[str, bytes]:

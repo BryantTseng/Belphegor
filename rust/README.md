@@ -1,7 +1,7 @@
 # belphegord — Phase 1a/2a board API (Rust skeleton)
 
-Read endpoints plus the writes ported so far (`POST /api/kanban/comments`,
-`POST /api/kanban/move`). **Python is still the default backend**: nothing in
+Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
+`POST /api/kanban/comments`, `POST /api/kanban/move`). **Python is still the default backend**: nothing in
 `bridge.py`, `install.sh`, the systemd unit, or the frontend calls this binary.
 
 ## Works now
@@ -27,6 +27,17 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/comments`,
   non-negative JSON number, so a negative number, string, bool or container is the same
   `400 {"error": "position must be a finite non-negative number"}` (the serde-rejected `Infinity`
   literal is the malformed-JSON case in the divergences below). Same `403`/`404`/`400` gates.
+- `POST /api/kanban/cards` → `200 {"ok": true, "card": <detail card>}` (`server.py:1133-1148`,
+  `kanban.py:508-545`, `sqlite.py:2203-2249` + `add_label` `1246-1291`): the response card is the
+  re-read detail card (the `GET /api/kanban/card` shape, `active`/`last_run_status` `null`), so
+  labels are already visible. `board_id`/`list_id`/`title` are stripped and required, `labels` must
+  be a list or `null`, `description` is stored verbatim (`str(... or "")`, no strip) and a title is
+  capped nowhere. One `BEGIN IMMEDIATE` writes the `cards` row (19-digit id, `…Z` seconds
+  timestamps, `MAX(position)+1` in the list or `65536` for an empty one) plus one `card_labels` row
+  per label, reusing a board label that matches case-insensitively or creating it at
+  `MAX(position)+65536` with `4f7cff` as the default color. An unknown list and a list on another
+  board are the one `400 {"error": "list does not belong to the requested board"}`. Same `403`/`404`
+  gates and `0600` handoff as the other writes.
 - Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0`; `GET /static/<path>` and the four root icon aliases
   serve the console assets with Python's content-type map and `Cache-Control: no-cache`; traversal,
@@ -46,7 +57,7 @@ Read endpoints plus the writes ported so far (`POST /api/kanban/comments`,
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 18 unit + 28 HTTP contract tests (46)
+cargo test                               # 19 unit + 32 HTTP contract tests (51)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -88,10 +99,11 @@ git index changes. Set `BELPHEGOR_VERSION_BUILD=off` (or `0`/`false`/`no`) at bu
 bare base; set it at runtime to serve the bare base even from a metadata-bearing binary.
 
 ## Not implemented
-All writes except `POST /api/kanban/comments` and `POST /api/kanban/move`, runner/jobs/liveness, SSE,
+All writes except `POST /api/kanban/cards`, `POST /api/kanban/comments` and
+`POST /api/kanban/move`, runner/jobs/liveness, SSE,
 reports, audit, approvals,
 workspace/git inspection. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
-tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the comment and move
+tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, comment and move
 routes open read-write.
 
 ## Known divergence (parity gaps to close before shadow mode)
@@ -103,9 +115,9 @@ routes open read-write.
   `server.py:1314-1322`). The ported non-API routes (`/`, `/ui`, `/board*`, `/static/*`, the icon
   aliases and the seven console pages) return that bare `404` for every non-GET method and `404` for
   `POST` (the webhook is not ported). The four read JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
-  body and other methods `405`; aligning those is deferred until the webhook lives here. The
-  comments route is method-gated by hand (`POST` only, bare `404` otherwise), so it can never answer
-  `405`.
+  body and other methods `405`; aligning those is deferred until the webhook lives here. The write
+  routes (`cards`, `comments`, `move`) are method-gated by hand (`POST` only, bare `404` otherwise),
+  so they can never answer `405`.
 - **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's
   common messages — `expecting value`, `key must be a string`, `trailing characters`,
   a missing `:`/`,`, and the empty-input cases — into Python's
@@ -135,6 +147,14 @@ routes open read-write.
   hits this.
 - **Float formatting:** Rust's `serde_json` writes `1e16`, `json.dumps` writes `1e+16`, so a
   large/exponential `position` differs byte-wise.
+- **Create side effects:** Python's `kanban.create_card` (`kanban.py:525-535`) invalidates the
+  snapshot cache and enqueues a run when the created card carries the trigger label, so its
+  `active` reads `"queued"`. The job queue and cache live in the Python runner (Phase 3), so a card
+  created here starts no run and the response's `active` stays `null`.
+- **Label attach atomicity:** Python attaches each label in its own `_write` and logs a failed one
+  (`kanban.py:519-523`), keeping the card and the labels already attached. This port attaches them
+  in the create transaction, so a label write error rolls the whole card back (a `500`) instead of
+  leaving a partially labeled card.
 - **Comment write side effects:** Python's `kanban.comment` (`kanban.py:936-937`) also enqueues a
   follow-up run and invalidates the snapshot cache; the job queue stays in the Python runner
   (Phase 3), so a comment written here posts no run.
