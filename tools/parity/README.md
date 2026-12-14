@@ -110,7 +110,7 @@ failed to connect (base never answering is an ordinary exit 1). `--goldens DIR`
 swaps the corpus; `--timeout SECONDS` bounds each request and must be > 0.
 
 ## Write parity
-`tools/parity/write_parity.py` proves a write endpoint behaves identically on
+`tools/parity/write_parity.py` proves write endpoints behave identically on
 both backends: HTTP answer **and** stored rows.
 `python3 tools/parity/write_parity.py` (or `--no-build` to reuse
 `rust/target/debug/belphegord`; `--verbose` streams the server's output).
@@ -121,7 +121,13 @@ handler runs in-process over the Python copy (same runtime globals as
 `capture_goldens`), and `belphegord` starts over the Rust copy on a free port
 with the `check_rust.server_env` whitelist (`PATH`, scrubbed `HOME`,
 `BELPHEGOR_BOARD_DB`, missing `BELPHEGOR_CONFIG_FILE`).
-Cases, sent identically to both with `Content-Type: application/json`:
+One runner serves every endpoint group: each case is sent identically to both
+with `Content-Type: application/json`, the status and normalized JSON body are
+diffed (reusing `check_parity.normalize`/`compare`), and the rows that group
+stores are diffed after **every** case. The Python status must also match the
+tables below — agreeing on a wrong status is not parity.
+
+### Comments (`POST /api/kanban/comments`)
 
 | case | body | Python status |
 |------|------|---------------|
@@ -132,25 +138,46 @@ Cases, sent identically to both with `Content-Type: application/json`:
 | `cross_origin` | the valid comment with `Origin: http://evil.example` | 403 |
 | `chunked_body` | the valid comment, chunked over a raw socket, no `Content-Length` | 400 |
 
-Per case it prints `OK <case>` or `DIFF <case>` plus the status/body diff
-(reusing `check_parity.normalize`/`compare`), and the Python status must also
-match the table above — agreeing on a wrong status is not parity. After the
-request cases it prints `comments_rows`: the whole-table comment count and the card's
-`comments` rows (`seq`, `card_id`, bodies, author kind/username compared exactly;
-`id` masked as `<id>`, timestamps as `<timestamp>`) from both DBs. The last two
-cases are no-write probes: the cross-origin one must answer 403 and add zero rows
-to either table, and the chunked one must answer 400
+After the group it prints `comments_rows`: the whole-table comment count and the
+card's `comments` rows (`seq`, `card_id`, bodies, author kind/username compared
+exactly; `id` masked as `<id>`, timestamps as `<timestamp>`) from both DBs. The
+last two cases are no-write probes: the cross-origin one must answer 403 and add
+zero rows to either table, and the chunked one must answer 400
 `card_id and text are required` and add zero rows. Python reads only its declared
 `Content-Length` (`server.py:419`), so an undeclared chunked body is an empty
 body (`{}`) there; the Rust route must reject it the same way instead of reading
 the stream.
+
+### Moves (`POST /api/kanban/move`)
+
+| case | body | Python status |
+|------|------|---------------|
+| `valid_move` | `{"card_id": <fixture card>, "list_id": <Doing list>, "position": 1.5}` | 200 |
+| `default_position_move` | `{"card_id": <second card>, "list_id": <Doing list>}` (no `position`) | 200 |
+| `negative_position` | `position: -1` | 400 |
+| `non_numeric_position` | `position: "abc"` | 400 |
+| `move_unknown_card` | `{"card_id": "1700000000000000999", "list_id": <Doing list>, "position": 1.0}` | 200 |
+| `move_cross_origin` | a valid move with `Origin: http://evil.example` | 403 |
+
+After every case it diffs the whole `cards` table — count and every row, ordered
+by id — with `id`, `board_id`, `list_id`, `title`, `description`, `position` and
+`created_at` compared exactly and only `updated_at` masked as `<timestamp>`; a
+move that renames a card or adds/drops a row is a DIFF, not just a wrong answer.
+A move without `position` must land on the provider default `65536`. The last
+case is a no-write probe (its `position: 7.0` must never reach the table), and
+the unknown card must reproduce Python's contract: `200 {"ok": true, "result":
+false}` — a card or list that does not resolve is **not** a 4xx on this route.
+The group ends with `cards_rows`, the same table comparison printed once.
+The two bad positions answer 400 `position must be a finite non-negative
+number`, and `bool`/numeric strings are rejected like any other non-number.
+
 Exit codes: 0 clean, 1 any diff, 2 setup failure (no cargo, no binary, server
 not ready within 10 s). Servers and the temp tree are always torn down.
-The Rust endpoint is written by a separate change; while it is missing the harness
-reports `404` diffs by design. The malformed-JSON case compares the parser's
-error text as answered, so a `serde_json` wording different from Python's
-`json` wording is a real DIFF (only ids and timestamps are masked, never
-messages); `rust/README.md` lists the malformed families whose wording still
-differs. The matching test is gated like the read replay:
+The Rust endpoints are written by separate changes; while a route is missing the
+harness reports `404` diffs for that group by design. The malformed-JSON case
+compares the parser's error text as answered, so a `serde_json` wording
+different from Python's `json` wording is a real DIFF (only ids and timestamps
+are masked, never messages); `rust/README.md` lists the malformed families whose
+wording still differs. The matching test is gated like the read replay:
 `BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p
 'test_parity_harness.py' -v`.

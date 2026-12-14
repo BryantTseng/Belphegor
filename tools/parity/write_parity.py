@@ -4,12 +4,14 @@
 Seeds the parity fixture (:mod:`capture_goldens`), clones its SQLite file twice
 with SQLite's backup API (one DB per backend), starts the real Python handler
 in-process over the first copy and ``belphegord`` over the second, then sends the
-same ``POST /api/kanban/comments`` requests to both. For every case it compares
-the HTTP status and normalized JSON body, and afterwards the ``comments`` rows
-each backend actually wrote (ids and timestamps masked) plus the table count.
-One cross-origin request proves both answer 403 and neither writes; one chunked
-request with no ``Content-Length`` proves both read an empty body (Python reads
-the declared length only), answer 400, and write nothing.
+same ``POST /api/kanban/comments`` and ``POST /api/kanban/move`` requests to
+both. For every case it compares the HTTP status and normalized JSON body, then
+the rows the backend actually wrote (ids and timestamps masked) plus the table
+count: ``comments`` for the comment group and the whole ``cards`` table for the
+move group. One cross-origin request per group proves both answer 403 and
+neither writes; one chunked request with no ``Content-Length`` proves both read
+an empty body (Python reads the declared length only), answer 400, and write
+nothing.
 
     python3 tools/parity/write_parity.py            # build + compare
     python3 tools/parity/write_parity.py --no-build # reuse the binary
@@ -48,9 +50,10 @@ from belphegor.web import server as web_server  # noqa: E402
 from providers.sqlite import BuiltinBoard  # noqa: E402
 
 COMMENTS_PATH = "/api/kanban/comments"
+MOVE_PATH = "/api/kanban/move"
 DEFAULT_TIMEOUT = 10.0
 CROSS_ORIGIN = "http://evil.example"
-# Cards in the fixture; the fourth case must never resolve.
+# In neither fixture; the unknown-card cases in both groups must never resolve.
 UNKNOWN_CARD = "1700000000000000999"
 # Every comment column, in table order: the diff shows exactly what was written.
 COMMENT_COLUMNS = (
@@ -61,6 +64,18 @@ COMMENT_COLUMNS = (
     "body_raw",
     "author_kind",
     "author_username",
+    "created_at",
+    "updated_at",
+)
+# Every card column: a move must touch `list_id`/`position`/`updated_at` and
+# nothing else.
+CARD_COLUMNS = (
+    "id",
+    "board_id",
+    "list_id",
+    "title",
+    "description",
+    "position",
     "created_at",
     "updated_at",
 )
@@ -82,9 +97,17 @@ class SetupError(RuntimeError):
 # --- requests ----------------------------------------------------------------
 
 
-def _case(name: str, payload: dict | None, raw: bytes | None, status: int, **extra) -> dict:
+def _case(
+    name: str,
+    payload: dict | None,
+    raw: bytes | None,
+    status: int,
+    *,
+    path: str = COMMENTS_PATH,
+    **extra,
+) -> dict:
     body = raw if raw is not None else json.dumps(payload).encode("utf-8")
-    return {"name": name, "path": COMMENTS_PATH, "body": body, "expect": status, **extra}
+    return {"name": name, "path": path, "body": body, "expect": status, **extra}
 
 
 def request_cases(card_id: str) -> list[dict]:
@@ -122,6 +145,67 @@ def cross_origin_case(card_id: str) -> dict:
         403,
         origin=CROSS_ORIGIN,
     )
+
+
+POSITION_ERROR = "position must be a finite non-negative number"
+
+
+def move_cases(card_id: str, other_card: str, list_id: str) -> list[dict]:
+    """Two real moves and the rejections `/api/kanban/move` must answer alike.
+
+    The first move carries an explicit `position`, the second omits it so the
+    provider's default (`65536`) shows up in the stored row; the two bad
+    positions, the unknown card (`{"ok": true, "result": false}` with no write)
+    and the cross-origin move must leave both tables untouched.
+    """
+    return [
+        _case(
+            "valid_move",
+            {"card_id": card_id, "list_id": list_id, "position": 1.5},
+            None,
+            200,
+            path=MOVE_PATH,
+        ),
+        _case(
+            "default_position_move",
+            {"card_id": other_card, "list_id": list_id},
+            None,
+            200,
+            path=MOVE_PATH,
+        ),
+        _case(
+            "negative_position",
+            {"card_id": card_id, "list_id": list_id, "position": -1},
+            None,
+            400,
+            path=MOVE_PATH,
+            error=POSITION_ERROR,
+        ),
+        _case(
+            "non_numeric_position",
+            {"card_id": card_id, "list_id": list_id, "position": "abc"},
+            None,
+            400,
+            path=MOVE_PATH,
+            error=POSITION_ERROR,
+        ),
+        _case(
+            "move_unknown_card",
+            {"card_id": UNKNOWN_CARD, "list_id": list_id, "position": 1.0},
+            None,
+            200,
+            path=MOVE_PATH,
+        ),
+        _case(
+            "move_cross_origin",
+            {"card_id": other_card, "list_id": list_id, "position": 7.0},
+            None,
+            403,
+            path=MOVE_PATH,
+            origin=CROSS_ORIGIN,
+            no_write=True,
+        ),
+    ]
 
 
 def _normalized(status: int, raw: bytes) -> dict:
@@ -164,7 +248,7 @@ def send_chunked(base_url: str, case: dict, timeout: float = DEFAULT_TIMEOUT) ->
 
 
 def send_request(base_url: str, case: dict, timeout: float = DEFAULT_TIMEOUT) -> dict:
-    """POST one case and return its status plus the normalized JSON body."""
+    """Send one case and return its status plus the normalized JSON body."""
     if case.get("chunked"):
         return send_chunked(base_url, case, timeout)
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -173,7 +257,7 @@ def send_request(base_url: str, case: dict, timeout: float = DEFAULT_TIMEOUT) ->
     request = urllib.request.Request(
         base_url.rstrip("/") + case["path"],
         data=case["body"],
-        method="POST",
+        method=case.get("method", "POST"),
         headers=headers,
     )
     try:
@@ -222,15 +306,30 @@ def check_cases(
     rust_url: str,
     timeout: float = DEFAULT_TIMEOUT,
     stream=sys.stdout,
+    *,
+    state=None,
+    table: str = "",
 ) -> int:
-    """Send every case to both servers; print OK/DIFF; return the diff count."""
+    """Send every case to both servers; print OK/DIFF; return the diff count.
+
+    ``state`` (when given) returns both backends' stored rows, compared after
+    every case; a case marked ``no_write`` must leave them untouched.
+    """
     failed = 0
     for case in cases:
+        before = state() if state is not None else None
         diffs = diff_case(
             case,
             send_request(python_url, case, timeout),
             send_request(rust_url, case, timeout),
         )
+        if state is not None:
+            after = state()
+            diffs.extend(diff_state(table, *after))
+            if case.get("no_write"):
+                for side, (was, now) in zip(("python", "rust"), zip(before, after)):
+                    if was != now:
+                        diffs.append(f"{side} wrote on a {case['expect']}")
         failed += _report(case["name"], diffs, stream)
     return failed
 
@@ -257,6 +356,13 @@ def normalize_row(row: dict) -> dict:
     return check_parity.normalize(masked)
 
 
+def normalize_card_row(row: dict) -> dict:
+    """Mask only the volatile `updated_at`; ids, lists and positions stay exact."""
+    masked = {name: row[name] for name in CARD_COLUMNS}
+    masked["updated_at"] = check_parity.TIMESTAMP_MASK
+    return masked
+
+
 def read_comments(db: Path, card_id: str) -> tuple[int, list[dict]]:
     """Return the whole-table comment count and this card's normalized rows."""
     conn = sqlite3.connect(str(db))
@@ -273,14 +379,33 @@ def read_comments(db: Path, card_id: str) -> tuple[int, list[dict]]:
     return int(total), [normalize_row(dict(row)) for row in rows]
 
 
-def diff_comments(python: tuple[int, list[dict]], rust: tuple[int, list[dict]]) -> list[str]:
-    """Diff the comment rows both backends wrote: table count, then rows."""
+def read_cards(db: Path) -> tuple[int, list[dict]]:
+    """Return the whole-table card count and every normalized card row."""
+    conn = sqlite3.connect(str(db))
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            f"SELECT {', '.join(CARD_COLUMNS)} FROM cards ORDER BY id"
+        ).fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM cards").fetchone()[0]
+    finally:
+        conn.close()
+    return int(total), [normalize_card_row(dict(row)) for row in rows]
+
+
+def diff_state(table: str, python, rust) -> list[str]:
+    """Diff one table as both backends stored it: row count, then rows."""
     (python_total, python_rows), (rust_total, rust_rows) = python, rust
     diffs: list[str] = []
     if python_total != rust_total:
-        diffs.append(f"comments row count: {python_total} != {rust_total}")
+        diffs.append(f"{table} row count: {python_total} != {rust_total}")
     diffs.extend(check_parity.compare(python_rows, rust_rows))
     return diffs
+
+
+def diff_comments(python: tuple[int, list[dict]], rust: tuple[int, list[dict]]) -> list[str]:
+    """Diff the comment rows both backends wrote: table count, then rows."""
+    return diff_state("comments", python, rust)
 
 
 # --- servers -----------------------------------------------------------------
@@ -382,48 +507,64 @@ class RustServer:
 # --- runner ------------------------------------------------------------------
 
 
+def endpoint_groups(card_id: str, other_card: str, list_id: str) -> list[dict]:
+    """One group per write endpoint: its cases and the rows they must leave."""
+    return [
+        {
+            "cases": request_cases(card_id)
+            + [cross_origin_case(card_id), chunked_case(card_id)],
+            "table": "comments",
+            "rows": lambda db: read_comments(db, card_id),
+        },
+        {
+            "cases": move_cases(card_id, other_card, list_id),
+            "table": "cards",
+            "rows": read_cards,
+        },
+    ]
+
+
 def run(
     python_url: str,
     rust_url: str,
     python_db: Path,
     rust_db: Path,
     card_id: str,
+    other_card: str,
+    list_id: str,
     timeout: float = DEFAULT_TIMEOUT,
     stream=sys.stdout,
 ) -> int:
-    """Compare every case, then the comment rows, then the no-write rejections."""
-    failed = check_cases(request_cases(card_id), python_url, rust_url, timeout, stream)
-    failed += _report(
-        "comments_rows",
-        diff_comments(read_comments(python_db, card_id), read_comments(rust_db, card_id)),
-        stream,
-    )
+    """Compare every case, then the rows each group left in both clones."""
+    failed = 0
+    reports = 0
+    for group in endpoint_groups(card_id, other_card, list_id):
+        rows = group["rows"]
 
-    for case in (cross_origin_case(card_id), chunked_case(card_id)):
-        before = (read_comments(python_db, card_id), read_comments(rust_db, card_id))
-        diffs = diff_case(
-            case,
-            send_request(python_url, case, timeout),
-            send_request(rust_url, case, timeout),
+        def state(rows=rows) -> tuple:
+            return rows(python_db), rows(rust_db)
+
+        failed += check_cases(
+            group["cases"], python_url, rust_url, timeout, stream,
+            state=state, table=group["table"],
         )
-        after = (read_comments(python_db, card_id), read_comments(rust_db, card_id))
-        for side, (was, now) in zip(("python", "rust"), zip(before, after)):
-            if was[0] != now[0]:
-                diffs.append(
-                    f"{side} wrote {now[0] - was[0]} comment rows on a {case['expect']}"
-                )
-        failed += _report(case["name"], diffs, stream)
+        failed += _report(
+            f"{group['table']}_rows",
+            diff_state(group["table"], *state()),
+            stream,
+        )
+        reports += len(group["cases"]) + 1
 
-    total = len(request_cases(card_id)) + 3
-    print(f"write_parity: {total - failed} OK, {failed} DIFF", file=stream)
+    print(f"write_parity: {reports - failed} OK, {failed} DIFF", file=stream)
     return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Compare POST /api/kanban/comments on the Python handler and "
-            "belphegord: HTTP answer plus the rows actually written."
+            "Compare POST /api/kanban/comments and POST /api/kanban/move on the "
+            "Python handler and belphegord: HTTP answer plus the rows actually "
+            "written."
         )
     )
     parser.add_argument(
@@ -451,7 +592,9 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="belphegor-write-parity-") as tmp_name:
         tmp = Path(tmp_name)
         fixture = capture_goldens.build_fixture(tmp / "fixture")
-        card_id = fixture["card_ids"][0]
+        card_id, other_card = fixture["card_ids"][:2]
+        columns = fixture["board"].board_snapshot(fixture["board_id"])["columns"]
+        doing = next(column["id"] for column in columns if column["name"] == "Doing")
         fixture["board"].close()
         source = tmp / "fixture" / "board.sqlite3"
         python_db = tmp / "python" / "board.sqlite3"
@@ -462,7 +605,15 @@ def main(argv: list[str] | None = None) -> int:
             with PythonServer(
                 python_db, tmp / "python" / "attachments", tmp / "python"
             ) as python, RustServer(tmp / "rust", rust_db, args.verbose) as rust:
-                return run(python.base_url, rust.base_url, python_db, rust_db, card_id)
+                return run(
+                    python.base_url,
+                    rust.base_url,
+                    python_db,
+                    rust_db,
+                    card_id,
+                    other_card,
+                    doing,
+                )
         except SetupError as exc:
             print(f"write_parity: {exc}", file=sys.stderr)
             return 2
