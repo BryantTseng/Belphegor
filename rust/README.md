@@ -1,8 +1,10 @@
 # belphegord — Phase 1a/2a board API (Rust skeleton)
 
 Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
-`POST /api/kanban/edit`, `POST /api/kanban/comments`, `POST /api/kanban/move`,
-`POST /api/kanban/labels`, `POST /api/kanban/links`, `POST /api/kanban/attachments`).
+`POST /api/kanban/edit`, `POST /api/kanban/delete`, `POST /api/kanban/comments`,
+`POST /api/kanban/move`, `POST /api/kanban/labels`, `POST /api/kanban/links`,
+`POST /api/kanban/attachments`), the attachment download
+(`GET /api/kanban/attachment`).
 **Python is still the
 default backend**: nothing in `bridge.py`, `install.sh`, the systemd unit, or the
 frontend calls this binary.
@@ -113,6 +115,19 @@ frontend calls this binary.
   `_strip_session_tags` rstrip, and a session footer already on the row is re-attached exactly as
   written (a new description of `""` leaves just the footer), while a session tag sent in the new
   text is dropped. Same `403`/`404`/`400` gates and `0600` handoff as the other writes.
+- `POST /api/kanban/delete` → `200 {"ok": true, "card_id": "<id>", "deleted": true}`
+  (`server.py:1169-1180`, `kanban.py:651-681`, `sqlite.py:1063-1090`): `card_id` is
+  `str(... or "").strip()`, so a missing/blank/falsy value is `400 {"error": "card_id is required"}`,
+  a `[A-Za-z0-9_-]{1,128}` failure is `400 {"error": "invalid card_id"}`, and an unknown card is
+  `404 {"error": "card <id> not found"}` without any purge. One `BEGIN IMMEDIATE` collects the
+  card's attachment paths and deletes the `cards` row (labels/comments/checklists/checklist items/
+  attachments/card links cascade), then after `COMMIT` unlinks only files inside the attachment
+  store and prunes their empty prefix dirs; an out-of-store or missing path is ignored. Only after
+  a real delete does the best-effort purge run: card reports and `.prs.json`, verification receipt,
+  the card's prompt extra (other entries and `0600` mode kept), run journal, and task dirs (with
+  linked-worktree prune); session logs are never touched. Same POST-only bare `404`, `403`
+  foreign-`Origin` before body and database, 1 MiB declared-`Content-Length` and `0600`-on-open
+  rules as the other writes.
 - `POST /api/kanban/cards` → `200 {"ok": true, "card": <detail card>}` (`server.py:1133-1148`,
   `kanban.py:508-545`, `sqlite.py:2203-2249` + `add_label` `1246-1291`): the response card is the
   re-read detail card (the `GET /api/kanban/card` shape, `active`/`last_run_status` `null`), so
@@ -204,6 +219,29 @@ frontend calls this binary.
   `.txt`), while every inline raster type — and so `is_image` — agrees on both tables; and the
   directory is never fsynced (as in Python); the `/tmp/kb-upload-*` copy Python makes before the
   provider is skipped.
+- `GET /api/kanban/attachment?id=` → the one smart download endpoint (`server.py:703-775`,
+  `sqlite.py:1758-1790`, `belphegor/web/attachment_preview.py`): `id` is stripped and required
+  (`400 {"error": "id is required"}`), a `_ID_RE`-invalid id is
+  `400 {"error": "invalid attachment id"}`, and an unknown id, a `kind='link'` row or a
+  `storage_path` without a file answer `404 {"error": "attachment not found"}`; a stored row size or
+  the real file size over `runtime.MAX_ATTACHMENT_BYTES` is
+  `400 {"error": "attachment exceeds the maximum allowed size"}`. The MIME type is the stored
+  non-generic one, else the first 32 magic bytes, else the display-name suffix, never empty. With no
+  flag, the five raster types + PDF + `text/plain` are `inline` with their stored type (parameters
+  kept), `text/html`, `application/xhtml+xml` and `image/svg+xml` are `inline` under
+  `Content-Security-Policy: sandbox allow-scripts allow-popups`, and every other type gets a
+  self-contained preview page (`text/html; charset=utf-8`, `Cache-Control: no-store`, `nosniff`, no
+  `Content-Disposition`): escaped `<pre>` text for text-ish types (JSON/XML/JS/YAML/CSV/TSV/Markdown
+  and any other `text/*`, capped at 200_000 characters with a "Preview truncated" note) or the
+  filename/MIME/size plus a "No inline preview" note for binaries, always with a
+  `?id=…&download=1` link. `download=1` (also `true`/`yes`/`on`, case- and space-insensitive) forces
+  `attachment` and downgrades active content to `application/octet-stream`; the legacy `inline=1` is
+  accepted and ignored. Byte-serving responses (inline and forced download) carry `Content-Length`,
+  `X-Content-Type-Options: nosniff`, an ASCII `filename=` plus RFC 5987 `filename*=UTF-8''…`
+  disposition, and no `Cache-Control`; preview pages answer `text/html; charset=utf-8` with
+  `Cache-Control: no-store` and `nosniff`, and no `Content-Disposition`. GET only: HEAD, POST, PUT,
+  DELETE and OPTIONS answer the bare `404`. Parity: `python3 tools/parity/attachment_parity.py`
+  (49/49 requests).
 - Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0`; `GET /static/<path>` and the four root icon aliases
   serve the console assets with Python's content-type map and `Cache-Control: no-cache`; traversal,
@@ -223,7 +261,7 @@ frontend calls this binary.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 52 unit + 76 HTTP contract tests (128)
+cargo test                               # 79 unit + 91 HTTP contract tests (170)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -266,13 +304,13 @@ bare base; set it at runtime to serve the bare base even from a metadata-bearing
 
 ## Not implemented
 All writes except `POST /api/kanban/cards`, `POST /api/kanban/edit`,
-`POST /api/kanban/comments`, `POST /api/kanban/move`, `POST /api/kanban/labels`,
-`POST /api/kanban/links` and `POST /api/kanban/attachments`,
-runner/jobs/liveness, SSE,
+`POST /api/kanban/delete`, `POST /api/kanban/comments`, `POST /api/kanban/move`,
+`POST /api/kanban/labels`, `POST /api/kanban/links` and `POST /api/kanban/attachments`,
+runner/jobs/liveness, SSE, the delete 409 busy gate (see Known divergence),
 reports, audit, approvals,
 workspace/git inspection. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
-tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, edit, comment,
-move, label, link and attachment routes open read-write.
+tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, edit, delete,
+comment, move, label, link and attachment routes open read-write.
 
 ## Known divergence (parity gaps to close before shadow mode)
 - **`active` on snapshot cards:** Python stamps live run state (`run`/`plan`/`audit`/`queued`) in
@@ -286,11 +324,11 @@ move, label, link and attachment routes open read-write.
   `/api/kanban/boards`, `/api/kanban/board`, `/api/kanban/card`) are still plain axum `get()`
   handlers, so `HEAD` answers `200` with no body and other methods `405`; aligning those is
   deferred until the webhook lives here. The hand-gated GET routes (`tasks`, `logs`, `settings`,
-  `settings/meta`, `tools`, `models`) return a bare `404` for HEAD/PUT/PATCH/DELETE/OPTIONS, so
-  their only gap is that same `POST`-to-webhook difference (`POST` is bare `404` here while Python
-  falls through to the 401 webhook catch-all). The write
-  routes (`cards`, `edit`, `comments`, `move`, `labels`, `links`, `attachments`) are method-gated by hand (`POST` only, bare `404` otherwise),
-  so they can never answer `405`.
+  `settings/meta`, `tools`, `models`) return a bare `404` for HEAD/PUT/PATCH/DELETE/OPTIONS, as
+  does `GET /api/kanban/attachment`, so their only gap is that same `POST`-to-webhook difference
+  (`POST` is bare `404` here while Python falls through to the 401 webhook catch-all). The write
+  routes (`cards`, `edit`, `delete`, `comments`, `move`, `labels`, `links`, `attachments`) are
+  method-gated by hand (`POST` only, bare `404` otherwise), so they can never answer `405`.
 - **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's
   common messages — `expecting value`, `key must be a string`, `trailing characters`,
   a missing `:`/`,`, and the empty-input cases — into Python's
@@ -350,6 +388,14 @@ move, label, link and attachment routes open read-write.
 - **Link side effects:** Python's `kanban._link` (`kanban.py:753`) only drops the snapshot cache
   after a link write; that cache lives in the Python reader (Phase 3), so nothing is invalidated
   here. A link write starts no run in either backend.
+- **Delete busy gate (409) and cache side effects:** Python `kanban.delete_card`
+  (`kanban.py:651-689`) drains queued work, then refuses with `409` and
+  `an audit is running; wait for it to finish` for a live audit, or
+  `stop the running turn before deleting this card` for a live/claimed turn or registered
+  processes, and afterwards resets the liveness cache and invalidates the snapshot cache.
+  Liveness, jobs, the process registry and those caches are Phase 3, so `delete_card_busy`
+  (`api.rs`) always returns `None` here and this route never answers `409` yet; no fake
+  liveness is implemented.
 - **Attachment side effects:** Python's `kanban.upload_attachment` (`kanban.py:1245`) also drops
   the snapshot cache, which lives in the Python reader (Phase 3), so nothing is invalidated here;
   an upload starts no run in either backend.
@@ -369,3 +415,10 @@ move, label, link and attachment routes open read-write.
   and rstrip, so those match Python; trims that only shape a read still use Rust's `trim()`
   (`list_name` in the board snapshot, a comment's `body_text`, the Markdown subset), which keeps a
   separator control at the edge as text.
+- **Attachment GET:** an unmatched `POST` stays the bare `404` here, where Python hands it to the
+  webhook catch-all (not ported). Python's `501 {"error": "attachments are not supported by this
+  board"}` branch is unreachable here because the built-in provider always implements
+  `attachment_bytes`. And the NFKD folding behind the ASCII `filename=` fallback covers Latin-1 +
+  Latin Extended-A (U+00A0–U+017F) only, so a compatibility character outside that range is dropped
+  from the plain name instead of expanded; the RFC 5987 `filename*` parameter still carries the
+  exact UTF-8 name.

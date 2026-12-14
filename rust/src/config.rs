@@ -48,6 +48,9 @@ pub struct Config {
     pub tasks_root: PathBuf,
     /// `runtime.STATE_ROOT` (`runtime.py:41`); session logs live in its `logs/`.
     pub state_root: PathBuf,
+    /// `prompts.store_path`: `[paths] prompts_file` / `BELPHEGOR_PROMPTS_FILE`,
+    /// else `<state_root>/prompt-overrides.json`.
+    pub prompts_file: PathBuf,
     pub public_url: String,
     pub trigger_label: String,
     pub agent: String,
@@ -138,6 +141,16 @@ impl Config {
             &setting(&table, env, "paths", "tasks_root", "BELPHEGOR_TASKS_ROOT")
                 .unwrap_or_else(|| "~/workspace/kanban-tasks".to_string()),
         );
+        let prompts_file = match setting(
+            &table,
+            env,
+            "paths",
+            "prompts_file",
+            "BELPHEGOR_PROMPTS_FILE",
+        ) {
+            Some(raw) => expand_home(&raw),
+            None => state_root.join("prompt-overrides.json"),
+        };
 
         // `int(ENV.get("BELPHEGOR_MAX_ATTACHMENT_MB", "100")) * 1024 * 1024`
         // (`runtime.py:286`): an unparseable value aborts Python at import; a
@@ -191,6 +204,7 @@ impl Config {
             attachments_dir,
             tasks_root,
             state_root,
+            prompts_file,
             public_url,
             trigger_label,
             agent,
@@ -358,6 +372,36 @@ mod tests {
         assert!(cfg.tasks_root.is_absolute());
         assert_eq!(cfg.state_root, PathBuf::from("/srv/state"));
         assert_eq!(cfg.logs_dir(), PathBuf::from("/srv/state/logs"));
+        // `prompts.store_path`: defaults under the state root, then env/TOML.
+        assert_eq!(
+            cfg.prompts_file,
+            PathBuf::from("/srv/state/prompt-overrides.json")
+        );
+        env.insert(
+            "BELPHEGOR_PROMPTS_FILE".to_string(),
+            "~/prompts/custom.json".to_string(),
+        );
+        let cfg = Config::resolve(&env, &config_file);
+        assert!(cfg.prompts_file.ends_with("prompts/custom.json"));
+        assert!(cfg.prompts_file.is_absolute());
+        std::fs::write(
+            &config_file,
+            "[paths]\nstate_root = \"/srv/state\"\nprompts_file = \"/toml/prompts.json\"\n",
+        )
+        .unwrap();
+        let cfg = Config::resolve(&env, &config_file);
+        assert_eq!(cfg.prompts_file, PathBuf::from("/toml/prompts.json"));
+        // An empty file value falls through to the state-root default.
+        std::fs::write(
+            &config_file,
+            "[paths]\nstate_root = \"/srv/state\"\nprompts_file = \"\"\n",
+        )
+        .unwrap();
+        let cfg = Config::resolve(&env, &config_file);
+        assert_eq!(
+            cfg.prompts_file,
+            PathBuf::from("/srv/state/prompt-overrides.json")
+        );
 
         // No file: env, then the defaults.
         let absent = dir.path().join("absent.toml");

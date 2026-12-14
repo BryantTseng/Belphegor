@@ -194,13 +194,15 @@ fn app_with_cap(db: &Path, static_dir: &Path, max_attachment_bytes: i64) -> Rout
 
 /// The config a seeded board gets: no task or state tree unless a test sets one.
 fn base_config(db: &Path) -> Config {
+    let state_root = db.parent().unwrap().join("state");
     Config {
         bind: "127.0.0.1".to_string(),
         port: 8788,
         db_path: db.to_path_buf(),
         attachments_dir: attachments_root(db),
         tasks_root: db.parent().unwrap().join("tasks"),
-        state_root: db.parent().unwrap().join("state"),
+        prompts_file: state_root.join("prompt-overrides.json"),
+        state_root,
         public_url: String::new(),
         trigger_label: "ai".to_string(),
         agent: "opencode".to_string(),
@@ -3816,6 +3818,634 @@ async fn attachments_route_is_post_only() {
     }
 }
 
+/// Store one attachment the way the provider does: bytes at
+/// `<attachments>/<id[:2]>/<id>` plus its row. `data=None` leaves the row
+/// dangling (a missing file), like the parity fixture's `missing` case.
+fn seed_attachment(
+    db: &Path,
+    id: &str,
+    name: &str,
+    kind: &str,
+    mime: &str,
+    size_bytes: i64,
+    data: Option<&[u8]>,
+) {
+    let parent = attachments_root(db).join(&id[..2]);
+    std::fs::create_dir_all(&parent).unwrap();
+    let path = parent.join(id);
+    if let Some(data) = data {
+        std::fs::write(&path, data).unwrap();
+    }
+    let conn = Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT INTO attachments \
+            (id, card_id, name, kind, url, mime_type, size_bytes, storage_path, created_at) \
+         VALUES (?1, '1797000000000000001', ?2, ?3, '', ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            id,
+            name,
+            kind,
+            mime,
+            size_bytes,
+            path.to_str().unwrap(),
+            NOW
+        ],
+    )
+    .unwrap();
+}
+
+/// A raster image is served inline with the stored type, the exact bytes and a
+/// `Content-Disposition` that carries both the ASCII and the RFC 5987 name.
+#[tokio::test]
+async fn attachment_get_serves_a_raster_inline() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000001";
+    let png = b"\x89PNG\r\n\x1a\nraster";
+    seed_attachment(&db, id, "shot.png", "file", "image/png", 14, Some(png));
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, png);
+    assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "image/png");
+    assert_eq!(headers.get(header::CONTENT_LENGTH).unwrap(), "14");
+    assert_eq!(
+        headers.get(header::CONTENT_DISPOSITION).unwrap(),
+        "inline; filename=\"shot.png\"; filename*=UTF-8''shot.png"
+    );
+    assert_eq!(
+        headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+    assert!(headers.get(header::CONTENT_SECURITY_POLICY).is_none());
+    assert!(headers.get(header::CACHE_CONTROL).is_none());
+}
+
+/// PDF and plain text are native inline types too, and the stored media type's
+/// parameters survive untouched.
+#[tokio::test]
+async fn attachment_get_serves_pdf_and_text_inline() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let pdf_id = "1798000000000000011";
+    let text_id = "1798000000000000012";
+    seed_attachment(
+        &db,
+        pdf_id,
+        "doc.pdf",
+        "file",
+        "application/pdf",
+        9,
+        Some(b"%PDF-1.7\n"),
+    );
+    seed_attachment(
+        &db,
+        text_id,
+        "charset.txt",
+        "file",
+        "text/plain; charset=utf-8",
+        6,
+        Some(b"hello\n"),
+    );
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={pdf_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"%PDF-1.7\n");
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/pdf"
+    );
+    assert!(
+        headers
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("inline; filename=\"doc.pdf\"")
+    );
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={text_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"hello\n");
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/plain; charset=utf-8"
+    );
+    assert!(
+        headers
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("inline")
+    );
+}
+
+/// HTML, XHTML and SVG are inline only under the sandbox CSP, with their real
+/// type kept so the browser runs them in the opaque origin.
+#[tokio::test]
+async fn attachment_get_sandboxes_active_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    for (index, (name, mime)) in [
+        ("page.html", "text/html"),
+        ("page.xhtml", "application/xhtml+xml"),
+        ("icon.svg", "image/svg+xml"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("179800000000000002{index}");
+        seed_attachment(&db, &id, name, "file", mime, 7, Some(b"<h1>x</h1>"));
+        let (status, headers, body) = send(
+            &app,
+            Method::GET,
+            &format!("/api/kanban/attachment?id={id}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{mime}");
+        assert_eq!(body, b"<h1>x</h1>", "{mime}");
+        assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), mime, "{mime}");
+        assert_eq!(
+            headers.get(header::CONTENT_SECURITY_POLICY).unwrap(),
+            "sandbox allow-scripts allow-popups",
+            "{mime}"
+        );
+        assert!(
+            headers
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("inline;"),
+            "{mime}"
+        );
+    }
+}
+
+/// `download=1` forces the classic download: active content is downgraded to
+/// `application/octet-stream` and the CSP is dropped.
+#[tokio::test]
+async fn attachment_get_download_forces_a_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000031";
+    let png_id = "1798000000000000032";
+    seed_attachment(
+        &db,
+        id,
+        "page.html",
+        "file",
+        "text/html",
+        7,
+        Some(b"<h1>x</h1>"),
+    );
+    seed_attachment(
+        &db,
+        png_id,
+        "shot.png",
+        "file",
+        "image/png",
+        14,
+        Some(b"\x89PNG\r\n\x1a\nraster"),
+    );
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={id}&download=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"<h1>x</h1>");
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_DISPOSITION).unwrap(),
+        "attachment; filename=\"page.html\"; filename*=UTF-8''page.html"
+    );
+    assert!(headers.get(header::CONTENT_SECURITY_POLICY).is_none());
+
+    let (status, headers, _body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={png_id}&download=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "image/png");
+    assert!(
+        headers
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;")
+    );
+}
+
+/// A JSON attachment lands on the preview page: escaped `<pre>`, the forced
+/// download link, `no-store` and `nosniff`, and no `Content-Disposition`.
+#[tokio::test]
+async fn attachment_get_previews_text_on_a_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000041";
+    let data = br#"{"a": "<hi>"}"#;
+    seed_attachment(
+        &db,
+        id,
+        "data.json",
+        "file",
+        "application/json",
+        data.len() as i64,
+        Some(data),
+    );
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+    assert!(headers.get(header::CONTENT_DISPOSITION).is_none());
+    let page = String::from_utf8(body).unwrap();
+    assert!(
+        page.contains("<pre>{&quot;a&quot;: &quot;&lt;hi&gt;&quot;}</pre>"),
+        "{page}"
+    );
+    assert!(page.contains(&format!(
+        "href=\"/api/kanban/attachment?id={id}&amp;download=1\""
+    )));
+    assert!(page.contains("<span class=\"pill\">application/json</span>"));
+    assert!(!page.contains("Preview truncated"));
+}
+
+/// A binary without a preview gets the filename/MIME/size page and the
+/// no-inline-preview note.
+#[tokio::test]
+async fn attachment_get_previews_a_binary_on_a_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000051";
+    seed_attachment(
+        &db,
+        id,
+        "archive.zip",
+        "file",
+        "application/zip",
+        3,
+        Some(b"PK\x03"),
+    );
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
+    let page = String::from_utf8(body).unwrap();
+    assert!(page.contains("<h1>archive.zip</h1>"));
+    assert!(page.contains("<span class=\"pill\">application/zip</span>"));
+    assert!(page.contains("<span class=\"pill\">3 B</span>"));
+    assert!(page.contains("No inline preview is available for this file type."));
+    assert!(!page.contains("<pre>"));
+}
+
+/// A text preview over 200_000 characters is cut and says so.
+#[tokio::test]
+async fn attachment_get_truncates_a_huge_text_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000061";
+    let data = vec![b'x'; 200_005];
+    seed_attachment(
+        &db,
+        id,
+        "big.json",
+        "file",
+        "application/json",
+        200_005,
+        Some(&data),
+    );
+
+    let (status, _headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let page = String::from_utf8(body).unwrap();
+    assert!(page.contains("Preview truncated — download the file to see all of it.</p>"));
+    assert!(!page.contains(&"x".repeat(200_001)));
+}
+
+/// Python's truthy spellings force the download; the false spellings and the
+/// legacy `inline=1` alias do not.
+#[tokio::test]
+async fn attachment_get_reads_the_download_flag_like_python() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000071";
+    seed_attachment(
+        &db,
+        id,
+        "shot.png",
+        "file",
+        "image/png",
+        14,
+        Some(b"\x89PNG\r\n\x1a\nraster"),
+    );
+
+    for (extra, inline) in [
+        ("&download=true", false),
+        ("&download=yes", false),
+        ("&download=on", false),
+        ("&download=1", false),
+        ("&download=0", true),
+        ("&download=false", true),
+        ("&download=off", true),
+        ("&download=no", true),
+        ("&inline=1", true),
+        ("&inline=1&download=1", false),
+    ] {
+        let (status, headers, _body) = send(
+            &app,
+            Method::GET,
+            &format!("/api/kanban/attachment?id={id}{extra}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{extra}");
+        let disposition = headers
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let expected = if inline { "inline;" } else { "attachment;" };
+        assert!(disposition.starts_with(expected), "{extra}: {disposition}");
+    }
+}
+
+/// The rejection set: empty and traversal ids, unknown ids, the wrong kind, a
+/// missing file and both size caps.
+#[tokio::test]
+async fn attachment_get_matches_python_rejections() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    for (uri, status, error) in [
+        (
+            "/api/kanban/attachment?id=".to_string(),
+            StatusCode::BAD_REQUEST,
+            "id is required",
+        ),
+        (
+            "/api/kanban/attachment?id=../../etc/passwd".to_string(),
+            StatusCode::BAD_REQUEST,
+            "invalid attachment id",
+        ),
+        (
+            // `_ID_RE` accepts dots-free words, so a plain slug is a lookup miss.
+            "/api/kanban/attachment?id=not-an-id".to_string(),
+            StatusCode::NOT_FOUND,
+            "attachment not found",
+        ),
+        (
+            "/api/kanban/attachment?id=1799999999999999999".to_string(),
+            StatusCode::NOT_FOUND,
+            "attachment not found",
+        ),
+    ] {
+        let (actual, _, body) = send(&app, Method::GET, &uri).await;
+        assert_eq!(actual, status, "{uri}");
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            format!("{{\"error\": \"{error}\"}}"),
+            "{uri}"
+        );
+    }
+
+    // `kind='link'` and a dangling `storage_path` are both a plain miss.
+    seed_attachment(&db, "1798000000000000081", "link.md", "link", "", 0, None);
+    seed_attachment(
+        &db,
+        "1798000000000000082",
+        "missing.txt",
+        "file",
+        "text/plain",
+        0,
+        None,
+    );
+    for id in ["1798000000000000081", "1798000000000000082"] {
+        let (status, _, body) = send(
+            &app,
+            Method::GET,
+            &format!("/api/kanban/attachment?id={id}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{id}");
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            r#"{"error": "attachment not found"}"#,
+            "{id}"
+        );
+    }
+
+    // Both caps answer the provider's ValueError as a 400: the row's stored
+    // size is checked before the read, the file's real bytes after.
+    let capped = app_with_cap(&db, &belphegord::routes::static_dir(), 4);
+    seed_attachment(&db, "1798000000000000083", "row.bin", "file", "", 5, None);
+    seed_attachment(
+        &db,
+        "1798000000000000084",
+        "file.bin",
+        "file",
+        "",
+        0,
+        Some(b"12345"),
+    );
+    for id in ["1798000000000000083", "1798000000000000084"] {
+        let (status, _, body) = send(
+            &capped,
+            Method::GET,
+            &format!("/api/kanban/attachment?id={id}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}");
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            r#"{"error": "attachment exceeds the maximum allowed size"}"#,
+            "{id}"
+        );
+    }
+
+    // `?id=%20<id>%20` is stripped before the lookup.
+    let id = "1798000000000000085";
+    seed_attachment(&db, id, "pad.png", "file", "image/png", 3, Some(b"png"));
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id=%20{id}%20"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Non-ASCII and quoted filenames produce a header-safe disposition: an ASCII
+/// fallback plus the percent-encoded UTF-8 name.
+#[tokio::test]
+async fn attachment_get_escapes_the_disposition_filename() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let unicode_id = "1798000000000000091";
+    let quoted_id = "1798000000000000092";
+    seed_attachment(
+        &db,
+        unicode_id,
+        "Option A — compact dark 1440×950.png",
+        "file",
+        "image/png",
+        3,
+        Some(b"png"),
+    );
+    seed_attachment(
+        &db,
+        quoted_id,
+        "say \"hi\".png",
+        "file",
+        "image/png",
+        3,
+        Some(b"png"),
+    );
+
+    let (status, headers, _) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={unicode_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_DISPOSITION).unwrap(),
+        "inline; filename=\"Option A  compact dark 1440950.png\"; \
+         filename*=UTF-8''Option%20A%20%E2%80%94%20compact%20dark%201440%C3%97950.png"
+    );
+
+    let (status, headers, _) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={quoted_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_DISPOSITION).unwrap(),
+        "inline; filename=\"say \\\"hi\\\".png\"; \
+         filename*=UTF-8''say%20%22hi%22.png"
+    );
+}
+
+/// A board that cannot be opened answers the same 500 JSON as the read routes.
+#[tokio::test]
+async fn attachment_get_reports_a_missing_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("absent.sqlite3");
+    let app = app_for(&db);
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        "/api/kanban/attachment?id=1798000000000000999",
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let error: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(keys_in_order(&error), ["error"]);
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("board database unavailable"),
+        "{error}"
+    );
+}
+
+/// Only GET is routed; every other verb keeps the bare fallback 404.
+#[tokio::test]
+async fn attachment_route_is_get_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000101";
+    seed_attachment(&db, id, "shot.png", "file", "image/png", 14, Some(b"png"));
+
+    for method in [
+        Method::HEAD,
+        Method::POST,
+        Method::PUT,
+        Method::DELETE,
+        Method::OPTIONS,
+    ] {
+        let (status, headers, body) = send(
+            &app,
+            method.clone(),
+            &format!("/api/kanban/attachment?id={id}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+        assert!(body.is_empty(), "{method} body");
+        assert!(headers.get(header::CONTENT_TYPE).is_none(), "{method}");
+    }
+}
+
 fn post_raw_with_length<'a>(
     app: &'a Router,
     uri: &str,
@@ -3886,6 +4516,340 @@ fn file_mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
+/// Seed every bridge-side artifact the delete purge owns for `cid`, plus an
+/// unrelated counterpart and a session log that must survive.
+fn seed_delete_artifacts(db: &Path, cid: &str) {
+    let state = db.parent().unwrap().join("state");
+    let tasks = db.parent().unwrap().join("tasks");
+    for dir in [
+        state.join("reports"),
+        state.join("verification"),
+        state.join("runs").join(cid).join("session"),
+        state.join("runs").join("other"),
+        state.join("logs"),
+        tasks.join(format!("repo-task-{cid}-wip")),
+        tasks.join(format!("task-{cid}-slug")),
+        tasks.join("unrelated-dir"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(
+        state.join("reports").join(format!("{cid}_latest.json")),
+        b"{}",
+    )
+    .unwrap();
+    std::fs::write(state.join("reports").join(format!("{cid}.prs.json")), b"{}").unwrap();
+    std::fs::write(state.join("reports").join("other_latest.json"), b"{}").unwrap();
+    std::fs::write(
+        state.join("verification").join(format!("{cid}.json")),
+        b"{}",
+    )
+    .unwrap();
+    std::fs::write(state.join("verification").join("other.json"), b"{}").unwrap();
+    std::fs::write(
+        state.join("prompt-overrides.json"),
+        format!(
+            r#"{{"version":1,"overrides":{{"unit":"keep"}},"cards":{{"{cid}":"trash","other":"keep"}}}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        state.join("runs").join(cid).join("session/events.jsonl"),
+        b"{}\n",
+    )
+    .unwrap();
+    std::fs::write(state.join("runs").join("other/events.jsonl"), b"{}\n").unwrap();
+    std::fs::write(tasks.join(format!("repo-task-{cid}-wip/file")), b"x").unwrap();
+    std::fs::write(tasks.join(format!("task-{cid}-slug/file")), b"x").unwrap();
+    std::fs::write(tasks.join("unrelated-dir/keep"), b"x").unwrap();
+    std::fs::write(state.join("logs/ses_keep.jsonl"), b"{\"kept\":true}\n").unwrap();
+}
+
+fn delete_artifacts_exist(db: &Path, cid: &str) -> bool {
+    let state = db.parent().unwrap().join("state");
+    let tasks = db.parent().unwrap().join("tasks");
+    state
+        .join("reports")
+        .join(format!("{cid}_latest.json"))
+        .exists()
+        && state
+            .join("reports")
+            .join(format!("{cid}.prs.json"))
+            .exists()
+        && state
+            .join("verification")
+            .join(format!("{cid}.json"))
+            .exists()
+        && state.join("runs").join(cid).exists()
+        && tasks.join(format!("repo-task-{cid}-wip")).exists()
+}
+
+#[tokio::test]
+async fn delete_card_removes_rows_attachment_and_artifacts_and_keeps_session_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let target = "1797000000000000002";
+    let attachments = attachments_root(&db);
+    let attachment_id = "1797000000000000040";
+    let attachment_dir = attachments.join(&attachment_id[..2]);
+    std::fs::create_dir_all(&attachment_dir).unwrap();
+    let attachment_path = attachment_dir.join(attachment_id);
+    std::fs::write(&attachment_path, b"png").unwrap();
+    let outside = dir.path().join("outside.bin");
+    std::fs::write(&outside, b"keep").unwrap();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute(
+        "UPDATE attachments SET storage_path = ?1 WHERE id = ?2",
+        rusqlite::params![attachment_path.to_string_lossy(), attachment_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO attachments \
+            (id, card_id, name, kind, url, mime_type, size_bytes, storage_path, created_at) \
+         VALUES ('1797000000000000041', ?1, 'outside.bin', 'file', '', '', 4, ?2, ?3)",
+        rusqlite::params![target, outside.to_string_lossy(), NOW],
+    )
+    .unwrap();
+    drop(conn);
+    seed_delete_artifacts(&db, target);
+    let app = app_for(&db);
+
+    let body = format!(r#"{{"card_id":"  {target}  ","unknown":"ignored"}}"#);
+    let (status, headers, bytes) = post_json(&app, "/api/kanban/delete", &body, None, None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!(r#"{{"ok": true, "card_id": "{target}", "deleted": true}}"#)
+    );
+
+    let conn = Connection::open(&db).unwrap();
+    for (table, column) in [
+        ("cards", "id"),
+        ("card_labels", "card_id"),
+        ("comments", "card_id"),
+        ("checklists", "card_id"),
+        ("attachments", "card_id"),
+    ] {
+        let count: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE {column} = ?1"),
+                [target],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "{table} cascade for {target}");
+    }
+    let items: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM checklist_items WHERE checklist_id = '1797000000000000030'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(items, 0);
+    let links: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM card_links WHERE blocker_id = ?1 OR blocked_id = ?1",
+            [target],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(links, 0);
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM cards", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(remaining, 2);
+    let labels: i64 = conn
+        .query_row("SELECT COUNT(*) FROM labels", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(labels, 1);
+    drop(conn);
+
+    assert!(!attachment_path.exists(), "owned attachment file removed");
+    assert!(outside.exists(), "outside path must never be unlinked");
+    assert!(!delete_artifacts_exist(&db, target));
+    let state = dir.path().join("state");
+    let tasks = dir.path().join("tasks");
+    assert!(state.join("reports/other_latest.json").exists());
+    assert!(state.join("verification/other.json").exists());
+    assert!(state.join("runs/other/events.jsonl").exists());
+    assert!(tasks.join("unrelated-dir/keep").exists());
+    assert!(state.join("logs/ses_keep.jsonl").exists());
+    let store: Value = serde_json::from_str(
+        &std::fs::read_to_string(state.join("prompt-overrides.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(store["cards"], serde_json::json!({"other": "keep"}));
+    assert_eq!(store["overrides"], serde_json::json!({"unit": "keep"}));
+}
+
+#[tokio::test]
+async fn delete_card_missing_returns_404_without_purging_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let missing = "1797000000000000999";
+    seed_delete_artifacts(&db, missing);
+    let prompt_before =
+        std::fs::read(db.parent().unwrap().join("state/prompt-overrides.json")).unwrap();
+    let app = app_for(&db);
+
+    let body = format!(r#"{{"card_id":"{missing}"}}"#);
+    let (status, _, bytes) = post_json(&app, "/api/kanban/delete", &body, None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!(r#"{{"error": "card {missing} not found"}}"#)
+    );
+    assert_eq!(cards_count(&db), 3);
+    assert!(delete_artifacts_exist(&db, missing));
+    assert_eq!(
+        std::fs::read(db.parent().unwrap().join("state/prompt-overrides.json")).unwrap(),
+        prompt_before
+    );
+}
+
+#[tokio::test]
+async fn delete_card_matches_python_field_body_origin_and_method_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let target = "1797000000000000002";
+    seed_delete_artifacts(&db, target);
+    let app = app_for(&db);
+
+    let mut cases = vec![
+        (String::new(), StatusCode::BAD_REQUEST, "card_id is required".to_string()),
+        ("{}".to_string(), StatusCode::BAD_REQUEST, "card_id is required".to_string()),
+        (
+            r#"{"card_id":"   "}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "card_id is required".to_string(),
+        ),
+        (
+            r#"{"card_id":null}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "card_id is required".to_string(),
+        ),
+        (
+            r#"{"card_id":false}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "card_id is required".to_string(),
+        ),
+        (
+            r#"{"card_id":[]}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "card_id is required".to_string(),
+        ),
+        (
+            "[]".to_string(),
+            StatusCode::BAD_REQUEST,
+            "Expected JSON object".to_string(),
+        ),
+        (
+            r#"{"card_id":"bad/id"}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "invalid card_id".to_string(),
+        ),
+        (
+            format!(r#"{{"card_id":"{}"}}"#, "a".repeat(129)),
+            StatusCode::BAD_REQUEST,
+            "invalid card_id".to_string(),
+        ),
+        (
+            r#"{"card_id":12}"#.to_string(),
+            StatusCode::NOT_FOUND,
+            "card 12 not found".to_string(),
+        ),
+        (
+            r#"{"card_id":"1797000000000000999"}"#.to_string(),
+            StatusCode::NOT_FOUND,
+            "card 1797000000000000999 not found".to_string(),
+        ),
+        (
+            "{not json".to_string(),
+            StatusCode::BAD_REQUEST,
+            "Invalid JSON body: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)".to_string(),
+        ),
+    ];
+    for (body, expected_status, expected_error) in cases.drain(..) {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/delete", &body, None, None).await;
+        assert_eq!(status, expected_status, "body {body:?}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!(r#"{{"error": "{expected_error}"}}"#),
+            "body {body:?}"
+        );
+    }
+
+    let payload = format!(r#"{{"card_id":"{target}"}}"#);
+    let rejection = r#"{"error": "cross-origin writes are not allowed"}"#;
+    for body in [payload.as_str(), "{not json"] {
+        for (origin, host) in [
+            (Some("http://evil.test"), Some("localhost:8788")),
+            (Some("http://localhost:9999"), Some("localhost:8788")),
+            (Some("http://localhost:8788"), None),
+        ] {
+            let (status, _, bytes) =
+                post_json(&app, "/api/kanban/delete", body, origin, host).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "origin {origin:?} body {body}"
+            );
+            assert_eq!(String::from_utf8(bytes).unwrap(), rejection);
+        }
+    }
+
+    // Chunked framing declares no Content-Length, so the body reads as `{}`.
+    let (status, _, bytes) = send_request(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/kanban/delete")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .body(Body::from(payload))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "card_id is required"}"#
+    );
+
+    for method in [
+        Method::GET,
+        Method::HEAD,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+    ] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/kanban/delete").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+        assert!(body.is_empty(), "{method} body");
+        assert!(headers.get(header::CONTENT_TYPE).is_none(), "{method}");
+    }
+
+    assert_eq!(cards_count(&db), 3);
+    assert!(delete_artifacts_exist(&db, target));
+    let store: Value = serde_json::from_str(
+        &std::fs::read_to_string(db.parent().unwrap().join("state/prompt-overrides.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(store["cards"][target], "trash");
+}
+
 #[tokio::test]
 async fn missing_database_is_a_500_json_error() {
     let dir = tempfile::tempdir().unwrap();
@@ -3932,6 +4896,21 @@ async fn missing_database_is_a_500_json_error() {
         !missing_parent.exists(),
         "a write must not create the directory"
     );
+    let (status, _, bytes) = post_json(
+        &write_app,
+        "/api/kanban/delete",
+        r#"{"card_id": "1797000000000000001"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .contains("board database unavailable")
+    );
+    assert!(!missing_parent.exists());
 }
 
 /// Hermetic static tree: one text asset, one binary asset, plus a file *outside*
