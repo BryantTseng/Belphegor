@@ -430,6 +430,14 @@ class TestWriteParityCases(unittest.TestCase):
         self.assertEqual(case["expect"], 403)
         self.assertEqual(json.loads(case["body"])["text"], "hello")
 
+    def test_chunked_case_sends_no_content_length(self):
+        case = write_parity.chunked_case(WRITE_CARD)
+        self.assertEqual(case["path"], "/api/kanban/comments")
+        self.assertTrue(case["chunked"])
+        self.assertEqual(case["expect"], 400)
+        self.assertEqual(case["error"], "card_id and text are required")
+        self.assertEqual(json.loads(case["body"])["card_id"], WRITE_CARD)
+
 
 class TestWriteParityRows(unittest.TestCase):
     def _row(self, **overrides) -> dict:
@@ -587,7 +595,8 @@ class TestWriteParityPythonSide(unittest.TestCase):
                 python_db, root / "python" / "attachments", root / "python"
             ) as server:
                 for case in write_parity.request_cases(card_id) + [
-                    write_parity.cross_origin_case(card_id)
+                    write_parity.cross_origin_case(card_id),
+                    write_parity.chunked_case(card_id),
                 ]:
                     with self.subTest(case=case["name"]):
                         response = write_parity.send_request(server.base_url, case)

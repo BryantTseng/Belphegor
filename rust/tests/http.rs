@@ -754,6 +754,67 @@ async fn comment_post_matches_python_errors() {
 }
 
 #[tokio::test]
+async fn comment_post_without_content_length_reads_an_empty_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+
+    // A chunked POST declares no length, so Python's `rfile.read(0)` sees no body
+    // and the handler reads `{}` (server.py:419-423): 400, and nothing is written.
+    let (status, _, bytes) = send_request(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/kanban/comments")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .body(Body::from(format!(r#"{{"card_id":"{card}","text":"hi"}}"#)))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "card_id and text are required"}"#
+    );
+    assert!(
+        comment_rows(&db, card).is_empty(),
+        "an undeclared body must not be read or written"
+    );
+}
+
+#[tokio::test]
+async fn rejected_write_still_secures_the_board_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    // A board the provider finds group/world-readable, as an older write left it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let app = app_for(&db);
+
+    let (status, _, _) = post_json(
+        &app,
+        "/api/kanban/comments",
+        r#"{"card_id": "999", "text": "hi"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&db).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "a rejected write still secures the board");
+    }
+}
+
+#[tokio::test]
 async fn comment_post_rejects_cross_origin_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let db = seed_db(dir.path());
@@ -811,6 +872,30 @@ async fn missing_database_is_a_500_json_error() {
     // /health does not touch the DB at all.
     let (status, _) = get_json(&app, "/health").await;
     assert_eq!(status, StatusCode::OK);
+
+    // The write route opens read-write without `CREATE`, so a missing board stays
+    // missing: 500, and neither the file nor its directory is created.
+    let missing_parent = dir.path().join("absent");
+    let write_app = app_for(&missing_parent.join("board.sqlite3"));
+    let (status, _, bytes) = post_json(
+        &write_app,
+        "/api/kanban/comments",
+        r#"{"card_id": "1797000000000000001", "text": "hi"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .contains("board database unavailable"),
+        "a missing board is the same 500 as the read routes"
+    );
+    assert!(
+        !missing_parent.exists(),
+        "a write must not create the directory"
+    );
 }
 
 /// Hermetic static tree: one text asset, one binary asset, plus a file *outside*

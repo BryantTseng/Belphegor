@@ -7,7 +7,9 @@ in-process over the first copy and ``belphegord`` over the second, then sends th
 same ``POST /api/kanban/comments`` requests to both. For every case it compares
 the HTTP status and normalized JSON body, and afterwards the ``comments`` rows
 each backend actually wrote (ids and timestamps masked) plus the table count.
-One cross-origin request proves both answer 403 and neither writes.
+One cross-origin request proves both answer 403 and neither writes; one chunked
+request with no ``Content-Length`` proves both read an empty body (Python reads
+the declared length only), answer 400, and write nothing.
 
     python3 tools/parity/write_parity.py            # build + compare
     python3 tools/parity/write_parity.py --no-build # reuse the binary
@@ -21,6 +23,7 @@ import argparse
 import collections
 import json
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -28,6 +31,7 @@ import tempfile
 import threading
 import types
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -93,6 +97,22 @@ def request_cases(card_id: str) -> list[dict]:
     ]
 
 
+def chunked_case(card_id: str) -> dict:
+    """A valid comment sent chunked, with no `Content-Length` at all.
+
+    Python reads `Content-Length` and nothing else (`server.py:419`), so it sees
+    an empty body, parses `{}`, and rejects the comment; the same must hold here.
+    """
+    return _case(
+        "chunked_body",
+        {"card_id": card_id, "text": "hello"},
+        None,
+        400,
+        chunked=True,
+        error="card_id and text are required",
+    )
+
+
 def cross_origin_case(card_id: str) -> dict:
     """A valid comment carrying a foreign Origin: rejected before any write."""
     return _case(
@@ -104,8 +124,49 @@ def cross_origin_case(card_id: str) -> dict:
     )
 
 
+def _normalized(status: int, raw: bytes) -> dict:
+    """Normalize one raw response body the way `check_parity` compares it."""
+    try:
+        return {"status": status, "body": check_parity.normalize(json.loads(raw)), "invalid": None}
+    except (ValueError, UnicodeDecodeError) as exc:
+        return {"status": status, "body": None, "invalid": f"{exc}: {raw[:200]!r}"}
+
+
+def send_chunked(base_url: str, case: dict, timeout: float = DEFAULT_TIMEOUT) -> dict:
+    """POST a chunked body over a raw socket, so no `Content-Length` is sent.
+
+    `urllib` refuses to send an unframed body, and the framing is the point here.
+    """
+    url = urllib.parse.urlsplit(base_url.rstrip("/") + case["path"])
+    head = (
+        f"POST {case['path']} HTTP/1.1\r\n"
+        f"Host: {url.netloc}\r\n"
+        "Content-Type: application/json\r\n"
+        "Accept: application/json\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("ascii")
+    framed = b"%x\r\n%s\r\n0\r\n\r\n" % (len(case["body"]), case["body"])
+    try:
+        with socket.create_connection((url.hostname, url.port), timeout=timeout) as conn:
+            conn.sendall(head + framed)
+            raw = b""
+            while chunk := conn.recv(65536):
+                raw += chunk
+    except OSError as exc:
+        return {"status": None, "body": None, "invalid": f"request failed: {exc}"}
+    header, _, payload = raw.partition(b"\r\n\r\n")
+    try:
+        status = int(header.split(b"\r\n", 1)[0].split(b" ", 2)[1])
+    except (IndexError, ValueError) as exc:
+        return {"status": None, "body": None, "invalid": f"{exc}: {raw[:200]!r}"}
+    return _normalized(status, payload)
+
+
 def send_request(base_url: str, case: dict, timeout: float = DEFAULT_TIMEOUT) -> dict:
     """POST one case and return its status plus the normalized JSON body."""
+    if case.get("chunked"):
+        return send_chunked(base_url, case, timeout)
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if case.get("origin"):
         headers["Origin"] = case["origin"]
@@ -122,10 +183,7 @@ def send_request(base_url: str, case: dict, timeout: float = DEFAULT_TIMEOUT) ->
         status, raw = exc.code, exc.read()
     except (urllib.error.URLError, OSError) as exc:
         return {"status": None, "body": None, "invalid": f"request failed: {exc}"}
-    try:
-        return {"status": status, "body": check_parity.normalize(json.loads(raw)), "invalid": None}
-    except (ValueError, UnicodeDecodeError) as exc:
-        return {"status": status, "body": None, "invalid": f"{exc}: {raw[:200]!r}"}
+    return _normalized(status, raw)
 
 
 def diff_case(case: dict, python: dict, rust: dict) -> list[str]:
@@ -135,6 +193,9 @@ def diff_case(case: dict, python: dict, rust: dict) -> list[str]:
         diffs.append(
             f"python status {python['status']!r} != expected {case['expect']!r}"
         )
+    expected_error = case.get("error")
+    if expected_error and (python["body"] or {}).get("error") != expected_error:
+        diffs.append(f"python error != {expected_error!r}")
     if python["status"] != rust["status"]:
         diffs.append(f"$.status: {python['status']!r} != {rust['status']!r}")
     for side, response in (("python", python), ("rust", rust)):
@@ -330,7 +391,7 @@ def run(
     timeout: float = DEFAULT_TIMEOUT,
     stream=sys.stdout,
 ) -> int:
-    """Compare every case, then the comment rows, then the cross-origin no-write."""
+    """Compare every case, then the comment rows, then the no-write rejections."""
     failed = check_cases(request_cases(card_id), python_url, rust_url, timeout, stream)
     failed += _report(
         "comments_rows",
@@ -338,20 +399,22 @@ def run(
         stream,
     )
 
-    before = (read_comments(python_db, card_id), read_comments(rust_db, card_id))
-    case = cross_origin_case(card_id)
-    diffs = diff_case(
-        case,
-        send_request(python_url, case, timeout),
-        send_request(rust_url, case, timeout),
-    )
-    after = (read_comments(python_db, card_id), read_comments(rust_db, card_id))
-    for side, (was, now) in zip(("python", "rust"), zip(before, after)):
-        if was[0] != now[0]:
-            diffs.append(f"{side} wrote {now[0] - was[0]} comment rows on a 403")
-    failed += _report(case["name"], diffs, stream)
+    for case in (cross_origin_case(card_id), chunked_case(card_id)):
+        before = (read_comments(python_db, card_id), read_comments(rust_db, card_id))
+        diffs = diff_case(
+            case,
+            send_request(python_url, case, timeout),
+            send_request(rust_url, case, timeout),
+        )
+        after = (read_comments(python_db, card_id), read_comments(rust_db, card_id))
+        for side, (was, now) in zip(("python", "rust"), zip(before, after)):
+            if was[0] != now[0]:
+                diffs.append(
+                    f"{side} wrote {now[0] - was[0]} comment rows on a {case['expect']}"
+                )
+        failed += _report(case["name"], diffs, stream)
 
-    total = len(request_cases(card_id)) + 2
+    total = len(request_cases(card_id)) + 3
     print(f"write_parity: {total - failed} OK, {failed} DIFF", file=stream)
     return 1 if failed else 0
 

@@ -435,9 +435,20 @@ async fn read_json_body(request: Request) -> Result<Value, ApiError> {
     if declared as usize > JSON_BODY_LIMIT {
         return Err(too_large());
     }
-    let bytes = axum::body::to_bytes(request.into_body(), JSON_BODY_LIMIT)
-        .await
-        .map_err(|_| too_large())?;
+    // `raw = self.rfile.read(length) if length else b""` (`server.py:419`): only
+    // the declared bytes are the body. A chunked or missing-length POST declares
+    // none, so it reads as `{}` and the stream is never consumed — the case that
+    // keeps a no-length body from being accepted here but rejected in Python.
+    let bytes = if declared == 0 {
+        Vec::new()
+    } else {
+        // hyper frames a `Content-Length` body at exactly `declared`, so the cap
+        // bounds the read to the declared length like Python's `read(length)`.
+        axum::body::to_bytes(request.into_body(), declared as usize)
+            .await
+            .map_err(|_| too_large())?
+            .to_vec()
+    };
     let text = std::str::from_utf8(&bytes)
         .map_err(|err| ApiError::bad_request(format!("Invalid JSON body: {err}")))?;
     let source = if text.is_empty() { "{}" } else { text };
@@ -552,6 +563,10 @@ fn py_text(value: Option<&Value>) -> String {
         Value::Null | Value::Bool(false) => return String::new(),
         Value::Bool(true) => "True".to_string(),
         Value::Number(number) if number.as_f64() == Some(0.0) => return String::new(),
+        // shortcut: `str()` on a Python number is not what serde prints — an f64
+        // reads `1e-7` here where Python stores `1e-07`, and a JSON integer too
+        // large for `i64`/`u64` falls back to f64 and loses digits. Upgrade if a
+        // client sends non-string numbers for these fields at those extremes.
         Value::Number(number) => number.to_string(),
         Value::String(text) => text.clone(),
         Value::Array(items) if items.is_empty() => return String::new(),
@@ -597,7 +612,8 @@ fn cross_origin_write(headers: &HeaderMap) -> bool {
 
 /// `urlsplit` for the two things the origin gate needs: scheme, host and port.
 /// Userinfo is dropped, `[::1]` brackets are stripped, and an unusable port
-/// returns `None` (Python raises there, which then fails the request anyway).
+/// returns `None` -> the caller fails closed with a 403 (Python's unhandled
+/// `ValueError` there drops the connection instead).
 fn split_url(raw: &str) -> Option<(String, String, Option<u16>)> {
     let (scheme, rest) = match raw.split_once("://") {
         Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
@@ -646,8 +662,9 @@ where
     .map_err(|err| ApiError::internal(format!("database task failed: {err}")))?
 }
 
-/// Same as [`with_db`] but read-write, for the write routes. On success the
-/// board files are re-secured to `0600` like `_write`'s `_secure_db_files`.
+/// Same as [`with_db`] but read-write, for the write routes. The board files are
+/// secured to `0600` right after opening (like `_connect`) and again after the
+/// work, like `_write`'s `_secure_db_files`.
 async fn with_write_db<T, F>(path: std::path::PathBuf, work: F) -> Result<T, ApiError>
 where
     T: Send + 'static,
@@ -660,6 +677,9 @@ where
                 path.display()
             ))
         })?;
+        // `_connect` secures the files right after opening them (`sqlite.py:437-441`),
+        // so a rejected write still leaves a board that arrived 0644 at 0600.
+        db::secure_db_files(&path);
         let out = work(&conn).map_err(ApiError::from_db)?;
         db::secure_db_files(&path);
         Ok(out)
