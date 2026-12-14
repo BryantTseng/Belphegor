@@ -481,9 +481,24 @@ def card(card_id: str) -> dict[str, Any]:
     }
 
 
-def _enqueue_once(card_id: str) -> None:
-    """Enqueue a run unless one is already active or queued (avoids double runs)."""
+def _unfinished_blockers(card_id: str) -> bool:
+    """True when the card still waits on an unfinished blocker (fail-open)."""
+    try:
+        return bool(runtime.BOARD.unfinished_blockers(card_id))
+    except Exception:  # noqa: BLE001 - a board hiccup must not block an explicit start
+        log.warning("card %s: dependency check failed", card_id, exc_info=True)
+        return False
+
+
+def _enqueue_once(card_id: str, pierce: bool = False) -> None:
+    """Enqueue a run unless one is active/queued or a dependency still blocks it.
+
+    ``pierce`` is for explicit user turns (a comment) that must run even on a
+    blocked card; drags, label attaches and creates keep the dependency gate.
+    """
     if card_id in runtime.active_jobs() or jobs.is_busy(card_id):
+        return
+    if not pierce and _unfinished_blockers(card_id):
         return
     jobs.enqueue(card_id)
 
@@ -935,7 +950,7 @@ def comment(card_id: str, text: str) -> None:
         raise ValueError("card_id and text are required")
     _require("post_user_comment")(cid, body)
     invalidate()
-    _enqueue_once(cid)
+    _enqueue_once(cid, pierce=True)
 
 
 class NoLiveRun(ValueError):
