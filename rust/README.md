@@ -42,6 +42,32 @@ frontend calls this binary.
   `config.toml` are read **once at startup**, so editing the file needs a restart. Both routes are
   GET-only (bare `404` for every other method, Python's `POST /api/settings` write is not ported),
   with the same JSON headers as the other API routes.
+- `GET /api/tools` → `[{kind, description, state}]` (`server.py:538-539`, `tools/__init__.py:116-157`):
+  re-reads the resolved `config.toml` on every request, so edits need no restart. A missing or
+  invalid file, or a non-table `[tools]`, answers `[]`. Valid `[tools.<kind>]` tables keep their
+  declaration order (recovered from the raw TOML text), while retired keys (`enabled`,
+  `aws_readonly_profiles`, `ap_bin`), invalid kinds (`^[a-z0-9][a-z0-9_-]{0,31}$`) and non-table
+  entries are skipped. `description` and `check` follow Python's `str(value or "")`; `check` runs
+  through `/bin/sh -c` with a 30 s timeout and stdin closed, exiting 0 is `enabled`, anything else
+  (or empty check -> enabled) is `unavailable`. Rows carry no `variants` key, matching Python.
+- `GET /api/models` → `{models, opencode_models, catalogs}` (`server.py:546-558`,
+  `ui_backend/pricing.py:78-99`, `ui_backend/catalog.py`, `providers/pricing.py:87-159`): `q` is
+  stripped and lowercased for a substring match over canonical model ids (only ids containing `/`
+  are listed; bare-slug aliases are skipped); `limit` is Python `int()`-parsed with first query
+  value winning, blank or unparseable defaulting to 2000, then clamped to `1..2000` (`0`, `-5` -> 1;
+  `2001` -> 2000). Rows are sorted `{id, openrouter_id, input_per_m, output_per_m}` with per-1M USD
+  rates rounded to 4 decimals. Pricing is **cache-only**: the disk cache
+  (`<state_root>/openrouter-pricing-cache.json`) is read when fresh, stale entries are still served
+  when the URL is off, and no live OpenRouter HTTP fetch or cache write happens even when a URL is
+  configured (Python would refresh when enabled). `opencode_models` runs
+  `opencode models` via `BELPHEGOR_OPENCODE_BIN` or the configured `PATH` (timeout 1..60 s, default
+  10 s), parses lines containing `/` after stripping `\r...\r`, caches fresh results in the
+  per-process `AppState` (shared across requests), and falls back to the last-known-good catalog or
+  the two default models on failure. `catalogs.opencode` reports provenance from that in-memory
+  cache only: `{source: "binary"|"cache"|"default", refreshing, available, fetched_at, count}`;
+  unlike Python, a cold binary failure does not start a background retry. Both routes are GET-only
+  (bare `404` for every other method) with the same JSON headers as the other API routes; query
+  parsing matches Python's first-wins/percent-decoded form (`q=&limit=` falls back to defaults).
 - `GET /api/kanban/boards` → `{boards: [{id, name, url, columns, card_count}]}` (`sqlite.py:880-915`).
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
 - `GET /api/kanban/card?card_id=` → `{card, runs, workspace}` (`server.py:613-623`, `sqlite.py:2084-2201`).
@@ -186,7 +212,7 @@ frontend calls this binary.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 31 unit + 67 HTTP contract tests (98)
+cargo test                               # 47 unit + 73 HTTP contract tests (120)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 

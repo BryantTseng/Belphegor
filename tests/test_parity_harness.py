@@ -39,6 +39,7 @@ import overview_parity  # noqa: E402
 import route_gates  # noqa: E402
 import settings_parity  # noqa: E402
 import shadow  # noqa: E402
+import tools_models_parity  # noqa: E402
 import write_parity  # noqa: E402
 from belphegor import kanban, runtime  # noqa: E402
 from belphegor.web import server as web_server  # noqa: E402
@@ -3613,6 +3614,272 @@ class TestSettingsParityRust(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OK /api/settings", result.stdout)
+
+
+class TestToolsModelsMask(unittest.TestCase):
+    """Only the scenario root and `catalogs.opencode.fetched_at` may be masked."""
+
+    ROOTS = ("/tmp/tools-models-parity-abc/one_tool",)
+
+    def test_the_root_and_fetched_at_are_masked(self):
+        body = {
+            "models": [{"id": "google/gemini-2.5-pro", "input_per_m": 1.25}],
+            "opencode_models": [{"id": "opencode/x", "label": "opencode/x"}],
+            "catalogs": {
+                "opencode": {
+                    "source": "binary",
+                    "refreshing": False,
+                    "available": True,
+                    "fetched_at": 1700000000,
+                    "count": 3,
+                }
+            },
+        }
+        masked = tools_models_parity.normalize(body, self.ROOTS)
+        self.assertEqual(
+            masked["catalogs"]["opencode"]["fetched_at"],
+            tools_models_parity.FETCHED_AT_MASK,
+        )
+        self.assertEqual(masked["catalogs"]["opencode"]["count"], 3)
+        self.assertEqual(masked["models"], body["models"])
+        self.assertEqual(
+            tools_models_parity.normalize(
+                {"config_path": f"{self.ROOTS[0]}/config.toml"}, self.ROOTS
+            ),
+            {"config_path": "<tmp>/config.toml"},
+        )
+
+    def test_a_missing_cache_leaves_fetched_at_none_and_unrelated_keys_alone(self):
+        body = {
+            "fetched_at": 123,
+            "catalogs": {"opencode": {"fetched_at": None}},
+        }
+        self.assertEqual(
+            tools_models_parity.normalize(body, self.ROOTS),
+            {"fetched_at": 123, "catalogs": {"opencode": {"fetched_at": None}}},
+        )
+
+    def test_two_temproots_and_fetched_at_values_are_not_a_diff(self):
+        left = tools_models_parity.normalize(
+            {
+                "root": "/tmp/a/one_tool",
+                "catalogs": {"opencode": {"fetched_at": 1, "count": 3}},
+            },
+            ("/tmp/a",),
+        )
+        right = tools_models_parity.normalize(
+            {
+                "root": "/tmp/b/one_tool",
+                "catalogs": {"opencode": {"fetched_at": 2, "count": 3}},
+            },
+            ("/tmp/b",),
+        )
+        self.assertEqual(check_parity.compare(left, right), [])
+
+    def test_a_changed_value_is_still_a_diff(self):
+        left = tools_models_parity.normalize(
+            {"catalogs": {"opencode": {"fetched_at": 1, "count": 3}}},
+            self.ROOTS,
+        )
+        right = tools_models_parity.normalize(
+            {"catalogs": {"opencode": {"fetched_at": 2, "count": 4}}},
+            self.ROOTS,
+        )
+        diffs = check_parity.compare(left, right)
+        self.assertTrue(diffs)
+        self.assertTrue(any("count" in line for line in diffs), diffs)
+
+    def test_raw_bodies_mask_root_and_fetched_at(self):
+        raw = (
+            '{"catalogs":{"opencode":{"fetched_at": 1700000000,'
+            f'"path":"{self.ROOTS[0]}/x"}}}}'
+        )
+        masked = tools_models_parity.mask_raw(raw, self.ROOTS)
+        self.assertIn('"fetched_at": "<fetched_at>"', masked)
+        self.assertIn('"path":"<tmp>/x"', masked)
+        self.assertNotIn("1700000000", masked)
+        self.assertNotIn(self.ROOTS[0], masked)
+        self.assertEqual(tools_models_parity.mask_raw(masked, self.ROOTS), masked)
+
+    def test_raw_separator_and_order_changes_are_still_diffs(self):
+        self.assertEqual(
+            tools_models_parity.diff_bodies('{"a":"1"}', '{"a":"1"}', self.ROOTS), []
+        )
+        self.assertTrue(
+            tools_models_parity.diff_bodies('{"a":"1"}', '{"a": "1"}', self.ROOTS)
+        )
+        self.assertTrue(
+            tools_models_parity.diff_bodies('{"a":"1","b":"2"}', '{"b":"2","a":"1"}', self.ROOTS)
+        )
+
+    def test_normalize_is_idempotent(self):
+        once = tools_models_parity.normalize(
+            {
+                "root": f"{self.ROOTS[0]}/config.toml",
+                "catalogs": {"opencode": {"fetched_at": 1700000000, "count": 3}},
+            },
+            self.ROOTS,
+        )
+        self.assertEqual(tools_models_parity.normalize(once, self.ROOTS), once)
+
+
+class TestToolsModelsScenarios(unittest.TestCase):
+    """The seeded scenarios, their fixtures and the request corpus."""
+
+    def test_the_fifteen_requests_and_their_python_statuses(self):
+        cases = tools_models_parity.request_cases()
+        self.assertEqual({case["expect"] for case in cases}, {200})
+        paths = [case["path"] for case in cases]
+        self.assertEqual(paths[0], "/api/tools")
+        self.assertEqual(paths.count("/api/models"), 2)
+        for path in (
+            "/api/models?q=gemini",
+            "/api/models?q=%20GEMINI%20",
+            "/api/models?q=missing",
+            "/api/models?limit=1",
+            "/api/models?limit=0",
+            "/api/models?limit=-5",
+            "/api/models?limit=2001",
+            "/api/models?limit=abc",
+            "/api/models?limit=3.5",
+            "/api/models?q=gemini&q=claude",
+            "/api/models?limit=1&limit=2",
+            "/api/models?q=&limit=",
+        ):
+            with self.subTest(path=path):
+                self.assertIn(path, paths)
+        self.assertEqual(paths[-1], "/api/models")
+
+    def test_the_three_scenarios_and_their_configs(self):
+        scenarios = tools_models_parity.scenarios()
+        self.assertEqual(
+            [scenario["name"] for scenario in scenarios],
+            ["empty", "one_tool", "unavailable_tool"],
+        )
+        empty, one_tool, unavailable = scenarios
+        self.assertNotIn("[tools", empty["toml"])
+        self.assertFalse(empty["models"])
+        self.assertIn("[tools.gh]", one_tool["toml"])
+        self.assertIn('description = "GitHub CLI as the user"', one_tool["toml"])
+        self.assertIn('check = "true"', one_tool["toml"])
+        self.assertTrue(one_tool["models"])
+        self.assertIn("BELPHEGOR_OPENCODE_BIN", one_tool["env"])
+        self.assertFalse(unavailable["models"])
+        self.assertIn('check = "false"', unavailable["toml"])
+        self.assertIn("enabled = true", unavailable["toml"])
+        self.assertIn('[tools."Bad Kind"]', unavailable["toml"])
+        self.assertNotIn("BELPHEGOR_OPENCODE_BIN", unavailable["env"])
+
+    def test_seed_scenario_isolates_env_and_writes_fixtures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp).resolve() / "one_tool"
+            config_path, env = tools_models_parity.seed_scenario(
+                tree, tools_models_parity.scenarios()[1]
+            )
+            self.assertEqual(config_path, tree / "config.toml")
+            self.assertIn("[tools.gh]", config_path.read_text(encoding="utf-8"))
+            self.assertEqual(env["PATH"], str(tree / "bin"))
+            self.assertEqual(env["HOME"], str(tree / "home"))
+            self.assertEqual(env["BELPHEGOR_CONFIG_FILE"], str(config_path))
+            self.assertEqual(
+                env["BELPHEGOR_ENV_FILE"],
+                str(tree / "home" / ".config" / "belphegor" / "env"),
+            )
+            self.assertEqual(
+                env["BELPHEGOR_BOARD_DB"], str(tree / "board.sqlite3")
+            )
+            self.assertEqual(env["BELPHEGOR_STATE_ROOT"], str(tree / "state"))
+            self.assertEqual(env["BELPHEGOR_PRICING_URL"], "off")
+            self.assertEqual(
+                env["BELPHEGOR_MODEL_CATALOG_TIMEOUT"],
+                tools_models_parity.OPENCODE_MODEL_TIMEOUT,
+            )
+            self.assertEqual(
+                env["BELPHEGOR_OPENCODE_BIN"], str(tree / "bin" / "opencode")
+            )
+            self.assertEqual(
+                sorted(path.name for path in (tree / "bin").iterdir()), ["opencode"]
+            )
+            script = tree / "bin" / "opencode"
+            self.assertTrue(os.access(script, os.X_OK))
+            cache = json.loads(
+                (tree / "state" / "openrouter-pricing-cache.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(
+                cache["fetched_at"], tools_models_parity.PRICING_FETCHED_AT
+            )
+            self.assertIn("google/gemini-2.5-pro", cache["models"])
+            self.assertIn("gemini-2.5-pro", cache["models"])
+            self.assertNotEqual(
+                cache["models"]["google/gemini-2.5-pro"],
+                cache["models"]["gemini-2.5-pro"],
+            )
+            # The fake opencode emits the CR/blank/no-slash fixture once only.
+            first = subprocess.run([str(script), "models"], capture_output=True)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(first.stdout, tools_models_parity.OPENCODE_OUTPUT.encode())
+            self.assertIn(b"\r\r", first.stdout)
+            self.assertIn(b"\n\n", first.stdout)
+            second = subprocess.run([str(script), "models"], capture_output=True)
+            self.assertNotEqual(second.returncode, 0)
+
+    def test_empty_and_unavailable_scenarios_seed_no_model_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            for scenario in tools_models_parity.scenarios():
+                if scenario["name"] == "one_tool":
+                    continue
+                with self.subTest(name=scenario["name"]):
+                    tree = base / scenario["name"]
+                    _config_path, env = tools_models_parity.seed_scenario(
+                        tree, scenario
+                    )
+                    self.assertNotIn("BELPHEGOR_OPENCODE_BIN", env)
+                    self.assertFalse(
+                        (tree / "state" / "openrouter-pricing-cache.json").exists()
+                    )
+                    self.assertFalse((tree / "bin" / "opencode").exists())
+
+
+class TestToolsModelsPythonOnly(unittest.TestCase):
+    """`--python-only` proves the fixtures and mask without belphegord."""
+
+    def test_python_only_run_pins_every_case(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "parity" / "tools_models_parity.py"),
+                "--python-only",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK /api/tools", result.stdout)
+        self.assertIn("OK /api/models?q=gemini", result.stdout)
+        self.assertIn("45/45 requests OK (python-only)", result.stdout)
+
+
+@unittest.skipUnless(
+    os.environ.get("BELPHEGOR_RUST_PARITY") == "1",
+    "set BELPHEGOR_RUST_PARITY=1 to build belphegord and compare the tools/models endpoints",
+)
+class TestToolsModelsParityRust(unittest.TestCase):
+    def test_belphegord_matches_the_python_tools_and_models(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools" / "parity" / "tools_models_parity.py"),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OK /api/tools", result.stdout)
 
 
 if __name__ == "__main__":
