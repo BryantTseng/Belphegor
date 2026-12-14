@@ -185,6 +185,15 @@ pub struct CreateCardResponse {
     pub card: DetailCard,
 }
 
+/// `kanban.edit_card`'s `{"card", "runs", "workspace"}` merged under `ok`
+/// (`server.py:1165-1168`): the same dict the card detail route returns.
+#[derive(Serialize)]
+pub struct EditCardResponse {
+    pub ok: bool,
+    #[serde(flatten)]
+    pub detail: CardDetail,
+}
+
 /// The `{"ok": true}` payload every native-board write returns (`server.py:1315`).
 #[derive(Serialize)]
 pub struct OkResponse {
@@ -324,6 +333,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/board", get(board))
         .route("/api/kanban/card", get(card))
         .route("/api/kanban/cards", any(create_card))
+        .route("/api/kanban/edit", any(edit_card))
         .route("/api/kanban/comments", any(comments))
         .route("/api/kanban/move", any(move_card))
         .fallback(crate::routes::fallback)
@@ -478,7 +488,7 @@ fn normalize_labels(labels: &[Value]) -> Vec<(String, String)> {
             }
             other => (py_str(Some(other)), DEFAULT_COLOR.to_string()),
         };
-        let title = title.trim().to_string();
+        let title = db::py_strip(&title).to_string();
         if !title.is_empty() {
             out.push((title, color));
         }
@@ -566,6 +576,106 @@ async fn move_card(State(state): State<AppState>, request: Request) -> Response 
         Err(err) => err.into_response(),
     }
 }
+
+/// `POST /api/kanban/edit` (`server.py:1149-1168`): the field gates, then
+/// `kanban.edit_card` (`kanban.py:548-573`) -> the provider's `edit_card`
+/// (`sqlite.py:2279-2330`) and the detail re-read `kanban.card` takes
+/// (`kanban.py:462-481`).
+///
+/// Python also drops the snapshot cache (`kanban.py:572`); that cache lives in
+/// the Python reader (Phase 3), so nothing is invalidated here. `runs` comes
+/// from the run journal in Python (`kanban.py:426-442`), which is not ported
+/// either, so only the session entry the card's own footer implies is returned.
+async fn edit_card(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_id = py_text(data.get("card_id"));
+    if card_id.is_empty() {
+        return ApiError::bad_request("card_id is required").into_response();
+    }
+    let mut title: Option<&str> = None;
+    let mut description: Option<&str> = None;
+    // `for name in ("title", "description")` (`server.py:1154-1162`): only the
+    // fields present are checked, and `bool`/numbers/`null` are not strings.
+    for name in ["title", "description"] {
+        let Some(value) = data.get(name) else {
+            continue;
+        };
+        let Value::String(value) = value else {
+            return ApiError::bad_request(format!("{name} must be a string")).into_response();
+        };
+        if name == "title" {
+            title = Some(value);
+        } else {
+            description = Some(value);
+        }
+    }
+    if title.is_none() && description.is_none() {
+        return ApiError::bad_request("title or description is required").into_response();
+    }
+    // `kanban._ID_RE.fullmatch` (`kanban.py:31,555-557`), checked before the
+    // title/description rules the provider applies afterwards.
+    if !valid_card_id(&card_id) {
+        return ApiError::bad_request("invalid card_id").into_response();
+    }
+    let title = match title {
+        Some(title) => {
+            let name = db::py_strip(title);
+            if name.is_empty() {
+                return ApiError::bad_request("card title cannot be empty").into_response();
+            }
+            Some(name.to_string())
+        }
+        None => None,
+    };
+    if let Some(description) = description {
+        // `len(description) > 20000` counts code points (`kanban.py:566-570`).
+        if description.chars().count() > DESCRIPTION_LIMIT {
+            return ApiError::bad_request("description is too long").into_response();
+        }
+    }
+    let description = description.map(str::to_string);
+    let attachments_dir = state.config.attachments_dir.clone();
+    let edited = with_write_db(state.config.db_path.clone(), move |conn| {
+        db::edit_card(
+            conn,
+            &card_id,
+            title.as_deref(),
+            description.as_deref(),
+            &attachments_dir,
+        )
+    })
+    .await;
+    match edited {
+        Ok(detail) => {
+            JsonBody(StatusCode::OK, EditCardResponse { ok: true, detail }).into_response()
+        }
+        Err(err) => err.into_response(),
+    }
+}
+
+/// `kanban._ID_RE` (`kanban.py:31`): `[A-Za-z0-9_-]{1,128}`. The classes are
+/// ASCII, so the byte length is the character count.
+fn valid_card_id(card_id: &str) -> bool {
+    !card_id.is_empty()
+        && card_id.len() <= 128
+        && card_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
+const DESCRIPTION_LIMIT: usize = 20_000;
 
 const POSITION_ERROR: &str = "position must be a finite non-negative number";
 
@@ -728,7 +838,7 @@ fn python_position(text: &str, line: usize, column: usize, at_end: bool) -> (usi
 /// first, then `str()`, so numbers and `true` arrive as text and every falsy value
 /// (missing, `null`, `false`, `0`, `""`, `[]`, `{}`) as `""`.
 fn py_text(value: Option<&Value>) -> String {
-    py_str(value).trim().to_string()
+    db::py_strip(&py_str(value)).to_string()
 }
 
 /// `str(value or "")` without the strip, for fields Python keeps verbatim

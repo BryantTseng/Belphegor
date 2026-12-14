@@ -2,17 +2,20 @@
 """Prove a write endpoint behaves identically on Python and Rust.
 
 Seeds the parity fixture (:mod:`capture_goldens`), clones its SQLite file twice
-with SQLite's backup API (one DB per backend), starts the real Python handler
-in-process over the first copy and ``belphegord`` over the second, then sends the
-same ``POST /api/kanban/comments``, ``POST /api/kanban/move`` and
-``POST /api/kanban/cards`` requests to both. For every case it compares the HTTP
-status and normalized JSON body, then the rows the backend actually wrote (ids
-and timestamps masked) plus the table count: ``comments`` for the comment group,
-the whole ``cards`` table for the move group, and ``cards`` plus ``card_labels``
-for the create group. One cross-origin request per group proves both answer 403
-and neither writes; one chunked request with no ``Content-Length`` proves both
-read an empty body (Python reads the declared length only), answer 400, and
-write nothing.
+with SQLite's backup API (one DB per backend), inserts one footer card directly
+into both clones, starts the real Python handler in-process over the first copy
+and ``belphegord`` over the second, then sends the same
+``POST /api/kanban/comments``, ``POST /api/kanban/move``,
+``POST /api/kanban/cards`` and ``POST /api/kanban/edit`` requests to both. For
+every case it compares the HTTP status and normalized JSON body, then the rows
+the backend actually wrote (ids and timestamps masked) plus the table count:
+``comments`` for the comment group, the whole ``cards`` table for the move and
+edit groups, and ``cards`` plus ``card_labels`` for the create group. The edit
+group also asserts the ``updated_at`` bump on the raw rows and that the footer
+card's session footer survives the edit in both DBs. One cross-origin request
+per group proves both answer 403 and neither writes; one chunked request with no
+``Content-Length`` proves both read an empty body (Python reads the declared
+length only), answer 400, and write nothing.
 
     python3 tools/parity/write_parity.py            # build + compare
     python3 tools/parity/write_parity.py --no-build # reuse the binary
@@ -53,6 +56,7 @@ from providers.sqlite import BuiltinBoard  # noqa: E402
 COMMENTS_PATH = "/api/kanban/comments"
 MOVE_PATH = "/api/kanban/move"
 CARDS_PATH = "/api/kanban/cards"
+EDIT_PATH = "/api/kanban/edit"
 DEFAULT_TIMEOUT = 10.0
 CROSS_ORIGIN = "http://evil.example"
 # In neither fixture; the unknown-card cases in both groups must never resolve.
@@ -60,6 +64,14 @@ UNKNOWN_CARD = "1700000000000000999"
 # In neither fixture: an unknown list must reject, an unknown label is a title.
 UNKNOWN_LIST = "1700000000000000998"
 UNKNOWN_LABEL = "1700000000000000997"
+UNKNOWN_CARD_ERROR = f"card {UNKNOWN_CARD} not found"
+# Inserted into both clones after the clone, never into `build_fixture` (whose
+# shape and counts the read goldens freeze): the only card whose description
+# ends with a session footer, so the edit group can prove the footer survives.
+FOOTER_CARD = "1700000000000000900"
+FOOTER_SESSION = "ses_fixture123"
+FOOTER_TAG = f"<!-- opencode-session:{FOOTER_SESSION} -->"
+FOOTER_BODY = "new body"
 # Every comment column, in table order: the diff shows exactly what was written.
 COMMENT_COLUMNS = (
     "seq",
@@ -322,6 +334,164 @@ def mask_created_card(body):
     return body
 
 
+EDIT_FIELDS_ERROR = "title or description is required"
+TITLE_TYPE_ERROR = "title must be a string"
+# ``kanban.edit_card`` rejects a longer description (belphegor/kanban.py:569).
+DESCRIPTION_LIMIT = 20000
+DESCRIPTION_ERROR = "description is too long"
+
+
+def edit_cases(card_id: str) -> list[dict]:
+    """Four real edits plus every rejection `/api/kanban/edit` makes.
+
+    ``card_id`` is the fixture's third card: the one card the harness never
+    moves, because a move into an action column enqueues a run whose ``runs``
+    entry would then show up in the edit response. Edits run last, so every
+    other row is final and only this card's title/description may change. The
+    title-only case pins that an omitted field is left alone; the
+    description-only case pins the same for the title. ``title: 12`` is a real
+    case because the route coerces nothing: a non-string title is a 400, never
+    ``str()``. ``edit_footer_preserved`` edits :data:`FOOTER_CARD`, the extra
+    card seeded into both clones, whose row description ends with a session
+    footer: Python re-attaches that footer, so the response keeps its session
+    entry and both DBs must store the footer back. ``bumps`` marks the first
+    edit of a card, where `updated_at` must leave the fixture timestamp (a
+    later edit in the same second legitimately reuses the second-precision
+    stamp). The last five cases are rejections that must not touch the table,
+    the cross-origin one included.
+    """
+    return [
+        _case(
+            "edit_title",
+            {"card_id": card_id, "title": "Edited title"},
+            None,
+            200,
+            path=EDIT_PATH,
+            bumps=[card_id],
+        ),
+        _case(
+            "edit_description",
+            {"card_id": card_id, "description": "hello **edited**"},
+            None,
+            200,
+            path=EDIT_PATH,
+        ),
+        _case(
+            "edit_both",
+            {"card_id": card_id, "title": "Both fields", "description": "both **fields**"},
+            None,
+            200,
+            path=EDIT_PATH,
+        ),
+        _case(
+            "edit_footer_preserved",
+            {"card_id": FOOTER_CARD, "description": FOOTER_BODY},
+            None,
+            200,
+            path=EDIT_PATH,
+            verify=footer_session_entry,
+            bumps=[FOOTER_CARD],
+        ),
+        _case(
+            "edit_no_fields",
+            {"card_id": card_id},
+            None,
+            400,
+            path=EDIT_PATH,
+            error=EDIT_FIELDS_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "edit_title_not_a_string",
+            {"card_id": card_id, "title": 12},
+            None,
+            400,
+            path=EDIT_PATH,
+            error=TITLE_TYPE_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "edit_description_too_long",
+            {"card_id": card_id, "description": "x" * (DESCRIPTION_LIMIT + 1)},
+            None,
+            400,
+            path=EDIT_PATH,
+            error=DESCRIPTION_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "edit_unknown_card",
+            {"card_id": UNKNOWN_CARD, "title": "Ghost"},
+            None,
+            400,
+            path=EDIT_PATH,
+            error=UNKNOWN_CARD_ERROR,
+            no_write=True,
+        ),
+        _case(
+            "edit_cross_origin",
+            {"card_id": card_id, "title": "Cross origin"},
+            None,
+            403,
+            path=EDIT_PATH,
+            origin=CROSS_ORIGIN,
+            no_write=True,
+        ),
+    ]
+
+
+def seed_footer_card(db: Path, board_id: str, list_id: str) -> None:
+    """Insert the footer card into one clone, after the clone.
+
+    ``capture_goldens.build_fixture`` stays untouched: the read goldens freeze
+    its three-card shape. Both clones get the same row, so every group's row
+    diff still compares like with like. The position sits past every fixture and
+    create position in Doing, so no list's ``MAX(position)+1`` moves.
+    """
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.execute(
+            "INSERT INTO cards (id, board_id, list_id, title, description,"
+            " position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                FOOTER_CARD,
+                board_id,
+                list_id,
+                "Session card",
+                f"refer to the plan\n\n{FOOTER_TAG}",
+                80000.0,
+                capture_goldens.FIXED_NOW,
+                capture_goldens.FIXED_NOW,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def footer_session_entry(response: dict) -> list[str]:
+    """The footer edit is answered with the card's session entry still attached.
+
+    ``response`` is the normalized body, so the footer's own session id is
+    already masked to ``<id>``; the exact id is asserted on both stored rows.
+    """
+    body = response.get("body") if isinstance(response.get("body"), dict) else {}
+    expected = {
+        "session_id": check_parity.ID_MASK,
+        "kind": "session",
+        "status": "attached",
+        "active": False,
+    }
+    runs = body.get("runs")
+    if not isinstance(runs, list) or expected not in runs:
+        return [f"$.runs must carry the session entry {expected!r}: {runs!r}"]
+    card = body.get("card")
+    description = card.get("description") if isinstance(card, dict) else None
+    if description != FOOTER_BODY:
+        return [f"$.card.description: {description!r} != {FOOTER_BODY!r}"]
+    return []
+
+
 def _normalized(status: int, raw: bytes) -> dict:
     """Normalize one raw response body the way `check_parity` compares it."""
     try:
@@ -404,6 +574,10 @@ def diff_case(case: dict, python: dict, rust: dict) -> list[str]:
             diffs.append(f"diff: {side} body: {response['invalid']}")
     if not python["invalid"] and not rust["invalid"]:
         diffs.extend(check_parity.compare(python["body"], rust["body"]))
+    verify = case.get("verify")
+    if verify is not None:
+        for side, response in (("python", python), ("rust", rust)):
+            diffs.extend(f"{side} {line}" for line in verify(response))
     return diffs
 
 
@@ -425,16 +599,20 @@ def check_cases(
     stream=sys.stdout,
     *,
     state=None,
+    timestamps=None,
 ) -> int:
     """Send every case to both servers; print OK/DIFF; return the diff count.
 
     ``state`` (when given) returns both backends' tables as
     ``{name: (count, rows)}``, compared after every case; a case marked
-    ``no_write`` must leave them untouched.
+    ``no_write`` must leave them untouched. ``timestamps`` (when given) returns
+    each backend's raw ``{card_id: updated_at}``, read before and after a case
+    marked ``bumps`` so a missing or unexpected bump is a diff.
     """
     failed = 0
     for case in cases:
         before = state() if state is not None else None
+        stamps = timestamps() if timestamps is not None else None
         diffs = diff_case(
             case,
             send_request(python_url, case, timeout),
@@ -447,6 +625,8 @@ def check_cases(
                 for side, (was, now) in zip(("python", "rust"), zip(before, after)):
                     if was != now:
                         diffs.append(f"{side} wrote on a {case['expect']}")
+        if timestamps is not None and case.get("bumps"):
+            diffs.extend(diff_bumps(stamps, timestamps(), case["bumps"]))
         failed += _report(case["name"], diffs, stream)
     return failed
 
@@ -564,6 +744,60 @@ def read_card_labels(db: Path) -> tuple[int, list[dict]]:
     finally:
         conn.close()
     return int(total), [normalize_card_label_row(dict(row)) for row in rows]
+
+
+def read_updated_at(db: Path) -> dict[str, str]:
+    """Every card's raw `updated_at`, unmasked: a bump is visible only here."""
+    conn = sqlite3.connect(str(db))
+    try:
+        rows = conn.execute("SELECT id, updated_at FROM cards").fetchall()
+    finally:
+        conn.close()
+    return {str(card_id): str(stamp) for card_id, stamp in rows}
+
+
+def read_description(db: Path, card_id: str) -> str:
+    """One card's stored description, unmasked: the footer must survive exactly."""
+    conn = sqlite3.connect(str(db))
+    try:
+        row = conn.execute(
+            "SELECT description FROM cards WHERE id = ?", (card_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    return "" if row is None else str(row[0])
+
+
+def footer_rows(python_db: Path, rust_db: Path) -> list[str]:
+    """Both DBs kept the edited footer card's session footer, byte for byte."""
+    expected = f"{FOOTER_BODY}\n\n{FOOTER_TAG}"
+    return [
+        f"{side} description: {stored!r} != {expected!r}"
+        for side, db in (("python", python_db), ("rust", rust_db))
+        if (stored := read_description(db, FOOTER_CARD)) != expected
+    ]
+
+
+def diff_bumps(before, after, bumped: list[str]) -> list[str]:
+    """`updated_at` must move for the edited card and stay put for every other.
+
+    Both backends store second-precision stamps, so this is asserted on the
+    first edit of a card: a later edit in the same second reuses its stamp.
+    """
+    diffs: list[str] = []
+    for side, was, now in zip(("python", "rust"), before, after):
+        for card in bumped:
+            if now.get(card) == was.get(card):
+                diffs.append(
+                    f"{side} {card} updated_at was not bumped: "
+                    f"{now.get(card)!r} == {was.get(card)!r}"
+                )
+        for card, stamp in was.items():
+            if card not in bumped and now.get(card) != stamp:
+                diffs.append(
+                    f"{side} {card} updated_at changed: {stamp!r} -> {now.get(card)!r}"
+                )
+    return diffs
 
 
 def diff_state(table: str, python, rust) -> list[str]:
@@ -690,12 +924,15 @@ class RustServer:
 
 
 def endpoint_groups(
-    card_id: str, other_card: str, doing: str, board_id: str, todo: str
+    card_id: str, other_card: str, doing: str, board_id: str, todo: str, edit_card: str
 ) -> list[dict]:
-    """One group per write endpoint: its cases and the tables they must leave.
+    """One group per write endpoint: its cases, tables and row checks.
 
-    Creates run last: they add cards with generated ids, so the move group's
-    strict card rows (ids compared exactly) only see fixture cards.
+    Creates run after the moves, so they add cards with generated ids to the
+    list the moves emptied; edits run last, on the card no move enqueued plus
+    the footer card seeded into both clones, so the whole-table diff sees only
+    those two cards' title/description change. ``checks`` are group-level
+    assertions on the raw rows the masked diffs hide.
     """
     return [
         {
@@ -714,6 +951,14 @@ def endpoint_groups(
                 "card_labels": read_card_labels,
             },
         },
+        {
+            # Same whole-table view as a create: ids and timestamps masked, so
+            # the edited card's title/description/list/position must still match;
+            # `bumps`/`footer_rows` read the raw rows the mask hides.
+            "cases": edit_cases(edit_card),
+            "tables": {"edited_cards": read_created_cards},
+            "checks": {"footer_rows": footer_rows},
+        },
     ]
 
 
@@ -727,13 +972,14 @@ def run(
     doing: str,
     board_id: str,
     todo: str,
+    edit_card: str,
     timeout: float = DEFAULT_TIMEOUT,
     stream=sys.stdout,
 ) -> int:
     """Compare every case, then the tables each group left in both clones."""
     failed = 0
     reports = 0
-    for group in endpoint_groups(card_id, other_card, doing, board_id, todo):
+    for group in endpoint_groups(card_id, other_card, doing, board_id, todo, edit_card):
         tables = group["tables"]
 
         def state(tables=tables) -> tuple[dict, dict]:
@@ -742,15 +988,26 @@ def run(
                 {name: read(rust_db) for name, read in tables.items()},
             )
 
+        def stamps() -> tuple[dict, dict]:
+            return read_updated_at(python_db), read_updated_at(rust_db)
+
         failed += check_cases(
-            group["cases"], python_url, rust_url, timeout, stream, state=state
+            group["cases"],
+            python_url,
+            rust_url,
+            timeout,
+            stream,
+            state=state,
+            timestamps=stamps,
         )
         python, rust = state()
         for name in tables:
             failed += _report(
                 f"{name}_rows", diff_state(name, python[name], rust[name]), stream
             )
-        reports += len(group["cases"]) + len(tables)
+        for name, check in group.get("checks", {}).items():
+            failed += _report(name, check(python_db, rust_db), stream)
+        reports += len(group["cases"]) + len(tables) + len(group.get("checks", {}))
 
     print(f"write_parity: {reports - failed} OK, {failed} DIFF", file=stream)
     return 1 if failed else 0
@@ -759,9 +1016,9 @@ def run(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Compare POST /api/kanban/comments, POST /api/kanban/move and "
-            "POST /api/kanban/cards on the Python handler and belphegord: HTTP "
-            "answer plus the rows actually written."
+            "Compare POST /api/kanban/comments, POST /api/kanban/move, "
+            "POST /api/kanban/cards and POST /api/kanban/edit on the Python "
+            "handler and belphegord: HTTP answer plus the rows actually written."
         )
     )
     parser.add_argument(
@@ -791,6 +1048,7 @@ def main(argv: list[str] | None = None) -> int:
         fixture = capture_goldens.build_fixture(tmp / "fixture")
         board_id = fixture["board_id"]
         card_id, other_card = fixture["card_ids"][:2]
+        edit_card = fixture["card_ids"][2]
         columns = fixture["board"].board_snapshot(board_id)["columns"]
         lists = {column["name"]: column["id"] for column in columns}
         fixture["board"].close()
@@ -799,6 +1057,10 @@ def main(argv: list[str] | None = None) -> int:
         rust_db = tmp / "rust" / "board.sqlite3"
         clone_db(source, python_db)
         clone_db(source, rust_db)
+        # The footer card goes into both clones (never `build_fixture`), so the
+        # edit group can assert the session footer Python re-attaches.
+        seed_footer_card(python_db, board_id, lists["Doing"])
+        seed_footer_card(rust_db, board_id, lists["Doing"])
         try:
             with PythonServer(
                 python_db, tmp / "python" / "attachments", tmp / "python"
@@ -813,6 +1075,7 @@ def main(argv: list[str] | None = None) -> int:
                     lists["Doing"],
                     board_id,
                     lists["To-Do"],
+                    edit_card,
                 )
         except SetupError as exc:
             print(f"write_parity: {exc}", file=sys.stderr)
