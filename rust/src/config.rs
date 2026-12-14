@@ -35,6 +35,10 @@ pub struct Config {
     pub port: u16,
     pub db_path: PathBuf,
     pub attachments_dir: PathBuf,
+    /// `runtime.TASKS_ROOT` (`runtime.py:40`): `GET /api/tasks` walks this.
+    pub tasks_root: PathBuf,
+    /// `runtime.STATE_ROOT` (`runtime.py:41`); session logs live in its `logs/`.
+    pub state_root: PathBuf,
     pub public_url: String,
     pub trigger_label: String,
     pub agent: String,
@@ -105,6 +109,14 @@ impl Config {
                 .unwrap_or(Path::new("."))
                 .join("attachments"),
         };
+        let state_root = expand_home(
+            &setting(&table, env, "paths", "state_root", "BELPHEGOR_STATE_ROOT")
+                .unwrap_or_else(|| "~/.local/share/belphegor".to_string()),
+        );
+        let tasks_root = expand_home(
+            &setting(&table, env, "paths", "tasks_root", "BELPHEGOR_TASKS_ROOT")
+                .unwrap_or_else(|| "~/workspace/kanban-tasks".to_string()),
+        );
 
         // `int(ENV.get("BELPHEGOR_MAX_ATTACHMENT_MB", "100")) * 1024 * 1024`
         // (`runtime.py:286`): an unparseable value aborts Python at import; a
@@ -120,11 +132,18 @@ impl Config {
             port,
             db_path,
             attachments_dir,
+            tasks_root,
+            state_root,
             public_url,
             trigger_label,
             agent,
             max_attachment_bytes,
         }
+    }
+
+    /// `runtime.LOGS_DIR` (`runtime.py:42`): session JSONL logs under the state root.
+    pub fn logs_dir(&self) -> PathBuf {
+        self.state_root.join("logs")
     }
 }
 
@@ -249,5 +268,41 @@ mod tests {
             Config::resolve(&env, &config_file).max_attachment_bytes,
             100 * 1024 * 1024
         );
+    }
+
+    /// `runtime.TASKS_ROOT` / `STATE_ROOT` (`runtime.py:40-42`): `[paths]` wins
+    /// over the env, and an empty value falls through to the default.
+    #[test]
+    fn tasks_root_and_state_root_resolve_like_the_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_file = dir.path().join("config.toml");
+        std::fs::write(
+            &config_file,
+            "[paths]\ntasks_root = \"~/tm/tasks\"\nstate_root = \"/srv/state\"\n",
+        )
+        .unwrap();
+        let mut env = HashMap::new();
+        env.insert(
+            "BELPHEGOR_TASKS_ROOT".to_string(),
+            "/tmp/from-env".to_string(),
+        );
+        env.insert(
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            "/tmp/from-env".to_string(),
+        );
+        let cfg = Config::resolve(&env, &config_file);
+        assert!(cfg.tasks_root.ends_with("tm/tasks"));
+        assert!(cfg.tasks_root.is_absolute());
+        assert_eq!(cfg.state_root, PathBuf::from("/srv/state"));
+        assert_eq!(cfg.logs_dir(), PathBuf::from("/srv/state/logs"));
+
+        // No file: env, then the defaults.
+        let absent = dir.path().join("absent.toml");
+        let cfg = Config::resolve(&HashMap::new(), &absent);
+        assert!(cfg.tasks_root.ends_with("workspace/kanban-tasks"));
+        assert!(cfg.state_root.ends_with(".local/share/belphegor"));
+        let cfg = Config::resolve(&env, &absent);
+        assert_eq!(cfg.tasks_root, PathBuf::from("/tmp/from-env"));
+        assert_eq!(cfg.state_root, PathBuf::from("/tmp/from-env"));
     }
 }

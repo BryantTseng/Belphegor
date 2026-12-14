@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::config::Config;
 use crate::db::{self, DbError};
+use crate::ui_backend::{self, LogError};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -338,6 +339,13 @@ impl ApiError {
         }
     }
 
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            message: message.into(),
+        }
+    }
+
     fn from_db(err: DbError) -> Self {
         match err {
             // `server.py:264-271`: ValueError -> 400, everything else -> 500.
@@ -369,6 +377,8 @@ impl IntoResponse for ApiError {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/api/tasks", any(tasks))
+        .route("/api/logs", any(logs))
         .route("/api/kanban/boards", get(boards))
         .route("/api/kanban/board", get(board))
         .route("/api/kanban/card", get(card))
@@ -393,6 +403,72 @@ async fn health(State(state): State<AppState>) -> JsonBody<Health> {
             version: state.version.to_string(),
         },
     )
+}
+
+/// `GET /api/tasks` (`server.py:534-537`): `overview.tasks_overview(force)`
+/// (`overview.py:100-111`).
+///
+/// Python caches the walk for 15s, so `force=1` only bypasses that cache: this
+/// port walks every request and accepts the parameter without reading it.
+async fn tasks(State(state): State<AppState>, method: Method) -> Response {
+    if method != Method::GET {
+        // Python's route table only lists GET, so `do_HEAD` and friends answer
+        // the bare 404 (`server.py:455-466`); Python's POST instead falls
+        // through to the webhook catch-all, which is not ported, so this port
+        // answers the same bare 404 there.
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let root = state.config.tasks_root.clone();
+    match tokio::task::spawn_blocking(move || ui_backend::tasks_overview(&root)).await {
+        Ok(overview) => JsonBody(StatusCode::OK, overview).into_response(),
+        Err(err) => ApiError::internal(format!("tasks walk failed: {err}")).into_response(),
+    }
+}
+
+/// `GET /api/logs` (`server.py:576-590`): the recent `*.jsonl` list, or one
+/// session log's tail when `id` is given.
+async fn logs(
+    State(state): State<AppState>,
+    method: Method,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if method != Method::GET {
+        // Same as `/api/tasks`: bare 404 for every non-GET, while Python's POST
+        // falls through to the unported webhook (`server.py:455-466`).
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let raw = query.as_deref().unwrap_or("");
+    // `sid = (qs.get("id") or [""])[0]`: not stripped, `read_log_tail` does it.
+    let session_id = query_value(raw, "id").unwrap_or_default();
+    let logs_dir = state.config.logs_dir();
+    if session_id.is_empty() {
+        let limit = ui_backend::RECENT_LOG_LIMIT;
+        let listed =
+            tokio::task::spawn_blocking(move || ui_backend::list_recent_logs(&logs_dir, limit))
+                .await;
+        return match listed {
+            Ok(recent_logs) => {
+                JsonBody(StatusCode::OK, ui_backend::RecentLogs { recent_logs }).into_response()
+            }
+            Err(err) => ApiError::internal(format!("log listing failed: {err}")).into_response(),
+        };
+    }
+    // `int((qs.get("tail") or ["200"])[0])`, with `ValueError` -> 200.
+    let tail = query_value(raw, "tail")
+        .as_deref()
+        .and_then(py_int)
+        .unwrap_or(ui_backend::DEFAULT_LOG_TAIL);
+    let read = tokio::task::spawn_blocking(move || {
+        ui_backend::read_log_tail(&logs_dir, &session_id, tail)
+    })
+    .await;
+    match read {
+        Ok(Ok(tail)) => JsonBody(StatusCode::OK, tail).into_response(),
+        Ok(Err(LogError::Invalid(message))) => ApiError::bad_request(message).into_response(),
+        Ok(Err(LogError::NotFound(message))) => ApiError::not_found(message).into_response(),
+        Ok(Err(LogError::Failed(message))) => ApiError::internal(message).into_response(),
+        Err(err) => ApiError::internal(format!("log read failed: {err}")).into_response(),
+    }
 }
 
 async fn boards(State(state): State<AppState>) -> Result<JsonBody<BoardsResponse>, ApiError> {
@@ -1370,6 +1446,30 @@ fn query_value(raw: &str, key: &str) -> Option<String> {
     raw.split('&').find_map(|pair| {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         (percent_decode(name) == key).then(|| percent_decode(value))
+    })
+}
+
+/// `int(text)` for the `tail` query (`server.py:581-584`): trimmed, optional
+/// sign, decimal digits. Anything else is Python's `ValueError` -> 200.
+///
+/// shortcut: Python also accepts `_` separators and non-ASCII digits here;
+/// upgrade only if a client sends those for `tail`.
+fn py_int(text: &str) -> Option<i64> {
+    let trimmed = db::py_strip(text);
+    let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    // Python ints are unbounded; saturate so a huge `tail` still means "all".
+    let magnitude = digits.bytes().fold(0i64, |total, byte| {
+        total
+            .saturating_mul(10)
+            .saturating_add(i64::from(byte - b'0'))
+    });
+    Some(if trimmed.starts_with('-') {
+        -magnitude
+    } else {
+        magnitude
     })
 }
 

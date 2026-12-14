@@ -183,21 +183,42 @@ fn app_for_static(db: &Path, static_dir: &Path) -> Router {
 }
 
 fn app_with_cap(db: &Path, static_dir: &Path, max_attachment_bytes: i64) -> Router {
+    let mut config = base_config(db);
+    config.max_attachment_bytes = max_attachment_bytes;
+    app_with_config(config, static_dir)
+}
+
+/// The config a seeded board gets: no task or state tree unless a test sets one.
+fn base_config(db: &Path) -> Config {
+    Config {
+        bind: "127.0.0.1".to_string(),
+        port: 8788,
+        db_path: db.to_path_buf(),
+        attachments_dir: attachments_root(db),
+        tasks_root: db.parent().unwrap().join("tasks"),
+        state_root: db.parent().unwrap().join("state"),
+        public_url: String::new(),
+        trigger_label: "ai".to_string(),
+        agent: "opencode".to_string(),
+        max_attachment_bytes: 100 * 1024 * 1024,
+    }
+}
+
+fn app_with_config(config: Config, static_dir: &Path) -> Router {
     router(AppState {
-        config: Arc::new(Config {
-            bind: "127.0.0.1".to_string(),
-            port: 8788,
-            db_path: db.to_path_buf(),
-            attachments_dir: attachments_root(db),
-            public_url: String::new(),
-            trigger_label: "ai".to_string(),
-            agent: "opencode".to_string(),
-            max_attachment_bytes,
-        }),
+        config: Arc::new(config),
         version: Arc::from(VERSION.trim()),
         build_id: Arc::from("testbuild"),
         static_dir: static_dir.to_path_buf(),
     })
+}
+
+/// `GET /api/tasks` and `GET /api/logs` roots pointed at their temp trees.
+fn app_for_ui(db: &Path, tasks_root: &Path, state_root: &Path) -> Router {
+    let mut config = base_config(db);
+    config.tasks_root = tasks_root.to_path_buf();
+    config.state_root = state_root.to_path_buf();
+    app_with_config(config, &belphegord::routes::static_dir())
 }
 
 fn attachments_root(db: &Path) -> std::path::PathBuf {
@@ -4105,4 +4126,317 @@ async fn kanban_stylesheet_link_follows_the_built_asset() {
     let without_asset = String::from_utf8(body).unwrap();
     assert_eq!(without_asset, with_asset.replacen(link, "", 1));
     assert!(!without_asset.contains("/static/kanban/assets/app.css"));
+}
+
+/// Create `path` with `bytes` and pin its mtime, so listing order is fixed.
+fn write_with_mtime(path: &Path, bytes: &[u8], secs: u64) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+    set_mtime(path, secs);
+}
+
+/// Pin a file's (or directory's) mtime to `secs` after the epoch.
+fn set_mtime(path: &Path, secs: u64) {
+    let file = std::fs::File::open(path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        .unwrap();
+}
+
+/// `GET /api/tasks` (`server.py:534-537`, `tasks.py:40-87`): per-child directory
+/// sizes and mtimes, root files in the total only, symlinks never followed.
+#[cfg(unix)]
+#[tokio::test]
+async fn tasks_overview_sizes_real_dirs_and_skips_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let tasks_root = dir.path().join("tasks");
+    std::fs::create_dir_all(&tasks_root).unwrap();
+
+    // a-task-1: one file, one nested file, plus two links that must not count.
+    let alpha = tasks_root.join("a-task-1");
+    std::fs::create_dir_all(alpha.join("nested")).unwrap();
+    std::fs::write(alpha.join("one.txt"), b"12345").unwrap();
+    std::fs::write(alpha.join("nested/two.bin"), b"1234567").unwrap();
+    std::os::unix::fs::symlink(alpha.join("one.txt"), alpha.join("file-link")).unwrap();
+    std::os::unix::fs::symlink("..", alpha.join("loop")).unwrap();
+    set_mtime(&alpha, 1_000);
+
+    // b-task-2: hidden and other-suffix files are task files, so they count.
+    let beta = tasks_root.join("b-task-2");
+    std::fs::create_dir_all(&beta).unwrap();
+    std::fs::write(beta.join(".hidden"), b"xyz").unwrap();
+    std::fs::write(beta.join("notes.md"), b"hi").unwrap();
+    set_mtime(&beta, 2_000);
+
+    // A root file counts toward the total only; a symlinked child is skipped.
+    std::fs::write(tasks_root.join("orphan.jsonl"), b"root").unwrap();
+    std::os::unix::fs::symlink(&alpha, tasks_root.join("rootlink")).unwrap();
+
+    let app = app_for_ui(&db, &tasks_root, dir.path());
+    let (status, body) = get_json(&app, "/api/tasks?force=1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        keys_in_order(&body),
+        ["root", "exists", "total_bytes", "count", "dirs"]
+    );
+    assert_eq!(
+        body["root"],
+        std::fs::canonicalize(&tasks_root)
+            .unwrap()
+            .to_string_lossy()
+            .as_ref()
+    );
+    assert_eq!(body["exists"], true);
+    assert_eq!(body["count"], 2);
+    let dirs = body["dirs"].as_array().unwrap();
+    let names: Vec<&str> = dirs
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["a-task-1", "b-task-2"], "dirs sort by name");
+    for entry in dirs {
+        assert_eq!(keys_in_order(entry), ["name", "size_bytes", "mtime"]);
+    }
+    assert_eq!(dirs[0]["size_bytes"], 12, "5 + 7, links skipped");
+    assert_eq!(dirs[0]["mtime"], 1_000);
+    assert_eq!(dirs[1]["size_bytes"], 5);
+    assert_eq!(dirs[1]["mtime"], 2_000);
+    assert_eq!(body["total_bytes"], 12 + 5 + 4, "root files count");
+}
+
+#[tokio::test]
+async fn tasks_overview_reports_a_missing_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let missing = std::fs::canonicalize(dir.path()).unwrap().join("no-tasks");
+    let app = app_for_ui(&db, &missing, dir.path());
+
+    let (status, body) = get_json(&app, "/api/tasks").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["root"], missing.to_string_lossy().as_ref());
+    assert_eq!(body["exists"], false);
+    assert_eq!(body["total_bytes"], 0);
+    assert_eq!(body["count"], 0);
+    assert_eq!(body["dirs"], serde_json::json!([]));
+}
+
+/// `GET /api/logs` without `id` (`logs.py:12-40`): `*.jsonl` only, newest first,
+/// thirty at most.
+#[tokio::test]
+async fn logs_list_recent_jsonl_newest_first_and_stop_at_30() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let state = dir.path().join("state");
+    let logs = state.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    for index in 0..32u64 {
+        write_with_mtime(&logs.join(format!("s{index:02}.jsonl")), b"{}\n", index);
+    }
+    // Never listed: other suffix, hidden name and a directory with a `.jsonl` name.
+    write_with_mtime(&logs.join("notes.txt"), b"x", 100);
+    write_with_mtime(&logs.join(".hidden"), b"x", 100);
+    std::fs::create_dir_all(logs.join("dir.jsonl")).unwrap();
+
+    let app = app_for_ui(&db, &dir.path().join("tasks"), &state);
+    let (status, body) = get_json(&app, "/api/logs").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(keys_in_order(&body), ["recent_logs"]);
+    let recent = body["recent_logs"].as_array().unwrap();
+    assert_eq!(recent.len(), 30);
+    let ids: Vec<&str> = recent
+        .iter()
+        .map(|log| log["session_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids[0], "s31", "newest mtime first");
+    assert_eq!(ids[29], "s02", "the two oldest fall off the limit");
+    assert_eq!(
+        keys_in_order(&recent[0]),
+        ["session_id", "size_bytes", "mtime"]
+    );
+    assert_eq!(recent[0]["size_bytes"], 3);
+    assert_eq!(recent[0]["mtime"], 31);
+}
+
+/// `GET /api/logs?id=` (`logs.py:43-61`, `server.py:576-590`): tail default, cap,
+/// `ValueError` -> 200, missing log -> 404, bad id -> 400.
+#[tokio::test]
+async fn logs_tail_matches_python_defaults_caps_and_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let state = dir.path().join("state");
+    let logs = state.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    // `str.splitlines()` boundaries: CRLF and U+2028 both end a line.
+    std::fs::write(logs.join("ses_one.jsonl"), "a\r\nb\u{2028}c\n").unwrap();
+    // 1200 lines so the 1000-line cap is observable.
+    let big: String = (1..=1200).map(|line| format!("l{line}\n")).collect();
+    std::fs::write(logs.join("big.jsonl"), big).unwrap();
+    // Invalid UTF-8 is decoded with replacement, never rejected.
+    std::fs::write(logs.join("bad.jsonl"), b"ok\n\xff\xfe\n").unwrap();
+
+    let app = app_for_ui(&db, &dir.path().join("tasks"), &state);
+    let (status, body) = get_json(&app, "/api/logs?id=ses_one").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(keys_in_order(&body), ["session_id", "total_lines", "lines"]);
+    assert_eq!(body["session_id"], "ses_one");
+    assert_eq!(body["total_lines"], 3);
+    assert_eq!(body["lines"], serde_json::json!(["a", "b", "c"]));
+
+    for (query, expected) in [
+        ("?id=ses_one&tail=2", serde_json::json!(["b", "c"])),
+        ("?id=ses_one&tail=0", serde_json::json!(["c"])),
+        ("?id=ses_one&tail=-5", serde_json::json!(["c"])),
+        ("?id=ses_one&tail=nope", serde_json::json!(["a", "b", "c"])),
+        // The id is stripped before the path is built.
+        ("?id=%20ses_one%20&tail=1", serde_json::json!(["c"])),
+    ] {
+        let (status, body) = get_json(&app, &format!("/api/logs{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{query}");
+        assert_eq!(body["session_id"], "ses_one", "{query}");
+        assert_eq!(body["lines"], expected, "{query}");
+    }
+
+    let (status, body) = get_json(&app, "/api/logs?id=big&tail=5000").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total_lines"], 1200);
+    let lines = body["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1000, "min(1000, tail)");
+    assert_eq!(lines[0], "l201");
+
+    let (status, body) = get_json(&app, "/api/logs?id=bad").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total_lines"], 2);
+    assert_eq!(body["lines"][0], "ok");
+    assert!(body["lines"][1].as_str().unwrap().starts_with('\u{fffd}'));
+
+    let (status, body) = get_json(&app, "/api/logs?id=missing").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(keys_in_order(&body), ["error"]);
+    assert_eq!(body["error"], "Log not found: missing");
+
+    // Only `[A-Za-z0-9_.-]+` ids are accepted, so no id reaches a path segment.
+    for query in [
+        "?id=..%2F..%2Fetc%2Fpasswd",
+        "?id=a%2Fb",
+        "?id=a%20b",
+        "?id=%20",
+    ] {
+        let (status, body) = get_json(&app, &format!("/api/logs{query}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(body["error"], "Invalid session_id", "{query}");
+    }
+
+    // Dots alone still match the id pattern; they just name no log file.
+    let (status, body) = get_json(&app, "/api/logs?id=..").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "Log not found: ..");
+}
+
+/// A log symlink that leaves the logs directory is refused, like Python's
+/// `root not in path.parents` (`logs.py:50`).
+#[cfg(unix)]
+#[tokio::test]
+async fn logs_tail_refuses_a_symlink_out_of_the_logs_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let state = dir.path().join("state");
+    let logs = state.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let outside = dir.path().join("outside.jsonl");
+    std::fs::write(&outside, b"secret\n").unwrap();
+    std::os::unix::fs::symlink(&outside, logs.join("escape.jsonl")).unwrap();
+
+    let app = app_for_ui(&db, &dir.path().join("tasks"), &state);
+    let (status, body) = get_json(&app, "/api/logs?id=escape").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "Invalid log path");
+}
+
+/// A dangling symlink resolves to its missing target, which Python's
+/// `Path.resolve()` also follows: outside the logs dir it is the same 400.
+#[cfg(unix)]
+#[tokio::test]
+async fn logs_tail_refuses_a_dangling_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let state = dir.path().join("state");
+    let logs = state.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("missing.jsonl"), logs.join("dl.jsonl")).unwrap();
+
+    let app = app_for_ui(&db, &dir.path().join("tasks"), &state);
+    let (status, body) = get_json(&app, "/api/logs?id=dl").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "Invalid log path");
+}
+
+/// `p.is_file()` follows symlinks (`logs.py:19`): a linked `*.jsonl` inside the
+/// logs dir is listed (target's size) and readable, and the outside link is
+/// listed too even though reading it is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn logs_list_and_read_follow_symlinked_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let state = dir.path().join("state");
+    let logs = state.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    write_with_mtime(&logs.join("ses_alpha.jsonl"), b"a\nb\nc\n", 10);
+    std::os::unix::fs::symlink("ses_alpha.jsonl", logs.join("link.jsonl")).unwrap();
+
+    let app = app_for_ui(&db, &dir.path().join("tasks"), &state);
+    let (status, body) = get_json(&app, "/api/logs").await;
+    assert_eq!(status, StatusCode::OK);
+    let recent = body["recent_logs"].as_array().unwrap();
+    let link = recent
+        .iter()
+        .find(|log| log["session_id"] == "link")
+        .expect("a symlinked log is listed");
+    assert_eq!(link["size_bytes"], 6, "the target's size, not the link's");
+    assert_eq!(link["mtime"], 10);
+
+    let (status, body) = get_json(&app, "/api/logs?id=link").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["session_id"], "link");
+    assert_eq!(body["lines"], serde_json::json!(["a", "b", "c"]));
+}
+
+/// Both routes are `GET`-only JSON with `_send_json`'s headers; a missing tree is
+/// an empty result, not an error.
+#[tokio::test]
+async fn tasks_and_logs_are_get_only_json_with_python_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for_ui(&db, &dir.path().join("tasks"), &dir.path().join("state"));
+
+    for uri in ["/api/tasks", "/api/logs"] {
+        let (status, headers, body) = send(&app, Method::GET, uri).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).unwrap(),
+            "application/json; charset=utf-8"
+        );
+        assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+        assert!(!body.is_empty(), "{uri} answers JSON");
+    }
+
+    let (status, body) = get_json(&app, "/api/logs").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({"recent_logs": []}));
+
+    // HEAD/PUT/PATCH/DELETE get a bare 404 here, as Python answers them
+    // (`server.py:455-466`); POST does too, but Python's POST falls through to
+    // the webhook catch-all instead, which this port does not have.
+    for method in [Method::PUT, Method::PATCH, Method::DELETE, Method::HEAD] {
+        for uri in ["/api/tasks", "/api/logs"] {
+            let (status, _, body) = send(&app, method.clone(), uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert!(body.is_empty(), "{method} {uri}");
+        }
+    }
+    for uri in ["/api/tasks", "/api/logs"] {
+        let (status, _, body) = send(&app, Method::POST, uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "POST {uri}");
+        assert!(body.is_empty(), "POST {uri}");
+    }
 }
