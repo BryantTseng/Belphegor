@@ -23,7 +23,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-secret")
 
 from providers import Label, Task  # noqa: E402
 from providers.sqlite import BuiltinBoard  # noqa: E402
-from belphegor import lifecycle, runtime  # noqa: E402
+from belphegor import jobs, kanban, lifecycle, runtime  # noqa: E402
 from belphegor.audit import AUDIT_REQUEST_LABEL  # noqa: E402
 
 
@@ -55,6 +55,22 @@ class BlockedGateTest(unittest.TestCase):
         return self.board.create_card(
             self.general["id"], self.columns["To-Do"]["id"], title, ""
         )
+
+    def _blocked_pair(self) -> tuple[dict, dict]:
+        blocker = self._card("Blocker")
+        blocked = self._card("Blocked")
+        self.board.add_card_link(blocker["id"], blocked["id"])
+        return blocker, blocked
+
+    def _no_queue(self) -> mock.MagicMock:
+        """Patch the job queue so a test can assert what was enqueued."""
+        for patch in (
+            mock.patch.object(jobs, "is_busy", return_value=False),
+            mock.patch.object(jobs, "enqueue"),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return jobs.enqueue
 
     def _needs_work(self, card_id: str, *, audit: bool = False) -> bool:
         labels = [Label(id="1", title=runtime.TRIGGER_LABEL)]
@@ -105,6 +121,86 @@ class BlockedGateTest(unittest.TestCase):
         self.assertFalse(self._needs_work(blocked["id"]))
 
         self.assertTrue(self._needs_work(blocked["id"], audit=True))
+
+    def test_drag_to_todo_or_doing_does_not_start_a_blocked_card(self) -> None:
+        _blocker, blocked = self._blocked_pair()
+        enqueue = self._no_queue()
+
+        kanban.move_card(blocked["id"], self.columns["To-Do"]["id"])
+        kanban.move_card(blocked["id"], self.columns["Doing"]["id"])
+
+        enqueue.assert_not_called()
+
+    def test_card_created_with_trigger_label_while_blocked_does_not_start(self) -> None:
+        blocker = self._card("Blocker")
+        enqueue = self._no_queue()
+        original = self.board.create_card
+
+        def create_then_link(board_id, list_id, title, description=""):
+            created = original(board_id, list_id, title, description)
+            self.board.add_card_link(blocker["id"], created["id"])
+            return created
+
+        with mock.patch.object(self.board, "create_card", side_effect=create_then_link):
+            kanban.create_card(
+                self.general["id"],
+                self.columns["To-Do"]["id"],
+                "Blocked",
+                "",
+                [runtime.TRIGGER_LABEL],
+            )
+
+        enqueue.assert_not_called()
+
+    def test_trigger_label_on_a_blocked_card_does_not_start_it(self) -> None:
+        _blocker, blocked = self._blocked_pair()
+        enqueue = self._no_queue()
+
+        kanban.add_label(blocked["id"], runtime.TRIGGER_LABEL)
+
+        enqueue.assert_not_called()
+
+    def test_comment_still_starts_a_blocked_card(self) -> None:
+        _blocker, blocked = self._blocked_pair()
+        enqueue = self._no_queue()
+
+        kanban.comment(blocked["id"], "please start on this")
+
+        enqueue.assert_called_once_with(blocked["id"])
+
+    def test_drag_starts_once_the_blocker_is_done(self) -> None:
+        blocker, blocked = self._blocked_pair()
+        enqueue = self._no_queue()
+
+        kanban.move_card(blocked["id"], self.columns["Doing"]["id"])
+        enqueue.assert_not_called()
+
+        self.board.move_card(blocker["id"], self.columns["Done"]["id"])
+        kanban.move_card(blocked["id"], self.columns["To-Do"]["id"])
+
+        enqueue.assert_called_once_with(blocked["id"])
+
+    def test_dependency_check_failure_still_enqueues(self) -> None:
+        blocked = self._card("Blocked")
+        enqueue = self._no_queue()
+
+        with (
+            mock.patch.object(
+                self.board, "unfinished_blockers", side_effect=RuntimeError("boom")
+            ),
+            self.assertLogs("bridge.kanban", level="WARNING"),
+        ):
+            kanban.move_card(blocked["id"], self.columns["To-Do"]["id"])
+
+        enqueue.assert_called_once_with(blocked["id"])
+
+    def test_unblocked_drag_still_enqueues(self) -> None:
+        card = self._card("Free")
+        enqueue = self._no_queue()
+
+        kanban.move_card(card["id"], self.columns["To-Do"]["id"])
+
+        enqueue.assert_called_once_with(card["id"])
 
 
 if __name__ == "__main__":
