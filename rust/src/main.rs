@@ -36,6 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         version: Arc::from(config::version()),
         build_id: Arc::from(build_id()),
         static_dir: belphegord::routes::static_dir(),
+        catalog: Arc::new(belphegord::catalog::CatalogState::new()),
     };
 
     let address = format!("{}:{}", cfg.bind, cfg.port);

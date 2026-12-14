@@ -111,6 +111,43 @@ frontend calls this binary.
   `PLANKA_*` dropped, malformed values skipped), mirroring
   `config.load_config_env`. Settings/meta and the prompts routes are hand-gated
   (`GET` + `POST`, bare `404` otherwise) with the same JSON headers.
+- `GET /api/tools` → `[{kind, description, state}]` (`server.py:538-539`, `tools/__init__.py:116-157`):
+  re-reads the resolved `config.toml` on every request, so edits need no restart. A missing or
+  invalid file, or a non-table `[tools]`, answers `[]`. Valid `[tools.<kind>]` tables and entries
+  in a top-level inline `tools = {…}` table keep their declaration order (the `toml` parser runs
+  with `preserve_order`, including nested inline tables such as `zeta = {…}`), while retired keys (`enabled`,
+  `aws_readonly_profiles`, `ap_bin`), invalid kinds (`^[a-z0-9][a-z0-9_-]{0,31}$`) and non-table
+  entries are skipped. `description` and `check` follow Python's `str(value or "")` (a nonempty
+  TOML array such as `["x"]` renders as `"['x']"`, and floats follow Python `str()`'s shortest
+  round-trip digits (including half-even decimal ties) and exponent thresholds such as `1e+20` /
+  `1e-05`); `check` runs through
+  `/bin/sh -c` with a 30 s timeout and stdin closed: an empty `check` means `enabled`; otherwise
+  exit 0 is `enabled`, and a nonzero exit, timeout or spawn failure is `unavailable`. Rows carry
+  no `variants` key, matching Python.
+- `GET /api/models` → `{models, opencode_models, catalogs}` (`server.py:546-558`,
+  `ui_backend/pricing.py:78-99`, `ui_backend/catalog.py`, `providers/pricing.py:87-159`): `q` is
+  stripped and lowercased for a substring match over canonical model ids (only ids containing `/`
+  are listed; bare-slug aliases are skipped); `limit` is parsed with the plain decimal `py_int`
+  (`shortcut:` Python `int()` extras such as `_` separators and non-ASCII digits fall back to the
+  default 2000 here), takes the first non-blank query value (blank values dropped like
+  `parse_qs`, so `limit=&limit=2` uses 2), defaults to 2000 when blank or unparseable, then clamps
+  to `1..2000` (`0`, `-5` -> 1; `2001` -> 2000). Rows are sorted `{id, openrouter_id, input_per_m,
+  output_per_m}` with per-1M USD rates rounded to 4 decimals using Python's `round(x, 4)` tie
+  behavior (not banker's rounding on an already-scaled `f64`). Pricing is **cache-only**: the disk
+  cache (`<state_root>/openrouter-pricing-cache.json`) is read when fresh, stale entries are still
+  served when the URL is off, and no live OpenRouter HTTP fetch or cache write happens even when a
+  URL is configured (Python would refresh when enabled). `opencode_models` runs
+  `opencode models` via `BELPHEGOR_OPENCODE_BIN` or the configured `PATH` (timeout 1..60 s, default
+  10 s), parses lines containing `/` after stripping `\r...\r`, caches fresh results in the
+  per-process `AppState` (shared across requests), and falls back to the last-known-good catalog or
+  the two default models on failure. `catalogs.opencode` reports provenance from that in-memory
+  cache only: `{source: "binary"|"cache"|"default", refreshing, available, fetched_at, count}`;
+  unlike Python, a cold binary failure does not start a background retry. `/api/tools` and
+  `/api/models` are GET-only with a bare `404` for HEAD/PUT/PATCH/DELETE/OPTIONS; `POST` is also a
+  bare `404` here while Python falls through to the unported webhook catch-all (existing known
+  divergence), and both routes use the same JSON headers as the other API routes. Query parsing
+  matches Python's `parse_qs`: blank values are dropped (`q=&q=gemini` filters on gemini), the
+  first non-blank value wins, values are percent-decoded, and `q=&limit=` falls back to defaults.
 - `GET /api/kanban/boards` → `{boards: [{id, name, url, columns, card_count}]}` (`sqlite.py:880-915`).
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
 - `GET /api/kanban/card?card_id=` → `{card, runs, workspace}` (`server.py:613-623`, `sqlite.py:2084-2201`).
@@ -291,7 +328,7 @@ frontend calls this binary.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 80 unit + 95 HTTP contract tests (175)
+cargo test                               # 101 unit + 104 HTTP contract tests (205)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -352,14 +389,17 @@ comment, move, label, link and attachment routes open read-write.
   (`server.py:453-466`) and hands `POST` to the webhook catch-all (`401`, empty body,
   `server.py:1314-1322`). The ported non-API routes (`/`, `/ui`, `/board*`, `/static/*`, the icon
   aliases and the seven console pages) return that bare `404` for every non-GET method and `404` for
-  `POST` (the webhook is not ported). `GET /api/kanban/boards|board|card` are still plain axum
-  `get()` handlers, so `HEAD` answers `200` with no
-  body and other methods `405`; aligning those is deferred until the webhook lives here. The
-  filesystem routes (`tasks`, `logs`), settings, prompts, boards create, service and task delete
-  are method-gated by hand (`GET`/`POST` where Python accepts them, bare `404` otherwise), so their only
-  gap is that same `POST`-to-webhook difference; `GET /api/kanban/attachment` is gated by hand the
-  same way. The write
-  routes (`cards`, `edit`, `delete`, `comments`, `move`, `labels`, `links`, `attachments`) are method-gated by hand (`POST` only, bare `404` otherwise),
+  `POST` (the webhook is not ported). The health and kanban read JSON routes (`/health`,
+  `/api/kanban/boards`, `/api/kanban/board`, `/api/kanban/card`) are still plain axum `get()`
+  handlers, so `HEAD` answers `200` with no body and other methods `405`; aligning those is
+  deferred until the webhook lives here. The hand-gated GET routes (`tasks`, `logs`, `settings`,
+  `settings/meta`, `tools`, `models`, `prompts`) return a bare `404` for
+  HEAD/PUT/PATCH/DELETE/OPTIONS, as does `GET /api/kanban/attachment`, so their only gap is that
+  same `POST`-to-webhook difference (`POST` is bare `404` here while Python falls through to the
+  401 webhook catch-all, except `/api/settings` and the prompt writes which are POST-gated by
+  hand). The write
+  routes (`cards`, `edit`, `delete`, `comments`, `move`, `labels`, `links`, `attachments`, board
+  create, `service`, task delete) are method-gated by hand (`POST` only, bare `404` otherwise),
   so they can never answer `405`.
 - **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's
   common messages — `expecting value`, `key must be a string`, `trailing characters`,
@@ -454,10 +494,11 @@ comment, move, label, link and attachment routes open read-write.
 - **Per-request connection:** every read request opens a read-only connection, which creates `-wal`/`-shm`
   sidecars next to the DB. It fails on an unwritable board directory, and a WAL that needs recovery
   requires a writer (Python's provider holds one). Fix before shadow mode.
-- **`/api/tasks` and `/api/logs` inputs:** the `tail` query goes through a plain decimal parse, so
-  Python's `int()` extras (`_` separators, non-ASCII digits) fall back to 200 here (`py_int`
-  `shortcut:` note); the recent-log list stats each file once, where Python stats twice and would
-  list size `0` for a file deleted between the two calls; and an empty `[paths] tasks_root`/
+- **`/api/tasks`, `/api/logs` and `/api/models` inputs:** the `tail`/`limit` queries go through a
+  plain decimal parse, so Python's `int()` extras (`_` separators, non-ASCII digits) fall back to
+  200 (`tail`) or 2000 (`limit`) here (`py_int` `shortcut:` note); the recent-log list stats each
+  file once, where Python stats twice and would list size `0` for a file deleted between the two
+  calls; and an empty `[paths] tasks_root`/
   `state_root` value falls through to the default here, where `Path(ENV.get(...))` would mean the
   process cwd (the same empty-value convention every key in `config.rs` already follows).
 - **Whitespace on the read path:** Python's `str.strip()`/`str.rstrip()` also trims U+001C–U+001F
