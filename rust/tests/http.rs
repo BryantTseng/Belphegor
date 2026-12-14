@@ -1123,6 +1123,417 @@ async fn move_post_matches_python_field_errors_origin_gate_and_methods() {
     assert_ne!(after.updated_at, before.updated_at);
 }
 
+/// The `cards` row `create_card` writes (`sqlite.py:2230-2247`).
+struct NewCardRow {
+    id: String,
+    board_id: String,
+    list_id: String,
+    title: String,
+    description: String,
+    position: f64,
+    created_at: String,
+    updated_at: String,
+}
+
+fn new_card_row(db: &Path, card_id: &str) -> NewCardRow {
+    let conn = Connection::open(db).unwrap();
+    conn.query_row(
+        "SELECT id, board_id, list_id, title, description, position, created_at, updated_at \
+         FROM cards WHERE id = ?1",
+        [card_id],
+        |row| {
+            Ok(NewCardRow {
+                id: row.get(0)?,
+                board_id: row.get(1)?,
+                list_id: row.get(2)?,
+                title: row.get(3)?,
+                description: row.get(4)?,
+                position: row.get(5)?,
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
+            })
+        },
+    )
+    .unwrap()
+}
+
+/// `(id, title, color, position)` for one board's labels, oldest first.
+fn board_label_rows(db: &Path, board_id: &str) -> Vec<(String, String, String, f64)> {
+    let conn = Connection::open(db).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, title, color, position FROM labels WHERE board_id = ?1 \
+             ORDER BY position, id",
+        )
+        .unwrap();
+    stmt.query_map([board_id], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    })
+    .unwrap()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap()
+}
+
+fn card_label_ids(db: &Path, card_id: &str) -> Vec<String> {
+    let conn = Connection::open(db).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT label_id FROM card_labels WHERE card_id = ?1 ORDER BY label_id")
+        .unwrap();
+    stmt.query_map([card_id], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+fn cards_count(db: &Path) -> i64 {
+    let conn = Connection::open(db).unwrap();
+    conn.query_row("SELECT COUNT(*) FROM cards", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// An empty list, so the provider's first-card position (`65536`) is reachable
+/// without disturbing the seeded cards (`sqlite.py:2226-2227`).
+fn seed_empty_list(db: &Path, board_id: &str, list_id: &str, name: &str, position: f64) {
+    let conn = Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?5)",
+        rusqlite::params![list_id, board_id, name, position, NOW],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn create_card_post_writes_the_row_labels_and_returns_the_detail_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let payload = r#"{"board_id":"b1","list_id":"l1","title":"  New card  ",
+        "description":"Hello **x**","labels":["ai","bug"]}"#;
+    let (status, headers, body) = post_json(&app, "/api/kanban/cards", payload, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+
+    let response: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(keys_in_order(&response), ["ok", "card"]);
+    assert_eq!(response["ok"], true);
+
+    // `kanban.create_card` returns the re-read detail card (`kanban.py:538-542`),
+    // so the keys are the full detail set, not the snapshot set.
+    let card = &response["card"];
+    assert_eq!(
+        keys_in_order(card),
+        [
+            "id",
+            "title",
+            "description",
+            "comment_count",
+            "list_id",
+            "list_name",
+            "position",
+            "index",
+            "done",
+            "has_session",
+            "session_id",
+            "labels",
+            "body_html",
+            "comments",
+            "checklists",
+            "attachments",
+            "blocked_by",
+            "blocks",
+            "active",
+            "last_run_status"
+        ]
+    );
+    let card_id = card["id"].as_str().unwrap().to_string();
+    assert_eq!(card_id.len(), 19, "19-digit numeric id: {card_id}");
+    assert!(card_id.chars().all(|c| c.is_ascii_digit()));
+    assert_eq!(card["title"], "New card", "the title is stripped");
+    assert_eq!(card["description"], "Hello **x**");
+    assert_eq!(card["comment_count"], 0);
+    assert_eq!(card["list_id"], "l1");
+    assert_eq!(card["list_name"], "To-Do");
+    // l1 already holds positions 1 and 2, so the new card is MAX+1.
+    assert_eq!(card["position"], 3.0);
+    assert_eq!(card["index"], &card_id[card_id.len() - 4..]);
+    assert_eq!(card["done"], false);
+    assert_eq!(card["has_session"], false);
+    assert_eq!(card["session_id"], Value::Null);
+    assert_eq!(card["body_html"], "<p>Hello <strong>x</strong></p>");
+    assert_eq!(card["comments"], serde_json::json!([]));
+    assert_eq!(card["checklists"], serde_json::json!([]));
+    assert_eq!(card["attachments"], serde_json::json!([]));
+    assert_eq!(card["blocked_by"], serde_json::json!([]));
+    assert_eq!(card["blocks"], serde_json::json!([]));
+    assert_eq!(card["active"], Value::Null);
+    assert_eq!(card["last_run_status"], Value::Null);
+
+    // The existing board label is reused and the new one is created a 65536 step
+    // past it (`sqlite.py:1261-1287`); card labels read back in position order.
+    let labels = card["labels"].as_array().unwrap();
+    assert_eq!(labels.len(), 2);
+    assert_eq!(keys_in_order(&labels[0]), ["id", "title", "color"]);
+    assert_eq!(labels[0]["id"], "1797000000000000010");
+    assert_eq!(labels[0]["title"], "ai");
+    assert_eq!(labels[0]["color"], "4f7cff");
+    assert_eq!(labels[1]["title"], "bug");
+    assert_eq!(labels[1]["color"], "4f7cff");
+
+    let label_rows = board_label_rows(&db, "b1");
+    assert_eq!(label_rows.len(), 2);
+    assert_eq!(
+        (label_rows[1].1.as_str(), label_rows[1].2.as_str()),
+        ("bug", "4f7cff")
+    );
+    assert_eq!(label_rows[1].3, 65537.0, "MAX(position) + 65536");
+    assert_eq!(label_rows[1].0, labels[1]["id"].as_str().unwrap());
+
+    let mut attached = card_label_ids(&db, &card_id);
+    attached.sort();
+    let mut expected = vec![
+        "1797000000000000010".to_string(),
+        labels[1]["id"].as_str().unwrap().to_string(),
+    ];
+    expected.sort();
+    assert_eq!(attached, expected, "one card_labels row per label");
+
+    let row = new_card_row(&db, &card_id);
+    assert_eq!(row.id, card_id);
+    assert_eq!(row.board_id, "b1");
+    assert_eq!(row.list_id, "l1");
+    assert_eq!(row.title, "New card");
+    assert_eq!(row.description, "Hello **x**");
+    assert_eq!(row.position, 3.0);
+    assert_eq!(row.created_at, row.updated_at);
+    // `_now()`: UTC ISO-8601, seconds precision, `Z` suffix.
+    assert_eq!(row.created_at.len(), 20, "{}", row.created_at);
+    assert!(row.created_at.ends_with('Z'), "{}", row.created_at);
+    assert_eq!(row.created_at.as_bytes()[10], b'T', "{}", row.created_at);
+
+    // Both read routes serve the new card immediately.
+    let (status, snapshot) = get_json(&app, "/api/kanban/board?board_id=b1").await;
+    assert_eq!(status, StatusCode::OK);
+    let created = snapshot["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == card_id.as_str())
+        .expect("the new card is in the snapshot");
+    assert_eq!(created["title"], "New card");
+    assert_eq!(created["labels"][1]["title"], "bug");
+
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={card_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        detail["card"]["body_html"],
+        "<p>Hello <strong>x</strong></p>"
+    );
+    assert_eq!(detail["runs"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn create_card_post_uses_the_empty_list_position_and_keeps_description_raw() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    seed_empty_list(&db, "b1", "l4", "Queue", 4.0);
+    let app = app_for(&db);
+
+    // A missing description and no labels: `str(None or "")` is "" and
+    // `_normalize_labels(None)` is [] (`server.py:1139-1147`).
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/cards",
+        r#"{"board_id":"b1","list_id":"l4","title":"Fresh"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let first: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        first["card"]["position"], 65536.0,
+        "an empty list starts here"
+    );
+    assert_eq!(first["card"]["description"], "");
+    assert_eq!(first["card"]["labels"], serde_json::json!([]));
+    assert_eq!(first["card"]["body_html"], "");
+    let first_id = first["card"]["id"].as_str().unwrap().to_string();
+    assert!(card_label_ids(&db, &first_id).is_empty());
+    assert_eq!(board_label_rows(&db, "b1").len(), 1, "no label was created");
+
+    // The description reaches the row verbatim (no strip), and `_card_dict`
+    // trims it on the way back (`sqlite.py:544,2242`).
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/cards",
+        r#"{"board_id":"b1","list_id":"l4","title":"Second","description":"  spaced  "}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let second: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(second["card"]["position"], 65537.0, "MAX(position) + 1");
+    assert_eq!(second["card"]["description"], "spaced");
+    let second_id = second["card"]["id"].as_str().unwrap();
+    assert_eq!(new_card_row(&db, second_id).description, "  spaced  ");
+    assert_ne!(first_id, second_id);
+}
+
+#[tokio::test]
+async fn create_card_post_reuses_a_board_label_case_insensitively() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/cards",
+        r#"{"board_id":"b1","list_id":"l1","title":"Tagged","labels":["AI"]}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    // `lower(title) = lower(?)` finds the seeded `ai` label instead of creating
+    // a second one (`sqlite.py:1254-1260`).
+    let labels = response["card"]["labels"].as_array().unwrap();
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0]["id"], "1797000000000000010");
+    assert_eq!(labels[0]["title"], "ai", "the stored title is unchanged");
+    assert_eq!(board_label_rows(&db, "b1").len(), 1);
+}
+
+#[tokio::test]
+async fn create_card_post_matches_python_errors_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    // A list on another board, to separate "unknown list" from "foreign list".
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(&format!(
+        r#"
+INSERT INTO boards(id, name, position, created_at, updated_at)
+    VALUES ('b2', 'Other', 1, '{NOW}', '{NOW}');
+INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at)
+    VALUES ('l9', 'b2', 'To-Do', 'active', 1, '{NOW}', '{NOW}');
+"#
+    ))
+    .unwrap();
+    drop(conn);
+    let app = app_for(&db);
+    let before = cards_count(&db);
+
+    for (body, message) in [
+        (
+            r#"{"list_id":"l1","title":"x"}"#,
+            "board_id, list_id and title are required",
+        ),
+        (
+            r#"{"board_id":"b1","title":"x"}"#,
+            "board_id, list_id and title are required",
+        ),
+        (
+            r#"{"board_id":"b1","list_id":"l1"}"#,
+            "board_id, list_id and title are required",
+        ),
+        (
+            r#"{"board_id":"b1","list_id":"l1","title":"   "}"#,
+            "board_id, list_id and title are required",
+        ),
+        (
+            r#"{"board_id":null,"list_id":"l1","title":"x"}"#,
+            "board_id, list_id and title are required",
+        ),
+        // `labels is not None and not isinstance(labels, list)` (`server.py:1139-1141`).
+        (
+            r#"{"board_id":"b1","list_id":"l1","title":"x","labels":"ai"}"#,
+            "labels must be a list",
+        ),
+        (
+            r#"{"board_id":"b1","list_id":"l1","title":"x","labels":{"title":"ai"}}"#,
+            "labels must be a list",
+        ),
+        (
+            r#"{"board_id":"b1","list_id":"l1","title":"x","labels":true}"#,
+            "labels must be a list",
+        ),
+        (
+            r#"{"board_id":"b1","list_id":"l1","title":"x","labels":0}"#,
+            "labels must be a list",
+        ),
+        // Unknown list and foreign list share the provider's ValueError
+        // (`sqlite.py:2215-2219`); the board itself is never looked up.
+        (
+            r#"{"board_id":"b1","list_id":"nope","title":"x"}"#,
+            "list does not belong to the requested board",
+        ),
+        (
+            r#"{"board_id":"b1","list_id":"l9","title":"x"}"#,
+            "list does not belong to the requested board",
+        ),
+        (
+            r#"{"board_id":"nope","list_id":"l1","title":"x"}"#,
+            "list does not belong to the requested board",
+        ),
+        ("[]", "Expected JSON object"),
+        ("", "board_id, list_id and title are required"),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/cards", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body {body:?}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!(r#"{{"error": "{message}"}}"#),
+            "body {body:?}"
+        );
+    }
+
+    // The origin gate runs before the body is parsed (`server.py:1115-1121`).
+    let rejection = r#"{"error": "cross-origin writes are not allowed"}"#;
+    for (origin, host) in [
+        (Some("http://evil.test"), Some("localhost:8788")),
+        (Some("http://localhost:9999"), Some("localhost:8788")),
+        (Some("http://localhost:8788"), None),
+    ] {
+        let (status, _, bytes) = post_json(
+            &app,
+            "/api/kanban/cards",
+            r#"{"board_id":"b1","list_id":"l1","title":"x"}"#,
+            origin,
+            host,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "origin {origin:?}");
+        assert_eq!(String::from_utf8(bytes).unwrap(), rejection);
+    }
+
+    // Only POST reaches the handler; every other method keeps the bare 404.
+    for method in [Method::GET, Method::PUT, Method::DELETE] {
+        let (status, _, body) = send(&app, method, "/api/kanban/cards").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.is_empty());
+    }
+
+    assert_eq!(cards_count(&db), before, "rejected requests must not write");
+    assert_eq!(board_label_rows(&db, "b1").len(), 1);
+}
+
 #[tokio::test]
 async fn missing_database_is_a_500_json_error() {
     let dir = tempfile::tempdir().unwrap();

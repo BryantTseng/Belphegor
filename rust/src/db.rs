@@ -128,8 +128,8 @@ fn insert_comment(conn: &Connection, card_id: &str, text: &str) -> Result<(), Db
     Ok(())
 }
 
-/// The provider's position for a move with no drop position: Python's
-/// `65536 if position is None else float(position)` (`sqlite.py:2257`).
+/// The provider's default `65536`: a move with no drop position
+/// (`sqlite.py:2257`) and the first card of an empty list (`sqlite.py:2227`).
 const DEFAULT_POSITION: f64 = 65536.0;
 
 /// `move_card` (`sqlite.py:2251-2270`) inside `_write`'s `BEGIN IMMEDIATE` /
@@ -186,6 +186,132 @@ fn update_move(
         rusqlite::params![list_id, position, now_iso(), card_id],
     )?;
     Ok(changed > 0)
+}
+
+/// `provider.create_card` (`sqlite.py:2203-2249`) plus the label attach loop of
+/// `kanban.create_card` (`kanban.py:508-545`), inside `_write`'s
+/// `BEGIN IMMEDIATE` / `COMMIT` (`sqlite.py:472-482`). The returned card is the
+/// re-read detail snapshot Python takes after the labels were attached.
+pub fn create_card(
+    conn: &Connection,
+    board_id: &str,
+    list_id: &str,
+    title: &str,
+    description: &str,
+    labels: &[(String, String)],
+    attachments_dir: &Path,
+) -> Result<DetailCard, DbError> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let created = insert_card(conn, board_id, list_id, title, description)
+        .and_then(|card_id| attach_labels(conn, board_id, &card_id, labels).map(|()| card_id));
+    let card_id = match created {
+        Ok(card_id) => {
+            conn.execute_batch("COMMIT")?;
+            card_id
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(err);
+        }
+    };
+    // `kanban.create_card` re-reads the card so the UI sees the labels.
+    Ok(card(conn, &card_id, attachments_dir)?.card)
+}
+
+fn insert_card(
+    conn: &Connection,
+    board_id: &str,
+    list_id: &str,
+    title: &str,
+    description: &str,
+) -> Result<String, DbError> {
+    let target: Option<String> = conn
+        .query_row(
+            "SELECT board_id FROM lists WHERE id = ?1",
+            [list_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if target.as_deref() != Some(board_id) {
+        // `sqlite.py:2218-2219`: an unknown list and a foreign list are one error.
+        return Err(DbError::Value(
+            "list does not belong to the requested board".to_string(),
+        ));
+    }
+    let (count, max): (i64, Option<f64>) = conn.query_row(
+        "SELECT COUNT(*), MAX(position) FROM cards WHERE list_id = ?1",
+        [list_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    // `sqlite.py:2220-2227`: an empty list starts at 65536, a used one at MAX+1.
+    let position = if count > 0 {
+        max.unwrap_or(0.0) + 1.0
+    } else {
+        DEFAULT_POSITION
+    };
+    let card_id = new_id();
+    let now = now_iso();
+    conn.execute(
+        "INSERT INTO cards \
+            (id, board_id, list_id, title, description, position, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        rusqlite::params![
+            card_id,
+            board_id,
+            list_id,
+            title,
+            description,
+            position,
+            now
+        ],
+    )?;
+    Ok(card_id)
+}
+
+/// `add_label` (`sqlite.py:1246-1291`): reuse the board label matching
+/// case-insensitively, else create it a `65536` step past the board's last one,
+/// then attach it (idempotently) to the card.
+fn attach_labels(
+    conn: &Connection,
+    board_id: &str,
+    card_id: &str,
+    labels: &[(String, String)],
+) -> Result<(), DbError> {
+    for (title, color) in labels {
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT id FROM labels WHERE board_id = ?1 AND lower(title) = lower(?2)",
+                rusqlite::params![board_id, title],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let label_id = match existing {
+            Some(label_id) => label_id,
+            None => {
+                let label_id = new_id();
+                let max_pos: Option<f64> = conn.query_row(
+                    "SELECT MAX(position) FROM labels WHERE board_id = ?1",
+                    [board_id],
+                    |row| row.get(0),
+                )?;
+                let position = max_pos.unwrap_or(0.0) + 65536.0;
+                let now = now_iso();
+                conn.execute(
+                    "INSERT INTO labels \
+                        (id, board_id, title, color, position, created_at, updated_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                    rusqlite::params![label_id, board_id, title, color, position, now],
+                )?;
+                label_id
+            }
+        };
+        conn.execute(
+            "INSERT OR IGNORE INTO card_labels(card_id, label_id, created_at) \
+             VALUES (?1, ?2, ?3)",
+            rusqlite::params![card_id, label_id, now_iso()],
+        )?;
+    }
+    Ok(())
 }
 
 /// `_new_id` (`sqlite.py:98-116`): a 19-digit monotonic id from `time_ns`.
