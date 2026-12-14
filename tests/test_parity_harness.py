@@ -907,6 +907,33 @@ class TestRouteGatesCapture(unittest.TestCase):
                 self.assertEqual(record["body_text"], "")
 
 
+SETTINGS_ASSET = ROOT / "rust" / "assets" / "settings.html"
+SETTINGS_REGEN = (
+    "python3 -c \"import console; p=console.render('settings'); "
+    "print(p.split('<main>\\n',1)[1].rsplit('\\n  </main>',1)[0], end='')\" "
+    "> rust/assets/settings.html"
+)
+
+
+def _settings_main_slice() -> str:
+    """The exact bytes the Rust build includes: between `<main>` and `\\n  </main>`."""
+    page = route_gates.normalize_html(console.render("settings"))
+    return page.split("<main>\n", 1)[1].rsplit("\n  </main>", 1)[0]
+
+
+class TestSettingsAsset(unittest.TestCase):
+    """`rust/assets/settings.html` is a checked-in copy of one Python page body."""
+
+    def test_rust_settings_asset_is_the_current_main_slice(self):
+        # Byte equality: a settings page change without a regenerated asset fails here.
+        self.assertEqual(
+            SETTINGS_ASSET.read_bytes(),
+            _settings_main_slice().encode("utf-8"),
+            "rust/assets/settings.html is stale after a settings page change; regenerate it "
+            f"(BEFORE `python3 tools/parity/route_gates.py --capture`) with:\n{SETTINGS_REGEN}",
+        )
+
+
 def _stub_body(record: dict) -> bytes:
     """Serve a golden's real body; large bundles are not frozen as text."""
     if "body_text" in record:

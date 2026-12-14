@@ -20,13 +20,15 @@ Read-only preview of the Belphegor board API. **Python is still the default back
   `200` + `Content-Type: text/html; charset=utf-8` + `Content-Length`, no `Cache-Control`
   (`server.py:201-213`); the version pill is read per request through `config::version()`, and
   `/kanban` links `/static/kanban/assets/app.css` only when that asset exists under the static root.
-  `/settings` is not ported yet (it returns the bare `404`).
+- `GET /settings` → the same shell with the body spliced from `rust/assets/settings.html` (the
+  exact `<main>` slice of `console.render("settings")`, no trailing newline), same headers, plus
+  `/static/pages/settings.js`.
 - JSON bytes match `json.dumps` (default separators, `ensure_ascii=True`), key order included; `rust/tests/http.rs` asserts the ordered key set of every response and of each snapshot card.
 
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 15 unit + 16 HTTP contract tests (31)
+cargo test                               # 15 unit + 17 HTTP contract tests (32)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -46,6 +48,20 @@ PY
 ```
 `/kanban` carries the `app.css` link because the built bundle is committed under `console/static/kanban`.
 
+`rust/assets/settings.html` is the one page body kept out of that corpus, because it is a raw
+`include_str!` slice rather than a full page: the exact bytes of `console.render("settings")`
+between `<main>` and `\n  </main>` — no trailing newline, the shell owns it. Regenerate it from
+the repo root whenever `console/pages/settings.py`, `belphegor/settings_schema.py`,
+`ui_backend/settings.py` or `console/layout.py` changes:
+```bash
+python3 -c "import console; p=console.render('settings'); print(p.split('<main>\n',1)[1].rsplit('\n  </main>',1)[0], end='')" > rust/assets/settings.html
+```
+Do this **before** `python3 tools/parity/route_gates.py --capture`: capture freezes only the Python
+`/settings` page, so an asset refreshed afterwards would leave the committed route golden matching
+Python while the Rust body still differs. `tests/test_parity_harness.py` compares the asset to the
+live slice byte for byte, so either order misses one of the two checks — asset first, then capture,
+then `cargo test`.
+
 ## Version metadata
 `build.rs` bakes `VERSION` plus git metadata (`<base>+build.<commit-count>.<short-sha>[.dirty]`,
 matching `version.py`) into the binary, so serving a request never spawns git. **Rebuild after every
@@ -54,9 +70,8 @@ git index changes. Set `BELPHEGOR_VERSION_BUILD=off` (or `0`/`false`/`no`) at bu
 bare base; set it at runtime to serve the bare base even from a metadata-bearing binary.
 
 ## Not implemented
-Writes, runner/jobs/liveness, SSE, reports, audit, approvals, workspace/git inspection, and the
-`/settings` console page. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
-tables, images, SVG fences).
+Writes, runner/jobs/liveness, SSE, reports, audit, approvals, workspace/git inspection. Card
+`body_html` is a Markdown subset (`report/markdown.py` differs for tables, images, SVG fences).
 The DB opens `SQLITE_OPEN_READ_ONLY`.
 
 ## Known divergence (parity gaps to close before shadow mode)
@@ -66,7 +81,7 @@ The DB opens `SQLITE_OPEN_READ_ONLY`.
 - **HTTP methods:** Python answers a bare `404` for HEAD/PUT/PATCH/DELETE/OPTIONS on every path
   (`server.py:453-466`) and hands `POST` to the webhook catch-all (`401`, empty body,
   `server.py:1314-1322`). The ported non-API routes (`/`, `/ui`, `/board*`, `/static/*`, the icon
-  aliases and the six console pages) return that bare `404` for every non-GET method and `404` for
+  aliases and the seven console pages) return that bare `404` for every non-GET method and `404` for
   `POST` (the webhook is not ported). The four JSON routes are still plain axum `get()` handlers, so `HEAD` answers `200` with no
   body and other methods `405`; aligning those is deferred until the webhook lives here.
 - **Float formatting:** Rust's `serde_json` writes `1e16`, `json.dumps` writes `1e+16`, so a

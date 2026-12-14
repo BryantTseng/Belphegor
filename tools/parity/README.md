@@ -45,6 +45,15 @@ against any server (the Rust port), printing `OK <method> <path>` or
 `DIFF <method> <path>` plus a header/status line or a unified text-body diff and
 exiting 1 on any diff. Redirects are never followed, and `..` segments are sent
 verbatim (no urljoin), because both are part of the contract.
+The `/settings` page is the one page whose Rust body is not embedded in
+`console.rs`: it comes from `rust/assets/settings.html`, the exact `<main>` slice
+of `console.render("settings")` with no trailing newline. Regenerate that asset
+from the repo root **before** `--capture`:
+`python3 -c "import console; p=console.render('settings'); print(p.split('<main>\n',1)[1].rsplit('\n  </main>',1)[0], end='')" > rust/assets/settings.html`.
+The ordering matters: capture freezes Python only, so refreshing the asset after
+a capture leaves the golden and the Rust body out of step with no diff to show
+it — and `tests/test_parity_harness.py` compares the asset byte for byte with the
+live slice, failing on a stale one.
 Frozen: `GET /`, `/ui`, `/board`, `/board/deep` → 302 `Location: /kanban`, no
 content type, empty body; `/static/console.css`, `/static/pages/kanban.js`,
 `/static/kanban/app.js` and `/favicon.svg` → 200 with `Cache-Control: no-cache`;
