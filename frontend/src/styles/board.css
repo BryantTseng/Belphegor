@@ -4046,6 +4046,48 @@ button.kb-run-legend-item:focus-visible {
 .kb-report-link-list a {
   color: var(--accent);
 }
+.kb-report-pr-primary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  min-width: 0;
+  font-size: 0.85rem;
+}
+.kb-report-pr-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--accent);
+  font-weight: 600;
+}
+.kb-report-pr-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-report-pr-branch {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+.kb-report-pr-older {
+  margin-top: 8px;
+  font-size: 0.82rem;
+}
+.kb-report-pr-older summary {
+  cursor: pointer;
+  color: var(--muted);
+}
 .kb-report-attachment-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
