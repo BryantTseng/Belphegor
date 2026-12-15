@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::db;
@@ -73,12 +73,90 @@ pub struct PreparedWorkspace {
     pub warning: Option<String>,
 }
 
+pub const WORKSPACE_PLAN_FILE: &str = ".belphegor-workspace.json";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspacePlan {
+    #[serde(default)]
+    pub repos: Vec<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+/// Read the saved multi-repo workspace plan from an umbrella directory.
+pub fn read_workspace_plan(cwd: &Path) -> Option<WorkspacePlan> {
+    let bytes = fs::read(cwd.join(WORKSPACE_PLAN_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Persist the multi-repo workspace plan atomically enough for later turns.
+pub fn save_workspace_plan(cwd: &Path, plan: &WorkspacePlan) -> Result<(), String> {
+    fs::create_dir_all(cwd).map_err(|err| err.to_string())?;
+    let text = serde_json::to_string_pretty(plan).map_err(|err| err.to_string())?;
+    let path = cwd.join(WORKSPACE_PLAN_FILE);
+    let tmp = cwd.join(format!("{WORKSPACE_PLAN_FILE}.tmp-{}", std::process::id()));
+    fs::write(&tmp, text).map_err(|err| err.to_string())?;
+    fs::rename(&tmp, &path).map_err(|err| {
+        let _ = fs::remove_file(&tmp);
+        err.to_string()
+    })
+}
+
+/// Validate and canonicalize requested repo names against the task workdir.
+pub fn select_workdir_repos(
+    config: &Config,
+    task: &TaskRow,
+    names: &[String],
+) -> Result<Vec<String>, String> {
+    let Some((workdir_name, repo_list)) = resolve_workdir(config, task)? else {
+        return Err("Card has no multi-repo workdir (available: none).".to_string());
+    };
+    let available = repo_list
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if repo_list.len() <= 1 {
+        return Err(format!(
+            "Workdir `{workdir_name}` is not multi-repo (available: {available})."
+        ));
+    }
+    if names.is_empty() {
+        return Err(format!(
+            "No repos selected for workdir `{workdir_name}` (available: {available})."
+        ));
+    }
+    let mut selected: Vec<String> = Vec::new();
+    for raw in names {
+        let key = db::py_strip(raw).to_lowercase();
+        if key.is_empty() {
+            return Err(format!(
+                "Repo name must not be empty for workdir `{workdir_name}` (available: {available})."
+            ));
+        }
+        let Some((canonical, _)) = repo_list
+            .iter()
+            .find(|(name, _)| name.to_lowercase() == key)
+        else {
+            return Err(format!(
+                "Unknown repo `{}` for workdir `{workdir_name}` (available: {available}).",
+                db::py_strip(raw)
+            ));
+        };
+        if !selected.contains(canonical) {
+            selected.push(canonical.clone());
+        }
+    }
+    Ok(selected)
+}
+
 /// `workspace.ensure_task_workspace`: create/reuse the real task workspace
 /// (single worktree, multi-repo umbrella, or scratch repo) and return
 /// `(cwd, owned_repo_ctx)`.
 pub fn ensure_task_workspace(
     config: &Config,
     task: &TaskRow,
+    plan_only: bool,
 ) -> Result<(PathBuf, Option<OwnedRepoCtx>), String> {
     let title_slug = title_slug(&task.title);
     let branch_slug = branch_placeholder(&task.id);
@@ -127,10 +205,6 @@ pub fn ensure_task_workspace(
         }
 
         if repo_list.len() > 1 {
-            let umbrella_lock = repo_lock(&format!("{workdir_name}::umbrella"));
-            let _guard = umbrella_lock.lock().unwrap_or_else(|err| err.into_inner());
-            let repo_paths: Vec<PathBuf> = repo_list.iter().map(|(_, path)| path.clone()).collect();
-            let shared_branch = unique_branch_name(&repo_paths, &branch_slug);
             let existing = sorted_task_dirs(
                 &config.tasks_root,
                 &format!("{workdir_name}-task-{}-", task.id),
@@ -141,9 +215,89 @@ pub fn ensure_task_workspace(
                     .tasks_root
                     .join(format!("{workdir_name}-task-{}-{branch_slug}", task.id)),
             };
+            let repo_path = parent_or_self(&repo_list[0].1);
+            if plan_only {
+                let first_base = default_base_ref(&repo_list[0].1, &agent);
+                let fallback_branch = branch_slug.clone();
+                let mut repos = Vec::new();
+                for (sname, spath) in &repo_list {
+                    let wt = umbrella.join(sname);
+                    if !wt.join(".git").exists() {
+                        continue;
+                    }
+                    let current =
+                        git_stdout_agent(&wt, &["rev-parse", "--abbrev-ref", "HEAD"], &agent);
+                    let branch = if current.is_empty() {
+                        fallback_branch.clone()
+                    } else {
+                        current
+                    };
+                    repos.push(OwnedRepoEntry {
+                        name: sname.clone(),
+                        repo_path: spath.clone(),
+                        worktree: wt,
+                        branch,
+                        base_ref: first_base.clone(),
+                    });
+                }
+                let branch = repos
+                    .first()
+                    .map(|entry| entry.branch.clone())
+                    .unwrap_or(fallback_branch);
+                let base_ref = repos
+                    .first()
+                    .map(|entry| entry.base_ref.clone())
+                    .unwrap_or(first_base);
+                return Ok((
+                    umbrella,
+                    Some(OwnedRepoCtx {
+                        name: workdir_name,
+                        repo_path,
+                        branch,
+                        base_ref,
+                        mode: "worktree".to_string(),
+                        multi_repo: true,
+                        repos,
+                    }),
+                ));
+            }
+            let umbrella_lock = repo_lock(&format!("{workdir_name}::umbrella"));
+            let _guard = umbrella_lock.lock().unwrap_or_else(|err| err.into_inner());
             fs::create_dir_all(&umbrella).map_err(|err| err.to_string())?;
+            let plan = read_workspace_plan(&umbrella);
+            let selected: HashSet<String> = plan
+                .as_ref()
+                .map(|plan| {
+                    plan.repos
+                        .iter()
+                        .map(|name| db::py_strip(name).to_lowercase())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let effective: Vec<(String, PathBuf)> = repo_list
+                .iter()
+                .filter(|(sname, _)| {
+                    selected.contains(&sname.to_lowercase())
+                        || umbrella.join(sname).join(".git").exists()
+                })
+                .cloned()
+                .collect();
+            // Reuse an existing worktree's live branch so newly selected repos share it.
+            let existing_branch = effective.iter().find_map(|(sname, _)| {
+                let wt = umbrella.join(sname);
+                if !wt.join(".git").exists() {
+                    return None;
+                }
+                let current = git_stdout_agent(&wt, &["rev-parse", "--abbrev-ref", "HEAD"], &agent);
+                (!current.is_empty() && current != "HEAD").then_some(current)
+            });
+            let shared_branch = existing_branch.unwrap_or_else(|| {
+                let effective_paths: Vec<PathBuf> =
+                    effective.iter().map(|(_, path)| path.clone()).collect();
+                unique_branch_name(&effective_paths, &branch_slug)
+            });
             let mut repos = Vec::new();
-            for (sname, spath) in &repo_list {
+            for (sname, spath) in &effective {
                 let wt = umbrella.join(sname);
                 let (branch, base_ref) = ensure_git_worktree(
                     spath,
@@ -169,7 +323,6 @@ pub fn ensure_task_workspace(
                 .first()
                 .map(|entry| entry.base_ref.clone())
                 .unwrap_or_else(|| default_base_ref(&repo_list[0].1, &agent));
-            let repo_path = parent_or_self(&repo_list[0].1);
             return Ok((
                 umbrella,
                 Some(OwnedRepoCtx {
@@ -198,8 +351,8 @@ pub fn ensure_task_workspace(
 
 /// Provision the workspace for a run, logging (never panicking) on failure and
 /// falling back to the read-only preview path with a warning.
-pub fn prepare_workspace(config: &Config, task: &TaskRow) -> PreparedWorkspace {
-    match ensure_task_workspace(config, task) {
+pub fn prepare_workspace(config: &Config, task: &TaskRow, plan_only: bool) -> PreparedWorkspace {
+    match ensure_task_workspace(config, task, plan_only) {
         Ok((cwd, owned)) => {
             ensure_git_exclude(&cwd, ".kanban-attachments/");
             ensure_git_exclude(&cwd, ".agents/");
@@ -1564,7 +1717,7 @@ mod tests {
             board_name: "General".to_string(),
             labels: Vec::new(),
         };
-        let prepared = prepare_workspace(&config, &task);
+        let prepared = prepare_workspace(&config, &task, false);
         assert!(prepared.repo_ctx.is_none());
         assert!(prepared.warning.is_none());
         assert!(prepared.cwd.ends_with("task-555-fix-thing"));
@@ -1650,5 +1803,182 @@ mod tests {
         assert!(!commit.is_empty());
         assert!(status_porcelain(cwd).is_empty());
         assert!(commit_run(cwd, "run: third").is_none());
+    }
+
+    fn workspace_config(root: &Path) -> Config {
+        let tasks = root.join("tasks");
+        let repos = root.join("repos");
+        std::fs::create_dir_all(&tasks).unwrap();
+        std::fs::create_dir_all(&repos).unwrap();
+        let env = HashMap::from([
+            (
+                "BELPHEGOR_TASKS_ROOT".to_string(),
+                tasks.display().to_string(),
+            ),
+            (
+                "BELPHEGOR_REPOS_ROOT".to_string(),
+                repos.display().to_string(),
+            ),
+            (
+                "BELPHEGOR_STATE_ROOT".to_string(),
+                root.join("state").display().to_string(),
+            ),
+        ]);
+        Config::resolve(&env, &root.join("absent.toml"))
+    }
+
+    fn suite_task(board: &str) -> TaskRow {
+        TaskRow {
+            id: "777".to_string(),
+            title: "Cross fix".to_string(),
+            description: String::new(),
+            board_name: board.to_string(),
+            labels: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn multi_repo_plans_lazily_and_provisions_only_selected_repos() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = workspace_config(dir.path());
+        init_repo(&cfg.repos_root.join("suite").join("api"), "main");
+        init_repo(&cfg.repos_root.join("suite").join("web"), "main");
+        let row = suite_task("suite");
+        let placeholder = branch_placeholder("777");
+
+        // Fresh planning creates no worktrees and no branches.
+        let (cwd, ctx) = ensure_task_workspace(&cfg, &row, true).unwrap();
+        let owned = ctx.unwrap();
+        assert!(owned.multi_repo);
+        assert_eq!(owned.mode, "worktree");
+        assert!(owned.repos.is_empty());
+        assert_eq!(owned.branch, placeholder);
+        assert!(!cwd.join("api").exists());
+        assert!(!cwd.join("web").exists());
+        assert!(
+            git(
+                &cfg.repos_root.join("suite/api"),
+                &["branch", "--list", &placeholder]
+            )
+            .is_empty()
+        );
+
+        // Missing metadata on implementation creates no worktrees.
+        let (cwd2, ctx2) = ensure_task_workspace(&cfg, &row, false).unwrap();
+        assert_eq!(cwd2, cwd);
+        let owned2 = ctx2.unwrap();
+        assert!(owned2.repos.is_empty());
+        assert!(!cwd.join("api").exists());
+        assert!(!cwd.join("web").exists());
+
+        // A stored selection provisions only the selected repo on the shared branch.
+        save_workspace_plan(
+            &cwd,
+            &WorkspacePlan {
+                repos: vec!["web".to_string()],
+                branch: None,
+            },
+        )
+        .unwrap();
+        let (selected_cwd, selected_ctx) = ensure_task_workspace(&cfg, &row, false).unwrap();
+        assert_eq!(selected_cwd, cwd);
+        let selected = selected_ctx.unwrap();
+        assert_eq!(
+            selected
+                .repos
+                .iter()
+                .map(|repo| repo.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["web"]
+        );
+        assert_eq!(selected.branch, placeholder);
+        assert!(!cwd.join("api").exists());
+        assert!(cwd.join("web/.git").exists());
+        assert_eq!(
+            git(&cwd.join("web"), &["rev-parse", "--abbrev-ref", "HEAD"]),
+            placeholder
+        );
+
+        // Planning reuses existing worktrees without provisioning others.
+        let (_, plan_ctx) = ensure_task_workspace(&cfg, &row, true).unwrap();
+        let plan_owned = plan_ctx.unwrap();
+        assert_eq!(
+            plan_owned
+                .repos
+                .iter()
+                .map(|repo| repo.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["web"]
+        );
+        assert!(!cwd.join("api").exists());
+
+        // Without metadata, an existing legacy worktree is still reused.
+        std::fs::remove_file(cwd.join(WORKSPACE_PLAN_FILE)).unwrap();
+        let (_, legacy_ctx) = ensure_task_workspace(&cfg, &row, false).unwrap();
+        let legacy = legacy_ctx.unwrap();
+        assert_eq!(
+            legacy
+                .repos
+                .iter()
+                .map(|repo| repo.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["web"]
+        );
+        assert!(!cwd.join("api").exists());
+    }
+
+    #[test]
+    fn select_workdir_repos_validates_and_canonicalizes_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = workspace_config(dir.path());
+        init_repo(&cfg.repos_root.join("clerk"), "main");
+        init_repo(&cfg.repos_root.join("suite").join("api"), "main");
+        init_repo(&cfg.repos_root.join("suite").join("web"), "main");
+
+        let row = suite_task("suite");
+        let selected = select_workdir_repos(
+            &cfg,
+            &row,
+            &["WEB".to_string(), "api".to_string(), "web".to_string()],
+        )
+        .unwrap();
+        assert_eq!(selected, vec!["web".to_string(), "api".to_string()]);
+
+        let unknown = select_workdir_repos(&cfg, &row, &["missing".to_string()]).unwrap_err();
+        assert!(unknown.contains("available: api, web"), "{unknown}");
+        let empty = select_workdir_repos(&cfg, &row, &[]).unwrap_err();
+        assert!(empty.contains("available: api, web"), "{empty}");
+
+        let single = suite_task("clerk");
+        let single_err = select_workdir_repos(&cfg, &single, &["clerk".to_string()]).unwrap_err();
+        assert!(single_err.contains("not multi-repo"), "{single_err}");
+        let no_workdir =
+            select_workdir_repos(&cfg, &suite_task("General"), &["api".to_string()]).unwrap_err();
+        assert!(no_workdir.contains("no multi-repo workdir"), "{no_workdir}");
+    }
+
+    #[test]
+    fn workspace_plan_round_trips_and_tolerates_missing_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = WorkspacePlan {
+            repos: vec!["api".to_string()],
+            branch: Some("feature".to_string()),
+        };
+        save_workspace_plan(dir.path(), &plan).unwrap();
+        assert_eq!(read_workspace_plan(dir.path()), Some(plan));
+        std::fs::write(
+            dir.path().join(WORKSPACE_PLAN_FILE),
+            "{\"repos\":[\"api\"]}",
+        )
+        .unwrap();
+        assert_eq!(
+            read_workspace_plan(dir.path()),
+            Some(WorkspacePlan {
+                repos: vec!["api".to_string()],
+                branch: None,
+            })
+        );
+        std::fs::write(dir.path().join(WORKSPACE_PLAN_FILE), "not json").unwrap();
+        assert_eq!(read_workspace_plan(dir.path()), None);
     }
 }

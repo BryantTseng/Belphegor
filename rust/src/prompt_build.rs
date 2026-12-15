@@ -130,7 +130,7 @@ pub(crate) fn build_task_prompt(
     Ok(parts.join("\n\n"))
 }
 
-fn location_line(ctx: &RepoCtx, view_cwd: &str) -> String {
+fn location_line(ctx: &RepoCtx, view_cwd: &str, source_workdir: Option<&Path>) -> String {
     if ctx.multi_repo {
         let sub_desc = ctx
             .repos
@@ -143,9 +143,22 @@ fn location_line(ctx: &RepoCtx, view_cwd: &str) -> String {
             })
             .collect::<Vec<_>>()
             .join(", ");
+        let source_note = if ctx.mode == "worktree" {
+            source_workdir
+                .map(|path| {
+                    format!(
+                        "Source workdir `{}` is read-only; only the worktrees listed above may be modified. ",
+                        path.display()
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         format!(
-            "You are working inside multi-repo workspace `{}` at `{view_cwd}` containing `{}` repositories: {sub_desc}. Make commits inside each modified repository subdirectory rather than the parent folder. ",
-            ctx.name, ctx.mode
+            "You are working inside multi-repo workspace `{}` at `{view_cwd}` containing `{}` repositories: {sub_desc}. Make commits inside each modified repository subdirectory rather than the parent folder. {source_note}",
+            ctx.name,
+            ctx.repos.len()
         )
     } else {
         format!(
@@ -163,6 +176,7 @@ pub(crate) fn system_prompt(
     workspace: &WorkspacePreview,
     plan_only: bool,
     _resume: bool,
+    source_workdir: Option<&Path>,
 ) -> Result<String, String> {
     let prompts_file = config.prompts_file.as_path();
     let view_cwd = workspace.cwd.display().to_string();
@@ -173,20 +187,53 @@ pub(crate) fn system_prompt(
     )?];
 
     if let Some(repo_ctx) = &workspace.repo_ctx {
-        let loc_line = location_line(repo_ctx, &view_cwd);
-        let mut repo_part = prompts::render_unit(
-            prompts_file,
-            "system.workspace",
-            &[("location", loc_line.as_str())],
-        )?;
-        let summary = if plan_only {
-            prompts::render_unit(prompts_file, "system.plan_summary", &[])?
+        let unselected_multi = repo_ctx.multi_repo && repo_ctx.repos.is_empty();
+        let loc_line = if unselected_multi {
+            let available: Vec<String> = preview_support::resolve_workdir(config, task)
+                .ok()
+                .flatten()
+                .map(|(_, repos)| repos.into_iter().map(|(name, _)| name).collect())
+                .unwrap_or_default();
+            let source_note = source_workdir
+                .map(|path| format!("Source workdir: `{}` (read-only). ", path.display()))
+                .unwrap_or_default();
+            let repos_note = if available.is_empty() {
+                "Available repositories could not be determined. ".to_string()
+            } else {
+                format!("Available repositories: {}. ", available.join(", "))
+            };
+            if plan_only {
+                format!(
+                    "You are in a **read-only planning workspace** for multi-repo workdir `{}` at `{view_cwd}`. NO worktrees or branches have been created yet. {source_note}{repos_note}Do NOT modify any source repository. Before `STATUS:`, emit exactly one `REPOS: a, b` line listing only the repositories you plan to change; worktrees and branches will be created only for those repositories on implementation. ",
+                    repo_ctx.name
+                )
+            } else {
+                format!(
+                    "You are in multi-repo workdir `{}` at `{view_cwd}`, but no repositories are selected or worked on yet (no worktrees or branches). {source_note}{repos_note}Do NOT modify any files. Reply with exactly one `REPOS: a, b` line listing the repositories to change and end with `STATUS: NEEDS_INPUT`; worktrees will be created only for those repositories on the next run. ",
+                    repo_ctx.name
+                )
+            }
         } else {
-            prompts::render_unit(prompts_file, "system.repo_summary", &[])?
+            location_line(repo_ctx, &view_cwd, source_workdir)
         };
-        repo_part.push('\n');
-        repo_part.push_str(&summary);
-        parts.push(repo_part);
+        if unselected_multi && !plan_only {
+            // No worktrees exist yet: avoid the workspace rules that tell the agent to edit and commit.
+            parts.push(loc_line);
+        } else {
+            let mut repo_part = prompts::render_unit(
+                prompts_file,
+                "system.workspace",
+                &[("location", loc_line.as_str())],
+            )?;
+            let summary = if plan_only {
+                prompts::render_unit(prompts_file, "system.plan_summary", &[])?
+            } else {
+                prompts::render_unit(prompts_file, "system.repo_summary", &[])?
+            };
+            repo_part.push('\n');
+            repo_part.push_str(&summary);
+            parts.push(repo_part);
+        }
     } else {
         parts.push(prompts::render_unit(
             prompts_file,
@@ -333,7 +380,24 @@ pub fn preview_prompts(config: &Config, card_id: Option<&str>) -> Result<Preview
     notes.push(NEW_SESSION_WARNING.to_string());
 
     let granted = granted_access(&task);
-    let system_prompt_text = system_prompt(config, &task, &granted, &workspace, plan_only, false)?;
+    let source_workdir = preview_support::resolve_workdir(config, &task)
+        .ok()
+        .flatten()
+        .and_then(|(_, repos)| repos.into_iter().next())
+        .map(|(_, first)| {
+            first
+                .parent()
+                .map_or_else(|| first.clone(), Path::to_path_buf)
+        });
+    let system_prompt_text = system_prompt(
+        config,
+        &task,
+        &granted,
+        &workspace,
+        plan_only,
+        false,
+        source_workdir.as_deref(),
+    )?;
     let provider = config.agent.clone();
     let wrapped_prompt = wrap_prompt(&provider, &system_prompt_text, &task_prompt);
     let card_extra = prompts::get_card_extra(&config.prompts_file, &task.id);
@@ -432,6 +496,26 @@ mod tests {
             },
         ];
         assert_eq!(pending_user_comments(&comments), vec!["first", "second"]);
+    }
+
+    #[test]
+    fn location_line_reports_provisioned_repo_count_and_source_path() {
+        let ctx = RepoCtx {
+            name: "wd".to_string(),
+            branch: "wip".to_string(),
+            base_ref: "origin/main".to_string(),
+            mode: "worktree".to_string(),
+            multi_repo: true,
+            repos: vec![crate::preview_support::RepoEntry {
+                name: "api".to_string(),
+                branch: "wip".to_string(),
+                base_ref: "origin/main".to_string(),
+            }],
+        };
+        let line = location_line(&ctx, "/tmp/wd", Some(Path::new("/src/wd")));
+        assert!(line.contains("containing `1` repositories"));
+        assert!(line.contains("`api`"));
+        assert!(line.contains("Source workdir `/src/wd` is read-only"));
     }
 
     #[test]

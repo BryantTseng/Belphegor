@@ -2078,7 +2078,7 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
     }
 
     let row = task_row(&params.task);
-    let prepared = workspace_ops::prepare_workspace(&rt.config, &row);
+    let prepared = workspace_ops::prepare_workspace(&rt.config, &row, params.plan_only);
     if let Ok(exists) = std::fs::metadata(&prepared.cwd) {
         let _ = exists;
     } else {
@@ -2159,6 +2159,7 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
         &workspace,
         params.plan_only,
         params.resume,
+        prepared.repo_path.as_deref(),
     )?;
     if !params.new_session {
         let sid = state
@@ -2347,6 +2348,54 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
     }
 
     if state.cwd.is_some() && !state.provider_error && !state.timed_out {
+        let (stripped, repos_directive) = agent_output::extract_repos_directive(&state.reply);
+        state.reply = stripped;
+        let multi_repo_workdir = state.repo_ctx.as_ref().is_some_and(|ctx| ctx.multi_repo)
+            || matches!(
+                crate::preview_support::resolve_workdir(&rt.config, &row),
+                Ok(Some((_, repos))) if repos.len() > 1
+            );
+        let multi_repo_empty = state
+            .repo_ctx
+            .as_ref()
+            .is_some_and(|ctx| ctx.multi_repo && ctx.repos.is_empty());
+        if let (Some(names), Some(cwd)) = (repos_directive, state.cwd.clone())
+            && multi_repo_workdir
+        {
+            match workspace_ops::select_workdir_repos(&rt.config, &row, &names) {
+                Ok(validated) => {
+                    let existing = workspace_ops::read_workspace_plan(&cwd);
+                    let plan = workspace_ops::WorkspacePlan {
+                        repos: validated,
+                        branch: existing.and_then(|plan| plan.branch),
+                    };
+                    if let Err(err) = workspace_ops::save_workspace_plan(&cwd, &plan) {
+                        state
+                            .guard_notices
+                            .push(format!("⚠️ Could not save REPOS selection: {err}"));
+                    }
+                }
+                Err(err) => {
+                    state
+                        .guard_notices
+                        .push(format!("⚠️ REPOS directive rejected: {err}"));
+                }
+            }
+        }
+        if params.plan_only
+            && multi_repo_empty
+            && let Some(cwd) = state.cwd.clone()
+        {
+            let selection_saved =
+                workspace_ops::read_workspace_plan(&cwd).is_some_and(|plan| !plan.repos.is_empty());
+            if !selection_saved {
+                state.status = "NEEDS_INPUT".to_string();
+                state.guard_notices.push(
+                    "⚠️ Multi-repo plan needs a `REPOS: a, b` line naming the repositories to change before `STATUS:`; no worktrees or branches were created.".to_string(),
+                );
+            }
+        }
+
         let (stripped, branch_slug) = agent_output::extract_branch_directive(&state.reply);
         state.reply = stripped;
         let explicit = branch_slug.is_some();
@@ -2355,7 +2404,24 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
             .repo_ctx
             .as_ref()
             .is_some_and(|ctx| ctx.mode == "worktree");
-        if worktree_ctx {
+        if worktree_ctx && multi_repo_empty {
+            if params.plan_only
+                && let (Some(slug_value), Some(cwd)) = (slug.as_deref(), state.cwd.clone())
+            {
+                let mut plan = workspace_ops::read_workspace_plan(&cwd).unwrap_or(
+                    workspace_ops::WorkspacePlan {
+                        repos: Vec::new(),
+                        branch: None,
+                    },
+                );
+                plan.branch = Some(slug_value.to_string());
+                if let Err(err) = workspace_ops::save_workspace_plan(&cwd, &plan) {
+                    state
+                        .guard_notices
+                        .push(format!("⚠️ Could not save planned branch: {err}"));
+                }
+            }
+        } else if worktree_ctx {
             if slug.is_none() && params.plan_approved {
                 let cwd = state.cwd.clone().unwrap();
                 let repo_ctx = state.repo_ctx.clone().unwrap();
@@ -2365,7 +2431,9 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
                         .effective_title
                         .as_deref()
                         .unwrap_or(&params.task.title);
-                    slug = Some(slug_title(title));
+                    slug = workspace_ops::read_workspace_plan(&cwd)
+                        .and_then(|plan| plan.branch)
+                        .or_else(|| Some(slug_title(title)));
                 }
             }
             if let Some(slug_value) = slug {

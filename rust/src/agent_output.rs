@@ -267,6 +267,47 @@ pub fn extract_branch_directive(text: &str) -> (String, Option<String>) {
     (kept.join("\n"), slug)
 }
 
+fn parse_repos_line(line: &str) -> Option<Vec<String>> {
+    let s = line.trim_start();
+    if s.len() < 6 || !s.as_bytes()[..6].eq_ignore_ascii_case(b"repos:") {
+        return None;
+    }
+    let rest = s[6..].trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let repos: Vec<String> = rest
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect();
+    if repos.is_empty() {
+        return None;
+    }
+    Some(repos)
+}
+
+/// Extract the last `REPOS: a, b` directive outside fenced code blocks.
+pub fn extract_repos_directive(text: &str) -> (String, Option<Vec<String>>) {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut repos: Option<Vec<String>> = None;
+    let mut in_fence = false;
+    for line in py_splitlines(text) {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            kept.push(line);
+            continue;
+        }
+        if !in_fence && let Some(found) = parse_repos_line(line) {
+            repos = Some(found);
+            continue;
+        }
+        kept.push(line);
+    }
+    (kept.join("\n"), repos)
+}
+
 fn parse_title_line(line: &str) -> Option<String> {
     let s = line.trim_start();
     if s.len() < 6 || !s.as_bytes()[..6].eq_ignore_ascii_case(b"title:") {
@@ -1241,6 +1282,38 @@ mod tests {
         let (cleaned, slug) = extract_branch_directive(raw);
         assert_eq!(slug.as_deref(), Some("fix-it"));
         assert_eq!(cleaned, "Plan.\nStatus.");
+    }
+
+    #[test]
+    fn repos_directive_extracts_and_strips_with_last_winning() {
+        let raw = "Plan.\nREPOS: api, web\nMiddle.\nrepos:  api , worker,, db \nEnd.";
+        let (cleaned, repos) = extract_repos_directive(raw);
+        assert_eq!(
+            repos,
+            Some(vec![
+                "api".to_string(),
+                "worker".to_string(),
+                "db".to_string()
+            ])
+        );
+        assert_eq!(cleaned, "Plan.\nMiddle.\nEnd.");
+        assert!(!cleaned.contains("REPOS:"));
+        assert!(!cleaned.contains("repos:"));
+    }
+
+    #[test]
+    fn repos_directive_ignores_fences_and_malformed() {
+        let raw = "Example:\n```text\nREPOS: example-in-fence\n```\nREPOS: real-repo\nDone.";
+        let (cleaned, repos) = extract_repos_directive(raw);
+        assert_eq!(repos, Some(vec!["real-repo".to_string()]));
+        assert!(cleaned.contains("REPOS: example-in-fence"));
+        assert!(!cleaned.contains("REPOS: real-repo"));
+        assert!(cleaned.contains("Done."));
+
+        let raw = "Plan.\nREPOS:\nREPOS:   \nREPOS: , , \nStatus.";
+        let (cleaned, repos) = extract_repos_directive(raw);
+        assert_eq!(repos, None);
+        assert_eq!(cleaned, raw);
     }
 
     #[test]
