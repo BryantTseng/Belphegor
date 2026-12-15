@@ -745,6 +745,8 @@ impl Board {
             base
         };
         let conn = db::open_rw(&self.db_path).map_err(|err| err.to_string())?;
+        // `header_mime` is only used to suffix an extensionless name; the
+        // provider resolves the stored MIME from the name/bytes (`db::upload_attachment`).
         let attachment = db::upload_attachment(&conn, card_id, &chosen, &data, "", attachments_dir)
             .map_err(|err| match err {
                 db::DbError::Value(message) | db::DbError::Key(message) => message,

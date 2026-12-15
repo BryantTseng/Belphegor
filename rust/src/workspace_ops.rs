@@ -68,6 +68,8 @@ impl OwnedRepoCtx {
 pub struct PreparedWorkspace {
     pub cwd: PathBuf,
     pub repo_ctx: Option<RepoCtx>,
+    /// Source repo (or umbrella parent, matching Python's `repo_ctx["repo_path"]`).
+    pub repo_path: Option<PathBuf>,
     pub warning: Option<String>,
 }
 
@@ -267,11 +269,12 @@ pub fn prepare_workspace(config: &Config, task: &TaskRow) -> PreparedWorkspace {
             PreparedWorkspace {
                 cwd,
                 repo_ctx: owned.as_ref().map(OwnedRepoCtx::to_repo_ctx),
+                repo_path: owned.map(|ctx| ctx.repo_path),
                 warning: None,
             }
         }
         Err(err) => {
-            tracing::warn!(error = %err, "ensure_task_workspace failed; using preview workspace");
+            tracing::warn!(error = %err, "ensure_task_workspace failed; falling back to a context-free directory");
             let preview = preview_workspace(config, task);
             if let Err(io_err) = fs::create_dir_all(&preview.cwd) {
                 tracing::warn!(
@@ -280,14 +283,18 @@ pub fn prepare_workspace(config: &Config, task: &TaskRow) -> PreparedWorkspace {
                     "could not create task workspace directory"
                 );
             }
-            let warning = preview.warning.or_else(|| {
-                Some(format!(
-                    "Could not derive workspace ({err}); using preview defaults."
-                ))
+            let warning = Some(match preview.warning {
+                Some(source) => format!(
+                    "{source} Could not provision workspace ({err}); running without repo context."
+                ),
+                None => {
+                    format!("Could not provision workspace ({err}); running without repo context.")
+                }
             });
             PreparedWorkspace {
                 cwd: preview.cwd,
-                repo_ctx: preview.repo_ctx,
+                repo_ctx: None,
+                repo_path: None,
                 warning,
             }
         }

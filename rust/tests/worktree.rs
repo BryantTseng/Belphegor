@@ -115,6 +115,27 @@ fn single_repo_creates_worktree_branch_placeholder_and_reuses_it() {
 }
 
 #[test]
+fn prepare_workspace_failure_falls_back_without_repo_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config_for(dir.path());
+    // A `.git` directory that is not a real repo makes workdir discovery succeed
+    // while provisioning fails.
+    std::fs::create_dir_all(cfg.repos_root.join("clerk/.git")).unwrap();
+    let row = task("555", "Broken", "clerk", &[]);
+    let prepared = prepare_workspace(&cfg, &row);
+    assert!(prepared.repo_ctx.is_none());
+    assert!(prepared.repo_path.is_none());
+    assert!(
+        prepared
+            .warning
+            .as_deref()
+            .unwrap_or("")
+            .contains("without repo context")
+    );
+    assert!(prepared.cwd.is_dir());
+}
+
+#[test]
 fn taken_placeholder_gets_numeric_suffix_but_keeps_directory_placeholder() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = config_for(dir.path());

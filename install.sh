@@ -34,8 +34,12 @@ chmod 755 "$BIN_DIR"
 (cd "$SRC_DIR/rust" && cargo build --release --locked)
 BUILT_BIN="$SRC_DIR/rust/target/release/belphegord"
 [ -x "$BUILT_BIN" ] || { echo "cargo build did not produce $BUILT_BIN" >&2; exit 1; }
-cp "$BUILT_BIN" "$BIN_PATH"
-chmod 755 "$BIN_PATH"
+TMP_BIN="$(mktemp "$BIN_DIR/.belphegord.XXXXXX")"
+if ! cp "$BUILT_BIN" "$TMP_BIN" || ! chmod 755 "$TMP_BIN" || ! mv -f "$TMP_BIN" "$BIN_PATH"; then
+  rm -f "$TMP_BIN"
+  echo "failed to install $BIN_PATH" >&2
+  exit 1
+fi
 
 # 2. Symlink ~/workspace/belphegor -> this repository
 if [ -L "$WORKSPACE_LINK" ]; then
@@ -58,8 +62,12 @@ fi
 
 # 4. Install systemd user service (enabled but not started)
 cp "$SRC_DIR/belphegor.service" "$SYSTEMD_USER_DIR/belphegor.service"
-systemctl --user daemon-reload
-systemctl --user enable belphegor.service
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --user daemon-reload
+  systemctl --user enable belphegor.service
+else
+  echo "systemctl not found; skipping systemd user service enable (unit installed at $SYSTEMD_USER_DIR/belphegor.service)" >&2
+fi
 
 echo ""
 echo "Bootstrap complete. Next steps:"

@@ -83,6 +83,9 @@ pub struct Config {
     pub extra_repos: Vec<(String, PathBuf)>,
     /// `runtime.JUST_DO_IT_LABEL`: `[board] just_do_it_label` / `BELPHEGOR_JUST_DO_IT_LABEL`.
     pub just_do_it_label: String,
+    /// `runtime.SHARE_CARGO_TARGET`: `[paths] share_cargo_target` /
+    /// `BELPHEGOR_SHARE_CARGO_TARGET`; true only for the string `"1"`.
+    pub share_cargo_target: bool,
 }
 
 impl Config {
@@ -156,6 +159,15 @@ impl Config {
             "BELPHEGOR_JUST_DO_IT_LABEL",
         )
         .unwrap_or_else(|| "just-do-it".to_string());
+        let share_cargo_target = setting(
+            &table,
+            env,
+            "paths",
+            "share_cargo_target",
+            "BELPHEGOR_SHARE_CARGO_TARGET",
+        )
+        .map(|raw| raw == "1")
+        .unwrap_or(true);
 
         let db_path = expand_home(
             &setting(&table, env, "paths", "board_db", "BELPHEGOR_BOARD_DB")
@@ -267,6 +279,7 @@ impl Config {
             max_concurrent,
             extra_repos,
             just_do_it_label,
+            share_cargo_target,
         }
     }
 

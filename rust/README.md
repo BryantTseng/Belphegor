@@ -564,7 +564,9 @@ removal slice and is not installed or started by those entrypoints.
   `belphegord --init-config`, and installs/enables the user service; `belphegor.service` runs
   `belphegord` with `Restart=on-failure` / `RestartForceExitStatus=3` and
   `TimeoutStopSec=180`; `run.sh [--release]` runs the Rust daemon (debug `cargo run` or installed
-  release binary) and restarts only on exit code `3`. `skills/belphegor/SKILL.md`, `README.md`,
+  release binary): exit `0` stops, exit `3` restarts immediately, and any other non-zero exit
+  restarts after 5 s. `install.sh` stages the binary atomically beside `~/.local/bin/belphegord`
+  and skips service enable with a message when `systemctl` is absent. `skills/belphegor/SKILL.md`, `README.md`,
   `AGENTS.md` and `docs/backend-migration/phase-0-parity-spec.md` were updated for the default
   switch. `tests/test_install_sh.py` covers the installer; the Python suite remains the parity
   oracle (still green).
@@ -631,9 +633,14 @@ tree is the parity oracle for the removal slice. Remaining honest gaps in the Ru
   start Python's background catalog retry.
 - External webhook provider parsers are not ported (only the built-in polling-only provider and
   the `set_webhook_parser` seam).
-- There is no source-file mtime watcher auto-reload in `belphegord`; `run.sh`/systemd restart on
-  exit code `3` from `POST /api/service` (`restart`) or signal-driven stop. `bump_version.py`
-  remains a dev helper; rebuild/reinstall after version changes.
+- There is no source-file mtime watcher auto-reload in `belphegord`; `POST /api/service`
+  (`restart`) exits `3`, which systemd (`Restart=on-failure`) and `run.sh` restart (the latter
+  immediately for `3`, after 5 s for any other non-zero; `0` stops). `bump_version.py` remains a
+  dev helper; rebuild/reinstall after version changes.
+- **Skills-used footer (intentional known gap):** `agent_output::skills_footer` is ported, but
+  provider `extract_skills_used` in `rust/src/providers/{claude,opencode}.rs` is still a
+  `Vec::new()` stub; transcript skill-tool extraction is not ported, so Rust reports omit the
+  `*Skills used: ...*` footer that Python appends. `belphegor/` remains the oracle.
 - Audit, runner completion, lifecycle/intake/worktrees, PR sync, verification, bootstrap,
   overview/workspace and webhook seam are ported and wired as described above; Python remains the
   reference for parity tests only. Card/comment `body_html` uses the full `markdown.rs` port. Read
