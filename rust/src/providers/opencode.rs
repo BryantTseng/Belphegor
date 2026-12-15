@@ -1,6 +1,6 @@
 //! Host-mode OpenCode CLI provider, mirroring `providers/opencode.py`
 //! (command/config construction, JSONL task streaming, live SSE server with
-//! `--standalone` fallback, tool-call extraction). Audits/usage/skills
+//! `--standalone` fallback, tool-call extraction). Audits/usage
 //! extraction are intentionally out of scope.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1203,15 +1203,6 @@ impl OpenCodeAgent {
             ));
         }
         calls
-    }
-
-    pub fn extract_skills_used(
-        &self,
-        _session_id: &str,
-        _log_dir: &Path,
-        _task_id: Option<&str>,
-    ) -> Vec<String> {
-        Vec::new()
     }
 }
 
