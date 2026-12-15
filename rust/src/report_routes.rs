@@ -7,14 +7,14 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value};
 
 use crate::api::{AppState, JsonBody};
+use crate::approvals_format::access_link_with;
 use crate::board_ops::Board;
 use crate::markdown::html_escape;
-use crate::report_page::render_report_page_with_dir;
+use crate::report_page::{ReportAccessLinks, pending_access, render_report_page_with_context};
 use crate::report_store::{load_report, verify_report_sig};
 use crate::reports::{
     ReportError, apply_report_action_with, build_qa_form, link_still_open, parse_qs_first,
-    parse_qs_keep_blank, py_truthy, report_attachments, report_detail, report_summary, report_url,
-    reports_dir,
+    parse_qs_keep_blank, py_truthy, report_detail, report_summary, report_url, reports_dir,
 };
 
 const JSON_BODY_LIMIT: usize = 1024 * 1024;
@@ -158,10 +158,6 @@ async fn handle_report_click(
     };
     let config = state.config.as_ref();
     let board = Board::new(config);
-    if let Some(obj) = report.as_object_mut() {
-        let attachments = report_attachments(config, obj.get("attachments"));
-        obj.insert("attachments".into(), Value::Array(attachments));
-    }
     let comments = match board.get_comments(task_id) {
         Ok(comments) => comments,
         Err(err) => {
@@ -169,14 +165,52 @@ async fn handle_report_click(
         }
     };
     let still_open = link_still_open(&comments, &comment_id);
+    let mut report_comment_id = comment_id.clone();
+    if let Ok(detail) = report_detail(config, task_id, &comment_id) {
+        if let Some(access) = detail.get("access")
+            && !access.is_null()
+            && let Some(obj) = report.as_object_mut()
+        {
+            obj.insert("access".into(), access.clone());
+        }
+        if let Some(stored) = detail.get("comment_id").and_then(Value::as_str) {
+            report_comment_id = stored.to_string();
+        }
+    }
     let card_url = task_url(state, task_id);
+    let access_links = pending_access(&report, still_open).map(|(items, _)| {
+        let base = approval_base(state);
+        let secret = webhook_secret(state);
+        ReportAccessLinks {
+            approve: access_link_with(
+                &base,
+                &secret,
+                task_id,
+                &report_comment_id,
+                "approve",
+                &items,
+            ),
+            deny: access_link_with(&base, &secret, task_id, &report_comment_id, "deny", &items),
+        }
+    });
+    let render = |open: bool, flash: &str| {
+        render_report_page_with_context(
+            &report,
+            &card_url,
+            open,
+            flash,
+            Some(&dir),
+            Some(config),
+            access_links.as_ref(),
+        )
+    };
 
     if method == "GET" {
-        let page = render_report_page_with_dir(&report, &card_url, still_open, "", Some(&dir));
+        let page = render(still_open, "");
         return html_response_owned(StatusCode::OK, page);
     }
     if !still_open {
-        let page = render_report_page_with_dir(&report, &card_url, false, "", Some(&dir));
+        let page = render(false, "");
         return html_response_owned(StatusCode::CONFLICT, page);
     }
     let decoded = String::from_utf8_lossy(&post_body).into_owned();
@@ -202,7 +236,7 @@ async fn handle_report_click(
             return html_response_owned(StatusCode::INTERNAL_SERVER_ERROR, error_page(&err));
         }
     };
-    let page = render_report_page_with_dir(&report, &card_url, false, &flash, Some(&dir));
+    let page = render(false, &flash);
     html_response_owned(StatusCode::OK, page)
 }
 

@@ -4,12 +4,13 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::config::Config;
 use crate::markdown::{
     html_escape, markdown_to_html, normalize_followups, normalize_pr_links, pr_link_label,
     render_inline,
 };
 use crate::page_theme::{BODY_FONT, FONT_FACE_CSS, THEME_COLOR_LIGHT, theme_css_all};
-use crate::reports::strip_skills_footer;
+use crate::reports::{report_attachments, strip_skills_footer};
 
 const TEMPLATE: &str = r####"<!doctype html>
 <html lang="en">
@@ -72,6 +73,11 @@ const TEMPLATE: &str = r####"<!doctype html>
   th, td { text-align: left; padding: 6px 8px; border: 1px solid var(--border); vertical-align: top; }
   th { background: var(--input); font-weight: 600; }
   .panel { position: sticky; top: 1rem; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  .panel.access-panel { position: static; margin-bottom: 14px; }
+  .access-items { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .55rem; }
+  .access-items code { background: var(--input); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; font-family: var(--mono); font-size: .8rem; }
+  .access-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+  .access-actions form { margin: 0; }
   .panel h3 { margin: 0 0 .8rem; font-size: 1rem; }
   .panel-hint { color: var(--muted); font-size: .82rem; margin: -.25rem 0 .7rem; }
   .panel-hint.below-field { margin: .35rem 0 .7rem; }
@@ -548,6 +554,110 @@ fn render_template(values: &[(&str, String)]) -> String {
     out
 }
 
+/// Signed `/access` URLs for the standalone report page's pending request.
+pub struct ReportAccessLinks {
+    pub approve: String,
+    pub deny: String,
+}
+
+/// Pending access request items and reason for a report, when still open.
+pub(crate) fn pending_access(report: &Value, still_open: bool) -> Option<(Vec<String>, String)> {
+    if !still_open {
+        return None;
+    }
+    let mut items: Vec<String> = Vec::new();
+    let mut reason = String::new();
+    if let Some(access) = report.get("access").and_then(Value::as_object) {
+        let open = access.get("still_open").is_none_or(py_truthy);
+        if !open {
+            return None;
+        }
+        if let Some(Value::Array(raw_items)) = access.get("items") {
+            items = raw_items
+                .iter()
+                .map(|item| py_str(item).trim().to_string())
+                .filter(|item| !item.is_empty())
+                .collect();
+        }
+        reason = str_truthy(access.get("reason"), "");
+    } else if let Some(Value::Array(raw_items)) = report.get("requested_access") {
+        items = raw_items
+            .iter()
+            .map(|item| py_str(item).trim().to_string())
+            .filter(|item| !item.is_empty())
+            .collect();
+        reason = str_truthy(report.get("access_reason"), "");
+    }
+    if items.is_empty() {
+        None
+    } else {
+        Some((items, reason))
+    }
+}
+
+fn fallback_attachment_url(url: &str, is_image: bool) -> String {
+    if let Some(pos) = url.find("/attachments/") {
+        let rest = &url[pos + "/attachments/".len()..];
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let id = &rest[..end];
+        if !id.is_empty()
+            && id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        {
+            return if is_image {
+                format!("/api/kanban/attachment?id={id}&inline=1")
+            } else {
+                format!("/api/kanban/attachment?id={id}")
+            };
+        }
+    }
+    if is_image && url.starts_with("/api/kanban/attachment?") {
+        let (base, fragment) = match url.split_once('#') {
+            Some((base, fragment)) => (base, Some(fragment)),
+            None => (url, None),
+        };
+        let has_inline = base
+            .split_once('?')
+            .is_some_and(|(_, query)| query.split('&').any(|pair| pair == "inline=1"));
+        if !has_inline {
+            let sep = if base.contains('?') { '&' } else { '?' };
+            let mut out = format!("{base}{sep}inline=1");
+            if let Some(fragment) = fragment {
+                out.push('#');
+                out.push_str(fragment);
+            }
+            return out;
+        }
+    }
+    url.to_string()
+}
+
+fn fallback_attachments(raw: Option<&Value>) -> Vec<Value> {
+    let Some(Value::Array(items)) = raw else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for att in items {
+        let Some(obj) = att.as_object() else {
+            continue;
+        };
+        let name = str_truthy(obj.get("name"), "attachment");
+        let url = str_truthy(obj.get("url"), "");
+        let is_image =
+            obj.get("is_image").is_some_and(py_truthy) || is_attachment_image_name(&name);
+        let mut item = obj.clone();
+        item.insert("name".into(), Value::String(name));
+        item.insert(
+            "url".into(),
+            Value::String(fallback_attachment_url(&url, is_image)),
+        );
+        item.insert("is_image".into(), Value::Bool(is_image));
+        out.push(Value::Object(item));
+    }
+    out
+}
+
 /// Python `report.page.render_report_page` for fixed inputs. The optional
 /// reports directory controls sidecar loading for `_merged_pr_links`.
 pub fn render_report_page_with_dir(
@@ -556,6 +666,18 @@ pub fn render_report_page_with_dir(
     still_open: bool,
     flash: &str,
     reports_dir: Option<&Path>,
+) -> String {
+    render_report_page_with_context(report, card_url, still_open, flash, reports_dir, None, None)
+}
+
+pub fn render_report_page_with_context(
+    report: &Value,
+    card_url: &str,
+    still_open: bool,
+    flash: &str,
+    reports_dir: Option<&Path>,
+    config: Option<&Config>,
+    access_links: Option<&ReportAccessLinks>,
 ) -> String {
     let title = match report.get("title") {
         Some(value) if py_truthy(value) => py_str(value),
@@ -726,10 +848,9 @@ pub fn render_report_page_with_dir(
         )
     };
 
-    let attachments = match report.get("attachments") {
-        Some(Value::Array(items)) => items.clone(),
-        Some(value) if py_truthy(value) => Vec::new(),
-        _ => Vec::new(),
+    let attachments = match config {
+        Some(config) => report_attachments(config, report.get("attachments")),
+        None => fallback_attachments(report.get("attachments")),
     };
     let mut att_html = String::new();
     if !attachments.is_empty() {
@@ -763,6 +884,40 @@ pub fn render_report_page_with_dir(
             );
         }
     }
+
+    let access_html = match pending_access(report, still_open) {
+        Some((items, reason)) => {
+            let chips: String = items
+                .iter()
+                .map(|item| format!("<code>{}</code>", html_escape(item)))
+                .collect();
+            let why = if reason.is_empty() {
+                String::new()
+            } else {
+                format!("<p class=\"panel-hint\">Why: {}</p>", html_escape(&reason))
+            };
+            let approve_label = if items.len() == 1 {
+                format!("Approve {}", html_escape(&items[0]))
+            } else {
+                "Approve all".to_string()
+            };
+            let controls = if let Some(links) = access_links {
+                format!(
+                    "<div class=\"access-actions\"><form method=\"post\" action=\"{}\"><button type=\"submit\" class=\"btn-primary\">{approve_label}</button></form><form method=\"post\" action=\"{}\"><button type=\"submit\">Deny</button></form></div>",
+                    html_escape(&links.approve),
+                    html_escape(&links.deny),
+                )
+            } else {
+                format!(
+                    "<form method=\"post\"><div class=\"access-actions\"><button type=\"submit\" name=\"action\" value=\"approve\" class=\"btn-primary\">{approve_label}</button><button type=\"submit\" name=\"action\" value=\"deny\">Deny</button></div></form>"
+                )
+            };
+            format!(
+                "<div class=\"panel access-panel\"><h3>🔐 Access requested</h3><div class=\"access-items\">{chips}</div>{why}{controls}</div>"
+            )
+        }
+        None => String::new(),
+    };
 
     let panel_html = if !still_open {
         format!(
@@ -844,7 +999,7 @@ pub fn render_report_page_with_dir(
         ("@@PR_HTML@@", pr_html),
         ("@@FOLLOWUP_HTML@@", followup_html),
         ("@@ATT_HTML@@", att_html),
-        ("@@PANEL_HTML@@", panel_html),
+        ("@@PANEL_HTML@@", format!("{access_html}{panel_html}")),
         ("@@CLOSE_SCRIPT@@", close_script),
     ];
     render_template(&values)
@@ -884,6 +1039,84 @@ mod tests {
         assert!(page.contains("Submitting answers does not approve implementation."));
         assert!(page.contains("arch.png"));
         assert!(page.contains("Recommended"));
+    }
+
+    #[test]
+    fn renders_pending_access_request_only_when_open() {
+        let report = json!({
+            "task_id": "t1",
+            "title": "Card 1",
+            "status": "NEEDS_INPUT",
+            "raw_markdown": "Need access.",
+            "questions": [],
+            "access": {"items": ["gh"], "reason": "Need repo access.", "still_open": true}
+        });
+        let page = render_report_page(&report, "http://localhost/cards/t1", true, "");
+        assert!(page.contains("Access requested"));
+        assert!(page.contains("<code>gh</code>"));
+        assert!(page.contains("Why: Need repo access."));
+        assert!(page.contains("Approve gh"));
+        assert!(page.contains(">Deny</button>"));
+
+        let closed = render_report_page(&report, "http://localhost/cards/t1", false, "");
+        assert!(!closed.contains("Access requested"));
+        assert!(!closed.contains("Why: Need repo access."));
+
+        let stale = json!({
+            "task_id": "t1",
+            "title": "Card 1",
+            "status": "NEEDS_INPUT",
+            "raw_markdown": "Need access.",
+            "access": {"items": ["gh"], "reason": "Need repo access.", "still_open": false}
+        });
+        let stale_page = render_report_page(&stale, "http://localhost/cards/t1", true, "");
+        assert!(!stale_page.contains("Access requested"));
+    }
+
+    #[test]
+    fn renders_normalized_attachment_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = std::collections::HashMap::from([
+            (
+                "BELPHEGOR_BOARD_DB".to_string(),
+                dir.path().join("board.sqlite3").display().to_string(),
+            ),
+            (
+                "BELPHEGOR_STATE_ROOT".to_string(),
+                dir.path().display().to_string(),
+            ),
+            (
+                "BELPHEGOR_TASKS_ROOT".to_string(),
+                dir.path().join("tasks").display().to_string(),
+            ),
+        ]);
+        let config = Config::resolve(&env, &dir.path().join("absent.toml"));
+        let report = json!({
+            "task_id": "t1",
+            "title": "Card 1",
+            "status": "DONE",
+            "raw_markdown": "Done.",
+            "attachments": [
+                {"name": "pic.png", "url": "/attachments/1700000000000000015/download/pic.png"}
+            ]
+        });
+        for page in [
+            render_report_page(&report, "http://localhost/cards/t1", true, ""),
+            render_report_page_with_context(
+                &report,
+                "http://localhost/cards/t1",
+                true,
+                "",
+                None,
+                Some(&config),
+                None,
+            ),
+        ] {
+            assert!(
+                page.contains("src=\"/api/kanban/attachment?id=1700000000000000015&amp;inline=1\"")
+            );
+            assert!(!page.contains("/attachments/"));
+        }
     }
 
     #[test]

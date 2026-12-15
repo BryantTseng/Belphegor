@@ -584,7 +584,7 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
         return;
     }
 
-    let labels = label_titles(&task);
+    let mut labels = label_titles(&task);
     let session_id = task_model::session_of(&labels, &rt.config.agent).map(str::to_string);
     let comments = match rt.board.get_comments(task_id) {
         Ok(comments) => comments,
@@ -627,6 +627,30 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
                 .post_comment(task_id, "⚠️ _Could not find a `Done` list on this board._");
         }
         return;
+    }
+
+    let known = approvals_format::available_access_kinds_for(&rt.config.config_file);
+    let decisions = approvals_format::apply_access_decisions(&rows, &pending, &known);
+    let mut labels_changed = false;
+    for item in &decisions.granted {
+        let label = format!("{}{item}", task_model::ACCESS_PREFIX);
+        if let Err(err) = rt
+            .board
+            .add_label(task_id, &label, approvals_format::ACCESS_COLOR)
+        {
+            tracing::warn!(task = task_id, %err, label = %label, "adding access label failed");
+        } else {
+            labels_changed = true;
+        }
+    }
+    for note in &decisions.notes {
+        pending.push(format!("{} {}", task_model::BRIDGE_NOTE_PREFIX, note));
+    }
+    if (labels_changed || !decisions.notes.is_empty())
+        && let Ok(fresh) = rt.board.load_task(task_id)
+    {
+        task = fresh;
+        labels = label_titles(&task);
     }
 
     // An audit request needs an existing agent session to inspect. Without one
@@ -2142,8 +2166,8 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
         approvals_format::credentials_for(&params.granted, &tmp_path, &rt.config.config_file);
     let fence_env =
         approvals_format::gh_fence_env(&params.granted, &tmp_path, &rt.config.config_file);
-    let mut extra_env = creds_env;
-    extra_env.extend(fence_env);
+    let mut extra_env = fence_env;
+    extra_env.extend(creds_env);
     apply_cargo_target_env(&rt.config, &prepared, &mut extra_env);
     state.cred_errors = cred_errors;
     state.run_env = extra_env.clone();
