@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type { ActivityNode, Run } from "./types";
 import { EmptyState } from "./components/Shared";
 import { buildGraphLayout, graphTopologySignature } from "./graphLayout";
-import type { GraphLayout, PositionedNode } from "./graphLayout";
+import type { GraphLayout, GraphPoint } from "./graphLayout";
 import {
   EXPANDED_PADDING,
   MAX_EXPANDED_SCALE,
@@ -74,14 +74,14 @@ function nodeMeta(node: ActivityNode, now: number, withKind = true): string {
   return parts.join(" · ");
 }
 
-/** Parent bottom-center to child top-center, bowed through a shared midline. */
-function edgePath(from: PositionedNode, to: PositionedNode): string {
-  const x1 = from.x + from.width / 2;
-  const y1 = from.y + from.height;
-  const x2 = to.x + to.width / 2;
-  const y2 = to.y;
-  const midY = y1 + (y2 - y1) / 2;
-  return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+/** Orthogonal route from layout points (parent bottom to child top). */
+function edgePath(points: GraphPoint[]): string {
+  const [first, ...rest] = points;
+  if (!first) return "";
+  return [
+    `M ${first.x} ${first.y}`,
+    ...rest.map((point) => `L ${point.x} ${point.y}`),
+  ].join(" ");
 }
 
 /**
@@ -129,7 +129,7 @@ function GraphSvg(props: {
             <path
               key={edge.id}
               className={`kb-graph-edge${active ? " kb-graph-edge-active" : ""}`}
-              d={edgePath(edge.from, edge.to)}
+              d={edgePath(edge.points)}
               fill="none"
             />
           );
