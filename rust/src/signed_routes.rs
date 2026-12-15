@@ -24,8 +24,6 @@ use crate::report_store::hmac_sha256_hex;
 const INTAKE_HEAD: &str = "⚙️ Configure this run";
 const REPO_LABEL_PREFIX: &str = "repo:";
 const SCRATCH_LABEL: &str = "scratch";
-const WORKTREE_LABEL: &str = "worktree";
-const INPLACE_LABEL: &str = "in-place";
 const JSON_BODY_LIMIT: usize = 1024 * 1024;
 
 // ---------------------------------------------------------------------------
@@ -1006,83 +1004,18 @@ fn discover_repos_ordered(config: &Config) -> Result<Vec<(String, PathBuf)>, Str
     Ok(out)
 }
 
-/// `workspace.discover_workdirs` keys only, for workspace-mode classification.
-fn discover_workdir_keys(config: &Config) -> Result<HashSet<String>, String> {
-    let mut out: HashSet<String> = HashSet::new();
-    if config.repos_root.is_dir() {
-        for child in read_dir_sorted(&config.repos_root)? {
-            let name = file_name_string(&child);
-            if name.starts_with('.') || !child.is_dir() {
-                continue;
-            }
-            let key = name.to_lowercase();
-            if child.join(".git").exists() {
-                out.insert(key);
-            } else {
-                for sub in read_dir_sorted(&child)? {
-                    let sub_name = file_name_string(&sub);
-                    if sub_name.starts_with('.') || !sub.is_dir() || !sub.join(".git").exists() {
-                        continue;
-                    }
-                    out.insert(key);
-                    break;
-                }
-            }
-        }
+fn setup_task_row(task: &Task) -> crate::preview_support::TaskRow {
+    crate::preview_support::TaskRow {
+        id: task.id.clone(),
+        title: task.title.clone(),
+        description: task.description.clone(),
+        board_name: task.board_name.clone(),
+        labels: task
+            .labels
+            .iter()
+            .map(|label| label.title.clone())
+            .collect(),
     }
-    for (name, path) in &config.extra_repos {
-        if path.join(".git").exists() {
-            out.insert(name.clone());
-        } else if path.is_dir() {
-            for sub in read_dir_sorted(path)? {
-                let sub_name = file_name_string(&sub);
-                if sub_name.starts_with('.') || !sub.is_dir() || !sub.join(".git").exists() {
-                    continue;
-                }
-                out.insert(name.clone());
-                break;
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn workspace_mode_of(
-    task: &Task,
-    config: &Config,
-    workdir_keys: &HashSet<String>,
-) -> Option<String> {
-    let low: Vec<String> = task
-        .labels
-        .iter()
-        .map(|label| crate::db::py_strip(&label.title).to_lowercase())
-        .collect();
-    let board_key = crate::db::py_strip(&task.board_name).to_lowercase();
-    if !board_key.is_empty() && !workdir_keys.contains(&board_key) {
-        return Some(SCRATCH_LABEL.to_string());
-    }
-    if low.iter().any(|label| label == SCRATCH_LABEL) {
-        return Some(SCRATCH_LABEL.to_string());
-    }
-    if low
-        .iter()
-        .any(|label| *label == config.just_do_it_label.to_lowercase())
-    {
-        return Some(WORKTREE_LABEL.to_string());
-    }
-    if low.iter().any(|label| label == INPLACE_LABEL) {
-        return Some(INPLACE_LABEL.to_string());
-    }
-    if low.iter().any(|label| label == WORKTREE_LABEL) {
-        return Some(WORKTREE_LABEL.to_string());
-    }
-    if low.iter().any(|label| label.starts_with(REPO_LABEL_PREFIX)) {
-        return Some(WORKTREE_LABEL.to_string());
-    }
-    if !board_key.is_empty() {
-        return Some(WORKTREE_LABEL.to_string());
-    }
-    None
 }
 
 fn resolve_repo_name(
@@ -1100,9 +1033,6 @@ fn resolve_repo_name(
         .map(|label| crate::db::py_strip(&label.title).to_string())
         .collect();
     let lower: Vec<String> = stripped.iter().map(|label| label.to_lowercase()).collect();
-    if lower.iter().any(|label| label == SCRATCH_LABEL) {
-        return Ok(None);
-    }
     for (raw, low) in stripped.iter().zip(lower.iter()) {
         if !low.starts_with(REPO_LABEL_PREFIX) {
             continue;
@@ -1301,8 +1231,8 @@ fn handle_setup_click(
     if method == Method::GET {
         let repos = discover_repos_ordered(&state.config)?;
         let cur_repo = resolve_repo_name(&task, &repos, &state.config)?;
-        let workdir_keys = discover_workdir_keys(&state.config)?;
-        let cur_ws = workspace_mode_of(&task, &state.config, &workdir_keys);
+        let row = setup_task_row(&task);
+        let cur_ws = crate::preview_support::workspace_mode_of(&state.config, &row)?;
         let default_repo = if cur_ws.as_deref() == Some(SCRATCH_LABEL) {
             String::new()
         } else if let Some(repo) = cur_repo {

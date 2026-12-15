@@ -15,9 +15,7 @@ use crate::task_model;
 
 pub const INTAKE_HEAD: &str = "⚙️ Configure this run";
 pub const REPO_LABEL_PREFIX: &str = "repo:";
-pub const SCRATCH_LABEL: &str = "scratch";
 const WORKTREE_LABEL: &str = "worktree";
-const INPLACE_LABEL: &str = "in-place";
 
 fn resolved_setting(
     config: &Config,
@@ -82,7 +80,7 @@ pub fn needs_intake(rt: &Runtime, task: &Task) -> bool {
     let Some(ws) = ws else {
         return true;
     };
-    if ws == WORKTREE_LABEL || ws == INPLACE_LABEL {
+    if ws == WORKTREE_LABEL {
         match resolve_workdir(&rt.config, &row) {
             Ok(Some((name, repos))) if !name.is_empty() && !repos.is_empty() => {}
             _ => return true,
@@ -195,14 +193,6 @@ pub fn intake_comment_text(rt: &Runtime, task: &Task) -> String {
 }
 
 fn resolve_repo(config: &Config, task: &Task) -> Option<String> {
-    let lower: Vec<String> = task
-        .labels
-        .iter()
-        .map(|label| crate::db::py_strip(&label.title).to_lowercase())
-        .collect();
-    if lower.iter().any(|label| label == SCRATCH_LABEL) {
-        return None;
-    }
     let repos = discover_repos(config).ok()?;
     for label in &task.labels {
         let raw = crate::db::py_strip(&label.title);

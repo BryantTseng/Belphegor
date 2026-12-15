@@ -73,8 +73,9 @@ checks are `cargo test`.
   errors are `400 {"error": …}`. Historical writes parity: 39/39 cases.
 - `POST /api/boards` (`server.py:903-917`, `overview.py:119-178`): `200 {"ok":
   true, "board": {id, name, url, columns, card_count}, "path": …, "mode": …}`.
-  `scratch` boards write the 7 standard columns plus the trigger/`just-do-it`
-  labels into the board DB and point `path` at the tasks root; `worktree` boards
+  `POST /api/boards` accepts `mode` only for creation (it is board-bound, not
+  per-card). `scratch` boards write the 7 standard columns plus the trigger
+  label into the board DB and point `path` at the tasks root; `worktree` boards
   `git init -b main` + an initial commit (or `git clone` when `git_url` is set)
   under `paths.repos_root` (`BELPHEGOR_REPOS_ROOT`, default
   `~/workspace/belphegor/repos`) before the same DB rows, `path` naming the repo.
@@ -108,7 +109,7 @@ checks are `cargo test`.
   `400 {"error": "Expected JSON object"}`.
 - `GET /api/settings` → the 30 editable keys, and `GET /api/settings/meta` →
   `{env_path, config_path, values, secrets, restart_keys}` (`server.py:540-543`,
-  `ui_backend/settings.py:27-84`, `settings_schema.py:54-315,324-470`): `values` carries the 43
+  `ui_backend/settings.py:27-84`, `settings_schema.py:54-315,324-470`): `values` carries the 42
   non-secret keys in schema order, `secrets` the two secret keys (`WEBHOOK_SECRET`,
   `OPENCODE_CONFIG_CONTENT`) as set/not-set booleans only — their values never enter the payload —
   and `restart_keys` the 26 restart-required keys, sorted. Per key the TOML file wins over process
@@ -185,9 +186,9 @@ checks are `cargo test`.
   user comments after the last bot comment, and the card's extra; without an approved plan
   (`run.started` with `kind: "implement"` in any `<state_root>/runs/<slug>/events.jsonl`) it
   uses plan-first ordering and plan summary, otherwise implement ordering and the repo summary.
-  The workspace is derived read-only from the board label/repo labels/repos root (worktree,
-  in-place, multi-repo and scratch modes) with the Python fallback warning when derivation
-  fails; provider wrapping matches Python (`opencode` `<bridge_instructions>`, `claude`
+  The workspace is derived read-only from the board mode/repo labels/repos root (worktree,
+  multi-repo and scratch modes; legacy per-card mode labels are retired and ignored) with the
+  Python fallback warning when derivation fails; provider wrapping matches Python (`opencode` `<bridge_instructions>`, `claude`
   `[claude --append-system-prompt]` + `[claude -p prompt]` with the Claude `max_turns = 100`
   limits note, others `system\n\ntask`). Preview errors answer `400 {"error": "<msg>"}` with
   the same headers, including `invalid task id` and `card <id> not found`; GET-only with `POST`
@@ -498,13 +499,13 @@ checks are `cargo test`.
 ### Overview and workspace (`overview.rs`, `workspace_ops.rs`, `preview_support.rs`)
 - `GET /api/boards` ports `overview.boards_overview` (`boards`, `unlinked_repos`, `repos_root`,
   `tasks_root`, `standard_columns`, `error`) while `POST /api/boards` keeps board creation.
-  `workspace_ops.rs` ports `kanban._workspace_for`: worktree/scratch/in-place/multi-repo
+  `workspace_ops.rs` ports `kanban._workspace_for`: board-bound worktree/scratch/multi-repo
   resolution, git dirty/ignored file classification, branch and path selection; it fills the
-  `workspace` field of card detail/edit/label/link responses and shares discovery helpers with
-  `preview_support.rs`. `workspace_ops::ensure_task_workspace` / `prepare_workspace` now provision
-  real single-repo/multi-repo worktrees, in-place checkouts and scratch repos (`OwnedRepoCtx`
-  keeps source repo paths; preview derivation stays read-only), used by both runner runs and
-  audits.
+  `workspace` field of card detail/edit/label/link responses (with `workspace.mode` taken from
+  the card's board) and shares discovery helpers with `preview_support.rs`.
+  `workspace_ops::ensure_task_workspace` / `prepare_workspace` provision real
+  single-repo/multi-repo worktrees and scratch repos (`OwnedRepoCtx` keeps source repo paths;
+  preview derivation stays read-only), used by both runner runs and audits.
 - Tests: `cargo test --test overview`; historical parity diffed live Python/Rust over a seeded DB,
   repos and task directories.
 

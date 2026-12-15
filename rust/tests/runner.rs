@@ -480,7 +480,6 @@ fn test_config(db: &Path) -> Config {
         run_timeout: 3600,
         max_concurrent: 2,
         extra_repos: Vec::new(),
-        just_do_it_label: "just-do-it".to_string(),
         share_cargo_target: true,
     }
 }
@@ -689,9 +688,7 @@ fn plan_turn_on_protected_branch_lands_needs_input_without_proceed_link() {
     Connection::open(&db).unwrap().execute_batch(
         "UPDATE boards SET name='incident';
          INSERT INTO labels VALUES ('lbl-ai','b1','ai','',10,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
-         INSERT INTO labels VALUES ('lbl-inplace','b1','in-place','',11,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
-         INSERT INTO card_labels VALUES ('c1','lbl-ai','2026-01-01T00:00:00Z');
-         INSERT INTO card_labels VALUES ('c1','lbl-inplace','2026-01-01T00:00:00Z');",
+         INSERT INTO card_labels VALUES ('c1','lbl-ai','2026-01-01T00:00:00Z');",
     ).unwrap();
 
     let script = dir.path().join("fake-opencode");
@@ -705,6 +702,21 @@ fn plan_turn_on_protected_branch_lands_needs_input_without_proceed_link() {
     config.extra_repos = vec![("incident".to_string(), repo.clone())];
     config.tasks_root = dir.path().join("tasks");
     config.repos_root = dir.path().join("repos");
+    // Seed an existing task workspace checked out on the protected branch.
+    let placeholder = belphegord::task_model::branch_placeholder("c1");
+    let wt = config
+        .tasks_root
+        .join(format!("incident-task-c1-{placeholder}"));
+    std::fs::create_dir_all(&config.tasks_root).unwrap();
+    assert!(
+        Command::new("git")
+            .args(["clone", "-q"])
+            .arg(&repo)
+            .arg(&wt)
+            .status()
+            .unwrap()
+            .success()
+    );
     let env = HashMap::from([
         (
             "BELPHEGOR_OPENCODE_BIN".to_string(),

@@ -157,6 +157,7 @@ pub struct SnapshotCard {
 pub struct BoardSnapshot {
     pub id: String,
     pub name: String,
+    pub mode: String,
     pub columns: Vec<Column>,
     pub labels: Vec<Label>,
     pub cards: Vec<SnapshotCard>,
@@ -215,8 +216,11 @@ pub struct DetailCard {
 pub struct CardDetail {
     pub card: DetailCard,
     pub runs: Vec<serde_json::Value>,
-    /// `kanban._workspace_for`: `null` when no mode or task directory exists.
+    /// `kanban._workspace_for`: `null` when no board mode exists; otherwise
+    /// `{mode, path: null, ...}` when no task directory exists yet.
     pub workspace: Option<crate::workspace_ops::WorkspaceView>,
+    #[serde(skip)]
+    pub board_name: String,
 }
 
 /// `{"ok": true, "card_id", "delivery", "comment_id"}` for an interrupt/stop
@@ -633,6 +637,7 @@ fn stamp_detail(state: &AppState, detail: &mut CardDetail) {
         &state.config,
         &detail.card.core.id,
         &detail.card.core.title,
+        &detail.board_name,
         &labels,
     );
 }
@@ -1521,6 +1526,10 @@ pub(crate) async fn board(
         db::board(conn, &board_id, &trigger_label, &build_id)
     })
     .await?;
+    snapshot.mode = crate::preview_support::board_workspace_mode(&state.config, &snapshot.name)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "scratch".to_string());
     for card in &mut snapshot.cards {
         card.active = card_active(&state, &card.core.id);
     }
