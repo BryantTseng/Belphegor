@@ -234,11 +234,15 @@ fn app_with_config(config: Config, static_dir: &Path) -> Router {
         ),
     ]);
     let settings = Settings::load(&env);
+    let active_jobs = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
     router(AppState {
         config: Arc::new(config),
         settings: Arc::new(std::sync::RwLock::new(settings)),
         env: Arc::new(std::sync::Mutex::new(env)),
-        active_jobs: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        active_jobs,
+        runner,
         version: Arc::from(VERSION.trim()),
         build_id: Arc::from("testbuild"),
         static_dir: static_dir.to_path_buf(),
@@ -261,11 +265,15 @@ fn app_with_env_active(
     env.entry("BELPHEGOR_CONFIG_FILE".to_string())
         .or_insert_with(|| config_file.display().to_string());
     let config = Config::resolve(&env, config_file);
+    let active_jobs = Arc::new(std::sync::Mutex::new(active));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
     router(AppState {
         config: Arc::new(config),
         settings: Arc::new(std::sync::RwLock::new(Settings::load(&env))),
         env: Arc::new(std::sync::Mutex::new(env)),
-        active_jobs: Arc::new(std::sync::Mutex::new(active)),
+        active_jobs,
+        runner,
         version: Arc::from(VERSION.trim()),
         build_id: Arc::from("testbuild"),
         static_dir: belphegord::routes::static_dir(),
@@ -310,11 +318,15 @@ fn models_env(dir: &Path, pairs: &[(&str, &str)]) -> HashMap<String, String> {
 /// A router for `/api/tools` and `/api/models` over a temp config/env only.
 fn models_app_for(config_file: &Path, env: HashMap<String, String>) -> Router {
     let config = Config::resolve(&env, config_file);
+    let active_jobs = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
     router(AppState {
         config: Arc::new(config),
         settings: Arc::new(std::sync::RwLock::new(Settings::load(&env))),
         env: Arc::new(std::sync::Mutex::new(env)),
-        active_jobs: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        active_jobs,
+        runner,
         version: Arc::from(VERSION.trim()),
         build_id: Arc::from("testbuild"),
         static_dir: belphegord::routes::static_dir(),
@@ -1577,7 +1589,7 @@ async fn create_card_post_writes_the_row_labels_and_returns_the_detail_card() {
     let app = app_for(&db);
 
     let payload = r#"{"board_id":"b1","list_id":"l1","title":"  New card  ",
-        "description":"Hello **x**","labels":["ai","bug"]}"#;
+        "description":"Hello **x**","labels":["bug"]}"#;
     let (status, headers, body) = post_json(&app, "/api/kanban/cards", payload, None, None).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     assert_eq!(
@@ -1641,16 +1653,13 @@ async fn create_card_post_writes_the_row_labels_and_returns_the_detail_card() {
     assert_eq!(card["active"], Value::Null);
     assert_eq!(card["last_run_status"], Value::Null);
 
-    // The existing board label is reused and the new one is created a 65536 step
-    // past it (`sqlite.py:1261-1287`); card labels read back in position order.
+    // The new label is created a 65536 step past the board's existing one
+    // (`sqlite.py:1261-1287`); the card labels read back in position order.
     let labels = card["labels"].as_array().unwrap();
-    assert_eq!(labels.len(), 2);
+    assert_eq!(labels.len(), 1);
     assert_eq!(keys_in_order(&labels[0]), ["id", "title", "color"]);
-    assert_eq!(labels[0]["id"], "1797000000000000010");
-    assert_eq!(labels[0]["title"], "ai");
+    assert_eq!(labels[0]["title"], "bug");
     assert_eq!(labels[0]["color"], "4f7cff");
-    assert_eq!(labels[1]["title"], "bug");
-    assert_eq!(labels[1]["color"], "4f7cff");
 
     let label_rows = board_label_rows(&db, "b1");
     assert_eq!(label_rows.len(), 2);
@@ -1659,16 +1668,13 @@ async fn create_card_post_writes_the_row_labels_and_returns_the_detail_card() {
         ("bug", "4f7cff")
     );
     assert_eq!(label_rows[1].3, 65537.0, "MAX(position) + 65536");
-    assert_eq!(label_rows[1].0, labels[1]["id"].as_str().unwrap());
+    assert_eq!(label_rows[1].0, labels[0]["id"].as_str().unwrap());
 
-    let mut attached = card_label_ids(&db, &card_id);
-    attached.sort();
-    let mut expected = vec![
-        "1797000000000000010".to_string(),
-        labels[1]["id"].as_str().unwrap().to_string(),
-    ];
-    expected.sort();
-    assert_eq!(attached, expected, "one card_labels row per label");
+    let attached = card_label_ids(&db, &card_id);
+    assert_eq!(
+        attached,
+        vec![labels[0]["id"].as_str().unwrap().to_string()]
+    );
 
     let row = new_card_row(&db, &card_id);
     assert_eq!(row.id, card_id);
@@ -1693,7 +1699,7 @@ async fn create_card_post_writes_the_row_labels_and_returns_the_detail_card() {
         .find(|card| card["id"] == card_id.as_str())
         .expect("the new card is in the snapshot");
     assert_eq!(created["title"], "New card");
-    assert_eq!(created["labels"][1]["title"], "bug");
+    assert_eq!(created["labels"][0]["title"], "bug");
 
     let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={card_id}")).await;
     assert_eq!(status, StatusCode::OK);
@@ -8001,4 +8007,221 @@ async fn prompt_contract_keeps_status_last_and_both_phases_under_the_ceiling() {
     let (status, body) = get_json(&app, &format!("/api/prompts/preview?card_id={card_id}")).await;
     assert_eq!(status, StatusCode::OK);
     check(body["system_prompt"].as_str().unwrap(), "implement");
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 runner routes: interrupt / stop / transcript / activity
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn interrupt_route_gates_methods_origin_and_payload() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    // POST only: every other method is the bare fallback 404.
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/kanban/interrupt?card_id=1797000000000000001",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The origin gate runs before the body and the database.
+    let (status, _, _) = post_json(
+        &app,
+        "/api/kanban/interrupt",
+        "not json",
+        Some("http://evil.test"),
+        Some("localhost"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = post(&app, "/api/kanban/interrupt", r#"{"text":"x"}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "card_id is required");
+
+    let (status, body) = post(
+        &app,
+        "/api/kanban/interrupt",
+        r#"{"card_id":"1797000000000000001","text":5}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "text must be a string");
+
+    // Nothing live: both routes refuse with the shared 409 message.
+    let (status, body) = post(
+        &app,
+        "/api/kanban/interrupt",
+        r#"{"card_id":"1797000000000000001"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "no live run for this card");
+    let (status, body) = post(
+        &app,
+        "/api/kanban/stop",
+        r#"{"card_id":"1797000000000000001","text":"ignored"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "no live run for this card");
+
+    // An invalid id is the card_id gate, before the liveness probe.
+    let (status, body) = post(
+        &app,
+        "/api/kanban/interrupt",
+        r#"{"card_id":"bad id","text":"go"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid card_id");
+}
+
+/// `post` returns the parsed JSON body for the route's exact bytes.
+async fn post(app: &Router, uri: &str, payload: &str) -> (StatusCode, Value) {
+    let (status, _, bytes) = post_json(app, uri, payload, None, None).await;
+    let value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|err| panic!("{uri} returned non-JSON {bytes:?}: {err}"));
+    (status, value)
+}
+
+#[tokio::test]
+async fn transcript_routes_validate_queries_and_stream_snapshot_then_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    for (uri, error) in [
+        (
+            "/api/kanban/transcript?card_id=1797000000000000001",
+            "card_id and node_id are required",
+        ),
+        (
+            "/api/kanban/transcript?card_id=1797000000000000001&node_id=n1&after=x",
+            "after must be an integer",
+        ),
+        (
+            "/api/kanban/transcript?card_id=1797000000000000001&node_id=n1&limit=x",
+            "limit must be an integer",
+        ),
+        (
+            "/api/kanban/transcript?card_id=1797000000000000001&node_id=n1&updated_after=-1",
+            "updated_after must be a non-negative integer",
+        ),
+        (
+            "/api/kanban/transcript/stream?card_id=1797000000000000001&node_id=n1&limit=x",
+            "limit must be an integer",
+        ),
+        ("/api/kanban/activity", "card_id is required"),
+    ] {
+        let (status, body) = get_json(&app, uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(body["error"], error, "{uri}");
+    }
+
+    // Missing card is the provider's 400 detail error, like `_kanban_error`.
+    let (status, body) = get_json(&app, "/api/kanban/transcript?card_id=missing&node_id=n1").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "card missing not found");
+
+    // An unknown node on a real card is an empty page, not an error.
+    let (status, body) = get_json(
+        &app,
+        "/api/kanban/transcript?card_id=1797000000000000001&node_id=ses_unknown&tail=1&updated_after=0",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["node_id"], "ses_unknown");
+    assert_eq!(body["entries"], serde_json::json!([]));
+    assert_eq!(body["done"], true);
+    assert_eq!(body["available"], false);
+
+    // The stream answers the SSE headers and snapshot+done for a dead node.
+    let (status, headers, bytes) = send(
+        &app,
+        Method::GET,
+        "/api/kanban/transcript/stream?card_id=1797000000000000001&node_id=ses_unknown",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/event-stream"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-cache");
+    assert_eq!(headers.get(header::CONNECTION).unwrap(), "close");
+    assert_eq!(headers.get("x-accel-buffering").unwrap(), "no");
+    assert!(headers.get(header::CONTENT_LENGTH).is_none());
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.starts_with("event: snapshot\ndata: {"), "{text}");
+    assert!(
+        text.ends_with("event: done\ndata: {\"done\":true}\n\n"),
+        "{text}"
+    );
+
+    // Activity answers the run history/agent tree for the card.
+    let (status, body) = get_json(&app, "/api/kanban/activity?card_id=1797000000000000001").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["card_id"], "1797000000000000001");
+    assert!(body["runs"].is_array());
+    assert!(body["nodes"].is_array());
+}
+
+#[tokio::test]
+async fn create_card_with_trigger_label_queues_behind_a_full_runner() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let mut config = base_config(&db);
+    config.max_concurrent = 1;
+    let env = HashMap::from([(
+        "BELPHEGOR_CONFIG_FILE".to_string(),
+        config.config_file.display().to_string(),
+    )]);
+    let settings = Settings::load(&env);
+    let active_jobs = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
+    // Hold the only slot so the created card can only queue.
+    let holder = "1797000000000000001";
+    runner
+        .jobs()
+        .acquire_slot(runner.board(), holder, "hold", "run", None)
+        .unwrap();
+    let app = router(AppState {
+        config: Arc::new(config),
+        settings: Arc::new(std::sync::RwLock::new(settings)),
+        env: Arc::new(std::sync::Mutex::new(env)),
+        active_jobs,
+        runner: Arc::clone(&runner),
+        version: Arc::from(VERSION.trim()),
+        build_id: Arc::from("testbuild"),
+        static_dir: belphegord::routes::static_dir(),
+        catalog: Arc::new(belphegord::catalog::CatalogState::new()),
+    });
+
+    let (status, body) = post(
+        &app,
+        "/api/kanban/cards",
+        r#"{"board_id":"b1","list_id":"l1","title":"Triggered","labels":["ai"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let card_id = body["card"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["card"]["active"], "queued");
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={card_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["card"]["active"], "queued");
+    assert_eq!(
+        detail["runs"][0],
+        serde_json::json!({"id": card_id, "kind": "queued", "status": "queued", "active": true})
+    );
+
+    runner.cancel_queued(&card_id);
+    runner.jobs().finish_job(holder);
+    runner.jobs().release_slot();
+    runner.shutdown();
 }

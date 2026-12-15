@@ -15,7 +15,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::api::{
     Attachment, BoardSnapshot, BoardSummary, CardCore, CardDetail, Checklist, ChecklistItem,
-    Column, Comment, DetailCard, Label, LinkRef, SessionRun, SnapshotCard,
+    Column, Comment, DetailCard, Label, LinkRef, SnapshotCard,
 };
 use crate::markdown::markdown_to_html;
 
@@ -917,6 +917,20 @@ pub fn move_card(
             Err(err)
         }
     }
+}
+
+/// Column name of a card, for the post-move enqueue decision
+/// (`kanban.py:872-880` reads `card_detail(...).card.list_name`).
+pub fn card_list_name(conn: &Connection, card_id: &str) -> Result<Option<String>, DbError> {
+    let name = conn
+        .query_row(
+            "SELECT l.name FROM cards c JOIN lists l ON l.id = c.list_id WHERE c.id = ?1",
+            [card_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(name)
 }
 
 fn update_move(
@@ -2051,12 +2065,12 @@ pub fn card(
     let blocks = link_maps.blocks.remove(&id).unwrap_or_default();
 
     let runs = match core.session_id.clone() {
-        Some(session_id) => vec![SessionRun {
-            session_id,
-            kind: "session",
-            status: "attached",
-            active: false,
-        }],
+        Some(session_id) => vec![serde_json::json!({
+            "session_id": session_id,
+            "kind": "session",
+            "status": "attached",
+            "active": false,
+        })],
         None => Vec::new(),
     };
 

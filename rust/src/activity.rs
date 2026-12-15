@@ -1,0 +1,3678 @@
+//! Live run/subagent activity and transcript readers for the native board,
+//! mirroring `belphegor/activity.py`.
+//!
+//! OpenCode sessions and parts come from its persistent SQLite store (opened
+//! strictly read-only). Claude uses JSONL transcripts discovered under the
+//! logs dir, `~/.claude/projects`, and legacy task state roots. Provider
+//! failures degrade to an empty root node/transcript instead of an error.
+
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter};
+use serde_json::{Map, Value, json};
+
+use crate::journal::Journal;
+use crate::live_transcript::LiveTranscriptStore;
+
+/// `activity.MAX_NODES`
+pub const MAX_NODES: usize = 200;
+/// `activity.MAX_ENTRY_TEXT`
+pub const MAX_ENTRY_TEXT: usize = 8000;
+/// `activity.MAX_ENTRY_SUMMARY`
+pub const MAX_ENTRY_SUMMARY: usize = 240;
+/// `activity.DEFAULT_LIMIT`
+pub const DEFAULT_LIMIT: i64 = 200;
+/// `activity.MAX_LIMIT`
+pub const MAX_LIMIT: i64 = 500;
+/// `activity.UPDATE_OVERLAP_MS`
+pub const UPDATE_OVERLAP_MS: i64 = 5000;
+/// `activity._RUN_START_SLACK`
+pub const RUN_START_SLACK: f64 = 5.0;
+/// `activity._STALE_GRACE_SECONDS`
+pub const STALE_GRACE_SECONDS: f64 = 300.0;
+/// `activity._DEFAULT_RUN_TIMEOUT`
+pub const DEFAULT_RUN_TIMEOUT: f64 = 3600.0;
+/// `activity._EPOCH_MS_THRESHOLD`
+pub const EPOCH_MS_THRESHOLD: f64 = 10_000_000_000.0;
+
+const OC_SESSION_COLUMNS: &str = "id, parent_id, title, agent, model, cost, \
+tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, \
+time_created, time_updated, time_busy, time_idle, idle_outcome";
+
+const PART_SELECT: &str = "SELECT sp.rowid AS rid, sp.ordinal, sp.type AS ptype, \
+sp.data AS pdata, sp.time_created AS ptime, sp.time_updated AS pupdated, \
+sm.id AS mid \
+FROM session_part sp \
+JOIN session_message sm ON sm.id = sp.message_id ";
+
+// ---------------------------------------------------------------------------
+// Generic helpers
+// ---------------------------------------------------------------------------
+
+fn unix_now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn json_number(value: f64) -> Value {
+    if value.is_finite() {
+        serde_json::Number::from_f64(value)
+            .map(Value::Number)
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    }
+}
+
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+/// Python `str(value)` for JSON-compatible values.
+fn python_str(value: &Value) -> String {
+    match value {
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        Value::Array(_) | Value::Object(_) => py_json_dumps(value),
+    }
+}
+
+/// Python `str(value or "")`.
+fn python_str_or_empty(value: Option<&Value>) -> String {
+    match value {
+        Some(item) if truthy(item) => python_str(item),
+        _ => String::new(),
+    }
+}
+
+/// Python `int(value or 0)`.
+fn py_int(value: Option<&Value>) -> i64 {
+    let Some(item) = value else {
+        return 0;
+    };
+    if !truthy(item) {
+        return 0;
+    }
+    match item {
+        Value::Bool(_) => 1,
+        Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                int
+            } else if let Some(int) = number.as_u64() {
+                int as i64
+            } else if let Some(float) = number.as_f64() {
+                if float.is_finite() {
+                    float.trunc() as i64
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
+        }
+        Value::String(text) => text.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn parse_py_float(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "nan" | "+nan" | "-nan" => return Some(f64::NAN),
+        "inf" | "+inf" | "infinity" | "+infinity" => return Some(f64::INFINITY),
+        "-inf" | "-infinity" => return Some(f64::NEG_INFINITY),
+        _ => {}
+    }
+    trimmed.parse::<f64>().ok()
+}
+
+/// Python `float(value)`, returning `None` on TypeError/ValueError.
+fn py_float(value: Option<&Value>) -> Option<f64> {
+    let item = value?;
+    match item {
+        Value::Null => None,
+        Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => parse_py_float(text),
+        _ => None,
+    }
+}
+
+/// Python `json.dumps(value, ensure_ascii=False)` with default separators.
+fn py_json_dumps(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(true) => "true".to_string(),
+        Value::Bool(false) => "false".to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string()),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(py_json_dumps).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Value::Object(map) => {
+            let parts: Vec<String> = map
+                .iter()
+                .map(|(key, item)| {
+                    format!(
+                        "{}: {}",
+                        serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string()),
+                        py_json_dumps(item)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+    }
+}
+
+fn clip_str(text: &str, limit: usize) -> String {
+    if limit == 0 {
+        return String::new();
+    }
+    let count = text.chars().count();
+    if count <= limit {
+        return text.to_string();
+    }
+    let prefix: String = text.chars().take(limit - 1).collect();
+    format!("{prefix}…")
+}
+
+/// Python `_clip(text, limit)`.
+fn clip_value(text: &Value, limit: usize) -> String {
+    match text {
+        Value::Null => String::new(),
+        Value::String(string) => clip_str(string, limit),
+        other => clip_str(&py_json_dumps(other), limit),
+    }
+}
+
+fn split_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        let is_break = matches!(
+            ch,
+            '\n' | '\r'
+                | '\u{000b}'
+                | '\u{000c}'
+                | '\u{001c}'
+                | '\u{001d}'
+                | '\u{001e}'
+                | '\u{0085}'
+                | '\u{2028}'
+                | '\u{2029}'
+        );
+        if is_break {
+            lines.push(&text[start..index]);
+            let mut next_start = index + ch.len_utf8();
+            if ch == '\r'
+                && let Some(&(next_index, '\n')) = chars.peek()
+            {
+                chars.next();
+                next_start = next_index + 1;
+            }
+            start = next_start;
+        }
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+/// Python `_first_line(text, limit=MAX_ENTRY_SUMMARY)`.
+fn first_line(text: &str, limit: usize) -> String {
+    for line in split_lines(text) {
+        let stripped = line.trim();
+        if !stripped.is_empty() {
+            return clip_str(stripped, limit);
+        }
+    }
+    String::new()
+}
+
+fn civil_from_days(z: i128) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    (year as i64, month as i64, day as i64)
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn iso_from_epoch(value: f64) -> Option<String> {
+    if !value.is_finite() {
+        return None;
+    }
+    let micros_float = value * 1_000_000.0;
+    if !micros_float.is_finite() || !(-6.4e16..=2.54e17).contains(&micros_float) {
+        return None;
+    }
+    let total_micros = micros_float.round_ties_even() as i128;
+    let seconds = total_micros.div_euclid(1_000_000);
+    let micros = total_micros.rem_euclid(1_000_000);
+    let days = seconds.div_euclid(86_400);
+    let second_of_day = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    if !(1..=9999).contains(&year) {
+        return None;
+    }
+    let hour = second_of_day / 3600;
+    let minute = (second_of_day % 3600) / 60;
+    let second = second_of_day % 60;
+    let millis = micros / 1000;
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z"
+    ))
+}
+
+/// Python `_iso(ts)`.
+fn iso_value(ts: &Value) -> Value {
+    let iso = match ts {
+        Value::Null => None,
+        Value::Bool(flag) => iso_from_epoch(if *flag { 1.0 } else { 0.0 }),
+        Value::Number(number) => number.as_f64().and_then(|raw| {
+            let value = if raw > EPOCH_MS_THRESHOLD {
+                raw / 1000.0
+            } else {
+                raw
+            };
+            iso_from_epoch(value)
+        }),
+        Value::String(text) => {
+            if let Some(parsed) = parse_py_float(text) {
+                let value = if parsed > EPOCH_MS_THRESHOLD {
+                    parsed / 1000.0
+                } else {
+                    parsed
+                };
+                iso_from_epoch(value)
+            } else if !text.trim().is_empty() {
+                Some(text.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    iso.map(Value::String).unwrap_or(Value::Null)
+}
+
+/// Python `_iso_from_any(value)`.
+fn iso_from_any(value: &Value) -> Value {
+    if let Value::String(text) = value {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return Value::String(trimmed.to_string());
+        }
+    }
+    iso_value(value)
+}
+
+fn epoch_number(value: f64) -> Option<f64> {
+    if !value.is_finite() {
+        return None;
+    }
+    let mut value = value;
+    if value.abs() > EPOCH_MS_THRESHOLD {
+        value /= 1000.0;
+    }
+    Some(value)
+}
+
+fn parse_digits(bytes: &[u8], start: usize, len: usize) -> Option<i64> {
+    if start + len > bytes.len() {
+        return None;
+    }
+    let slice = &bytes[start..start + len];
+    if !slice.iter().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    std::str::from_utf8(slice).ok()?.parse::<i64>().ok()
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn epoch_from_iso(text: &str) -> Option<f64> {
+    let bytes = text.as_bytes();
+    let mut end = bytes.len();
+    let mut offset_seconds: i64 = 0;
+    if end > 0 && (bytes[end - 1] == b'Z' || bytes[end - 1] == b'z') {
+        end -= 1;
+    } else if end > 10 {
+        let offset_pos = (10..end).find(|index| bytes[*index] == b'+' || bytes[*index] == b'-');
+        if let Some(pos) = offset_pos {
+            let sign: i64 = if bytes[pos] == b'-' { -1 } else { 1 };
+            let offset_text = &text[pos + 1..end];
+            let parts: Vec<&str> = offset_text.split(':').collect();
+            if parts.is_empty() || parts.len() > 3 {
+                return None;
+            }
+            let parse_part = |part: &str| -> Option<i64> {
+                if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                part.parse::<i64>().ok()
+            };
+            let hours = parse_part(parts[0])?;
+            let minutes = if parts.len() >= 2 {
+                parse_part(parts[1])?
+            } else {
+                0
+            };
+            let seconds = if parts.len() >= 3 {
+                parse_part(parts[2])?
+            } else {
+                0
+            };
+            if hours > 23 || minutes > 59 || seconds > 59 {
+                return None;
+            }
+            offset_seconds = sign * (hours * 3600 + minutes * 60 + seconds);
+            end = pos;
+        }
+    }
+    let body = &text[..end];
+    if body.len() < 10 {
+        return None;
+    }
+    let body_bytes = body.as_bytes();
+    if body_bytes[4] != b'-' || body_bytes[7] != b'-' {
+        return None;
+    }
+    let year = parse_digits(body_bytes, 0, 4)?;
+    let month = parse_digits(body_bytes, 5, 2)?;
+    let day = parse_digits(body_bytes, 8, 2)?;
+    if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+        return None;
+    }
+    let mut hour = 0i64;
+    let mut minute = 0i64;
+    let mut second = 0i64;
+    let mut micros = 0i64;
+    if body.len() > 10 {
+        let separator = body_bytes[10];
+        if !(separator == b'T' || separator == b't' || separator == b' ') {
+            return None;
+        }
+        let mut time_part = &body[11..];
+        if time_part.is_empty() {
+            return None;
+        }
+        if let Some(dot) = time_part.find(['.', ',']) {
+            let fraction = &time_part[dot + 1..];
+            if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let mut padded = String::new();
+            for ch in fraction.chars().take(6) {
+                padded.push(ch);
+            }
+            while padded.len() < 6 {
+                padded.push('0');
+            }
+            micros = padded.parse::<i64>().ok()?;
+            time_part = &time_part[..dot];
+        }
+        let parts: Vec<&str> = time_part.split(':').collect();
+        if parts.len() < 2 || parts.len() > 3 {
+            return None;
+        }
+        let parse_time = |part: &str| -> Option<i64> {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            part.parse::<i64>().ok()
+        };
+        hour = parse_time(parts[0])?;
+        minute = parse_time(parts[1])?;
+        if parts.len() == 3 {
+            second = parse_time(parts[2])?;
+        }
+        if hour > 23 || minute > 59 || second > 59 {
+            return None;
+        }
+    }
+    let days = days_from_civil(year, month, day);
+    let epoch = days as f64 * 86_400.0
+        + hour as f64 * 3600.0
+        + minute as f64 * 60.0
+        + second as f64
+        + micros as f64 / 1_000_000.0
+        - offset_seconds as f64;
+    Some(epoch)
+}
+
+/// Python `_epoch(value)`.
+pub fn epoch_value(value: Option<&Value>) -> Option<f64> {
+    let value = value?;
+    match value {
+        Value::Null | Value::Bool(_) => None,
+        Value::Number(number) => number.as_f64().and_then(epoch_number),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if let Some(parsed) = parse_py_float(trimmed) {
+                return epoch_number(parsed);
+            }
+            epoch_from_iso(trimmed)
+        }
+        _ => None,
+    }
+}
+
+/// Python `_safe_node_id`.
+pub fn safe_node_id(node_id: Option<&str>) -> Option<String> {
+    let value = node_id.unwrap_or("").trim();
+    if value.is_empty() {
+        return None;
+    }
+    if value
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        Some(value.to_string())
+    } else {
+        None
+    }
+}
+
+/// Python `_normalize_agent`.
+pub fn normalize_agent(agent_name: &str) -> String {
+    agent_name.trim().to_lowercase()
+}
+
+fn expanduser(raw: &str) -> PathBuf {
+    if raw == "~" {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home);
+        }
+    } else if let Some(rest) = raw.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+/// Python `_opencode_db_path()`.
+pub fn opencode_db_path() -> PathBuf {
+    let raw = std::env::var("BELPHEGOR_OPENCODE_DB")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "~/.local/share/opencode/opencode.db".to_string());
+    expanduser(&raw)
+}
+
+fn make_entry(
+    seq: i64,
+    ts: &Value,
+    role: &str,
+    kind: &str,
+    text: &Value,
+    tool: Option<String>,
+    status: Option<String>,
+    summary: Option<String>,
+    key: Option<String>,
+) -> Value {
+    let key = key.unwrap_or_else(|| seq.to_string());
+    let clipped_text = clip_value(text, MAX_ENTRY_TEXT);
+    let clipped_summary = match summary {
+        Some(value) => clip_str(&value, MAX_ENTRY_SUMMARY),
+        None => {
+            let raw = python_str_or_empty(Some(text));
+            let line = first_line(&raw, MAX_ENTRY_SUMMARY);
+            clip_str(&line, MAX_ENTRY_SUMMARY)
+        }
+    };
+    json!({
+        "seq": seq,
+        "key": key,
+        "ts": iso_from_any(ts),
+        "role": role,
+        "kind": kind,
+        "tool": tool.map(Value::String).unwrap_or(Value::Null),
+        "status": status.map(Value::String).unwrap_or(Value::Null),
+        "text": clipped_text,
+        "summary": clipped_summary,
+        "live": false,
+    })
+}
+
+fn empty_root(
+    _card_id: &str,
+    session_id: Option<&str>,
+    agent_name: &str,
+    available: bool,
+    state: &str,
+) -> Value {
+    let node_id = match session_id {
+        Some(session) if !session.is_empty() => session.to_string(),
+        _ => "main".to_string(),
+    };
+    let agent = if agent_name.is_empty() {
+        "agent"
+    } else {
+        agent_name
+    };
+    json!({
+        "id": node_id,
+        "parent_id": Value::Null,
+        "name": format!("{agent} main session"),
+        "kind": "main",
+        "state": state,
+        "model": Value::Null,
+        "started_at": Value::Null,
+        "ended_at": Value::Null,
+        "tokens": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
+        "cost_usd": Value::Null,
+        "has_transcript": false,
+        "available": available,
+        "run_id": Value::Null,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode (SQLite, read-only)
+// ---------------------------------------------------------------------------
+
+fn value_at(row: &rusqlite::Row<'_>, index: usize) -> Value {
+    match row.get_ref(index) {
+        Ok(ValueRef::Null) => Value::Null,
+        Ok(ValueRef::Integer(value)) => Value::from(value),
+        Ok(ValueRef::Real(value)) => json_number(value),
+        Ok(ValueRef::Text(bytes)) | Ok(ValueRef::Blob(bytes)) => {
+            Value::String(String::from_utf8_lossy(bytes).into_owned())
+        }
+        Err(_) => Value::Null,
+    }
+}
+
+fn connect_ro(path: &Path) -> Option<Connection> {
+    if !path.is_file() {
+        return None;
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags).ok()?;
+    let _ = conn.busy_timeout(Duration::from_secs(2));
+    let _ = conn.execute_batch("PRAGMA query_only=1;");
+    Some(conn)
+}
+
+#[derive(Clone, Debug)]
+struct OcSessionRow {
+    id: String,
+    parent_id: Value,
+    title: Value,
+    agent: Value,
+    model: Value,
+    cost: Value,
+    tokens_input: Value,
+    tokens_output: Value,
+    tokens_cache_read: Value,
+    tokens_cache_write: Value,
+    time_created: Value,
+    time_busy: Value,
+    time_idle: Value,
+    idle_outcome: Value,
+}
+
+fn map_oc_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OcSessionRow> {
+    Ok(OcSessionRow {
+        id: python_str(&value_at(row, 0)),
+        parent_id: value_at(row, 1),
+        title: value_at(row, 2),
+        agent: value_at(row, 3),
+        model: value_at(row, 4),
+        cost: value_at(row, 5),
+        tokens_input: value_at(row, 6),
+        tokens_output: value_at(row, 7),
+        tokens_cache_read: value_at(row, 8),
+        tokens_cache_write: value_at(row, 9),
+        time_created: value_at(row, 10),
+        time_busy: value_at(row, 12),
+        time_idle: value_at(row, 13),
+        idle_outcome: value_at(row, 14),
+    })
+}
+
+fn oc_rows(conn: &Connection, ids: &[String]) -> HashMap<String, OcSessionRow> {
+    let mut out = HashMap::new();
+    if ids.is_empty() {
+        return out;
+    }
+    for batch in ids.chunks(100) {
+        let placeholders = vec!["?"; batch.len()].join(",");
+        let sql =
+            format!("SELECT {OC_SESSION_COLUMNS} FROM session_v2 WHERE id IN ({placeholders})");
+        let mut stmt = match conn.prepare(&sql) {
+            Ok(stmt) => stmt,
+            Err(_) => continue,
+        };
+        let rows = match stmt.query_map(
+            params_from_iter(batch.iter().map(|id| id.as_str())),
+            map_oc_row,
+        ) {
+            Ok(rows) => rows,
+            Err(_) => continue,
+        };
+        for row in rows.flatten() {
+            out.insert(row.id.clone(), row);
+        }
+    }
+    out
+}
+
+/// Breadth-first walk of `session_v2.parent_id` starting at `root_id`
+/// (`activity._oc_descendant_rows`).
+fn oc_descendant_rows(conn: &Connection, root_id: &str) -> Vec<OcSessionRow> {
+    let root_key = vec![root_id.to_string()];
+    let rows = oc_rows(conn, &root_key);
+    let Some(root) = rows.get(root_id).cloned() else {
+        return Vec::new();
+    };
+    let mut ordered = vec![root];
+    let mut frontier = vec![root_id.to_string()];
+    let mut seen: HashSet<String> = HashSet::from([root_id.to_string()]);
+    while !frontier.is_empty() && ordered.len() < MAX_NODES {
+        let mut children: Vec<String> = Vec::new();
+        for batch in frontier.chunks(100) {
+            let placeholders = vec!["?"; batch.len()].join(",");
+            let sql = format!("SELECT id FROM session_v2 WHERE parent_id IN ({placeholders})");
+            let mut stmt = match conn.prepare(&sql) {
+                Ok(stmt) => stmt,
+                Err(_) => continue,
+            };
+            let found = match stmt.query_map(
+                params_from_iter(batch.iter().map(|id| id.as_str())),
+                |row| Ok(python_str(&value_at(row, 0))),
+            ) {
+                Ok(found) => found,
+                Err(_) => continue,
+            };
+            for child in found.flatten() {
+                if !seen.contains(&child) && seen.len() < MAX_NODES {
+                    seen.insert(child.clone());
+                    children.push(child);
+                }
+            }
+        }
+        if children.is_empty() {
+            break;
+        }
+        let child_rows = oc_rows(conn, &children);
+        for child in &children {
+            if let Some(row) = child_rows.get(child) {
+                ordered.push(row.clone());
+            }
+        }
+        frontier = children;
+    }
+    ordered
+}
+
+fn oc_model_label(raw: &Value) -> Option<String> {
+    if !truthy(raw) {
+        return None;
+    }
+    if let Value::Object(map) = raw {
+        let model_id = map
+            .get("id")
+            .filter(|value| truthy(value))
+            .or_else(|| map.get("modelID").filter(|value| truthy(value)));
+        let model_id = model_id.map(python_str)?;
+        let provider = map
+            .get("providerID")
+            .filter(|value| truthy(value))
+            .or_else(|| map.get("provider").filter(|value| truthy(value)))
+            .map(python_str);
+        return Some(match provider {
+            Some(provider) if !model_id.contains('/') => format!("{provider}/{model_id}"),
+            _ => model_id,
+        });
+    }
+    let text = python_str(raw).trim().to_string();
+    if text.starts_with('{') {
+        return match serde_json::from_str::<Value>(&text) {
+            Ok(parsed) => oc_model_label(&parsed),
+            Err(_) => None,
+        };
+    }
+    if text.is_empty() { None } else { Some(text) }
+}
+
+fn oc_terminal_state(row: &OcSessionRow) -> &'static str {
+    let outcome = python_str_or_empty(Some(&row.idle_outcome))
+        .trim()
+        .to_lowercase();
+    match outcome.as_str() {
+        "succeeded" | "success" | "completed" | "done" | "ok" => "completed",
+        "failed" | "error" | "errored" => "failed",
+        "cancelled" | "canceled" | "aborted" | "interrupted" => "cancelled",
+        _ => "idle",
+    }
+}
+
+fn oc_state(row: &OcSessionRow, root: bool, active: bool) -> &'static str {
+    if !active {
+        return oc_terminal_state(row);
+    }
+    if root {
+        return "running";
+    }
+    if row.time_idle.is_null() || py_int(Some(&row.time_busy)) > py_int(Some(&row.time_idle)) {
+        return "running";
+    }
+    oc_terminal_state(row)
+}
+
+fn oc_node(row: &OcSessionRow, root_id: &str, active: bool) -> Value {
+    let is_root = row.id == root_id;
+    let state = oc_state(row, is_root, active);
+    let parent_id = if is_root {
+        Value::Null
+    } else if truthy(&row.parent_id) {
+        Value::String(python_str(&row.parent_id))
+    } else {
+        Value::Null
+    };
+    let name = if truthy(&row.title) {
+        python_str(&row.title)
+    } else if truthy(&row.agent) {
+        python_str(&row.agent)
+    } else {
+        let short: String = row.id.chars().take(8).collect();
+        format!("session {short}")
+    };
+    let model = oc_model_label(&row.model)
+        .map(Value::String)
+        .unwrap_or(Value::Null);
+    let ended_at = if state == "running" {
+        Value::Null
+    } else {
+        iso_value(&row.time_idle)
+    };
+    let cost_usd = py_float(Some(&row.cost))
+        .map(json_number)
+        .unwrap_or(Value::Null);
+    json!({
+        "id": row.id,
+        "parent_id": parent_id,
+        "name": name,
+        "kind": if is_root { "main" } else { "subagent" },
+        "state": state,
+        "model": model,
+        "started_at": iso_value(&row.time_created),
+        "ended_at": ended_at,
+        "tokens": {
+            "input": py_int(Some(&row.tokens_input)),
+            "output": py_int(Some(&row.tokens_output)),
+            "cache_read": py_int(Some(&row.tokens_cache_read)),
+            "cache_write": py_int(Some(&row.tokens_cache_write)),
+        },
+        "cost_usd": cost_usd,
+        "has_transcript": true,
+        "available": true,
+    })
+}
+
+fn oc_session_live(conn: &Connection, session_id: &str) -> bool {
+    let keys = vec![session_id.to_string()];
+    let rows = oc_rows(conn, &keys);
+    let Some(row) = rows.get(session_id) else {
+        return false;
+    };
+    row.time_idle.is_null() || py_int(Some(&row.time_busy)) > py_int(Some(&row.time_idle))
+}
+
+fn oc_build_at(db_path: &Path, session_id: Option<&str>, active: bool) -> (Vec<Value>, bool) {
+    let Some(conn) = connect_ro(db_path) else {
+        return (Vec::new(), false);
+    };
+    let Some(session_id) = session_id.filter(|value| !value.is_empty()) else {
+        return (Vec::new(), false);
+    };
+    let rows = oc_descendant_rows(&conn, session_id);
+    if rows.is_empty() {
+        return (Vec::new(), false);
+    }
+    let nodes = rows
+        .iter()
+        .map(|row| oc_node(row, session_id, active))
+        .collect();
+    (nodes, true)
+}
+
+// ---------------------------------------------------------------------------
+// Claude Code (JSONL transcripts)
+// ---------------------------------------------------------------------------
+
+fn claude_project_roots(task_id: Option<&str>, state_root: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let host = expanduser("~/.claude/projects");
+    if host.is_dir() {
+        roots.push(host);
+    }
+    if let Some(task_id) = task_id.filter(|value| !value.is_empty()) {
+        let primary = state_root
+            .join("state")
+            .join(format!("task-{task_id}"))
+            .join("projects");
+        if primary.is_dir() {
+            roots.push(primary);
+        }
+        let legacy = state_root.join(format!("task-{task_id}")).join("projects");
+        if legacy.is_dir() {
+            roots.push(legacy);
+        }
+    }
+    roots
+}
+
+fn glob_project_session_files(root: &Path, session_id: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let file_name = format!("{session_id}.jsonl");
+    let Ok(entries) = fs::read_dir(root) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let project = entry.path();
+        if !project.is_dir() {
+            continue;
+        }
+        let candidate = project.join(&file_name);
+        if candidate.is_file() {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
+fn claude_main_files(
+    session_id: &str,
+    task_id: Option<&str>,
+    state_root: &Path,
+    logs_dir: &Path,
+) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    let primary = logs_dir.join(format!("{session_id}.jsonl"));
+    if primary.is_file() {
+        files.push(primary);
+    }
+    let host = expanduser("~/.claude/projects");
+    if host.is_dir() {
+        for path in glob_project_session_files(&host, session_id) {
+            if path.is_file() && !files.contains(&path) {
+                files.push(path);
+            }
+        }
+    }
+    if let Some(task_id) = task_id.filter(|value| !value.is_empty())
+        && state_root.is_dir()
+    {
+        let task_projects = state_root.join(format!("task-{task_id}")).join("projects");
+        if task_projects.is_dir() {
+            for path in glob_project_session_files(&task_projects, session_id) {
+                if path.is_file() && !files.contains(&path) {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    files
+}
+
+fn resolved_key(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn claude_subagent_files(
+    session_id: &str,
+    task_id: Option<&str>,
+    state_root: &Path,
+) -> Vec<PathBuf> {
+    if session_id.is_empty() {
+        return Vec::new();
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for base in claude_project_roots(task_id, state_root) {
+        let Ok(projects) = fs::read_dir(&base) else {
+            continue;
+        };
+        for project in projects.flatten() {
+            let sub_dir = project.path().join(session_id).join("subagents");
+            let Ok(entries) = fs::read_dir(&sub_dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !(name.starts_with("agent-") && name.ends_with(".jsonl")) {
+                    continue;
+                }
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let key = resolved_key(&path);
+                if seen.insert(key) {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    files
+}
+
+fn jsonl_objects(path: &Path) -> Vec<Value> {
+    let mut out = Vec::new();
+    let Ok(bytes) = fs::read(path) else {
+        return out;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    for raw in split_lines(&text) {
+        if let Ok(value) = serde_json::from_str::<Value>(raw)
+            && value.is_object()
+        {
+            out.push(value);
+        }
+    }
+    out
+}
+
+fn claude_child_name(path: &Path, objects: &[Value]) -> String {
+    for object in objects {
+        let Some(message) = object.get("message").and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(content) = message.get("content") else {
+            continue;
+        };
+        match content {
+            Value::String(text) => {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    let first = trimmed
+                        .split('\n')
+                        .next()
+                        .unwrap_or(trimmed)
+                        .trim_end_matches('\r');
+                    return clip_str(first, 80);
+                }
+            }
+            Value::Array(blocks) => {
+                for block in blocks {
+                    let Some(block) = block.as_object() else {
+                        continue;
+                    };
+                    if block.get("type").and_then(Value::as_str) != Some("text") {
+                        continue;
+                    }
+                    if let Some(text) = block.get("text").filter(|value| truthy(value)) {
+                        let raw = python_str(text);
+                        let trimmed = raw.trim();
+                        if !trimmed.is_empty() {
+                            let first = trimmed
+                                .split('\n')
+                                .next()
+                                .unwrap_or(trimmed)
+                                .trim_end_matches('\r');
+                            return clip_str(first, 80);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn claude_usage(objects: &[Value]) -> (i64, i64, i64, i64, Option<String>) {
+    let mut input = 0i64;
+    let mut output = 0i64;
+    let mut cache_read = 0i64;
+    let mut cache_write = 0i64;
+    let mut model: Option<String> = None;
+    for object in objects {
+        let Some(message) = object.get("message").and_then(Value::as_object) else {
+            continue;
+        };
+        if let Some(usage) = message.get("usage").and_then(Value::as_object) {
+            input += py_int(usage.get("input_tokens"));
+            output += py_int(usage.get("output_tokens"));
+            cache_read += py_int(usage.get("cache_read_input_tokens"));
+            cache_write += py_int(usage.get("cache_creation_input_tokens"));
+        }
+        if let Some(value) = message.get("model")
+            && truthy(value)
+        {
+            model = Some(python_str(value));
+        }
+    }
+    (input, output, cache_read, cache_write, model)
+}
+
+fn claude_state(objects: &[Value], active: bool) -> &'static str {
+    if active {
+        return "running";
+    }
+    for object in objects.iter().rev() {
+        let Some(map) = object.as_object() else {
+            continue;
+        };
+        if map.get("type").and_then(Value::as_str) == Some("result") {
+            return if map.get("is_error").is_some_and(truthy) {
+                "failed"
+            } else {
+                "completed"
+            };
+        }
+        if let Some(message) = map.get("message").and_then(Value::as_object)
+            && matches!(
+                message.get("stop_reason").and_then(Value::as_str),
+                Some("end_turn") | Some("stop_sequence")
+            )
+        {
+            return "completed";
+        }
+    }
+    "idle"
+}
+
+fn claude_node(
+    node_id: &str,
+    objects: &[Value],
+    parent_id: Option<&str>,
+    name: &str,
+    kind: &str,
+    active: bool,
+    path: &Path,
+) -> Value {
+    let (input, output, cache_read, cache_write, model) = claude_usage(objects);
+    let mut started = objects
+        .first()
+        .and_then(|object| object.get("timestamp"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut ended = objects
+        .last()
+        .and_then(|object| object.get("timestamp"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    if (!truthy(&started) || !truthy(&ended))
+        && let Ok(metadata) = fs::metadata(path)
+        && let Ok(modified) = metadata.modified()
+    {
+        let mtime = match modified.duration_since(UNIX_EPOCH) {
+            Ok(duration) => duration.as_secs_f64(),
+            Err(err) => -err.duration().as_secs_f64(),
+        };
+        let iso = iso_value(&json_number(mtime));
+        if !truthy(&started) {
+            started = iso.clone();
+        }
+        if !truthy(&ended) {
+            ended = iso;
+        }
+    }
+    json!({
+        "id": node_id,
+        "parent_id": parent_id.map(|value| Value::String(value.to_string())).unwrap_or(Value::Null),
+        "name": name,
+        "kind": kind,
+        "state": claude_state(objects, active),
+        "model": model.map(Value::String).unwrap_or(Value::Null),
+        "started_at": iso_from_any(&started),
+        "ended_at": iso_from_any(&ended),
+        "tokens": {
+            "input": input,
+            "output": output,
+            "cache_read": cache_read,
+            "cache_write": cache_write,
+        },
+        "cost_usd": Value::Null,
+        "has_transcript": true,
+        "available": true,
+    })
+}
+
+fn claude_build(
+    session_id: Option<&str>,
+    active: bool,
+    state_root: &Path,
+    logs_dir: &Path,
+    task_id: Option<&str>,
+) -> (Vec<Value>, bool) {
+    let Some(session_id) = session_id.filter(|value| !value.is_empty()) else {
+        return (Vec::new(), false);
+    };
+    let main_files = claude_main_files(session_id, task_id, state_root, logs_dir);
+    let main_objects = main_files
+        .first()
+        .map(|path| jsonl_objects(path))
+        .unwrap_or_default();
+    let name = if main_files.is_empty() {
+        "main session".to_string()
+    } else {
+        claude_child_name(&main_files[0], &main_objects)
+    };
+    let fallback_path = logs_dir.join(format!("{session_id}.jsonl"));
+    let main_path = main_files.first().unwrap_or(&fallback_path);
+    let mut main_node = claude_node(
+        session_id,
+        &main_objects,
+        None,
+        &name,
+        "main",
+        active,
+        main_path,
+    );
+    if main_files.is_empty()
+        && let Some(map) = main_node.as_object_mut()
+    {
+        map.insert("has_transcript".into(), Value::Bool(false));
+        map.insert("available".into(), Value::Bool(false));
+    }
+    let mut nodes = vec![main_node];
+    for path in claude_subagent_files(session_id, task_id, state_root) {
+        let objects = jsonl_objects(&path);
+        let stem = path
+            .file_stem()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = claude_child_name(&path, &objects);
+        nodes.push(claude_node(
+            &stem,
+            &objects,
+            Some(session_id),
+            &name,
+            "subagent",
+            active,
+            &path,
+        ));
+    }
+    let available = !main_files.is_empty();
+    (nodes, available)
+}
+
+fn glob_subagent_by_node(root: &Path, node_file: &str) -> Option<PathBuf> {
+    let Ok(projects) = fs::read_dir(root) else {
+        return None;
+    };
+    for project in projects.flatten() {
+        let candidate = project.path().join("subagents").join(node_file);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn search_subagent_recursive(dir: &Path, node_file: &str, depth: usize) -> Option<PathBuf> {
+    if depth > 8 {
+        return None;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return None;
+    };
+    let entries: Vec<_> = entries.flatten().collect();
+    for entry in &entries {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if entry.file_name().to_string_lossy() == "subagents" {
+            let candidate = path.join(node_file);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            continue;
+        }
+        if let Some(found) = search_subagent_recursive(&path, node_file, depth + 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn claude_transcript_file(
+    node_id: &str,
+    session_id: Option<&str>,
+    task_id: Option<&str>,
+    state_root: &Path,
+    logs_dir: &Path,
+) -> Option<PathBuf> {
+    let node = safe_node_id(Some(node_id))?;
+    if node != node_id {
+        return None;
+    }
+    let main_session = match session_id {
+        Some(session) if !session.is_empty() => session,
+        _ => node.as_str(),
+    };
+    let main_files = claude_main_files(main_session, task_id, state_root, logs_dir);
+    for path in &main_files {
+        let stem = path
+            .file_stem()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if node == main_session || stem == node {
+            return Some(path.clone());
+        }
+    }
+    for path in claude_subagent_files(session_id.unwrap_or(""), task_id, state_root) {
+        let stem = path
+            .file_stem()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if stem == node {
+            return Some(path);
+        }
+    }
+    if session_id.filter(|value| !value.is_empty()).is_none() {
+        let roots = vec![expanduser("~/.claude/projects"), state_root.join("state")];
+        let node_file = format!("{node}.jsonl");
+        for base in roots {
+            if !base.is_dir() {
+                continue;
+            }
+            if let Some(found) = glob_subagent_by_node(&base, &node_file) {
+                return Some(found);
+            }
+            if let Some(found) = search_subagent_recursive(&base, &node_file, 0) {
+                return Some(found);
+            }
+        }
+    }
+    let candidate = logs_dir.join(format!("{node}.jsonl"));
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn claude_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value) -> bool) {
+    for (line_index, raw) in split_lines(text).into_iter().enumerate() {
+        let line_no = (line_index + 1) as i64;
+        let Ok(object) = serde_json::from_str::<Value>(raw) else {
+            continue;
+        };
+        let Some(object_map) = object.as_object() else {
+            continue;
+        };
+        let message = object_map.get("message").and_then(Value::as_object);
+        let role_value = message
+            .and_then(|map| map.get("role"))
+            .filter(|value| truthy(value))
+            .or_else(|| object_map.get("type").filter(|value| truthy(value)));
+        let role = role_value
+            .map(python_str)
+            .unwrap_or_else(|| "assistant".to_string());
+        let content = message.and_then(|map| map.get("content"));
+        let blocks: Vec<Value> = match content {
+            Some(Value::Array(items)) => items.clone(),
+            Some(value) if truthy(value) => {
+                vec![json!({"type": "text", "text": value})]
+            }
+            _ => Vec::new(),
+        };
+        let ts = object_map.get("timestamp").cloned().unwrap_or(Value::Null);
+        for (idx, block) in blocks.iter().enumerate() {
+            let Some(block_map) = block.as_object() else {
+                continue;
+            };
+            let seq = line_no * 1000 + idx as i64;
+            if seq <= cursor {
+                continue;
+            }
+            let kind_value = block_map
+                .get("type")
+                .filter(|value| truthy(value))
+                .map(python_str)
+                .unwrap_or_default()
+                .to_lowercase();
+            let key = format!("claude:{seq}");
+            match kind_value.as_str() {
+                "text" if block_map.get("text").is_some_and(truthy) => {
+                    let text = block_map.get("text").cloned().unwrap_or(Value::Null);
+                    let entry =
+                        make_entry(seq, &ts, &role, "text", &text, None, None, None, Some(key));
+                    if !emit(entry) {
+                        return;
+                    }
+                }
+                "tool_use" => {
+                    let tool = block_map
+                        .get("name")
+                        .filter(|value| truthy(value))
+                        .map(python_str)
+                        .unwrap_or_else(|| "tool".to_string());
+                    let summary = format!("{tool}: {}", tool_input_hint(block_map.get("input")));
+                    let input = block_map.get("input").cloned().unwrap_or(Value::Null);
+                    let entry = make_entry(
+                        seq,
+                        &ts,
+                        "assistant",
+                        "tool",
+                        &input,
+                        Some(tool),
+                        Some("running".to_string()),
+                        Some(summary),
+                        Some(key),
+                    );
+                    if !emit(entry) {
+                        return;
+                    }
+                }
+                "tool_result" => {
+                    let content = block_map.get("content").cloned().unwrap_or(Value::Null);
+                    let status = if block_map.get("is_error").is_some_and(truthy) {
+                        "error"
+                    } else {
+                        "completed"
+                    };
+                    let entry = make_entry(
+                        seq,
+                        &ts,
+                        "tool",
+                        "tool",
+                        &content,
+                        None,
+                        Some(status.to_string()),
+                        Some("tool result".to_string()),
+                        Some(key),
+                    );
+                    if !emit(entry) {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn claude_transcript(
+    node_id: &str,
+    session_id: Option<&str>,
+    task_id: Option<&str>,
+    after: i64,
+    limit: i64,
+    tail: bool,
+    active: bool,
+    state_root: &Path,
+    logs_dir: &Path,
+) -> Value {
+    let Some(path) = claude_transcript_file(node_id, session_id, task_id, state_root, logs_dir)
+    else {
+        return empty_transcript(node_id, after);
+    };
+    let cursor = after.max(0);
+    let page_limit = limit.max(1) as usize;
+    let Ok(bytes) = fs::read(&path) else {
+        return empty_transcript(node_id, after);
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if tail {
+        let mut recent: VecDeque<Value> = VecDeque::with_capacity(page_limit);
+        claude_entries_from_text(&text, cursor, |entry| {
+            if recent.len() == page_limit {
+                recent.pop_front();
+            }
+            recent.push_back(entry);
+            true
+        });
+        let visible: Vec<Value> = recent.into_iter().collect();
+        let next_cursor = visible
+            .last()
+            .map(|entry| py_int(entry.get("seq")))
+            .unwrap_or(cursor);
+        return json!({
+            "node_id": node_id,
+            "entries": visible,
+            "next_cursor": next_cursor,
+            "next_updated_at": Value::Null,
+            "done": !active,
+            "available": true,
+        });
+    }
+    let mut entries: Vec<Value> = Vec::new();
+    let mut has_more = false;
+    claude_entries_from_text(&text, cursor, |entry| {
+        if entries.len() >= page_limit {
+            has_more = true;
+            return false;
+        }
+        entries.push(entry);
+        true
+    });
+    let next_cursor = entries
+        .last()
+        .map(|entry| py_int(entry.get("seq")))
+        .unwrap_or(cursor);
+    json!({
+        "node_id": node_id,
+        "entries": entries,
+        "next_cursor": next_cursor,
+        "next_updated_at": Value::Null,
+        "done": (!has_more) && !active,
+        "available": true,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Run attribution
+// ---------------------------------------------------------------------------
+
+fn value_is_none_or_null(map: &Map<String, Value>, key: &str) -> bool {
+    match map.get(key) {
+        None | Some(Value::Null) => true,
+        Some(_) => false,
+    }
+}
+
+/// `activity._run_stalled` with the default run timeout.
+pub fn run_stalled(run: &Value, now: Option<f64>) -> bool {
+    run_stalled_timeout(run, now, DEFAULT_RUN_TIMEOUT)
+}
+
+/// `activity._run_stalled` with an explicit timeout.
+pub fn run_stalled_timeout(run: &Value, now: Option<f64>, run_timeout: f64) -> bool {
+    let Some(map) = run.as_object() else {
+        return false;
+    };
+    if map.get("stalled").is_some_and(truthy) {
+        return true;
+    }
+    if !value_is_none_or_null(map, "ended_ts") || !value_is_none_or_null(map, "ended_at") {
+        return false;
+    }
+    let started = epoch_value(map.get("started_ts")).or_else(|| epoch_value(map.get("started_at")));
+    let Some(started) = started else {
+        return false;
+    };
+    let moment = now.unwrap_or_else(unix_now);
+    started < moment - (run_timeout + STALE_GRACE_SECONDS)
+}
+
+#[derive(Clone, Debug)]
+pub struct RunWindow {
+    pub run_id: Value,
+    pub started: f64,
+    pub ended: Option<f64>,
+    pub stalled: bool,
+    pub interrupted: bool,
+}
+
+/// `activity._run_windows`.
+pub fn run_windows(runs: &[Value], now: Option<f64>, run_timeout: f64) -> Vec<RunWindow> {
+    let mut windows = Vec::new();
+    let moment = now.unwrap_or_else(unix_now);
+    for run in runs {
+        let Some(map) = run.as_object() else {
+            continue;
+        };
+        let started =
+            epoch_value(map.get("started_ts")).or_else(|| epoch_value(map.get("started_at")));
+        let Some(started) = started else {
+            continue;
+        };
+        let mut ended =
+            epoch_value(map.get("ended_ts")).or_else(|| epoch_value(map.get("ended_at")));
+        let stalled = run_stalled_timeout(run, Some(moment), run_timeout);
+        if ended.is_none() && stalled {
+            ended = Some(started + run_timeout + STALE_GRACE_SECONDS);
+        }
+        windows.push(RunWindow {
+            run_id: map.get("run_id").cloned().unwrap_or(Value::Null),
+            started,
+            ended,
+            stalled,
+            interrupted: map.get("interrupted").is_some_and(truthy),
+        });
+    }
+    windows.sort_by(|left, right| {
+        left.started
+            .partial_cmp(&right.started)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    windows
+}
+
+fn node_timestamp(node: &Value) -> Option<f64> {
+    let map = node.as_object()?;
+    epoch_value(map.get("started_at")).or_else(|| epoch_value(map.get("ended_at")))
+}
+
+fn window_contains(ts: f64, window: &RunWindow, windows: &[RunWindow], index: usize) -> bool {
+    if ts < window.started {
+        return false;
+    }
+    if let Some(ended) = window.ended {
+        return ts <= ended;
+    }
+    if index + 1 < windows.len() {
+        return ts < windows[index + 1].started;
+    }
+    true
+}
+
+fn in_run_window(ts: f64, window: &RunWindow, windows: &[RunWindow], index: usize) -> bool {
+    if ts < window.started - RUN_START_SLACK {
+        return false;
+    }
+    if let Some(ended) = window.ended {
+        return ts <= ended;
+    }
+    if index + 1 < windows.len() {
+        return ts < windows[index + 1].started;
+    }
+    true
+}
+
+/// `activity._attribute_runs`.
+pub fn attribute_runs(nodes: &mut [Value], runs: &[Value]) -> Vec<Value> {
+    for node in nodes.iter_mut() {
+        if let Some(map) = node.as_object_mut() {
+            map.insert("run_id".into(), Value::Null);
+        }
+    }
+    let windows = run_windows(runs, None, DEFAULT_RUN_TIMEOUT);
+    if windows.is_empty() {
+        return runs.to_vec();
+    }
+    for node in nodes.iter_mut() {
+        let (is_root, ts) = {
+            let Some(map) = node.as_object() else {
+                continue;
+            };
+            if map.get("kind").and_then(Value::as_str) == Some("main")
+                || value_is_none_or_null(map, "parent_id")
+            {
+                continue;
+            }
+            (false, node_timestamp(node))
+        };
+        let _ = is_root;
+        let Some(ts) = ts else {
+            continue;
+        };
+        let mut matched: Option<usize> = None;
+        for (index, window) in windows.iter().enumerate() {
+            if window_contains(ts, window, &windows, index) {
+                matched = Some(index);
+            }
+        }
+        if matched.is_none() {
+            let mut nearest: Option<(f64, usize)> = None;
+            for (index, window) in windows.iter().enumerate() {
+                if !in_run_window(ts, window, &windows, index) {
+                    continue;
+                }
+                let distance = (ts - window.started).abs();
+                if nearest.is_none_or(|(best, _)| distance <= best) {
+                    nearest = Some((distance, index));
+                }
+            }
+            matched = nearest.map(|(_, index)| index);
+        }
+        if let Some(index) = matched
+            && let Some(map) = node.as_object_mut()
+        {
+            map.insert("run_id".into(), windows[index].run_id.clone());
+        }
+    }
+    runs.to_vec()
+}
+
+fn run_end_iso(run: &Value, node: &Value) -> Value {
+    if let Some(map) = run.as_object() {
+        if let Some(ended) = map.get("ended_ts")
+            && !ended.is_null()
+        {
+            let iso = iso_value(ended);
+            if truthy(&iso) {
+                return iso;
+            }
+        }
+        if let Some(ended_at) = map.get("ended_at") {
+            let iso = iso_from_any(ended_at);
+            if truthy(&iso) {
+                return iso;
+            }
+        }
+    }
+    if let Some(map) = node.as_object() {
+        if let Some(ended) = map.get("ended_at").filter(|value| truthy(value)) {
+            return ended.clone();
+        }
+        if let Some(started) = map.get("started_at").filter(|value| truthy(value)) {
+            return started.clone();
+        }
+    }
+    Value::Null
+}
+
+/// `activity._settle_nodes`.
+pub fn settle_nodes(nodes: &mut [Value], runs: &[Value]) -> Vec<Value> {
+    let mut summaries: HashMap<String, Value> = HashMap::new();
+    for run in runs {
+        let Some(map) = run.as_object() else {
+            continue;
+        };
+        let rid = map
+            .get("run_id")
+            .map(|value| python_str_or_empty(Some(value)))
+            .unwrap_or_default();
+        if !rid.is_empty() && !summaries.contains_key(&rid) {
+            summaries.insert(rid, run.clone());
+        }
+    }
+    if summaries.is_empty() {
+        return runs.to_vec();
+    }
+    let now = unix_now();
+    for node in nodes.iter_mut() {
+        let (state, run_key, node_ended_truthy) = {
+            let Some(map) = node.as_object() else {
+                continue;
+            };
+            let Some(state) = map.get("state").and_then(Value::as_str).map(str::to_string) else {
+                continue;
+            };
+            if state != "running" && state != "idle" {
+                continue;
+            }
+            let run_key = map
+                .get("run_id")
+                .filter(|value| truthy(value))
+                .map(python_str)
+                .unwrap_or_default();
+            let ended_truthy = map.get("ended_at").is_some_and(truthy);
+            (state, run_key, ended_truthy)
+        };
+        let Some(run) = summaries.get(&run_key) else {
+            continue;
+        };
+        let Some(run_map) = run.as_object() else {
+            continue;
+        };
+        let unfinished = value_is_none_or_null(run_map, "ended_ts")
+            && value_is_none_or_null(run_map, "ended_at");
+        if unfinished && !run_stalled_timeout(run, Some(now), DEFAULT_RUN_TIMEOUT) {
+            continue;
+        }
+        let interrupted = run_map.get("interrupted").is_some_and(truthy);
+        if state == "running" {
+            let ended = run_end_iso(run, node);
+            if let Some(map) = node.as_object_mut() {
+                map.insert(
+                    "state".into(),
+                    Value::String(if interrupted {
+                        "cancelled".to_string()
+                    } else {
+                        "idle".to_string()
+                    }),
+                );
+                map.insert("ended_at".into(), ended);
+            }
+        } else if interrupted && !node_ended_truthy {
+            let ended = run_end_iso(run, node);
+            if let Some(map) = node.as_object_mut() {
+                map.insert("state".into(), Value::String("cancelled".to_string()));
+                map.insert("ended_at".into(), ended);
+            }
+        }
+    }
+    runs.to_vec()
+}
+
+// ---------------------------------------------------------------------------
+// Public activity API
+// ---------------------------------------------------------------------------
+
+fn latest_run_session(task_id: Option<&str>, card_id: &str, state_root: &Path) -> Option<String> {
+    let key = match task_id {
+        Some(value) if !value.is_empty() => value.to_string(),
+        _ => card_id.to_string(),
+    };
+    let journal = Journal::new(state_root, DEFAULT_RUN_TIMEOUT);
+    let runs = journal.list_runs(&key);
+    for run in runs {
+        let Some(map) = run.as_object() else {
+            continue;
+        };
+        let session = map
+            .get("session_id")
+            .map(|value| python_str_or_empty(Some(value)))
+            .unwrap_or_default();
+        let session = session.trim().to_string();
+        if !session.is_empty() {
+            return Some(session);
+        }
+    }
+    None
+}
+
+fn build_activity_inner(
+    card_id: &str,
+    session_id: Option<&str>,
+    agent_name: &str,
+    state_root: &Path,
+    logs_dir: &Path,
+    active: bool,
+    task_id: Option<&str>,
+    oc_db_override: Option<&Path>,
+) -> Value {
+    let mut runs: Vec<Value> = Vec::new();
+    if let Some(task_id) = task_id.filter(|value| !value.is_empty()) {
+        let journal = Journal::new(state_root, DEFAULT_RUN_TIMEOUT);
+        runs = journal.list_runs(task_id);
+    }
+    let agent = normalize_agent(agent_name);
+    let (mut nodes, available) = match agent.as_str() {
+        "opencode" => {
+            let db_path = oc_db_override
+                .map(Path::to_path_buf)
+                .unwrap_or_else(opencode_db_path);
+            oc_build_at(&db_path, session_id, active)
+        }
+        "claude" => claude_build(session_id, active, state_root, logs_dir, task_id),
+        _ => (Vec::new(), false),
+    };
+    attribute_runs(&mut nodes, &runs);
+    settle_nodes(&mut nodes, &runs);
+
+    if nodes.is_empty() {
+        let root = empty_root(card_id, session_id, agent_name, false, "unknown");
+        return json!({
+            "card_id": card_id,
+            "runs": runs,
+            "nodes": vec![root],
+            "available": false,
+        });
+    }
+
+    if let Some(latest) = runs.first_mut() {
+        let stalled = run_stalled(latest, None);
+        let root_running = nodes
+            .first()
+            .and_then(|node| node.get("state"))
+            .and_then(Value::as_str)
+            == Some("running");
+        if let Some(map) = latest.as_object_mut() {
+            let status = map.get("status");
+            let status_text = status.and_then(Value::as_str);
+            let is_terminal = matches!(status_text, Some("failed") | Some("cancelled"));
+            let running = (active && !stalled && !is_terminal)
+                || (!stalled
+                    && root_running
+                    && (status_text == Some("running") || value_is_none_or_null(map, "status")));
+            if running {
+                map.insert("status".into(), Value::String("running".to_string()));
+            }
+        }
+    }
+    if active
+        && let Some(root) = nodes.first_mut()
+        && let Some(map) = root.as_object_mut()
+    {
+        let terminal = matches!(
+            map.get("state").and_then(Value::as_str),
+            Some("completed") | Some("failed") | Some("cancelled")
+        );
+        if !terminal {
+            map.insert("state".into(), Value::String("running".to_string()));
+        }
+    }
+    json!({
+        "card_id": card_id,
+        "runs": runs,
+        "nodes": nodes,
+        "available": available,
+    })
+}
+
+/// Return the run history and agent tree for one card (`build_activity`).
+pub fn build_activity(
+    card_id: &str,
+    session_id: Option<&str>,
+    agent_name: &str,
+    state_root: &Path,
+    logs_dir: &Path,
+    active: bool,
+    task_id: Option<&str>,
+    _live: Option<&LiveTranscriptStore>,
+) -> Value {
+    build_activity_inner(
+        card_id, session_id, agent_name, state_root, logs_dir, active, task_id, None,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Live (in-memory) transcript merge
+// ---------------------------------------------------------------------------
+
+/// Adapter for the provider's live transcript store (and test fakes).
+pub trait LiveSource {
+    fn snapshot(&self, session_id: &str) -> Vec<Value>;
+    fn is_live(&self, session_id: &str) -> bool;
+}
+
+impl LiveSource for LiveTranscriptStore {
+    fn snapshot(&self, session_id: &str) -> Vec<Value> {
+        LiveTranscriptStore::snapshot(self, session_id)
+    }
+
+    fn is_live(&self, session_id: &str) -> bool {
+        LiveTranscriptStore::is_live(self, session_id)
+    }
+}
+
+fn live_entry(item: &Value) -> Value {
+    let mut entry = match item {
+        Value::Object(map) => Value::Object(map.clone()),
+        _ => json!({}),
+    };
+    let seq = py_int(entry.get("seq"));
+    if let Some(map) = entry.as_object_mut() {
+        let key = match map.get("key").filter(|value| truthy(value)) {
+            Some(value) => python_str(value),
+            None => seq.to_string(),
+        };
+        map.insert("seq".into(), Value::from(seq));
+        map.insert("key".into(), Value::String(key));
+        let text = clip_value(map.get("text").unwrap_or(&Value::Null), MAX_ENTRY_TEXT);
+        map.insert("text".into(), Value::String(text));
+        let summary = match map.get("summary") {
+            Some(value) if !value.is_null() => clip_value(value, MAX_ENTRY_SUMMARY),
+            _ => {
+                let raw = python_str_or_empty(map.get("text"));
+                let line = first_line(&raw, MAX_ENTRY_SUMMARY);
+                clip_str(&line, MAX_ENTRY_SUMMARY)
+            }
+        };
+        map.insert("summary".into(), Value::String(summary));
+        map.insert("live".into(), Value::Bool(true));
+    }
+    entry
+}
+
+fn normalize_live_text(value: Option<&Value>) -> String {
+    let raw = python_str_or_empty(value);
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn live_duplicates_canonical(entry: &Value, canonical: &[Value], agent: Option<&str>) -> bool {
+    if agent != Some("claude") {
+        return false;
+    }
+    let live_text = normalize_live_text(entry.get("text"));
+    if live_text.is_empty() {
+        return false;
+    }
+    let kind = python_str_or_empty(entry.get("kind"));
+    for stored in canonical {
+        if python_str_or_empty(stored.get("kind")) != kind {
+            continue;
+        }
+        let stored_text = normalize_live_text(stored.get("text"));
+        if stored_text.is_empty() {
+            continue;
+        }
+        if stored_text == live_text || live_text.starts_with(&stored_text) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Python `_merge_live`: upsert live entries into a transcript page by `key`.
+fn merge_live(
+    entries: &[Value],
+    node_id: &str,
+    agent: Option<&str>,
+    live: Option<&dyn LiveSource>,
+) -> Vec<Value> {
+    let mut merged: Vec<Value> = entries
+        .iter()
+        .filter(|entry| entry.is_object())
+        .cloned()
+        .collect();
+    let Some(store) = live else {
+        return merged;
+    };
+    let snapshot = store.snapshot(node_id);
+    if snapshot.is_empty() {
+        return merged;
+    }
+    let canonical = merged.clone();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for (pos, entry) in merged.iter().enumerate() {
+        if let Some(key) = entry.get("key").filter(|value| truthy(value)) {
+            index.insert(python_str(key), pos);
+        }
+    }
+    for item in &snapshot {
+        if !item.is_object() {
+            continue;
+        }
+        let entry = live_entry(item);
+        let key = entry
+            .get("key")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if let Some(&pos) = index.get(&key) {
+            merged[pos] = entry;
+            continue;
+        }
+        if live_duplicates_canonical(&entry, &canonical, agent) {
+            continue;
+        }
+        index.insert(key, merged.len());
+        merged.push(entry);
+    }
+    merged.sort_by_key(|entry| py_int(entry.get("seq")));
+    merged
+}
+
+fn with_live(page: &mut Value, node_id: &str, agent: Option<&str>, live: Option<&dyn LiveSource>) {
+    let live_flag = live.is_some_and(|store| store.is_live(node_id));
+    if let Some(map) = page.as_object_mut() {
+        map.insert("live".into(), Value::Bool(live_flag));
+    }
+    let entries: Vec<Value> = page
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if live_flag || entries.is_empty() {
+        let merged = merge_live(&entries, node_id, agent, live);
+        if let Some(map) = page.as_object_mut() {
+            map.insert("entries".into(), Value::Array(merged));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Transcripts
+// ---------------------------------------------------------------------------
+
+fn empty_transcript(node_id: &str, after: i64) -> Value {
+    json!({
+        "node_id": node_id,
+        "entries": [],
+        "next_cursor": after.max(0),
+        "next_updated_at": Value::Null,
+        "done": true,
+        "available": false,
+        "live": false,
+    })
+}
+
+#[derive(Clone, Debug)]
+struct PartRow {
+    rid: i64,
+    ordinal: Value,
+    ptype: Value,
+    pdata: Value,
+    ptime: Value,
+    pupdated: Value,
+    mid: String,
+}
+
+fn map_part_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PartRow> {
+    Ok(PartRow {
+        rid: py_int(Some(&value_at(row, 0))),
+        ordinal: value_at(row, 1),
+        ptype: value_at(row, 2),
+        pdata: value_at(row, 3),
+        ptime: value_at(row, 4),
+        pupdated: value_at(row, 5),
+        mid: python_str(&value_at(row, 6)),
+    })
+}
+
+fn query_parts<P: rusqlite::Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+) -> rusqlite::Result<Vec<PartRow>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params, map_part_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn parse_part(raw: &Value) -> Value {
+    if raw.is_object() {
+        return raw.clone();
+    }
+    let Value::String(text) = raw else {
+        return json!({});
+    };
+    match serde_json::from_str::<Value>(text) {
+        Ok(value) if value.is_object() => value,
+        _ => json!({}),
+    }
+}
+
+fn tool_state_text(state: &Map<String, Value>) -> String {
+    if let Some(Value::Array(content)) = state.get("content") {
+        let mut parts = Vec::new();
+        for item in content {
+            match item {
+                Value::Object(map) => {
+                    if let Some(text) = map.get("text").filter(|value| truthy(value)) {
+                        parts.push(python_str(text));
+                    }
+                }
+                Value::String(text) => parts.push(text.clone()),
+                _ => {}
+            }
+        }
+        if !parts.is_empty() {
+            return parts.join("\n");
+        }
+    }
+    if let Some(output) = state.get("output") {
+        match output {
+            Value::String(text) if !text.is_empty() => return text.clone(),
+            Value::Object(_) | Value::Array(_) => return py_json_dumps(output),
+            _ => {}
+        }
+    }
+    if let Some(inp) = state.get("input") {
+        match inp {
+            Value::Object(_) | Value::Array(_) => return py_json_dumps(inp),
+            _ => return python_str_or_empty(Some(inp)),
+        }
+    }
+    String::new()
+}
+
+fn tool_input_hint(inp: Option<&Value>) -> String {
+    match inp {
+        Some(Value::Object(map)) => {
+            for key in [
+                "description",
+                "command",
+                "filePath",
+                "file_path",
+                "path",
+                "pattern",
+                "url",
+                "prompt",
+            ] {
+                if let Some(value) = map.get(key).filter(|value| truthy(value)) {
+                    let text = python_str(value).replace('\n', " ");
+                    return clip_str(&text, 120);
+                }
+            }
+            clip_str(&py_json_dumps(inp.unwrap()), 120)
+        }
+        Some(value) => clip_str(&python_str_or_empty(Some(value)), 120),
+        None => String::new(),
+    }
+}
+
+fn oc_transcript_at(
+    db_path: &Path,
+    node_id: &str,
+    after: i64,
+    limit: i64,
+    active: bool,
+    root_session: Option<&str>,
+    tail: bool,
+    updated_after: Option<i64>,
+) -> Value {
+    let Some(conn) = connect_ro(db_path) else {
+        return empty_transcript(node_id, after);
+    };
+    match oc_transcript_query(
+        &conn,
+        node_id,
+        after,
+        limit,
+        active,
+        root_session,
+        tail,
+        updated_after,
+    ) {
+        Ok(page) => page,
+        Err(_) => empty_transcript(node_id, after),
+    }
+}
+
+fn oc_transcript_query(
+    conn: &Connection,
+    node_id: &str,
+    after: i64,
+    limit: i64,
+    active: bool,
+    root_session: Option<&str>,
+    tail: bool,
+    updated_after: Option<i64>,
+) -> rusqlite::Result<Value> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM session_v2 WHERE id = ? LIMIT 1",
+            params![node_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Ok(empty_transcript(node_id, after));
+    }
+    let page_limit = limit.max(1);
+    let cursor = after.max(0);
+    let mut has_more = false;
+    let mut update_rows: Vec<PartRow> = Vec::new();
+    let mut update_has_more = false;
+    let next_updated_at: Value;
+    let mut rows: Vec<PartRow>;
+    if tail {
+        let sql = format!("{PART_SELECT} WHERE sp.session_id = ? ORDER BY sp.rowid DESC LIMIT ?");
+        rows = query_parts(conn, &sql, params![node_id, page_limit])?;
+        rows.reverse();
+        next_updated_at = if rows.is_empty() {
+            Value::Null
+        } else {
+            let value = rows
+                .iter()
+                .map(|row| py_int(Some(&row.pupdated)))
+                .max()
+                .unwrap_or(0);
+            Value::from(value)
+        };
+    } else {
+        let sql = format!(
+            "{PART_SELECT} WHERE sp.session_id = ? AND sp.rowid > ? ORDER BY sp.rowid LIMIT ?"
+        );
+        rows = query_parts(conn, &sql, params![node_id, cursor, page_limit + 1])?;
+        has_more = rows.len() as i64 > page_limit;
+        if has_more {
+            rows.truncate(page_limit as usize);
+        }
+        if let Some(updated_after) = updated_after {
+            let sql = format!(
+                "{PART_SELECT} WHERE sp.session_id = ? AND sp.rowid <= ? AND sp.time_updated >= ? \
+                 ORDER BY sp.time_updated, sp.rowid LIMIT ?"
+            );
+            let threshold = updated_after.saturating_sub(UPDATE_OVERLAP_MS).max(0);
+            update_rows = query_parts(
+                conn,
+                &sql,
+                params![node_id, cursor, threshold, page_limit + 1],
+            )?;
+            update_has_more = update_rows.len() as i64 > page_limit;
+            if update_has_more {
+                update_rows.truncate(page_limit as usize);
+            }
+        }
+        let scanned_empty = rows.is_empty() && update_rows.is_empty();
+        if !scanned_empty {
+            let mut max_value: Option<i64> = None;
+            for row in rows.iter().chain(update_rows.iter()) {
+                let value = py_int(Some(&row.pupdated));
+                max_value = Some(match max_value {
+                    Some(current) => current.max(value),
+                    None => value,
+                });
+            }
+            next_updated_at = Value::from(max_value.unwrap_or(0));
+        } else {
+            next_updated_at = updated_after.map(Value::from).unwrap_or(Value::Null);
+        }
+    }
+    let forward_last_rid = rows.last().map(|row| row.rid);
+    let mut merged: BTreeMap<i64, PartRow> = BTreeMap::new();
+    for row in update_rows {
+        merged.insert(row.rid, row);
+    }
+    for row in rows {
+        merged.insert(row.rid, row);
+    }
+    let mut entries: Vec<Value> = Vec::new();
+    for row in merged.into_values() {
+        let data = parse_part(&row.pdata);
+        let data_map = data.as_object();
+        let ptype_raw = if truthy(&row.ptype) {
+            row.ptype.clone()
+        } else {
+            data_map
+                .and_then(|map| map.get("type"))
+                .filter(|value| truthy(value))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        let ptype = if truthy(&ptype_raw) {
+            python_str(&ptype_raw)
+        } else {
+            String::new()
+        }
+        .trim()
+        .to_lowercase();
+        if ptype != "text" && ptype != "reasoning" && ptype != "tool" {
+            continue;
+        }
+        let key = format!("{}:{}", row.mid, python_str(&row.ordinal));
+        let ts = iso_from_any(&row.ptime);
+        if ptype == "tool" {
+            let empty_state = Map::new();
+            let state = data_map
+                .and_then(|map| map.get("state"))
+                .and_then(Value::as_object)
+                .unwrap_or(&empty_state);
+            let tool = data_map
+                .and_then(|map| map.get("name").filter(|value| truthy(value)))
+                .or_else(|| data_map.and_then(|map| map.get("tool").filter(|value| truthy(value))))
+                .map(python_str)
+                .unwrap_or_else(|| "tool".to_string());
+            let status = state
+                .get("status")
+                .filter(|value| truthy(value))
+                .map(python_str)
+                .unwrap_or_default();
+            let status = status.trim().to_string();
+            let status = if status.is_empty() {
+                None
+            } else {
+                Some(status)
+            };
+            let text = tool_state_text(state);
+            let summary = if state.get("input").is_some_and(truthy) {
+                format!("{tool}: {}", tool_input_hint(state.get("input")))
+            } else {
+                tool.clone()
+            };
+            entries.push(make_entry(
+                row.rid,
+                &ts,
+                "tool",
+                "tool",
+                &Value::String(text),
+                Some(tool),
+                status,
+                Some(summary),
+                Some(key),
+            ));
+        } else {
+            let text = data_map
+                .and_then(|map| map.get("text").filter(|value| truthy(value)))
+                .or_else(|| {
+                    data_map.and_then(|map| map.get("content").filter(|value| truthy(value)))
+                })
+                .cloned()
+                .unwrap_or_else(|| Value::String(String::new()));
+            entries.push(make_entry(
+                row.rid,
+                &ts,
+                "assistant",
+                &ptype,
+                &text,
+                None,
+                None,
+                None,
+                Some(key),
+            ));
+        }
+    }
+    let running = active && (root_session == Some(node_id) || oc_session_live(conn, node_id));
+    if tail {
+        let next_cursor = entries
+            .last()
+            .map(|entry| py_int(entry.get("seq")))
+            .unwrap_or(cursor);
+        return Ok(json!({
+            "node_id": node_id,
+            "entries": entries,
+            "next_cursor": next_cursor,
+            "next_updated_at": next_updated_at,
+            "done": !running,
+            "available": true,
+        }));
+    }
+    let next_cursor = forward_last_rid.unwrap_or(cursor);
+    Ok(json!({
+        "node_id": node_id,
+        "entries": entries,
+        "next_cursor": next_cursor,
+        "next_updated_at": next_updated_at,
+        "done": (!has_more) && (!update_has_more) && !running,
+        "available": true,
+    }))
+}
+
+fn read_transcript_inner(
+    card_id: &str,
+    node_id_raw: &str,
+    agent_name: &str,
+    state_root: &Path,
+    logs_dir: &Path,
+    active: bool,
+    after: i64,
+    limit: i64,
+    task_id: Option<&str>,
+    session_id: Option<&str>,
+    tail: bool,
+    updated_after: Option<i64>,
+    live: Option<&dyn LiveSource>,
+    oc_db_override: Option<&Path>,
+) -> Value {
+    let Some(node) = safe_node_id(Some(node_id_raw)) else {
+        return empty_transcript(node_id_raw, after);
+    };
+    let raw_limit = if limit == 0 { DEFAULT_LIMIT } else { limit };
+    let page_limit = raw_limit.clamp(1, MAX_LIMIT);
+    let agent = normalize_agent(agent_name);
+    let mut page = match agent.as_str() {
+        "opencode" => {
+            let root_session = session_id
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .or_else(|| latest_run_session(task_id, card_id, state_root));
+            let db_path = oc_db_override
+                .map(Path::to_path_buf)
+                .unwrap_or_else(opencode_db_path);
+            oc_transcript_at(
+                &db_path,
+                &node,
+                after,
+                page_limit,
+                active,
+                root_session.as_deref(),
+                tail,
+                updated_after,
+            )
+        }
+        "claude" => {
+            let parent_session = session_id
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .or_else(|| latest_run_session(task_id, card_id, state_root));
+            claude_transcript(
+                &node,
+                parent_session.as_deref(),
+                task_id,
+                after,
+                page_limit,
+                tail,
+                active,
+                state_root,
+                logs_dir,
+            )
+        }
+        _ => empty_transcript(&node, after),
+    };
+    with_live(&mut page, &node, Some(agent.as_str()), live);
+    page
+}
+
+/// Return a page of transcript entries for one activity node (`read_transcript`).
+#[allow(clippy::too_many_arguments)]
+pub fn read_transcript(
+    card_id: &str,
+    node_id: &str,
+    agent_name: &str,
+    state_root: &Path,
+    logs_dir: &Path,
+    active: bool,
+    after: i64,
+    limit: i64,
+    task_id: Option<&str>,
+    session_id: Option<&str>,
+    tail: bool,
+    updated_after: Option<i64>,
+    live: Option<&LiveTranscriptStore>,
+) -> Value {
+    read_transcript_inner(
+        card_id,
+        node_id,
+        agent_name,
+        state_root,
+        logs_dir,
+        active,
+        after,
+        limit,
+        task_id,
+        session_id,
+        tail,
+        updated_after,
+        live.map(|store| store as &dyn LiveSource),
+        None,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    fn make_opencode_db(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_v2 (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                parent_id TEXT,
+                title TEXT,
+                agent TEXT,
+                model TEXT,
+                cost REAL DEFAULT 0 NOT NULL,
+                tokens_input INTEGER DEFAULT 0 NOT NULL,
+                tokens_output INTEGER DEFAULT 0 NOT NULL,
+                tokens_reasoning INTEGER DEFAULT 0 NOT NULL,
+                tokens_cache_read INTEGER DEFAULT 0 NOT NULL,
+                tokens_cache_write INTEGER DEFAULT 0 NOT NULL,
+                time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL,
+                time_busy INTEGER,
+                time_idle INTEGER,
+                idle_outcome TEXT
+            );
+            CREATE TABLE session_message (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                type TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL,
+                data TEXT NOT NULL
+            );
+            CREATE TABLE session_part (
+                message_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                type TEXT NOT NULL,
+                call_id TEXT,
+                time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL,
+                data TEXT NOT NULL,
+                PRIMARY KEY (message_id, ordinal)
+            );
+            CREATE TABLE account (id TEXT PRIMARY KEY, email TEXT, access_token TEXT);",
+        )
+        .unwrap();
+        let now: i64 = 1_700_000_000_000;
+        conn.execute(
+            "INSERT INTO session_v2 (id, project_id, parent_id, title, agent, model, cost, \
+             tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, \
+             time_created, time_updated, time_busy, time_idle, idle_outcome) \
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                "ses_root",
+                "proj",
+                Option::<String>::None,
+                "Main task",
+                Option::<String>::None,
+                r#"{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}"#,
+                0.25,
+                100,
+                20,
+                300,
+                4,
+                now,
+                now + 1000,
+                now + 10,
+                now + 900,
+                "succeeded"
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_v2 (id, project_id, parent_id, title, agent, model, cost, \
+             tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, \
+             time_created, time_updated, time_busy, time_idle, idle_outcome) \
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                "ses_child",
+                "proj",
+                "ses_root",
+                "Explore code",
+                "explore",
+                r#"{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}"#,
+                0.1,
+                50,
+                10,
+                60,
+                0,
+                now + 100,
+                now + 500,
+                now + 200,
+                Option::<i64>::None,
+                Option::<String>::None
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO account (id, email, access_token) VALUES ('a1','x@example.com','SEKRET_TOKEN')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) \
+             VALUES (?,?,?,?,?,?,?)",
+            params!["msg_1", "ses_root", "assistant", 1, now + 200, now + 200, "{}"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) \
+             VALUES (?,?,?,?,?,?,?)",
+            params!["msg_2", "ses_root", "assistant", 2, now + 300, now + 300, "{}"],
+        )
+        .unwrap();
+        let parts: Vec<(&str, &str, i64, &str, Option<&str>, i64, String)> = vec![
+            (
+                "msg_1",
+                "ses_root",
+                0,
+                "text",
+                None,
+                now + 210,
+                json!({"type": "text", "text": "hello"}).to_string(),
+            ),
+            (
+                "msg_1",
+                "ses_root",
+                1,
+                "reasoning",
+                None,
+                now + 220,
+                json!({"type": "reasoning", "text": "thinking"}).to_string(),
+            ),
+            (
+                "msg_1",
+                "ses_root",
+                2,
+                "tool",
+                Some("call_1"),
+                now + 230,
+                json!({
+                    "type": "tool",
+                    "name": "bash",
+                    "state": {
+                        "status": "completed",
+                        "input": {"command": "ls"},
+                        "content": [{"type": "text", "text": "a\nb"}],
+                    }
+                })
+                .to_string(),
+            ),
+            (
+                "msg_2",
+                "ses_root",
+                0,
+                "text",
+                None,
+                now + 310,
+                json!({"type": "text", "text": "done"}).to_string(),
+            ),
+        ];
+        for (message_id, session_id, ordinal, ptype, call_id, created, data) in parts {
+            conn.execute(
+                "INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, \
+                 time_created, time_updated, data) VALUES (?,?,?,?,?,?,?,?)",
+                params![
+                    message_id, session_id, ordinal, ptype, call_id, created, created, data
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    struct FakeLive {
+        snapshots: HashMap<String, Vec<Value>>,
+        live: bool,
+    }
+
+    impl FakeLive {
+        fn new(snapshots: HashMap<String, Vec<Value>>, live: bool) -> Self {
+            Self { snapshots, live }
+        }
+    }
+
+    impl LiveSource for FakeLive {
+        fn snapshot(&self, session_id: &str) -> Vec<Value> {
+            self.snapshots.get(session_id).cloned().unwrap_or_default()
+        }
+
+        fn is_live(&self, _session_id: &str) -> bool {
+            self.live
+        }
+    }
+
+    fn live_part(key: &str, seq: i64, text: &str) -> Value {
+        json!({
+            "seq": seq,
+            "key": key,
+            "ts": "2026-01-01T00:00:05.000Z",
+            "role": "assistant",
+            "kind": "text",
+            "text": text,
+            "summary": text.lines().next().unwrap_or(""),
+            "tool": null,
+            "status": null,
+            "done": false,
+            "live": true,
+        })
+    }
+
+    fn base_paths(dir: &Path) -> (PathBuf, PathBuf) {
+        (dir.join("state"), dir.join("logs"))
+    }
+
+    #[test]
+    fn build_activity_tree_and_security() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let (state, logs) = base_paths(dir.path());
+        let result = build_activity_inner(
+            "card-1",
+            Some("ses_root"),
+            "opencode",
+            &state,
+            &logs,
+            false,
+            None,
+            Some(&db),
+        );
+        assert_eq!(result["card_id"], "card-1");
+        assert_eq!(result["available"], true);
+        let nodes = result["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 2);
+        let root = &nodes[0];
+        let child = &nodes[1];
+        assert_eq!(root["id"], "ses_root");
+        assert_eq!(root["kind"], "main");
+        assert_eq!(root["state"], "completed");
+        assert_eq!(root["model"], "opencode-go/deepseek-v4.1-flash");
+        assert_eq!(root["tokens"]["input"], 100);
+        assert_eq!(root["tokens"]["output"], 20);
+        assert_eq!(root["tokens"]["cache_read"], 300);
+        assert_eq!(root["tokens"]["cache_write"], 4);
+        assert_eq!(root["cost_usd"], 0.25);
+        assert_eq!(root["has_transcript"], true);
+        assert!(root["started_at"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(child["id"], "ses_child");
+        assert_eq!(child["parent_id"], "ses_root");
+        assert_eq!(child["kind"], "subagent");
+        assert_eq!(child["state"], "idle");
+        assert!(!result.to_string().contains("SEKRET_TOKEN"));
+    }
+
+    #[test]
+    fn build_activity_active_marks_root_and_live_child_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let (state, logs) = base_paths(dir.path());
+        let result = build_activity_inner(
+            "card-1",
+            Some("ses_root"),
+            "opencode",
+            &state,
+            &logs,
+            true,
+            Some("card-1"),
+            Some(&db),
+        );
+        let nodes = result["nodes"].as_array().unwrap();
+        assert_eq!(nodes[0]["state"], "running");
+        assert!(nodes[0]["ended_at"].is_null());
+        assert_eq!(nodes[1]["state"], "running");
+        assert!(nodes[1]["ended_at"].is_null());
+    }
+
+    #[test]
+    fn build_activity_missing_provider_degrades_to_empty_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, logs) = base_paths(dir.path());
+        let result = build_activity_inner(
+            "card-2",
+            Some("ses_root"),
+            "opencode",
+            &state,
+            &logs,
+            false,
+            None,
+            Some(&dir.path().join("missing.db")),
+        );
+        assert_eq!(result["available"], false);
+        let nodes = result["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0]["id"], "ses_root");
+        assert_eq!(nodes[0]["has_transcript"], false);
+        assert_eq!(nodes[0]["available"], false);
+        assert_eq!(nodes[0]["state"], "unknown");
+    }
+
+    fn read_oc(
+        db: &Path,
+        node: &str,
+        active: bool,
+        after: i64,
+        limit: i64,
+        tail: bool,
+        updated_after: Option<i64>,
+        live: Option<&dyn LiveSource>,
+    ) -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, logs) = base_paths(dir.path());
+        read_transcript_inner(
+            "card-1",
+            node,
+            "opencode",
+            &state,
+            &logs,
+            active,
+            after,
+            limit,
+            None,
+            Some("ses_root"),
+            tail,
+            updated_after,
+            live,
+            Some(db),
+        )
+    }
+
+    #[test]
+    fn read_transcript_cursor_and_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let page = read_oc(&db, "ses_root", false, 0, 200, false, None, None);
+        assert_eq!(page["available"], true);
+        let kinds: Vec<&str> = page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, vec!["text", "reasoning", "tool", "text"]);
+        let entries = page["entries"].as_array().unwrap();
+        assert_eq!(entries[2]["tool"], "bash");
+        assert_eq!(entries[2]["status"], "completed");
+        assert!(entries[2]["text"].as_str().unwrap().contains("a\nb"));
+        assert_eq!(page["next_cursor"], 4);
+        assert_eq!(entries[3]["seq"], page["next_cursor"]);
+        assert_eq!(page["done"], true);
+        assert_eq!(entries[0]["key"], "msg_1:0");
+        assert_eq!(entries[1]["key"], "msg_1:1");
+
+        let tail = read_oc(&db, "ses_root", false, 2, 200, false, None, None);
+        let seqs: Vec<i64> = tail["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["seq"].as_i64().unwrap())
+            .collect();
+        assert_eq!(seqs, vec![3, 4]);
+
+        let empty = read_oc(&db, "ses_root", false, 4, 200, false, None, None);
+        assert!(empty["entries"].as_array().unwrap().is_empty());
+        assert_eq!(empty["next_cursor"], 4);
+
+        let one = read_oc(&db, "ses_root", false, 0, 1, false, None, None);
+        assert_eq!(one["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(one["done"], false);
+        assert_eq!(one["next_cursor"], 1);
+    }
+
+    #[test]
+    fn read_transcript_tail_returns_newest_entries_ascending() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let page = read_oc(&db, "ses_root", false, 0, 2, true, None, None);
+        let seqs: Vec<i64> = page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["seq"].as_i64().unwrap())
+            .collect();
+        assert_eq!(seqs, vec![3, 4]);
+        assert_eq!(page["next_cursor"], 4);
+        assert_eq!(page["done"], true);
+        assert!(page["next_updated_at"].is_i64());
+
+        let live = read_oc(&db, "ses_root", true, 0, 2, true, None, None);
+        assert_eq!(live["done"], false);
+    }
+
+    #[test]
+    fn read_transcript_rejects_bad_node_and_unknown_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let bad = read_oc(&db, "../etc/passwd", false, 0, 200, false, None, None);
+        assert_eq!(bad["available"], false);
+        let missing = read_oc(&db, "ses_missing", false, 0, 200, false, None, None);
+        assert_eq!(missing["available"], false);
+        assert!(missing["entries"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn transcript_done_reflects_child_liveness_and_active_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        // Fixture child has time_idle=NULL -> live during an active run.
+        let child_live = read_oc(&db, "ses_child", true, 0, 200, false, None, None);
+        assert_eq!(child_live["available"], true);
+        assert_eq!(child_live["done"], false);
+        // Root is forced live by the card's active run even after its last row.
+        let root_live = read_oc(&db, "ses_root", true, 1_000_000_000, 200, false, None, None);
+        assert_eq!(root_live["available"], true);
+        assert!(root_live["entries"].as_array().unwrap().is_empty());
+        assert_eq!(root_live["done"], false);
+        // Ended child with idle_outcome null and time_idle set is done.
+        let conn = Connection::open(&db).unwrap();
+        let now: i64 = 1_700_000_000_000;
+        conn.execute(
+            "UPDATE session_v2 SET time_busy = ?, time_idle = ? WHERE id = ?",
+            params![now + 200, now + 800, "ses_child"],
+        )
+        .unwrap();
+        drop(conn);
+        let child_done = read_oc(&db, "ses_child", true, 0, 200, false, None, None);
+        assert_eq!(child_done["available"], true);
+        assert_eq!(child_done["done"], true);
+    }
+
+    #[test]
+    fn in_place_part_update_is_returned_without_advancing_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let baseline = read_oc(&db, "ses_root", false, 0, 200, false, None, None);
+        let reasoning = baseline["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["kind"] == "reasoning")
+            .unwrap()
+            .clone();
+        assert_eq!(reasoning["text"], "thinking");
+        let baseline_cursor = baseline["next_cursor"].as_i64().unwrap();
+        let baseline_updated = baseline["next_updated_at"].as_i64().unwrap();
+        let new_updated: i64 = 1_700_000_000_000 + 220 + 1000;
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            "UPDATE session_part SET data = ?, time_updated = ? WHERE message_id = ? AND ordinal = ?",
+            params![
+                json!({"type": "reasoning", "text": "thinking much more"}).to_string(),
+                new_updated,
+                "msg_1",
+                1
+            ],
+        )
+        .unwrap();
+        drop(conn);
+        let updated = read_oc(
+            &db,
+            "ses_root",
+            false,
+            baseline_cursor,
+            200,
+            false,
+            Some(baseline_updated),
+            None,
+        );
+        assert_eq!(updated["available"], true);
+        let entries = updated["entries"].as_array().unwrap();
+        let found = entries
+            .iter()
+            .find(|entry| entry["seq"] == reasoning["seq"])
+            .unwrap();
+        assert_eq!(found["text"], "thinking much more");
+        assert_eq!(updated["next_cursor"], baseline_cursor);
+        assert!(updated["next_updated_at"].as_i64().unwrap() >= new_updated);
+        let legacy = read_oc(
+            &db,
+            "ses_root",
+            false,
+            baseline_cursor,
+            200,
+            false,
+            None,
+            None,
+        );
+        assert!(legacy["entries"].as_array().unwrap().is_empty());
+        assert_eq!(legacy["next_cursor"], baseline_cursor);
+        let tail = read_oc(&db, "ses_root", false, 0, 200, true, None, None);
+        assert!(tail["next_updated_at"].is_i64());
+    }
+
+    #[test]
+    fn live_merge_upserts_and_never_advances_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let baseline = read_oc(&db, "ses_root", false, 0, 200, false, None, None);
+        let mut snapshots = HashMap::new();
+        snapshots.insert(
+            "ses_root".to_string(),
+            vec![
+                live_part("msg_1:1", 5_000_000_000, "thinking much further"),
+                live_part("msg_2:0", 1_000_000_000_000, "done"),
+                live_part("live:extra", 1_000_000_000_001, "not yet stored"),
+            ],
+        );
+        let store = FakeLive::new(snapshots, true);
+        let page = read_oc(&db, "ses_root", false, 0, 200, false, None, Some(&store));
+        assert_eq!(page["live"], true);
+        assert_eq!(page["next_cursor"], baseline["next_cursor"]);
+        let entries = page["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 5);
+        let keys: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys.iter().filter(|key| **key == "msg_1:1").count(), 1);
+        assert_eq!(keys[0], "msg_1:0");
+        assert_eq!(keys[4], "live:extra");
+        let reasoning = entries
+            .iter()
+            .find(|entry| entry["key"] == "msg_1:1")
+            .unwrap();
+        assert_eq!(reasoning["text"], "thinking much further");
+        assert_eq!(reasoning["live"], true);
+        let seqs: Vec<i64> = entries
+            .iter()
+            .map(|entry| entry["seq"].as_i64().unwrap())
+            .collect();
+        let mut sorted = seqs.clone();
+        sorted.sort();
+        assert_eq!(seqs, sorted);
+    }
+
+    #[test]
+    fn live_text_is_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let huge = "x".repeat(MAX_ENTRY_TEXT + 500);
+        let mut snapshots = HashMap::new();
+        snapshots.insert(
+            "ses_root".to_string(),
+            vec![live_part("live:huge", 1_000_000_000_000, &huge)],
+        );
+        let store = FakeLive::new(snapshots, true);
+        let page = read_oc(&db, "ses_root", false, 0, 200, false, None, Some(&store));
+        let entry = page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["key"] == "live:huge")
+            .unwrap();
+        let text = entry["text"].as_str().unwrap();
+        assert_eq!(text.chars().count(), MAX_ENTRY_TEXT);
+        assert!(text.ends_with('…'));
+    }
+
+    #[test]
+    fn no_live_store_leaves_page_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let page = read_oc(&db, "ses_root", false, 0, 200, false, None, None);
+        assert_eq!(page["live"], false);
+        let keys: Vec<&str> = page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, vec!["msg_1:0", "msg_1:1", "msg_1:2", "msg_2:0"]);
+        assert!(
+            page["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|entry| entry["live"] == false)
+        );
+    }
+
+    #[test]
+    fn live_dedupe_claude_only() {
+        let canonical = |seq: i64, kind: &str, text: &str| json!({"seq": seq, "key": format!("claude:{seq}"), "kind": kind, "text": text, "live": false});
+        let merge = |entries: Vec<Value>, live: Value, agent: &str| {
+            let mut snapshots = HashMap::new();
+            snapshots.insert("ses_x".to_string(), vec![live]);
+            let store = FakeLive::new(snapshots, true);
+            merge_live(&entries, "ses_x", Some(agent), Some(&store))
+        };
+        let merged = merge(
+            vec![canonical(1, "text", "hello   world")],
+            live_part("claude:0", 1_000_000_000_000, "hello world"),
+            "claude",
+        );
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0]["live"], false);
+
+        let mut prefix_live = live_part("claude:0", 1_000_000_000_000, "I will list the files");
+        prefix_live["kind"] = json!("reasoning");
+        let merged = merge(
+            vec![canonical(1, "reasoning", "I will list")],
+            prefix_live,
+            "claude",
+        );
+        assert_eq!(merged.len(), 1);
+
+        let merged = merge(
+            vec![canonical(1, "text", "finished output")],
+            live_part("claude:0", 1_000_000_000_000, "brand new output"),
+            "claude",
+        );
+        let keys: Vec<&str> = merged
+            .iter()
+            .map(|entry| entry["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, vec!["claude:1", "claude:0"]);
+        assert_eq!(merged[1]["live"], true);
+
+        let mut tool_live = live_part("claude:0", 1_000_000_000_000, "tool output");
+        tool_live["kind"] = json!("tool");
+        let merged = merge(vec![canonical(1, "tool", "")], tool_live, "claude");
+        assert_eq!(merged.len(), 2);
+
+        let merged = merge(
+            vec![canonical(1, "text", "same text")],
+            live_part("m:0", 1_000_000_000_000, "same text"),
+            "opencode",
+        );
+        assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn claude_transcript_nodes_entries_and_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, logs) = base_paths(dir.path());
+        fs::create_dir_all(&logs).unwrap();
+        let main = logs.join("ses_claude.jsonl");
+        let main_lines = [
+            json!({
+                "type": "user",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "Do work"}]}
+            }),
+            json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:00:01Z",
+                "message": {
+                    "role": "assistant",
+                    "model": "claude-sonnet",
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                    "content": [
+                        {"type": "text", "text": "Working"},
+                        {"type": "tool_use", "name": "Read", "input": {"file_path": "a.py"}}
+                    ]
+                }
+            }),
+        ];
+        fs::write(
+            &main,
+            main_lines
+                .iter()
+                .map(|value| value.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        let sub = logs.join("agent-abc123.jsonl");
+        fs::write(
+            &sub,
+            json!({
+                "type": "user",
+                "timestamp": "2026-01-01T00:00:02Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "Explore repo"}]}
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        // The subagent file is discovered through the session's project root.
+        let project_dir = dir
+            .path()
+            .join("state/task-card-c/projects/proj/ses_claude/subagents");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::write(
+            project_dir.join("agent-abc123.jsonl"),
+            fs::read(&sub).unwrap(),
+        )
+        .unwrap();
+        let result = build_activity_inner(
+            "card-c",
+            Some("ses_claude"),
+            "claude",
+            &state,
+            &logs,
+            false,
+            Some("card-c"),
+            None,
+        );
+        assert_eq!(result["available"], true);
+        let ids: HashSet<String> = result["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["id"].as_str().unwrap().to_string())
+            .collect();
+        assert!(ids.contains("ses_claude"));
+        assert!(ids.contains("agent-abc123"));
+
+        let page = read_transcript_inner(
+            "card-c",
+            "ses_claude",
+            "claude",
+            &state,
+            &logs,
+            false,
+            0,
+            DEFAULT_LIMIT,
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(page["available"], true);
+        let entries = page["entries"].as_array().unwrap();
+        let kinds: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, vec!["text", "text", "tool"]);
+        assert_eq!(entries[2]["tool"], "Read");
+        let keys: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, vec!["claude:1000", "claude:2000", "claude:2001"]);
+    }
+
+    #[test]
+    fn claude_cursor_keeps_remaining_blocks_and_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, logs) = base_paths(dir.path());
+        fs::create_dir_all(&logs).unwrap();
+        let file = logs.join("ses_cursor.jsonl");
+        let text = [
+            json!({
+                "type": "user",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "Go"}]}
+            }),
+            json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:00:01Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "text", "text": "first"},
+                        {"type": "text", "text": "second"},
+                        {"type": "tool_use", "name": "Read", "input": {"file_path": "a.py"}}
+                    ]
+                }
+            }),
+        ]
+        .iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+            + "\n";
+        fs::write(&file, text).unwrap();
+        let page = read_transcript_inner(
+            "card-c",
+            "ses_cursor",
+            "claude",
+            &state,
+            &logs,
+            false,
+            2000,
+            DEFAULT_LIMIT,
+            None,
+            Some("ses_cursor"),
+            false,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(page["available"], true);
+        let texts: Vec<&str> = page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, vec!["second", "{\"file_path\": \"a.py\"}"]);
+        assert_eq!(page["entries"].as_array().unwrap()[1]["kind"], "tool");
+
+        let tail = read_transcript_inner(
+            "card-c",
+            "ses_cursor",
+            "claude",
+            &state,
+            &logs,
+            false,
+            0,
+            2,
+            None,
+            Some("ses_cursor"),
+            true,
+            None,
+            None,
+            None,
+        );
+        let seqs: Vec<i64> = tail["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["seq"].as_i64().unwrap())
+            .collect();
+        assert_eq!(seqs, vec![2001, 2002]);
+        assert_eq!(tail["next_cursor"], 2002);
+        assert_eq!(tail["done"], true);
+
+        let active = read_transcript_inner(
+            "card-c",
+            "ses_cursor",
+            "claude",
+            &state,
+            &logs,
+            true,
+            0,
+            2,
+            Some("card-c"),
+            Some("ses_cursor"),
+            true,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(active["done"], false);
+    }
+
+    fn run(run_id: &str, started_ts: f64, ended_ts: Option<f64>, interrupted: bool) -> Value {
+        let iso = |ts: f64| iso_value(&json_number(ts));
+        json!({
+            "run_id": run_id,
+            "status": "succeeded",
+            "started_ts": started_ts,
+            "ended_ts": ended_ts.map(json_number).unwrap_or(Value::Null),
+            "started_at": iso(started_ts),
+            "ended_at": ended_ts.map(iso).unwrap_or(Value::Null),
+            "interrupted": interrupted,
+            "stalled": false,
+        })
+    }
+
+    fn node(
+        node_id: &str,
+        parent_id: Option<&str>,
+        kind: &str,
+        started_at: Option<String>,
+        ended_at: Option<String>,
+        state: &str,
+    ) -> Value {
+        json!({
+            "id": node_id,
+            "parent_id": parent_id.map(|value| Value::String(value.to_string())).unwrap_or(Value::Null),
+            "name": node_id,
+            "kind": kind,
+            "state": state,
+            "model": Value::Null,
+            "started_at": started_at.map(Value::String).unwrap_or(Value::Null),
+            "ended_at": ended_at.map(Value::String).unwrap_or(Value::Null),
+            "tokens": {},
+            "cost_usd": Value::Null,
+            "has_transcript": true,
+            "available": true,
+        })
+    }
+
+    const BASE: f64 = 1_700_000_000.0;
+
+    fn iso_at(ts: f64) -> String {
+        iso_value(&json_number(ts)).as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn attributes_children_to_runs_with_containment_and_slack() {
+        let runs = vec![
+            run("run-2", BASE + 1000.0, Some(BASE + 2000.0), false),
+            run("run-1", BASE, Some(BASE + 900.0), false),
+        ];
+        let mut nodes = vec![
+            node(
+                "ses_root",
+                None,
+                "main",
+                Some(iso_at(BASE + 50.0)),
+                None,
+                "completed",
+            ),
+            node(
+                "child-1",
+                Some("ses_root"),
+                "subagent",
+                Some(iso_at(BASE + 100.0)),
+                None,
+                "completed",
+            ),
+            node(
+                "child-2",
+                Some("ses_root"),
+                "subagent",
+                Some(iso_at(BASE + 1500.0)),
+                None,
+                "completed",
+            ),
+        ];
+        attribute_runs(&mut nodes, &runs);
+        assert_eq!(nodes[0]["run_id"], Value::Null);
+        assert_eq!(nodes[1]["run_id"], "run-1");
+        assert_eq!(nodes[2]["run_id"], "run-2");
+
+        // Slack only applies outside every window.
+        let slack_runs = vec![run("run-1", BASE + 100.0, Some(BASE + 300.0), false)];
+        let mut slack_nodes = vec![
+            node(
+                "near",
+                Some("ses_root"),
+                "subagent",
+                Some(iso_at(BASE + 96.0)),
+                None,
+                "completed",
+            ),
+            node(
+                "too-early",
+                Some("ses_root"),
+                "subagent",
+                Some(iso_at(BASE + 94.0)),
+                None,
+                "completed",
+            ),
+        ];
+        attribute_runs(&mut slack_nodes, &slack_runs);
+        assert_eq!(slack_nodes[0]["run_id"], "run-1");
+        assert_eq!(slack_nodes[1]["run_id"], Value::Null);
+    }
+
+    #[test]
+    fn settling_cancels_or_idles_zombie_children() {
+        let now = unix_now();
+        let run_6_start = now - 5.8;
+        let run_5_end = run_6_start - 0.021;
+        let run_5 = run("run-5", run_6_start - 24.022, Some(run_5_end), true);
+        let run_6 = run("run-6", run_6_start, None, false);
+        let mut nodes = vec![
+            node(
+                "ses_root",
+                None,
+                "main",
+                Some(iso_at(run_6_start - 24.0)),
+                None,
+                "completed",
+            ),
+            node(
+                "zombie",
+                Some("ses_root"),
+                "subagent",
+                Some(iso_at(run_6_start - 20.0)),
+                None,
+                "running",
+            ),
+            node(
+                "live-child",
+                Some("ses_root"),
+                "subagent",
+                Some(iso_at(now - 2.0)),
+                None,
+                "running",
+            ),
+        ];
+        attribute_runs(&mut nodes, &[run_6, run_5]);
+        settle_nodes(
+            &mut nodes,
+            &[
+                run("run-6", run_6_start, None, false),
+                run("run-5", run_6_start - 24.022, Some(run_5_end), true),
+            ],
+        );
+        assert_eq!(nodes[1]["run_id"], "run-5");
+        assert_eq!(nodes[1]["state"], "cancelled");
+        assert_eq!(nodes[1]["ended_at"], iso_at(run_5_end));
+        assert_eq!(nodes[2]["run_id"], "run-6");
+        assert_eq!(nodes[2]["state"], "running");
+
+        // Idle fallback of an interrupted run becomes cancelled at run end.
+        let run_5_end = now - 60.0;
+        let interrupted = run("run-5", now - 200.0, Some(run_5_end), true);
+        let mut idle_nodes = vec![
+            node(
+                "ses_root",
+                None,
+                "main",
+                Some(iso_at(now - 200.0)),
+                None,
+                "completed",
+            ),
+            node(
+                "no-outcome",
+                Some("ses_root"),
+                "subagent",
+                Some(iso_at(now - 180.0)),
+                None,
+                "idle",
+            ),
+            node(
+                "finished",
+                Some("ses_root"),
+                "subagent",
+                Some(iso_at(now - 170.0)),
+                Some(iso_at(now - 150.0)),
+                "completed",
+            ),
+        ];
+        attribute_runs(&mut idle_nodes, std::slice::from_ref(&interrupted));
+        settle_nodes(&mut idle_nodes, &[interrupted]);
+        assert_eq!(idle_nodes[1]["state"], "cancelled");
+        assert_eq!(idle_nodes[1]["ended_at"], iso_at(run_5_end));
+        assert_eq!(idle_nodes[2]["state"], "completed");
+        assert_eq!(idle_nodes[2]["ended_at"], iso_at(now - 150.0));
+    }
+
+    #[test]
+    fn epoch_parser_variants() {
+        assert_eq!(
+            epoch_value(Some(&json!("2023-11-14T22:13:20Z"))),
+            Some(BASE)
+        );
+        assert_eq!(
+            epoch_value(Some(&json!("2023-11-15T00:13:20+02:00"))),
+            Some(BASE)
+        );
+        assert_eq!(epoch_value(Some(&json!("2023-11-14T22:13:20"))), Some(BASE));
+        assert_eq!(
+            epoch_value(Some(&json!((BASE * 1000.0) as i64))),
+            Some(BASE)
+        );
+        assert_eq!(epoch_value(Some(&json!("nope"))), None);
+        assert_eq!(epoch_value(Some(&Value::Null)), None);
+    }
+
+    #[test]
+    fn malformed_timestamps_and_stalled_runs_are_tolerated() {
+        let runs = vec![
+            json!({"run_id": "bad-run", "started_ts": "not-a-number", "ended_ts": null}),
+            run("run-1", BASE, Some(BASE + 1000.0), false),
+        ];
+        let mut nodes = vec![
+            node("ses_root", None, "main", None, None, "completed"),
+            node(
+                "garbage",
+                Some("ses_root"),
+                "subagent",
+                Some("not-a-date".into()),
+                None,
+                "completed",
+            ),
+            node(
+                "valid",
+                Some("ses_root"),
+                "subagent",
+                Some(iso_at(BASE + 10.0)),
+                None,
+                "completed",
+            ),
+        ];
+        attribute_runs(&mut nodes, &runs);
+        assert_eq!(nodes[1]["run_id"], Value::Null);
+        assert_eq!(nodes[2]["run_id"], "run-1");
+
+        let now = unix_now();
+        let started = now - (DEFAULT_RUN_TIMEOUT + STALE_GRACE_SECONDS + 60.0);
+        let stalled_run = json!({
+            "run_id": "run-old",
+            "status": "active",
+            "started_ts": started,
+            "ended_ts": null,
+            "started_at": iso_value(&json_number(started)),
+            "ended_at": null,
+            "interrupted": false,
+            "stalled": false,
+        });
+        assert!(run_stalled(&stalled_run, None));
+        let mut stalled_nodes = vec![node(
+            "stuck-child",
+            Some("ses_root"),
+            "subagent",
+            Some(iso_at(started + 5.0)),
+            None,
+            "running",
+        )];
+        attribute_runs(&mut stalled_nodes, std::slice::from_ref(&stalled_run));
+        settle_nodes(&mut stalled_nodes, std::slice::from_ref(&stalled_run));
+        assert_eq!(stalled_nodes[0]["run_id"], "run-old");
+        assert_eq!(stalled_nodes[0]["state"], "idle");
+        assert_eq!(stalled_nodes[0]["ended_at"], iso_at(started + 5.0));
+    }
+
+    #[test]
+    fn run_summary_fields_pass_through_untouched() {
+        let runs = vec![json!({
+            "run_id": "run-1",
+            "status": "DONE",
+            "started_ts": BASE,
+            "ended_ts": BASE + 60.0,
+            "label": "Implement approved plan",
+            "kind": "implement",
+            "index": 2,
+            "total": 5,
+            "summary": "Shipped the change.",
+        })];
+        let mut nodes = vec![node(
+            "ses_root",
+            None,
+            "main",
+            Some(iso_at(BASE)),
+            None,
+            "completed",
+        )];
+        attribute_runs(&mut nodes, &runs);
+        settle_nodes(&mut nodes, &runs);
+        assert_eq!(runs[0]["label"], "Implement approved plan");
+        assert_eq!(runs[0]["kind"], "implement");
+        assert_eq!(runs[0]["index"], 2);
+        assert_eq!(runs[0]["total"], 5);
+        assert_eq!(runs[0]["summary"], "Shipped the change.");
+    }
+
+    #[test]
+    fn safe_node_id_and_clip_helpers() {
+        assert_eq!(safe_node_id(Some(" ../etc/passwd ")), None);
+        assert_eq!(
+            safe_node_id(Some("ses_root-1.0")),
+            Some("ses_root-1.0".to_string())
+        );
+        assert_eq!(safe_node_id(Some("   ")), None);
+        assert_eq!(clip_str("hello", 5), "hello");
+        assert_eq!(clip_str("hello!", 5), "hell…");
+        assert_eq!(first_line("\n  a b  \nc", 240), "a b");
+        // Silence unused import warning in builds where a test mutex is not used.
+        let _guard: Mutex<()> = Mutex::new(());
+    }
+}
