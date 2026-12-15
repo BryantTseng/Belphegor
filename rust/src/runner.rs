@@ -40,7 +40,7 @@ const SESSION_COLOR: &str = "9e9e9e";
 const MODEL_LABEL_COLOR: &str = "00acc1";
 const INTERIM_NUDGE: &str = "Your previous message was an interim update and was **not** posted: it ended without a final report. Finish any work still in flight, run the read-only reviewer on the combined diff and the verification receipt, wait for its verdict, then post the final report ending with exactly one `STATUS:` line. Do not send a progress note or a promise.";
 const INTERIM_WARNING: &str = "⚠️ The agent ended its turn before a final report.";
-const REPLY_CONTRACT_RECAP: &str = "Reply contract recap: end with `STATUS: DONE` or `STATUS: NEEDS_INPUT`; a `QUESTIONS:` block goes before the status line; keep `CHECKLIST:` item text byte-identical; `ACCESS_REQUEST: <items>` on its own line, reason on the next; in the plan turn, `BRANCH: <kebab-slug>` on its own line names the card's branch.";
+const REPLY_CONTRACT_RECAP: &str = "Reply contract recap: end with `STATUS: DONE` or `STATUS: NEEDS_INPUT`; a `QUESTIONS:` block goes before the status line; keep `CHECKLIST:` item text byte-identical; `ACCESS_REQUEST: <items>` on its own line, reason on the next; in the plan turn, `BRANCH: <kebab-slug>` on its own line names the card's branch, and an optional `TITLE: <card-title>` on its own line proposes a new card title (applied only after plan approval).";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct InterruptResult {
@@ -871,6 +871,9 @@ struct TurnState {
     checklist_unreadable: bool,
     cancel_reason: String,
     branch_notice: String,
+    proposed_title: Option<String>,
+    effective_title: Option<String>,
+    title_notice: String,
     dirty_worktree: bool,
     plan_heads_changed: bool,
     plan_head_before: std::collections::HashMap<String, String>,
@@ -904,6 +907,9 @@ impl Default for TurnState {
             checklist_unreadable: false,
             cancel_reason: String::new(),
             branch_notice: String::new(),
+            proposed_title: None,
+            effective_title: None,
+            title_notice: String::new(),
             dirty_worktree: false,
             plan_heads_changed: false,
             plan_head_before: std::collections::HashMap::new(),
@@ -1705,6 +1711,9 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
     if !attach_footer.is_empty() {
         board_reply.push_str(&attach_footer);
     }
+    if !state.title_notice.is_empty() {
+        board_reply.push_str(&format!("\n\n{}", state.title_notice));
+    }
     if !state.branch_notice.is_empty() {
         board_reply.push_str(&format!("\n\n{}", state.branch_notice));
     }
@@ -1770,18 +1779,22 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
     }
 
     let _ = rt.board.move_to(&params.task, "need action");
+    let mut effective_task = params.task.clone();
+    if let Some(title) = state.effective_title.clone() {
+        effective_task.title = title;
+    }
     let agent = &rt.config.agent;
     if decision.column == routing::COLUMN_PENDING {
         notifications::notify(
             &rt.env,
-            &params.task,
+            &effective_task,
             &format!("✅ {agent} ready in Need Action"),
             &notif_summary,
         );
     } else if status == "DONE" && !open_items.is_empty() {
         notifications::notify(
             &rt.env,
-            &params.task,
+            &effective_task,
             &format!(
                 "⏸️ {agent} reported DONE with {} open checklist item(s)",
                 open_items.len()
@@ -1791,28 +1804,28 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
     } else if !requested.is_empty() {
         notifications::notify(
             &rt.env,
-            &params.task,
+            &effective_task,
             &format!("🔐 {agent} needs access: {}", requested.join(", ")),
             &notif_summary,
         );
     } else if board_reply.starts_with("⚠️") {
         notifications::notify(
             &rt.env,
-            &params.task,
+            &effective_task,
             &format!("⚠️ {agent} run failed"),
             &notif_summary,
         );
     } else if finish_gate_blocked {
         notifications::notify(
             &rt.env,
-            &params.task,
+            &effective_task,
             &format!("⏳ {agent} reported DONE with work still unpushed"),
             &notif_summary,
         );
     } else {
         notifications::notify(
             &rt.env,
-            &params.task,
+            &effective_task,
             &format!("❓ {agent} needs your input"),
             &notif_summary,
         );
@@ -1866,7 +1879,25 @@ fn save_report_for(
         "comment_id".into(),
         serde_json::json!(params.placeholder_id),
     );
-    payload.insert("title".into(), serde_json::json!(params.task.title));
+    let effective_title = state
+        .effective_title
+        .as_deref()
+        .unwrap_or(&params.task.title);
+    payload.insert("title".into(), serde_json::json!(effective_title));
+    if phase == "plan" {
+        let reports_dir = rt.config.state_root.join("reports");
+        let proposed = state.proposed_title.clone().or_else(|| {
+            crate::report_store::load_report(&reports_dir, &params.task_id, "").and_then(|report| {
+                report
+                    .get("proposed_title")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            })
+        });
+        if let Some(proposed) = proposed.filter(|value| !value.trim().is_empty()) {
+            payload.insert("proposed_title".into(), serde_json::json!(proposed));
+        }
+    }
     payload.insert("status".into(), serde_json::json!(status));
     payload.insert("mode".into(), serde_json::json!("plan-first"));
     payload.insert("phase".into(), serde_json::json!(phase));
@@ -2001,6 +2032,43 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
     };
     if let Err(err) = rt.board.move_to(&params.task, active_bucket) {
         tracing::warn!(task = params.task_id, %err, "early active move failed");
+    }
+
+    if params.plan_approved {
+        let reports_dir = rt.config.state_root.join("reports");
+        let proposed = crate::report_store::load_report(&reports_dir, &params.task_id, "")
+            .and_then(|report| {
+                report
+                    .get("proposed_title")
+                    .and_then(|value| value.as_str())
+                    .map(|value| value.trim().to_string())
+            })
+            .filter(|value| !value.is_empty() && value.chars().count() <= 120);
+        if let Some(proposed) = proposed {
+            match rt
+                .board
+                .rename_card_title(&params.task_id, &params.task.title, &proposed)
+            {
+                Ok(true) => {
+                    tracing::info!(
+                        task = params.task_id,
+                        title = proposed.as_str(),
+                        "card title renamed after plan approval"
+                    );
+                    state.effective_title = Some(proposed.clone());
+                    state.title_notice = format!("🏷️ Card renamed to `{proposed}`.");
+                }
+                Ok(false) => {
+                    tracing::info!(
+                        task = params.task_id,
+                        "card title not renamed (already set or changed manually)"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(task = params.task_id, %err, "renaming card title failed");
+                }
+            }
+        }
     }
 
     let row = task_row(&params.task);
@@ -2245,6 +2313,14 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
             .to_string();
     }
 
+    if params.plan_only && !state.provider_error && !state.timed_out && !rt.force() {
+        let (stripped, title) = agent_output::extract_title_directive(&state.reply);
+        state.reply = stripped;
+        if title.is_some() {
+            state.proposed_title = title;
+        }
+    }
+
     if let Some(cwd) = state.cwd.clone()
         && !state.provider_error
         && !state.timed_out
@@ -2279,7 +2355,11 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
                 let repo_ctx = state.repo_ctx.clone().unwrap();
                 let branch = live_branch(&cwd, &repo_ctx);
                 if task_model::is_placeholder_branch(Some(&branch), &params.task.id) {
-                    slug = Some(slug_title(&params.task.title));
+                    let title = state
+                        .effective_title
+                        .as_deref()
+                        .unwrap_or(&params.task.title);
+                    slug = Some(slug_title(title));
                 }
             }
             if let Some(slug_value) = slug {

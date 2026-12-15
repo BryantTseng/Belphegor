@@ -1,6 +1,6 @@
 //! Claude Code (`claude`) host agent provider, mirroring `providers/claude.py`
 //! (task streaming, live transcript deltas, command construction, tool-call
-//! extraction). Audits/usage/skills extraction are intentionally out of scope.
+//! extraction). Audits/usage extraction are intentionally out of scope.
 
 #![allow(clippy::too_many_arguments)]
 
@@ -1611,15 +1611,6 @@ impl ClaudeAgent {
                 String::new()
             },
         }
-    }
-
-    pub fn extract_skills_used(
-        &self,
-        _session_id: &str,
-        _log_dir: &Path,
-        _task_id: Option<&str>,
-    ) -> Vec<String> {
-        Vec::new()
     }
 }
 
