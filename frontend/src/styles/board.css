@@ -2854,6 +2854,8 @@ body[data-page="kanban"] #version-pill {
 .kb-graph-edge {
   stroke: var(--border);
   stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
 }
 .kb-graph-edge-active {
   stroke: var(--accent);
