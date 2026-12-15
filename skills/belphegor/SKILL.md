@@ -77,11 +77,11 @@ curl -sf "$BASE/api/kanban/boards"
 # {"boards":[{"id":"...","name":"General","url":"...","columns":[...],"card_count":N}]}
 
 # Resolve IDs dynamically, then read the board snapshot
-BOARD_ID=$(curl -sf "$BASE/api/kanban/boards" | python3 -c 'import json,sys; print(next(b["id"] for b in json.load(sys.stdin)["boards"] if b["name"].lower()=="general"))')
+BOARD_ID=$(curl -sf "$BASE/api/kanban/boards" | jq -r 'first(.boards[] | select(.name | ascii_downcase == "general") | .id) // empty')
 curl -sf "$BASE/api/kanban/board?board_id=$BOARD_ID"
 # snapshot: id, name, columns[], labels[], cards[], trigger_label, build_id
-LIST_ID=$(curl -sf "$BASE/api/kanban/board?board_id=$BOARD_ID" | python3 -c 'import json,sys; print(next(c["id"] for c in json.load(sys.stdin)["columns"] if c["name"].lower()=="to-do"))')
-TRIGGER_LABEL=$(curl -sf "$BASE/api/kanban/board?board_id=$BOARD_ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["trigger_label"])')
+LIST_ID=$(curl -sf "$BASE/api/kanban/board?board_id=$BOARD_ID" | jq -r 'first(.columns[] | select(.name | ascii_downcase == "to-do") | .id) // empty')
+TRIGGER_LABEL=$(curl -sf "$BASE/api/kanban/board?board_id=$BOARD_ID" | jq -r '.trigger_label')
 
 # Card detail (card, runs, workspace; includes description, labels, comments)
 curl -sf "$BASE/api/kanban/card?card_id=$CARD_ID"
@@ -173,7 +173,7 @@ The bridge stores the board in a local SQLite database and the HTTP API resolves
 - **Live Checklists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands, and `Agent`/`Task`/`TodoWrite` calls automatically stream live into a native `Subagents & Tasks` checklist on the card and check off when finished; on `opencode`/`claude`, subagent items appear as `[subagent] <role> · <description>` (role = agent type, e.g. `general` / `explore` / `reviewer`).
 - **Two-Way Card Attachments:** Card attachments are copied into `<task-dir>/.kanban-attachments/` (git-excluded) before each run so agents can inspect images/PDFs/files; agents can emit `ATTACH: <path>` to upload generated images/files directly onto the card.
 - **Host audit logs:** `~/.local/share/belphegor/logs/<conversation-id>.jsonl`
-- **Service commands** (the Rust daemon `belphegord` always runs on this machine; `install.sh` installs it to `~/.local/bin/belphegord`; the Python production tree is removed and the archived oracle under `archive/python-oracle/` does not serve):
+- **Service commands** (the Rust daemon `belphegord` always runs on this machine; `install.sh` installs it to `~/.local/bin/belphegord`; the Python production tree and archived oracle are removed):
   ```bash
   lsof -iTCP:8787 -sTCP:LISTEN
   curl -sf http://127.0.0.1:8787/health

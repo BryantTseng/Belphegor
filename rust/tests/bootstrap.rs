@@ -1,6 +1,6 @@
-//! Port of the former `tests/test_config_bootstrap.py` (archived under
-//! `archive/python-oracle/`), plus a small parity driver that the archived
-//! `bootstrap_parity.py` runs in an isolated subprocess.
+//! Port of the former Python `tests/test_config_bootstrap.py`, plus a small
+//! parity driver that the retired `bootstrap_parity.py` parity tool ran in an
+//! isolated subprocess.
 
 use std::collections::HashMap;
 use std::fs;
@@ -352,8 +352,9 @@ fn default_template_path_is_repo_example() {
     assert!(template.ends_with("config.example.toml"));
 }
 
-/// Parity driver: invoked by the archived `bootstrap_parity.py` with isolated
-/// process env. Normal test runs (without `BELPHEGOR_BOOTSTRAP_DRIVER`) no-op.
+/// Parity driver: invoked by the former `bootstrap_parity.py` parity tool with
+/// isolated process env. Normal test runs (without `BELPHEGOR_BOOTSTRAP_DRIVER`)
+/// no-op.
 #[test]
 fn bootstrap_parity_driver() {
     let Ok(action) = std::env::var("BELPHEGOR_BOOTSTRAP_DRIVER") else {

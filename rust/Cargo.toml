@@ -16,7 +16,7 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 # SSE body streaming for the live transcript route (already an axum dependency).
 futures-util = "0.3"
-# build_id parity with belphegor/build_info.py (sha256 of the board bundle).
+# board bundle sha256 for build_id (computed in main.rs over console/static assets).
 sha2 = "0.10"
 
 [dev-dependencies]

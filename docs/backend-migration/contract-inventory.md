@@ -453,8 +453,7 @@ Agents now operate the board through the bridge's HTTP API (`/api/kanban/*`),
 documented in `skills/belphegor/SKILL.md`. The historical CLI opened the SQLite
 board directly (no bridge required) and enforced guardrails in code: it refused
 `access:*`/`session:*` label edits and `approve`/`deny` comments, preserved the
-session footer, and never attached the trigger label without `--trigger`
-(`archive/python-oracle/tests/test_board_cli.py` retains its archived tests).
+session footer, and never attached the trigger label without `--trigger`.
 
 The table below is kept as historical reference only:
 

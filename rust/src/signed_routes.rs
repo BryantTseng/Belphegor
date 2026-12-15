@@ -1725,7 +1725,7 @@ mod tests {
     }
 
     #[test]
-    fn page_shell_is_byte_identical_to_python_oracle() {
+    fn page_shell_matches_frozen_contract() {
         use sha2::{Digest, Sha256};
         let css = access_page_css();
         let css_hash = format!("{:x}", Sha256::digest(css.as_bytes()));
