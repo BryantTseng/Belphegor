@@ -161,6 +161,11 @@ export function kindLabel(kind?: string | null): string {
   return KIND_LABELS[normalizeKind(kind)] ?? "Run";
 }
 
+/** Role badge for an activity node: `role`, then `kind`, then `agent`. */
+export function nodeRoleLabel(node: Pick<ActivityNode, "kind" | "role">): string {
+  return clean(node.role) || clean(node.kind) || "agent";
+}
+
 /** Compact marker used to prefix a label that does not already name the kind. */
 function kindMarker(kind?: string | null): string {
   const label = kindLabel(kind);
