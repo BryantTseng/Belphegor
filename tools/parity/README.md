@@ -703,3 +703,25 @@ mainrepo prune). The two active-run refusals (single conflict and delete-all
 with sorted active ids) are Python-only checks: the Rust binary's active map is
 empty until the runner slice wires jobs, so they are not sent to it.
 `maintenance parity: 33/33 checks OK`.
+
+## Signed reports parity (Phase 4a)
+`tools/parity/signed_reports_parity.py` proves the signed-link pages and report
+APIs behave identically on Python and `belphegord`: `/access`, `/proceed`,
+`/setup`, `/report` (GET/POST) and `/api/kanban/report` / `/api/kanban/access`
+(GET/POST). It seeds one fixed fixture (cloned SQLite DB per side, shared
+reports dir with rich markdown/questions/attachments/PR sidecar/access-request
+comments, fixed WEBHOOK_SECRET and approval base, seeded repo/workdir/custom
+repo paths, session and intake cards) and compares status, the
+`Content-Type`/`Content-Length`/`Cache-Control` header subset, and raw body
+bytes/JSON key order; every POST also diffs normalized SQLite rows (cards,
+comments, labels, card_labels, attachments) with generated ids/timestamps
+masked. `--python-only` starts no Rust side and pins every Python status/body
+shape plus mask idempotence (`signed reports parity: 66/66 cases OK
+(python-only)`). Default mode adds Python-generated link acceptance/tamper
+checks against Rust, verifies Rust's `/api/kanban/report` URL with Python's
+`report.verify_report_sig`, and runs `cargo test --test signed_crypto` when
+`rust/tests/signed_crypto.rs` exists (checking the embedded Python vectors;
+skips cleanly if the file is absent). Default comparison prints
+`signed reports parity: 68/68 cases OK`; `--python-only` prints
+`signed reports parity: 66/66 cases OK (python-only)`. Exit 0 clean, 1 diff,
+2 setup failure.

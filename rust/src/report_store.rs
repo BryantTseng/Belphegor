@@ -9,7 +9,12 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 /// HMAC-SHA256 as lowercase hex (stdlib-free; `sha2` is already a dependency).
-pub(crate) fn hmac_sha256_hex(secret: &str, message: &str) -> String {
+pub fn hmac_sha256_hex(secret: &str, message: &str) -> String {
+    hmac_sha256_hex_bytes(secret, message.as_bytes())
+}
+
+/// Byte-exact HMAC-SHA256 as lowercase hex (matches Python `hmac.new`).
+pub(crate) fn hmac_sha256_hex_bytes(secret: &str, message: &[u8]) -> String {
     let mut key = secret.as_bytes().to_vec();
     if key.len() > 64 {
         key = Sha256::digest(&key).to_vec();
@@ -21,7 +26,7 @@ pub(crate) fn hmac_sha256_hex(secret: &str, message: &str) -> String {
         inner.push(byte ^ 0x36);
         outer.push(byte ^ 0x5c);
     }
-    inner.extend_from_slice(message.as_bytes());
+    inner.extend_from_slice(message);
     let inner_hash = Sha256::digest(&inner);
     outer.extend_from_slice(&inner_hash);
     let digest = Sha256::digest(&outer);
@@ -47,7 +52,7 @@ pub fn verify_report_sig(secret: &str, task_id: &str, comment_id: &str, sig: &st
     )
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     let mut diff = a.len() ^ b.len();
     for idx in 0..a.len().max(b.len()) {
         let left = a.get(idx).copied().unwrap_or(0);
@@ -120,8 +125,10 @@ pub fn save_report(reports_dir: &Path, report: &Value) -> io::Result<PathBuf> {
     if needs_saved_at {
         payload.insert("saved_at".into(), Value::String(now_iso()));
     }
-    let rendered = serde_json::to_string_pretty(&Value::Object(payload))
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let rendered = escape_non_ascii(
+        &serde_json::to_string_pretty(&Value::Object(payload))
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?,
+    );
 
     let path = reports_dir.join(format!("{task_id}_{comment_id}.json"));
     fs::write(&path, &rendered)?;
@@ -130,6 +137,24 @@ pub fn save_report(reports_dir: &Path, report: &Value) -> io::Result<PathBuf> {
         &rendered,
     )?;
     Ok(path)
+}
+
+/// Python `json.dumps(..., indent=2)` defaults to `ensure_ascii=True`.
+fn escape_non_ascii(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        let code = ch as u32;
+        if code < 0x80 {
+            out.push(ch);
+        } else if code <= 0xFFFF {
+            out.push_str(&format!("\\u{code:04x}"));
+        } else {
+            let rest = code - 0x10000;
+            out.push_str(&format!("\\u{:04x}", 0xD800 + (rest >> 10)));
+            out.push_str(&format!("\\u{:04x}", 0xDC00 + (rest & 0x3FF)));
+        }
+    }
+    out
 }
 
 fn value_to_string(value: &Value) -> String {
@@ -184,4 +209,67 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
         year += 1;
     }
     (year, month, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hmac_matches_python_vectors_including_long_keys_and_utf8() {
+        assert_eq!(
+            hmac_sha256_hex(&"k".repeat(65), "hello"),
+            "edbbe32a95786f734ec02887a09a8814b83f71be6ed8ff8d5c6049bdc2d035cc"
+        );
+        assert_eq!(
+            sign_report("s3cr3t", "t 1/ü", "c-2"),
+            "3a0fb48a14cbe176b8f1375b033a7161"
+        );
+        assert_eq!(
+            sign_report("k".repeat(65).as_str(), "t1", "c1"),
+            "61bb46934d9116590358420cb8daebb3"
+        );
+    }
+
+    #[test]
+    fn save_report_matches_python_indent_and_ascii_escaping() {
+        let dir = std::env::temp_dir().join(format!(
+            "belphegor-report-store-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let report = serde_json::json!({
+            "task_id": "t1",
+            "comment_id": "c1",
+            "title": "é😀",
+            "saved_at": "2026-01-01T00:00:00+00:00",
+        });
+        let path = save_report(&dir, &report).unwrap();
+        let expected = "{\n  \"task_id\": \"t1\",\n  \"comment_id\": \"c1\",\n  \"title\": \"\\u00e9\\ud83d\\ude00\",\n  \"saved_at\": \"2026-01-01T00:00:00+00:00\"\n}";
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        assert_eq!(
+            fs::read_to_string(dir.join("t1_latest.json")).unwrap(),
+            expected
+        );
+        assert_eq!(load_report(&dir, "t1", "c1").unwrap()["title"], "é😀");
+        assert!(load_report(&dir, "t1", "missing").is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_signature_verification_is_constant_time_exact() {
+        assert!(verify_report_sig(
+            "s3cr3t",
+            "t1",
+            "c1",
+            &sign_report("s3cr3t", "t1", "c1")
+        ));
+        assert!(!verify_report_sig("s3cr3t", "t1", "c1", "deadbeef"));
+        assert!(!verify_report_sig(
+            "s3cr3t",
+            "t1",
+            "c1",
+            &sign_report("other", "t1", "c1")
+        ));
+    }
 }
