@@ -281,6 +281,8 @@ export interface NewCardInput {
   description?: string;
   /** Board labels to attach at creation; omitted or empty means none. */
   labels?: Array<{ title: string; color?: string | null }>;
+  /** Existing cards that block the new one; omitted or empty means none. */
+  blocker_ids?: string[];
 }
 
 // Run report / Q&A contract ------------------------------------------------

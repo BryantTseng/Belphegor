@@ -248,12 +248,19 @@ or runtime. Parity scripts cited below are archived reference paths only.
   re-read detail card (the `GET /api/kanban/card` shape, `active`/`last_run_status` `null`), so
   labels are already visible. `board_id`/`list_id`/`title` are stripped and required, `labels` must
   be a list or `null`, `description` is stored verbatim (`str(... or "")`, no strip) and a title is
-  capped nowhere. One `BEGIN IMMEDIATE` writes the `cards` row (19-digit id, `…Z` seconds
-  timestamps, `MAX(position)+1` in the list or `65536` for an empty one) plus one `card_labels` row
-  per label, reusing a board label that matches case-insensitively or creating it at
-  `MAX(position)+65536` with `4f7cff` as the default color. An unknown list and a list on another
-  board are the one `400 {"error": "list does not belong to the requested board"}`. Same `403`/`404`
-  gates and `0600` handoff as the other writes.
+  capped nowhere. Optional `blocker_ids` (absent/null/`[]` none) is a list of non-empty strings,
+  stripped and deduplicated in order; any non-list, non-string or blank entry is the one
+  `400 {"error": "blocker_ids must be a list of non-empty strings"}`. One `BEGIN IMMEDIATE` writes
+  the `cards` row (19-digit id, `…Z` seconds timestamps, `MAX(position)+1` in the list or `65536`
+  for an empty one) plus one `card_labels` row per label, reusing a board label that matches
+  case-insensitively or creating it at `MAX(position)+65536` with `4f7cff` as the default color,
+  then validates each blocker like `/api/kanban/links` (unknown/invalid id → `404 {"error":
+  "unknown card"}`, blocker on another board → `409 {"error": "cross board"}`) and inserts the
+  `card_links` rows in that same transaction, so any failure rolls back the card, labels and links.
+  The response card carries the resulting `blocked_by` links. An unknown list and a list on
+  another board are the one `400 {"error": "list does not belong to the requested board"}`. Same
+  `403`/`404` gates and `0600` handoff as the other writes; the trigger enqueue happens only after
+  the commit succeeds.
 - `POST /api/kanban/labels` → the four label actions (`server.py:1181-1216`, `kanban.py:696-726` +
   `807-836`, `sqlite.py:1246-1291` + `1324-1336` + `1338-1399`). `action` is
   `str(... or "add").strip().lower()`, so it defaults to `add` when absent or falsy (`null`, `false`,

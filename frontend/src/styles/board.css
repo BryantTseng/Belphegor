@@ -1296,8 +1296,12 @@ body[data-page="kanban"] #version-pill {
   font-size: 0.78rem;
   color: var(--muted);
   line-height: 1.4;
-  white-space: pre-wrap;
   word-break: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  white-space: normal;
 }
 .kb-drag-handle {
   cursor: grab;

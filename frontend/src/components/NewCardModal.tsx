@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
-import type { BoardColumn, CardLabel } from "../types";
+import type { BoardColumn, Card, CardLabel } from "../types";
 import { useEscape } from "../hooks";
 import { collectClipboardFiles, insertMarkdownAt, isFileDrag, labelStyle } from "../utils";
 import { isImmutableLabel, pickableLabels, selectedLabelPayload } from "../labels";
@@ -25,6 +25,8 @@ function revokePreviews(files: readonly QueuedFile[]): void {
 interface Props {
   open: boolean;
   columns: BoardColumn[];
+  /** Existing board cards selectable as blockers for the new card. */
+  cards: Card[];
   initialListId?: string;
   /** Board labels available to attach; synthetic/audit labels are filtered here. */
   labels: CardLabel[];
@@ -38,6 +40,7 @@ interface Props {
     description: string;
     listId: string;
     labels: SelectedLabelPayload[];
+    blockerIds: string[];
     /** Images/files queued in the modal; uploaded after the card exists. */
     files: File[];
   }) => void;
@@ -53,6 +56,7 @@ interface Props {
 export function NewCardModal({
   open,
   columns,
+  cards,
   initialListId,
   labels,
   triggerLabel,
@@ -67,6 +71,7 @@ export function NewCardModal({
   const [description, setDescription] = useState("");
   const [listId, setListId] = useState(initialListId ?? columns[0]?.id ?? "");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [blockerIds, setBlockerIds] = useState<string[]>([]);
   const [newLabel, setNewLabel] = useState("");
   const [editingLabel, setEditingLabel] = useState<CardLabel | null>(null);
   const [touched, setTouched] = useState(false);
@@ -103,6 +108,7 @@ export function NewCardModal({
     revokePreviews(filesRef.current);
     setFiles((previous) => (previous.length > 0 ? [] : previous));
     setDragging(false);
+    setBlockerIds([]);
     if (!open) return;
     setTitle("");
     setDescription("");
@@ -164,6 +170,16 @@ export function NewCardModal({
   const triggerSelected =
     !!triggerLabel &&
     options.some((label) => label.title === triggerLabel && selected.has(label.id));
+  const blockerSet = new Set(blockerIds);
+  const selectedBlockers = blockerIds
+    .map((id) => cards.find((card) => card.id === id))
+    .filter((card): card is Card => card !== undefined);
+  const blockerOptions = [
+    { id: "", label: "Add a blocker…" },
+    ...cards
+      .filter((card) => !blockerSet.has(card.id))
+      .map((card) => ({ id: card.id, label: card.title, title: card.list_name })),
+  ];
 
   const toggle = (id: string) => {
     setSelected((previous) => {
@@ -197,6 +213,7 @@ export function NewCardModal({
               description: description.trim(),
               listId,
               labels: chosen,
+              blockerIds,
               files: files.map((entry) => entry.file),
             });
           }}
@@ -345,6 +362,48 @@ export function NewCardModal({
               ) : null}
             </fieldset>
           ) : null}
+
+          <div className="kb-field">
+            <span>Blocked by</span>
+            {selectedBlockers.length > 0 ? (
+              <ul className="kb-deps-list" aria-label="Selected blockers">
+                {selectedBlockers.map((card) => (
+                  <li key={card.id} className={`kb-dep${card.done ? " kb-dep-done" : ""}`}>
+                    <span className="kb-dep-title" title={card.title}>
+                      {card.title}
+                    </span>
+                    <span className="kb-dep-list">{card.list_name}</span>
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-ghost kb-btn-sm"
+                      aria-label={`Remove blocker ${card.title}`}
+                      title="Remove this blocker"
+                      disabled={pending}
+                      onClick={() =>
+                        setBlockerIds((previous) => previous.filter((id) => id !== card.id))
+                      }
+                    >
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <SelectMenu
+              className="kb-dep-picker"
+              value=""
+              options={blockerOptions}
+              disabled={pending || blockerOptions.length <= 1}
+              onChange={(id) => {
+                if (!id) return;
+                setBlockerIds((previous) =>
+                  previous.includes(id) ? previous : [...previous, id],
+                );
+              }}
+              ariaLabel="Add a blocker"
+              title="Add a card that blocks this one"
+            />
+          </div>
 
           <label className="kb-field kb-label-new">
             <span>New label (optional)</span>
