@@ -67,7 +67,7 @@ fn bucket_setting(
     db::py_strip(&resolved_setting(config, env, key, default)).to_lowercase()
 }
 
-fn queue_bucket(rt: &Runtime) -> String {
+pub fn queue_bucket(rt: &Runtime) -> String {
     bucket_setting(&rt.config, &rt.env, "BELPHEGOR_QUEUE_BUCKET", "queue")
 }
 
@@ -585,24 +585,31 @@ pub fn recover_interrupted(rt: &Runtime, close_orphans: bool) {
         } else if !queued_markers.is_empty() {
             delete_queued(&queued_markers);
         } else if !queue.is_empty() && bucket.as_deref() == Some(queue.as_str()) {
-            if let Err(err) = rt.board.move_to(&task, NEEDS_ACTION) {
-                tracing::warn!(
+            if blocked(rt, &task.id) {
+                tracing::info!(
                     task = task.id,
-                    %err,
-                    "moving unmarked queued card to Need Action failed"
+                    "blocked unmarked queued card stays in Queue after restart"
+                );
+            } else {
+                if let Err(err) = rt.board.move_to(&task, NEEDS_ACTION) {
+                    tracing::warn!(
+                        task = task.id,
+                        %err,
+                        "moving unmarked queued card to Need Action failed"
+                    );
+                }
+                notifications::notify(
+                    &rt.env,
+                    &task,
+                    "⚠️ Queued card needs attention",
+                    "This card was queued when the bridge restarted and its run type is unknown; \
+                     re-drag it to the column you want.",
+                );
+                tracing::info!(
+                    task = task.id,
+                    "unmarked queued card returned to Need Action"
                 );
             }
-            notifications::notify(
-                &rt.env,
-                &task,
-                "⚠️ Queued card needs attention",
-                "This card was queued when the bridge restarted and its run type is unknown; \
-                 re-drag it to the column you want.",
-            );
-            tracing::info!(
-                task = task.id,
-                "unmarked queued card returned to Need Action"
-            );
         }
 
         if interrupted_run && !task.done {
@@ -636,6 +643,74 @@ pub fn recover_interrupted(rt: &Runtime, close_orphans: bool) {
 
 fn blocked(rt: &Runtime, task_id: &str) -> bool {
     rt.board.unfinished_blockers(task_id)
+}
+
+/// Park a blocked triggered card in the configured Queue bucket.
+pub fn park_blocked_in_queue(rt: &Runtime, task: &Task) -> bool {
+    if task.done
+        || rt.jobs.is_busy(&task.id)
+        || rt
+            .active_jobs
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .contains_key(&task.id)
+    {
+        return false;
+    }
+    let trigger = db::py_strip(&rt.config.trigger_label).to_lowercase();
+    if trigger.is_empty()
+        || !task
+            .labels
+            .iter()
+            .any(|label| db::py_strip(&label.title).to_lowercase() == trigger)
+    {
+        return false;
+    }
+    let queue = queue_bucket(rt);
+    if queue.is_empty() {
+        return false;
+    }
+    let backlog = backlog_bucket(rt);
+    let bucket = match rt.board.current_bucket(task) {
+        Ok(bucket) => bucket,
+        Err(err) => {
+            tracing::warn!(task = task.id, %err, "reading the bucket failed");
+            return false;
+        }
+    };
+    if let Some(current) = bucket.as_deref()
+        && (current == queue.as_str()
+            || (!backlog.is_empty() && current == backlog.as_str())
+            || current == NEEDS_ACTION)
+    {
+        return false;
+    }
+    if !blocked(rt, &task.id) {
+        return false;
+    }
+    match rt.board.move_to(task, &queue) {
+        Ok(true) => {
+            tracing::info!(task = task.id, queue = %queue, "blocked card parked in Queue");
+            true
+        }
+        Ok(false) => {
+            tracing::warn!(
+                task = task.id,
+                queue = %queue,
+                "parking blocked card failed: queue bucket not found"
+            );
+            false
+        }
+        Err(err) => {
+            tracing::warn!(
+                task = task.id,
+                queue = %queue,
+                %err,
+                "parking blocked card failed"
+            );
+            false
+        }
+    }
 }
 
 /// `lifecycle.needs_work`: should background reconciliation pick this card up?
@@ -730,9 +805,14 @@ pub fn reconcile_once(rt: &Runtime) {
         }
     };
     for task in &tasks {
-        if !rt.jobs.is_busy(&task.id) && needs_work(rt, task) {
+        if rt.jobs.is_busy(&task.id) {
+            continue;
+        }
+        if needs_work(rt, task) {
             tracing::info!(task = task.id, "picked up by reconcile");
             rt.jobs.enqueue(&task.id);
+        } else {
+            park_blocked_in_queue(rt, task);
         }
     }
     let _ = sync_late_pr_links(rt, &tasks, None);

@@ -60,7 +60,16 @@ function buildOptionsForField(field, selectedValues) {
   function addOpt(val, label) {
     if (!val || seen.has(val)) return;
     seen.add(val);
-    opts.push({ val, label: label || val });
+    const baseLabel = label || val;
+    opts.push({ val, label: baseLabel });
+    if (val.includes("#")) return;
+    const suffix = baseLabel.startsWith(val) ? baseLabel.slice(val.length) : "";
+    for (const level of ["low", "medium", "high"]) {
+      const variant = `${val}#${level}`;
+      if (seen.has(variant)) continue;
+      seen.add(variant);
+      opts.push({ val: variant, label: `${variant}${suffix}` });
+    }
   }
 
   for (const v of selectedValues) {
@@ -370,7 +379,7 @@ function updateLivePrices(field) {
   const vals = readModelFieldValues(field);
   const byId = new Map(orModels.map(m => [m.openrouter_id, m]));
   box.innerHTML = vals.map(v => {
-    const info = byId.get(v);
+    const info = byId.get(v.replace(/#[^#]*$/, ""));
     const rate = info ? `$${info.input_per_m}/M in · $${info.output_per_m}/M out` : "no cached price";
     return `<span class="price-tag"><strong>${Console.escapeHtml(v)}</strong>: ${rate}</span>`;
   }).join("");

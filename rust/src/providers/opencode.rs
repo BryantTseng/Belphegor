@@ -1,6 +1,6 @@
 //! Host-mode OpenCode CLI provider, mirroring `providers/opencode.py`
 //! (command/config construction, JSONL task streaming, live SSE server with
-//! `--standalone` fallback, tool-call extraction). Audits/usage/skills
+//! `--standalone` fallback, tool-call extraction). Audits/usage
 //! extraction are intentionally out of scope.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1204,15 +1204,6 @@ impl OpenCodeAgent {
         }
         calls
     }
-
-    pub fn extract_skills_used(
-        &self,
-        _session_id: &str,
-        _log_dir: &Path,
-        _task_id: Option<&str>,
-    ) -> Vec<String> {
-        Vec::new()
-    }
 }
 
 /// Module-level factory used by the runner (`opencode::from_env`).
@@ -1398,6 +1389,36 @@ mod tests {
         let pos = cmd.iter().position(|arg| arg == "--server").unwrap();
         assert_eq!(cmd[pos + 1], "http://127.0.0.1:1234");
         assert_eq!(cmd.last().unwrap(), "prompt");
+    }
+
+    #[test]
+    fn model_variant_suffix_is_passed_through_to_cmd_and_agent_config() {
+        let mut agent = OpenCodeAgent::new("opencode", HashMap::new());
+        agent.worker_model = Some("openrouter/anthropic/claude-sonnet-4.6#high".into());
+        agent.reviewer_model = Some("openrouter/anthropic/claude-opus-4#low".into());
+        let cmd = agent.build_cmd(
+            "prompt",
+            None,
+            false,
+            Some("openrouter/anthropic/claude-sonnet-4.6#high"),
+            None,
+            None,
+        );
+        let pos = cmd.iter().position(|arg| arg == "--model").unwrap();
+        assert_eq!(cmd[pos + 1], "openrouter/anthropic/claude-sonnet-4.6#high");
+        let cfg: Value = serde_json::from_str(&agent.config_content(&json!({}))).unwrap();
+        assert_eq!(
+            cfg["agents"]["general"]["model"],
+            "openrouter/anthropic/claude-sonnet-4.6#high"
+        );
+        assert_eq!(
+            cfg["agents"]["explore"]["model"],
+            "openrouter/anthropic/claude-sonnet-4.6#high"
+        );
+        assert_eq!(
+            cfg["agents"]["reviewer"]["model"],
+            "openrouter/anthropic/claude-opus-4#low"
+        );
     }
 
     #[test]

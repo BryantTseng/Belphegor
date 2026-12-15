@@ -235,6 +235,8 @@ export interface ActivityNode {
   tokens?: TokenCounts | null;
   cost_usd?: number | null;
   has_transcript?: boolean;
+  /** Skills loaded/used by this agent, when the backend reports them. */
+  skills_used?: string[] | null;
 }
 
 export interface ActivityResponse {
@@ -279,6 +281,8 @@ export interface NewCardInput {
   description?: string;
   /** Board labels to attach at creation; omitted or empty means none. */
   labels?: Array<{ title: string; color?: string | null }>;
+  /** Existing cards that block the new one; omitted or empty means none. */
+  blocker_ids?: string[];
 }
 
 // Run report / Q&A contract ------------------------------------------------

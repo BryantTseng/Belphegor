@@ -2731,6 +2731,35 @@ body[data-page="kanban"] #version-pill {
 .kb-tree-kind {
   font-family: var(--mono);
 }
+/* Compact skill chips shared by the tree, graph tooltip/aria, and transcript header. */
+.kb-skill-chips,
+.kb-transcript-skills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.kb-transcript-skills {
+  margin-top: 4px;
+  font-size: 0.68rem;
+}
+.kb-skill-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* Run affiliation chip: shared by the tree meta row and the transcript header.
  * Color/border come from the badge's inline style so the palette stays the
  * single source of truth in runLabel.ts. */
@@ -2858,6 +2887,8 @@ body[data-page="kanban"] #version-pill {
 .kb-graph-edge {
   stroke: var(--border);
   stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
 }
 .kb-graph-edge-active {
   stroke: var(--accent);
