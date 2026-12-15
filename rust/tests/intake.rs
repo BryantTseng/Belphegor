@@ -125,10 +125,18 @@ fn needs_intake_distinguishes_inferred_and_unknown_workspaces() {
         &rt,
         &task("c1", "T", "General", &["ai"])
     ));
-    // Explicit repo label on a boardless task resolves the workdir.
-    assert!(!intake::needs_intake(
+    // Boardless tasks have no board mode; card mode labels never supply one.
+    assert!(intake::needs_intake(
         &rt,
         &task("c1", "T", "", &["repo:clerk"])
+    ));
+    assert!(!intake::needs_intake(
+        &rt,
+        &task("c1", "T", "clerk", &["scratch"])
+    ));
+    assert!(!intake::needs_intake(
+        &rt,
+        &task("c1", "T", "General", &["worktree"])
     ));
     // Session or done cards never need intake.
     assert!(!intake::needs_intake(

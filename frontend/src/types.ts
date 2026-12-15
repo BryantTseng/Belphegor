@@ -144,6 +144,8 @@ export interface BoardData {
   labels?: CardLabel[];
   /** Agent trigger label configured for this board, shown in the create picker. */
   trigger_label?: string | null;
+  /** Workspace mode for every card on this board ("worktree" | "scratch"). */
+  mode?: string | null;
   /** Bundle identity of the JS this tab loaded; injected by the bridge on each response. */
   build_id?: string;
 }

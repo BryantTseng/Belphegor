@@ -640,6 +640,13 @@ body[data-page="kanban"] #version-pill {
   background: var(--input);
   font-size: 0.71rem;
 }
+.kb-chip-mode {
+  padding-right: 8px;
+}
+.kb-chip-mode .kb-chip-key {
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
 .kb-chip-swatch {
   width: 8px;
   height: 8px;

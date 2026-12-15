@@ -317,7 +317,6 @@ fn test_config(db: &Path) -> Config {
         run_timeout: 3600,
         max_concurrent: 2,
         extra_repos: Vec::new(),
-        just_do_it_label: "just-do-it".to_string(),
         share_cargo_target: true,
     }
 }
@@ -340,10 +339,9 @@ fn runner_completion_done_gates_receipt_auto_access_and_one_run_cleanup() {
          INSERT INTO cards VALUES ('c1','b1','l1','Complete card','','1','{NOW}','{NOW}');
          INSERT INTO labels VALUES
            ('lbl-ai','b1','ai','',1,'{NOW}','{NOW}'),
-           ('lbl-inplace','b1','in-place','',2,'{NOW}','{NOW}'),
-           ('lbl-deploy','b1','access:deploy','',3,'{NOW}','{NOW}');
+           ('lbl-deploy','b1','access:deploy','',2,'{NOW}','{NOW}');
          INSERT INTO card_labels VALUES
-           ('c1','lbl-ai','{NOW}'),('c1','lbl-inplace','{NOW}'),('c1','lbl-deploy','{NOW}');
+           ('c1','lbl-ai','{NOW}'),('c1','lbl-deploy','{NOW}');
          INSERT INTO board_meta VALUES ('schema_version','1');"
     ))
     .unwrap();
@@ -355,6 +353,16 @@ fn runner_completion_done_gates_receipt_auto_access_and_one_run_cleanup() {
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
     git(&repo, &["checkout", "-q", "-b", "feature"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "change"]);
+    // Seed the card's board-mode worktree checked out on `feature`.
+    git(&repo, &["checkout", "-q", "main"]);
+    let tasks_root = dir.path().join("tasks");
+    std::fs::create_dir_all(&tasks_root).unwrap();
+    let placeholder = belphegord::task_model::branch_placeholder("c1");
+    let wt = tasks_root.join(format!("incident-task-c1-{placeholder}"));
+    git(
+        &repo,
+        &["worktree", "add", "-q", wt.to_str().unwrap(), "feature"],
+    );
 
     let tool_config = dir.path().join("config.toml");
     std::fs::write(

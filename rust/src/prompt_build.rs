@@ -147,11 +147,6 @@ fn location_line(ctx: &RepoCtx, view_cwd: &str) -> String {
             "You are working inside multi-repo workspace `{}` at `{view_cwd}` containing `{}` repositories: {sub_desc}. Make commits inside each modified repository subdirectory rather than the parent folder. ",
             ctx.name, ctx.mode
         )
-    } else if ctx.mode == "in-place" {
-        format!(
-            "You are working **in-place** inside repository `{}` at `{view_cwd}` (current branch: `{}`). Do NOT discard unrelated uncommitted user changes; create or switch to a feature branch before making commits. ",
-            ctx.name, ctx.branch
-        )
     } else {
         format!(
             "You are working inside an isolated `git worktree` of repository `{}` at `{view_cwd}` on feature branch `{}` (branched from `{}`). ",

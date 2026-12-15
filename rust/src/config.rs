@@ -84,8 +84,6 @@ pub struct Config {
     /// `runtime.EXPLICIT_REPOS`: `BELPHEGOR_REPOS` / `[paths] extra_repos`,
     /// `name = resolved path` in declaration order (duplicates replace in place).
     pub extra_repos: Vec<(String, PathBuf)>,
-    /// `runtime.JUST_DO_IT_LABEL`: `[board] just_do_it_label` / `BELPHEGOR_JUST_DO_IT_LABEL`.
-    pub just_do_it_label: String,
     /// `runtime.SHARE_CARGO_TARGET`: `[paths] share_cargo_target` /
     /// `BELPHEGOR_SHARE_CARGO_TARGET`; true only for the string `"1"`.
     pub share_cargo_target: bool,
@@ -154,14 +152,6 @@ impl Config {
         )
         .and_then(|raw| raw.parse::<i64>().ok())
         .unwrap_or(2);
-        let just_do_it_label = setting(
-            &table,
-            env,
-            "board",
-            "just_do_it_label",
-            "BELPHEGOR_JUST_DO_IT_LABEL",
-        )
-        .unwrap_or_else(|| "just-do-it".to_string());
         let share_cargo_target = setting(
             &table,
             env,
@@ -284,7 +274,6 @@ impl Config {
             run_timeout,
             max_concurrent,
             extra_repos,
-            just_do_it_label,
             share_cargo_target,
         }
     }
@@ -748,15 +737,10 @@ mod tests {
                 "BELPHEGOR_REPOS_ROOT".to_string(),
                 "/tmp/from-env".to_string(),
             ),
-            (
-                "BELPHEGOR_JUST_DO_IT_LABEL".to_string(),
-                "from-env".to_string(),
-            ),
             ("BELPHEGOR_REPOS".to_string(), "env=/tmp/env".to_string()),
         ]);
         let cfg = Config::resolve(&env, &config_file);
         assert_eq!(cfg.run_timeout, 120);
-        assert_eq!(cfg.just_do_it_label, "jdi");
         assert!(cfg.repos_root.ends_with("repos-here"));
         assert!(cfg.repos_root.is_absolute());
         assert_eq!(
@@ -770,7 +754,6 @@ mod tests {
         let absent = dir.path().join("absent.toml");
         let cfg = Config::resolve(&HashMap::new(), &absent);
         assert_eq!(cfg.run_timeout, 3600);
-        assert_eq!(cfg.just_do_it_label, "just-do-it");
         assert!(cfg.repos_root.ends_with("workspace/belphegor/repos"));
         assert!(cfg.repos_root.is_absolute());
         assert!(cfg.extra_repos.is_empty());

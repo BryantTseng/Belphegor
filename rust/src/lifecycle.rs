@@ -29,11 +29,13 @@ const STANDARD_COLUMNS: [(&str, &str); 7] = [
     ("Doing", "active"),
     ("Done", "closed"),
 ];
-const RETIRED_LABELS: [&str; 5] = [
+const RETIRED_LABELS: [&str; 7] = [
     "plan-first",
     "orchestrator",
     "worktree",
     "scratch",
+    "in-place",
+    "just-do-it",
     "direct",
 ];
 const LEGACY_PLACEHOLDERS: [&str; 2] = ["Working on it…", "🔍 Audit: reviewing…"];
@@ -254,7 +256,7 @@ pub fn ensure_setup(rt: &Runtime) -> Result<(), String> {
             }
         };
 
-        let defaults = [(trigger.as_str(), "4f7cff"), ("just-do-it", "ad1457")];
+        let defaults = [(trigger.as_str(), "4f7cff")];
         let board_ids: Vec<String> = {
             let mut stmt = conn.prepare("SELECT id FROM boards")?;
             stmt.query_map([], |row| row.get(0))?

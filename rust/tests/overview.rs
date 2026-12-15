@@ -584,7 +584,7 @@ fn workspace_for_matches_python_dirty_and_selection_semantics() {
     std::fs::create_dir_all(dirty_repo.join(".kanban-attachments")).unwrap();
     std::fs::write(dirty_repo.join(".kanban-attachments/attachment.bin"), "x").unwrap();
 
-    let view = workspace_for(&config, "card1", "Dirty card", &["scratch".to_string()]).unwrap();
+    let view = workspace_for(&config, "card1", "Dirty card", "General", &[]).unwrap();
     assert_eq!(view.mode.as_deref(), Some("scratch"));
     assert_eq!(view.path.as_deref(), Some(dirty_repo.to_str().unwrap()));
     assert_eq!(view.branch.as_deref(), Some("main"));
@@ -621,7 +621,7 @@ fn workspace_for_matches_python_dirty_and_selection_semantics() {
     for index in 0..12 {
         std::fs::write(many_repo.join(format!("untracked-{index:02}.txt")), "x\n").unwrap();
     }
-    let capped = workspace_for(&config, "card2", "Many", &["scratch".to_string()]).unwrap();
+    let capped = workspace_for(&config, "card2", "Many", "General", &[]).unwrap();
     assert_eq!(capped.dirty, Some(true));
     assert_eq!(capped.dirty_count, 12);
     assert_eq!(capped.dirty_files.len(), 8);
@@ -629,7 +629,7 @@ fn workspace_for_matches_python_dirty_and_selection_semantics() {
 
     // Non-git directory: unknown dirty, no branch/head.
     std::fs::create_dir_all(tasks.join("task-card3-plain")).unwrap();
-    let plain = workspace_for(&config, "card3", "Plain", &["scratch".to_string()]).unwrap();
+    let plain = workspace_for(&config, "card3", "Plain", "General", &[]).unwrap();
     assert_eq!(plain.mode.as_deref(), Some("scratch"));
     assert_eq!(plain.dirty, None);
     assert_eq!(plain.dirty_count, 0);
@@ -638,16 +638,23 @@ fn workspace_for_matches_python_dirty_and_selection_semantics() {
     assert!(plain.dirty_files.is_empty());
     assert_eq!(plain.dirty_summary, Default::default());
 
-    // Missing workspace still reports the chosen mode; no mode and no dir is null.
-    let missing = workspace_for(&config, "card4", "Missing", &["worktree".to_string()]).unwrap();
-    assert_eq!(missing.mode.as_deref(), Some("worktree"));
+    // Missing workspace still reports the board mode; labels never supply one.
+    let missing = workspace_for(&config, "card4", "Missing", "General", &[]).unwrap();
+    assert_eq!(missing.mode.as_deref(), Some("scratch"));
     assert_eq!(missing.path, None);
     assert_eq!(missing.dirty, None);
     assert_eq!(missing.dirty_count, 0);
-    assert_eq!(workspace_for(&config, "card4", "Missing", &[]), None);
-    assert_eq!(workspace_for(&config, "../bad", "Bad", &[]), None);
+    assert_eq!(
+        workspace_for(&config, "card4", "Missing", "", &["worktree".to_string()]),
+        None
+    );
+    assert_eq!(
+        workspace_for(&config, "../bad", "Bad", "General", &[]),
+        None
+    );
 
     // Multi-repo umbrella aggregates and prefixes dirty paths.
+    fake_repo(&config.repos_root.join("clerk"));
     let umbrella = tasks.join("belphegor-task-card5-multi");
     let alpha = umbrella.join("alpha");
     let beta = umbrella.join("beta");
@@ -655,7 +662,7 @@ fn workspace_for_matches_python_dirty_and_selection_semantics() {
     init_repo(&beta, &[("b.txt", "b\n")]);
     std::fs::write(alpha.join("a.txt"), "changed\n").unwrap();
     std::fs::write(beta.join("new.txt"), "new\n").unwrap();
-    let multi = workspace_for(&config, "card5", "Multi", &["worktree".to_string()]).unwrap();
+    let multi = workspace_for(&config, "card5", "Multi", "clerk", &[]).unwrap();
     assert_eq!(multi.mode.as_deref(), Some("worktree"));
     assert_eq!(multi.path.as_deref(), Some(umbrella.to_str().unwrap()));
     assert_eq!(multi.branch.as_deref(), Some("main"));
@@ -671,7 +678,15 @@ fn workspace_for_matches_python_dirty_and_selection_semantics() {
     let real = tasks.join("belphegor-task-card6-real");
     init_repo(&real, &[("real.txt", "a\n")]);
     std::fs::write(real.join("real.txt"), "changed\n").unwrap();
-    let selected = workspace_for(&config, "card6", "Selection", &["worktree".to_string()]).unwrap();
+    let selected = workspace_for(
+        &config,
+        "card6",
+        "Selection",
+        "clerk",
+        &["scratch".to_string()],
+    )
+    .unwrap();
+    assert_eq!(selected.mode.as_deref(), Some("worktree"));
     assert_eq!(selected.path.as_deref(), Some(real.to_str().unwrap()));
     assert_eq!(selected.dirty_files, ["real.txt"]);
 
@@ -688,9 +703,11 @@ fn workspace_for_matches_python_dirty_and_selection_semantics() {
         &config,
         "card7",
         "Resolved",
-        &["repo:clerk".to_string(), "worktree".to_string()],
+        "clerk",
+        &["repo:clerk".to_string()],
     )
     .unwrap();
+    assert_eq!(resolved.mode.as_deref(), Some("worktree"));
     assert_eq!(resolved.path.as_deref(), Some(clerk_real.to_str().unwrap()));
     assert_eq!(resolved.dirty_files, ["real.txt"]);
 }
@@ -778,7 +795,7 @@ INSERT INTO card_labels(card_id, label_id, created_at)
     );
     assert_eq!(labelled["workspace"], body["workspace"]);
 
-    // Card detail with no workspace directory/known mode stays null.
+    // Card detail with no workspace directory still reports the board mode.
     let empty = tempfile::tempdir().unwrap();
     let empty_config = config_for(empty.path(), &[]);
     {
@@ -799,5 +816,6 @@ INSERT INTO cards(id, board_id, list_id, title, description, position, created_a
     let empty_app = app_for(empty_config);
     let (status, body) = get_json(&empty_app, "/api/kanban/card?card_id=emptycard").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["workspace"], Value::Null);
+    assert_eq!(body["workspace"]["mode"], "scratch");
+    assert_eq!(body["workspace"]["path"], Value::Null);
 }
