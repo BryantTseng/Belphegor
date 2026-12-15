@@ -9,6 +9,7 @@ use crate::markdown::{
     render_inline,
 };
 use crate::page_theme::{BODY_FONT, FONT_FACE_CSS, THEME_COLOR_LIGHT, theme_css_all};
+use crate::reports::strip_skills_footer;
 
 const TEMPLATE: &str = r####"<!doctype html>
 <html lang="en">
@@ -557,7 +558,7 @@ pub fn render_report_page_with_dir(
         "<script>setTimeout(() => { try { window.close(); } catch (_) {} }, 1500);</script>"
             .to_string()
     };
-    let body_html = markdown_to_html(&raw_md);
+    let body_html = markdown_to_html(strip_skills_footer(&raw_md));
 
     let mut pr_items = Vec::new();
     for link in merged_pr_links(report, reports_dir) {
@@ -756,5 +757,23 @@ mod tests {
         assert!(page.contains("Submitting answers does not approve implementation."));
         assert!(page.contains("arch.png"));
         assert!(page.contains("Recommended"));
+    }
+
+    #[test]
+    fn hides_legacy_skills_footer_in_body() {
+        let page = render_report_page_with_dir(
+            &json!({
+                "task_id": "t1",
+                "title": "Card 1",
+                "status": "DONE",
+                "raw_markdown": "## TL;DR\nHello\n\n*Skills used: none*"
+            }),
+            "http://localhost:3000/cards/t1",
+            false,
+            "",
+            None,
+        );
+        assert!(page.contains("TL;DR"));
+        assert!(!page.contains("Skills used"));
     }
 }

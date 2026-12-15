@@ -249,12 +249,19 @@ or runtime. Parity scripts cited below are archived reference paths only.
   re-read detail card (the `GET /api/kanban/card` shape, `active`/`last_run_status` `null`), so
   labels are already visible. `board_id`/`list_id`/`title` are stripped and required, `labels` must
   be a list or `null`, `description` is stored verbatim (`str(... or "")`, no strip) and a title is
-  capped nowhere. One `BEGIN IMMEDIATE` writes the `cards` row (19-digit id, `…Z` seconds
-  timestamps, `MAX(position)+1` in the list or `65536` for an empty one) plus one `card_labels` row
-  per label, reusing a board label that matches case-insensitively or creating it at
-  `MAX(position)+65536` with `4f7cff` as the default color. An unknown list and a list on another
-  board are the one `400 {"error": "list does not belong to the requested board"}`. Same `403`/`404`
-  gates and `0600` handoff as the other writes.
+  capped nowhere. Optional `blocker_ids` (absent/null/`[]` none) is a list of non-empty strings,
+  stripped and deduplicated in order; any non-list, non-string or blank entry is the one
+  `400 {"error": "blocker_ids must be a list of non-empty strings"}`. One `BEGIN IMMEDIATE` writes
+  the `cards` row (19-digit id, `…Z` seconds timestamps, `MAX(position)+1` in the list or `65536`
+  for an empty one) plus one `card_labels` row per label, reusing a board label that matches
+  case-insensitively or creating it at `MAX(position)+65536` with `4f7cff` as the default color,
+  then validates each blocker like `/api/kanban/links` (unknown/invalid id → `404 {"error":
+  "unknown card"}`, blocker on another board → `409 {"error": "cross board"}`) and inserts the
+  `card_links` rows in that same transaction, so any failure rolls back the card, labels and links.
+  The response card carries the resulting `blocked_by` links. An unknown list and a list on
+  another board are the one `400 {"error": "list does not belong to the requested board"}`. Same
+  `403`/`404` gates and `0600` handoff as the other writes; the trigger enqueue happens only after
+  the commit succeeds.
 - `POST /api/kanban/labels` → the four label actions (`server.py:1181-1216`, `kanban.py:696-726` +
   `807-836`, `sqlite.py:1246-1291` + `1324-1336` + `1338-1399`). `action` is
   `str(... or "add").strip().lower()`, so it defaults to `add` when absent or falsy (`null`, `false`,
@@ -410,6 +417,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
 - **Transcripts:** `GET /api/kanban/transcript` (paged, `after`/`limit`/`tail`/`updated_after`),
   `GET /api/kanban/transcript/stream` (`text/event-stream`, snapshot → entry → done with a 15 s
   `: ping`, no `Content-Length`), `GET /api/kanban/activity` (`{card_id, runs, nodes, available}`).
+  Activity nodes carry per-agent `skills_used` (extracted from each node's completed skill tool
+  calls), shown as chips in the Agents tab tree and transcript header.
 - **Modules:** `runner.rs`, `jobs.rs`, `runtime.rs`, `journal.rs`, `liveness.rs`, `process.rs`,
   `agent_output.rs`, `task_model.rs`, `routing.rs`, `workspace_ops.rs`, `questions.rs`,
   `report_store.rs`/`report_summary.rs`, `approvals_format.rs`, `activity.rs`,
@@ -436,6 +445,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
   `mark_done`, `audit`) via `reports.rs`. `/api/kanban/report` GET returns
   `{report, url}` / `{report}` with Python key order, and POST returns
   `{ok, flash}`/`{error}` with matching validation, closed `409` and cross-origin `403`.
+  Reports no longer append a `Skills used` footer; legacy trailing footers are hidden at
+  display time in report detail and the standalone page without editing stored JSON.
 - **Markdown & SVG:** `markdown.rs` ports `report/markdown.py` and the page inline
   renderer: headings, lists, tables, images, autolinks, footnotes-style constructs,
   Q&A cleanup, PR link helpers and fenced `svg`/`diagram-design` XML parsing, sanitizing
@@ -631,10 +642,6 @@ port:
   (`Restart=on-failure`) and `run.sh` (immediately for `3`, after 5 s for any other non-zero; `0`
   stops). `bump_version.py` remains an optional Python dev helper; rebuild/reinstall after
   version changes.
-- **Skills-used footer (intentional known gap):** `agent_output::skills_footer` is ported, but
-  provider `extract_skills_used` in `rust/src/providers/{claude,opencode}.rs` is still a
-  `Vec::new()` stub; transcript skill-tool extraction is not ported, so Rust reports omit the
-  `*Skills used: ...*` footer that the Python oracle appended.
 - Audit, runner completion, lifecycle/intake/worktrees, PR sync, verification, bootstrap,
   overview/workspace and webhook seam are ported and wired as described above; the archived oracle
   is reference for parity tests only. Card/comment `body_html` uses the full `markdown.rs` port. Read

@@ -1931,6 +1931,180 @@ INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at)
     assert_eq!(board_label_rows(&db, "b1").len(), 1);
 }
 
+#[tokio::test]
+async fn create_card_post_with_blockers_writes_links_and_returns_blocked_by() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let third = "1797000000000000003";
+    let seeded_cards = cards_count(&db);
+    let seeded_links = link_rows(&db);
+
+    // `null` and `[]` mean no links.
+    for blockers in ["null", "[]"] {
+        let payload = format!(
+            r#"{{"board_id":"b1","list_id":"l1","title":"No blockers","blocker_ids":{blockers}}}"#
+        );
+        let (status, body) = post(&app, "/api/kanban/cards", &payload).await;
+        assert_eq!(status, StatusCode::OK, "blocker_ids {blockers}: {body}");
+        assert_eq!(body["card"]["blocked_by"], serde_json::json!([]));
+    }
+    assert_eq!(cards_count(&db), seeded_cards + 2);
+    assert_eq!(link_rows(&db), seeded_links);
+
+    // Duplicates collapse and whitespace is stripped; labels and links are
+    // written in the same create transaction.
+    let payload = format!(
+        r#"{{"board_id":"b1","list_id":"l1","title":"Blocked","labels":["bug"],
+            "blocker_ids":[" {third} ","{first}","{third}"]}}"#
+    );
+    let (status, _, bytes) = post_json(&app, "/api/kanban/cards", &payload, None, None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&response), ["ok", "card"]);
+    assert_eq!(response["ok"], true);
+    let card = &response["card"];
+    let card_id = card["id"].as_str().unwrap().to_string();
+    assert_eq!(card["labels"][0]["title"], "bug");
+    let blocked_by = card["blocked_by"].as_array().unwrap();
+    let ids: Vec<&str> = blocked_by
+        .iter()
+        .map(|link| link["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [first, third]);
+    assert_eq!(blocked_by[0]["title"], "First");
+    assert_eq!(blocked_by[1]["title"], "Third");
+
+    assert_eq!(cards_count(&db), seeded_cards + 3);
+    let new_links: Vec<(String, String)> = link_rows(&db)
+        .into_iter()
+        .filter(|(_, blocked_id, _)| blocked_id == &card_id)
+        .map(|(blocker_id, _, _)| (blocker_id, card_id.clone()))
+        .collect();
+    assert_eq!(
+        new_links,
+        vec![
+            (first.to_string(), card_id.clone()),
+            (third.to_string(), card_id.clone())
+        ]
+    );
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={card_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["card"], detail["card"]);
+}
+
+#[tokio::test]
+async fn create_card_post_rejects_malformed_blocker_ids_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let before_cards = cards_count(&db);
+    let before_links = link_rows(&db);
+    let before_labels = board_label_rows(&db, "b1");
+
+    for blockers in [
+        r#""1797000000000000001""#.to_string(),
+        r#"{"id":"1797000000000000001"}"#.to_string(),
+        "true".to_string(),
+        "0".to_string(),
+        format!(r#"[{first}]"#),
+        r#"[null]"#.to_string(),
+        format!(r#"[["{first}"]]"#),
+        r#"[""]"#.to_string(),
+        r#"["   "]"#.to_string(),
+        format!(r#"["{first}",""]"#),
+        format!(r#"["{first}",12]"#),
+        format!(r#"["{first}",null]"#),
+    ] {
+        let payload = format!(
+            r#"{{"board_id":"b1","list_id":"l1","title":"Bad","labels":["brandnew"],"blocker_ids":{blockers}}}"#
+        );
+        let (status, _, bytes) = post_json(&app, "/api/kanban/cards", &payload, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "blocker_ids {blockers}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "blocker_ids must be a list of non-empty strings"}"#,
+            "blocker_ids {blockers}"
+        );
+    }
+    assert_eq!(cards_count(&db), before_cards);
+    assert_eq!(link_rows(&db), before_links);
+    assert_eq!(board_label_rows(&db, "b1"), before_labels);
+}
+
+#[tokio::test]
+async fn create_card_post_blocker_errors_map_links_and_roll_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let foreign = seed_foreign_card(&db);
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let before_cards = cards_count(&db);
+    let before_links = link_rows(&db);
+    let before_labels = board_label_rows(&db, "b1");
+
+    for (blockers, status, error) in [
+        (
+            r#"["nope2"]"#.to_string(),
+            StatusCode::NOT_FOUND,
+            r#"{"error": "unknown card"}"#,
+        ),
+        (
+            r#"["1.5"]"#.to_string(),
+            StatusCode::NOT_FOUND,
+            r#"{"error": "unknown card"}"#,
+        ),
+        (
+            format!(r#"["{first}","nope2"]"#),
+            StatusCode::NOT_FOUND,
+            r#"{"error": "unknown card"}"#,
+        ),
+        (
+            format!(r#"["{foreign}"]"#),
+            StatusCode::CONFLICT,
+            r#"{"error": "cross board"}"#,
+        ),
+        (
+            format!(r#"["{first}","{foreign}"]"#),
+            StatusCode::CONFLICT,
+            r#"{"error": "cross board"}"#,
+        ),
+    ] {
+        let payload = format!(
+            r#"{{"board_id":"b1","list_id":"l1","title":"Rollback","labels":["brandnew"],"blocker_ids":{blockers}}}"#
+        );
+        let (got, _, bytes) = post_json(&app, "/api/kanban/cards", &payload, None, None).await;
+        assert_eq!(got, status, "blocker_ids {blockers}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            error,
+            "blocker_ids {blockers}"
+        );
+    }
+    assert_eq!(cards_count(&db), before_cards);
+    assert_eq!(link_rows(&db), before_links);
+    assert_eq!(board_label_rows(&db, "b1"), before_labels);
+
+    // A bad list keeps the existing 400 even when blocker_ids is present.
+    let payload =
+        format!(r#"{{"board_id":"b1","list_id":"nope","title":"X","blocker_ids":["{first}"]}}"#);
+    let (status, _, bytes) = post_json(&app, "/api/kanban/cards", &payload, None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "list does not belong to the requested board"}"#
+    );
+    assert_eq!(cards_count(&db), before_cards);
+    assert_eq!(link_rows(&db), before_links);
+}
+
 /// The `cards` columns an edit may touch, so a rejected request proving it wrote
 /// nothing and a real one proving it left the rest alone see the same row.
 fn edited_card_row(db: &Path, card_id: &str) -> (String, String, String, f64) {
@@ -3402,6 +3576,47 @@ async fn links_add_and_remove_write_one_row_and_answer_the_refreshed_card() {
         link_rows(&db),
         vec![(first.to_string(), second.to_string(), NOW.to_string())]
     );
+}
+
+#[tokio::test]
+async fn links_add_parks_blocked_triggered_card_in_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at) \
+             VALUES ('l4', 'b1', 'Queue', 'active', 4, '{NOW}', '{NOW}');"
+        ))
+        .unwrap();
+    let app = app_for(&db);
+    let second = "1797000000000000002";
+    let third = "1797000000000000003";
+
+    // `second` is triggered and already blocked by `first`; adding `third` as a
+    // blocker triggers the link route's parking move and returns the refreshed detail.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/links",
+        &format!(r#"{{"card_id":"{second}","blocker_id":"{third}","action":"add"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(response["card"]["list_id"], "l4");
+    assert_eq!(response["card"]["list_name"], "Queue");
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={second}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["card"], detail["card"]);
+    assert_eq!(detail["card"]["list_id"], "l4");
+    assert_eq!(detail["card"]["list_name"], "Queue");
 }
 
 #[tokio::test]
@@ -8380,14 +8595,30 @@ async fn create_card_with_trigger_label_queues_behind_a_full_runner() {
         catalog: Arc::new(belphegord::catalog::CatalogState::new()),
     });
 
+    let before_cards = cards_count(&db);
+    let before_links = link_rows(&db);
     let (status, body) = post(
         &app,
         "/api/kanban/cards",
-        r#"{"board_id":"b1","list_id":"l1","title":"Triggered","labels":["ai"]}"#,
+        r#"{"board_id":"b1","list_id":"l1","title":"Blocked trigger","labels":["ai"],"blocker_ids":["nope2"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body, serde_json::json!({"error": "unknown card"}));
+    assert_eq!(cards_count(&db), before_cards);
+    assert_eq!(link_rows(&db), before_links);
+    assert!(runner.queued_ids().is_empty());
+
+    let third = "1797000000000000003";
+    let (status, body) = post(
+        &app,
+        "/api/kanban/cards",
+        r#"{"board_id":"b1","list_id":"l1","title":"Triggered","labels":["ai"],"blocker_ids":["1797000000000000003"]}"#,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let card_id = body["card"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["card"]["blocked_by"][0]["id"], third);
     assert_eq!(body["card"]["active"], "queued");
     let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={card_id}")).await;
     assert_eq!(status, StatusCode::OK);

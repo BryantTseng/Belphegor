@@ -725,7 +725,7 @@ mod tests {
         std::fs::write(
             &config_file,
             format!(
-                "[runtime]\nrun_timeout = 120\n\n[board]\njust_do_it_label = \"jdi\"\n\n[paths]\nrepos_root = \"~/repos-here\"\nextra_repos = [\"One={}\", \"two={}\"]\n",
+                "[runtime]\nrun_timeout = 120\n\n[paths]\nrepos_root = \"~/repos-here\"\nextra_repos = [\"One={}\", \"two={}\"]\n",
                 one.display(),
                 two.display()
             ),

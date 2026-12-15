@@ -308,6 +308,123 @@ fn reconcile_once_ensures_setup_and_enqueues_work() {
 }
 
 #[test]
+fn reconcile_parks_blocked_cards_in_queue_and_enqueues_when_unblocked() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime_for(dir.path(), &[]);
+    lifecycle::ensure_setup(&rt).unwrap();
+
+    let blocker = insert_card(&rt, "c-blocker", "To-Do", &[]);
+    let blocked = insert_card(&rt, "c-blocked", "To-Do", &["ai"]);
+    Connection::open(&rt.board.db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO card_links VALUES (?1, ?2, '2026-01-01T00:00:00Z')",
+            rusqlite::params![blocker.id, blocked.id],
+        )
+        .unwrap();
+
+    let (tx, rx) = mpsc::channel();
+    rt.jobs.configure(move |task_id| {
+        let _ = tx.send(task_id.to_string());
+    });
+    lifecycle::reconcile_once(&rt);
+    assert_eq!(bucket(&rt, "c-blocked").as_deref(), Some("queue"));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "blocked card must not be enqueued"
+    );
+
+    let blocker = rt.board.load_task(&blocker.id).unwrap();
+    rt.board.move_to(&blocker, "Done").unwrap();
+    lifecycle::reconcile_once(&rt);
+    let got = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(got, "c-blocked");
+    rt.shutdown();
+}
+
+#[test]
+fn reconcile_still_enqueues_blocked_card_with_pending_user_comment() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime_for(dir.path(), &[]);
+    lifecycle::ensure_setup(&rt).unwrap();
+
+    let blocker = insert_card(&rt, "c-blocker", "To-Do", &[]);
+    let blocked = insert_card(&rt, "c-blocked", "To-Do", &["ai"]);
+    Connection::open(&rt.board.db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO card_links VALUES (?1, ?2, '2026-01-01T00:00:00Z')",
+            rusqlite::params![blocker.id, blocked.id],
+        )
+        .unwrap();
+    rt.board
+        .post_user_comment("c-blocked", "please start")
+        .unwrap();
+
+    let (tx, rx) = mpsc::channel();
+    rt.jobs.configure(move |task_id| {
+        let _ = tx.send(task_id.to_string());
+    });
+    lifecycle::reconcile_once(&rt);
+    assert_eq!(bucket(&rt, "c-blocked").as_deref(), Some("to-do"));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        "c-blocked"
+    );
+    rt.shutdown();
+}
+
+#[test]
+fn recover_interrupted_keeps_blocked_queue_cards_and_routes_unblocked_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime_for(dir.path(), &[]);
+    lifecycle::ensure_setup(&rt).unwrap();
+
+    let blocker = insert_card(&rt, "c-blocker", "To-Do", &[]);
+    let blocked = insert_card(&rt, "c-blocked-q", "Queue", &["ai"]);
+    insert_card(&rt, "c-free-q", "Queue", &["ai"]);
+    Connection::open(&rt.board.db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO card_links VALUES (?1, ?2, '2026-01-01T00:00:00Z')",
+            rusqlite::params![blocker.id, blocked.id],
+        )
+        .unwrap();
+
+    lifecycle::recover_interrupted(&rt, false);
+    assert_eq!(bucket(&rt, "c-blocked-q").as_deref(), Some("queue"));
+    assert!(comments(&rt, "c-blocked-q").is_empty());
+    assert_eq!(bucket(&rt, "c-free-q").as_deref(), Some("need action"));
+    rt.shutdown();
+}
+
+#[test]
+fn runner_enqueue_once_parks_blocked_card_without_enqueueing() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime_for(dir.path(), &[]);
+    lifecycle::ensure_setup(&rt).unwrap();
+
+    let blocker = insert_card(&rt, "c-blocker", "To-Do", &[]);
+    let blocked = insert_card(&rt, "c-blocked", "To-Do", &["ai"]);
+    Connection::open(&rt.board.db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO card_links VALUES (?1, ?2, '2026-01-01T00:00:00Z')",
+            rusqlite::params![blocker.id, blocked.id],
+        )
+        .unwrap();
+
+    let runner =
+        belphegord::runner::Runner::new(rt.config.clone(), rt.env.clone(), rt.active_jobs.clone());
+    runner.enqueue_once("c-blocked", false);
+    assert_eq!(bucket(&rt, "c-blocked").as_deref(), Some("queue"));
+    assert!(!runner.jobs().is_busy("c-blocked"));
+    assert!(!runner.jobs().has_pending("c-blocked"));
+    runner.runtime().shutdown();
+    rt.shutdown();
+}
+
+#[test]
 fn service_actions_set_reason_shutdown_and_exit_code() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime_for(dir.path(), &[]);

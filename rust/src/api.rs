@@ -24,6 +24,7 @@ use crate::boards;
 use crate::catalog;
 use crate::config::Config;
 use crate::db::{self, DbError};
+use crate::lifecycle;
 use crate::prompt_build;
 use crate::prompts;
 use crate::purge;
@@ -506,6 +507,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/move", any(move_card))
         .route("/api/kanban/interrupt", any(interrupt))
         .route("/api/kanban/stop", any(stop))
+        .route("/mcp", any(crate::mcp::mcp_route))
         .route(
             "/api/kanban/activity",
             crate::webhook::get_only(activity_route),
@@ -642,12 +644,12 @@ fn stamp_detail(state: &AppState, detail: &mut CardDetail) {
 
 /// `POST /api/kanban/interrupt` (`server.py:1295-1320`): `kanban.interrupt`
 /// (`kanban.py:1074-1135`) steers a fresh turn, or stops with no text.
-async fn interrupt(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn interrupt(State(state): State<AppState>, request: Request) -> Response {
     interrupt_route(state, request, false).await
 }
 
 /// The legacy stop endpoint: the same service call, never steered.
-async fn stop(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn stop(State(state): State<AppState>, request: Request) -> Response {
     interrupt_route(state, request, true).await
 }
 
@@ -1496,7 +1498,9 @@ fn json_value(status: u16, body: Value) -> Response {
     .into_response()
 }
 
-async fn boards(State(state): State<AppState>) -> Result<JsonBody<BoardsResponse>, ApiError> {
+pub(crate) async fn boards(
+    State(state): State<AppState>,
+) -> Result<JsonBody<BoardsResponse>, ApiError> {
     let public_url = state.config.public_url.clone();
     let boards = with_db(state.config.db_path.clone(), move |conn| {
         db::boards(conn, &public_url)
@@ -1505,7 +1509,7 @@ async fn boards(State(state): State<AppState>) -> Result<JsonBody<BoardsResponse
     Ok(JsonBody(StatusCode::OK, BoardsResponse { boards }))
 }
 
-async fn board(
+pub(crate) async fn board(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
 ) -> Result<JsonBody<BoardSnapshot>, ApiError> {
@@ -1532,7 +1536,7 @@ async fn board(
     Ok(JsonBody(StatusCode::OK, snapshot))
 }
 
-async fn card(
+pub(crate) async fn card(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
 ) -> Result<JsonBody<CardDetail>, ApiError> {
@@ -1559,7 +1563,7 @@ async fn card(
 /// Python also enqueues a run when the card carries the trigger label
 /// (`kanban.py:534-535`); the job queue stays in the Python runner (Phase 3), so
 /// this route only writes the card and its labels.
-async fn create_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn create_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -1584,6 +1588,35 @@ async fn create_card(State(state): State<AppState>, request: Request) -> Respons
         Some(Value::Array(items)) => normalize_labels(items),
         Some(_) => return ApiError::bad_request("labels must be a list").into_response(),
     };
+    let blocker_ids = match data.get("blocker_ids") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut ids: Vec<String> = Vec::with_capacity(items.len());
+            for item in items {
+                let Value::String(raw) = item else {
+                    return ApiError::bad_request(
+                        "blocker_ids must be a list of non-empty strings",
+                    )
+                    .into_response();
+                };
+                let id = db::py_strip(raw);
+                if id.is_empty() {
+                    return ApiError::bad_request(
+                        "blocker_ids must be a list of non-empty strings",
+                    )
+                    .into_response();
+                }
+                if !ids.iter().any(|existing| existing.as_str() == id) {
+                    ids.push(id.to_string());
+                }
+            }
+            ids
+        }
+        Some(_) => {
+            return ApiError::bad_request("blocker_ids must be a list of non-empty strings")
+                .into_response();
+        }
+    };
     // `str(data.get("description") or "")` is not stripped (`server.py:1146`).
     let description = py_str(data.get("description"));
     let trigger_label = state.config.trigger_label.clone();
@@ -1597,9 +1630,10 @@ async fn create_card(State(state): State<AppState>, request: Request) -> Respons
             &title,
             &description,
             &labels,
+            &blocker_ids,
             &attachments_dir,
         )
-        .map_err(ApiError::from_db)
+        .map_err(link_error)
     })
     .await;
     match created {
@@ -1669,7 +1703,7 @@ fn normalize_labels(labels: &[Value]) -> Vec<(String, String)> {
 /// (`sqlite.py:1215-1226`). Python also enqueues a follow-up run for the card;
 /// the job queue stays in the Python runner (Phase 3), so this route only writes
 /// the comment row.
-async fn comments(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn comments(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         // Python only dispatches POSTs here; every other method keeps the bare
         // 404 of the fallback (`server.py:1310`, `routes::fallback`).
@@ -1710,7 +1744,7 @@ async fn comments(State(state): State<AppState>, request: Request) -> Response {
 /// Python also invalidates the snapshot cache and enqueues a run when the card
 /// lands in an action column; both live in the Python runner (Phase 3), so this
 /// route only writes the card row.
-async fn move_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn move_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -1817,12 +1851,31 @@ async fn links(State(state): State<AppState>, request: Request) -> Response {
         return ApiError::bad_request("invalid request").into_response();
     }
     let attachments_dir = state.config.attachments_dir.clone();
+    let write_card_id = card_id.clone();
     let written = with_write_db(state.config.db_path.clone(), move |conn| {
-        db::link_card(conn, &card_id, &blocker_id, add, &attachments_dir).map_err(link_error)
+        db::link_card(conn, &write_card_id, &blocker_id, add, &attachments_dir).map_err(link_error)
     })
     .await;
     match written {
         Ok(mut detail) => {
+            if add {
+                let parked = match state.runner.runtime().board.load_task(&card_id) {
+                    Ok(task) => lifecycle::park_blocked_in_queue(state.runner.runtime(), &task),
+                    Err(_) => false,
+                };
+                if parked {
+                    let attachments_dir = state.config.attachments_dir.clone();
+                    let lookup_id = card_id.clone();
+                    detail = match with_db(state.config.db_path.clone(), move |conn| {
+                        db::card(conn, &lookup_id, &attachments_dir)
+                    })
+                    .await
+                    {
+                        Ok(fresh) => fresh,
+                        Err(err) => return err.into_response(),
+                    };
+                }
+            }
             stamp_card(&state, &mut detail.card);
             JsonBody(
                 StatusCode::OK,
@@ -2150,7 +2203,7 @@ fn content_type_value(value: &str) -> HeaderValue {
 /// the Python reader (Phase 3), so nothing is invalidated here. `runs` comes
 /// from the run journal in Python (`kanban.py:426-442`), which is not ported
 /// either, so only the session entry the card's own footer implies is returned.
-async fn edit_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn edit_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -2239,7 +2292,7 @@ async fn edit_card(State(state): State<AppState>, request: Request) -> Response 
 /// answer the label row / the deleted id. Python also enqueues a run when `add`
 /// attaches the trigger label (`kanban.py:706-708`); the job queue stays in the
 /// Python runner (Phase 3), so this route only writes the rows.
-async fn labels(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn labels(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -2375,7 +2428,7 @@ pub struct AuditCardResponse {
 
 /// `POST /api/kanban/audit` (`server.py:1253-1258`): attach `audit-request` and
 /// enqueue an audit without moving the card (`kanban.request_audit`).
-async fn audit_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn audit_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -2427,7 +2480,7 @@ fn delete_card_busy(state: &AppState, card_id: &str) -> Option<String> {
 /// The provider row goes first; the best-effort artifact purge (reports,
 /// receipt, prompt extra, journal, task dirs) runs only after a card was
 /// actually deleted. Session logs are never touched.
-async fn delete_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn delete_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -2771,7 +2824,7 @@ fn py_repr(value: &Value) -> String {
 /// `_cross_origin_write` (`server.py:382-406`): reject a write whose `Origin`
 /// host:port differs from the request `Host`. A missing `Origin` (curl, agents)
 /// is allowed. An unparseable URL is treated as foreign.
-fn cross_origin_write(headers: &HeaderMap) -> bool {
+pub(crate) fn cross_origin_write(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return false;
     };
