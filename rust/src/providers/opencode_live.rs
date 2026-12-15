@@ -1356,30 +1356,58 @@ mod tests {
         assert_eq!(stream.sessions().len(), 100);
     }
 
+    const FAKE_SERVER_ENV: &str = "BELPHEGOR_TEST_FAKE_OPENCODE_SERVE";
+    const FAKE_SERVER_PORT_ENV: &str = "BELPHEGOR_TEST_FAKE_OPENCODE_PORT";
+
+    /// Helper mode re-invoked from the fake `opencode serve` script; a no-op in
+    /// normal test runs.
+    #[test]
+    fn opencode_live_fake_server_helper() {
+        if std::env::var_os(FAKE_SERVER_ENV).is_none() {
+            return;
+        }
+        let port: u16 = std::env::var(FAKE_SERVER_PORT_ENV)
+            .expect("fake server port")
+            .parse()
+            .expect("numeric fake server port");
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind fake server");
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                continue;
+            };
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 512];
+            while request.len() < 4096 && !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => request.extend_from_slice(&chunk[..read]),
+                }
+            }
+            let head = String::from_utf8_lossy(&request);
+            let response: &[u8] = if head.starts_with("GET /api/info ") {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+            } else {
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            };
+            let _ = stream.write_all(response);
+            let _ = stream.flush();
+        }
+    }
+
     #[test]
     fn live_server_spawns_with_password_and_stops() {
         let tmp = tempfile::tempdir().unwrap();
         let script = tmp.path().join("fake-opencode-serve");
-        let body = r#"#!/bin/sh
+        let exe = std::env::current_exe().unwrap();
+        let quoted_exe = format!("'{}'", exe.display().to_string().replace('\'', "'\\''"));
+        let body = format!(
+            r#"#!/bin/sh
 port="$5"
-exec python3 -c '
-import sys, http.server
-port = int(sys.argv[1])
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path == "/api/info":
-            self.send_response(200)
-            self.send_header("Content-Length", "2")
-            self.end_headers()
-            self.wfile.write(b"{}")
-        else:
-            self.send_response(404)
-            self.end_headers()
-    def log_message(self, *a):
-        pass
-http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
-' "$port"
-"#;
+export {FAKE_SERVER_ENV}=1
+export {FAKE_SERVER_PORT_ENV}="$port"
+exec {quoted_exe} providers::opencode_live::tests::opencode_live_fake_server_helper --exact --nocapture
+"#
+        );
         fs::write(&script, body).unwrap();
         let mut perms = fs::metadata(&script).unwrap().permissions();
         perms.set_mode(0o755);

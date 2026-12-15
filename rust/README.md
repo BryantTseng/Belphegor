@@ -12,10 +12,12 @@ the runner, lifecycle reconcile/recovery loop, real worktree provisioning, the
 webhook catch-all, and `--init-config`. **Deployment switch landed:** `install.sh`
 builds `belphegord` with `cargo build --release --locked` and installs
 `~/.local/bin/belphegord`; the systemd unit runs it and `run.sh` runs the Rust
-daemon. The Python production tree is removed; the Python parity oracle
-(`tests/` and `tools/parity/`) is archived under `archive/python-oracle/` for one
-release (backlog card `1797339465509551571`) and is not part of current checks
-or runtime. Parity scripts cited below are archived reference paths only.
+daemon. The Python production tree and one-release parity oracle archive were
+removed after the one-release cycle (backlog card `1797339465509551571`); the
+rollback source remains at historical tag `python-oracle-final` (commit
+`19bc0f9`, the last Python-serving main merge, PR #180, before PR #181 moved
+serving to Rust) in git history. Parity notes below are historical; current
+checks are `cargo test`.
 
 ## Works now
 - `GET /health` → `{ok, board, agent, version}` (`server.py:503-507`).
@@ -32,8 +34,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
   `get_pricing_overview`'s `{cached_models_count, cache_age_sec, cache_fetched_at,
   cache_stale, configured}` over the startup settings snapshot, sharing the same
   pricing cache/live-refresh path as `/api/models` (live refresh runs via `curl` when a
-  pricing URL is enabled; the cache file remains authoritative when stale/offline). Parity:
-  `python3 archive/python-oracle/tools/parity/status_parity.py` (4/4 scenarios).
+  pricing URL is enabled; the cache file remains authoritative when stale/offline). Historical
+  parity: 4/4 scenarios.
 - `GET /api/tasks?force=1` → `{root, exists, total_bytes, count, dirs: [{name, size_bytes, mtime}]}`
   (`server.py:534-537`, `overview.py:100-111`, `ui_backend/tasks.py:40-87`): direct children of
   `paths.tasks_root` (`BELPHEGOR_TASKS_ROOT`, default `~/workspace/kanban-tasks`) sorted by name.
@@ -68,8 +70,7 @@ or runtime. Parity scripts cited below are archived reference paths only.
   `0600` atomic temp+rename, a 64 KiB unit/card cap and a 512 KiB store cap, and
   placeholder names validated against the unit's allowed set. Bodies use
   `_read_json_body` (1 MiB cap, `Invalid JSON body:` prefix, empty body `{}`), all
-  errors are `400 {"error": …}`. Writes parity:
-  `python3 archive/python-oracle/tools/parity/prompts_parity.py` (39/39 cases).
+  errors are `400 {"error": …}`. Historical writes parity: 39/39 cases.
 - `POST /api/boards` (`server.py:903-917`, `overview.py:119-178`): `200 {"ok":
   true, "board": {id, name, url, columns, card_count}, "path": …, "mode": …}`.
   `scratch` boards write the 7 standard columns plus the trigger/`just-do-it`
@@ -193,9 +194,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
   falling through to the webhook catch-all and other methods a bare `404`. Known
   divergences: a workdir directory name containing glob metacharacters is matched literally
   rather than as a glob (`shortcut:` in `preview_support.rs`), and uncommon workspace/git IO
-  failures may word their warning differently from Python's exception text. Parity:
-  `python3 archive/python-oracle/tools/parity/prompt_preview_parity.py` (24/24 requests across `opencode`, `claude`
-  and `corrupt_store` scenarios; `--python-only` pins the Python fixture alone).
+  failures may word their warning differently from Python's exception text. Historical parity:
+  24/24 requests across `opencode`, `claude` and `corrupt_store` scenarios.
 - `GET /api/kanban/boards` → `{boards: [{id, name, url, columns, card_count}]}` (`sqlite.py:880-915`).
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
 - `GET /api/kanban/card?card_id=` → `{card, runs, workspace}` (`server.py:613-623`, `sqlite.py:2084-2201`); `workspace` is filled by `workspace_ops.rs` (see *Overview and workspace*).
@@ -379,7 +379,7 @@ or runtime. Parity scripts cited below are archived reference paths only.
   disposition, and no `Cache-Control`; preview pages answer `text/html; charset=utf-8` with
   `Cache-Control: no-store` and `nosniff`, and no `Content-Disposition`. GET only: HEAD, PUT,
   DELETE and OPTIONS answer the bare `404`, while POST falls through to the webhook catch-all.
-  Parity: `python3 archive/python-oracle/tools/parity/attachment_parity.py` (49/49 requests).
+  Historical parity: 49/49 requests.
 - Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0` (POST `/board*` redirects too); `GET /static/<path>`
   and the four root icon aliases serve the console assets with Python's content-type map and
@@ -424,8 +424,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
   `transcript_stream.rs`, `live_transcript.rs`, `providers/{common,claude,opencode,opencode_live}.rs`.
 - **Parity:** `cargo test --test runner` replays `tests/fixtures/journal_parity.json` and
   `tests/fixtures/transcript_parity.json`, kills a real process group, and exercises the
-  interrupt/stop/delete matrix. `python3 archive/python-oracle/tools/parity/runner_parity.py` runs both fixture
-  `--check` scripts plus the runner suite.
+  interrupt/stop/delete matrix. The former Python parity harness ran the same fixture checks
+  plus the runner suite.
 - **Known gaps:** see *Not implemented / not wired* at the bottom; Phase 5 wired PR link sync,
   merge-follow-up normalization, verification receipts, runner-side attachment sync/upload,
   intake, one-run access cleanup, auto-PR access, report payloads and the git commit/push DONE
@@ -460,10 +460,9 @@ or runtime. Parity scripts cited below are archived reference paths only.
   `ensure_ascii` escaping.
 - **Tests & parity:** `cargo test --test signed_crypto` checks embedded Python vectors
   (all four link formats, long keys, unicode, receipt canonical JSON/HMAC) and inline
-  tests pin page hashes, Q&A/PR helpers and report actions. Cross-language and route
-  parity: `python3 archive/python-oracle/tools/parity/signed_reports_parity.py` (default build+compare,
-  `68/68 cases OK`, includes Python-link-on-Rust, Rust-report-URL-in-Python and crypto
-  checks; `--python-only` is `66/66`).
+  tests pin page hashes, Q&A/PR helpers and report actions. Historical cross-language and route
+  parity: 68/68 cases (including Python-link-on-Rust, Rust-report-URL-in-Python and crypto
+  checks).
 - **Known limitations:** PR sidecars are read/merged into report detail by the Rust report routes
   and written by the runner / `POST /api/kanban/pr-sync`; verification receipts are captured,
   injected into the next prompt and saved by the runner. Canonical JSON uses serde number
@@ -481,8 +480,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
   request service. `notifications.rs` ports `notifications.py` (`BELPHEGOR_NOTIFY`, `notify-send`
   argv, truncation) and is called from the runner/audit paths.
 - Tests/parity: `cargo test --test audit` replays `tests/fixtures/audit_parity.json` (verdict,
-  dossier, usage formatting, provider extraction) and service/board effects;
-  `python3 archive/python-oracle/tools/parity/audit_parity.py` checks the fixture and Rust replay.
+  dossier, usage formatting, provider extraction) and service/board effects; the former Python
+  parity script checked the same fixture and Rust replay.
 
 ### Webhook catch-all (`webhook.rs`)
 - Ports `server.py:1314-1345`: unmatched POSTs read the declared `Content-Length` body, lowercase
@@ -493,8 +492,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
   JSON/console route so POST reaches the webhook while HEAD/PUT/PATCH/DELETE/OPTIONS stay a bare
   `404`. Only the built-in polling-only provider (`parse_webhook` returns `None`) is wired; external
   provider parsers can install via `set_webhook_parser`.
-- Tests/parity: `cargo test --test webhook` covers fixture branches, method gates, shutdown and
-  parser seam; `python3 archive/python-oracle/tools/parity/webhook_parity.py` compares live Python and Rust handlers.
+- Tests: `cargo test --test webhook` covers fixture branches, method gates, shutdown and
+  parser seam; historical parity compared live Python and Rust handlers.
 
 ### Overview and workspace (`overview.rs`, `workspace_ops.rs`, `preview_support.rs`)
 - `GET /api/boards` ports `overview.boards_overview` (`boards`, `unlinked_repos`, `repos_root`,
@@ -506,16 +505,16 @@ or runtime. Parity scripts cited below are archived reference paths only.
   real single-repo/multi-repo worktrees, in-place checkouts and scratch repos (`OwnedRepoCtx`
   keeps source repo paths; preview derivation stays read-only), used by both runner runs and
   audits.
-- Tests/parity: `cargo test --test overview` and `python3 archive/python-oracle/tools/parity/boards_parity.py` (live
-  Python/Rust diff over a seeded DB, repos and task directories).
+- Tests: `cargo test --test overview`; historical parity diffed live Python/Rust over a seeded DB,
+  repos and task directories.
 
 ### Verification receipts (`verification.rs`)
 - Ports `belphegor/verification.py`: `VERIFICATION:` reply parsing/check limits, one-line prompt
   blocks, receipt filename sanitization, canonical signed envelopes/HMAC, deterministic git tree
   hashing/digests (tracked/untracked/modes/symlinks/ignored/bounded reads), receipt capture,
   `0600` save/load/clear persistence.
-- Tests/parity: `cargo test --test verification` replays `tests/fixtures/verification_parity.json`;
-  `python3 archive/python-oracle/tools/parity/verification_parity.py` re-captures the fixture and runs the Rust test.
+- Tests: `cargo test --test verification` replays `tests/fixtures/verification_parity.json`; the
+  former Python parity script re-captured the fixture and ran the Rust test.
   The runner loads/injects the short receipt block before the reply recap, captures and saves a
   receipt on trustworthy `STATUS: DONE` (`runner_completion` integration test).
 
@@ -526,9 +525,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
   handling, remote URL parsing, branch/PR query collection, `should_sync`, `sync_pr_links` and
   `sync_stale_pr_links` over the injected `gh` command. Runtime parameters (`reports_dir`,
   `tasks_root`, `env`, `now`) are explicit so the runner/reconcile wiring can pass a config snapshot.
-- Tests/parity: `cargo test --test pr_links`; `python3 archive/python-oracle/tools/parity/pr_links_parity.py` checks the
-  deterministic fixture (all fixture links carry explicit `first_seen_at` timestamps so reruns do
-  not drift). Wired into the runner (sync, report payload, canonical `Merge PR #N` follow-up),
+- Tests: `cargo test --test pr_links`; historical parity checked the deterministic fixture (all
+  fixture links carry explicit `first_seen_at` timestamps so reruns do not drift). Wired into the runner (sync, report payload, canonical `Merge PR #N` follow-up),
   lifecycle reconciliation (`sync_late_pr_links`) and `POST /api/kanban/pr-sync`.
 
 ### Bootstrap (`bootstrap.rs`)
@@ -537,8 +535,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
   missing `WEBHOOK_SECRET` / `BELPHEGOR_PUBLIC_URL`, keep comments/unknown sections and env-only
   installs. `belphegord --init-config` runs `bootstrap::init()`, prints `Config ready: …` /
   `Console: …`, and exits `0` on success or `1` on error; `--help` lists the flag.
-- Tests/parity: `cargo test --test bootstrap`; `python3 archive/python-oracle/tools/parity/bootstrap_parity.py` compares
-  clean subprocess runs (files, modes, env, `init` stdout, failure cases) with Python. A binary
+- Tests: `cargo test --test bootstrap`; historical parity compared clean subprocess runs (files,
+  modes, env, `init` stdout, failure cases) with Python. A binary
   installed outside the checkout falls back to the embedded `config.example.toml` template when
   the build-tree template is missing.
 
@@ -559,7 +557,7 @@ or runtime. Parity scripts cited below are archived reference paths only.
   `repo:<name>` and continue to the normal turn.
 - Tests/parity: `cargo test --test runner_completion` replays `tests/fixtures/runner_completion.json`
   (access reasons, tool credentials/flags/fence env, git gate counts, attachment boundary, fake
-  provider end-to-end run); `python3 archive/python-oracle/tools/parity/runner_completion_parity.py`.
+  provider end-to-end run).
 
 ### Lifecycle, intake and worktrees (`lifecycle.rs`, `intake.rs`, `runtime.rs`, `workspace_ops.rs`)
 - `lifecycle.rs` ports `ensure_setup` (7-column convergence, labels seeded, retired labels purged,
@@ -574,8 +572,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
 - Shutdown handling in `main.rs` drains active runs on SIGINT/SIGTERM or service action, logs the
   active jobs, and a second signal forces `lifecycle::force_stop` (SIGKILL + interrupt markers);
   exits with the runtime exit code.
-- Tests/parity: `cargo test --test lifecycle --test intake --test worktree` replay
-  `tests/fixtures/lifecycle_parity.json`; `python3 archive/python-oracle/tools/parity/lifecycle_parity.py --check`.
+- Tests: `cargo test --test lifecycle --test intake --test worktree` replay
+  `tests/fixtures/lifecycle_parity.json`.
 
 ### Deployment switch
 - `install.sh` requires `cargo` (not Python/`uv`), builds `cargo build --release --locked`,
@@ -589,11 +587,11 @@ or runtime. Parity scripts cited below are archived reference paths only.
   (`cargo test --test install`) covers the installer in a fake `$HOME` with stub `cargo`/`systemctl`
   and failing `python3`/`uv` stubs; `./install.sh` remains the real-HOME smoke.
 
-## Shadow mode (historical, archived Python oracle)
+## Shadow mode (historical)
 While the Python bridge was still serving, `BELPHEGOR_BACKEND=rust` kept Python serving and sent
 the same JSON `GET` read routes to `BELPHEGOR_SHADOW_URL` over a daemon thread, logging only
 non-empty diffs (`DIFF <path>` at warning; fetch failures log `ERROR shadow <path>: …`). That
-comparison now exists only in the archived oracle under `archive/python-oracle/` and is not used
+comparison was removed with the Python oracle archive after its one-release cycle and is not used
 by `belphegord` or part of current checks.
 
 ## Run
@@ -624,8 +622,8 @@ bare base; set it at runtime to serve the bare base even from a metadata-bearing
 
 ## Not implemented / not wired
 The Rust daemon is the only deployed backend (`install.sh`, systemd unit, `run.sh`); the Python
-production tree is removed and the archived oracle under `archive/python-oracle/` is kept for one
-release (rollback tag `python-oracle-final` at commit `19bc0f9`, the last Python-serving
+production tree and archived oracle were removed after the one-release cycle. Rollback source
+remains at historical tag `python-oracle-final` (commit `19bc0f9`, the last Python-serving
 main merge before PR #181 moved serving to Rust; its old `install.sh`/unit uses `uv run bridge.py`). Remaining honest gaps in the Rust
 port:
 - Pricing: `rust/src/catalog.rs` / `rust/src/providers/common.rs` own the pricing and model-catalog
@@ -642,8 +640,8 @@ port:
   stops). `bump_version.py` remains an optional Python dev helper; rebuild/reinstall after
   version changes.
 - Audit, runner completion, lifecycle/intake/worktrees, PR sync, verification, bootstrap,
-  overview/workspace and webhook seam are ported and wired as described above; the archived oracle
-  is reference for parity tests only. Card/comment `body_html` uses the full `markdown.rs` port. Read
+  overview/workspace and webhook seam are ported and wired as described above. Card/comment
+  `body_html` uses the full `markdown.rs` port. Read
   routes open `SQLITE_OPEN_READ_ONLY`; write routes and workspace inspection open/read the board as
   needed.
 
