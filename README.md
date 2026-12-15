@@ -16,6 +16,7 @@ Belphegor connects a local **SQLite kanban board** to headless **`claude`** or *
 - **Plan-first + orchestrator** on every card, automatically and without labels: investigate, write a spec, then delegate implementation and review to subagents after explicit approval.
 - **On-demand audit** of the run and every subagent with an estimated cost breakdown, plus live subagent tracking in a `Subagents & Tasks` checklist and streaming transcripts.
 - **Two-way attachments**, **provider-native skills** (your globals plus repo/project skills, with one optional board-usage skill shipped here), **model labels**, **fallback stacks**, and **reconciliation/liveness recovery** across restarts.
+- **In-daemon MCP server** at `POST /mcp` (stateless Streamable HTTP) exposing the board's common operations as MCP tools for agents.
 
 ## Requirements
 
@@ -141,7 +142,35 @@ Skills come from the providers themselves: your user-global skill directories (`
 
 The repo ships **one optional skill**: `skills/belphegor/SKILL.md`, which describes how to use and connect to this kanban board. Belphegor does **not** install or symlink it — `install.sh` leaves every skill directory untouched. To use it, copy or symlink the `skills/belphegor/` directory yourself into `~/.claude/skills/` (Claude Code), `~/.config/opencode/skills/` (OpenCode), or a repo's `.claude/skills/`. The `kb-investigation` / `kb-verification` / `kb-diagram` skills are the user's own globals, not shipped here.
 
-Skills are discovered natively: Claude Code reads `~/.claude/skills` and the project's own skills, and OpenCode discovers its global and project skills. The former agent-facing board CLI has been retired; agents operate the board through the bridge's HTTP API (`/api/kanban/*`) as documented in `skills/belphegor/SKILL.md`.
+Skills are discovered natively: Claude Code reads `~/.claude/skills` and the project's own skills, and OpenCode discovers its global and project skills. The former agent-facing board CLI has been retired; agents operate the board through the in-daemon **MCP server** when configured, with the bridge's HTTP API (`/api/kanban/*`) — both documented in `skills/belphegor/SKILL.md` — as the fallback and safety guide. The skill itself remains an optional reference; the MCP server and HTTP API are always available from the running daemon.
+
+## MCP server
+
+`belphegord` exposes a **stateless Streamable HTTP** MCP endpoint at `POST http://localhost:8787/mcp` (use `[runtime] public_url` in installed setups). It has **no authentication** — the same local-only trust boundary as the existing HTTP API — so do not expose it publicly without external access control.
+
+Client setup:
+
+Claude Code:
+
+```bash
+claude mcp add --transport http belphegor http://localhost:8787/mcp
+```
+
+OpenCode (`opencode.json`):
+
+```json
+{ "mcp": { "belphegor": { "type": "remote", "url": "http://localhost:8787/mcp" } } }
+```
+
+Generic (`.mcp.json`):
+
+```json
+{"mcpServers":{"belphegor":{"type":"http","url":"http://localhost:8787/mcp"}}}
+```
+
+Tools (12): `list_boards`, `get_board`, `get_card`, `create_card`, `edit_card`, `move_card`, `comment_card`, `update_labels`, `delete_card`, `audit_card`, `interrupt_card`, `stop_card`.
+
+The same safety rules apply as with the HTTP API: never attach the trigger label unless the user explicitly asked, never grant `access:*` labels or approve access, never include session metadata, and know that cards never move to **Done** automatically while `delete_card` and the run controls (`interrupt_card`, `stop_card`) are destructive. `skills/belphegor/SKILL.md` remains the optional fallback and safety guide.
 
 ## Versioning
 
