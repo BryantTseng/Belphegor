@@ -24,9 +24,9 @@ use belphegord::settings::Settings;
 const PAYLOAD: &str = include_str!("fixtures/pricing_parity.json");
 
 /// `catalog::PRICING_MEM_CACHE` is process-global; serialize tests that touch
-/// the env-keyed cost-estimation path so parallel fetches cannot leak into
-/// URL-off/stale-cache assertions.
-static PRICING_ENV_LOCK: Mutex<()> = Mutex::new(());
+/// the env-keyed pricing path so parallel fetches cannot leak into URL-off or
+/// stale-cache assertions.
+static PRICING_GLOBAL_LOCK: Mutex<()> = Mutex::new(());
 
 fn write_exe(path: &Path, body: &str) {
     if let Some(parent) = path.parent() {
@@ -216,7 +216,7 @@ fn ssl_cert_file_from_toml_and_env_reaches_curl_args() {
 
 #[test]
 fn runtime_env_propagates_toml_pricing_and_ssl_cert_for_cost_estimation() {
-    let _guard = PRICING_ENV_LOCK
+    let _guard = PRICING_GLOBAL_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let usage = ModelUsage {
@@ -345,7 +345,7 @@ fn fetch_failure_falls_back_to_stale_cache_and_keeps_it() {
 
 #[test]
 fn url_off_and_empty_disables_fetch_and_keeps_stale_cache() {
-    let _guard = PRICING_ENV_LOCK
+    let _guard = PRICING_GLOBAL_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tempfile::tempdir().unwrap();
@@ -374,6 +374,7 @@ fn url_off_and_empty_disables_fetch_and_keeps_stale_cache() {
             dir.path().join("state").display().to_string(),
         ),
         ("BELPHEGOR_PRICING_URL".to_string(), "off".to_string()),
+        // TTL 0 bypasses any entry left in the global memory cache by other tests.
         ("BELPHEGOR_PRICING_CACHE_TTL".to_string(), "0".to_string()),
         ("PATH".to_string(), bin.to_str().unwrap().to_string()),
     ]);
@@ -386,7 +387,7 @@ fn url_off_and_empty_disables_fetch_and_keeps_stale_cache() {
 
 #[test]
 fn model_pricing_overrides_and_cost_estimation_stay_parity() {
-    let _guard = PRICING_ENV_LOCK
+    let _guard = PRICING_GLOBAL_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tempfile::tempdir().unwrap();
