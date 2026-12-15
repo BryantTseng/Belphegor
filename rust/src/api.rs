@@ -24,6 +24,7 @@ use crate::boards;
 use crate::catalog;
 use crate::config::Config;
 use crate::db::{self, DbError};
+use crate::lifecycle;
 use crate::prompt_build;
 use crate::prompts;
 use crate::purge;
@@ -1841,12 +1842,31 @@ async fn links(State(state): State<AppState>, request: Request) -> Response {
         return ApiError::bad_request("invalid request").into_response();
     }
     let attachments_dir = state.config.attachments_dir.clone();
+    let write_card_id = card_id.clone();
     let written = with_write_db(state.config.db_path.clone(), move |conn| {
-        db::link_card(conn, &card_id, &blocker_id, add, &attachments_dir).map_err(link_error)
+        db::link_card(conn, &write_card_id, &blocker_id, add, &attachments_dir).map_err(link_error)
     })
     .await;
     match written {
         Ok(mut detail) => {
+            if add {
+                let parked = match state.runner.runtime().board.load_task(&card_id) {
+                    Ok(task) => lifecycle::park_blocked_in_queue(state.runner.runtime(), &task),
+                    Err(_) => false,
+                };
+                if parked {
+                    let attachments_dir = state.config.attachments_dir.clone();
+                    let lookup_id = card_id.clone();
+                    detail = match with_db(state.config.db_path.clone(), move |conn| {
+                        db::card(conn, &lookup_id, &attachments_dir)
+                    })
+                    .await
+                    {
+                        Ok(fresh) => fresh,
+                        Err(err) => return err.into_response(),
+                    };
+                }
+            }
             stamp_card(&state, &mut detail.card);
             JsonBody(
                 StatusCode::OK,

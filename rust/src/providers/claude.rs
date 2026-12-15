@@ -319,6 +319,24 @@ fn describe_claude_tool(item: &Value) -> String {
     describe_tool(name, Some(&detail))
 }
 
+/// Split a trailing `#variant` from a model id (only when the suffix is non-empty).
+fn split_model_variant(model: &str) -> (&str, Option<&str>) {
+    match model.rsplit_once('#') {
+        Some((base, variant)) if !variant.is_empty() => (base, Some(variant)),
+        _ => (model, None),
+    }
+}
+
+fn push_model_args(cmd: &mut Vec<String>, model: &str) {
+    let (base, effort) = split_model_variant(model);
+    cmd.push("--model".into());
+    cmd.push(base.into());
+    if let Some(effort) = effort {
+        cmd.push("--effort".into());
+        cmd.push(effort.into());
+    }
+}
+
 fn track_subtask(
     state: &mut HashMap<String, bool>,
     on_subtask: Option<&SubtaskCallback>,
@@ -599,7 +617,7 @@ impl ClaudeAgent {
         spec.insert("prompt".into(), json!(REVIEWER_INSTRUCTIONS.trim()));
         spec.insert("tools".into(), json!(["Read", "Grep", "Glob"]));
         if let Some(model) = &self.reviewer_model {
-            spec.insert("model".into(), json!(model));
+            spec.insert("model".into(), json!(split_model_variant(model).0));
         }
         let mut agents = Map::new();
         agents.insert("reviewer".into(), Value::Object(spec));
@@ -637,8 +655,7 @@ impl ClaudeAgent {
         ];
         let effective_model = model_override.or(self.model.as_deref());
         if let Some(model) = effective_model.filter(|model| !model.is_empty()) {
-            cmd.push("--model".into());
-            cmd.push(model.into());
+            push_model_args(&mut cmd, model);
         }
         if resume {
             cmd.push("--resume".into());
@@ -920,8 +937,7 @@ impl ClaudeAgent {
         for (idx, audit_model) in candidates.iter().enumerate() {
             let mut cmd = base_cmd.clone();
             if let Some(model) = audit_model.as_deref().filter(|model| !model.is_empty()) {
-                cmd.push("--model".to_string());
-                cmd.push(model.to_string());
+                push_model_args(&mut cmd, model);
             }
             let mut env = self.base_env.clone();
             env.insert("GIT_TERMINAL_PROMPT".to_string(), "0".to_string());
@@ -1816,6 +1832,51 @@ mod tests {
         assert_eq!(spec["reviewer"]["tools"], json!(["Read", "Grep", "Glob"]));
         let expected_tail = vec!["--session-id", "11111111-2222-3333-4444-555555555555"];
         assert_eq!(&cmd[cmd.len() - 2..], expected_tail.as_slice());
+    }
+
+    #[test]
+    fn model_variant_splits_into_model_and_effort_flags() {
+        assert_eq!(split_model_variant("sonnet"), ("sonnet", None));
+        assert_eq!(split_model_variant("sonnet#high"), ("sonnet", Some("high")));
+        assert_eq!(split_model_variant("sonnet#"), ("sonnet#", None));
+        assert_eq!(
+            split_model_variant("provider/model#low"),
+            ("provider/model", Some("low"))
+        );
+        assert_eq!(split_model_variant("a#b#medium"), ("a#b", Some("medium")));
+
+        let mut agent = ClaudeAgent::new("claude", HashMap::new());
+        agent.model = Some("sonnet#high".into());
+        let cmd = agent.build_host_cmd(
+            "11111111-2222-3333-4444-555555555555",
+            "prompt",
+            "system",
+            false,
+            None,
+        );
+        let model_pos = cmd.iter().position(|arg| arg == "--model").unwrap();
+        assert_eq!(cmd[model_pos + 1], "sonnet");
+        let effort_pos = cmd.iter().position(|arg| arg == "--effort").unwrap();
+        assert_eq!(cmd[effort_pos + 1], "high");
+        assert!(!cmd.iter().any(|arg| arg == "sonnet#high"));
+
+        let mut audit_cmd = Vec::new();
+        push_model_args(&mut audit_cmd, "opus#medium");
+        assert_eq!(audit_cmd, vec!["--model", "opus", "--effort", "medium"]);
+    }
+
+    #[test]
+    fn reviewer_agents_json_strips_model_variant() {
+        let mut agent = ClaudeAgent::new("claude", HashMap::new());
+        agent.reviewer_model = Some("sonnet#low".into());
+        let spec: Value = serde_json::from_str(&agent.agents_json()).unwrap();
+        assert_eq!(spec["reviewer"]["model"], "sonnet");
+        agent.reviewer_model = Some("sonnet".into());
+        let spec: Value = serde_json::from_str(&agent.agents_json()).unwrap();
+        assert_eq!(spec["reviewer"]["model"], "sonnet");
+        agent.reviewer_model = None;
+        let spec: Value = serde_json::from_str(&agent.agents_json()).unwrap();
+        assert!(spec["reviewer"].get("model").is_none());
     }
 
     fn deltas(store_entries: &[Value], kind: &str) -> Vec<Value> {

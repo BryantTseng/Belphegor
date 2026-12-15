@@ -953,6 +953,13 @@ fn load_pricing_table(env: &HashMap<String, String>) -> Vec<(String, [f64; 4])> 
     table
 }
 
+fn strip_variant_suffix(value: &str) -> String {
+    match value.rsplit_once('#') {
+        Some((prefix, _)) if !prefix.is_empty() => prefix.to_string(),
+        _ => value.to_string(),
+    }
+}
+
 fn strip_date_suffix(value: &str) -> String {
     // `-20\d{6}$`
     let bytes = value.as_bytes();
@@ -995,9 +1002,10 @@ fn lookup_model_rates(model_name: &str, table: &[(String, [f64; 4])]) -> Option<
     }
     let snapshot = candidates.clone();
     for base in snapshot {
-        let stripped_date = strip_date_suffix(&base);
+        let stripped_variant = strip_variant_suffix(&base);
+        let stripped_date = strip_date_suffix(&stripped_variant);
         let stripped_effort = strip_effort_suffix(&stripped_date);
-        for item in [stripped_date, stripped_effort] {
+        for item in [stripped_variant, stripped_date, stripped_effort] {
             if !item.is_empty() && !candidates.contains(&item) {
                 candidates.push(item);
             }
@@ -1279,6 +1287,25 @@ mod tests {
         assert!(is_model_fallback_error(Some("payment required")));
         assert!(!is_model_fallback_error(Some("all good")));
         assert!(!is_model_fallback_error(None));
+    }
+
+    #[test]
+    fn lookup_model_rates_strips_variant_suffix() {
+        let table = vec![
+            ("claude-x".to_string(), [3.0e-6, 4.0e-6, 0.0, 0.0]),
+            (
+                "anthropic/claude-sonnet-4.6".to_string(),
+                [1.5e-6, 7.5e-6, 0.0, 0.0],
+            ),
+        ];
+        assert_eq!(
+            lookup_model_rates("claude-x#high", &table),
+            Some([3.0e-6, 4.0e-6, 0.0, 0.0])
+        );
+        assert_eq!(
+            lookup_model_rates("openrouter/anthropic/claude-sonnet-4.6#high", &table),
+            Some([1.5e-6, 7.5e-6, 0.0, 0.0])
+        );
     }
 
     #[test]
