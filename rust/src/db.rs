@@ -152,20 +152,7 @@ pub fn link_card(
     add: bool,
     attachments_dir: &Path,
 ) -> Result<CardDetail, DbError> {
-    // `_ID_RE.fullmatch` on both ids is one "unknown card" (`kanban.py:739-740`),
-    // checked before the self-link test.
-    if !crate::api::valid_card_id(card_id) || !crate::api::valid_card_id(blocker_id) {
-        return Err(DbError::Value("unknown card".to_string()));
-    }
-    if card_id == blocker_id {
-        return Err(DbError::Value("self link".to_string()));
-    }
-    // `_link_task` resolves each side (`kanban.py:743-744`), then the board.
-    let blocked_board = link_card_board(conn, card_id)?;
-    let blocker_board = link_card_board(conn, blocker_id)?;
-    if blocked_board != blocker_board {
-        return Err(DbError::Value("cross board".to_string()));
-    }
+    validate_card_link(conn, card_id, blocker_id)?;
     conn.execute_batch("BEGIN IMMEDIATE")?;
     match write_card_link(conn, blocker_id, card_id, add) {
         Ok(()) => conn.execute_batch("COMMIT")?,
@@ -175,6 +162,26 @@ pub fn link_card(
         }
     }
     card(conn, card_id, attachments_dir)
+}
+
+/// The `_link` checks (`kanban.py:739-744`): id syntax, self link, then both
+/// cards resolve on the same board.
+fn validate_card_link(conn: &Connection, card_id: &str, blocker_id: &str) -> Result<(), DbError> {
+    // `_ID_RE.fullmatch` on both ids is one "unknown card", checked before the
+    // self-link test.
+    if !crate::api::valid_card_id(card_id) || !crate::api::valid_card_id(blocker_id) {
+        return Err(DbError::Value("unknown card".to_string()));
+    }
+    if card_id == blocker_id {
+        return Err(DbError::Value("self link".to_string()));
+    }
+    // `_link_task` resolves each side, then the board.
+    let blocked_board = link_card_board(conn, card_id)?;
+    let blocker_board = link_card_board(conn, blocker_id)?;
+    if blocked_board != blocker_board {
+        return Err(DbError::Value("cross board".to_string()));
+    }
+    Ok(())
 }
 
 /// The `get_task` lookup behind `_link_task` (`sqlite.py:971-979`): a card the
@@ -1058,6 +1065,7 @@ fn update_card(
 /// `kanban.create_card` (`kanban.py:508-545`), inside `_write`'s
 /// `BEGIN IMMEDIATE` / `COMMIT` (`sqlite.py:472-482`). The returned card is the
 /// re-read detail snapshot Python takes after the labels were attached.
+#[allow(clippy::too_many_arguments)]
 pub fn create_card(
     conn: &Connection,
     board_id: &str,
@@ -1065,11 +1073,18 @@ pub fn create_card(
     title: &str,
     description: &str,
     labels: &[(String, String)],
+    blocker_ids: &[String],
     attachments_dir: &Path,
 ) -> Result<DetailCard, DbError> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
-    let created = insert_card(conn, board_id, list_id, title, description)
-        .and_then(|card_id| attach_labels(conn, board_id, &card_id, labels).map(|()| card_id));
+    let created = insert_card(conn, board_id, list_id, title, description).and_then(|card_id| {
+        attach_labels(conn, board_id, &card_id, labels)?;
+        for blocker_id in blocker_ids {
+            validate_card_link(conn, &card_id, blocker_id)?;
+            write_card_link(conn, blocker_id, &card_id, true)?;
+        }
+        Ok(card_id)
+    });
     let card_id = match created {
         Ok(card_id) => {
             conn.execute_batch("COMMIT")?;

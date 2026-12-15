@@ -1578,6 +1578,35 @@ pub(crate) async fn create_card(State(state): State<AppState>, request: Request)
         Some(Value::Array(items)) => normalize_labels(items),
         Some(_) => return ApiError::bad_request("labels must be a list").into_response(),
     };
+    let blocker_ids = match data.get("blocker_ids") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut ids: Vec<String> = Vec::with_capacity(items.len());
+            for item in items {
+                let Value::String(raw) = item else {
+                    return ApiError::bad_request(
+                        "blocker_ids must be a list of non-empty strings",
+                    )
+                    .into_response();
+                };
+                let id = db::py_strip(raw);
+                if id.is_empty() {
+                    return ApiError::bad_request(
+                        "blocker_ids must be a list of non-empty strings",
+                    )
+                    .into_response();
+                }
+                if !ids.iter().any(|existing| existing.as_str() == id) {
+                    ids.push(id.to_string());
+                }
+            }
+            ids
+        }
+        Some(_) => {
+            return ApiError::bad_request("blocker_ids must be a list of non-empty strings")
+                .into_response();
+        }
+    };
     // `str(data.get("description") or "")` is not stripped (`server.py:1146`).
     let description = py_str(data.get("description"));
     let trigger_label = state.config.trigger_label.clone();
@@ -1591,9 +1620,10 @@ pub(crate) async fn create_card(State(state): State<AppState>, request: Request)
             &title,
             &description,
             &labels,
+            &blocker_ids,
             &attachments_dir,
         )
-        .map_err(ApiError::from_db)
+        .map_err(link_error)
     })
     .await;
     match created {
