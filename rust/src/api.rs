@@ -215,7 +215,8 @@ pub struct DetailCard {
 pub struct CardDetail {
     pub card: DetailCard,
     pub runs: Vec<serde_json::Value>,
-    /// `kanban._workspace_for`: `null` when no mode or task directory exists.
+    /// `kanban._workspace_for`: `null` when no board mode exists; otherwise
+    /// `{mode, path: null, ...}` when no task directory exists yet.
     pub workspace: Option<crate::workspace_ops::WorkspaceView>,
     #[serde(skip)]
     pub board_name: String,

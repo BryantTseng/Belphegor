@@ -108,7 +108,7 @@ or runtime. Parity scripts cited below are archived reference paths only.
   `400 {"error": "Expected JSON object"}`.
 - `GET /api/settings` → the 30 editable keys, and `GET /api/settings/meta` →
   `{env_path, config_path, values, secrets, restart_keys}` (`server.py:540-543`,
-  `ui_backend/settings.py:27-84`, `settings_schema.py:54-315,324-470`): `values` carries the 43
+  `ui_backend/settings.py:27-84`, `settings_schema.py:54-315,324-470`): `values` carries the 42
   non-secret keys in schema order, `secrets` the two secret keys (`WEBHOOK_SECRET`,
   `OPENCODE_CONFIG_CONTENT`) as set/not-set booleans only — their values never enter the payload —
   and `restart_keys` the 26 restart-required keys, sorted. Per key the TOML file wins over process

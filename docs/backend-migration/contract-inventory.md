@@ -377,10 +377,10 @@ wall-clock timeout that kills the process group (`streaming.py:78-113`).
 Resolution: `config.toml` is authoritative; ambient env fills keys it does not
 define; the legacy `~/.config/belphegor/env` is a read-only fallback. Path
 overrides are `BELPHEGOR_CONFIG_FILE` / `BELPHEGOR_ENV_FILE` (`config.py:219-248`).
-45 settings are declared; 30 are editable through the console, 13 are read-only
+44 settings are declared; 30 are editable through the console, 12 are read-only
 (no console editing), 2 are secret (status only). 26 keys are in
 `RESTART_REQUIRED_KEYS` (everything except the 4 `restart=False` pricing keys,
-the 2 secret keys, and the 13 read-only entries) (`settings_schema.py:303-315`,
+the 2 secret keys, and the 12 read-only entries) (`settings_schema.py:303-315`,
 `366-386`).
 
 | Key (TOML) | Default | Validation | Restart |
