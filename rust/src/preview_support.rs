@@ -566,7 +566,7 @@ fn resolve_workdir(config: &Config, task: &TaskRow) -> Result<ResolvedWorkdir, S
 }
 
 /// `workspace.discover_repos` (`belphegor/workspace.py:27-37`).
-fn discover_repos(config: &Config) -> Result<HashMap<String, PathBuf>, String> {
+pub(crate) fn discover_repos(config: &Config) -> Result<HashMap<String, PathBuf>, String> {
     let mut out = HashMap::new();
     if config.repos_root.is_dir() {
         for child in read_dir_sorted(&config.repos_root)? {

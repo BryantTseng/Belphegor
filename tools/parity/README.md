@@ -81,7 +81,38 @@ local: the script builds and seeds them itself, nothing is downloaded.
 The matching test is gated so the normal suite needs neither cargo nor Rust:
 `BELPHEGOR_RUST_PARITY=1 python3 -m unittest discover -s tests -p 'test_parity_harness.py' -v`
 
+## Status parity
+`tools/parity/status_parity.py` proves `GET /api/status` answers alike on both
+backends with no goldens: each scenario seeds one temp tree (config.toml, env
+paths, `repos/` with `.git` repos, a dot dir that must be ignored, plain dirs,
+extra repos via `BELPHEGOR_REPOS`, and a pricing cache under `state/`), starts
+the real Python handler in-process (patching `runtime` config/repos/label/job
+globals and the pricing memory cache) and `belphegord` with the same env, and
+sends `GET /api/status` to both. Four scenarios cover TOML-over-env config,
+env-only settings with the default `~/.config/belphegor/env` path, TOML model
+overrides with a stale cache, and a corrupt cache with TTL 0.
+`python3 tools/parity/status_parity.py` (or `--no-build` to reuse
+`rust/target/debug/belphegord`; `--verbose` streams the server output) prints
+`OK <scenario>`/`DIFF <scenario>` and ends
+`status parity: 4/4 scenarios OK`; exit 0 clean, 1 any diff, 2 setup failure
+(no cargo, no binary, server not ready). Only `uptime_sec`,
+`pricing.cache_age_sec`, `pricing.cache_fetched_at` and `+build.*` metadata
+inside `version` are masked; `config_path`, `env_path` and every other value
+compare exactly, alongside status, the frozen header subset, ordered keys and
+the parsed JSON body. `--python-only` starts no Rust side, pins each scenario's
+Python status/body shape and checks the mask leaves paths exact
+(`status parity: 5/5 checks OK (python-only)`).
+
 ## Shadow diff monitor
+### In-server shadow mode
+Setting `BELPHEGOR_BACKEND=rust` on the Python server keeps Python as the sole
+responder: for JSON `GET` read routes (`/health` and `/api/*` except
+`/api/kanban/transcript/stream` and `/api/kanban/attachment`) it sends the same
+request to `BELPHEGOR_SHADOW_URL` (default `http://127.0.0.1:8788`) in a daemon
+thread and logs only non-empty diffs (`DIFF <path>` at warning; connection
+failures log `ERROR shadow <path>: …`). Any other or unset value disables shadow
+work; responses and timing are never changed. The standalone monitor below does
+the same over the golden request list against two live servers.
 Phase 1 shadow mode sends the same request to both backends and only logs the
 difference; Python still serves every answer. `tools/parity/shadow.py` does that
 against live servers:

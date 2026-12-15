@@ -74,6 +74,11 @@ def fetch(base_url: str, request: dict, timeout: float) -> dict:
     except (urllib.error.URLError, OSError) as exc:
         raise FetchError(str(getattr(exc, "reason", exc))) from exc
 
+    return comparable_response(status, headers_in, body)
+
+
+def comparable_response(status: int, headers_in, body: bytes) -> dict:
+    """Build the comparable response dict from raw status/headers/body bytes."""
     headers = {name: headers_in.get(name, "") for name in check_parity.HEADER_SUBSET}
     try:
         payload = json.loads(body)

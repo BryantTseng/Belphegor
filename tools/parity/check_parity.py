@@ -44,8 +44,15 @@ _TIMESTAMP_RE = re.compile(
 _BUILD_RE = re.compile(r"\+build\.[0-9A-Za-z.-]+")
 _TEMP_PATH_RE = re.compile(r"/(?:tmp|var/folders|private/var/folders)/\S*")
 
-# Values that are unique per run/session or rebuilt bundle, never per contract.
-_VOLATILE_KEYS = {"build_id", "run_id", "session_id"}
+# Values that are unique per run/session, rebuilt bundle, or clock-derived.
+_VOLATILE_KEYS = {
+    "build_id",
+    "run_id",
+    "session_id",
+    "uptime_sec",
+    "cache_age_sec",
+    "cache_fetched_at",
+}
 
 TIMESTAMP_MASK = "<timestamp>"
 BUILD_MASK = "<build>"
