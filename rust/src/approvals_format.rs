@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use crate::report_store::{form_urlencode, hmac_sha256_hex};
+use crate::report_store::{constant_time_eq, form_urlencode, hmac_sha256_hex};
 
 pub const ACCESS_REQUEST_HEAD: &str = "🔐 Access requested:";
 
@@ -66,7 +66,7 @@ pub fn parse_access_items(raw: &str) -> (Vec<String>, Vec<String>) {
     parse_access_items_known(raw, &available_access_kinds())
 }
 
-fn parse_access_items_known(raw: &str, known: &[String]) -> (Vec<String>, Vec<String>) {
+pub fn parse_access_items_known(raw: &str, known: &[String]) -> (Vec<String>, Vec<String>) {
     let Some(tokens) = leading_access_items(raw) else {
         return scan_known_access_items(raw, known);
     };
@@ -228,7 +228,8 @@ pub fn normalize_access_reason(reason: &str) -> String {
 
 // ---------- signed links ----------
 
-fn sign_access_with(
+/// Explicit-secret access signature (first 32 hex chars).
+pub fn sign_access(
     secret: &str,
     task_id: &str,
     request_comment_id: &str,
@@ -242,7 +243,22 @@ fn sign_access_with(
     hmac_sha256_hex(secret, &msg)[..32].to_string()
 }
 
-fn access_link_with(
+/// Constant-time verification of an access signature.
+pub fn verify_access_sig(
+    secret: &str,
+    task_id: &str,
+    request_comment_id: &str,
+    action: &str,
+    items: &[String],
+    sig: &str,
+) -> bool {
+    constant_time_eq(
+        sig.as_bytes(),
+        sign_access(secret, task_id, request_comment_id, action, items).as_bytes(),
+    )
+}
+
+pub fn access_link_with(
     base: &str,
     secret: &str,
     task_id: &str,
@@ -251,7 +267,7 @@ fn access_link_with(
     items: &[String],
 ) -> String {
     let joined = items.join(",");
-    let signature = sign_access_with(secret, task_id, request_comment_id, action, items);
+    let signature = sign_access(secret, task_id, request_comment_id, action, items);
     let query = form_urlencode(&[
         ("t", task_id),
         ("c", request_comment_id),
@@ -344,17 +360,53 @@ fn access_request_block_with(
     block
 }
 
-fn sign_proceed_with(secret: &str, task_id: &str, plan_comment_id: &str) -> String {
+/// Explicit-secret proceed signature (first 32 hex chars).
+pub fn sign_proceed(secret: &str, task_id: &str, plan_comment_id: &str) -> String {
     let msg = format!("{task_id}|{plan_comment_id}|proceed");
     hmac_sha256_hex(secret, &msg)[..32].to_string()
 }
 
-fn proceed_block_with(base: &str, secret: &str, task_id: &str, plan_comment_id: &str) -> String {
-    let signature = sign_proceed_with(secret, task_id, plan_comment_id);
-    let query = form_urlencode(&[("t", task_id), ("c", plan_comment_id), ("s", &signature)]);
-    format!(
-        "\n\n---\n**Ready to implement?** [🚀 Do it]({base}/proceed?{query})\n\n*or reply `do it`*"
+/// Constant-time verification of a proceed signature.
+pub fn verify_proceed_sig(secret: &str, task_id: &str, plan_comment_id: &str, sig: &str) -> bool {
+    constant_time_eq(
+        sig.as_bytes(),
+        sign_proceed(secret, task_id, plan_comment_id).as_bytes(),
     )
+}
+
+/// Explicit-secret signed `/proceed` link.
+pub fn proceed_link_with(base: &str, secret: &str, task_id: &str, plan_comment_id: &str) -> String {
+    let signature = sign_proceed(secret, task_id, plan_comment_id);
+    let query = form_urlencode(&[("t", task_id), ("c", plan_comment_id), ("s", &signature)]);
+    format!("{base}/proceed?{query}")
+}
+
+/// Explicit-secret setup signature (first 32 hex chars).
+pub fn sign_setup(secret: &str, task_id: &str) -> String {
+    let msg = format!("setup|{task_id}");
+    hmac_sha256_hex(secret, &msg)[..32].to_string()
+}
+
+/// Constant-time verification of a setup signature.
+pub fn verify_setup_sig(secret: &str, task_id: &str, sig: &str) -> bool {
+    constant_time_eq(sig.as_bytes(), sign_setup(secret, task_id).as_bytes())
+}
+
+/// Explicit-secret signed `/setup` link.
+pub fn setup_link_with(base: &str, secret: &str, task_id: &str) -> String {
+    let signature = sign_setup(secret, task_id);
+    let query = form_urlencode(&[("t", task_id), ("s", &signature)]);
+    format!("{base}/setup?{query}")
+}
+
+/// Alias for [`setup_link_with`].
+pub fn setup_link(base: &str, secret: &str, task_id: &str) -> String {
+    setup_link_with(base, secret, task_id)
+}
+
+fn proceed_block_with(base: &str, secret: &str, task_id: &str, plan_comment_id: &str) -> String {
+    let url = proceed_link_with(base, secret, task_id, plan_comment_id);
+    format!("\n\n---\n**Ready to implement?** [🚀 Do it]({url})\n\n*or reply `do it`*")
 }
 
 /// Build the plan-approval block (links resolved from the process environment).
@@ -518,7 +570,7 @@ mod tests {
     fn access_link_is_signed_and_quote_plus_encoded() {
         let items = strings(&["gh", "deploy"]);
         let link = access_link_with("http://b", "s", "t 1", "c1", "approve", &items);
-        let signature = sign_access_with("s", "t 1", "c1", "approve", &items);
+        let signature = sign_access("s", "t 1", "c1", "approve", &items);
         assert_eq!(signature.len(), 32);
         assert_eq!(
             link,
@@ -575,7 +627,7 @@ mod tests {
     #[test]
     fn proceed_block_is_signed() {
         let block = proceed_block_with("http://b", "s", "t1", "ph1");
-        let signature = sign_proceed_with("s", "t1", "ph1");
+        let signature = sign_proceed("s", "t1", "ph1");
         assert!(block.contains(&format!(
             "**Ready to implement?** [🚀 Do it](http://b/proceed?t=t1&c=ph1&s={signature})"
         )));

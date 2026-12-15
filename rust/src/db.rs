@@ -2434,6 +2434,61 @@ fn skip_space(text: &str) -> usize {
     class_run(text, is_py_space)
 }
 
+/// `BuiltinBoard.attachment_is_image` (`sqlite.py:1792-1818`): best-effort
+/// inline-image check for an existing file attachment, used by report
+/// attachment normalization.
+pub(crate) fn attachment_is_image_by_id(
+    conn: &Connection,
+    attachment_id: &str,
+    attachments_dir: &Path,
+) -> Result<Option<bool>, DbError> {
+    let aid = py_strip(attachment_id);
+    if !crate::api::valid_card_id(aid) {
+        return Err(DbError::Value("invalid attachment id".into()));
+    }
+    let row = conn
+        .query_row(
+            "SELECT kind, name, mime_type, storage_path FROM attachments WHERE id = ?1",
+            [aid],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                ))
+            },
+        )
+        .optional()?;
+    let Some((kind, name, stored, storage_path)) = row else {
+        return Ok(None);
+    };
+    if kind != "file" {
+        return Ok(None);
+    }
+    let stored = py_strip(&stored);
+    let head = if is_generic_mime(stored) {
+        let path = attachment_path(&storage_path, attachments_dir);
+        let mut head = [0u8; 32];
+        match std::fs::File::open(&path).and_then(|mut file| file.read(&mut head)) {
+            Ok(read) => head[..read].to_vec(),
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    let mime_type = if !is_generic_mime(stored) {
+        stored.to_string()
+    } else if let Some(mime) = sniff_image_bytes(&head) {
+        mime.to_string()
+    } else if let Some(mime) = guess_mime_from_name(&name) {
+        mime.to_string()
+    } else {
+        "application/octet-stream".to_string()
+    };
+    Ok(Some(is_inline_image(&mime_type)))
+}
+
 fn attachment_is_image(
     name: &str,
     stored: &str,

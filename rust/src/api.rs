@@ -500,6 +500,18 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/links", any(links))
         .route("/api/kanban/attachments", any(attachments))
         .route("/api/kanban/attachment", any(attachment_get))
+        .route("/access", any(crate::signed_routes::access_route))
+        .route("/proceed", any(crate::signed_routes::proceed_route))
+        .route("/setup", any(crate::signed_routes::setup_route))
+        .route("/report", any(crate::report_routes::report_page_route))
+        .route(
+            "/api/kanban/report",
+            any(crate::report_routes::report_api_route),
+        )
+        .route(
+            "/api/kanban/access",
+            any(crate::signed_routes::access_api_route),
+        )
         .fallback(crate::routes::fallback)
         .with_state(state)
 }

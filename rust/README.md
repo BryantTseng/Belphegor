@@ -385,9 +385,45 @@ frontend calls this binary.
   `tests/fixtures/transcript_parity.json`, kills a real process group, and exercises the
   interrupt/stop/delete matrix. `python3 tools/parity/runner_parity.py` runs both fixture
   `--check` scripts plus the runner suite.
-- **Known gaps:** audit execution, report pages/Q&A/access approval routes, PR link sync,
-  verification receipts, intake, attachment upload, notifications, and the runner git
-  commit/push gates stay in Python. Activity uses a fixed 3600 s run timeout.
+- **Known gaps:** audit execution, PR link sync, verification receipt generation/tree
+  hashing, attachment upload, notifications, and the runner git commit/push gates stay in
+  Python. Activity uses a fixed 3600 s run timeout.
+
+## Phase 4a signed links and reports
+- **Signed pages:** `/access`, `/proceed`, `/setup` use the exact standalone
+  `access_page` shell/theme and Python status/page contracts (400 malformed, 403 bad
+  signature, 404 missing card, 409 stale/session-started, 200 confirm/action); POST
+  approves/denies access, queues `do it` for proceed, applies repo/custom-path intake and
+  edits/comments. `/api/kanban/access` mirrors the JSON action route with Python key
+  order (`ok`/`flash` or `error`), headers, body validation and cross-origin `403`.
+- **Reports:** `/report` GET/POST renders the standalone report page (rich Markdown,
+  Q&A form, attachments, PR links/sidecar merge, follow-ups, access block, closed-report
+  409) and applies all actions (`submit`, `proceed`, `proceed_defaults`, `free_reply`,
+  `mark_done`, `audit`) via `reports.rs`. `/api/kanban/report` GET returns
+  `{report, url}` / `{report}` with Python key order, and POST returns
+  `{ok, flash}`/`{error}` with matching validation, closed `409` and cross-origin `403`.
+- **Markdown & SVG:** `markdown.rs` ports `report/markdown.py` and the page inline
+  renderer: headings, lists, tables, images, autolinks, footnotes-style constructs,
+  Q&A cleanup, PR link helpers and fenced `svg`/`diagram-design` XML parsing, sanitizing
+  and deterministic serialization (data-URI SVG), matching Python bytes.
+- **Crypto & receipts:** `report_store.rs` and `approvals_format.rs` implement HMAC-SHA256
+  (stdlib-free, byte-exact for UTF-8 and long keys); report/access/proceed/setup links
+  carry the first 32 lowercase hex chars, while verification receipts sign canonical
+  sorted compact UTF-8 JSON with the full 64-hex HMAC. Verification is constant-time and
+  signatures/secrets are never logged or echoed in responses. `verification.rs` ports the
+  signed-document/canonical-bytes/receipt-filename helpers; `report_store.rs` saves/loads
+  `{task}_{comment}.json` + `_latest.json` with Python's `indent=2`, key order and
+  `ensure_ascii` escaping.
+- **Tests & parity:** `cargo test --test signed_crypto` checks embedded Python vectors
+  (all four link formats, long keys, unicode, receipt canonical JSON/HMAC) and inline
+  tests pin page hashes, Q&A/PR helpers and report actions. Cross-language and route
+  parity: `python3 tools/parity/signed_reports_parity.py` (default build+compare,
+  `68/68 cases OK`, includes Python-link-on-Rust, Rust-report-URL-in-Python and crypto
+  checks; `--python-only` is `66/66`).
+- **Known limitations:** PR sidecars are read/merged into report detail only (PR sync
+  writes stay in the Python runner); verification tree hashing/saving and audit execution
+  remain Python-side; canonical JSON uses serde number formatting, so exotic non-integral
+  float receipt payloads could differ from Python's float formatting.
 
 ## Shadow mode (Python serves, Rust shadows)
 With `BELPHEGOR_BACKEND=rust` the Python bridge keeps serving every response and,
@@ -402,7 +438,7 @@ metadata, ids) and never alters the Python response.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 317 unit + 114 HTTP + 7 runner tests
+cargo test                               # 341 unit + 115 HTTP + 8 runner + 6 crypto tests
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -447,11 +483,12 @@ bare base; set it at runtime to serve the bare base even from a metadata-bearing
 All writes except the kanban writes above plus `POST /api/settings`,
 `POST /api/boards`, `POST /api/service`, `GET`/`POST /api/prompts`,
 `GET /api/prompts/preview`, `POST /api/prompts/reset`, `POST /api/prompts/card`
-and `POST /api/tasks/delete`; `GET /api/boards` (repo discovery) is out of this
-slice and keeps the bare `404`; reports, audit, approvals,
-workspace/git inspection, PR link sync, verification receipts, intake, attachment upload,
-notifications and the runner git gates. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
-tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, edit, delete,
+and `POST /api/tasks/delete`, plus the Phase 4a signed-link/report routes above;
+`GET /api/boards` (repo discovery) is out of this
+slice and keeps the bare `404`; report generation/saving in the runner, audit execution,
+workspace/git inspection, PR link sync sidecar writes, verification tree hashing/receipt
+persistence, attachment upload, notifications and the runner git gates. Card and comment
+`body_html` now uses the full `markdown.rs` port. Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, edit, delete,
 comment, move, label, link and attachment routes open read-write.
 
 ## Known divergence (parity gaps to close before shadow mode)
