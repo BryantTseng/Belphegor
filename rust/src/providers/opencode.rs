@@ -1401,6 +1401,36 @@ mod tests {
     }
 
     #[test]
+    fn model_variant_suffix_is_passed_through_to_cmd_and_agent_config() {
+        let mut agent = OpenCodeAgent::new("opencode", HashMap::new());
+        agent.worker_model = Some("openrouter/anthropic/claude-sonnet-4.6#high".into());
+        agent.reviewer_model = Some("openrouter/anthropic/claude-opus-4#low".into());
+        let cmd = agent.build_cmd(
+            "prompt",
+            None,
+            false,
+            Some("openrouter/anthropic/claude-sonnet-4.6#high"),
+            None,
+            None,
+        );
+        let pos = cmd.iter().position(|arg| arg == "--model").unwrap();
+        assert_eq!(cmd[pos + 1], "openrouter/anthropic/claude-sonnet-4.6#high");
+        let cfg: Value = serde_json::from_str(&agent.config_content(&json!({}))).unwrap();
+        assert_eq!(
+            cfg["agents"]["general"]["model"],
+            "openrouter/anthropic/claude-sonnet-4.6#high"
+        );
+        assert_eq!(
+            cfg["agents"]["explore"]["model"],
+            "openrouter/anthropic/claude-sonnet-4.6#high"
+        );
+        assert_eq!(
+            cfg["agents"]["reviewer"]["model"],
+            "openrouter/anthropic/claude-opus-4#low"
+        );
+    }
+
+    #[test]
     fn subagent_label_status_line_and_model_normalization() {
         assert_eq!(
             subagent_label(&json!({"description":"Explore repo","agent":"explore"})),
