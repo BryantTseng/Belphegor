@@ -416,6 +416,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
 - **Transcripts:** `GET /api/kanban/transcript` (paged, `after`/`limit`/`tail`/`updated_after`),
   `GET /api/kanban/transcript/stream` (`text/event-stream`, snapshot → entry → done with a 15 s
   `: ping`, no `Content-Length`), `GET /api/kanban/activity` (`{card_id, runs, nodes, available}`).
+  Activity nodes carry per-agent `skills_used` (extracted from each node's completed skill tool
+  calls), shown as chips in the Agents tab tree and transcript header.
 - **Modules:** `runner.rs`, `jobs.rs`, `runtime.rs`, `journal.rs`, `liveness.rs`, `process.rs`,
   `agent_output.rs`, `task_model.rs`, `routing.rs`, `workspace_ops.rs`, `questions.rs`,
   `report_store.rs`/`report_summary.rs`, `approvals_format.rs`, `activity.rs`,
@@ -442,6 +444,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
   `mark_done`, `audit`) via `reports.rs`. `/api/kanban/report` GET returns
   `{report, url}` / `{report}` with Python key order, and POST returns
   `{ok, flash}`/`{error}` with matching validation, closed `409` and cross-origin `403`.
+  Reports no longer append a `Skills used` footer; legacy trailing footers are hidden at
+  display time in report detail and the standalone page without editing stored JSON.
 - **Markdown & SVG:** `markdown.rs` ports `report/markdown.py` and the page inline
   renderer: headings, lists, tables, images, autolinks, footnotes-style constructs,
   Q&A cleanup, PR link helpers and fenced `svg`/`diagram-design` XML parsing, sanitizing
@@ -637,10 +641,6 @@ port:
   (`Restart=on-failure`) and `run.sh` (immediately for `3`, after 5 s for any other non-zero; `0`
   stops). `bump_version.py` remains an optional Python dev helper; rebuild/reinstall after
   version changes.
-- **Skills-used footer (intentional known gap):** `agent_output::skills_footer` is ported, but
-  provider `extract_skills_used` in `rust/src/providers/{claude,opencode}.rs` is still a
-  `Vec::new()` stub; transcript skill-tool extraction is not ported, so Rust reports omit the
-  `*Skills used: ...*` footer that the Python oracle appended.
 - Audit, runner completion, lifecycle/intake/worktrees, PR sync, verification, bootstrap,
   overview/workspace and webhook seam are ported and wired as described above; the archived oracle
   is reference for parity tests only. Card/comment `body_html` uses the full `markdown.rs` port. Read
