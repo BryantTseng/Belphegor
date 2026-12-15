@@ -12,7 +12,7 @@ import {
 import { useEscape } from "./hooks";
 import { ALL_RUNS } from "./runScope";
 import type { RunScope } from "./runScope";
-import { buildRunBadges, runBadgeAria, runBadgeForNode } from "./runLabel";
+import { buildRunBadges, nodeRoleLabel, runBadgeAria, runBadgeForNode } from "./runLabel";
 import type { RunBadge, RunBadgeIndex } from "./runLabel";
 import {
   elapsedMs,
@@ -62,7 +62,7 @@ const RUN_CHIP_GAP = 3;
 
 function nodeMeta(node: ActivityNode, now: number, withKind = true): string {
   const parts: string[] = [];
-  if (withKind) parts.push(node.kind?.trim() || "agent");
+  if (withKind) parts.push(nodeRoleLabel(node));
 
   const model = node.model?.trim();
   if (model) parts.push(model);
@@ -141,7 +141,7 @@ function GraphSvg(props: {
           const previewed = previewId === positioned.node.id;
           const tone = toneOf(activity);
           const name = activity.name?.trim() || activity.id;
-          const kind = activity.kind?.trim() || "agent";
+          const kind = nodeRoleLabel(activity);
           const state = activity.state?.trim() || "unknown";
           const model = activity.model?.trim();
           const skills = (activity.skills_used ?? []).map((skill) => skill.trim()).filter(Boolean);

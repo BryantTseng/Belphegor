@@ -9,6 +9,7 @@ import {
   formatDuration,
   formatLiveDuration,
   kindLabel,
+  nodeRoleLabel,
   runBadgeColor,
   runBadgeAria,
   runBadgeForNode,
@@ -120,6 +121,14 @@ test("kindLabel normalizes known kinds and falls back to Run", () => {
   assert.equal(kindLabel("new_session"), "New session");
   assert.equal(kindLabel(undefined), "Run");
   assert.equal(kindLabel("anything-else"), "Run");
+});
+
+test("nodeRoleLabel prefers role, falls back to kind, then agent", () => {
+  assert.equal(nodeRoleLabel({ kind: "subagent", role: " explore " }), "explore");
+  assert.equal(nodeRoleLabel({ kind: "subagent", role: "  " }), "subagent");
+  assert.equal(nodeRoleLabel({ kind: "main", role: null }), "main");
+  assert.equal(nodeRoleLabel({ kind: "", role: null }), "agent");
+  assert.equal(nodeRoleLabel({ kind: null, role: null }), "agent");
 });
 
 test("runIndexLabel formats index/total combinations", () => {
