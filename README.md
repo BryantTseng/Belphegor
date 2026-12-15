@@ -80,7 +80,7 @@ The pipeline has exactly seven columns:
 
 Applying the configured **trigger label** (`[board] trigger_label`, default `ai`) to an open card outside **Backlog** starts the pipeline. A card can also wait on dependencies: link one card as **blocked by** another in its drawer's **Details** tab, and it stays in **To-Do** until every blocker reaches **Done**, then starts automatically. A pending user comment (or a requested audit) still runs a blocked card.
 
-Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and bundled CLI preserve it, and comments resume the same session.
+Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and `POST /api/kanban/edit` preserve it, and comments resume the same session.
 
 Plan-first runs end in **Need Action** with numbered questions. Answer them on the card or use the Q&A **Do it** button. Implementation unlocks only on an explicit approval comment: `do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`. Bare replies such as `ok`, `yes`, `sounds good`, `ship it`, or `approved` are answers, not approval; the gate reads only the latest genuine user comment.
 
@@ -139,7 +139,7 @@ Skills come from the providers themselves: your user-global skill directories (`
 
 The repo ships **one optional skill**: `skills/belphegor/SKILL.md`, which describes how to use and connect to this kanban board. Belphegor does **not** install or symlink it — `install.sh` leaves every skill directory untouched. To use it, copy or symlink the `skills/belphegor/` directory yourself into `~/.claude/skills/` (Claude Code), `~/.config/opencode/skills/` (OpenCode), or a repo's `.claude/skills/`. The `kb-investigation` / `kb-verification` / `kb-diagram` skills are the user's own globals, not shipped here.
 
-Skills are discovered natively: Claude Code reads `~/.claude/skills` and the project's own skills, and OpenCode discovers its global and project skills. The agent-facing board CLI is run from the checkout (`python3 scripts/belphegor.py ...`), also through the `~/workspace/belphegor` symlink.
+Skills are discovered natively: Claude Code reads `~/.claude/skills` and the project's own skills, and OpenCode discovers its global and project skills. The former agent-facing board CLI has been retired; agents operate the board through the bridge's HTTP API (`/api/kanban/*`) as documented in `skills/belphegor/SKILL.md`.
 
 ## Versioning
 
@@ -208,7 +208,6 @@ belphegor/
 ├── ui_backend/                   # settings, pricing, catalog, tasks, logs
 ├── skills/belphegor/SKILL.md     # optional board-usage skill (not installed automatically)
 ├── scripts/
-│   ├── belphegor.py               # agent-facing board CLI (run from the checkout)
 │   └── make_icons.py              # regenerate favicon + app icons: uv run --no-project --with pillow python scripts/make_icons.py
 ├── install.sh / run.sh / belphegor.service
 └── tests/                        # offline unit tests
