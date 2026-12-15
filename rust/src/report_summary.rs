@@ -219,12 +219,16 @@ pub fn format_extras_block(pr_links: &[Value], followups: &[String]) -> String {
     let links = normalize_pr_links(pr_links);
     if !links.is_empty() {
         let mut lines = vec!["🔗 **Pull requests**".to_string()];
-        for link in &links {
+        for link in links.iter().take(3) {
             lines.push(format!(
                 "- [{}]({})",
                 summary_link_label(link),
                 link["url"].as_str().unwrap_or("")
             ));
+        }
+        let remaining = links.len().saturating_sub(3);
+        if remaining > 0 {
+            lines.push(format!("- … and {remaining} more"));
         }
         blocks.push(lines.join("\n"));
     }
@@ -934,6 +938,19 @@ mod tests {
         assert!(out.contains("- [https://github.com/o/r/pull/1]"));
         assert!(out.contains("**Follow-ups**"));
         assert!(!out.contains("javascript:"));
+    }
+
+    #[test]
+    fn extras_cap_pr_links_at_three_with_more_line() {
+        let links: Vec<Value> = (1..=5)
+            .map(|n| json!(format!("https://github.com/o/r/pull/{n}")))
+            .collect();
+        let out = format_extras_block(&links, &[]);
+        assert!(out.contains("](https://github.com/o/r/pull/1)"));
+        assert!(out.contains("](https://github.com/o/r/pull/3)"));
+        assert!(!out.contains("pull/4"));
+        assert!(!out.contains("pull/5"));
+        assert!(out.contains("- … and 2 more"));
     }
 
     #[test]

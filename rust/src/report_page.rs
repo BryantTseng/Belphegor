@@ -108,6 +108,12 @@ const TEMPLATE: &str = r####"<!doctype html>
   .pr-list, .followup-list { margin: 0; padding-left: 1.3rem; }
   .pr-list li, .followup-list li { margin: .25rem 0; word-break: break-word; }
   .pr-list a { color: var(--accent); }
+  .pr-state { margin-left: .4rem; padding: 0 .4rem; border: 1px solid var(--border); border-radius: 999px;
+               color: var(--muted); font-size: .72rem; letter-spacing: .03em; }
+  .pr-state-open { color: var(--green); border-color: color-mix(in srgb, var(--green) 45%, transparent); }
+  .pr-branch { margin-left: .45rem; color: var(--muted); font-family: ui-monospace, monospace; font-size: .78rem; }
+  .pr-more { margin-top: .4rem; }
+  .pr-more summary { cursor: pointer; color: var(--muted); font-size: .84rem; }
   .att-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; margin-top: .6rem; }
   .att-card { margin: 0; background: var(--input); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
   .att-card img { width: 100%; height: auto; border-radius: 6px; display: block; }
@@ -407,6 +413,70 @@ fn default_reports_dir() -> std::path::PathBuf {
     expanded.join("reports")
 }
 
+fn pr_number(link: &Value) -> Option<i64> {
+    match link.get("number") {
+        Some(Value::Number(number)) => number.as_i64(),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() && trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+                trimmed.parse::<i64>().ok()
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn pr_sort_key(link: &Value) -> (u8, u8, i64) {
+    let open = link
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase()
+        == "open";
+    let number = pr_number(link);
+    (
+        if open { 0 } else { 1 },
+        if number.is_some() { 0 } else { 1 },
+        -number.unwrap_or(0),
+    )
+}
+
+fn pr_dedupe_key(link: &Value) -> String {
+    let repo = link
+        .get("repo")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let number = link.get("number").filter(|value| {
+        !value.is_null() && !(matches!(value, Value::String(text) if text.is_empty()))
+    });
+    if !repo.is_empty()
+        && let Some(number) = number
+    {
+        let number_text = match number {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        return format!("{repo}#{number_text}");
+    }
+    link.get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn pr_anchor(link: &Value) -> String {
+    let url = link.get("url").and_then(Value::as_str).unwrap_or("");
+    format!(
+        "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>",
+        html_escape(url),
+        html_escape(&pr_link_label(link))
+    )
+}
+
 fn merged_pr_links(report: &Value, reports_dir: Option<&Path>) -> Vec<Value> {
     let saved = normalize_pr_links(report.get("pr_links").unwrap_or(&Value::Null));
     let has_pr_sync = report
@@ -559,30 +629,87 @@ pub fn render_report_page_with_dir(
     };
     let body_html = markdown_to_html(&raw_md);
 
-    let mut pr_items = Vec::new();
-    for link in merged_pr_links(report, reports_dir) {
-        let url = link
-            .get("url")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        if raw_md.contains(&url) {
+    let mut visible_prs: Vec<Value> = merged_pr_links(report, reports_dir)
+        .into_iter()
+        .filter(|link| {
+            let url = link.get("url").and_then(Value::as_str).unwrap_or("");
+            !raw_md.contains(url)
+        })
+        .collect();
+    visible_prs.sort_by_key(pr_sort_key);
+    let mut pr_links: Vec<Value> = Vec::new();
+    let mut seen_keys: Vec<String> = Vec::new();
+    for link in visible_prs {
+        let key = pr_dedupe_key(&link);
+        if seen_keys.iter().any(|seen| seen == &key) {
             continue;
         }
-        let label = pr_link_label(&link);
-        pr_items.push(format!(
-            "<li><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a></li>",
-            html_escape(&url),
-            html_escape(&label)
-        ));
+        seen_keys.push(key);
+        pr_links.push(link);
     }
-    let pr_html = if pr_items.is_empty() {
+    let pr_html = if pr_links.is_empty() {
         String::new()
     } else {
-        format!(
-            "<div class=\"pr-section\"><h3>🔗 Pull requests</h3><ul class=\"pr-list\">{}</ul></div>",
-            pr_items.concat()
-        )
+        let primary = &pr_links[0];
+        let mut meta = String::new();
+        let state = primary
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !state.is_empty() {
+            let mut state_cls: String = state
+                .to_lowercase()
+                .chars()
+                .filter(|ch| {
+                    ch.is_ascii_lowercase() || ch.is_ascii_digit() || *ch == '_' || *ch == '-'
+                })
+                .collect();
+            if state_cls.is_empty() {
+                state_cls.push_str("unknown");
+            }
+            meta.push_str(&format!(
+                " <span class=\"pr-state pr-state-{}\">{}</span>",
+                html_escape(&state_cls),
+                html_escape(state)
+            ));
+        }
+        let branch = primary
+            .get("branch")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !branch.is_empty() {
+            meta.push_str(&format!(
+                " <span class=\"pr-branch\">{}</span>",
+                html_escape(branch)
+            ));
+        }
+        let mut html = format!(
+            "<div class=\"pr-section\"><h3>🔗 Pull requests</h3><ul class=\"pr-list\"><li class=\"pr-primary\">{}{}</li></ul>",
+            pr_anchor(primary),
+            meta
+        );
+        let older = &pr_links[1..];
+        if !older.is_empty() {
+            let noun = if older.len() == 1 {
+                "pull request"
+            } else {
+                "pull requests"
+            };
+            let older_items: String = older
+                .iter()
+                .map(|link| format!("<li>{}</li>", pr_anchor(link)))
+                .collect();
+            html.push_str(&format!(
+                "<details class=\"pr-more\"><summary>{} older {}</summary><ul class=\"pr-list\">{}</ul></details>",
+                older.len(),
+                noun,
+                older_items
+            ));
+        }
+        html.push_str("</div>");
+        html
     };
 
     let followups = normalize_followups(report.get("followups").unwrap_or(&Value::Null));
@@ -756,5 +883,82 @@ mod tests {
         assert!(page.contains("Submitting answers does not approve implementation."));
         assert!(page.contains("arch.png"));
         assert!(page.contains("Recommended"));
+    }
+
+    #[test]
+    fn single_pr_renders_primary_without_details() {
+        let url = "https://github.com/o/r/pull/2";
+        let page = render_report_page(
+            &json!({
+                "task_id": "t-pr-single",
+                "title": "One PR",
+                "status": "DONE",
+                "raw_markdown": "Done.",
+                "questions": [],
+                "pr_links": [{"url": url, "repo": "o/r", "number": 2}]
+            }),
+            "http://localhost:3000/cards/t-pr-single",
+            true,
+            "",
+        );
+        assert!(page.contains("class=\"pr-primary\""));
+        assert!(page.contains(&format!("href=\"{url}\"")));
+        assert!(!page.contains("<details"));
+    }
+
+    #[test]
+    fn many_prs_order_dedupe_and_collapse_older() {
+        let page = render_report_page(
+            &json!({
+                "task_id": "t-pr-many",
+                "title": "Many PRs",
+                "status": "DONE",
+                "raw_markdown": "Done.",
+                "questions": [],
+                "pr_links": [
+                    {"url": "https://github.com/o/r/pull/1", "repo": "o/r", "number": 1, "state": "merged"},
+                    {"url": "https://github.com/o/r/pull/9", "repo": "o/r", "number": 9, "state": "open", "branch": "fix-it"},
+                    {"url": "https://github.com/o/r/pull/4", "repo": "o/r", "number": 4, "state": "merged"},
+                    {"url": "https://github.com/o/r/pull/9?dup", "repo": "o/r", "number": 9, "state": "open"},
+                    {"url": "https://github.com/o/r/compare/x", "repo": "o/r"}
+                ]
+            }),
+            "http://localhost:3000/cards/t-pr-many",
+            true,
+            "",
+        );
+        assert!(page.contains("<li class=\"pr-primary\">"));
+        assert!(page.contains("href=\"https://github.com/o/r/pull/9\""));
+        assert!(!page.contains("pull/9?dup"));
+        assert!(page.contains("<span class=\"pr-state pr-state-open\">open</span>"));
+        assert!(page.contains("<span class=\"pr-branch\">fix-it</span>"));
+        assert!(page.contains("<details class=\"pr-more\">"));
+        assert!(page.contains("3 older pull requests"));
+        assert!(page.find("pull/4") < page.find("pull/1"));
+        assert!(page.find("pull/1") < page.find("/compare/x"));
+    }
+
+    #[test]
+    fn pr_fields_are_html_escaped() {
+        let page = render_report_page(
+            &json!({
+                "task_id": "t-pr-esc",
+                "title": "Esc",
+                "status": "DONE",
+                "raw_markdown": "Done.",
+                "questions": [],
+                "pr_links": [
+                    {"url": "https://github.com/o/r/pull/5", "repo": "o/r", "number": 5,
+                     "state": "open<x>", "branch": "feat<&\"x>", "label": "<img src=x onerror=alert(1)>"}
+                ]
+            }),
+            "http://localhost:3000/cards/t-pr-esc",
+            true,
+            "",
+        );
+        assert!(!page.contains("<img src=x"));
+        assert!(page.contains("&lt;img src=x onerror=alert(1)&gt;"));
+        assert!(page.contains("pr-state-openx"));
+        assert!(page.contains("feat&lt;&amp;&quot;x&gt;"));
     }
 }
