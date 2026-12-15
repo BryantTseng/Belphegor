@@ -3402,6 +3402,47 @@ async fn links_add_and_remove_write_one_row_and_answer_the_refreshed_card() {
 }
 
 #[tokio::test]
+async fn links_add_parks_blocked_triggered_card_in_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at) \
+             VALUES ('l4', 'b1', 'Queue', 'active', 4, '{NOW}', '{NOW}');"
+        ))
+        .unwrap();
+    let app = app_for(&db);
+    let second = "1797000000000000002";
+    let third = "1797000000000000003";
+
+    // `second` is triggered and already blocked by `first`; adding `third` as a
+    // blocker triggers the link route's parking move and returns the refreshed detail.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/links",
+        &format!(r#"{{"card_id":"{second}","blocker_id":"{third}","action":"add"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(response["card"]["list_id"], "l4");
+    assert_eq!(response["card"]["list_name"], "Queue");
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={second}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["card"], detail["card"]);
+    assert_eq!(detail["card"]["list_id"], "l4");
+    assert_eq!(detail["card"]["list_name"], "Queue");
+}
+
+#[tokio::test]
 async fn links_post_matches_python_errors_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let db = seed_db(dir.path());

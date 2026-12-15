@@ -20,6 +20,7 @@ use crate::config::Config;
 use crate::git_gates;
 use crate::intake;
 use crate::journal::{RunStart, clean_run_label};
+use crate::lifecycle;
 use crate::notifications;
 use crate::pr_links::{self, PrRepoCtx, PrRepoEntry};
 use crate::preview_support::{CommentRow, TaskRow};
@@ -152,6 +153,9 @@ impl Runner {
         }
         drop(active);
         if !pierce && self.rt.board.unfinished_blockers(card_id) {
+            if let Ok(task) = self.rt.board.load_task(card_id) {
+                lifecycle::park_blocked_in_queue(&self.rt, &task);
+            }
             return;
         }
         self.rt.jobs.enqueue(card_id);
@@ -740,9 +744,11 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
     };
 
     let granted = task_model::granted_access(&labels);
-    let queue_bucket = env_or(&rt.env, "BELPHEGOR_QUEUE_BUCKET", "queue");
+    let queue_bucket = lifecycle::queue_bucket(rt);
     let on_queued = || {
-        let _ = rt.board.move_to(&task, &queue_bucket);
+        if !queue_bucket.is_empty() {
+            let _ = rt.board.move_to(&task, &queue_bucket);
+        }
     };
     let placeholder = match rt.jobs.acquire_slot(
         &rt.board,

@@ -73,14 +73,14 @@ The pipeline has exactly seven columns:
 | Column | Meaning |
 | --- | --- |
 | **Backlog** | Parked drafts; ignored even with the trigger label until moved out. |
-| **To-Do** | Ready to run; moves to **Queue** when every run slot is busy. |
-| **Queue** | Waiting for a free slot; moves onward automatically when one frees. |
+| **To-Do** | Ready to run; moves to **Queue** when every run slot is busy or an upstream blocker is not yet **Done**. |
+| **Queue** | Waiting for a free slot or an unfinished blocker; moves onward automatically when a slot frees or every blocker reaches **Done**. |
 | **Need Action** | Question, approval, access request, setup need, failure, finished run, or audit result awaiting you. |
 | **Planning** | Plan-first phase: gather information and write the spec, no production changes. |
 | **Doing** | Implementation run in progress, with periodic progress comments. |
 | **Done** | Closed and user-only; the bridge never moves a card here. |
 
-Applying the configured **trigger label** (`[board] trigger_label`, default `ai`) to an open card outside **Backlog** starts the pipeline. A card can also wait on dependencies: link one card as **blocked by** another in its drawer's **Details** tab, and it stays in **To-Do** until every blocker reaches **Done**, then starts automatically. A pending user comment (or a requested audit) still runs a blocked card.
+Applying the configured **trigger label** (`[board] trigger_label`, default `ai`) to an open card outside **Backlog** starts the pipeline. A card can also wait on dependencies: link one card as **blocked by** another in its drawer's **Details** tab, and a triggered card moves to **Queue** until every blocker reaches **Done** (staying in **Queue** across restarts), then starts automatically on reconcile. A pending user comment (or a requested audit) still runs a blocked card.
 
 Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and `POST /api/kanban/edit` preserve it, and comments resume the same session.
 
