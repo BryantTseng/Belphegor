@@ -361,6 +361,34 @@ frontend calls this binary.
   `/static/pages/settings.js`.
 - JSON bytes match `json.dumps` (default separators, `ensure_ascii=True`), key order included; `rust/tests/http.rs` asserts the ordered key set of every response and of each snapshot card.
 
+## Phase 3 runner
+- **Writes that enqueue:** `POST /api/kanban/cards` (trigger label requested or present),
+  `POST /api/kanban/comments` (piercing follow-up), `POST /api/kanban/move` (landing in
+  `planning`/`doing`/`need action`/`to-do`), and `POST /api/kanban/labels` (`add` with the exact
+  trigger title). `POST /api/kanban/delete` refuses with 409 while an audit/turn is live, drains
+  queued work, re-checks, then deletes and resets the liveness cache.
+- **Run control:** `POST /api/kanban/interrupt` (`{card_id, text?}`) steers a fresh turn or stops
+  with no text and answers `{ok, card_id, delivery, comment_id}`; `/api/kanban/stop` is the legacy
+  stop that ignores `text` after the type check. Both are POST-only, 403 cross-origin, 400 for a
+  bad id/empty or oversized text, 409 for `no live run`/audit.
+- **Live state:** snapshot cards get `active`; card detail/edit/label/link responses get `active`,
+  `last_run_status` (newest journal status) and Python-shaped `runs` (active/queued entry plus the
+  attached session run). `workspace` remains `null`.
+- **Transcripts:** `GET /api/kanban/transcript` (paged, `after`/`limit`/`tail`/`updated_after`),
+  `GET /api/kanban/transcript/stream` (`text/event-stream`, snapshot → entry → done with a 15 s
+  `: ping`, no `Content-Length`), `GET /api/kanban/activity` (`{card_id, runs, nodes, available}`).
+- **Modules:** `runner.rs`, `jobs.rs`, `runtime.rs`, `journal.rs`, `liveness.rs`, `process.rs`,
+  `agent_output.rs`, `task_model.rs`, `routing.rs`, `workspace_ops.rs`, `questions.rs`,
+  `report_store.rs`/`report_summary.rs`, `approvals_format.rs`, `activity.rs`,
+  `transcript_stream.rs`, `live_transcript.rs`, `providers/{common,claude,opencode,opencode_live}.rs`.
+- **Parity:** `cargo test --test runner` replays `tests/fixtures/journal_parity.json` and
+  `tests/fixtures/transcript_parity.json`, kills a real process group, and exercises the
+  interrupt/stop/delete matrix. `python3 tools/parity/runner_parity.py` runs both fixture
+  `--check` scripts plus the runner suite.
+- **Known gaps:** audit execution, report pages/Q&A/access approval routes, PR link sync,
+  verification receipts, intake, attachment upload, notifications, and the runner git
+  commit/push gates stay in Python. Activity uses a fixed 3600 s run timeout.
+
 ## Shadow mode (Python serves, Rust shadows)
 With `BELPHEGOR_BACKEND=rust` the Python bridge keeps serving every response and,
 for JSON `GET` read routes (`/health` and `/api/*` except
@@ -374,7 +402,7 @@ metadata, ids) and never alters the Python response.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 118 unit + 112 HTTP contract tests (230)
+cargo test                               # 317 unit + 114 HTTP + 7 runner tests
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -420,17 +448,16 @@ All writes except the kanban writes above plus `POST /api/settings`,
 `POST /api/boards`, `POST /api/service`, `GET`/`POST /api/prompts`,
 `GET /api/prompts/preview`, `POST /api/prompts/reset`, `POST /api/prompts/card`
 and `POST /api/tasks/delete`; `GET /api/boards` (repo discovery) is out of this
-slice and keeps the bare `404`; runner/jobs/liveness, SSE, the delete 409 busy
-gate (see Known divergence),
-reports, audit, approvals,
-workspace/git inspection. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
+slice and keeps the bare `404`; reports, audit, approvals,
+workspace/git inspection, PR link sync, verification receipts, intake, attachment upload,
+notifications and the runner git gates. Card `body_html` is a Markdown subset (`report/markdown.py` differs for
 tables, images, SVG fences). Read routes open `SQLITE_OPEN_READ_ONLY`; the cards, edit, delete,
 comment, move, label, link and attachment routes open read-write.
 
 ## Known divergence (parity gaps to close before shadow mode)
-- **`active` on snapshot cards:** Python stamps live run state (`run`/`plan`/`audit`/`queued`) in
-  `kanban._apply_active` (`kanban.py:134-160`). The key and its position (after `blocks`) are
-  present but always `null` here; the same goes for `card.active` and `last_run_status`.
+- **`active` on snapshot cards (now implemented):** Python stamps live run state (`run`/`plan`/`audit`/`queued`)
+  in `kanban._apply_active` (`kanban.py:134-160`); the Rust board/card routes read the shared runner
+  state and stamp `active`, `last_run_status` and `runs`. Remaining gap: `workspace` is still `null`.
 - **HTTP methods:** Python answers a bare `404` for HEAD/PUT/PATCH/DELETE/OPTIONS on every path
   (`server.py:453-466`) and hands `POST` to the webhook catch-all (`401`, empty body,
   `server.py:1314-1322`). The ported non-API routes (`/`, `/ui`, `/board*`, `/static/*`, the icon

@@ -28,11 +28,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let env: std::collections::HashMap<String, String> = std::env::vars().collect();
     let settings = Settings::load(&env);
 
+    // Shared live-run bookkeeping: the runner owns the same map `/api/status`
+    // reads (`runtime.active_jobs()`), so both stay in sync.
+    let active_jobs = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let runner = belphegord::runner::Runner::new(cfg.clone(), env.clone(), active_jobs.clone());
+    runner.finish_orphan_runs();
+
     let state = AppState {
         config: Arc::new(cfg.clone()),
         settings: Arc::new(std::sync::RwLock::new(settings)),
         env: Arc::new(std::sync::Mutex::new(env)),
-        active_jobs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        active_jobs,
+        runner,
         version: Arc::from(config::version()),
         build_id: Arc::from(build_id()),
         static_dir: belphegord::routes::static_dir(),

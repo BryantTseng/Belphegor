@@ -1,0 +1,1308 @@
+//! Host-mode OpenCode CLI provider, mirroring `providers/opencode.py`
+//! (command/config construction, JSONL task streaming, live SSE server with
+//! `--standalone` fallback, tool-call extraction). Audits/usage/skills
+//! extraction are intentionally out of scope.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+
+use crate::live_transcript::global_store;
+use crate::process::{ProcRegistry, StreamSpec, spawn_stream};
+use crate::providers::common::{
+    AgentError, AgentResult, OPENCODE_SECRET_KEYS, ProgressCallback, REVIEWER_INSTRUCTIONS,
+    RunTaskRequest, SUBTASK_LIST, SessionIdCallback, SubtaskCallback, collapse_whitespace,
+    describe_tool, exit_code, filter_secret_keys, first_truthy, is_model_fallback_error, is_truthy,
+    iter_jsonl, parse_json_line, parse_model_list, py_str, resolve_model_candidates,
+    spawn_progress_ticker, subagent_label as common_subagent_label, tail_chars, truncate_chars,
+    which,
+};
+use crate::providers::opencode_live::{OpenCodeLiveServer, OpenCodeLiveStream, end_live_sessions};
+
+pub const DEFAULT_TASK_PERMISSION_KEY: &str = "*";
+
+pub const TASK_PERMISSION_CONFIG: &str = r#"{"$schema":"https://opencode.ai/config.json","permission":{"*":"allow","webfetch":"allow","websearch":"allow"},"providers":{"openrouter":{"models":{"deepseek/deepseek-v4.1-flash":{"body":{"provider":{"zdr":true}}}}}}}"#;
+
+pub const AUDIT_PERMISSION_CONFIG: &str = r#"{"$schema":"https://opencode.ai/config.json","permission":{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow"}}"#;
+
+pub const REVIEWER_PERMISSION: &[(&str, &str)] = &[
+    ("*", "deny"),
+    ("read", "allow"),
+    ("glob", "allow"),
+    ("grep", "allow"),
+    ("list", "allow"),
+];
+
+pub const WORKER_AGENTS: &[&str] = &["general", "explore"];
+pub const SUBAGENT_TOOL_NAMES: &[&str] = &["task", "subagent"];
+
+fn default_task_permission() -> Map<String, Value> {
+    let mut map = Map::new();
+    map.insert("*".into(), json!("allow"));
+    map.insert("webfetch".into(), json!("allow"));
+    map.insert("websearch".into(), json!("allow"));
+    map
+}
+
+fn reviewer_permission() -> Map<String, Value> {
+    let mut map = Map::new();
+    for (key, value) in REVIEWER_PERMISSION {
+        map.insert((*key).into(), json!(value));
+    }
+    map
+}
+
+pub fn is_subagent_tool(tool_name: &str) -> bool {
+    let lowered = tool_name.trim().to_lowercase();
+    SUBAGENT_TOOL_NAMES.contains(&lowered.as_str())
+}
+
+fn map_string(map: &Map<String, Value>, key: &str) -> String {
+    map.get(key)
+        .filter(|value| is_truthy(value))
+        .map(py_str)
+        .unwrap_or_default()
+}
+
+/// OpenCode `_subagent_label(inp)` for a JSON object input.
+pub fn subagent_label(inp: &Value) -> String {
+    let empty = Map::new();
+    let map = inp.as_object().unwrap_or(&empty);
+    let stype = first_truthy(map, &["subagent_type", "agent"])
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let desc = map_string(map, "description").trim().to_string();
+    let role = if !stype.is_empty() {
+        stype
+    } else if !desc.is_empty() {
+        desc.clone()
+    } else {
+        "subagent".to_string()
+    };
+    common_subagent_label(&role, &desc)
+}
+
+/// Strip OpenCode's `openrouter/` routing prefix.
+pub fn normalize_model_label(model: Option<&str>) -> Option<String> {
+    let model = model?.trim();
+    let lower = model.to_lowercase();
+    let stripped = if lower.starts_with("openrouter/") {
+        &model["openrouter/".len()..]
+    } else {
+        model
+    };
+    if stripped.is_empty() {
+        None
+    } else {
+        Some(stripped.to_string())
+    }
+}
+
+fn describe_opencode_tool(tool_name: &str, state: &Map<String, Value>) -> String {
+    let title = map_string(state, "title").trim().to_string();
+    if !title.is_empty() {
+        return truncate_chars(&collapse_whitespace(&title), 80);
+    }
+    let detail = state
+        .get("input")
+        .and_then(Value::as_object)
+        .and_then(|input| {
+            first_truthy(
+                input,
+                &[
+                    "description",
+                    "command",
+                    "filePath",
+                    "file_path",
+                    "path",
+                    "pattern",
+                    "url",
+                ],
+            )
+        })
+        .unwrap_or_default();
+    describe_tool(tool_name, Some(&detail))
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let hay = haystack.as_bytes();
+    let target = needle.as_bytes();
+    if target.is_empty() || hay.len() < target.len() {
+        return None;
+    }
+    hay.windows(target.len())
+        .position(|window| window.eq_ignore_ascii_case(target))
+}
+
+/// Format an OpenCode error detail (including headless permission guidance).
+pub fn format_error_message(detail: &str) -> String {
+    const PREFIX: &str = "Cancelled a request for input this run cannot answer:";
+    if let Some(index) = find_ascii_case_insensitive(detail, PREFIX) {
+        let after = &detail[index + PREFIX.len()..];
+        let mut chars = after.chars().peekable();
+        while let Some(ch) = chars.peek() {
+            if ch.is_whitespace() {
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        let rest: String = chars.take_while(|ch| *ch != '\n').collect();
+        let tool = rest.trim();
+        if !tool.is_empty() {
+            return format!(
+                "⚠️ Blocked: the agent asked for interactive permission for `{tool}`. Headless runs cannot answer permission prompts. Allow it in the OpenCode config (for example `permission.webfetch`/`permission.websearch` = allow) or continue without that tool."
+            );
+        }
+    }
+    format!("⚠️ OpenCode ended with error:\n\n{detail}")
+}
+
+fn extract_error_text(ev: &Value) -> String {
+    if let Some(err) = ev.get("error") {
+        if let Value::Object(map) = err {
+            if let Some(data) = map.get("data").and_then(Value::as_object)
+                && let Some(message) = data.get("message").filter(|v| is_truthy(v))
+            {
+                return py_str(message);
+            }
+            if let Some(found) = first_truthy(map, &["message", "name", "detail"]) {
+                return found;
+            }
+            return serde_json::to_string(err).unwrap_or_else(|_| py_str(err));
+        }
+        if let Value::String(text) = err
+            && !text.trim().is_empty()
+        {
+            return text.trim().to_string();
+        }
+    }
+    for key in ["message", "detail"] {
+        if let Some(found) = ev.get(key).filter(|v| is_truthy(v)) {
+            return py_str(found);
+        }
+    }
+    "OpenCode returned an error event".to_string()
+}
+
+/// `_STATUS_LINE_RE`: a `STATUS:` control line at the start of any line.
+pub fn status_line_matches(text: &str) -> bool {
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let mut chars = trimmed.chars().peekable();
+        while matches!(chars.peek(), Some('*' | '_' | '`' | '"' | '\'' | '>' | '#')) {
+            chars.next();
+        }
+        while chars.peek().is_some_and(|ch| ch.is_whitespace()) {
+            chars.next();
+        }
+        let rest: String = chars.collect();
+        if rest.len() < 6 || !rest[..6].eq_ignore_ascii_case("STATUS") {
+            continue;
+        }
+        let after = &rest[6..];
+        let after = after.trim_start();
+        if after.starts_with(':') {
+            return true;
+        }
+    }
+    false
+}
+
+/// Request for [`OpenCodeAgent::run_streaming`].
+pub struct OpenCodeStreamRequest {
+    pub cmd: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: HashMap<String, String>,
+    pub timeout: Duration,
+    pub procs: Option<Arc<ProcRegistry>>,
+    pub on_progress: Option<ProgressCallback>,
+    pub on_session_id: Option<SessionIdCallback>,
+    pub on_subtask: Option<SubtaskCallback>,
+    pub log_dir: Option<PathBuf>,
+    pub known_session_id: Option<String>,
+    pub default_model: Option<String>,
+    pub card_id: Option<String>,
+}
+
+impl OpenCodeStreamRequest {
+    pub fn new(
+        cmd: Vec<String>,
+        cwd: impl Into<PathBuf>,
+        env: HashMap<String, String>,
+        timeout: Duration,
+    ) -> Self {
+        Self {
+            cmd,
+            cwd: cwd.into(),
+            env,
+            timeout,
+            procs: None,
+            on_progress: None,
+            on_session_id: None,
+            on_subtask: None,
+            log_dir: None,
+            known_session_id: None,
+            default_model: None,
+            card_id: None,
+        }
+    }
+}
+
+/// Host-mode OpenCode provider.
+#[derive(Clone, Debug)]
+pub struct OpenCodeAgent {
+    pub opencode_bin: String,
+    pub models: Vec<String>,
+    pub model: Option<String>,
+    pub agent_name: Option<String>,
+    pub auditor_models: Vec<String>,
+    pub auditor_model: Option<String>,
+    pub worker_model: Option<String>,
+    pub reviewer_model: Option<String>,
+    pub base_env: HashMap<String, String>,
+    pub config_env: HashMap<String, String>,
+}
+
+impl OpenCodeAgent {
+    pub fn new(opencode_bin: impl Into<String>, base_env: HashMap<String, String>) -> Self {
+        let config_env = base_env.clone();
+        let base_env = filter_secret_keys(&base_env, OPENCODE_SECRET_KEYS);
+        Self {
+            opencode_bin: opencode_bin.into(),
+            models: Vec::new(),
+            model: None,
+            agent_name: None,
+            auditor_models: Vec::new(),
+            auditor_model: None,
+            worker_model: None,
+            reviewer_model: None,
+            base_env,
+            config_env,
+        }
+    }
+
+    pub fn from_env(env: &HashMap<String, String>) -> Self {
+        let process_env: HashMap<String, String> = std::env::vars().collect();
+        let mut base = filter_secret_keys(&process_env, OPENCODE_SECRET_KEYS);
+        for key in ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"] {
+            if let Some(value) = env.get(key).filter(|value| !value.is_empty()) {
+                base.insert(key.to_string(), value.clone());
+            }
+        }
+        let opencode_bin = env
+            .get("BELPHEGOR_OPENCODE_BIN")
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .or_else(|| which("opencode"))
+            .unwrap_or_else(|| "opencode".to_string());
+        let models = parse_model_list(env.get("BELPHEGOR_OPENCODE_MODEL").map(String::as_str));
+        let model = models.first().cloned();
+        let auditor_models = {
+            let explicit = parse_model_list(env.get("BELPHEGOR_AUDITOR_MODEL").map(String::as_str));
+            if explicit.is_empty() {
+                models.clone()
+            } else {
+                explicit
+            }
+        };
+        let auditor_model = auditor_models.first().cloned();
+        let worker_model = parse_model_list(env.get("BELPHEGOR_WORKER_MODEL").map(String::as_str))
+            .into_iter()
+            .next();
+        let reviewer_model =
+            parse_model_list(env.get("BELPHEGOR_REVIEWER_MODEL").map(String::as_str))
+                .into_iter()
+                .next()
+                .or_else(|| worker_model.clone());
+        let mut agent = Self::new(opencode_bin, base);
+        agent.model = model;
+        agent.models = models;
+        agent.agent_name = env
+            .get("BELPHEGOR_OPENCODE_AGENT")
+            .filter(|value| !value.is_empty())
+            .cloned();
+        agent.auditor_models = auditor_models;
+        agent.auditor_model = auditor_model;
+        agent.worker_model = worker_model;
+        agent.reviewer_model = reviewer_model;
+        agent.config_env = env.clone();
+        agent
+    }
+
+    pub fn executables(&self) -> Vec<String> {
+        vec![self.opencode_bin.clone()]
+    }
+
+    /// Merge model pins and the read-only reviewer into a config object.
+    pub fn config_content(&self, base: &Value) -> String {
+        let mut cfg = base.as_object().cloned().unwrap_or_default();
+        let mut agents = cfg
+            .get("agents")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let merge_agent =
+            |agents: &mut Map<String, Value>, name: &str, updates: Map<String, Value>| {
+                let mut merged = agents
+                    .get(name)
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                merged.extend(updates);
+                agents.insert(name.to_string(), Value::Object(merged));
+            };
+        if let Some(worker_model) = &self.worker_model {
+            for name in WORKER_AGENTS {
+                let mut updates = Map::new();
+                updates.insert("model".into(), json!(worker_model));
+                merge_agent(&mut agents, name, updates);
+            }
+        }
+        let mut reviewer = Map::new();
+        reviewer.insert(
+            "description".into(),
+            json!("Independent read-only reviewer for diffs and test results"),
+        );
+        reviewer.insert("mode".into(), json!("subagent"));
+        reviewer.insert("prompt".into(), json!(REVIEWER_INSTRUCTIONS.trim()));
+        reviewer.insert("permission".into(), Value::Object(reviewer_permission()));
+        if let Some(reviewer_model) = &self.reviewer_model {
+            reviewer.insert("model".into(), json!(reviewer_model));
+        }
+        merge_agent(&mut agents, "reviewer", reviewer);
+        cfg.insert("agents".into(), Value::Object(agents));
+        serde_json::to_string(&Value::Object(cfg)).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    pub fn config_content_str(&self, base: &str) -> String {
+        let value = parse_json_line(base).unwrap_or_else(|| json!({}));
+        self.config_content(&value)
+    }
+
+    /// `_task_config_content`: merge task permissions + agent pins safely.
+    pub fn task_config_content(&self, existing: Option<&str>) -> String {
+        if let Some(existing) = existing.filter(|value| !value.is_empty())
+            && let Ok(Value::Object(mut cfg)) = serde_json::from_str::<Value>(existing)
+        {
+            match cfg.get("permission") {
+                None | Some(Value::Null) => {
+                    cfg.insert(
+                        "permission".into(),
+                        Value::Object(default_task_permission()),
+                    );
+                }
+                Some(Value::Object(permission)) => {
+                    let mut permission = permission.clone();
+                    if permission.get("*").and_then(Value::as_str) != Some("deny") {
+                        for (tool, value) in default_task_permission() {
+                            permission.entry(tool).or_insert(value);
+                        }
+                    }
+                    cfg.insert("permission".into(), Value::Object(permission));
+                }
+                Some(_) => {}
+            }
+            return self.config_content(&Value::Object(cfg));
+        }
+        let base = parse_json_line(TASK_PERMISSION_CONFIG).unwrap_or_else(|| json!({}));
+        self.config_content(&base)
+    }
+
+    pub fn build_cmd(
+        &self,
+        prompt: &str,
+        session_id: Option<&str>,
+        resume: bool,
+        model: Option<&str>,
+        agent_name: Option<&str>,
+        server_url: Option<&str>,
+    ) -> Vec<String> {
+        let mut cmd = vec![self.opencode_bin.clone(), "run".into()];
+        if let Some(server_url) = server_url.filter(|url| !url.is_empty()) {
+            cmd.push("--server".into());
+            cmd.push(server_url.to_string());
+        } else {
+            cmd.push("--standalone".into());
+        }
+        cmd.push("--format".into());
+        cmd.push("json".into());
+        if resume && let Some(session_id) = session_id.filter(|id| !id.is_empty()) {
+            cmd.push("--session".into());
+            cmd.push(session_id.to_string());
+        }
+        if let Some(model) = model.filter(|model| !model.is_empty()) {
+            cmd.push("--model".into());
+            cmd.push(model.to_string());
+        }
+        if let Some(agent_name) = agent_name.filter(|name| !name.is_empty()) {
+            cmd.push("--agent".into());
+            cmd.push(agent_name.to_string());
+        }
+        cmd.push(prompt.to_string());
+        cmd
+    }
+
+    fn open_log(log_dir: Option<&Path>, sid: &str) -> Option<File> {
+        if sid.is_empty() {
+            return None;
+        }
+        let dir = log_dir?;
+        let _ = fs::create_dir_all(dir);
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("{sid}.jsonl")))
+            .ok()
+    }
+
+    pub fn run_streaming(&self, req: OpenCodeStreamRequest) -> Result<AgentResult, AgentError> {
+        let mut session_id = req
+            .known_session_id
+            .clone()
+            .filter(|value| !value.is_empty());
+        let mut log_file = session_id
+            .as_deref()
+            .and_then(|sid| Self::open_log(req.log_dir.as_deref(), sid));
+
+        let spec = StreamSpec {
+            cmd: req.cmd.clone(),
+            cwd: req.cwd.clone(),
+            env: req.env.clone(),
+            timeout: req.timeout,
+            card_id: req.card_id.clone(),
+            container: None,
+            stdin_text: None,
+        };
+        let mut sp =
+            spawn_stream(spec, req.procs.clone()).map_err(|e| AgentError::Other(e.to_string()))?;
+
+        let steps = Arc::new(AtomicU64::new(0));
+        let last_step = Arc::new(Mutex::new(None::<String>));
+        let ticker = req.on_progress.clone().map(|callback| {
+            spawn_progress_ticker(
+                move |elapsed, current_steps, last| callback(elapsed, current_steps, last),
+                Arc::clone(&steps),
+                Arc::clone(&last_step),
+                "working…",
+            )
+        });
+
+        let mut step_idx: i64 = 0;
+        let mut step_texts: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+        let mut last_text_step: Option<i64> = None;
+        let mut all_texts: Vec<String> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let mut detected_model: Option<String> = None;
+        let mut saw_event = false;
+
+        let read_result: std::io::Result<()> = (|| {
+            let Some(stdout) = sp.stdout() else {
+                return Ok(());
+            };
+            let mut reader = BufReader::new(stdout);
+            let mut buffer = Vec::new();
+            loop {
+                buffer.clear();
+                let read = reader.read_until(b'\n', &mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                let raw = String::from_utf8_lossy(&buffer);
+                let line = raw.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let Some(ev) = parse_json_line(line) else {
+                    continue;
+                };
+                saw_event = true;
+
+                let sid_value = ev
+                    .get("sessionID")
+                    .filter(|v| is_truthy(v))
+                    .or_else(|| ev.get("session_id").filter(|v| is_truthy(v)));
+                if let Some(sid_value) = sid_value {
+                    let sid = py_str(sid_value);
+                    if !sid.is_empty() && session_id.is_none() {
+                        session_id = Some(sid.clone());
+                        if log_file.is_none() {
+                            log_file = Self::open_log(req.log_dir.as_deref(), &sid);
+                        }
+                        if let Some(callback) = &req.on_session_id {
+                            callback(&sid);
+                        }
+                    } else if log_file.is_none() {
+                        log_file = Self::open_log(req.log_dir.as_deref(), &sid);
+                    }
+                }
+                if let Some(file) = log_file.as_mut() {
+                    let _ = writeln!(file, "{line}");
+                    let _ = file.flush();
+                }
+
+                let ev_type = ev
+                    .get("type")
+                    .map(py_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_lowercase();
+                let empty = Map::new();
+                let part = ev.get("part").and_then(Value::as_object).unwrap_or(&empty);
+
+                for candidate in [
+                    part.get("modelID"),
+                    part.get("model"),
+                    ev.get("modelID"),
+                    ev.get("model"),
+                ] {
+                    if let Some(text) = candidate.and_then(Value::as_str) {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            detected_model = Some(trimmed.to_string());
+                            break;
+                        }
+                    }
+                }
+
+                match ev_type.as_str() {
+                    "step_start" => {
+                        step_idx += 1;
+                    }
+                    "text" => {
+                        if let Some(text) = part.get("text").and_then(Value::as_str)
+                            && !text.is_empty()
+                        {
+                            step_texts
+                                .entry(step_idx)
+                                .or_default()
+                                .push(text.to_string());
+                            all_texts.push(text.to_string());
+                            if !text.trim().is_empty() {
+                                last_text_step = Some(step_idx);
+                            }
+                        }
+                    }
+                    "tool_use" => {
+                        steps.fetch_add(1, Ordering::SeqCst);
+                        let tool_name = first_truthy(part, &["tool", "name"])
+                            .unwrap_or_else(|| "tool".to_string())
+                            .trim()
+                            .to_string();
+                        let empty_state = Map::new();
+                        let state = part
+                            .get("state")
+                            .and_then(Value::as_object)
+                            .unwrap_or(&empty_state);
+                        let described = describe_opencode_tool(&tool_name, state);
+                        *last_step.lock().unwrap() = Some(described);
+                        let status = map_string(state, "status").trim().to_lowercase();
+                        let status = if status.is_empty() {
+                            "completed".to_string()
+                        } else {
+                            status
+                        };
+                        let done = status == "completed" || status == "done";
+                        let empty_input = Map::new();
+                        let inp = state
+                            .get("input")
+                            .and_then(Value::as_object)
+                            .unwrap_or(&empty_input);
+                        let tlow = tool_name.to_lowercase();
+                        if SUBAGENT_TOOL_NAMES.contains(&tlow.as_str()) {
+                            let label = subagent_label(&Value::Object(inp.clone()));
+                            let emit = |done_flag: bool| {
+                                if !label.is_empty()
+                                    && let Some(callback) = &req.on_subtask
+                                {
+                                    callback(SUBTASK_LIST, &label, done_flag);
+                                }
+                            };
+                            emit(false);
+                            if done {
+                                emit(true);
+                            }
+                        } else if tlow == "todowrite"
+                            && let Some(Value::Array(todos)) = inp.get("todos")
+                        {
+                            for todo in todos {
+                                let Some(todo) = todo.as_object() else {
+                                    continue;
+                                };
+                                let content = map_string(todo, "content").trim().to_string();
+                                if content.is_empty() {
+                                    continue;
+                                }
+                                let istatus = map_string(todo, "status").to_lowercase();
+                                let completed = istatus == "completed" || istatus == "done";
+                                let label = truncate_chars(&content, 160);
+                                if let Some(callback) = &req.on_subtask {
+                                    callback(SUBTASK_LIST, &label, completed);
+                                }
+                            }
+                        }
+                    }
+                    "error" => {
+                        errors.push(extract_error_text(&ev));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        })();
+        drop(ticker);
+        drop(log_file);
+        let wait_result = sp.wait();
+        if let Err(error) = read_result {
+            return Err(AgentError::Other(error.to_string()));
+        }
+        let status = wait_result.map_err(|e| AgentError::Other(e.to_string()))?;
+
+        if sp.timed_out() {
+            return Err(AgentError::Timeout {
+                timeout: req.timeout,
+            });
+        }
+
+        let exit = exit_code(&status);
+        let model_label = normalize_model_label(
+            detected_model
+                .as_deref()
+                .or(req.default_model.as_deref())
+                .or(self.model.as_deref()),
+        );
+
+        if !saw_event && exit != 0 {
+            let stderr = sp.read_stderr();
+            let stderr_tail = tail_chars(&stderr, 2000).trim().to_string();
+            return Ok(AgentResult::error(
+                format!("⚠️ OpenCode failed (exit {exit}):\n\n```\n{stderr_tail}\n```"),
+                session_id,
+                model_label,
+            ));
+        }
+
+        let final_step_text = match last_text_step {
+            Some(index) => step_texts
+                .get(&index)
+                .map(|parts| parts.concat().trim().to_string())
+                .unwrap_or_default(),
+            None => String::new(),
+        };
+        let status_steps: Vec<String> = step_texts
+            .values()
+            .map(|parts| parts.concat().trim().to_string())
+            .filter(|text| !text.is_empty() && status_line_matches(text))
+            .collect();
+        let text = if final_step_text.is_empty() {
+            all_texts.concat().trim().to_string()
+        } else if status_line_matches(&final_step_text) {
+            status_steps
+                .into_iter()
+                .max_by_key(|text| text.len())
+                .unwrap_or_else(|| final_step_text.clone())
+        } else {
+            final_step_text
+        };
+
+        if !errors.is_empty() {
+            let detail = errors.join("\n");
+            return Ok(AgentResult::error(
+                format_error_message(&detail),
+                session_id,
+                model_label,
+            ));
+        }
+        if exit != 0 && text.is_empty() {
+            let stderr = sp.read_stderr();
+            let stderr_tail = tail_chars(&stderr, 2000).trim().to_string();
+            return Ok(AgentResult::error(
+                format!("⚠️ OpenCode failed (exit {exit}):\n\n```\n{stderr_tail}\n```"),
+                session_id,
+                model_label,
+            ));
+        }
+        Ok(AgentResult::new(
+            if text.is_empty() {
+                "(no output)"
+            } else {
+                &text
+            },
+            session_id,
+            model_label,
+        ))
+    }
+
+    pub fn run_task(&self, request: RunTaskRequest<'_>) -> Result<AgentResult, AgentError> {
+        let req = &request;
+        let full_prompt = if req.resume {
+            format!(
+                "<bridge_context>\n{}\n</bridge_context>\n\n{}",
+                req.system_instructions, req.prompt
+            )
+        } else {
+            format!(
+                "<bridge_instructions>\n{}\n</bridge_instructions>\n\n{}",
+                req.system_instructions, req.prompt
+            )
+        };
+        let mut env = self.base_env.clone();
+        env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
+        if let Some(extra) = req.env_extra {
+            env.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        let content =
+            self.task_config_content(env.get("OPENCODE_CONFIG_CONTENT").map(String::as_str));
+        env.insert("OPENCODE_CONFIG_CONTENT".into(), content);
+        let candidates = resolve_model_candidates(req.model_override, &self.models, false);
+        let mut attempt_session_id = req
+            .session_id
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let mut attempt_resume = req.resume;
+        let live_store = req.live_store.clone().unwrap_or_else(global_store);
+
+        let mut live_server: Option<OpenCodeLiveServer> = None;
+        let mut live_stream: Option<OpenCodeLiveStream> = None;
+        let mut server_pid: Option<i32> = None;
+        let mut touched_sessions: HashSet<String> = HashSet::new();
+        let mut run_env = env.clone();
+        let mut server_url: Option<String> = None;
+        let setup_server = || -> Option<(OpenCodeLiveServer, String, Option<i32>)> {
+            let mut server = OpenCodeLiveServer::new(
+                self.opencode_bin.clone(),
+                req.cwd.to_path_buf(),
+                env.clone(),
+                Some(req.log_dir.to_path_buf()),
+            );
+            if !server.start() {
+                return None;
+            }
+            let url = server.url.clone()?;
+            let mut pid = None;
+            if let Some(registry) = &req.procs
+                && let Some(child) = server.proc_handle()
+            {
+                pid = Some(child.lock().unwrap().id() as i32);
+                registry.add(child, Some(req.task_id.to_string()), None);
+            }
+            Some((server, url, pid))
+        };
+        if let Some((server, url, pid)) = setup_server() {
+            run_env = server.env.clone();
+            server_url = Some(url.clone());
+            let mut stream = OpenCodeLiveStream::new(
+                Some(&url),
+                server.password.as_deref(),
+                Some(req.task_id),
+                Some(Arc::clone(&live_store)),
+            );
+            stream.start();
+            live_stream = Some(stream);
+            live_server = Some(server);
+            server_pid = pid;
+        }
+
+        if let Some(sid) = attempt_session_id.as_deref() {
+            touched_sessions.insert(sid.to_string());
+            if let Some(stream) = &live_stream {
+                stream.track(Some(sid));
+            }
+        }
+
+        let outcome = (|| -> Result<AgentResult, AgentError> {
+            let mut last_res: Option<AgentResult> = None;
+            for (idx, effective_model) in candidates.iter().enumerate() {
+                if idx > 0
+                    && let Some(cancelled) = &req.hooks.cancelled
+                    && cancelled()
+                {
+                    return Ok(last_res.unwrap());
+                }
+                let cmd = self.build_cmd(
+                    &full_prompt,
+                    attempt_session_id.as_deref(),
+                    attempt_resume,
+                    effective_model.as_deref(),
+                    self.agent_name.as_deref(),
+                    server_url.as_deref(),
+                );
+                let stream_req = OpenCodeStreamRequest {
+                    cmd,
+                    cwd: req.cwd.to_path_buf(),
+                    env: run_env.clone(),
+                    timeout: req.timeout,
+                    procs: req.procs.clone(),
+                    on_progress: req.hooks.on_progress.clone(),
+                    on_session_id: req.hooks.on_session_id.clone(),
+                    on_subtask: req.hooks.on_subtask.clone(),
+                    log_dir: Some(req.log_dir.to_path_buf()),
+                    known_session_id: if attempt_resume {
+                        attempt_session_id.clone()
+                    } else {
+                        None
+                    },
+                    default_model: effective_model.clone(),
+                    card_id: Some(req.task_id.to_string()),
+                };
+                let res = self.run_streaming(stream_req)?;
+                if let Some(sid) = res.session_id.as_deref().filter(|sid| !sid.is_empty()) {
+                    touched_sessions.insert(sid.to_string());
+                    if let Some(stream) = &live_stream {
+                        stream.track(Some(sid));
+                    }
+                }
+                let should_fallback = res.is_error
+                    && idx + 1 < candidates.len()
+                    && is_model_fallback_error(Some(&res.text));
+                last_res = Some(res);
+                if should_fallback {
+                    if let Some(sid) = last_res.as_ref().and_then(|r| r.session_id.clone())
+                        && !self.extract_tool_calls(&sid, req.log_dir).is_empty()
+                    {
+                        attempt_session_id = Some(sid);
+                        attempt_resume = true;
+                    }
+                    continue;
+                }
+                return Ok(last_res.unwrap());
+            }
+            Ok(last_res.unwrap())
+        })();
+
+        if let Some(mut stream) = live_stream.take() {
+            stream.stop();
+            touched_sessions.extend(stream.sessions());
+        }
+        end_live_sessions(touched_sessions.iter(), Some(live_store.as_ref()), 30.0);
+        if let Some(mut server) = live_server.take() {
+            if let (Some(pid), Some(registry)) = (server_pid, &req.procs) {
+                registry.discard(pid);
+            }
+            server.stop();
+        }
+        outcome
+    }
+
+    pub fn extract_tool_calls(&self, session_id: &str, log_dir: &Path) -> Vec<String> {
+        let path = log_dir.join(format!("{session_id}.jsonl"));
+        if !path.is_file() {
+            return Vec::new();
+        }
+        let mut calls = Vec::new();
+        for ev in iter_jsonl(&path) {
+            if ev
+                .get("type")
+                .map(py_str)
+                .unwrap_or_default()
+                .to_lowercase()
+                != "tool_use"
+            {
+                continue;
+            }
+            let empty = Map::new();
+            let part = ev.get("part").and_then(Value::as_object).unwrap_or(&empty);
+            let tool_name = first_truthy(part, &["tool", "name"])
+                .unwrap_or_else(|| "?".to_string())
+                .trim()
+                .to_string();
+            let empty_state = Map::new();
+            let state = part
+                .get("state")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty_state);
+            let status = map_string(state, "status").to_lowercase();
+            let suffix = if !status.is_empty() && status != "completed" && status != "done" {
+                format!(" [{status}]")
+            } else {
+                String::new()
+            };
+            calls.push(format!(
+                "{}{}",
+                describe_opencode_tool(&tool_name, state),
+                suffix
+            ));
+        }
+        calls
+    }
+
+    pub fn extract_skills_used(
+        &self,
+        _session_id: &str,
+        _log_dir: &Path,
+        _task_id: Option<&str>,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Module-level factory used by the runner (`opencode::from_env`).
+pub fn from_env(env: &HashMap<String, String>) -> OpenCodeAgent {
+    OpenCodeAgent::from_env(env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live_transcript::LiveTranscriptStore;
+    use crate::providers::common::{REVIEWER_INSTRUCTIONS, parse_json_line};
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn temp_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, body).unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    #[test]
+    fn config_content_merges_worker_reviewer_and_existing_agents() {
+        let mut agent = OpenCodeAgent::new("opencode", HashMap::new());
+        agent.worker_model = Some("openrouter/mistralai/devstral-2512".into());
+        let base = parse_json_line(TASK_PERMISSION_CONFIG).unwrap();
+        let cfg: Value = serde_json::from_str(&agent.config_content(&base)).unwrap();
+        assert_eq!(cfg["permission"]["*"], "allow");
+        for name in ["general", "explore"] {
+            assert_eq!(
+                cfg["agents"][name]["model"],
+                "openrouter/mistralai/devstral-2512"
+            );
+        }
+        assert_eq!(cfg["agents"]["reviewer"]["mode"], "subagent");
+        assert_eq!(
+            cfg["agents"]["reviewer"]["prompt"],
+            REVIEWER_INSTRUCTIONS.trim()
+        );
+        assert_eq!(
+            cfg["agents"]["reviewer"]["permission"],
+            json!({"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow"})
+        );
+        let plain = OpenCodeAgent::new("opencode", HashMap::new());
+        let plain_cfg: Value = serde_json::from_str(&plain.config_content(&base)).unwrap();
+        assert!(plain_cfg["agents"]["reviewer"].get("model").is_none());
+        assert_eq!(plain_cfg["agents"]["reviewer"]["permission"]["*"], "deny");
+        assert!(
+            plain_cfg["agents"]["reviewer"]["permission"]
+                .get("bash")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn config_content_merges_existing_agents_and_preserves_other_keys() {
+        let mut agent = OpenCodeAgent::new("opencode", HashMap::new());
+        agent.worker_model = Some("openrouter/worker".into());
+        agent.reviewer_model = Some("openrouter/reviewer".into());
+        let base = json!({
+            "$schema":"https://opencode.ai/config.json",
+            "skills":{"paths":["/home/me/my-skills"]},
+            "agents":{
+                "custom":{"model":"openrouter/custom","description":"keep me"},
+                "general":{"description":"existing general"}
+            }
+        });
+        let cfg: Value = serde_json::from_str(&agent.config_content(&base)).unwrap();
+        assert_eq!(cfg["skills"]["paths"], json!(["/home/me/my-skills"]));
+        assert_eq!(cfg["agents"]["custom"]["description"], "keep me");
+        assert_eq!(cfg["agents"]["general"]["description"], "existing general");
+        assert_eq!(cfg["agents"]["general"]["model"], "openrouter/worker");
+        assert_eq!(cfg["agents"]["reviewer"]["model"], "openrouter/reviewer");
+    }
+
+    #[test]
+    fn task_config_content_merges_existing_and_falls_back_safely() {
+        let mut agent = OpenCodeAgent::new("opencode", HashMap::new());
+        agent.worker_model = Some("openrouter/worker".into());
+        agent.reviewer_model = Some("openrouter/reviewer".into());
+        let existing = json!({
+            "permission": "allow",
+            "agents": {"custom": {"model": "openrouter/custom"}}
+        })
+        .to_string();
+        let cfg: Value = serde_json::from_str(&agent.task_config_content(Some(&existing))).unwrap();
+        assert_eq!(cfg["agents"]["custom"]["model"], "openrouter/custom");
+        assert_eq!(cfg["agents"]["reviewer"]["model"], "openrouter/reviewer");
+        assert_eq!(cfg["agents"]["general"]["model"], "openrouter/worker");
+
+        for bad in ["not-json", "[]"] {
+            let cfg: Value = serde_json::from_str(&agent.task_config_content(Some(bad))).unwrap();
+            assert_eq!(
+                cfg["permission"],
+                json!({"*":"allow","webfetch":"allow","websearch":"allow"})
+            );
+            assert_eq!(cfg["agents"]["general"]["model"], "openrouter/worker");
+        }
+        let deny_all = json!({"permission":{"*":"deny"}}).to_string();
+        let cfg: Value = serde_json::from_str(&agent.task_config_content(Some(&deny_all))).unwrap();
+        assert_eq!(cfg["permission"], json!({"*":"deny"}));
+    }
+
+    #[test]
+    fn build_cmd_standalone_and_server_order() {
+        let agent = OpenCodeAgent::new("opencode", HashMap::new());
+        let cmd = agent.build_cmd("prompt", None, false, None, None, None);
+        assert!(cmd.contains(&"--standalone".to_string()));
+        assert!(!cmd.contains(&"--server".to_string()));
+        let cmd = agent.build_cmd(
+            "hello",
+            Some("ses_or_123"),
+            true,
+            Some("openrouter/google/gemini-2.5-pro"),
+            Some("build"),
+            None,
+        );
+        assert_eq!(
+            cmd,
+            vec![
+                "opencode",
+                "run",
+                "--standalone",
+                "--format",
+                "json",
+                "--session",
+                "ses_or_123",
+                "--model",
+                "openrouter/google/gemini-2.5-pro",
+                "--agent",
+                "build",
+                "hello",
+            ]
+        );
+        let cmd = agent.build_cmd(
+            "prompt",
+            None,
+            false,
+            None,
+            None,
+            Some("http://127.0.0.1:1234"),
+        );
+        assert!(!cmd.contains(&"--standalone".to_string()));
+        let pos = cmd.iter().position(|arg| arg == "--server").unwrap();
+        assert_eq!(cmd[pos + 1], "http://127.0.0.1:1234");
+        assert_eq!(cmd.last().unwrap(), "prompt");
+    }
+
+    #[test]
+    fn subagent_label_status_line_and_model_normalization() {
+        assert_eq!(
+            subagent_label(&json!({"description":"Explore repo","agent":"explore"})),
+            "[subagent] explore · Explore repo"
+        );
+        assert_eq!(
+            subagent_label(&json!({"description":"Review diff","subagent_type":"reviewer"})),
+            "[subagent] reviewer · Review diff"
+        );
+        for variant in [
+            "STATUS: DONE",
+            "**STATUS:** DONE",
+            "> STATUS: DONE",
+            "## STATUS: DONE",
+            "_STATUS:_ DONE",
+            "STATUS : DONE",
+        ] {
+            assert!(status_line_matches(variant), "variant={variant}");
+        }
+        assert!(!status_line_matches(
+            "The run ended with STATUS: DONE after all."
+        ));
+        assert_eq!(
+            normalize_model_label(Some("openrouter/anthropic/claude-sonnet-4.6")).as_deref(),
+            Some("anthropic/claude-sonnet-4.6")
+        );
+        assert_eq!(
+            format_error_message("Cancelled a request for input this run cannot answer: webfetch"),
+            "⚠️ Blocked: the agent asked for interactive permission for `webfetch`. Headless runs cannot answer permission prompts. Allow it in the OpenCode config (for example `permission.webfetch`/`permission.websearch` = allow) or continue without that tool."
+        );
+    }
+
+    #[test]
+    fn streaming_parses_text_subtasks_and_report_over_postscript() {
+        let tmp = tempfile::tempdir().unwrap();
+        let events = vec![
+            json!({"type":"step_start","sessionID":"ses_or_123","part":{"type":"step-start"}}),
+            json!({"type":"text","sessionID":"ses_or_123","part":{"type":"text","text":"Checking tests..."}}),
+            json!({"type":"tool_use","sessionID":"ses_or_123","part":{"id":"prt_2","callID":"call_sub_1","tool":"task","state":{"status":"completed","input":{"description":"Audit dependencies","subagent_type":"research","prompt":"Check Cargo.toml"},"output":"Found 2 unused crates."}}}),
+            json!({"type":"tool_use","sessionID":"ses_or_123","part":{"id":"prt_3","callID":"call_todo_1","tool":"todowrite","state":{"status":"completed","input":{"todos":[{"content":"Patch provider","status":"completed"},{"content":"Write tests","status":"in_progress"}]}}}}),
+            json!({"type":"step_start","sessionID":"ses_or_123","part":{"type":"step-start"}}),
+            json!({"type":"text","sessionID":"ses_or_123","part":{"type":"text","text":"Implemented OpenCode provider.\nSTATUS: DONE\n"}}),
+        ];
+        let mut body = String::from("#!/bin/sh\ncat <<'EOF'\n");
+        for event in &events {
+            body.push_str(&serde_json::to_string(event).unwrap());
+            body.push('\n');
+        }
+        body.push_str("EOF\n");
+        let script = temp_script(tmp.path(), "fake-opencode", &body);
+        let mut agent = OpenCodeAgent::new(script.display().to_string(), HashMap::new());
+        agent.model = Some("openrouter/anthropic/claude-sonnet-4.6".into());
+        let sessions = Arc::new(Mutex::new(Vec::<String>::new()));
+        let session_sink = Arc::clone(&sessions);
+        let subtasks = Arc::new(Mutex::new(Vec::<(String, String, bool)>::new()));
+        let subtask_sink = Arc::clone(&subtasks);
+        let mut req = OpenCodeStreamRequest::new(
+            vec![script.display().to_string()],
+            tmp.path(),
+            HashMap::new(),
+            Duration::from_secs(30),
+        );
+        req.log_dir = Some(tmp.path().to_path_buf());
+        req.default_model = Some("openrouter/anthropic/claude-sonnet-4.6".into());
+        req.on_session_id = Some(Arc::new(move |sid| {
+            session_sink.lock().unwrap().push(sid.to_string());
+        }));
+        req.on_subtask = Some(Arc::new(move |list, text, done| {
+            subtask_sink
+                .lock()
+                .unwrap()
+                .push((list.to_string(), text.to_string(), done));
+        }));
+        let res = agent.run_streaming(req).unwrap();
+        assert!(!res.is_error);
+        assert_eq!(res.session_id.as_deref(), Some("ses_or_123"));
+        assert_eq!(sessions.lock().unwrap().clone(), vec!["ses_or_123"]);
+        assert_eq!(res.model.as_deref(), Some("anthropic/claude-sonnet-4.6"));
+        assert_eq!(res.text, "Implemented OpenCode provider.\nSTATUS: DONE");
+        let subtasks = subtasks.lock().unwrap().clone();
+        assert!(subtasks.contains(&(
+            SUBTASK_LIST.into(),
+            "[subagent] research · Audit dependencies".into(),
+            true
+        )));
+        assert!(subtasks.contains(&(SUBTASK_LIST.into(), "Patch provider".into(), true)));
+        assert!(subtasks.contains(&(SUBTASK_LIST.into(), "Write tests".into(), false)));
+        let tools = agent.extract_tool_calls("ses_or_123", tmp.path());
+        assert!(tools.iter().any(|tool| tool.contains("Audit dependencies")));
+        assert!(Path::new(&tmp.path().join("ses_or_123.jsonl")).is_file());
+    }
+
+    #[test]
+    fn streaming_keeps_longer_status_report_and_error_envelope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let report = "## Findings\n\nGathered 5 recommendations.\n\nSTATUS: NEEDS_INPUT";
+        let postscript = "Frontend child returned nothing usable.\n\nSTATUS: NEEDS_INPUT";
+        let events = vec![
+            json!({"type":"step_start","sessionID":"ses_post","part":{"type":"step-start"}}),
+            json!({"type":"text","sessionID":"ses_post","part":{"type":"text","text":format!("{report}\n")}}),
+            json!({"type":"step_start","sessionID":"ses_post","part":{"type":"step-start"}}),
+            json!({"type":"text","sessionID":"ses_post","part":{"type":"text","text":format!("{postscript}\n")}}),
+        ];
+        let mut body = String::from("#!/bin/sh\ncat <<'EOF'\n");
+        for event in &events {
+            body.push_str(&serde_json::to_string(event).unwrap());
+            body.push('\n');
+        }
+        body.push_str("EOF\n");
+        let script = temp_script(tmp.path(), "fake-opencode-post", &body);
+        let agent = OpenCodeAgent::new(script.display().to_string(), HashMap::new());
+        let mut req = OpenCodeStreamRequest::new(
+            vec![script.display().to_string()],
+            tmp.path(),
+            HashMap::new(),
+            Duration::from_secs(30),
+        );
+        req.log_dir = Some(tmp.path().to_path_buf());
+        let res = agent.run_streaming(req).unwrap();
+        assert!(!res.is_error);
+        assert_eq!(res.text, report);
+
+        let events =
+            vec![json!({"type":"error","sessionID":"ses_err","error":{"data":{"message":"boom"}}})];
+        let mut body = String::from("#!/bin/sh\ncat <<'EOF'\n");
+        for event in &events {
+            body.push_str(&serde_json::to_string(event).unwrap());
+            body.push('\n');
+        }
+        body.push_str("EOF\n");
+        let script = temp_script(tmp.path(), "fake-opencode-err", &body);
+        let agent = OpenCodeAgent::new(script.display().to_string(), HashMap::new());
+        let mut req = OpenCodeStreamRequest::new(
+            vec![script.display().to_string()],
+            tmp.path(),
+            HashMap::new(),
+            Duration::from_secs(30),
+        );
+        req.log_dir = Some(tmp.path().to_path_buf());
+        let res = agent.run_streaming(req).unwrap();
+        assert!(res.is_error);
+        assert!(res.text.contains("OpenCode ended with error"));
+    }
+
+    #[test]
+    fn run_task_falls_back_to_standalone_when_server_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let code = r#"#!/bin/sh
+if [ "$1" = "serve" ]; then
+  exit 1
+fi
+if [ "$1" = "run" ]; then
+  printf '%s\n' '{"type":"step_start","sessionID":"ses_fb","part":{"type":"step-start"}}' '{"type":"text","sessionID":"ses_fb","part":{"type":"text","text":"Fallback done.\nSTATUS: DONE"}}'
+  exit 0
+fi
+exit 0
+"#;
+        let script = temp_script(tmp.path(), "fake-opencode-fb", code);
+        let agent = OpenCodeAgent::new(script.display().to_string(), HashMap::new());
+        let store = Arc::new(LiveTranscriptStore::new());
+        let mut req = RunTaskRequest::new(
+            "card-fb",
+            "hi",
+            "sys",
+            tmp.path(),
+            tmp.path(),
+            Duration::from_secs(30),
+        );
+        req.live_store = Some(Arc::clone(&store));
+        let res = agent.run_task(req).unwrap();
+        assert!(!res.is_error);
+        assert_eq!(res.session_id.as_deref(), Some("ses_fb"));
+        assert_eq!(res.text, "Fallback done.\nSTATUS: DONE");
+    }
+
+    #[test]
+    fn from_env_strips_secrets_and_loads_models() {
+        let mut env = HashMap::new();
+        env.insert(
+            "BELPHEGOR_OPENCODE_MODEL".into(),
+            "openrouter/anthropic/claude-sonnet-4.6".into(),
+        );
+        env.insert(
+            "BELPHEGOR_OPENCODE_BIN".into(),
+            "/usr/local/bin/opencode".into(),
+        );
+        env.insert("OPENROUTER_API_KEY".into(), "secret".into());
+        env.insert("PLANKA_DB_PASSWORD".into(), "secret".into());
+        env.insert("OPENCODE_CONFIG_CONTENT".into(), "{}".into());
+        let agent = OpenCodeAgent::from_env(&env);
+        assert_eq!(agent.opencode_bin, "/usr/local/bin/opencode");
+        assert_eq!(
+            agent.model.as_deref(),
+            Some("openrouter/anthropic/claude-sonnet-4.6")
+        );
+        assert!(!agent.base_env.contains_key("OPENROUTER_API_KEY"));
+        assert!(!agent.base_env.contains_key("PLANKA_DB_PASSWORD"));
+        assert_eq!(
+            agent
+                .base_env
+                .get("OPENCODE_CONFIG_CONTENT")
+                .map(String::as_str),
+            Some("{}")
+        );
+        assert_eq!(
+            agent
+                .config_env
+                .get("OPENROUTER_API_KEY")
+                .map(String::as_str),
+            Some("secret")
+        );
+    }
+}

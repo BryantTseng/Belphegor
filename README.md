@@ -214,6 +214,36 @@ belphegor/
 └── tests/                        # offline unit tests
 ```
 
+## Rust runner port (Phase 3)
+
+`rust/` is a parallel axum backend (`belphegord`) that now runs the task loop natively:
+`rust/src/runner.rs` (dispatch, interrupt/stop/delete), `jobs.rs`, `runtime.rs`,
+`journal.rs`, `liveness.rs`, `process.rs`, `agent_output.rs`, `prompt_build.rs`,
+`task_model.rs`, `routing.rs`, `workspace_ops.rs`, `questions.rs`,
+`report_store.rs`/`report_summary.rs`, `approvals_format.rs`, `activity.rs`,
+`transcript_stream.rs`, `live_transcript.rs`, plus `providers/{common,claude,opencode,opencode_live}.rs`.
+
+New routes: `POST /api/kanban/interrupt` and `/api/kanban/stop` (steer or stop a live/queued
+turn, 409 when nothing is live), `GET /api/kanban/transcript` (paged transcript),
+`GET /api/kanban/transcript/stream` (SSE snapshot/entry/done frames with a 15s `: ping`),
+and `GET /api/kanban/activity` (run history + agent tree). Board/card responses now carry the
+runner overlay (`active`, `last_run_status`, `runs`) and the write routes enqueue exactly like
+Python: create with the trigger label, comments (piercing), moves into action columns, label
+adds, and the delete busy gate/drain.
+
+```bash
+cd rust
+cargo test                    # lib + http + runner integration suites
+cargo clippy --all-targets -- -D warnings
+python3 ../tools/parity/journal_parity.py --check      # Python journal fixture
+python3 ../tools/parity/transcript_parity.py --check   # live transcript/SSE fixture
+```
+
+Known omissions/divergences: audit execution, report pages plus Q&A/access approval routes,
+PR link sync, verification receipts, intake forms, attachment upload, notifications, and the
+git commit/push gates stay in Python. Activity uses a fixed 3600s run timeout, and workspace
+detail in the Rust card payload is still `null`.
+
 ## Testing
 
 ```bash

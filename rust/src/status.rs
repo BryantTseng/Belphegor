@@ -502,11 +502,14 @@ mod tests {
         }
         let config = Config::resolve(&env, &config_file);
         let settings = Settings::load(&env);
+        let active_jobs = Arc::new(Mutex::new(HashMap::new()));
+        let runner = crate::runner::Runner::new(config.clone(), env.clone(), active_jobs.clone());
         let state = AppState {
             config: Arc::new(config),
             settings: Arc::new(RwLock::new(settings)),
             env: Arc::new(Mutex::new(env)),
-            active_jobs: Arc::new(Mutex::new(HashMap::new())),
+            active_jobs,
+            runner,
             version: Arc::from("1.2.3+test"),
             build_id: Arc::from("build"),
             static_dir: PathBuf::new(),

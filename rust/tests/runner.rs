@@ -1,0 +1,645 @@
+//! Phase 3 runner tests: journal/transcript fixture replay, process-group
+//! kills, and the interrupt/stop/delete service matrix.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rusqlite::Connection;
+use serde_json::{Value, json};
+
+use belphegord::config::Config;
+use belphegord::journal::{Journal, RunStart};
+use belphegord::live_transcript::LiveTranscriptStore;
+use belphegord::process::ProcRegistry;
+use belphegord::runner::{InterruptError, Runner};
+
+const NOW: &str = "2026-01-01T00:00:00Z";
+const MASKED: [&str; 8] = [
+    "created_at",
+    "ended_at",
+    "ended_ts",
+    "run_id",
+    "started_at",
+    "started_ts",
+    "ts",
+    "updated_at",
+];
+
+fn mask(value: &Value, key: &str) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(name, item)| (name.clone(), mask(item, name)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(|item| mask(item, "")).collect()),
+        _ if key == "run_id" => json!("<run_id>"),
+        _ if MASKED.contains(&key) || key.starts_with("ended_") => json!("<ts>"),
+        _ => value.clone(),
+    }
+}
+
+fn masked(value: &Value) -> Value {
+    mask(value, "")
+}
+
+fn mode_of(path: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    format!(
+        "{:04o}",
+        path.metadata().unwrap().permissions().mode() & 0o777
+    )
+}
+
+fn fixture(name: &str) -> Value {
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name),
+    )
+    .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn running(pid: i32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .map(|state| state != "Z" && state != "X")
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// The Python journal scenario replayed through the Rust journal.
+#[test]
+fn journal_fixture_replay_matches_python_contract() {
+    let fixture = fixture("journal_parity.json");
+    let task_id = fixture["task_id"].as_str().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let journal = Journal::new(root.path(), 3600.0);
+
+    let run1 = journal.start_run(&RunStart {
+        task_id,
+        agent: "opencode",
+        session_id: Some("sess-journal-1"),
+        model: Some("parity/model"),
+        cwd: Some("/work/project"),
+        label: Some("Plan: **journal parity**"),
+        kind: Some("implement"),
+        trigger: Some("label"),
+        comment_id: Some("comment-42"),
+    });
+    assert!(journal.append(&run1, "run.interrupt", json!({"reason": "steer"})));
+    assert!(journal.append(
+        &run1,
+        "branch.renamed",
+        json!({"old": "wip-1a2b3c4d", "new": "journal-parity", "repos": ["repo-alpha"]})
+    ));
+    assert!(journal.append(
+        &run1,
+        "report_warning",
+        json!({"message": "Report has 1 unresolved question"})
+    ));
+    assert!(journal.finish_run(
+        &run1,
+        "DONE",
+        Some("parity/model-final"),
+        Some("commit abc1234"),
+        Some("Journal parity fixture finished."),
+    ));
+    std::thread::sleep(Duration::from_millis(2));
+    let run2 = journal.start_run(&RunStart {
+        task_id,
+        agent: "opencode",
+        session_id: Some("sess-journal-2"),
+        model: Some("parity/model"),
+        cwd: Some("/work/project"),
+        label: Some("Orphan run"),
+        kind: Some("plan"),
+        trigger: Some("comment"),
+        comment_id: None,
+    });
+
+    // run1: events, key order, types, meta, read_events and file modes.
+    let run1_dir = journal.runs_root().join(task_id).join("sess-journal-1");
+    let events_text = std::fs::read_to_string(run1_dir.join("events.jsonl")).unwrap();
+    let events: Vec<Value> = events_text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let expected: Vec<Value> = fixture["runs"]["run1"]["events_jsonl"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| serde_json::from_str(line.as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(
+        events.iter().map(masked).collect::<Vec<_>>(),
+        expected.iter().map(masked).collect::<Vec<_>>()
+    );
+    let key_order: Vec<Vec<String>> = events
+        .iter()
+        .map(|event| event.as_object().unwrap().keys().cloned().collect())
+        .collect();
+    let expected_order: Vec<Vec<String>> = fixture["runs"]["run1"]["event_key_order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|keys| {
+            keys.as_array()
+                .unwrap()
+                .iter()
+                .map(|key| key.as_str().unwrap().to_string())
+                .collect()
+        })
+        .collect();
+    assert_eq!(key_order, expected_order);
+    let types: Vec<&str> = events
+        .iter()
+        .map(|event| event["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "run.started",
+            "run.interrupt",
+            "branch.renamed",
+            "report_warning",
+            "run.finished"
+        ]
+    );
+
+    let meta: Value =
+        serde_json::from_str(&std::fs::read_to_string(run1_dir.join("meta.json")).unwrap())
+            .unwrap();
+    assert_eq!(masked(&meta), masked(&fixture["runs"]["run1"]["meta_json"]));
+    assert_eq!(
+        journal
+            .read_events(&run1, 0)
+            .iter()
+            .map(masked)
+            .collect::<Vec<_>>(),
+        fixture["runs"]["run1"]["read_events_after_0"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(masked)
+            .collect::<Vec<_>>()
+    );
+
+    // run2 is unfinished until the orphan sweep closes it.
+    let before = journal
+        .list_runs(task_id)
+        .iter()
+        .map(masked)
+        .collect::<Vec<_>>();
+    assert_eq!(before, shape_list(&fixture["list_runs_before_orphan"]));
+    assert_eq!(
+        journal
+            .unfinished_runs()
+            .iter()
+            .map(masked)
+            .collect::<Vec<_>>(),
+        shape_list(&fixture["unfinished_runs_before_orphan"])
+    );
+    let closed = journal.finish_orphan_runs(
+        &std::collections::HashSet::new(),
+        "interrupted",
+        Some("Bridge restarted before this run finished."),
+    );
+    assert_eq!(
+        closed,
+        fixture["finish_orphan_runs_count"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        journal.finish_orphan_runs(
+            &std::collections::HashSet::new(),
+            "interrupted",
+            Some("Bridge restarted before this run finished."),
+        ),
+        fixture["finish_orphan_runs_count_second_sweep"]
+            .as_u64()
+            .unwrap() as usize
+    );
+    assert_eq!(
+        journal
+            .list_runs(task_id)
+            .iter()
+            .map(masked)
+            .collect::<Vec<_>>(),
+        shape_list(&fixture["list_runs_after_orphan"])
+    );
+    assert!(journal.unfinished_runs().is_empty());
+    assert!(journal.read_events(&run2, 0).len() == 2);
+
+    let modes = &fixture["runs"]["run1"]["file_modes"];
+    assert_eq!(mode_of(&run1_dir.join("events.jsonl")), modes["events"]);
+    assert_eq!(mode_of(&run1_dir.join("meta.json")), modes["meta"]);
+    assert_eq!(mode_of(&run1_dir), modes["session_dir"]);
+}
+
+fn shape_list(value: &Value) -> Vec<Value> {
+    value.as_array().unwrap().iter().map(masked).collect()
+}
+
+/// The transcript store contract: one seq per key from 10**12, deltas append,
+/// finishing flips `done` and late appends stay marked done.
+#[test]
+fn transcript_fixture_store_contract() {
+    let fixture = fixture("transcript_parity.json");
+    let contract = &fixture["store_contract"];
+    let begin = &contract["begin"];
+    let session_id = begin["session_id"].as_str().unwrap();
+    let store = LiveTranscriptStore::new();
+    let session = store.begin(
+        session_id,
+        begin["node_id"].as_str(),
+        begin["card_id"].as_str(),
+        begin["agent"].as_str().unwrap(),
+    );
+    let snapshot = || {
+        session
+            .snapshot()
+            .into_iter()
+            .map(|entry| {
+                let mut entry = entry;
+                entry["ts"] = json!("<ts>");
+                masked(&entry)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for step in contract["steps"].as_array().unwrap() {
+        let args = &step["args"];
+        match step["op"].as_str().unwrap() {
+            "append" => {
+                session.append(
+                    session_id,
+                    args["key"].as_str().unwrap(),
+                    args["kind"].as_str().unwrap_or("text"),
+                    args["delta"].as_str().unwrap_or(""),
+                    args.get("text").and_then(Value::as_str),
+                    args.get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("assistant"),
+                    args.get("summary").and_then(Value::as_str),
+                    args.get("tool").and_then(Value::as_str),
+                    args.get("status").and_then(Value::as_str),
+                    args.get("ts").and_then(Value::as_str),
+                    args.get("done").and_then(Value::as_bool),
+                    args.get("replace")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                );
+                if let Some(expected) = step.get("expected_entry") {
+                    let key = args["key"].as_str().unwrap();
+                    let entry = session
+                        .snapshot()
+                        .into_iter()
+                        .find(|entry| entry["key"] == key)
+                        .unwrap();
+                    let mut got = entry.clone();
+                    got["ts"] = json!("<ts>");
+                    let mut want = expected.clone();
+                    want["ts"] = json!("<ts>");
+                    assert_eq!(masked(&got), masked(&want), "step {}", step["name"]);
+                }
+            }
+            "finish" => session.finish(),
+            _ => {}
+        }
+    }
+    assert!(!store.is_live(session_id));
+    assert_eq!(
+        snapshot(),
+        contract["snapshot_final"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                let mut want = entry.clone();
+                want["ts"] = json!("<ts>");
+                masked(&want)
+            })
+            .collect::<Vec<_>>()
+    );
+
+    // `unknown_session` is the no-live case: not live, empty snapshot list.
+    let unknown = &fixture["stream_cases"][1];
+    assert_eq!(unknown["name"], "unknown_session");
+    let store = LiveTranscriptStore::new();
+    assert!(!store.is_live(unknown["node_id"].as_str().unwrap()));
+}
+
+/// A real child ignoring SIGTERM with a grandchild in its process group dies on
+/// the SIGKILL escalation, and another card's child stays untouched.
+#[test]
+fn kill_card_escalates_and_spares_other_cards() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let spawn = |card: &str| {
+        let pid_file = dir.path().join(format!("{card}.pid"));
+        let script = format!(
+            "trap '' TERM; sleep 30 & echo $! > {}; wait",
+            pid_file.display()
+        );
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        (pid, Arc::new(Mutex::new(child)), card.to_string(), pid_file)
+    };
+    let registry = ProcRegistry::new();
+    let (victim, child_a, card_a, pid_file_a) = spawn("card-a");
+    let (_other, child_b, card_b, _pid_file_b) = spawn("card-b");
+    registry.add(Arc::clone(&child_a), Some(card_a.clone()), None);
+    registry.add(Arc::clone(&child_b), Some(card_b.clone()), None);
+    std::thread::sleep(Duration::from_millis(100));
+    let grandchild: i32 = std::fs::read_to_string(&pid_file_a)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    let killed = registry.kill_card(Some(&card_a), 0.1);
+    assert!(killed >= 1);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let victim_done = child_a.lock().unwrap().try_wait().unwrap().is_some();
+        let grandchild_done = !running(grandchild);
+        if victim_done && grandchild_done {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(child_a.lock().unwrap().try_wait().unwrap().is_some());
+    assert!(!running(grandchild));
+    assert!(registry.contains(victim));
+    assert!(registry.has_card(Some(&card_b)), "other card untouched");
+    assert!(child_b.lock().unwrap().try_wait().unwrap().is_none());
+    assert!(!running(victim));
+    let _ = child_b.lock().unwrap().kill();
+    let _ = child_b.lock().unwrap().wait();
+}
+
+// ---------------------------------------------------------------------------
+// Interrupt / stop / delete matrix
+// ---------------------------------------------------------------------------
+
+const SCHEMA: &str = r#"
+CREATE TABLE boards (id TEXT PRIMARY KEY, name TEXT NOT NULL, position REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE lists (id TEXT PRIMARY KEY, board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'active', position REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE cards (id TEXT PRIMARY KEY, board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    list_id TEXT NOT NULL REFERENCES lists(id) ON DELETE CASCADE, title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '', position REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE labels (id TEXT PRIMARY KEY, board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    title TEXT NOT NULL, color TEXT NOT NULL DEFAULT '', position REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE card_labels (card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    label_id TEXT NOT NULL REFERENCES labels(id) ON DELETE CASCADE, created_at TEXT NOT NULL,
+    PRIMARY KEY (card_id, label_id));
+CREATE TABLE comments (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE, body_text TEXT NOT NULL DEFAULT '',
+    body_raw TEXT NOT NULL DEFAULT '', author_kind TEXT NOT NULL DEFAULT 'bot',
+    author_username TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE checklists (id TEXT PRIMARY KEY, card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, position REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE checklist_items (id TEXT PRIMARY KEY,
+    checklist_id TEXT NOT NULL REFERENCES checklists(id) ON DELETE CASCADE,
+    text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, position REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE attachments (id TEXT PRIMARY KEY, card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'file', url TEXT NOT NULL DEFAULT '',
+    mime_type TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL DEFAULT 0,
+    storage_path TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+CREATE TABLE card_links (blocker_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    blocked_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE, created_at TEXT NOT NULL,
+    PRIMARY KEY (blocker_id, blocked_id));
+CREATE TABLE board_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+"#;
+
+fn seed(dir: &Path) -> PathBuf {
+    let path = dir.join("board.sqlite3");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute_batch(&format!(
+        r#"
+INSERT INTO boards VALUES ('b1', 'General', 0, '{NOW}', '{NOW}');
+INSERT INTO lists VALUES
+    ('l1', 'b1', 'Doing', 'active', 1, '{NOW}', '{NOW}'),
+    ('l2', 'b1', 'Need Action', 'active', 2, '{NOW}', '{NOW}');
+INSERT INTO cards VALUES
+    ('c1', 'b1', 'l1', 'First', '', 1, '{NOW}', '{NOW}');
+INSERT INTO board_meta VALUES ('schema_version', '1');
+"#
+    ))
+    .unwrap();
+    path
+}
+
+fn test_config(db: &Path) -> Config {
+    let state_root = db.parent().unwrap().join("state");
+    Config {
+        bind: "127.0.0.1".to_string(),
+        port: 8788,
+        db_path: db.to_path_buf(),
+        attachments_dir: db.parent().unwrap().join("attachments"),
+        tasks_root: db.parent().unwrap().join("tasks"),
+        prompts_file: state_root.join("prompt-overrides.json"),
+        state_root,
+        repos_root: db.parent().unwrap().join("repos"),
+        public_url: String::new(),
+        trigger_label: "ai".to_string(),
+        agent: "opencode".to_string(),
+        max_attachment_bytes: 100 * 1024 * 1024,
+        config_file: db.parent().unwrap().join("config.toml"),
+        env_file: db.parent().unwrap().join("env"),
+        pricing_url: "off".to_string(),
+        pricing_cache_ttl: 21_600,
+        catalog_timeout: 10.0,
+        opencode_bin: None,
+        path_env: String::new(),
+        run_timeout: 3600,
+        max_concurrent: 2,
+        extra_repos: Vec::new(),
+        just_do_it_label: "just-do-it".to_string(),
+    }
+}
+
+fn seeded_runner(dir: &Path) -> (Arc<Runner>, Arc<Mutex<HashMap<String, String>>>) {
+    let db = seed(dir);
+    let config = test_config(&db);
+    let active = Arc::new(Mutex::new(HashMap::new()));
+    let runner = Runner::new(config, HashMap::new(), Arc::clone(&active));
+    (runner, active)
+}
+
+fn comment_count(db: &Path, card_id: &str) -> i64 {
+    Connection::open(db)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM comments WHERE card_id = ?1",
+            [card_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn interrupt_validates_card_id_text_and_liveness() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runner, active) = seeded_runner(dir.path());
+
+    assert_eq!(
+        runner.interrupt("", Some("go")).unwrap_err(),
+        InterruptError::InvalidCardId
+    );
+    assert_eq!(
+        runner.interrupt("bad id", None).unwrap_err(),
+        InterruptError::InvalidCardId
+    );
+    assert_eq!(
+        runner.interrupt("c1", Some("   ")).unwrap_err(),
+        InterruptError::InvalidText("text cannot be empty".to_string())
+    );
+    let long = "x".repeat(20_001);
+    assert!(matches!(
+        runner.interrupt("c1", Some(&long)).unwrap_err(),
+        InterruptError::InvalidText(_)
+    ));
+    // No live run and nothing queued: stop refuses, steer queues a run.
+    assert_eq!(
+        runner.interrupt("c1", None).unwrap_err(),
+        InterruptError::NoLiveRun
+    );
+    assert_eq!(InterruptError::NoLiveRun.status_code(), 409);
+    assert_eq!(InterruptError::InvalidCardId.status_code(), 400);
+
+    // Audit turns never accept a stop.
+    active
+        .lock()
+        .unwrap()
+        .insert("c1".to_string(), "audit".to_string());
+    assert_eq!(
+        runner.interrupt("c1", None).unwrap_err(),
+        InterruptError::AuditCannotInterrupt
+    );
+    active.lock().unwrap().remove("c1");
+}
+
+#[test]
+fn queued_stop_drains_and_moves_to_need_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runner, _active) = seeded_runner(dir.path());
+    let db = dir.path().join("board.sqlite3");
+
+    runner.enqueue("c1");
+    assert!(runner.has_pending("c1"));
+    let result = runner.interrupt("c1", None).unwrap();
+    assert_eq!(result.delivery, "stopped");
+    assert_eq!(result.comment_id, None);
+    assert!(!runner.has_pending("c1"));
+    assert_eq!(comment_count(&db, "c1"), 1, "stop note posted");
+    let list: String = Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT l.name FROM cards c JOIN lists l ON l.id = c.list_id WHERE c.id='c1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(list, "Need Action");
+}
+
+#[test]
+fn live_steer_kills_the_turn_and_queues_the_message() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (runner, active) = seeded_runner(dir.path());
+    let db = dir.path().join("board.sqlite3");
+
+    let child = Command::new("sh")
+        .arg("-c")
+        .arg("sleep 30")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id() as i32;
+    let child = Arc::new(Mutex::new(child));
+    runner
+        .procs()
+        .add(Arc::clone(&child), Some("c1".to_string()), None);
+    active
+        .lock()
+        .unwrap()
+        .insert("c1".to_string(), "plan".to_string());
+
+    let result = runner
+        .interrupt("c1", Some("please fix the tests"))
+        .unwrap();
+    assert_eq!(result.delivery, "interrupted");
+    assert!(result.comment_id.is_some());
+    assert!(comment_count(&db, "c1") == 1, "user steer comment");
+    let steer = runner.runtime().peek_steer("c1");
+    assert_eq!(steer.len(), 1);
+    assert_eq!(steer[0].text, "please fix the tests");
+    assert!(runner.runtime().is_cancelled("c1"));
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && running(pid) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!running(pid), "process killed");
+    let _ = child.lock().unwrap().wait();
+    let _ = runner.runtime().take_steer("c1", None);
+    active.lock().unwrap().remove("c1");
+}
+
+#[test]
+fn delete_busy_reason_reports_audit_and_live_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runner, active) = seeded_runner(dir.path());
+    assert_eq!(runner.delete_busy_reason("c1"), None);
+    active
+        .lock()
+        .unwrap()
+        .insert("c1".to_string(), "audit".to_string());
+    assert_eq!(
+        runner.delete_busy_reason("c1").as_deref(),
+        Some("an audit is running; wait for it to finish")
+    );
+    active
+        .lock()
+        .unwrap()
+        .insert("c1".to_string(), "run".to_string());
+    assert_eq!(
+        runner.delete_busy_reason("c1").as_deref(),
+        Some("stop the running turn before deleting this card")
+    );
+    active.lock().unwrap().remove("c1");
+    runner.before_delete_drain("c1");
+    assert_eq!(runner.delete_busy_reason("c1"), None);
+    assert!(!runner.has_pending("c1"));
+    let _ = AtomicBool::new(true);
+}

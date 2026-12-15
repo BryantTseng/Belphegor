@@ -13,6 +13,28 @@ use crate::tools;
 const SYNTHETIC_WARNING: &str = "Synthetic example task: plan-first is off, orchestrator is on, and no card/board lookups were made.";
 const NEW_SESSION_WARNING: &str = "Preview shows a new-session prompt; resume runs receive only new pending comments. Inbound attachments and container workdir mapping are not included.";
 const ATTACHMENTS_DIR_NAME: &str = ".kanban-attachments";
+pub(crate) const STEER_HEADER: &str = "⏹ The user interrupted the previous turn to say:";
+pub(crate) const STEER_FOOTER: &str = "Treat this as the current instruction and re-validate your last step if it was cut off mid-tool-call.";
+
+/// Render queued interrupt-with-message text as a prompt preamble.
+pub(crate) fn steer_block(steer: &[String]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for raw in steer {
+        for line in raw.split('\n') {
+            let text = line.trim();
+            if !text.is_empty() {
+                lines.push(format!("- {text}"));
+            }
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut parts = vec![STEER_HEADER.to_string()];
+    parts.extend(lines);
+    parts.push(STEER_FOOTER.to_string());
+    parts.join("\n")
+}
 
 /// Response body in Python's insertion-key order.
 #[derive(Serialize)]
@@ -60,22 +82,29 @@ fn granted_access(task: &TaskRow) -> Vec<String> {
         .collect()
 }
 
-/// `prompt_build.build_task_prompt` new-session branch (`prompt_build.py:61-87`).
-fn build_task_prompt(
+/// `prompt_build.build_task_prompt` (`prompt_build.py:61-87`), including
+/// resume and steering-block support.
+pub(crate) fn build_task_prompt(
     prompts_file: &Path,
     task: &TaskRow,
     pending: &[String],
+    resume: bool,
+    steer: Option<&[String]>,
 ) -> Result<String, String> {
-    let header = prompts::render_unit(
-        prompts_file,
-        "task.header",
-        &[
-            ("title", task.title.as_str()),
-            ("description", task.description.as_str()),
-        ],
-    )?
-    .trim()
-    .to_string();
+    let header = if resume {
+        String::new()
+    } else {
+        prompts::render_unit(
+            prompts_file,
+            "task.header",
+            &[
+                ("title", task.title.as_str()),
+                ("description", task.description.as_str()),
+            ],
+        )?
+        .trim()
+        .to_string()
+    };
     let comments = if pending.is_empty() {
         String::new()
     } else {
@@ -86,10 +115,18 @@ fn build_task_prompt(
             &[("comments", joined.as_str())],
         )?
     };
-    let parts: Vec<&str> = [header.as_str(), comments.as_str()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect();
+    let steering = steer.map(steer_block).unwrap_or_default();
+    let parts: Vec<&str> = if resume {
+        [steering.as_str(), comments.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect()
+    } else {
+        [header.as_str(), steering.as_str(), comments.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect()
+    };
     Ok(parts.join("\n\n"))
 }
 
@@ -124,12 +161,13 @@ fn location_line(ctx: &RepoCtx, view_cwd: &str) -> String {
 }
 
 /// `prompt_build.system_prompt` (`prompt_build.py:90-209`) for a new preview session.
-fn system_prompt(
+pub(crate) fn system_prompt(
     config: &Config,
     task: &TaskRow,
     granted: &[String],
     workspace: &WorkspacePreview,
     plan_only: bool,
+    _resume: bool,
 ) -> Result<String, String> {
     let prompts_file = config.prompts_file.as_path();
     let view_cwd = workspace.cwd.display().to_string();
@@ -257,7 +295,7 @@ fn system_prompt(
     Ok(parts.join("\n\n"))
 }
 
-fn wrap_prompt(provider: &str, system: &str, task: &str) -> String {
+pub(crate) fn wrap_prompt(provider: &str, system: &str, task: &str) -> String {
     match provider {
         "opencode" => {
             format!("<bridge_instructions>\n{system}\n</bridge_instructions>\n\n{task}")
@@ -292,7 +330,7 @@ pub fn preview_prompts(config: &Config, card_id: Option<&str>) -> Result<Preview
         }
     };
 
-    let task_prompt = build_task_prompt(&config.prompts_file, &task, &pending)?;
+    let task_prompt = build_task_prompt(&config.prompts_file, &task, &pending, false, None)?;
     let workspace = preview_support::preview_workspace(config, &task);
     if let Some(warning) = workspace.warning.as_deref().filter(|w| !w.is_empty()) {
         notes.push(warning.to_string());
@@ -300,7 +338,7 @@ pub fn preview_prompts(config: &Config, card_id: Option<&str>) -> Result<Preview
     notes.push(NEW_SESSION_WARNING.to_string());
 
     let granted = granted_access(&task);
-    let system_prompt_text = system_prompt(config, &task, &granted, &workspace, plan_only)?;
+    let system_prompt_text = system_prompt(config, &task, &granted, &workspace, plan_only, false)?;
     let provider = config.agent.clone();
     let wrapped_prompt = wrap_prompt(&provider, &system_prompt_text, &task_prompt);
     let card_extra = prompts::get_card_extra(&config.prompts_file, &task.id);
