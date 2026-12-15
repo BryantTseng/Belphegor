@@ -10,10 +10,11 @@ keep this section structure so concurrent adds merge cleanly.
   tooling lives under `archive/python-oracle/tools/parity/`; see
   `archive/python-oracle/README.md` for the one-release policy and backlog card
   `1797339465509551571`.
-- Restore source for the old Python tree is rollback tag `python-final-1.0.0`
-  (commit `bf7e8e6`, last Python-serving main merge). The current tree has no
-  Python production modules, so archived tests are only runnable from that tag
-  (or a worktree of it), not from `main`.
+- Restore source for the old Python tree is rollback tag `python-oracle-final`
+  (commit `19bc0f9`, the last Python-serving main merge, PR #180, before PR #181
+  moved serving to Rust; its old `install.sh`/unit uses `uv run bridge.py`). The
+  current tree has no Python production modules, so archived tests are only
+  runnable from that tag (or a worktree of it), not from `main`.
 
 ## Retired / moved tests
 

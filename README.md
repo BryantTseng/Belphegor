@@ -1,6 +1,6 @@
 # Belphegor
 
-Belphegor connects a local **SQLite kanban board** to headless **`claude`** or **`opencode`** sessions. One Rust daemon (`belphegord`) hosts the board, web console, prompt editor, run scheduler, on-demand audits, and live agent transcripts from a single process. The board and attachments are local files — there is no external board service, database server, or Docker requirement for the board itself. The Python production tree has been removed; the Python parity oracle (tests and tools) is archived under `archive/python-oracle/` for one release (backlog card `1797339465509551571`). Rollback is via annotated tag `python-final-1.0.0` at commit `bf7e8e6`.
+Belphegor connects a local **SQLite kanban board** to headless **`claude`** or **`opencode`** sessions. One Rust daemon (`belphegord`) hosts the board, web console, prompt editor, run scheduler, on-demand audits, and live agent transcripts from a single process. The board and attachments are local files — there is no external board service, database server, or Docker requirement for the board itself. The Python production tree has been removed; the Python parity oracle (tests and tools) is archived under `archive/python-oracle/` for one release (backlog card `1797339465509551571`). Rollback is via tag `python-oracle-final` at commit `19bc0f9` (the last Python-serving main merge, PR #180; PR #181 moved serving to Rust).
 
 **Requirements**
 
@@ -159,7 +159,7 @@ Rebuild/reinstall (`./install.sh` or `./run.sh --release`) after bumping `VERSIO
 
 ## Python removal and rollback
 
-The Python production tree (`bridge.py`, `belphegor/`, `providers/`, `console/pages/`, `report/`, `ui_backend/`, and the old `tests/`/`tools/parity/` at the repo root) is removed from the working tree. The Python parity oracle tests and tools live under `archive/python-oracle/` for one release (backlog card `1797339465509551571`); they are not part of current checks or runtime. To roll back to the last Python release, check out annotated tag `python-final-1.0.0` (commit `bf7e8e6`), run that tag's `install.sh`/`belphegor.service`, and reinstall; the daemon is Rust in this tree.
+The Python production tree (`bridge.py`, `belphegor/`, `providers/`, `console/pages/`, `report/`, `ui_backend/`, and the old `tests/`/`tools/parity/` at the repo root) is removed from the working tree. The Python parity oracle tests and tools live under `archive/python-oracle/` for one release (backlog card `1797339465509551571`); they are not part of current checks or runtime. To roll back to the last Python release, check out tag `python-oracle-final` (commit `19bc0f9`, the last Python-serving main merge before PR #181 moved serving to Rust), run that tag's old Python `install.sh`/`belphegor.service` (it uses `uv run bridge.py`), and reinstall; the daemon is Rust in this tree.
 
 ## Operations and backups
 

@@ -157,7 +157,7 @@ or runtime. Parity scripts cited below are archived reference paths only.
   behavior (not banker's rounding on an already-scaled `f64`). Pricing reads the disk cache
   (`<state_root>/openrouter-pricing-cache.json`) when fresh and refreshes stale/missing entries from
   the configured OpenRouter URL via a `curl` subprocess (`--max-time`/`--connect-timeout` 15 s,
-  `SSL_CERT_FILE` passed as `--cacert`), writing the cache atomically (`0600`, Python-style JSON).
+  `[runtime] ssl_cert_file`/`SSL_CERT_FILE` passed as `--cacert`), writing the cache atomically (`0644`, Python-style JSON).
   The refreshed table is shared by the per-instance `AppState` memory cache, `/api/status`,
   `/api/models`, and model cost estimation; when the URL is `off`/disabled or the fetch fails, the
   stale cache is still served. Residual edges: cache JSON uses `ensure_ascii=False` (Python escapes
@@ -614,7 +614,8 @@ bare base; set it at runtime to serve the bare base even from a metadata-bearing
 ## Not implemented / not wired
 The Rust daemon is the only deployed backend (`install.sh`, systemd unit, `run.sh`); the Python
 production tree is removed and the archived oracle under `archive/python-oracle/` is kept for one
-release (rollback tag `python-final-1.0.0` at commit `bf7e8e6`). Remaining honest gaps in the Rust
+release (rollback tag `python-oracle-final` at commit `19bc0f9`, the last Python-serving
+main merge before PR #181 moved serving to Rust; its old `install.sh`/unit uses `uv run bridge.py`). Remaining honest gaps in the Rust
 port:
 - Pricing: `rust/src/catalog.rs` / `rust/src/providers/common.rs` own the pricing and model-catalog
   paths and now share a live OpenRouter refresh (via `curl`, 15 s timeout, stale/cache fallback,

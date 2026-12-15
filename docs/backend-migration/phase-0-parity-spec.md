@@ -11,10 +11,11 @@ complete); the archived oracle tests/tools remain under
 Everything below describes the Phase 0 starting point, not current state.
 
 Rollback note (Phase 5): the previous Python deployment is restorable from the
-annotated tag `python-final-1.0.0` (commit `bf7e8e6`, the last Python-serving
-main merge) by checking out that tag and re-running its `install.sh`/unit
-(reinstalling the systemd user unit). The archived oracle is kept for one
-release only and then removed.
+tag `python-oracle-final` (commit `19bc0f9`, the last Python-serving main merge,
+PR #180, before PR #181 moved serving to Rust) by checking out that tag and
+re-running its old Python `install.sh`/unit (it uses `uv run bridge.py`),
+reinstalling the systemd user unit. The archived oracle is kept for one release
+only and then removed.
 
 Companion reference: `docs/backend-migration/contract-inventory.md` (cited as
 "inventory §N"). All current-behavior claims there carry `path:line` evidence.

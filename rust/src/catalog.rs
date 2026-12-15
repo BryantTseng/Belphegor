@@ -195,14 +195,13 @@ pub(crate) fn load_pricing_rates(
     now: f64,
 ) -> HashMap<String, [f64; 4]> {
     let cache_file = config.state_root.join("openrouter-pricing-cache.json");
-    let ssl_cert_file = std::env::var("SSL_CERT_FILE").ok();
     load_pricing_core(
         &state.pricing,
         &cache_file,
         &config.pricing_url,
         config.pricing_cache_ttl as f64,
         Some(&config.path_env),
-        ssl_cert_file.as_deref(),
+        config.ssl_cert_file.as_deref(),
         now,
     )
 }
@@ -326,11 +325,22 @@ fn load_pricing_core(
     table
 }
 
+fn pricing_url_scheme_allowed(url: &str) -> bool {
+    let trimmed = url.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") && !rest.is_empty()
+}
+
 fn fetch_pricing_payload(
     url: &str,
     path_env: Option<&str>,
     ssl_cert_file: Option<&str>,
 ) -> Option<Value> {
+    if !pricing_url_scheme_allowed(url) {
+        return None;
+    }
     let mut command = Command::new("curl");
     if let Some(path) = path_env.filter(|path| !path.is_empty()) {
         command.env("PATH", path);
@@ -352,7 +362,7 @@ fn fetch_pricing_payload(
     if let Some(cert) = ssl_cert_file.filter(|path| !path.trim().is_empty()) {
         command.arg("--cacert").arg(cert);
     }
-    command.arg(url);
+    command.arg("--").arg(url);
     let (status, stdout) = run_with_timeout(command, Duration::from_secs(PRICING_FETCH_TIMEOUT))?;
     if !status.success() {
         return None;

@@ -147,12 +147,91 @@ fn live_fetch_writes_atomic_cache_and_reuses_memory_cache() {
     assert!(line.contains("--connect-timeout 15"), "{line}");
     assert!(line.contains("--fail"), "{line}");
     assert!(line.contains("User-Agent: belphegor/1.0"), "{line}");
-    assert!(line.ends_with("https://pricing.test/models"), "{line}");
+    assert!(
+        line.contains(" -- https://pricing.test/models"),
+        "URL must follow --: {line}"
+    );
+    assert!(line.ends_with("-- https://pricing.test/models"), "{line}");
 
     // A second request inside the TTL is served from memory without another curl.
     let again = list_pricing_models(&state, &config, "gpt", 2000);
     assert_eq!(again.len(), 1);
     assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn ssl_cert_file_from_toml_and_env_reaches_curl_args() {
+    // TOML wins over env and is passed as --cacert.
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, log) = install_fake_curl(dir.path(), PAYLOAD);
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        "[runtime]\nssl_cert_file = \"/etc/ssl/toml-ca.pem\"\n",
+    )
+    .unwrap();
+    let env = env_for(
+        dir.path(),
+        &[
+            ("BELPHEGOR_PRICING_URL", "https://pricing.test/models"),
+            ("PATH", bin.to_str().unwrap()),
+            ("SSL_CERT_FILE", "/etc/ssl/env-ca.pem"),
+        ],
+    );
+    let config = config_for(dir.path(), &env);
+    let rows = list_pricing_models(&CatalogState::new(), &config, "", 2000);
+    assert_eq!(rows.len(), 1);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.contains("--cacert /etc/ssl/toml-ca.pem"),
+        "TOML cert missing: {calls}"
+    );
+    assert!(!calls.contains("env-ca.pem"), "{calls}");
+
+    // Env-only SSL_CERT_FILE is still passed when TOML leaves it blank.
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, log) = install_fake_curl(dir.path(), PAYLOAD);
+    let env = env_for(
+        dir.path(),
+        &[
+            ("BELPHEGOR_PRICING_URL", "https://pricing.test/models"),
+            ("PATH", bin.to_str().unwrap()),
+            ("SSL_CERT_FILE", "/etc/ssl/env-ca.pem"),
+        ],
+    );
+    let config = config_for(dir.path(), &env);
+    let rows = list_pricing_models(&CatalogState::new(), &config, "", 2000);
+    assert_eq!(rows.len(), 1);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.contains("--cacert /etc/ssl/env-ca.pem"),
+        "env cert missing: {calls}"
+    );
+}
+
+#[test]
+fn invalid_or_option_like_pricing_urls_do_not_spawn_curl() {
+    for url in [
+        "-https://evil.test/models",
+        "--config",
+        "file:///etc/passwd",
+        "ftp://pricing.test/models",
+        "not-a-url",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, log) = install_fake_curl(dir.path(), PAYLOAD);
+        let env = env_for(
+            dir.path(),
+            &[
+                ("BELPHEGOR_PRICING_URL", url),
+                ("PATH", bin.to_str().unwrap()),
+            ],
+        );
+        let config = config_for(dir.path(), &env);
+        let rows = list_pricing_models(&CatalogState::new(), &config, "", 2000);
+        assert!(rows.is_empty(), "unexpected rows for {url}");
+        assert!(!log.exists(), "curl spawned for rejected URL {url}");
+    }
 }
 
 #[test]

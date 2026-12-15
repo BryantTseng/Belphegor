@@ -7,10 +7,11 @@ Python modules these tests imported no longer exist in this tree.
 - **Policy:** keep this archive for one release as the frozen behavioral oracle
   (tracked by backlog card `1797339465509551571`), then remove it in a follow-up
   cleanup if no rollback or forensics need remains.
-- **Rollback source:** tag `python-final-1.0.0` (`bf7e8e6`, the last
-  Python-serving main merge) restores the complete old Python tree and
-  installer.
-- **How to run the oracle:** check out `python-final-1.0.0` in a separate
+- **Rollback source:** tag `python-oracle-final` (`19bc0f9`, the last
+  Python-serving main merge, PR #180, before PR #181 moved serving to Rust)
+  restores the complete old Python tree and old `install.sh`/unit (which uses
+  `uv run bridge.py`).
+- **How to run the oracle:** check out `python-oracle-final` in a separate
   worktree, then overlay `archive/python-oracle/tests/` as its `tests/` and
   `archive/python-oracle/tools/parity/` as its `tools/parity/`; run
   `python3 -m unittest discover -s tests -q` there. It cannot run from the
