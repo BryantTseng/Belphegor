@@ -153,8 +153,8 @@ The bridge stores the board in a local SQLite database and the HTTP API resolves
 | Order | List | Role |
 | :---: | :--- | :--- |
 | 1 | Backlog | **Parked / drafts** — ignored by the bridge even with the trigger label until moved out (`[board] backlog_bucket`) |
-| 2 | To-Do | Ready to run; moves to **Queue** when every run slot is busy |
-| 3 | Queue | **Waiting for a free run slot** (`[runtime] max_concurrent` / `BELPHEGOR_MAX_CONCURRENT`); auto-moved onward when a slot frees (`[board] queue_bucket` / `BELPHEGOR_QUEUE_BUCKET`). On restart: a queued audit returns to Need Action, a queued run/plan returns to To-Do, and an unmarked Queue card goes to Need Action for a re-drag. |
+| 2 | To-Do | Ready to run; moves to **Queue** when every run slot is busy or an upstream blocker is not yet Done |
+| 3 | Queue | **Waiting for a free run slot** (`[runtime] max_concurrent` / `BELPHEGOR_MAX_CONCURRENT`) **or an unfinished blocker** (`[board] queue_bucket` / `BELPHEGOR_QUEUE_BUCKET`); auto-moved onward when a slot frees or every blocker reaches Done on reconcile. On restart: a queued audit returns to Need Action, a queued run/plan returns to To-Do, and an unmarked non-blocked Queue card goes to Need Action for a re-drag; Queue cards parked for an unfinished blocker stay in Queue. |
 | 4 | Need Action | Question, approval, access request, `/setup`, or failure — **and** finished runs (`STATUS: DONE`) plus every audit result (clean or flagged) awaiting user review |
 | 5 | Planning | **Plan-first / orchestrator phase** — gather info, write the spec, ask clarifying questions; no production changes yet. Dragging a trigger-labeled card here enqueues a plan run (like Doing / Need Action). |
 | 6 | Doing | Actively running the implementation (30s progress updates) |
