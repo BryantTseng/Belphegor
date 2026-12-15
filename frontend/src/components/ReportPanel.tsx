@@ -14,6 +14,7 @@ import { ErrorNotice, SafeHtml, Skeleton } from "./Shared";
 import { ImageLightbox } from "./ImageLightbox";
 import type { ImageLightboxTarget } from "./ImageLightbox";
 import { attachmentThumbUrl, isImageAttachment, isModEnter, safeUrl } from "../utils";
+import { olderPrLinks, primaryPrLink } from "../prSummary";
 
 interface Props {
   cardId: string;
@@ -446,23 +447,69 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                   </button>
                 </div>
                 {(report.pr_links ?? []).length > 0 ? (
-                  <ul className="kb-report-link-list">
-                    {(report.pr_links ?? []).map((link) => {
-                      const href = safeUrl(link.url);
-                      const label = prLinkLabel(link);
-                      return (
-                        <li key={link.url}>
-                          {href ? (
-                            <a href={href} target="_blank" rel="noopener noreferrer">
-                              {label}
+                  (() => {
+                    const links = report.pr_links ?? [];
+                    const primary = primaryPrLink(links);
+                    const older = olderPrLinks(links);
+                    if (!primary) return <p className="kb-muted">No pull requests found yet.</p>;
+                    const primaryHref = safeUrl(primary.url);
+                    const primaryLabel = prLinkLabel(primary);
+                    const primaryState = primary.state?.trim();
+                    return (
+                      <>
+                        <div className="kb-report-pr-primary">
+                          {primaryHref ? (
+                            <a
+                              className="kb-report-pr-link"
+                              href={primaryHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={primaryLabel}
+                            >
+                              <span className="kb-report-pr-label">{primaryLabel}</span>
+                              <span aria-hidden="true">↗</span>
                             </a>
                           ) : (
-                            <span>{label}</span>
+                            <span className="kb-report-pr-label" title={primaryLabel}>
+                              {primaryLabel}
+                            </span>
                           )}
-                        </li>
-                      );
-                    })}
-                  </ul>
+                          {primaryState ? (
+                            <span className="kb-report-pill">{primaryState.toLowerCase()}</span>
+                          ) : null}
+                          {primary.branch ? (
+                            <span className="kb-report-pr-branch" title={primary.branch}>
+                              {primary.branch}
+                            </span>
+                          ) : null}
+                        </div>
+                        {older.length > 0 ? (
+                          <details className="kb-report-pr-older">
+                            <summary>
+                              {older.length} older pull request{older.length === 1 ? "" : "s"}
+                            </summary>
+                            <ul className="kb-report-link-list">
+                              {older.map((link, index) => {
+                                const href = safeUrl(link.url);
+                                const label = prLinkLabel(link);
+                                return (
+                                  <li key={`${link.url}-${index}`}>
+                                    {href ? (
+                                      <a href={href} target="_blank" rel="noopener noreferrer">
+                                        {label}
+                                      </a>
+                                    ) : (
+                                      <span>{label}</span>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </details>
+                        ) : null}
+                      </>
+                    );
+                  })()
                 ) : (
                   <p className="kb-muted">No pull requests found yet.</p>
                 )}

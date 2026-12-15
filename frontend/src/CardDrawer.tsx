@@ -96,7 +96,7 @@ import {
 import type { ApprovalLink, CardStatus } from "./utils";
 import { dirtyHiddenCount, dirtyLabel, dirtySummaryText, dirtyTooltip } from "./workspace";
 
-type Tab = "details" | "comments" | "checks" | "files" | "agents";
+type Tab = "details" | "dependencies" | "comments" | "checks" | "files" | "agents";
 
 type AgentView = "graph" | "tree";
 
@@ -107,6 +107,7 @@ const DEFAULT_TAB: Tab = "comments";
 const TABS: ReadonlyArray<{ id: Tab; label: string }> = [
   { id: "comments", label: "Comments" },
   { id: "details", label: "Details" },
+  { id: "dependencies", label: "Dependencies" },
   { id: "checks", label: "Checks" },
   { id: "files", label: "Files" },
   { id: "agents", label: "Agents" },
@@ -130,7 +131,7 @@ interface Props {
   cardId: string;
   boardId: string | null;
   columns: BoardColumn[];
-  /** Board cards, for the dependency picker in Details. */
+  /** Board cards, for the dependency picker in Dependencies. */
   cards: Card[];
   /** Board label catalog for the label editor in Details. */
   labels: CardLabel[];
@@ -731,7 +732,6 @@ export function CardDrawer({
                   key={card.id}
                   card={card}
                   status={status}
-                  cards={cards}
                   labels={labels}
                   onLabelChange={onLabelChange}
                   labelPending={labelPending}
@@ -740,12 +740,19 @@ export function CardDrawer({
                   triggerLabel={triggerLabel}
                   onEdit={onEdit}
                   editPending={editPending}
-                  onLinkChange={handleCardLink}
                   onUpload={onUpload}
                   uploadPending={uploadPending}
                   onAudit={onAudit}
                   auditPending={auditPending}
                   notify={notify}
+                />
+              ) : null}
+              {tab === "dependencies" ? (
+                <DependenciesTab
+                  key={card.id}
+                  card={card}
+                  cards={cards}
+                  onLinkChange={handleCardLink}
                 />
               ) : null}
               {tab === "comments" ? (
@@ -951,10 +958,6 @@ function CardProperties({
       {workspace ? (
         <>
           <span className="kb-prop">
-            <span className="kb-prop-label">Mode</span>
-            <span>{workspace.mode ?? "—"}</span>
-          </span>
-          <span className="kb-prop">
             <span className="kb-prop-label">Branch</span>
             <span className="kb-prop-mono kb-mono" title={workspace.branch ?? undefined}>
               {workspace.branch ?? "—"}
@@ -1027,7 +1030,6 @@ function DirtyDetail({ workspace }: { workspace: Workspace }) {
 function DetailsTab({
   card,
   status,
-  cards,
   labels,
   onLabelChange,
   labelPending,
@@ -1036,7 +1038,6 @@ function DetailsTab({
   triggerLabel,
   onEdit,
   editPending,
-  onLinkChange,
   onUpload,
   uploadPending,
   onAudit,
@@ -1045,7 +1046,6 @@ function DetailsTab({
 }: {
   card: CardDetail;
   status: CardStatus;
-  cards: Card[];
   labels: CardLabel[];
   onLabelChange: (
     cardId: string,
@@ -1065,11 +1065,6 @@ function DetailsTab({
     patch: { title?: string; description?: string },
   ) => Promise<unknown>;
   editPending: boolean;
-  onLinkChange: (
-    cardId: string,
-    blockerId: string,
-    action: "add" | "remove",
-  ) => Promise<unknown>;
   onUpload: (cardId: string, file: File) => Promise<UploadResponse>;
   uploadPending: boolean;
   onAudit: (cardId: string) => Promise<unknown>;
@@ -1081,8 +1076,6 @@ function DetailsTab({
   const [editError, setEditError] = useState<string | null>(null);
   const [labelDraft, setLabelDraft] = useState("");
   const [labelError, setLabelError] = useState<string | null>(null);
-  const [linkError, setLinkError] = useState<string | null>(null);
-  const [linkPending, setLinkPending] = useState(false);
   const [editingLabel, setEditingLabel] = useState<CardLabel | null>(null);
   const {
     textareaRef,
@@ -1113,7 +1106,6 @@ function DetailsTab({
     setEditError(null);
     setLabelDraft("");
     setLabelError(null);
-    setLinkError(null);
     setEditingLabel(null);
   }, [card.id]);
 
@@ -1145,22 +1137,6 @@ function DetailsTab({
       await onLabelChange(card.id, action, title, color);
     } catch (error) {
       setLabelError(error instanceof Error ? error.message : "Could not update labels");
-    }
-  };
-
-  const updateDependency = async (
-    blockerId: string,
-    action: "add" | "remove",
-  ) => {
-    if (!blockerId || linkPending) return;
-    setLinkPending(true);
-    setLinkError(null);
-    try {
-      await onLinkChange(card.id, blockerId, action);
-    } catch (error) {
-      setLinkError(error instanceof Error ? error.message : "Could not update dependencies");
-    } finally {
-      setLinkPending(false);
     }
   };
 
@@ -1200,19 +1176,6 @@ function DetailsTab({
 
   const description = card.description ?? "";
   const hasDescription = description.trim().length > 0;
-  const blockedBy = card.blocked_by ?? [];
-  const blocks = card.blocks ?? [];
-  const openBlockers = blockedBy.filter((link) => !link.done).length;
-  // Candidates for "add blocker": never this card, never an existing link.
-  const linkedIds = new Set(
-    [card.id, ...blockedBy.map((link) => link.id), ...blocks.map((link) => link.id)],
-  );
-  const linkOptions = [
-    { id: "", label: "Add a blocker…" },
-    ...cards
-      .filter((item) => !linkedIds.has(item.id))
-      .map((item) => ({ id: item.id, label: item.title, title: item.list_name })),
-  ];
 
   return (
     <div className="kb-details">
@@ -1403,6 +1366,87 @@ function DetailsTab({
         ) : null}
       </section>
 
+      <section className="kb-facts">
+        <div>
+          <span className="kb-fact-label">Session</span>
+          <div className="kb-fact-value kb-mono">{card.session_id ?? (card.has_session ? "attached" : "—")}</div>
+        </div>
+        <div>
+          <span className="kb-fact-label">Status</span>
+          <div className="kb-fact-value">{status.title}</div>
+        </div>
+      </section>
+
+      <section>
+        <h3>Workspace</h3>
+        {card.workspace ? (
+          <dl className="kb-workspace">
+            <dt>path</dt>
+            <dd className="kb-mono">{card.workspace.path ?? "—"}</dd>
+            <dt>branch</dt>
+            <dd className="kb-mono">{card.workspace.branch ?? "—"}</dd>
+            <dt>head</dt>
+            <dd className="kb-mono">{card.workspace.head ?? "—"}</dd>
+            <dt>dirty</dt>
+            <dd>
+              <DirtyDetail workspace={card.workspace} />
+            </dd>
+          </dl>
+        ) : (
+          <div className="kb-muted">No workspace attached.</div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function DependenciesTab({
+  card,
+  cards,
+  onLinkChange,
+}: {
+  card: CardDetail;
+  cards: Card[];
+  onLinkChange: (
+    cardId: string,
+    blockerId: string,
+    action: "add" | "remove",
+  ) => Promise<unknown>;
+}) {
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [linkPending, setLinkPending] = useState(false);
+  const blockedBy = card.blocked_by ?? [];
+  const blocks = card.blocks ?? [];
+  const openBlockers = blockedBy.filter((link) => !link.done).length;
+  // Candidates for "add blocker": never this card, never an existing link.
+  const linkedIds = new Set(
+    [card.id, ...blockedBy.map((link) => link.id), ...blocks.map((link) => link.id)],
+  );
+  const linkOptions = [
+    { id: "", label: "Add a blocker…" },
+    ...cards
+      .filter((item) => !linkedIds.has(item.id))
+      .map((item) => ({ id: item.id, label: item.title, title: item.list_name })),
+  ];
+
+  const updateDependency = async (
+    blockerId: string,
+    action: "add" | "remove",
+  ) => {
+    if (!blockerId || linkPending) return;
+    setLinkPending(true);
+    setLinkError(null);
+    try {
+      await onLinkChange(card.id, blockerId, action);
+    } catch (error) {
+      setLinkError(error instanceof Error ? error.message : "Could not update dependencies");
+    } finally {
+      setLinkPending(false);
+    }
+  };
+
+  return (
+    <div className="kb-details">
       <section>
         <h3>Dependencies</h3>
         <div className="kb-deps">
@@ -1469,38 +1513,6 @@ function DetailsTab({
         </div>
       </section>
 
-      <section className="kb-facts">
-        <div>
-          <span className="kb-fact-label">Session</span>
-          <div className="kb-fact-value kb-mono">{card.session_id ?? (card.has_session ? "attached" : "—")}</div>
-        </div>
-        <div>
-          <span className="kb-fact-label">Status</span>
-          <div className="kb-fact-value">{status.title}</div>
-        </div>
-      </section>
-
-      <section>
-        <h3>Workspace</h3>
-        {card.workspace ? (
-          <dl className="kb-workspace">
-            <dt>mode</dt>
-            <dd>{card.workspace.mode ?? "—"}</dd>
-            <dt>path</dt>
-            <dd className="kb-mono">{card.workspace.path ?? "—"}</dd>
-            <dt>branch</dt>
-            <dd className="kb-mono">{card.workspace.branch ?? "—"}</dd>
-            <dt>head</dt>
-            <dd className="kb-mono">{card.workspace.head ?? "—"}</dd>
-            <dt>dirty</dt>
-            <dd>
-              <DirtyDetail workspace={card.workspace} />
-            </dd>
-          </dl>
-        ) : (
-          <div className="kb-muted">No workspace attached.</div>
-        )}
-      </section>
     </div>
   );
 }

@@ -29,6 +29,7 @@ pub const RETRY_DELAY_SECONDS: f64 = 0.5;
 pub const DEFAULT_PR_SYNC_INTERVAL: i64 = 900;
 pub const TOKEN_KEYS: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"];
 pub const TRAILING_URL_PUNCT: &str = ".,;:!?)]}>\"'`";
+const PROTECTED_HEAD_BRANCHES: [&str; 3] = ["main", "master", "trunk"];
 
 // ---------------------------------------------------------------------------
 // Small Python-compatibility helpers
@@ -42,6 +43,26 @@ fn is_py_space(ch: char) -> bool {
 
 fn py_strip(text: &str) -> &str {
     text.trim_matches(is_py_space)
+}
+
+fn is_protected_head(branch: &str) -> bool {
+    let normalized = py_strip(branch).to_lowercase();
+    PROTECTED_HEAD_BRANCHES.contains(&normalized.as_str())
+}
+
+/// A `gh`-sourced link whose branch is a protected head (`main`/`master`/`trunk`).
+pub(crate) fn is_gh_protected_link(link: &Value) -> bool {
+    let Some(map) = link.as_object() else {
+        return false;
+    };
+    if map.get("source").and_then(Value::as_str) != Some("gh") {
+        return false;
+    }
+    let branch = match map.get("branch") {
+        Some(value) if py_truthy(value) => py_str(value),
+        _ => String::new(),
+    };
+    is_protected_head(&branch)
 }
 
 fn py_truthy(value: &Value) -> bool {
@@ -833,6 +854,7 @@ pub fn coerce_state(payload: Option<&Value>, task_id: &str) -> PrLinkState {
         }
         _ => {}
     }
+    raw_links.retain(|link| !is_gh_protected_link(link));
     PrLinkState {
         task_id: task_id.to_string(),
         links: merge_links(&[&raw_links]),
@@ -1871,7 +1893,10 @@ pub fn workspace_targets(
             candidates.push(branch.to_string());
         }
         candidates.extend(expected_task_branches(&path, task_id, env));
-        let branches = dedupe(candidates);
+        let branches: Vec<String> = dedupe(candidates)
+            .into_iter()
+            .filter(|branch| !is_protected_head(branch))
+            .collect();
         if !branches.is_empty() {
             targets.push((path, branches));
         }

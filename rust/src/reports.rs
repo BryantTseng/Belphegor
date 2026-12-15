@@ -694,6 +694,7 @@ pub fn load_pr_link_state(reports_dir: &Path, task_id: &str) -> Value {
         }
         _ => {}
     }
+    links.retain(|link| !crate::pr_links::is_gh_protected_link(link));
     let mut state = Map::new();
     state.insert("task_id".into(), Value::String(task_id.to_string()));
     state.insert("links".into(), Value::Array(merge_links(&links)));
