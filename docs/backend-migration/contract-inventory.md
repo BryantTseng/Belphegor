@@ -357,7 +357,7 @@ wall-clock timeout that kills the process group (`streaming.py:78-113`).
 | Subagent label | `[subagent] <role> · <description>`, truncated to 160 chars, prefix literal | `common.py:228-240` |
 | Live seq base | `10**12`, so live rows sort after persisted rowids | `belphegor/live_transcript.py:32` |
 | Session footer | `<!-- <provider>-session:<id> -->` at end of description; provider prefix `[A-Za-z][A-Za-z0-9_-]{0,31}` | `sqlite.py:86-93` |
-| CLI footer preservation | `scripts/belphegor.py edit` keeps the marker | `scripts/belphegor.py:23-28` |
+| Editor footer preservation | `kanban.edit_card` / `POST /api/kanban/edit` keeps the marker; retired `scripts/belphegor.py edit` also kept it | `belphegor/kanban.py:563`, `scripts/belphegor.py:23-28` |
 
 ### 3.6 Board semantics (contract, documented in AGENTS.md)
 
@@ -447,12 +447,17 @@ require a restart in practice.
 
 ---
 
-## 5. Agent-facing CLI
+## 5. Agent-facing CLI (retired, historical)
 
-`scripts/belphegor.py` opens the SQLite board directly (no bridge required) and
-enforces the guardrails in code: refuses `access:*`/`session:*` label edits and
-`approve`/`deny` comments, preserves the session footer, and never attaches the
-trigger label without `--trigger` (`scripts/belphegor.py:1-28`).
+`scripts/belphegor.py` was the former agent-facing CLI and is retired (`e90bd60`).
+Agents now operate the board through the bridge's HTTP API (`/api/kanban/*`),
+documented in `skills/belphegor/SKILL.md`. The historical CLI opened the SQLite
+board directly (no bridge required) and enforced guardrails in code: it refused
+`access:*`/`session:*` label edits and `approve`/`deny` comments, preserved the
+session footer, and never attached the trigger label without `--trigger`
+(`archive/python-oracle/tests/test_board_cli.py` retains its archived tests).
+
+The table below is kept as historical reference only:
 
 | Subcommand | Arguments | Evidence |
 | --- | --- | --- |
@@ -468,8 +473,9 @@ trigger label without `--trigger` (`scripts/belphegor.py:1-28`).
 | `checklist` | `card_id`, `add-list\|add\|check\|uncheck\|delete-item\|delete-list`, `target`, `--list`, `--done` | `614-626` |
 | `delete` | `card_id` | `628-638` |
 
-The exact invocation `python3 scripts/belphegor.py ...` is referenced by
-`skills/belphegor/SKILL.md:26,39-44`, `AGENTS.md:38` and `README.md:132`.
+Historical: `skills/belphegor/SKILL.md`, `AGENTS.md` and `README.md` no longer
+reference `python3 scripts/belphegor.py ...`; they point at the HTTP API and
+`skills/belphegor/SKILL.md`.
 
 ---
 

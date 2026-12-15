@@ -51,10 +51,18 @@ pub enum AuditRequestError {
     Board(String),
 }
 
+/// `server.py:_kanban_error`: provider `ValueError`s (unknown card from
+/// `_ensure_card`, `invalid ...` validation) are `400`; anything else is `500`.
+fn board_error_is_client(message: &str) -> bool {
+    message.starts_with("invalid ")
+        || (message.starts_with("card ") && message.ends_with(" not found"))
+}
+
 impl AuditRequestError {
     pub fn status_code(&self) -> u16 {
         match self {
             AuditRequestError::InvalidCardId => 400,
+            AuditRequestError::Board(message) if board_error_is_client(message) => 400,
             AuditRequestError::Board(_) => 500,
         }
     }
@@ -538,6 +546,8 @@ pub fn maybe_audit(rt: &Runtime, task: &Task, session_id: &str) {
             .map(|label| label.title.clone())
             .collect(),
     };
+    // shortcut: repo-card git worktree provisioning is not ported yet; audit
+    // audits the derived directory until runner workspace provisioning lands.
     let prepared = workspace_ops::prepare_workspace(&rt.config, &row);
     let placeholder =
         match rt

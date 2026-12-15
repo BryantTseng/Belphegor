@@ -8367,11 +8367,10 @@ async fn audit_route_gates_and_enqueues_without_moving() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(
-        String::from_utf8(bytes)
-            .unwrap()
-            .contains("card 999 not found")
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "card 999 not found"}"#
     );
 
     let target = "1797000000000000002";

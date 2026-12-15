@@ -291,9 +291,10 @@ systemd unit, or the frontend calls this binary.
   (`server.py:1253-1258`, `kanban.py:916-941`, `audit.rs`): `card_id` is
   `str(... or "").strip()`, so blank/missing is `400 {"error": "card_id is required"}`; attaches the
   `audit-request` label idempotently, enqueues the card without moving it, and maps an invalid id to
-  `400 {"error": "invalid card_id"}` and a board/provider failure to `500`. POST-only with a bare
-  `404` for other methods, `403` for a foreign `Origin`, and the same 1 MiB body/origin/no-store
-  rules as the other writes.
+  `400 {"error": "invalid card_id"}`, an unknown card to `400 {"error": "card <id> not found"}`
+  (provider `ValueError` parity with `_kanban_error`), and a genuine board/provider failure to `500`.
+  POST-only with a bare `404` for other methods, `403` for a foreign `Origin`, and the same 1 MiB
+  body/origin/no-store rules as the other writes.
 - `POST /api/kanban/attachments` → `200 {"ok": true, "attachment": {id, name, is_image,
   size_bytes, url}}` (`server.py:1025-1063`, `kanban.py:1163-1249`, `sqlite.py:1675-1756`): a
   raw-body upload framed by the declared `Content-Length` only (a missing or blank header is `0`,
@@ -571,6 +572,11 @@ the card/edit/delete/comment/move/label/link/attachment/audit write routes and c
 inspection open or read the board as needed.
 
 ## Known divergence (parity gaps to close before shadow mode)
+- **Audit workspace provisioning (known gap):** `audit::maybe_audit` uses
+  `workspace_ops::prepare_workspace`, which only derives the workspace path and creates the
+  directory. Python's `ensure_task_workspace` also provisions real git worktrees for repo cards.
+  Until the runner workspace provisioning is ported, audits on repo cards run against the derived
+  directory instead of a provisioned worktree (marked with a `shortcut:` comment in `audit.rs`).
 - **`active` on snapshot cards (now implemented):** Python stamps live run state (`run`/`plan`/`audit`/`queued`)
   in `kanban._apply_active` (`kanban.py:134-160`); the Rust board/card routes read the shared runner
   state and stamp `active`, `last_run_status`, `runs` and the `workspace_ops` detail.

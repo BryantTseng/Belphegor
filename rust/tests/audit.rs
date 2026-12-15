@@ -582,6 +582,16 @@ fn request_audit_service_is_idempotent_and_does_not_move() {
         );
         assert!(enqueued.is_empty());
     }
+    let unknown = audit::request_audit_with(&board, "999", |_| {}).unwrap_err();
+    assert_eq!(
+        unknown,
+        audit::AuditRequestError::Board("card 999 not found".to_string())
+    );
+    assert_eq!(unknown.status_code(), 400);
+    assert_eq!(
+        audit::AuditRequestError::Board("database is locked".to_string()).status_code(),
+        500
+    );
     let mut enqueued = Vec::new();
     let result =
         audit::request_audit_with(&board, " c1 ", |id| enqueued.push(id.to_string())).unwrap();
