@@ -1,0 +1,1230 @@
+{
+  "parse": [
+    {
+      "input": "https://github.com/o/r/pull/5",
+      "expect": {
+        "host": "github.com",
+        "owner": "o",
+        "repo": "r",
+        "number": "5",
+        "url": "https://github.com/o/r/pull/5"
+      }
+    },
+    {
+      "input": "https://github.com/o/r/pull/5?diff=split#discussion",
+      "expect": {
+        "host": "github.com",
+        "owner": "o",
+        "repo": "r",
+        "number": "5",
+        "url": "https://github.com/o/r/pull/5"
+      }
+    },
+    {
+      "input": "(https://github.com/o/r/pull/5),",
+      "expect": {
+        "host": "github.com",
+        "owner": "o",
+        "repo": "r",
+        "number": "5",
+        "url": "https://github.com/o/r/pull/5"
+      }
+    },
+    {
+      "input": "http://GitHub.com/o/r/pull/0005",
+      "expect": {
+        "host": "github.com",
+        "owner": "o",
+        "repo": "r",
+        "number": "5",
+        "url": "http://github.com/o/r/pull/5"
+      }
+    },
+    {
+      "input": "https://ghe.example.com/github/org/repo/pull/7",
+      "expect": {
+        "host": "ghe.example.com",
+        "owner": "org",
+        "repo": "repo",
+        "number": "7",
+        "url": "https://ghe.example.com/github/org/repo/pull/7"
+      }
+    },
+    {
+      "input": "https://user@Host.Example:8443/github/a/b/pull/007?x=1#y",
+      "expect": {
+        "host": "host.example:8443",
+        "owner": "a",
+        "repo": "b",
+        "number": "7",
+        "url": "https://host.example:8443/github/a/b/pull/7"
+      }
+    },
+    {
+      "input": "<https://github.com/o/r/pull/12>",
+      "expect": {
+        "host": "github.com",
+        "owner": "o",
+        "repo": "r",
+        "number": "12",
+        "url": "https://github.com/o/r/pull/12"
+      }
+    },
+    {
+      "input": "https://github.com/o/r/pull/55/",
+      "expect": {
+        "host": "github.com",
+        "owner": "o",
+        "repo": "r",
+        "number": "55",
+        "url": "https://github.com/o/r/pull/55"
+      }
+    },
+    {
+      "input": "https://github.com/o/r.git/pull/12",
+      "expect": {
+        "host": "github.com",
+        "owner": "o",
+        "repo": "r",
+        "number": "12",
+        "url": "https://github.com/o/r/pull/12"
+      }
+    },
+    {
+      "input": "https://github.com/O/R.GIT/pull/12",
+      "expect": {
+        "host": "github.com",
+        "owner": "O",
+        "repo": "R",
+        "number": "12",
+        "url": "https://github.com/O/R/pull/12"
+      }
+    },
+    {
+      "input": "https://github.com/o/r/issues/5",
+      "expect": null
+    },
+    {
+      "input": "not a url",
+      "expect": null
+    },
+    {
+      "input": "",
+      "expect": null
+    },
+    {
+      "input": "https://github.com/o/r/pull/5/extra",
+      "expect": null
+    },
+    {
+      "input": "https://github.com/o/r/pull/5//",
+      "expect": null
+    },
+    {
+      "input": "https://github.com//r/pull/5",
+      "expect": null
+    },
+    {
+      "input": "ftp://github.com/o/r/pull/5",
+      "expect": null
+    },
+    {
+      "input": "https://github.com/o/r/pull/0",
+      "expect": {
+        "host": "github.com",
+        "owner": "o",
+        "repo": "r",
+        "number": "0",
+        "url": "https://github.com/o/r/pull/0"
+      }
+    },
+    {
+      "input": "https://github.com/o/r/pull/5.",
+      "expect": {
+        "host": "github.com",
+        "owner": "o",
+        "repo": "r",
+        "number": "5",
+        "url": "https://github.com/o/r/pull/5"
+      }
+    },
+    {
+      "input": "https://github.com/o/r/pull/5]",
+      "expect": {
+        "host": "github.com",
+        "owner": "o",
+        "repo": "r",
+        "number": "5",
+        "url": "https://github.com/o/r/pull/5"
+      }
+    },
+    {
+      "input": "https://github.com/o/r/pull/5`",
+      "expect": {
+        "host": "github.com",
+        "owner": "o",
+        "repo": "r",
+        "number": "5",
+        "url": "https://github.com/o/r/pull/5"
+      }
+    }
+  ],
+  "normalize": [
+    {
+      "input": "https://github.com/o/r/pull/5",
+      "expect": "https://github.com/o/r/pull/5"
+    },
+    {
+      "input": "https://github.com/o/r/pull/5?diff=split#discussion",
+      "expect": "https://github.com/o/r/pull/5"
+    },
+    {
+      "input": "(https://github.com/o/r/pull/5),",
+      "expect": "https://github.com/o/r/pull/5"
+    },
+    {
+      "input": "http://GitHub.com/o/r/pull/0005",
+      "expect": "http://github.com/o/r/pull/5"
+    },
+    {
+      "input": "https://ghe.example.com/github/org/repo/pull/7",
+      "expect": "https://ghe.example.com/github/org/repo/pull/7"
+    },
+    {
+      "input": "https://user@Host.Example:8443/github/a/b/pull/007?x=1#y",
+      "expect": "https://host.example:8443/github/a/b/pull/7"
+    },
+    {
+      "input": "<https://github.com/o/r/pull/12>",
+      "expect": "https://github.com/o/r/pull/12"
+    },
+    {
+      "input": "https://github.com/o/r/pull/55/",
+      "expect": "https://github.com/o/r/pull/55"
+    },
+    {
+      "input": "https://github.com/o/r.git/pull/12",
+      "expect": "https://github.com/o/r/pull/12"
+    },
+    {
+      "input": "https://github.com/O/R.GIT/pull/12",
+      "expect": "https://github.com/O/R/pull/12"
+    },
+    {
+      "input": "https://github.com/o/r/issues/5",
+      "expect": null
+    },
+    {
+      "input": "not a url",
+      "expect": null
+    },
+    {
+      "input": "",
+      "expect": null
+    },
+    {
+      "input": "https://github.com/o/r/pull/5/extra",
+      "expect": null
+    },
+    {
+      "input": "https://github.com/o/r/pull/5//",
+      "expect": null
+    },
+    {
+      "input": "https://github.com//r/pull/5",
+      "expect": null
+    },
+    {
+      "input": "ftp://github.com/o/r/pull/5",
+      "expect": null
+    },
+    {
+      "input": "https://github.com/o/r/pull/0",
+      "expect": "https://github.com/o/r/pull/0"
+    },
+    {
+      "input": "https://github.com/o/r/pull/5.",
+      "expect": "https://github.com/o/r/pull/5"
+    },
+    {
+      "input": "https://github.com/o/r/pull/5]",
+      "expect": "https://github.com/o/r/pull/5"
+    },
+    {
+      "input": "https://github.com/o/r/pull/5`",
+      "expect": "https://github.com/o/r/pull/5"
+    }
+  ],
+  "find": [
+    {
+      "input": "Opened PR_URL: https://github.com/o/r/pull/5.\nAlso see <https://github.com/o/r/pull/55> and https://github.com/o/r/pull/5 again",
+      "expect": [
+        "https://github.com/o/r/pull/5",
+        "https://github.com/o/r/pull/55"
+      ]
+    },
+    {
+      "input": "no urls here",
+      "expect": []
+    },
+    {
+      "input": "HTTP://EXAMPLE.COM/a/b/pull/9 and https://example.com/a/b/pull/9#x",
+      "expect": [
+        "http://example.com/a/b/pull/9",
+        "https://example.com/a/b/pull/9"
+      ]
+    },
+    {
+      "input": "xhttps://github.com/o/r/pull/1",
+      "expect": [
+        "https://github.com/o/r/pull/1"
+      ]
+    },
+    {
+      "input": "https://github.com/o/r/pull/2 https://github.com/o/r/pull/3),",
+      "expect": [
+        "https://github.com/o/r/pull/2",
+        "https://github.com/o/r/pull/3"
+      ]
+    },
+    {
+      "input": "https://github.com/o/r/pull/4' https://github.com/o/r/pull/5\"",
+      "expect": [
+        "https://github.com/o/r/pull/4",
+        "https://github.com/o/r/pull/5"
+      ]
+    }
+  ],
+  "pr_repo": [
+    {
+      "input": "https://github.com/o/r/pull/5",
+      "expect": "o/r"
+    },
+    {
+      "input": "https://github.com/o/r/pull/5?diff=split#discussion",
+      "expect": "o/r"
+    },
+    {
+      "input": "(https://github.com/o/r/pull/5),",
+      "expect": "o/r"
+    },
+    {
+      "input": "http://GitHub.com/o/r/pull/0005",
+      "expect": "o/r"
+    },
+    {
+      "input": "https://ghe.example.com/github/org/repo/pull/7",
+      "expect": "org/repo"
+    },
+    {
+      "input": "https://user@Host.Example:8443/github/a/b/pull/007?x=1#y",
+      "expect": "a/b"
+    },
+    {
+      "input": "<https://github.com/o/r/pull/12>",
+      "expect": "o/r"
+    },
+    {
+      "input": "https://github.com/o/r/pull/55/",
+      "expect": "o/r"
+    },
+    {
+      "input": "https://github.com/o/r.git/pull/12",
+      "expect": "o/r"
+    },
+    {
+      "input": "https://github.com/O/R.GIT/pull/12",
+      "expect": "O/R"
+    },
+    {
+      "input": "https://github.com/o/r/issues/5",
+      "expect": ""
+    },
+    {
+      "input": "not a url",
+      "expect": ""
+    },
+    {
+      "input": "",
+      "expect": ""
+    },
+    {
+      "input": "https://github.com/o/r/pull/5/extra",
+      "expect": ""
+    },
+    {
+      "input": "https://github.com/o/r/pull/5//",
+      "expect": ""
+    },
+    {
+      "input": "https://github.com//r/pull/5",
+      "expect": ""
+    },
+    {
+      "input": "ftp://github.com/o/r/pull/5",
+      "expect": ""
+    },
+    {
+      "input": "https://github.com/o/r/pull/0",
+      "expect": "o/r"
+    },
+    {
+      "input": "https://github.com/o/r/pull/5.",
+      "expect": "o/r"
+    },
+    {
+      "input": "https://github.com/o/r/pull/5]",
+      "expect": "o/r"
+    },
+    {
+      "input": "https://github.com/o/r/pull/5`",
+      "expect": "o/r"
+    }
+  ],
+  "canonical": [
+    {
+      "input": "🔗 Pull request: https://github.com/o/r/pull/5",
+      "expect": "https://github.com/o/r/pull/5"
+    },
+    {
+      "input": "see 🔗 pull request:   https://github.com/o/r/pull/55 and more",
+      "expect": "https://github.com/o/r/pull/55"
+    },
+    {
+      "input": "plain https://github.com/o/r/pull/5",
+      "expect": null
+    },
+    {
+      "input": "🔗 Pull request:",
+      "expect": null
+    },
+    {
+      "input": "🔗Pull request:\thttps://github.com/o/r/pull/7\n",
+      "expect": "https://github.com/o/r/pull/7"
+    }
+  ],
+  "merge": [
+    {
+      "name": "pull 5 and 55 distinct",
+      "groups": [
+        [
+          {
+            "url": "https://github.com/o/r/pull/5",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false
+          }
+        ],
+        [
+          {
+            "url": "https://github.com/o/r/pull/55",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false
+          }
+        ]
+      ],
+      "expect": [
+        {
+          "url": "https://github.com/o/r/pull/5",
+          "repo": "o/r",
+          "branch": "fix/x",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": false
+        },
+        {
+          "url": "https://github.com/o/r/pull/55",
+          "repo": "o/r",
+          "branch": "fix/x",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": false
+        }
+      ]
+    },
+    {
+      "name": "variants collapse earliest",
+      "groups": [
+        [
+          {
+            "url": "https://github.com/o/r/pull/5?foo=1",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-02T00:00:00+00:00",
+            "announced": false
+          }
+        ],
+        [
+          {
+            "url": "https://github.com/o/r/pull/5#c",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false
+          }
+        ]
+      ],
+      "expect": [
+        {
+          "url": "https://github.com/o/r/pull/5",
+          "repo": "o/r",
+          "branch": "fix/x",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": false
+        }
+      ]
+    },
+    {
+      "name": "invalid timestamp keeps left",
+      "groups": [
+        [
+          {
+            "url": "https://github.com/o/r/pull/5",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "bad",
+            "announced": false
+          }
+        ],
+        [
+          {
+            "url": "https://github.com/o/r/pull/5",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false
+          }
+        ]
+      ],
+      "expect": [
+        {
+          "url": "https://github.com/o/r/pull/5",
+          "repo": "o/r",
+          "branch": "fix/x",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "bad",
+          "announced": false
+        }
+      ]
+    },
+    {
+      "name": "number conversions",
+      "groups": [
+        [
+          {
+            "url": "https://github.com/o/r/pull/5",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false,
+            "number": 5
+          },
+          {
+            "url": "https://github.com/o/r/pull/6",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false,
+            "number": "05"
+          },
+          {
+            "url": "https://github.com/o/r/pull/7",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false,
+            "number": 7.9
+          },
+          {
+            "url": "https://github.com/o/r/pull/8",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false,
+            "number": "abc"
+          },
+          {
+            "url": "https://github.com/o/r/pull/9",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false,
+            "number": null
+          },
+          {
+            "url": "https://github.com/o/r/pull/10",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false,
+            "number": ""
+          },
+          {
+            "url": "https://github.com/o/r/pull/11",
+            "repo": "o/r",
+            "branch": "fix/x",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false,
+            "number": true
+          }
+        ]
+      ],
+      "expect": [
+        {
+          "url": "https://github.com/o/r/pull/5",
+          "repo": "o/r",
+          "branch": "fix/x",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": false,
+          "number": 5
+        },
+        {
+          "url": "https://github.com/o/r/pull/6",
+          "repo": "o/r",
+          "branch": "fix/x",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": false,
+          "number": 5
+        },
+        {
+          "url": "https://github.com/o/r/pull/7",
+          "repo": "o/r",
+          "branch": "fix/x",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": false,
+          "number": 7
+        },
+        {
+          "url": "https://github.com/o/r/pull/8",
+          "repo": "o/r",
+          "branch": "fix/x",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": false,
+          "number": "abc"
+        },
+        {
+          "url": "https://github.com/o/r/pull/9",
+          "repo": "o/r",
+          "branch": "fix/x",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": false
+        },
+        {
+          "url": "https://github.com/o/r/pull/10",
+          "repo": "o/r",
+          "branch": "fix/x",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": false
+        },
+        {
+          "url": "https://github.com/o/r/pull/11",
+          "repo": "o/r",
+          "branch": "fix/x",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": false,
+          "number": 1
+        }
+      ]
+    },
+    {
+      "name": "merge fields override only when truthy",
+      "groups": [
+        [
+          {
+            "url": "https://github.com/o/r/pull/5",
+            "repo": "o/r",
+            "branch": "old",
+            "state": "open",
+            "source": "reply",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false,
+            "extra": "dropped"
+          }
+        ],
+        [
+          {
+            "url": "https://github.com/o/r/pull/5#x",
+            "repo": "",
+            "branch": "new",
+            "state": "",
+            "source": "",
+            "first_seen_at": "2026-01-02T00:00:00+00:00",
+            "announced": "false"
+          }
+        ]
+      ],
+      "expect": [
+        {
+          "url": "https://github.com/o/r/pull/5",
+          "repo": "o/r",
+          "branch": "new",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": true
+        }
+      ]
+    },
+    {
+      "name": "truthy fallbacks and skips",
+      "groups": [
+        [
+          {
+            "url": "https://github.com/o/r/pull/5",
+            "repo": 7,
+            "source": 0,
+            "first_seen_at": "2026-01-01T00:00:00+00:00"
+          },
+          {
+            "url": "not a url"
+          },
+          {
+            "url": ""
+          },
+          "ignored",
+          null
+        ],
+        [
+          {
+            "url": "https://github.com/o/r/pull/5",
+            "source": "reply",
+            "first_seen_at": "2026-01-02T00:00:00+00:00"
+          }
+        ]
+      ],
+      "expect": [
+        {
+          "url": "https://github.com/o/r/pull/5",
+          "repo": "7",
+          "branch": "",
+          "state": "",
+          "source": "reply",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": false
+        }
+      ]
+    },
+    {
+      "name": "empty",
+      "groups": [
+        [],
+        []
+      ],
+      "expect": []
+    }
+  ],
+  "secret_values": [
+    {
+      "name": "env 0",
+      "env": {},
+      "expect": []
+    },
+    {
+      "name": "env 1",
+      "env": {
+        "GH_TOKEN": "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "GITHUB_TOKEN": "short",
+        "GH_ENTERPRISE_TOKEN": "12345678"
+      },
+      "expect": [
+        "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "12345678"
+      ]
+    },
+    {
+      "name": "env 2",
+      "env": {
+        "GITHUB_TOKEN": "custom secret value",
+        "OTHER": "ignored"
+      },
+      "expect": [
+        "custom secret value"
+      ]
+    }
+  ],
+  "redact": [
+    {
+      "name": "token shapes",
+      "text": "bad ghp_aaaaaaaaaaaaaaaaaaaaaaaaa and github_pat_bbbbbbbbbbbbbbbbbbbb_x",
+      "env": {},
+      "expect": "bad *** and ***"
+    },
+    {
+      "name": "short token shape not matched",
+      "text": "ghp_short github_pat_short",
+      "env": {},
+      "expect": "ghp_short github_pat_short"
+    },
+    {
+      "name": "env override and trim cap",
+      "text": "  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxghp_cccccccccccccccccccc  ",
+      "env": {
+        "GH_TOKEN": "ghp_cccccccccccccccccccc"
+      },
+      "expect": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "name": "custom env secret",
+      "text": "oops custom secret value!",
+      "env": {
+        "GITHUB_TOKEN": "custom secret value"
+      },
+      "expect": "oops ***!"
+    },
+    {
+      "name": "empty",
+      "text": "",
+      "env": {},
+      "expect": ""
+    },
+    {
+      "name": "github_pat underscores",
+      "text": "github_pat___________abcdddddddddd",
+      "env": {},
+      "expect": "***"
+    }
+  ],
+  "parse_remote": [
+    {
+      "input": "git@github.com:acme/widget.git",
+      "expect": {
+        "host": "github.com",
+        "owner": "acme",
+        "repo": "widget",
+        "slug": "acme/widget"
+      }
+    },
+    {
+      "input": "git@github.com:acme/widget",
+      "expect": {
+        "host": "github.com",
+        "owner": "acme",
+        "repo": "widget",
+        "slug": "acme/widget"
+      }
+    },
+    {
+      "input": "git@ghe.example.com:org/repo.git",
+      "expect": {
+        "host": "ghe.example.com",
+        "owner": "org",
+        "repo": "repo",
+        "slug": "org/repo"
+      }
+    },
+    {
+      "input": "https://github.com/acme/widget.git",
+      "expect": {
+        "host": "github.com",
+        "owner": "acme",
+        "repo": "widget",
+        "slug": "acme/widget"
+      }
+    },
+    {
+      "input": "https://user@GitHub.com/acme/widget.git",
+      "expect": {
+        "host": "github.com",
+        "owner": "acme",
+        "repo": "widget",
+        "slug": "acme/widget"
+      }
+    },
+    {
+      "input": "ssh://git@github.com:22/acme/widget.git",
+      "expect": {
+        "host": "github.com:22",
+        "owner": "acme",
+        "repo": "widget",
+        "slug": "acme/widget"
+      }
+    },
+    {
+      "input": "git@github.com:/acme/widget.git",
+      "expect": {
+        "host": "github.com",
+        "owner": "acme",
+        "repo": "widget",
+        "slug": "acme/widget"
+      }
+    },
+    {
+      "input": "https://github.com/acme/widget/",
+      "expect": {
+        "host": "github.com",
+        "owner": "acme",
+        "repo": "widget",
+        "slug": "acme/widget"
+      }
+    },
+    {
+      "input": "https://github.com/only-one",
+      "expect": null
+    },
+    {
+      "input": "/local/path/repo.git",
+      "expect": null
+    },
+    {
+      "input": "relative/path/repo.git",
+      "expect": null
+    },
+    {
+      "input": "github.com:acme/widget.git",
+      "expect": null
+    },
+    {
+      "input": "",
+      "expect": null
+    },
+    {
+      "input": "git@github.com:acme/",
+      "expect": null
+    }
+  ],
+  "should_sync": [
+    {
+      "name": "never checked",
+      "last_checked_at": null,
+      "now": "2026-01-01T12:00:00+00:00",
+      "interval": 900,
+      "expect": true
+    },
+    {
+      "name": "invalid timestamp",
+      "last_checked_at": "not a date",
+      "now": "2026-01-01T12:00:00+00:00",
+      "interval": 900,
+      "expect": true
+    },
+    {
+      "name": "not due",
+      "last_checked_at": "2026-01-01T12:00:00+00:00",
+      "now": "2026-01-01T12:01:00+00:00",
+      "interval": 900,
+      "expect": false
+    },
+    {
+      "name": "due exactly",
+      "last_checked_at": "2026-01-01T12:00:00+00:00",
+      "now": "2026-01-01T12:15:00+00:00",
+      "interval": 900,
+      "expect": true
+    },
+    {
+      "name": "interval zero",
+      "last_checked_at": "2026-01-01T12:00:00+00:00",
+      "now": "2026-01-01T12:00:00+00:00",
+      "interval": 0,
+      "expect": true
+    },
+    {
+      "name": "offset parsing",
+      "last_checked_at": "2026-01-01T14:00:00+02:00",
+      "now": "2026-01-01T12:14:59+00:00",
+      "interval": 900,
+      "expect": false
+    },
+    {
+      "name": "Z timestamp",
+      "last_checked_at": "2026-01-01T12:00:00Z",
+      "now": "2026-01-01T12:15:00+00:00",
+      "interval": 900,
+      "expect": true
+    },
+    {
+      "name": "fractional",
+      "last_checked_at": "2026-01-01T12:00:00.500000+00:00",
+      "now": "2026-01-01T12:15:00+00:00",
+      "interval": 900,
+      "expect": false
+    }
+  ],
+  "sidecar": [
+    {
+      "name": "load missing",
+      "task_id": "missing",
+      "op": "load",
+      "initial": null,
+      "links": null,
+      "last_checked_at": null,
+      "last_error": null,
+      "expect_state": {
+        "task_id": "missing",
+        "links": [],
+        "last_checked_at": null,
+        "last_error": null
+      },
+      "expect_bytes": null,
+      "expect_mode": null
+    },
+    {
+      "name": "load corrupt",
+      "task_id": "t3",
+      "op": "load",
+      "initial": "{not json",
+      "links": null,
+      "last_checked_at": null,
+      "last_error": null,
+      "expect_state": {
+        "task_id": "t3",
+        "links": [],
+        "last_checked_at": null,
+        "last_error": null
+      },
+      "expect_bytes": null,
+      "expect_mode": null
+    },
+    {
+      "name": "load legacy bare list",
+      "task_id": "t2",
+      "op": "load",
+      "initial": "[{\"url\": \"https://github.com/o/r/pull/7\", \"first_seen_at\": \"2026-01-01T00:00:00+00:00\"}]",
+      "links": null,
+      "last_checked_at": null,
+      "last_error": null,
+      "expect_state": {
+        "task_id": "t2",
+        "links": [
+          {
+            "url": "https://github.com/o/r/pull/7",
+            "repo": "",
+            "branch": "",
+            "state": "",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": true
+          }
+        ],
+        "last_checked_at": null,
+        "last_error": null
+      },
+      "expect_bytes": null,
+      "expect_mode": null
+    },
+    {
+      "name": "load legacy keeps explicit announced",
+      "task_id": "t2b",
+      "op": "load",
+      "initial": "[{\"url\": \"https://github.com/o/r/pull/7\", \"announced\": false, \"first_seen_at\": \"2026-01-01T00:00:00+00:00\"}]",
+      "links": null,
+      "last_checked_at": null,
+      "last_error": null,
+      "expect_state": {
+        "task_id": "t2b",
+        "links": [
+          {
+            "url": "https://github.com/o/r/pull/7",
+            "repo": "",
+            "branch": "",
+            "state": "",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false
+          }
+        ],
+        "last_checked_at": null,
+        "last_error": null
+      },
+      "expect_bytes": null,
+      "expect_mode": null
+    },
+    {
+      "name": "load dict metadata and non-list links",
+      "task_id": "t5",
+      "op": "load",
+      "initial": "{\"task_id\": \"ignored\", \"links\": [{\"url\": \"https://github.com/o/r/pull/8\", \"state\": \"merged\", \"first_seen_at\": \"2026-01-01T00:00:00+00:00\"}], \"last_checked_at\": \"2026-01-01T12:00:00+00:00\", \"last_error\": \"boom\"}",
+      "links": null,
+      "last_checked_at": null,
+      "last_error": null,
+      "expect_state": {
+        "task_id": "t5",
+        "links": [
+          {
+            "url": "https://github.com/o/r/pull/8",
+            "repo": "",
+            "branch": "",
+            "state": "merged",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": false
+          }
+        ],
+        "last_checked_at": "2026-01-01T12:00:00+00:00",
+        "last_error": "boom"
+      },
+      "expect_bytes": null,
+      "expect_mode": null
+    },
+    {
+      "name": "load wrong metadata types",
+      "task_id": "t6",
+      "op": "load",
+      "initial": "{\"links\": \"nope\", \"last_checked_at\": 5, \"last_error\": [\"x\"]}",
+      "links": null,
+      "last_checked_at": null,
+      "last_error": null,
+      "expect_state": {
+        "task_id": "t6",
+        "links": [],
+        "last_checked_at": null,
+        "last_error": null
+      },
+      "expect_bytes": null,
+      "expect_mode": null
+    },
+    {
+      "name": "save_pr_links atomic format",
+      "task_id": "t1",
+      "op": "save_pr_links",
+      "initial": null,
+      "links": [
+        {
+          "url": "https://github.com/o/r/pull/5",
+          "repo": "o/r",
+          "branch": "fix/é",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2026-01-01T00:00:00+00:00",
+          "announced": true,
+          "number": 5
+        }
+      ],
+      "last_checked_at": null,
+      "last_error": null,
+      "expect_state": {
+        "task_id": "t1",
+        "links": [
+          {
+            "url": "https://github.com/o/r/pull/5",
+            "repo": "o/r",
+            "branch": "fix/é",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": true,
+            "number": 5
+          }
+        ],
+        "last_checked_at": null,
+        "last_error": null
+      },
+      "expect_bytes": "{\n  \"last_checked_at\": null,\n  \"last_error\": null,\n  \"links\": [\n    {\n      \"announced\": true,\n      \"branch\": \"fix/é\",\n      \"first_seen_at\": \"2026-01-01T00:00:00+00:00\",\n      \"number\": 5,\n      \"repo\": \"o/r\",\n      \"source\": \"gh\",\n      \"state\": \"open\",\n      \"url\": \"https://github.com/o/r/pull/5\"\n    }\n  ],\n  \"task_id\": \"t1\",\n  \"updated_at\": \"<ts>\",\n  \"version\": 1\n}\n",
+      "expect_mode": "0600"
+    },
+    {
+      "name": "save_pr_link_state merge legacy",
+      "task_id": "t4",
+      "op": "save_state",
+      "initial": "[{\"url\": \"https://github.com/o/r/pull/7\"}]",
+      "links": [
+        {
+          "url": "https://github.com/o/r/pull/7",
+          "repo": "o/r",
+          "branch": "new",
+          "state": "open",
+          "source": "gh",
+          "first_seen_at": "2025-12-31T00:00:00+00:00",
+          "announced": false,
+          "number": 8
+        }
+      ],
+      "last_checked_at": "2026-01-02T03:04:05+00:00",
+      "last_error": "gh failed",
+      "expect_state": {
+        "task_id": "t4",
+        "links": [
+          {
+            "url": "https://github.com/o/r/pull/7",
+            "repo": "o/r",
+            "branch": "new",
+            "state": "open",
+            "source": "gh",
+            "first_seen_at": "2025-12-31T00:00:00+00:00",
+            "announced": true,
+            "number": 8
+          }
+        ],
+        "last_checked_at": "2026-01-02T03:04:05+00:00",
+        "last_error": "gh failed"
+      },
+      "expect_bytes": "{\n  \"last_checked_at\": \"2026-01-02T03:04:05+00:00\",\n  \"last_error\": \"gh failed\",\n  \"links\": [\n    {\n      \"announced\": true,\n      \"branch\": \"new\",\n      \"first_seen_at\": \"2025-12-31T00:00:00+00:00\",\n      \"number\": 8,\n      \"repo\": \"o/r\",\n      \"source\": \"gh\",\n      \"state\": \"open\",\n      \"url\": \"https://github.com/o/r/pull/7\"\n    }\n  ],\n  \"task_id\": \"t4\",\n  \"updated_at\": \"<ts>\",\n  \"version\": 1\n}\n",
+      "expect_mode": "0600"
+    },
+    {
+      "name": "save_state clears error and preserves checked_at",
+      "task_id": "t7",
+      "op": "save_state",
+      "initial": "{\"links\": [{\"url\": \"https://github.com/o/r/pull/9\", \"announced\": true, \"first_seen_at\": \"2026-01-01T00:00:00+00:00\"}], \"last_checked_at\": \"2026-01-02T00:00:00+00:00\", \"last_error\": \"old\"}",
+      "links": [],
+      "last_checked_at": null,
+      "last_error": null,
+      "expect_state": {
+        "task_id": "t7",
+        "links": [
+          {
+            "url": "https://github.com/o/r/pull/9",
+            "repo": "",
+            "branch": "",
+            "state": "",
+            "source": "gh",
+            "first_seen_at": "2026-01-01T00:00:00+00:00",
+            "announced": true
+          }
+        ],
+        "last_checked_at": "2026-01-02T00:00:00+00:00",
+        "last_error": null
+      },
+      "expect_bytes": "{\n  \"last_checked_at\": \"2026-01-02T00:00:00+00:00\",\n  \"last_error\": null,\n  \"links\": [\n    {\n      \"announced\": true,\n      \"branch\": \"\",\n      \"first_seen_at\": \"2026-01-01T00:00:00+00:00\",\n      \"repo\": \"\",\n      \"source\": \"gh\",\n      \"state\": \"\",\n      \"url\": \"https://github.com/o/r/pull/9\"\n    }\n  ],\n  \"task_id\": \"t7\",\n  \"updated_at\": \"<ts>\",\n  \"version\": 1\n}\n",
+      "expect_mode": "0600"
+    }
+  ]
+}

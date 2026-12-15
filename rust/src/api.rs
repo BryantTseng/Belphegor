@@ -1,6 +1,7 @@
 //! JSON shapes and handlers for the board API: the read routes plus the writes
 //! (`POST /api/kanban/cards`, `/comments`, `/move`, `/edit`, `/delete`,
-//! `/labels`, `/links`) and the raw-body attachment upload (`/attachments`).
+//! `/labels`, `/links`, `/audit`), maintenance routes (settings, prompts,
+//! boards, service, tasks) and the raw-body attachment upload (`/attachments`).
 //!
 //! Shapes and key order mirror `belphegor/web/server.py:503-623` and
 //! `providers/sqlite.py::board_snapshot` / `card_detail`.
@@ -13,7 +14,7 @@ use axum::body::Body;
 use axum::extract::{RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::any;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -213,8 +214,8 @@ pub struct DetailCard {
 pub struct CardDetail {
     pub card: DetailCard,
     pub runs: Vec<serde_json::Value>,
-    /// Always `null` in Phase 1a: workspace/git inspection is not ported yet.
-    pub workspace: Option<()>,
+    /// `kanban._workspace_for`: `null` when no mode or task directory exists.
+    pub workspace: Option<crate::workspace_ops::WorkspaceView>,
 }
 
 /// `{"ok": true, "card_id", "delivery", "comment_id"}` for an interrupt/stop
@@ -465,41 +466,60 @@ impl IntoResponse for ApiError {
 pub fn router(state: AppState) -> Router {
     crate::status::init_start_time();
     Router::new()
-        .route("/health", get(health))
-        .route("/api/status", any(crate::status::status_route))
-        .route("/api/tasks", any(tasks))
-        .route("/api/logs", any(logs))
+        .route("/health", crate::webhook::get_only(health))
+        .route(
+            "/api/status",
+            crate::webhook::get_only(crate::status::status_route),
+        )
+        .route("/api/tasks", crate::webhook::get_only(tasks))
+        .route("/api/logs", crate::webhook::get_only(logs))
         .route("/api/settings", any(settings_payload))
-        .route("/api/settings/meta", any(settings_meta))
+        .route(
+            "/api/settings/meta",
+            crate::webhook::get_only(settings_meta),
+        )
         .route("/api/prompts", any(prompts_route))
         .route("/api/prompts/reset", any(prompts_reset_route))
         .route("/api/prompts/card", any(prompts_card_route))
-        .route("/api/boards", any(create_board_route))
+        .route("/api/boards", any(boards_route))
         .route("/api/service", any(service_route))
         .route("/api/tasks/delete", any(delete_tasks_route))
-        .route("/api/tools", any(access_tools))
-        .route("/api/models", any(models))
-        .route("/api/prompts/preview", any(prompts_preview))
-        .route("/api/kanban/boards", get(boards))
-        .route("/api/kanban/board", get(board))
-        .route("/api/kanban/card", get(card))
+        .route("/api/tools", crate::webhook::get_only(access_tools))
+        .route("/api/models", crate::webhook::get_only(models))
+        .route(
+            "/api/prompts/preview",
+            crate::webhook::get_only(prompts_preview),
+        )
+        .route("/api/kanban/boards", crate::webhook::get_only(boards))
+        .route("/api/kanban/board", crate::webhook::get_only(board))
+        .route("/api/kanban/card", crate::webhook::get_only(card))
         .route("/api/kanban/cards", any(create_card))
         .route("/api/kanban/edit", any(edit_card))
         .route("/api/kanban/delete", any(delete_card))
         .route("/api/kanban/labels", any(labels))
+        .route("/api/kanban/audit", any(audit_card))
         .route("/api/kanban/comments", any(comments))
         .route("/api/kanban/move", any(move_card))
         .route("/api/kanban/interrupt", any(interrupt))
         .route("/api/kanban/stop", any(stop))
-        .route("/api/kanban/activity", any(activity_route))
-        .route("/api/kanban/transcript", any(transcript_route))
+        .route(
+            "/api/kanban/activity",
+            crate::webhook::get_only(activity_route),
+        )
+        .route(
+            "/api/kanban/transcript",
+            crate::webhook::get_only(transcript_route),
+        )
         .route(
             "/api/kanban/transcript/stream",
-            any(transcript_stream_route),
+            crate::webhook::get_only(transcript_stream_route),
         )
         .route("/api/kanban/links", any(links))
         .route("/api/kanban/attachments", any(attachments))
-        .route("/api/kanban/attachment", any(attachment_get))
+        .route(
+            "/api/kanban/attachment",
+            crate::webhook::get_only(attachment_get),
+        )
         .route("/access", any(crate::signed_routes::access_route))
         .route("/proceed", any(crate::signed_routes::proceed_route))
         .route("/setup", any(crate::signed_routes::setup_route))
@@ -598,6 +618,19 @@ fn stamp_detail(state: &AppState, detail: &mut CardDetail) {
         state,
         &detail.card.core.id,
         detail.card.core.session_id.as_deref(),
+    );
+    let labels: Vec<String> = detail
+        .card
+        .core
+        .labels
+        .iter()
+        .map(|label| label.title.clone())
+        .collect();
+    detail.workspace = crate::workspace_ops::workspace_for(
+        &state.config,
+        &detail.card.core.id,
+        &detail.card.core.title,
+        &labels,
     );
 }
 
@@ -1216,6 +1249,24 @@ async fn prompts_card_route(State(state): State<AppState>, request: Request) -> 
         },
     )
     .into_response()
+}
+
+/// `GET /api/boards` (`server.py:530-533`): the board/repo dashboard; every
+/// other method falls through to the existing `POST /api/boards` handler
+/// (which answers a bare 404 for anything but POST).
+async fn boards_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() == Method::GET {
+        let config = state.config.clone();
+        return match tokio::task::spawn_blocking(move || crate::overview::boards_overview(&config))
+            .await
+        {
+            Ok(payload) => JsonBody(StatusCode::OK, payload).into_response(),
+            Err(err) => {
+                ApiError::internal(format!("boards overview failed: {err}")).into_response()
+            }
+        };
+    }
+    create_board_route(State(state), request).await
 }
 
 /// `POST /api/boards` (`server.py:903-917`): create a board, plus a git repo
@@ -2190,6 +2241,53 @@ async fn labels(State(state): State<AppState>, request: Request) -> Response {
             JsonBody(StatusCode::OK, EditCardResponse { ok: true, detail }).into_response()
         }
         Err(err) => err.into_response(),
+    }
+}
+
+#[derive(Serialize)]
+pub struct AuditCardResponse {
+    pub ok: bool,
+    pub card_id: String,
+    pub queued: bool,
+}
+
+/// `POST /api/kanban/audit` (`server.py:1253-1258`): attach `audit-request` and
+/// enqueue an audit without moving the card (`kanban.request_audit`).
+async fn audit_card(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_id = py_text(data.get("card_id"));
+    if card_id.is_empty() {
+        return ApiError::bad_request("card_id is required").into_response();
+    }
+    match state.runner.request_audit(&card_id) {
+        Ok(result) => JsonBody(
+            StatusCode::OK,
+            AuditCardResponse {
+                ok: true,
+                card_id: result.card_id,
+                queued: result.queued,
+            },
+        )
+        .into_response(),
+        Err(err) => JsonBody(
+            StatusCode::from_u16(err.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            ErrorBody {
+                error: err.message(),
+            },
+        )
+        .into_response(),
     }
 }
 

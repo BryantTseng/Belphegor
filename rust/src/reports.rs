@@ -1219,8 +1219,8 @@ where
         return Ok((200, "Could not find a Done list on this board.".to_string()));
     }
     if action == "audit" {
-        board.add_label(&task_id, "audit-request", "ff9800")?;
-        enqueue(&task_id);
+        crate::audit::request_audit_with(board, &task_id, |id| enqueue(id))
+            .map_err(|err| err.message())?;
         return Ok((200, "Audit requested.".to_string()));
     }
     let questions = report

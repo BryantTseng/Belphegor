@@ -28,12 +28,18 @@ pub fn init_start_time() {
     let _ = START_TIME.get_or_init(Instant::now);
 }
 
-/// Marks the process as shutting down for `GET /api/status`.
+/// Marks the process as shutting down for `GET /api/status` and the webhook
+/// catch-all's `503`. `main.rs::shutdown_signal` sets it before axum drains.
 ///
 /// Known divergence: `POST /api/service` does not set this flag yet, matching
 /// the skeleton's maintenance routes, which only return the service message.
 pub fn set_shutting_down(value: bool) {
     SHUTTING_DOWN.store(value, Ordering::SeqCst);
+}
+
+/// Whether [`set_shutting_down`] has been called (Python `runtime.SHUTDOWN`).
+pub fn is_shutting_down() -> bool {
+    SHUTTING_DOWN.load(Ordering::SeqCst)
 }
 
 fn uptime_sec() -> i64 {
@@ -141,7 +147,7 @@ pub async fn status_route(State(state): State<AppState>, method: Method) -> Resp
             trigger_label: config.trigger_label.clone(),
             max_concurrent: config.max_concurrent,
             run_timeout: config.run_timeout,
-            shutting_down: SHUTTING_DOWN.load(Ordering::SeqCst),
+            shutting_down: is_shutting_down(),
             uptime_sec: uptime_sec(),
             active_jobs,
             repos,
