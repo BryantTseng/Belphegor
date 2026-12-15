@@ -1403,22 +1403,7 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
     state.cwd = Some(prepared.cwd.clone());
     state.repo_ctx = prepared.repo_ctx.clone();
     if params.plan_only {
-        let key = prepared
-            .repo_ctx
-            .as_ref()
-            .map(|ctx| ctx.name.clone())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| {
-                prepared
-                    .cwd
-                    .file_name()
-                    .map(|part| part.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            });
-        let head = workspace_ops::head_full(&prepared.cwd);
-        if !head.is_empty() {
-            state.plan_head_before.insert(key, head);
-        }
+        state.plan_head_before = workspace_ops::workspace_heads(&prepared.cwd, &prepared.repo_ctx);
     }
     let workspace = crate::preview_support::WorkspacePreview {
         cwd: prepared.cwd.clone(),
@@ -1718,6 +1703,7 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
                     let message =
                         format!("run: {}", first_line.chars().take(72).collect::<String>());
                     if let Some(commit) = workspace_ops::commit_run(&cwd, &message) {
+                        state.dirty_worktree = false;
                         state.git_footer = Some(format!("commit `{commit}`"));
                     }
                 }

@@ -84,6 +84,49 @@ pub fn tracked_dirty_lines(porcelain: &str) -> bool {
         .any(|line| !line.trim().is_empty() && !line.starts_with("??"))
 }
 
+fn heads_key(cwd: &Path, name: &str) -> String {
+    if name.is_empty() {
+        cwd.file_name()
+            .map(|part| part.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        name.to_string()
+    }
+}
+
+/// Per-worktree HEAD shas keyed exactly like the plan-only guard compares them:
+/// `repo.name` for a multi-repo context, otherwise the context name (or the cwd
+/// directory name for scratch work).
+pub fn workspace_heads(
+    cwd: &Path,
+    repo_ctx: &Option<RepoCtx>,
+) -> std::collections::HashMap<String, String> {
+    let mut heads = std::collections::HashMap::new();
+    match repo_ctx {
+        Some(ctx) if ctx.multi_repo && !ctx.repos.is_empty() => {
+            for repo in &ctx.repos {
+                let head = head_full(&cwd.join(&repo.name));
+                if !head.is_empty() {
+                    heads.insert(repo.name.clone(), head);
+                }
+            }
+        }
+        Some(ctx) => {
+            let head = head_full(cwd);
+            if !head.is_empty() {
+                heads.insert(heads_key(cwd, &ctx.name), head);
+            }
+        }
+        None => {
+            let head = head_full(cwd);
+            if !head.is_empty() {
+                heads.insert(heads_key(cwd, ""), head);
+            }
+        }
+    }
+    heads
+}
+
 /// Full HEAD sha, or `""` outside a repository.
 pub fn head_full(cwd: &Path) -> String {
     git_raw(cwd, &["rev-parse", "HEAD"]).unwrap_or_default()
@@ -757,6 +800,56 @@ mod tests {
         assert!(prepared.warning.is_none());
         assert!(prepared.cwd.ends_with("task-555-fix-thing"));
         assert!(prepared.cwd.is_dir());
+    }
+
+    #[test]
+    fn workspace_heads_key_multi_repo_by_repo_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repos = Vec::new();
+        for name in ["alpha", "beta"] {
+            let cwd = dir.path().join(name);
+            std::fs::create_dir_all(&cwd).unwrap();
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&cwd)
+                .status()
+                .unwrap();
+            std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.email=t@example.test",
+                    "-c",
+                    "user.name=Test",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "start",
+                ])
+                .current_dir(&cwd)
+                .status()
+                .unwrap();
+            repos.push(crate::preview_support::RepoEntry {
+                name: name.to_string(),
+                branch: format!("wip-{name}"),
+                base_ref: "origin/main".to_string(),
+            });
+        }
+        let ctx = Some(RepoCtx {
+            name: "multi".to_string(),
+            branch: "wip-alpha".to_string(),
+            base_ref: "origin/main".to_string(),
+            mode: "worktree".to_string(),
+            multi_repo: true,
+            repos,
+        });
+        let heads = workspace_heads(dir.path(), &ctx);
+        assert_eq!(heads.len(), 2);
+        assert!(heads.contains_key("alpha"));
+        assert!(heads.contains_key("beta"));
+        for (key, head) in &heads {
+            assert_eq!(head, &head_full(&dir.path().join(key)));
+        }
     }
 
     #[test]

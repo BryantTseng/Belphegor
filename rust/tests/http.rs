@@ -8170,3 +8170,58 @@ async fn transcript_routes_validate_queries_and_stream_snapshot_then_done() {
     assert!(body["runs"].is_array());
     assert!(body["nodes"].is_array());
 }
+
+#[tokio::test]
+async fn create_card_with_trigger_label_queues_behind_a_full_runner() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let mut config = base_config(&db);
+    config.max_concurrent = 1;
+    let env = HashMap::from([(
+        "BELPHEGOR_CONFIG_FILE".to_string(),
+        config.config_file.display().to_string(),
+    )]);
+    let settings = Settings::load(&env);
+    let active_jobs = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
+    // Hold the only slot so the created card can only queue.
+    let holder = "1797000000000000001";
+    runner
+        .jobs()
+        .acquire_slot(runner.board(), holder, "hold", "run", None)
+        .unwrap();
+    let app = router(AppState {
+        config: Arc::new(config),
+        settings: Arc::new(std::sync::RwLock::new(settings)),
+        env: Arc::new(std::sync::Mutex::new(env)),
+        active_jobs,
+        runner: Arc::clone(&runner),
+        version: Arc::from(VERSION.trim()),
+        build_id: Arc::from("testbuild"),
+        static_dir: belphegord::routes::static_dir(),
+        catalog: Arc::new(belphegord::catalog::CatalogState::new()),
+    });
+
+    let (status, body) = post(
+        &app,
+        "/api/kanban/cards",
+        r#"{"board_id":"b1","list_id":"l1","title":"Triggered","labels":["ai"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let card_id = body["card"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["card"]["active"], "queued");
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={card_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["card"]["active"], "queued");
+    assert_eq!(
+        detail["runs"][0],
+        serde_json::json!({"id": card_id, "kind": "queued", "status": "queued", "active": true})
+    );
+
+    runner.cancel_queued(&card_id);
+    runner.jobs().finish_job(holder);
+    runner.jobs().release_slot();
+    runner.shutdown();
+}
