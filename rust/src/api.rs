@@ -1086,8 +1086,8 @@ async fn access_tools(State(state): State<AppState>, method: Method) -> Response
     JsonBody(StatusCode::OK, tools).into_response()
 }
 
-/// `GET /api/models` (`server.py:546-558`): cached pricing, the opencode model
-/// catalog, and catalog provenance. Pricing refresh is cache-only here.
+/// `GET /api/models` (`server.py:546-558`): cached/refreshed pricing, the
+/// opencode model catalog, and catalog provenance.
 async fn models(
     State(state): State<AppState>,
     method: Method,

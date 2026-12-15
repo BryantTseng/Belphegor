@@ -27,14 +27,23 @@ import sys
 import tempfile
 from pathlib import Path
 
-from version import is_valid_version
-
 DEFAULT_VERSION_PATH = Path(__file__).with_name("VERSION")
 PARTS = ("patch", "minor", "major")
 
-# The whole string is validated by version.is_valid_version first, so this only
+# Permissive semver check (legacy `version.py`): optional pre-release and
+# optional build metadata, ASCII digits only.
+_SEMVER_RE = re.compile(
+    r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
+)
+
+# The whole string is validated by is_valid_version first, so this only
 # needs to pull the numeric core out of a value that is already acceptable.
 _CORE_RE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-+].*)?")
+
+
+def is_valid_version(value: str) -> bool:
+    """Return True if ``value`` looks like a semver string (permissive)."""
+    return bool(_SEMVER_RE.fullmatch(value))
 
 
 class BumpError(Exception):
@@ -65,7 +74,7 @@ def bump(base: str, part: str) -> str:
     """Return the next version after ``base`` for ``part``.
 
     Pre-release and build metadata are always dropped. ``base`` may be any
-    value accepted by :func:`version.is_valid_version`.
+    value accepted by :func:`is_valid_version`.
     """
     if part not in PARTS:
         raise BumpError(

@@ -12,8 +12,10 @@ the runner, lifecycle reconcile/recovery loop, real worktree provisioning, the
 webhook catch-all, and `--init-config`. **Deployment switch landed:** `install.sh`
 builds `belphegord` with `cargo build --release --locked` and installs
 `~/.local/bin/belphegord`; the systemd unit runs it and `run.sh` runs the Rust
-daemon. The legacy Python tree remains in-tree only as the parity oracle for the
-removal slice and is not installed or started by those entrypoints.
+daemon. The Python production tree is removed; the Python parity oracle
+(`tests/` and `tools/parity/`) is archived under `archive/python-oracle/` for one
+release (backlog card `1797339465509551571`) and is not part of current checks
+or runtime. Parity scripts cited below are archived reference paths only.
 
 ## Works now
 - `GET /health` → `{ok, board, agent, version}` (`server.py:503-507`).
@@ -28,10 +30,10 @@ removal slice and is not installed or started by those entrypoints.
   signal (Ctrl-C/SIGTERM) and read by the webhook catch-all, and `uptime_sec` monotonic process
   uptime (`Instant`; the clock-derived value is masked in parity). `pricing` is
   `get_pricing_overview`'s `{cached_models_count, cache_age_sec, cache_fetched_at,
-  cache_stale, configured}` over the startup settings snapshot, **cache-only** like
-  `/api/models` (Python may refresh/write the cache when a URL is enabled; both sides
-  answer the same fields and key order). Parity:
-  `python3 tools/parity/status_parity.py` (4/4 scenarios).
+  cache_stale, configured}` over the startup settings snapshot, sharing the same
+  pricing cache/live-refresh path as `/api/models` (live refresh runs via `curl` when a
+  pricing URL is enabled; the cache file remains authoritative when stale/offline). Parity:
+  `python3 archive/python-oracle/tools/parity/status_parity.py` (4/4 scenarios).
 - `GET /api/tasks?force=1` → `{root, exists, total_bytes, count, dirs: [{name, size_bytes, mtime}]}`
   (`server.py:534-537`, `overview.py:100-111`, `ui_backend/tasks.py:40-87`): direct children of
   `paths.tasks_root` (`BELPHEGOR_TASKS_ROOT`, default `~/workspace/kanban-tasks`) sorted by name.
@@ -67,7 +69,7 @@ removal slice and is not installed or started by those entrypoints.
   placeholder names validated against the unit's allowed set. Bodies use
   `_read_json_body` (1 MiB cap, `Invalid JSON body:` prefix, empty body `{}`), all
   errors are `400 {"error": …}`. Writes parity:
-  `python3 tools/parity/prompts_parity.py` (39/39 cases).
+  `python3 archive/python-oracle/tools/parity/prompts_parity.py` (39/39 cases).
 - `POST /api/boards` (`server.py:903-917`, `overview.py:119-178`): `200 {"ok":
   true, "board": {id, name, url, columns, card_count}, "path": …, "mode": …}`.
   `scratch` boards write the 7 standard columns plus the trigger/`just-do-it`
@@ -152,16 +154,22 @@ removal slice and is not installed or started by those entrypoints.
   `parse_qs`, so `limit=&limit=2` uses 2), defaults to 2000 when blank or unparseable, then clamps
   to `1..2000` (`0`, `-5` -> 1; `2001` -> 2000). Rows are sorted `{id, openrouter_id, input_per_m,
   output_per_m}` with per-1M USD rates rounded to 4 decimals using Python's `round(x, 4)` tie
-  behavior (not banker's rounding on an already-scaled `f64`). Pricing is **cache-only**: the disk
-  cache (`<state_root>/openrouter-pricing-cache.json`) is read when fresh, stale entries are still
-  served when the URL is off, and no live OpenRouter HTTP fetch or cache write happens even when a
-  URL is configured (Python would refresh when enabled). `opencode_models` runs
+  behavior (not banker's rounding on an already-scaled `f64`). Pricing reads the disk cache
+  (`<state_root>/openrouter-pricing-cache.json`) when fresh and refreshes stale/missing entries from
+  the configured OpenRouter URL via a `curl` subprocess (`--max-time`/`--connect-timeout` 15 s,
+  `SSL_CERT_FILE` passed as `--cacert`), writing the cache atomically (`0600`, Python-style JSON).
+  The refreshed table is shared by the per-instance `AppState` memory cache, `/api/status`,
+  `/api/models`, and model cost estimation; when the URL is `off`/disabled or the fetch fails, the
+  stale cache is still served. Residual edges: cache JSON uses `ensure_ascii=False` (Python escapes
+  non-ASCII model IDs), the timeout is enforced per subprocess rather than wall-clock end-to-end,
+  and `curl` is assumed available on `PATH`. `opencode_models` runs
   `opencode models` via `BELPHEGOR_OPENCODE_BIN` or the configured `PATH` (timeout 1..60 s, default
   10 s), parses lines containing `/` after stripping `\r...\r`, caches fresh results in the
   per-process `AppState` (shared across requests), and falls back to the last-known-good catalog or
   the two default models on failure. `catalogs.opencode` reports provenance from that in-memory
   cache only: `{source: "binary"|"cache"|"default", refreshing, available, fetched_at, count}`;
-  unlike Python, a cold binary failure does not start a background retry. `/api/tools` and
+  a cold binary failure starts a background retry (60 s timeout, matching Python) while a
+  warm failure records a 30 s retry backoff and keeps the last-known-good catalog. `/api/tools` and
   `/api/models` are GET-only with a bare `404` for HEAD/PUT/PATCH/DELETE/OPTIONS while `POST`
   falls through to the webhook catch-all, and both routes use the same JSON headers as the other
   API routes. Query parsing
@@ -186,7 +194,7 @@ removal slice and is not installed or started by those entrypoints.
   divergences: a workdir directory name containing glob metacharacters is matched literally
   rather than as a glob (`shortcut:` in `preview_support.rs`), and uncommon workspace/git IO
   failures may word their warning differently from Python's exception text. Parity:
-  `python3 tools/parity/prompt_preview_parity.py` (24/24 requests across `opencode`, `claude`
+  `python3 archive/python-oracle/tools/parity/prompt_preview_parity.py` (24/24 requests across `opencode`, `claude`
   and `corrupt_store` scenarios; `--python-only` pins the Python fixture alone).
 - `GET /api/kanban/boards` → `{boards: [{id, name, url, columns, card_count}]}` (`sqlite.py:880-915`).
 - `GET /api/kanban/board?board_id=` → `{id, name, columns, labels, cards, trigger_label, build_id}` (`server.py:598-612`); `board()` appends `trigger_label` after `cards` (`kanban.py:181-183`).
@@ -364,7 +372,7 @@ removal slice and is not installed or started by those entrypoints.
   disposition, and no `Cache-Control`; preview pages answer `text/html; charset=utf-8` with
   `Cache-Control: no-store` and `nosniff`, and no `Content-Disposition`. GET only: HEAD, PUT,
   DELETE and OPTIONS answer the bare `404`, while POST falls through to the webhook catch-all.
-  Parity: `python3 tools/parity/attachment_parity.py` (49/49 requests).
+  Parity: `python3 archive/python-oracle/tools/parity/attachment_parity.py` (49/49 requests).
 - Non-API routes (`server.py:427-503`, `console/assets.py:44-73`): `GET /`, `/ui`, `/board`, `/board/...` →
   `302 Location: /kanban` with `Content-Length: 0` (POST `/board*` redirects too); `GET /static/<path>`
   and the four root icon aliases serve the console assets with Python's content-type map and
@@ -407,7 +415,7 @@ removal slice and is not installed or started by those entrypoints.
   `transcript_stream.rs`, `live_transcript.rs`, `providers/{common,claude,opencode,opencode_live}.rs`.
 - **Parity:** `cargo test --test runner` replays `tests/fixtures/journal_parity.json` and
   `tests/fixtures/transcript_parity.json`, kills a real process group, and exercises the
-  interrupt/stop/delete matrix. `python3 tools/parity/runner_parity.py` runs both fixture
+  interrupt/stop/delete matrix. `python3 archive/python-oracle/tools/parity/runner_parity.py` runs both fixture
   `--check` scripts plus the runner suite.
 - **Known gaps:** see *Not implemented / not wired* at the bottom; Phase 5 wired PR link sync,
   merge-follow-up normalization, verification receipts, runner-side attachment sync/upload,
@@ -442,7 +450,7 @@ removal slice and is not installed or started by those entrypoints.
 - **Tests & parity:** `cargo test --test signed_crypto` checks embedded Python vectors
   (all four link formats, long keys, unicode, receipt canonical JSON/HMAC) and inline
   tests pin page hashes, Q&A/PR helpers and report actions. Cross-language and route
-  parity: `python3 tools/parity/signed_reports_parity.py` (default build+compare,
+  parity: `python3 archive/python-oracle/tools/parity/signed_reports_parity.py` (default build+compare,
   `68/68 cases OK`, includes Python-link-on-Rust, Rust-report-URL-in-Python and crypto
   checks; `--python-only` is `66/66`).
 - **Known limitations:** PR sidecars are read/merged into report detail by the Rust report routes
@@ -463,7 +471,7 @@ removal slice and is not installed or started by those entrypoints.
   argv, truncation) and is called from the runner/audit paths.
 - Tests/parity: `cargo test --test audit` replays `tests/fixtures/audit_parity.json` (verdict,
   dossier, usage formatting, provider extraction) and service/board effects;
-  `python3 tools/parity/audit_parity.py` checks the fixture and Rust replay.
+  `python3 archive/python-oracle/tools/parity/audit_parity.py` checks the fixture and Rust replay.
 
 ### Webhook catch-all (`webhook.rs`)
 - Ports `server.py:1314-1345`: unmatched POSTs read the declared `Content-Length` body, lowercase
@@ -475,7 +483,7 @@ removal slice and is not installed or started by those entrypoints.
   `404`. Only the built-in polling-only provider (`parse_webhook` returns `None`) is wired; external
   provider parsers can install via `set_webhook_parser`.
 - Tests/parity: `cargo test --test webhook` covers fixture branches, method gates, shutdown and
-  parser seam; `python3 tools/parity/webhook_parity.py` compares live Python and Rust handlers.
+  parser seam; `python3 archive/python-oracle/tools/parity/webhook_parity.py` compares live Python and Rust handlers.
 
 ### Overview and workspace (`overview.rs`, `workspace_ops.rs`, `preview_support.rs`)
 - `GET /api/boards` ports `overview.boards_overview` (`boards`, `unlinked_repos`, `repos_root`,
@@ -487,7 +495,7 @@ removal slice and is not installed or started by those entrypoints.
   real single-repo/multi-repo worktrees, in-place checkouts and scratch repos (`OwnedRepoCtx`
   keeps source repo paths; preview derivation stays read-only), used by both runner runs and
   audits.
-- Tests/parity: `cargo test --test overview` and `python3 tools/parity/boards_parity.py` (live
+- Tests/parity: `cargo test --test overview` and `python3 archive/python-oracle/tools/parity/boards_parity.py` (live
   Python/Rust diff over a seeded DB, repos and task directories).
 
 ### Verification receipts (`verification.rs`)
@@ -496,7 +504,7 @@ removal slice and is not installed or started by those entrypoints.
   hashing/digests (tracked/untracked/modes/symlinks/ignored/bounded reads), receipt capture,
   `0600` save/load/clear persistence.
 - Tests/parity: `cargo test --test verification` replays `tests/fixtures/verification_parity.json`;
-  `python3 tools/parity/verification_parity.py` re-captures the fixture and runs the Rust test.
+  `python3 archive/python-oracle/tools/parity/verification_parity.py` re-captures the fixture and runs the Rust test.
   The runner loads/injects the short receipt block before the reply recap, captures and saves a
   receipt on trustworthy `STATUS: DONE` (`runner_completion` integration test).
 
@@ -507,7 +515,7 @@ removal slice and is not installed or started by those entrypoints.
   handling, remote URL parsing, branch/PR query collection, `should_sync`, `sync_pr_links` and
   `sync_stale_pr_links` over the injected `gh` command. Runtime parameters (`reports_dir`,
   `tasks_root`, `env`, `now`) are explicit so the runner/reconcile wiring can pass a config snapshot.
-- Tests/parity: `cargo test --test pr_links`; `python3 tools/parity/pr_links_parity.py` checks the
+- Tests/parity: `cargo test --test pr_links`; `python3 archive/python-oracle/tools/parity/pr_links_parity.py` checks the
   deterministic fixture (all fixture links carry explicit `first_seen_at` timestamps so reruns do
   not drift). Wired into the runner (sync, report payload, canonical `Merge PR #N` follow-up),
   lifecycle reconciliation (`sync_late_pr_links`) and `POST /api/kanban/pr-sync`.
@@ -518,7 +526,7 @@ removal slice and is not installed or started by those entrypoints.
   missing `WEBHOOK_SECRET` / `BELPHEGOR_PUBLIC_URL`, keep comments/unknown sections and env-only
   installs. `belphegord --init-config` runs `bootstrap::init()`, prints `Config ready: …` /
   `Console: …`, and exits `0` on success or `1` on error; `--help` lists the flag.
-- Tests/parity: `cargo test --test bootstrap`; `python3 tools/parity/bootstrap_parity.py` compares
+- Tests/parity: `cargo test --test bootstrap`; `python3 archive/python-oracle/tools/parity/bootstrap_parity.py` compares
   clean subprocess runs (files, modes, env, `init` stdout, failure cases) with Python. A binary
   installed outside the checkout falls back to the embedded `config.example.toml` template when
   the build-tree template is missing.
@@ -540,7 +548,7 @@ removal slice and is not installed or started by those entrypoints.
   `repo:<name>` and continue to the normal turn.
 - Tests/parity: `cargo test --test runner_completion` replays `tests/fixtures/runner_completion.json`
   (access reasons, tool credentials/flags/fence env, git gate counts, attachment boundary, fake
-  provider end-to-end run); `python3 tools/parity/runner_completion_parity.py`.
+  provider end-to-end run); `python3 archive/python-oracle/tools/parity/runner_completion_parity.py`.
 
 ### Lifecycle, intake and worktrees (`lifecycle.rs`, `intake.rs`, `runtime.rs`, `workspace_ops.rs`)
 - `lifecycle.rs` ports `ensure_setup` (7-column convergence, labels seeded, retired labels purged,
@@ -556,7 +564,7 @@ removal slice and is not installed or started by those entrypoints.
   active jobs, and a second signal forces `lifecycle::force_stop` (SIGKILL + interrupt markers);
   exits with the runtime exit code.
 - Tests/parity: `cargo test --test lifecycle --test intake --test worktree` replay
-  `tests/fixtures/lifecycle_parity.json`; `python3 tools/parity/lifecycle_parity.py --check`.
+  `tests/fixtures/lifecycle_parity.json`; `python3 archive/python-oracle/tools/parity/lifecycle_parity.py --check`.
 
 ### Deployment switch
 - `install.sh` requires `cargo` (not Python/`uv`), builds `cargo build --release --locked`,
@@ -566,84 +574,68 @@ removal slice and is not installed or started by those entrypoints.
   `TimeoutStopSec=180`; `run.sh [--release]` runs the Rust daemon (debug `cargo run` or installed
   release binary): exit `0` stops, exit `3` restarts immediately, and any other non-zero exit
   restarts after 5 s. `install.sh` stages the binary atomically beside `~/.local/bin/belphegord`
-  and skips service enable with a message when `systemctl` is absent. `skills/belphegor/SKILL.md`, `README.md`,
-  `AGENTS.md` and `docs/backend-migration/phase-0-parity-spec.md` were updated for the default
-  switch. `tests/test_install_sh.py` covers the installer; the Python suite remains the parity
-  oracle (still green).
+  and skips service enable with a message when `systemctl` is absent. `rust/tests/install.rs`
+  (`cargo test --test install`) covers the installer in a fake `$HOME` with stub `cargo`/`systemctl`
+  and failing `python3`/`uv` stubs; `./install.sh` remains the real-HOME smoke.
 
-## Shadow mode (legacy Python oracle, Rust shadows)
-With `BELPHEGOR_BACKEND=rust` the Python bridge keeps serving every response and,
-for JSON `GET` read routes (`/health` and `/api/*` except
-`/api/kanban/transcript/stream` and `/api/kanban/attachment`), sends the same request
-to `BELPHEGOR_SHADOW_URL` (default `http://127.0.0.1:8788`) from a daemon thread and
-logs only non-empty diffs (`DIFF <path>` at warning; fetch failures log
-`ERROR shadow <path>: …` without a traceback). Any other or unset value disables
-shadow work; the comparison reuses `check_parity.normalize` (clock keys, build
-metadata, ids) and never alters the Python response.
+## Shadow mode (historical, archived Python oracle)
+While the Python bridge was still serving, `BELPHEGOR_BACKEND=rust` kept Python serving and sent
+the same JSON `GET` read routes to `BELPHEGOR_SHADOW_URL` over a daemon thread, logging only
+non-empty diffs (`DIFF <path>` at warning; fetch failures log `ERROR shadow <path>: …`). That
+comparison now exists only in the archived oracle under `archive/python-oracle/` and is not used
+by `belphegord` or part of current checks.
 
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 345 unit + 118 HTTP + 76 other integration tests (incl. new Phase 5 suites)
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test                               # unit + HTTP + integration suites
+cargo test --test install                # fake-$HOME installer smoke test
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
 ## Console fixtures
-`rust/tests/fixtures/console/*.html` are `console.render("<page>")` with only the version pill's
-value masked to `__VERSION__`, which `rust/tests/http.rs::expected_console` substitutes with
-`config::version()`. Regenerate them from the repo root whenever a Python page body changes
-(`console/pages/*.py`, `console/layout.py`); the byte-for-byte test fails until you do:
-```bash
-python3 - <<'PY'
-import pathlib, re, console
-pill = re.compile(r'(<span id="version-pill"[^>]*>v)[^<]*(</span>)')
-for name in ("kanban", "boards", "tools", "tasks", "prompts", "logs"):
-    page = pill.sub(r"\1__VERSION__\2", console.render(name))
-    pathlib.Path(f"rust/tests/fixtures/console/{name}.html").write_text(page)
-PY
-```
-`/kanban` carries the `app.css` link because the built bundle is committed under `console/static/kanban`.
-
-`rust/assets/settings.html` is the one page body kept out of that corpus, because it is a raw
-`include_str!` slice rather than a full page: the exact bytes of `console.render("settings")`
-between `<main>` and `\n  </main>` — no trailing newline, the shell owns it. Regenerate it from
-the repo root whenever `console/pages/settings.py`, `belphegor/settings_schema.py`,
-`ui_backend/settings.py` or `console/layout.py` changes:
-```bash
-python3 -c "import console; p=console.render('settings'); print(p.split('<main>\n',1)[1].rsplit('\n  </main>',1)[0], end='')" > rust/assets/settings.html
-```
-Do this **before** `python3 tools/parity/route_gates.py --capture`: capture freezes only the Python
-`/settings` page, so an asset refreshed afterwards would leave the committed route golden matching
-Python while the Rust body still differs. `tests/test_parity_harness.py` compares the asset to the
-live slice byte for byte, so either order misses one of the two checks — asset first, then capture,
-then `cargo test`.
+`rust/tests/fixtures/console/*.html` are frozen byte snapshots from the former `console.render("<page>")`
+with only the version pill's value masked to `__VERSION__`, which `rust/tests/http.rs::expected_console`
+substitutes with `config::version()`. The Python console tree has been removed; these committed fixtures
+and `rust/assets/settings.html` (the `<main>` slice of the former settings page, no trailing newline) are
+now static test assets. `/kanban` carries the `app.css` link because the built bundle is committed under
+`console/static/kanban`. Update the fixture/asset bytes together with the serving HTML when intentionally
+changing console markup; no Python regeneration step is part of current checks.
 
 ## Version metadata
 `build.rs` bakes `VERSION` plus git metadata (`<base>+build.<commit-count>.<short-sha>[.dirty]`,
-matching `version.py`) into the binary, so serving a request never spawns git. **Rebuild after every
+matching the former `version.py`) into the binary, so serving a request never spawns git. **Rebuild after every
 commit** to refresh it: `cargo build` reruns whenever `VERSION`, the resolved git ref/`HEAD`, or the
 git index changes. Set `BELPHEGOR_VERSION_BUILD=off` (or `0`/`false`/`no`) at build time to bake the
 bare base; set it at runtime to serve the bare base even from a metadata-bearing binary.
 
 ## Not implemented / not wired
-The Rust daemon is the deployed backend (`install.sh`, systemd unit, `run.sh`); the legacy Python
-tree is the parity oracle for the removal slice. Remaining honest gaps in the Rust port:
-- Pricing is cache-only on `GET /api/models` / `/api/status` (no live OpenRouter fetch/cache write
-  even when a pricing URL is configured), and a cold `opencode models` binary failure does not
-  start Python's background catalog retry.
+The Rust daemon is the only deployed backend (`install.sh`, systemd unit, `run.sh`); the Python
+production tree is removed and the archived oracle under `archive/python-oracle/` is kept for one
+release (rollback tag `python-final-1.0.0` at commit `bf7e8e6`). Remaining honest gaps in the Rust
+port:
+- Pricing: `rust/src/catalog.rs` / `rust/src/providers/common.rs` own the pricing and model-catalog
+  paths and now share a live OpenRouter refresh (via `curl`, 15 s timeout, stale/cache fallback,
+  Python-style cache write) across `/api/status`, `/api/models` and cost estimation; a cold
+  `opencode models` binary failure also starts the background catalog retry. Residual edges: cache
+  JSON uses `ensure_ascii=False` for non-ASCII model IDs, the timeout is per subprocess rather than
+  wall-clock end-to-end, and `curl` must be on `PATH`.
 - External webhook provider parsers are not ported (only the built-in polling-only provider and
-  the `set_webhook_parser` seam).
-- There is no source-file mtime watcher auto-reload in `belphegord`; `POST /api/service`
-  (`restart`) exits `3`, which systemd (`Restart=on-failure`) and `run.sh` restart (the latter
-  immediately for `3`, after 5 s for any other non-zero; `0` stops). `bump_version.py` remains a
-  dev helper; rebuild/reinstall after version changes.
+  the `set_webhook_parser` seam; no non-builtin provider is shipped).
+- There is no source-file mtime watcher auto-reload in `belphegord`; use `POST /api/service`
+  (`restart`) or `systemctl --user restart belphegor`, which exits `3` and is restarted by systemd
+  (`Restart=on-failure`) and `run.sh` (immediately for `3`, after 5 s for any other non-zero; `0`
+  stops). `bump_version.py` remains an optional Python dev helper; rebuild/reinstall after
+  version changes.
 - **Skills-used footer (intentional known gap):** `agent_output::skills_footer` is ported, but
   provider `extract_skills_used` in `rust/src/providers/{claude,opencode}.rs` is still a
   `Vec::new()` stub; transcript skill-tool extraction is not ported, so Rust reports omit the
-  `*Skills used: ...*` footer that Python appends. `belphegor/` remains the oracle.
+  `*Skills used: ...*` footer that the Python oracle appended.
 - Audit, runner completion, lifecycle/intake/worktrees, PR sync, verification, bootstrap,
-  overview/workspace and webhook seam are ported and wired as described above; Python remains the
-  reference for parity tests only. Card/comment `body_html` uses the full `markdown.rs` port. Read
+  overview/workspace and webhook seam are ported and wired as described above; the archived oracle
+  is reference for parity tests only. Card/comment `body_html` uses the full `markdown.rs` port. Read
   routes open `SQLITE_OPEN_READ_ONLY`; write routes and workspace inspection open/read the board as
   needed.
 
@@ -735,9 +727,9 @@ tree is the parity oracle for the removal slice. Remaining honest gaps in the Ru
   SIGINT/SIGTERM forces active processes down via `lifecycle::force_stop`. The only remaining gap
   is Python's source-change auto-reload watcher.
 - **Settings write cache invalidation:** Python's write also updates `runtime.ENV` and drops the
-  pricing/catalog caches the Settings page reads (`ui_backend`/`pricing` refreshes are Phase 3).
-  This port merges the values into its env map and rebuilds the settings snapshot, so both GET
-  routes reflect the write, but it caches no pricing state to invalidate. The config file itself is
+  pricing/catalog caches the Settings page reads. This port merges the values into its env map and
+  rebuilds the settings snapshot, so both GET routes reflect the write; pricing state is cached per
+  `AppState`/process and is not explicitly invalidated on settings writes. The config file itself is
   byte-identical to Python's (same renderer), modes included.
 - **Active-run state:** `runtime.active_jobs()` (task id -> `run`/`plan`/`audit`) is shared
   between the Rust runner/job manager, `POST /api/tasks/delete`, delete busy gates and

@@ -1,27 +1,34 @@
 //! Pricing cache read and model-catalog discovery for `GET /api/models`.
 //!
-//! Mirrors `ui_backend/pricing.py:78-99`, `providers/pricing.py:38-160`
-//! (cache read only: the network refresh is intentionally not implemented),
+//! Mirrors the former Python `ui_backend/pricing.py:78-99`,
+//! `providers/pricing.py:38-160` (cache plus live OpenRouter refresh via `curl`),
 //! and `ui_backend/catalog.py:30-174`.
 
 use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::config::Config;
+use crate::config::{Config, DEFAULT_PRICING_URL};
 use crate::db::py_strip;
+use crate::providers::common::{is_truthy, python_json_dumps};
 use crate::tools::run_with_timeout;
 
 /// `ui_backend/catalog.py::MODEL_CATALOG_TTL`.
 const MODEL_CATALOG_TTL: f64 = 3600.0;
 /// `ui_backend/catalog.py::MODEL_CATALOG_FAILURE_BACKOFF`.
 const MODEL_CATALOG_FAILURE_BACKOFF: f64 = 30.0;
+/// `ui_backend/catalog.py::_refresh_opencode_models_bg` timeout.
+const MODEL_CATALOG_BG_TIMEOUT: u64 = 60;
+/// `providers/pricing.py::_load_openrouter_pricing` urlopen timeout.
+const PRICING_FETCH_TIMEOUT: u64 = 15;
 
 /// One searchable OpenRouter model with per-1M USD rates.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -66,18 +73,18 @@ pub struct ModelsResponse {
 /// Per-`AppState` cache state (no process-global mutable state).
 pub struct CatalogState {
     pricing: Mutex<Option<PricingCache>>,
-    opencode: Mutex<OpenCodeState>,
+    opencode: Arc<Mutex<OpenCodeState>>,
 }
 
 impl CatalogState {
     pub fn new() -> Self {
         Self {
             pricing: Mutex::new(None),
-            opencode: Mutex::new(OpenCodeState {
+            opencode: Arc::new(Mutex::new(OpenCodeState {
                 cache: None,
                 refreshing: false,
                 retry_after: 0.0,
-            }),
+            })),
         }
     }
 }
@@ -181,21 +188,91 @@ fn round_per_million(rate: f64) -> f64 {
     format!("{scaled:.4}").parse::<f64>().unwrap_or(scaled)
 }
 
-/// Cache-only `_load_openrouter_pricing` (`providers/pricing.py:87-159`):
-/// in-memory cache first, then the disk cache; never performs HTTP.
+/// Cache + optional live OpenRouter refresh (`providers/pricing.py:87-159`).
+pub(crate) fn load_pricing_rates(
+    state: &CatalogState,
+    config: &Config,
+    now: f64,
+) -> HashMap<String, [f64; 4]> {
+    let cache_file = config.state_root.join("openrouter-pricing-cache.json");
+    let ssl_cert_file = std::env::var("SSL_CERT_FILE").ok();
+    load_pricing_core(
+        &state.pricing,
+        &cache_file,
+        &config.pricing_url,
+        config.pricing_cache_ttl as f64,
+        Some(&config.path_env),
+        ssl_cert_file.as_deref(),
+        now,
+    )
+}
+
 fn load_pricing(state: &CatalogState, config: &Config, now: f64) -> HashMap<String, [f64; 4]> {
-    let ttl = config.pricing_cache_ttl as f64;
-    let mut guard = lock(&state.pricing);
+    load_pricing_rates(state, config, now)
+}
+
+/// `providers/pricing.py::_load_openrouter_pricing` keyed by an env map.
+pub fn load_pricing_for_env(env: &HashMap<String, String>) -> HashMap<String, [f64; 4]> {
+    let state_root = env
+        .get("BELPHEGOR_STATE_ROOT")
+        .filter(|value| !value.is_empty())
+        .map(|value| crate::providers::common::expand_tilde(value))
+        .unwrap_or_else(|| crate::providers::common::expand_tilde("~/.local/share/belphegor"));
+    let raw_url = env
+        .get("BELPHEGOR_PRICING_URL")
+        .filter(|value| !value.is_empty())
+        .map(String::as_str)
+        .unwrap_or(DEFAULT_PRICING_URL)
+        .trim();
+    let url = if matches!(
+        raw_url.to_ascii_lowercase().as_str(),
+        "off" | "none" | "disabled"
+    ) {
+        ""
+    } else {
+        raw_url
+    };
+    let ttl = env
+        .get("BELPHEGOR_PRICING_CACHE_TTL")
+        .map(|value| value.trim())
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| *value >= 0)
+        .map(|value| value as f64)
+        .unwrap_or(crate::config::DEFAULT_PRICING_CACHE_TTL as f64);
+    let cache = PRICING_MEM_CACHE.get_or_init(|| Mutex::new(None));
+    load_pricing_core(
+        cache,
+        &state_root.join("openrouter-pricing-cache.json"),
+        url,
+        ttl,
+        env.get("PATH").map(String::as_str),
+        env.get("SSL_CERT_FILE").map(String::as_str),
+        now_secs(),
+    )
+}
+
+static PRICING_MEM_CACHE: OnceLock<Mutex<Option<PricingCache>>> = OnceLock::new();
+
+#[allow(clippy::too_many_arguments)]
+fn load_pricing_core(
+    cache_mutex: &Mutex<Option<PricingCache>>,
+    cache_file: &Path,
+    url: &str,
+    ttl: f64,
+    path_env: Option<&str>,
+    ssl_cert_file: Option<&str>,
+    now: f64,
+) -> HashMap<String, [f64; 4]> {
+    let mut guard = lock(cache_mutex);
     if let Some(cache) = guard.as_ref()
         && (now - cache.fetched_at) < ttl
     {
         return cache.models.clone();
     }
 
-    let cache_file = config.state_root.join("openrouter-pricing-cache.json");
     let mut stale: Option<HashMap<String, [f64; 4]>> = None;
     if cache_file.is_file() {
-        match read_pricing_cache(&cache_file) {
+        match read_pricing_cache(cache_file) {
             Ok((fetched_at, parsed)) => {
                 if !parsed.is_empty() {
                     if (now - fetched_at) < ttl {
@@ -214,11 +291,222 @@ fn load_pricing(state: &CatalogState, config: &Config, now: f64) -> HashMap<Stri
         }
     }
 
-    // Network refresh is not implemented; enabled or disabled, serve stale/empty.
-    if !pricing_url_enabled(&config.pricing_url) {
+    if !pricing_url_enabled(url) {
         tracing::debug!("pricing URL disabled; serving cached pricing only");
+        return stale.unwrap_or_default();
     }
-    stale.unwrap_or_default()
+
+    // shortcut: uses curl when available; upgrade to native TLS client
+    let Some(payload) = fetch_pricing_payload(url, path_env, ssl_cert_file) else {
+        tracing::warn!(
+            "fetching OpenRouter pricing failed ({}); using cached data if available",
+            url
+        );
+        return stale.unwrap_or_default();
+    };
+    let fresh = match parse_openrouter_payload(&payload) {
+        Ok(entries) if !entries.is_empty() => entries,
+        Ok(_) => return stale.unwrap_or_default(),
+        Err(err) => {
+            tracing::warn!(
+                "fetching OpenRouter pricing failed ({}); using cached data if available",
+                err
+            );
+            return stale.unwrap_or_default();
+        }
+    };
+    let table: HashMap<String, [f64; 4]> = fresh.iter().cloned().collect();
+    if let Err(err) = write_pricing_cache(cache_file, now, &fresh) {
+        tracing::warn!(path = %cache_file.display(), %err, "could not write pricing cache");
+    }
+    *guard = Some(PricingCache {
+        fetched_at: now,
+        models: table.clone(),
+    });
+    table
+}
+
+fn fetch_pricing_payload(
+    url: &str,
+    path_env: Option<&str>,
+    ssl_cert_file: Option<&str>,
+) -> Option<Value> {
+    let mut command = Command::new("curl");
+    if let Some(path) = path_env.filter(|path| !path.is_empty()) {
+        command.env("PATH", path);
+    }
+    command.args([
+        "--silent",
+        "--show-error",
+        "--fail",
+        "--location",
+        "--max-time",
+        &PRICING_FETCH_TIMEOUT.to_string(),
+        "--connect-timeout",
+        &PRICING_FETCH_TIMEOUT.to_string(),
+        "--header",
+        "User-Agent: belphegor/1.0",
+        "--header",
+        "Accept: application/json",
+    ]);
+    if let Some(cert) = ssl_cert_file.filter(|path| !path.trim().is_empty()) {
+        command.arg("--cacert").arg(cert);
+    }
+    command.arg(url);
+    let (status, stdout) = run_with_timeout(command, Duration::from_secs(PRICING_FETCH_TIMEOUT))?;
+    if !status.success() {
+        return None;
+    }
+    serde_json::from_slice(&stdout).ok()
+}
+
+fn parse_openrouter_payload(payload: &Value) -> Result<Vec<(String, [f64; 4])>, String> {
+    let object = payload
+        .as_object()
+        .ok_or_else(|| "pricing payload is not an object".to_string())?;
+    let data = match object.get("data") {
+        Some(value) if is_truthy(value) => value
+            .as_array()
+            .ok_or_else(|| "pricing payload data is not a list".to_string())?,
+        _ => return Ok(Vec::new()),
+    };
+    let mut entries: Vec<(String, [f64; 4])> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for item in data {
+        let model = item
+            .as_object()
+            .ok_or_else(|| "pricing model is not an object".to_string())?;
+        let id = match model.get("id") {
+            Some(value) if is_truthy(value) => match value {
+                Value::String(text) => text.clone(),
+                Value::Number(number) => number.to_string(),
+                Value::Bool(_) => "True".to_string(),
+                other => python_json_dumps(other),
+            },
+            _ => String::new(),
+        };
+        let mid = py_strip(&id).to_lowercase();
+        if mid.is_empty() || mid.contains(':') {
+            continue;
+        }
+        let pricing = match model.get("pricing") {
+            Some(value) if is_truthy(value) => Some(
+                value
+                    .as_object()
+                    .ok_or_else(|| "pricing is not an object".to_string())?,
+            ),
+            _ => None,
+        };
+        let parse_rate = |key: &str| -> Result<f64, ()> {
+            match pricing.and_then(|pricing| pricing.get(key)) {
+                Some(value) => pricing_float(value),
+                None => Ok(0.0),
+            }
+        };
+        let (Ok(r_in), Ok(r_out), Ok(r_cr), Ok(r_cw)) = (
+            parse_rate("prompt"),
+            parse_rate("completion"),
+            parse_rate("input_cache_read"),
+            parse_rate("input_cache_write"),
+        ) else {
+            continue;
+        };
+        if r_in < 0.0 || r_out < 0.0 {
+            continue;
+        }
+        let rates = [r_in, r_out, r_cr, r_cw];
+        upsert_pricing_entry(&mut entries, &mut index, &mid, rates);
+        if let Some((_, slug)) = mid.split_once('/')
+            && !slug.is_empty()
+            && !index.contains_key(slug)
+        {
+            insert_pricing_entry(&mut entries, &mut index, slug, rates);
+        }
+    }
+    Ok(entries)
+}
+
+fn pricing_float(value: &Value) -> Result<f64, ()> {
+    if !is_truthy(value) {
+        return Ok(0.0);
+    }
+    match value {
+        Value::Number(number) => number.as_f64().ok_or(()),
+        Value::String(text) => text.trim().parse::<f64>().map_err(|_| ()),
+        Value::Bool(_) => Ok(1.0),
+        _ => Err(()),
+    }
+}
+
+fn upsert_pricing_entry(
+    entries: &mut Vec<(String, [f64; 4])>,
+    index: &mut HashMap<String, usize>,
+    key: &str,
+    rates: [f64; 4],
+) {
+    if let Some(position) = index.get(key) {
+        entries[*position].1 = rates;
+    } else {
+        insert_pricing_entry(entries, index, key, rates);
+    }
+}
+
+fn insert_pricing_entry(
+    entries: &mut Vec<(String, [f64; 4])>,
+    index: &mut HashMap<String, usize>,
+    key: &str,
+    rates: [f64; 4],
+) {
+    index.insert(key.to_string(), entries.len());
+    entries.push((key.to_string(), rates));
+}
+
+fn write_pricing_cache(
+    cache_file: &Path,
+    fetched_at: f64,
+    entries: &[(String, [f64; 4])],
+) -> Result<(), String> {
+    let mut models = serde_json::Map::new();
+    for (key, rates) in entries {
+        let values = rates
+            .iter()
+            .map(|rate| {
+                serde_json::Number::from_f64(*rate)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null)
+            })
+            .collect();
+        models.insert(key.clone(), Value::Array(values));
+    }
+    let mut root = serde_json::Map::new();
+    root.insert("fetched_at".to_string(), json_number(fetched_at));
+    root.insert("models".to_string(), Value::Object(models));
+    let text = python_json_dumps(&Value::Object(root));
+    if let Some(parent) = cache_file.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let tmp = cache_file.with_extension("json.tmp");
+    let write = || -> std::io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        std::fs::rename(&tmp, cache_file)
+    };
+    if let Err(err) = write() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+fn json_number(value: f64) -> Value {
+    serde_json::Number::from_f64(value)
+        .map(Value::Number)
+        .unwrap_or(Value::Null)
 }
 
 fn read_pricing_cache(path: &Path) -> Result<(f64, HashMap<String, [f64; 4]>), String> {
@@ -298,7 +586,7 @@ pub fn default_opencode_models() -> Vec<OpenCodeModel> {
 /// `list_opencode_models` (`ui_backend/catalog.py:97-132`).
 pub async fn list_opencode_models(state: &CatalogState, config: &Config) -> Vec<OpenCodeModel> {
     let now = now_secs();
-    let (bin, cached) = {
+    let bin = {
         let mut guard = lock(&state.opencode);
         if let Some((timestamp, models)) = guard.cache.as_ref()
             && (now - *timestamp) < MODEL_CATALOG_TTL
@@ -313,10 +601,11 @@ pub async fn list_opencode_models(state: &CatalogState, config: &Config) -> Vec<
             return cached.clone().unwrap_or_else(default_opencode_models);
         }
         guard.refreshing = true;
-        (bin, cached)
+        bin
     };
 
     let timeout = Duration::from_secs_f64(config.catalog_timeout);
+    let bg_bin = bin.clone();
     let parsed = tokio::task::spawn_blocking(move || fetch_models_sync(&bin, timeout))
         .await
         .ok()
@@ -331,16 +620,26 @@ pub async fn list_opencode_models(state: &CatalogState, config: &Config) -> Vec<
     }
 
     // Refresh failed: keep the last-known-good catalog; only fall back to the
-    // hardcoded defaults when nothing has ever loaded successfully.
+    // hardcoded defaults when nothing has ever loaded successfully. On a cold
+    // failure keep `refreshing` set and retry in the background like Python.
     let finished = now_secs();
     guard.retry_after = finished + MODEL_CATALOG_FAILURE_BACKOFF;
-    guard.refreshing = false;
-    guard
-        .cache
-        .as_ref()
-        .map(|(_, models)| models.clone())
-        .or(cached)
-        .unwrap_or_else(default_opencode_models)
+    if let Some((_, models)) = guard.cache.as_ref() {
+        let models = models.clone();
+        guard.refreshing = false;
+        return models;
+    }
+    drop(guard);
+    let shared = Arc::clone(&state.opencode);
+    std::thread::spawn(move || {
+        let parsed = fetch_models_sync(&bg_bin, Duration::from_secs(MODEL_CATALOG_BG_TIMEOUT));
+        let mut guard = lock(&shared);
+        if let Some(parsed) = parsed {
+            guard.cache = Some((now_secs(), parsed));
+        }
+        guard.refreshing = false;
+    });
+    default_opencode_models()
 }
 
 fn resolve_opencode_bin(config: &Config) -> Option<String> {
@@ -516,6 +815,8 @@ mod tests {
         for (key, value) in pairs {
             env.insert((*key).to_string(), (*value).to_string());
         }
+        env.entry("BELPHEGOR_PRICING_URL".to_string())
+            .or_insert_with(|| "off".to_string());
         Config::resolve(&env, &state_root.join("absent.toml"))
     }
 
@@ -761,7 +1062,13 @@ mod tests {
         assert_eq!(fallback, default_opencode_models());
         let fail_info = model_catalog_info(&fail_state, &fail_config);
         assert_eq!(fail_info.opencode.source, "default");
-        assert!(!fail_info.opencode.refreshing);
+        // The cold failure schedules a background retry (it may finish within
+        // the assertion window, either way it must not permanently cache defaults).
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while lock(&fail_state.opencode).refreshing && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!lock(&fail_state.opencode).refreshing);
         assert!(lock(&fail_state.opencode).retry_after > now_secs());
     }
 

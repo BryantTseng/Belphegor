@@ -1,5 +1,6 @@
 //! Verification receipt parity against Python-generated fixtures
-//! (`tools/parity/verification_parity.py`), plus temp git repo edge cases.
+//! (`archive/python-oracle/tools/parity/verification_parity.py`), plus temp git
+//! repo edge cases.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};

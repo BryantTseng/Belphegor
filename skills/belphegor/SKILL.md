@@ -13,7 +13,7 @@ description: >-
 
 # Belphegor (default install at `~/workspace/belphegor/`; adjust if installed elsewhere)
 
-A **built-in local board** (stdlib SQLite + on-disk attachments; no board server, PostgreSQL, or Docker) bridged to headless **Claude Code (`claude`)** or **OpenCode** sessions via pluggable `BoardProvider` and `AgentProvider` interfaces (`BELPHEGOR_AGENT_PROVIDER=claude|opencode`). The UI is the native React board at `/kanban`, and opening `[runtime] public_url` lands there.
+A **built-in local board** (stdlib SQLite + on-disk attachments; no board server, PostgreSQL, or Docker) served by one Rust daemon (`belphegord`) and bridged to headless **Claude Code (`claude`)** or **OpenCode** sessions (`BELPHEGOR_AGENT_PROVIDER=claude|opencode`, or `[runtime] agent_provider` in `config.toml`). The UI is the native React board at `/kanban`, and opening `[runtime] public_url` lands there.
 
 ## Installing this skill
 
@@ -150,7 +150,7 @@ The bridge stores the board in a local SQLite database and the HTTP API resolves
 - **Live Checklists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands, and `Agent`/`Task`/`TodoWrite` calls automatically stream live into a native `Subagents & Tasks` checklist on the card and check off when finished; on `opencode`/`claude`, subagent items appear as `[subagent] <role> · <description>` (role = agent type, e.g. `general` / `explore` / `reviewer`).
 - **Two-Way Card Attachments:** Card attachments are copied into `<task-dir>/.kanban-attachments/` (git-excluded) before each run so agents can inspect images/PDFs/files; agents can emit `ATTACH: <path>` to upload generated images/files directly onto the card.
 - **Host audit logs:** `~/.local/share/belphegor/logs/<conversation-id>.jsonl`
-- **Service commands** (the Rust daemon `belphegord` always runs on this machine; `install.sh` installs it to `~/.local/bin/belphegord`; the legacy Python tree is only the parity oracle and does not serve):
+- **Service commands** (the Rust daemon `belphegord` always runs on this machine; `install.sh` installs it to `~/.local/bin/belphegord`; the Python production tree is removed and the archived oracle under `archive/python-oracle/` does not serve):
   ```bash
   lsof -iTCP:8787 -sTCP:LISTEN
   curl -sf http://127.0.0.1:8787/health

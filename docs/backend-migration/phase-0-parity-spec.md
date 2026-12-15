@@ -5,13 +5,16 @@ frozen historical Phase 0 spec (documentation only; no production code, tests,
 config, README, commit, or push at that time). Phase 5 deployment switch is in
 progress: `install.sh`, `belphegor.service`, and `run.sh` now build and run the
 Rust `belphegord` daemon, and `belphegord --init-config` bootstraps config.
-The legacy Python implementation remains in-tree only as the parity oracle
-until the removal slice and is not serving. Everything below describes the
-Phase 0 starting point, not current state.
+The legacy Python production tree has been removed (Phase 5 removal slice
+complete); the archived oracle tests/tools remain under
+`archive/python-oracle/` for one release only and are not serving.
+Everything below describes the Phase 0 starting point, not current state.
 
-Rollback note (Phase 5): the previous Python deployment remains restorable by
-checking out the last Python release tag and re-running that tag's `install.sh`
-(and reinstalling the unit) until the Python tree is removed.
+Rollback note (Phase 5): the previous Python deployment is restorable from the
+annotated tag `python-final-1.0.0` (commit `bf7e8e6`, the last Python-serving
+main merge) by checking out that tag and re-running its `install.sh`/unit
+(reinstalling the systemd user unit). The archived oracle is kept for one
+release only and then removed.
 
 Companion reference: `docs/backend-migration/contract-inventory.md` (cited as
 "inventory §N"). All current-behavior claims there carry `path:line` evidence.
