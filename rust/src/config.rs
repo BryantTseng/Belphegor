@@ -298,6 +298,9 @@ impl Config {
             "BELPHEGOR_PRICING_CACHE_TTL".to_string(),
             self.pricing_cache_ttl.to_string(),
         );
+        if let Some(bin) = &self.opencode_bin {
+            env.insert("BELPHEGOR_OPENCODE_BIN".to_string(), bin.clone());
+        }
         match &self.ssl_cert_file {
             Some(value) => {
                 env.insert("SSL_CERT_FILE".to_string(), value.clone());
@@ -690,6 +693,20 @@ mod tests {
         }
         let env = HashMap::from([("BELPHEGOR_PRICING_CACHE_TTL".to_string(), "0".to_string())]);
         assert_eq!(Config::resolve(&env, &absent).pricing_cache_ttl, 0);
+    }
+
+    #[test]
+    fn runtime_env_exposes_resolved_opencode_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_file = dir.path().join("config.toml");
+        std::fs::write(&config_file, "[models]\nopencode_bin = \"/opt/opencode\"\n").unwrap();
+        let cfg = Config::resolve(&HashMap::new(), &config_file);
+        let mut env = HashMap::new();
+        cfg.apply_runtime_env(&mut env);
+        assert_eq!(
+            env.get("BELPHEGOR_OPENCODE_BIN").map(String::as_str),
+            Some("/opt/opencode")
+        );
     }
 
     #[test]

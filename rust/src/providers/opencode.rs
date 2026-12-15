@@ -205,7 +205,7 @@ pub fn status_line_matches(text: &str) -> bool {
             chars.next();
         }
         let rest: String = chars.collect();
-        if rest.len() < 6 || !rest[..6].eq_ignore_ascii_case("STATUS") {
+        if rest.len() < 6 || !rest.as_bytes()[..6].eq_ignore_ascii_case(b"STATUS") {
             continue;
         }
         let after = &rest[6..];
@@ -1444,6 +1444,8 @@ mod tests {
         assert!(!status_line_matches(
             "The run ended with STATUS: DONE after all."
         ));
+        // A multibyte char straddling byte 6 must not panic on str slicing.
+        assert!(!status_line_matches("**STAT—US** not a status line"));
         assert_eq!(
             normalize_model_label(Some("openrouter/anthropic/claude-sonnet-4.6")).as_deref(),
             Some("anthropic/claude-sonnet-4.6")
