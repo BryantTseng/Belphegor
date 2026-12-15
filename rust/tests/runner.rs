@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
 use belphegord::config::Config;
@@ -650,4 +650,108 @@ fn delete_busy_reason_reports_audit_and_live_turns() {
     assert_eq!(runner.delete_busy_reason("c1"), None);
     assert!(!runner.has_pending("c1"));
     let _ = AtomicBool::new(true);
+}
+
+#[test]
+fn plan_turn_on_protected_branch_lands_needs_input_without_proceed_link() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    let repo = dir.path().join("incident");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.email=t@e.test",
+        "-c",
+        "user.name=T",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "start",
+    ]);
+    // The board name picks the explicit repo (workspace_mode_of).
+    Connection::open(&db).unwrap().execute_batch(
+        "UPDATE boards SET name='incident';
+         INSERT INTO labels VALUES ('lbl-ai','b1','ai','',10,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+         INSERT INTO labels VALUES ('lbl-inplace','b1','in-place','',11,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+         INSERT INTO card_labels VALUES ('c1','lbl-ai','2026-01-01T00:00:00Z');
+         INSERT INTO card_labels VALUES ('c1','lbl-inplace','2026-01-01T00:00:00Z');",
+    ).unwrap();
+
+    let script = dir.path().join("fake-opencode");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"text\",\"sessionID\":\"ses_guard\",\"part\":{\"type\":\"text\",\"text\":\"Plan ready.\\n\\nSTATUS: NEEDS_INPUT\"}}'\nexit 0\n",
+    ).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut config = test_config(&db);
+    config.extra_repos = vec![("incident".to_string(), repo.clone())];
+    config.tasks_root = dir.path().join("tasks");
+    config.repos_root = dir.path().join("repos");
+    let env = HashMap::from([
+        (
+            "BELPHEGOR_OPENCODE_BIN".to_string(),
+            script.display().to_string(),
+        ),
+        ("HOME".to_string(), dir.path().display().to_string()),
+    ]);
+    let runner = Runner::new(config, env, Arc::new(Mutex::new(HashMap::new())));
+    runner.enqueue_now("c1");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut comment = String::new();
+    while Instant::now() < deadline {
+        let conn = Connection::open(&db).unwrap();
+        let text: Option<String> = conn
+            .query_row(
+                "SELECT body_text FROM comments WHERE card_id='c1' ORDER BY seq DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap();
+        if let Some(text) = text {
+            comment = text;
+            if comment.contains("refusing to publish") {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let list: String = Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT l.name FROM cards c JOIN lists l ON l.id=c.list_id WHERE c.id='c1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(list, "Need Action", "{comment}");
+    assert!(
+        comment.contains("🚧 Worktree is on protected branch `main`; refusing to publish."),
+        "{comment}"
+    );
+    assert!(!comment.contains("/proceed?"), "no proceed link: {comment}");
+    let status = runner
+        .journal()
+        .list_runs("c1")
+        .first()
+        .and_then(|r| r["status"].as_str().map(str::to_string));
+    assert_eq!(status.as_deref(), Some("NEEDS_INPUT"));
+    runner.shutdown();
 }
