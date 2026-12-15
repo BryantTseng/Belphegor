@@ -546,7 +546,7 @@ pub fn maybe_audit(rt: &Runtime, task: &Task, session_id: &str) {
             .map(|label| label.title.clone())
             .collect(),
     };
-    let prepared = workspace_ops::prepare_workspace(&rt.config, &row);
+    let prepared = workspace_ops::prepare_workspace(&rt.config, &row, false);
     let placeholder =
         match rt
             .jobs

@@ -402,15 +402,39 @@ fn derive_workspace(config: &Config, task: &TaskRow) -> Result<(PathBuf, Option<
                 ));
             }
 
-            let repo_paths: Vec<PathBuf> =
-                repo_list.iter().map(|(_name, path)| path.clone()).collect();
-            let mut fallback = if existing_dir.is_some() {
-                String::new()
-            } else {
-                unique_branch_name(&repo_paths, &branch_slug)
-            };
+            let plan = crate::workspace_ops::read_workspace_plan(&umbrella);
+            let selected: HashSet<String> = plan
+                .as_ref()
+                .map(|plan| {
+                    plan.repos
+                        .iter()
+                        .map(|name| db::py_strip(name).to_lowercase())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let effective: Vec<(String, PathBuf)> = repo_list
+                .iter()
+                .filter(|(name, _)| {
+                    selected.contains(&name.to_lowercase())
+                        || umbrella.join(name).join(".git").exists()
+                })
+                .cloned()
+                .collect();
+            let existing_branch = effective.iter().find_map(|(name, _)| {
+                let wt = umbrella.join(name);
+                if !wt.join(".git").exists() {
+                    return None;
+                }
+                let current = git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]).ok()?;
+                (!current.is_empty() && current != "HEAD").then_some(current)
+            });
+            let fallback = existing_branch.unwrap_or_else(|| {
+                let effective_paths: Vec<PathBuf> =
+                    effective.iter().map(|(_, path)| path.clone()).collect();
+                unique_branch_name(&effective_paths, &branch_slug)
+            });
             let mut repos = Vec::new();
-            for (name, path) in &repo_list {
+            for (name, path) in &effective {
                 let wt = umbrella.join(name);
                 let mut branch = if wt.join(".git").exists() {
                     git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"])?
@@ -418,9 +442,6 @@ fn derive_workspace(config: &Config, task: &TaskRow) -> Result<(PathBuf, Option<
                     String::new()
                 };
                 if branch.is_empty() {
-                    if fallback.is_empty() {
-                        fallback = unique_branch_name(&repo_paths, &branch_slug);
-                    }
                     branch = fallback.clone();
                 }
                 repos.push(RepoEntry {
@@ -433,10 +454,10 @@ fn derive_workspace(config: &Config, task: &TaskRow) -> Result<(PathBuf, Option<
                 .first()
                 .map(|entry| entry.branch.clone())
                 .unwrap_or_else(|| fallback.clone());
-            let base_ref = repos
-                .first()
-                .map(|entry| entry.base_ref.clone())
-                .unwrap_or_default();
+            let base_ref = match repos.first() {
+                Some(entry) => entry.base_ref.clone(),
+                None => default_base_ref(&repo_list[0].1)?,
+            };
             return Ok((
                 umbrella,
                 Some(RepoCtx {
@@ -959,20 +980,46 @@ mod tests {
         assert!(preview.repo_ctx.is_none());
         assert!(preview.cwd.ends_with("task-555-fix-thing"));
 
-        // Multi-repo workdir fans out the shared placeholder branch.
+        // Fresh multi-repo workdir has no worktrees yet, so no repos are shown.
         let preview = preview_workspace(&cfg, &task("555", "suite", &[]));
         let ctx = preview.repo_ctx.unwrap();
         assert!(ctx.multi_repo);
         assert_eq!(ctx.branch, "wip-cfa1150f");
+        assert!(ctx.repos.is_empty());
+        assert!(preview.cwd.ends_with("suite-task-555-wip-cfa1150f"));
+        assert!(!preview.cwd.exists());
+
+        // Saved selection shows only the selected repo; legacy worktree dirs are reused.
+        crate::workspace_ops::save_workspace_plan(
+            &preview.cwd,
+            &crate::workspace_ops::WorkspacePlan {
+                repos: vec!["web".to_string()],
+                branch: None,
+            },
+        )
+        .unwrap();
+        let selected = preview_workspace(&cfg, &task("555", "suite", &[]));
+        let ctx = selected.repo_ctx.unwrap();
         assert_eq!(
             ctx.repos
                 .iter()
                 .map(|repo| (repo.name.as_str(), repo.branch.as_str()))
                 .collect::<Vec<_>>(),
-            vec![("api", "wip-cfa1150f"), ("web", "wip-cfa1150f")]
+            vec![("web", "wip-cfa1150f")]
         );
-        assert!(preview.cwd.ends_with("suite-task-555-wip-cfa1150f"));
-        assert!(!preview.cwd.exists());
+
+        // Without metadata, an existing worktree subdir is still shown (never all repos).
+        std::fs::remove_file(preview.cwd.join(crate::workspace_ops::WORKSPACE_PLAN_FILE)).unwrap();
+        fake_repo(&preview.cwd.join("api"));
+        let legacy = preview_workspace(&cfg, &task("555", "suite", &[]));
+        let ctx = legacy.repo_ctx.unwrap();
+        assert_eq!(
+            ctx.repos
+                .iter()
+                .map(|repo| repo.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["api"]
+        );
     }
 
     #[test]
