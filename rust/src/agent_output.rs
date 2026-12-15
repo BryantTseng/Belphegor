@@ -1,7 +1,7 @@
 //! Pure parsing/formatting helpers for agent output.
 //!
 //! Mirrors `belphegor/agent_output.py` without the optional `regex` crate:
-//! status lines, `BRANCH:`/`CHECKLIST:`/`ATTACH:`/`ACCESS_REQUEST:` directives,
+//! status lines, `BRANCH:`/`TITLE:`/`CHECKLIST:`/`ATTACH:`/`ACCESS_REQUEST:` directives,
 //! done-command matching, and the small text helpers the runner needs.
 
 pub const SUBTASK_LIST_NAME: &str = "Subagents & Tasks";
@@ -265,6 +265,38 @@ pub fn extract_branch_directive(text: &str) -> (String, Option<String>) {
         kept.push(line);
     }
     (kept.join("\n"), slug)
+}
+
+fn parse_title_line(line: &str) -> Option<String> {
+    let s = line.trim_start();
+    if s.len() < 6 || !s.as_bytes()[..6].eq_ignore_ascii_case(b"title:") {
+        return None;
+    }
+    let collapsed = s[6..].split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() || collapsed.chars().count() > 120 {
+        return None;
+    }
+    Some(collapsed)
+}
+
+/// Extract the last `TITLE: <title>` directive outside fenced code blocks.
+pub fn extract_title_directive(text: &str) -> (String, Option<String>) {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut title: Option<String> = None;
+    let mut in_fence = false;
+    for line in py_splitlines(text) {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            kept.push(line);
+            continue;
+        }
+        if !in_fence && let Some(found) = parse_title_line(line) {
+            title = Some(found);
+            continue;
+        }
+        kept.push(line);
+    }
+    (kept.join("\n"), title)
 }
 
 fn parse_checklist_head(line: &str) -> Option<String> {
@@ -1225,6 +1257,54 @@ mod tests {
         let raw = "Plan.\nbranch: fix-it\nStatus.";
         let (cleaned, slug) = extract_branch_directive(raw);
         assert_eq!(slug.as_deref(), Some("fix-it"));
+        assert_eq!(cleaned, "Plan.\nStatus.");
+    }
+
+    #[test]
+    fn title_directive_extracts_strips_and_collapses_whitespace() {
+        let raw = "Plan.\nTITLE:   Add   card\trename  \nAfter.";
+        let (cleaned, title) = extract_title_directive(raw);
+        assert_eq!(title.as_deref(), Some("Add card rename"));
+        assert_eq!(cleaned, "Plan.\nAfter.");
+        assert!(!cleaned.contains("TITLE:"));
+    }
+
+    #[test]
+    fn title_directive_ignores_fences_and_keeps_last_valid() {
+        let raw = "Example:\n```markdown\nTITLE: example-in-fence\n```\nTITLE: Real Title\nDone.";
+        let (cleaned, title) = extract_title_directive(raw);
+        assert_eq!(title.as_deref(), Some("Real Title"));
+        assert!(cleaned.contains("TITLE: example-in-fence"));
+        assert!(!cleaned.contains("TITLE: Real Title"));
+        assert!(cleaned.contains("Done."));
+
+        let raw = "First.\nTITLE: First Title\nMiddle.\nTITLE: Second Title\nEnd.";
+        let (cleaned, title) = extract_title_directive(raw);
+        assert_eq!(title.as_deref(), Some("Second Title"));
+        assert_eq!(cleaned, "First.\nMiddle.\nEnd.");
+    }
+
+    #[test]
+    fn title_directive_is_case_insensitive_and_rejects_blank_or_overlong() {
+        let raw = "Plan.\ntitle: fix-it\nStatus.";
+        let (cleaned, title) = extract_title_directive(raw);
+        assert_eq!(title.as_deref(), Some("fix-it"));
+        assert_eq!(cleaned, "Plan.\nStatus.");
+
+        let raw = "Plan.\nTITLE:\nTITLE:   \nStatus.";
+        let (cleaned, title) = extract_title_directive(raw);
+        assert_eq!(title, None);
+        assert_eq!(cleaned, raw);
+
+        let overlong = "x".repeat(121);
+        let raw = format!("Plan.\nTITLE: {overlong}\nStatus.");
+        let (cleaned, title) = extract_title_directive(&raw);
+        assert_eq!(title, None);
+        assert_eq!(cleaned, raw);
+
+        let raw = format!("Plan.\nTITLE: {}\nStatus.", "x".repeat(120));
+        let (cleaned, title) = extract_title_directive(&raw);
+        assert_eq!(title, Some("x".repeat(120)));
         assert_eq!(cleaned, "Plan.\nStatus.");
     }
 
