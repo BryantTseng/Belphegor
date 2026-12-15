@@ -243,7 +243,7 @@
       "target_hint",
       "repo_examples"
     ],
-    "default_text": "Pick a target before `{{agent}}` starts (0 tokens used):\n\n👉 **[⚙️ Configure & Start]({{setup_link}})**\n\n{{target_hint}}- **Target (override if needed):** `<repo>` or leave blank for the board default\n- **Every card runs plan-first + orchestrated:** both are built in, not labels — the agent plans first, and once you approve the plan it delegates implementation. The old `direct` / `just-do-it` fast paths are retired.\n- **Workspace follows the board:** repo/workdir boards use an isolated worktree; the general board runs in a standalone scratch folder.\n\n*or reply with a repo keyword like `<repo>` (available repos: {{repo_examples}}) or attach a repo label on this card*",
+    "default_text": "Pick a target before `{{agent}}` starts (0 tokens used):\n\n👉 **[⚙️ Configure & Start]({{setup_link}})**\n\n{{target_hint}}- **Target (override if needed):** `<repo>` or leave blank for the board default\n- **Every card runs plan-first + orchestrated:** both are built in, not labels — the agent plans first, and once you approve the plan it delegates implementation. Legacy per-card mode labels (`worktree`, `scratch`, `in-place`, `just-do-it`, `direct`) are retired.\n- **Workspace follows the board:** repo/workdir boards use an isolated worktree; the general board runs in a standalone scratch folder.\n\n*or reply with a repo keyword like `<repo>` (available repos: {{repo_examples}}) or attach a repo label on this card*",
     "structural": false
   }
 ]

@@ -74,15 +74,14 @@ pub struct PreparedWorkspace {
 }
 
 /// `workspace.ensure_task_workspace`: create/reuse the real task workspace
-/// (single worktree, multi-repo umbrella, in-place checkout, or scratch repo)
-/// and return `(cwd, owned_repo_ctx)`.
+/// (single worktree, multi-repo umbrella, or scratch repo) and return
+/// `(cwd, owned_repo_ctx)`.
 pub fn ensure_task_workspace(
     config: &Config,
     task: &TaskRow,
 ) -> Result<(PathBuf, Option<OwnedRepoCtx>), String> {
     let title_slug = title_slug(&task.title);
     let branch_slug = branch_placeholder(&task.id);
-    let ws_mode = workspace_mode_of(config, task)?;
     let resolved = resolve_workdir(config, task)?;
     let agent = git_agent_name(&config.agent);
 
@@ -93,28 +92,6 @@ pub fn ensure_task_workspace(
                 return Err(format!(
                     "Configured repo `{repo_name}` is not a git repo: {}",
                     repo_path.display()
-                ));
-            }
-            if ws_mode.as_deref() == Some("in-place") {
-                let branch =
-                    git_stdout_agent(repo_path, &["rev-parse", "--abbrev-ref", "HEAD"], &agent);
-                let branch = if branch.is_empty() {
-                    "HEAD".to_string()
-                } else {
-                    branch
-                };
-                let base_ref = default_base_ref(repo_path, &agent);
-                return Ok((
-                    repo_path.clone(),
-                    Some(OwnedRepoCtx {
-                        name: repo_name.clone(),
-                        repo_path: repo_path.clone(),
-                        branch,
-                        base_ref,
-                        mode: "in-place".to_string(),
-                        multi_repo: false,
-                        repos: Vec::new(),
-                    }),
                 ));
             }
             let existing = sorted_task_dirs(
@@ -150,46 +127,6 @@ pub fn ensure_task_workspace(
         }
 
         if repo_list.len() > 1 {
-            if ws_mode.as_deref() == Some("in-place") {
-                let parent_dir = parent_or_self(&repo_list[0].1);
-                let mut repos = Vec::new();
-                for (sname, spath) in &repo_list {
-                    let branch =
-                        git_stdout_agent(spath, &["rev-parse", "--abbrev-ref", "HEAD"], &agent);
-                    let branch = if branch.is_empty() {
-                        "HEAD".to_string()
-                    } else {
-                        branch
-                    };
-                    repos.push(OwnedRepoEntry {
-                        name: sname.clone(),
-                        repo_path: spath.clone(),
-                        worktree: spath.clone(),
-                        branch,
-                        base_ref: default_base_ref(spath, &agent),
-                    });
-                }
-                let branch = repos
-                    .first()
-                    .map(|entry| entry.branch.clone())
-                    .unwrap_or_default();
-                let base_ref = repos
-                    .first()
-                    .map(|entry| entry.base_ref.clone())
-                    .unwrap_or_default();
-                return Ok((
-                    parent_dir.clone(),
-                    Some(OwnedRepoCtx {
-                        name: workdir_name,
-                        repo_path: parent_dir,
-                        branch,
-                        base_ref,
-                        mode: "in-place".to_string(),
-                        multi_repo: true,
-                        repos,
-                    }),
-                ));
-            }
             let umbrella_lock = repo_lock(&format!("{workdir_name}::umbrella"));
             let _guard = umbrella_lock.lock().unwrap_or_else(|err| err.into_inner());
             let repo_paths: Vec<PathBuf> = repo_list.iter().map(|(_, path)| path.clone()).collect();
@@ -799,12 +736,12 @@ fn git_trimmed(cwd: &Path, args: &[&str]) -> Option<String> {
 }
 
 /// Best-effort workspace metadata for a card (`kanban._workspace_for`), never
-/// raising. The board name is intentionally absent, matching Python's
-/// `_task_from_card` (`kanban.py:189-205`), which leaves `project_name` empty.
+/// raising. Mode comes from the card's board.
 pub fn workspace_for(
     config: &Config,
     card_id: &str,
     title: &str,
+    board_name: &str,
     labels: &[String],
 ) -> Option<WorkspaceView> {
     if !valid_workspace_card_id(card_id) {
@@ -815,29 +752,15 @@ pub fn workspace_for(
         id: card_id.to_string(),
         title: title.to_string(),
         description: String::new(),
-        board_name: String::new(),
+        board_name: board_name.to_string(),
         labels: labels.to_vec(),
     };
-    let mut mode = workspace_mode_of(config, &task).unwrap_or(None);
+    let mode = workspace_mode_of(config, &task).unwrap_or(None);
     let workdir_name = match resolve_workdir(config, &task) {
         Ok(Some((name, _repos))) => Some(name),
         _ => None,
     };
     let path = select_workspace_dir(&dirs, mode.as_deref(), card_id, workdir_name.as_deref());
-    let scratch_prefix = format!("task-{card_id}-");
-    if mode.is_none()
-        && let Some(selected) = &path
-    {
-        let name = selected
-            .file_name()
-            .map(|part| part.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        mode = Some(if name.starts_with(&scratch_prefix) {
-            "scratch".to_string()
-        } else {
-            "worktree".to_string()
-        });
-    }
     if mode.is_none() && path.is_none() {
         return None;
     }
@@ -1563,9 +1486,9 @@ mod tests {
         assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
 
         // Non-worktree mode and missing context do not rename.
-        let mut inplace = ctx("repo", "main").unwrap();
-        inplace.mode = "in-place".to_string();
-        let refused = rename_branch(&repo, &Some(inplace), "555", "Fix", "feature", false);
+        let mut non_worktree = ctx("repo", "main").unwrap();
+        non_worktree.mode = "scratch".to_string();
+        let refused = rename_branch(&repo, &Some(non_worktree), "555", "Fix", "feature", false);
         assert!(!refused.ok);
         assert_eq!(refused.reason.as_deref(), Some("not a git worktree"));
         let none = rename_branch(&repo, &None, "555", "Fix", "feature", false);
@@ -1639,7 +1562,7 @@ mod tests {
             title: "Fix Thing".to_string(),
             description: String::new(),
             board_name: "General".to_string(),
-            labels: vec!["scratch".to_string()],
+            labels: Vec::new(),
         };
         let prepared = prepare_workspace(&config, &task);
         assert!(prepared.repo_ctx.is_none());

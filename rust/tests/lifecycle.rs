@@ -153,17 +153,29 @@ fn ensure_setup_seeds_converges_and_is_idempotent() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(labels, vec!["ai", "just-do-it"]);
+    assert_eq!(labels, vec!["ai"]);
 
     // Retired labels added after setup are purged; a trigger named like one
     // of them survives on a separate board.
-    let task = insert_card(&rt, "c-ret", "To-Do", &["ai", "plan-first", "worktree"]);
+    let task = insert_card(
+        &rt,
+        "c-ret",
+        "To-Do",
+        &[
+            "ai",
+            "plan-first",
+            "worktree",
+            "scratch",
+            "in-place",
+            "just-do-it",
+        ],
+    );
     assert!(task.labels.iter().any(|l| l.title == "plan-first"));
     lifecycle::ensure_setup(&rt).unwrap();
     let conn = Connection::open(&rt.board.db_path).unwrap();
     let retired: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM labels WHERE lower(title) IN ('plan-first','worktree','scratch','direct','orchestrator')",
+            "SELECT COUNT(*) FROM labels WHERE lower(title) IN ('plan-first','worktree','scratch','in-place','just-do-it','direct','orchestrator')",
             [],
             |row| row.get(0),
         )

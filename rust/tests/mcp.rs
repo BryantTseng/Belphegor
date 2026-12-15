@@ -162,7 +162,6 @@ fn base_config(db: &Path) -> Config {
         run_timeout: 3600,
         max_concurrent: 2,
         extra_repos: Vec::new(),
-        just_do_it_label: "just-do-it".to_string(),
         share_cargo_target: true,
     }
 }

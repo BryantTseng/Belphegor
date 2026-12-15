@@ -210,53 +210,6 @@ pub fn is_placeholder_branch(branch: Option<&str>, task_id: &str) -> bool {
     !suffix.is_empty() && suffix.chars().all(|ch| ch.is_ascii_digit())
 }
 
-/// Return `scratch`, `worktree`, `in-place`, or `None`.
-///
-/// `has_workdir` is the membership test for the board key (Python's
-/// `board_key not in workdirs()`).
-#[allow(clippy::too_many_arguments)]
-pub fn workspace_mode_of<F: Fn(&str) -> bool>(
-    labels: &[String],
-    board_name: &str,
-    has_workdir: F,
-    scratch_label: &str,
-    worktree_label: &str,
-    inplace_label: &str,
-    just_do_it_label: &str,
-    repo_label_prefix: &str,
-) -> Option<String> {
-    let low: Vec<String> = labels
-        .iter()
-        .map(|label| label.trim().to_lowercase())
-        .collect();
-    let board_key = board_name.trim().to_lowercase();
-    if !board_key.is_empty() && !has_workdir(&board_key) {
-        return Some(scratch_label.to_string());
-    }
-    if low.iter().any(|label| label == scratch_label) {
-        return Some(scratch_label.to_string());
-    }
-    if low
-        .iter()
-        .any(|label| *label == just_do_it_label.to_lowercase())
-    {
-        return Some(worktree_label.to_string());
-    }
-    if low.iter().any(|label| label == inplace_label) {
-        return Some(inplace_label.to_string());
-    }
-    if low.iter().any(|label| label == worktree_label) {
-        return Some(worktree_label.to_string());
-    }
-    if low.iter().any(|label| label.starts_with(repo_label_prefix)) {
-        return Some(worktree_label.to_string());
-    }
-    if !board_key.is_empty() {
-        return Some(worktree_label.to_string());
-    }
-    None
-}
-
 /// Plan-first is mandatory; the historical `direct`/`just-do-it` labels are ignored.
 pub fn execution_mode_of() -> &'static str {
     "plan-first"
@@ -430,55 +383,6 @@ mod tests {
             "ai".to_string(),
             "audit-request".to_string()
         ]));
-    }
-
-    #[test]
-    fn workspace_modes_match_python_precedence() {
-        let mode = |labels: &[String], board: &str, has_workdir: bool| {
-            let allow: std::collections::HashSet<String> = if has_workdir {
-                ["app"].iter().map(|s| s.to_string()).collect()
-            } else {
-                Default::default()
-            };
-            workspace_mode_of(
-                labels,
-                board,
-                |key| allow.contains(key),
-                "scratch",
-                "worktree",
-                "in-place",
-                "just-do-it",
-                "repo:",
-            )
-        };
-
-        assert_eq!(mode(&[], "", false), None);
-        assert_eq!(mode(&[], "app", false).as_deref(), Some("scratch"));
-        assert_eq!(mode(&[], "app", true).as_deref(), Some("worktree"));
-        assert_eq!(
-            mode(&["scratch".to_string()], "app", true).as_deref(),
-            Some("scratch")
-        );
-        assert_eq!(
-            mode(&["just-do-it".to_string()], "", false).as_deref(),
-            Some("worktree")
-        );
-        assert_eq!(
-            mode(&["in-place".to_string()], "app", true).as_deref(),
-            Some("in-place")
-        );
-        assert_eq!(
-            mode(&["repo:app".to_string()], "", false).as_deref(),
-            Some("worktree")
-        );
-        assert_eq!(
-            mode(&["worktree".to_string()], "app", true).as_deref(),
-            Some("worktree")
-        );
-        assert_eq!(
-            mode(&["scratch".to_string()], "general", false).as_deref(),
-            Some("scratch")
-        );
     }
 
     #[test]
