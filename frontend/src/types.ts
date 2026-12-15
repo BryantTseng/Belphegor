@@ -227,6 +227,8 @@ export interface ActivityNode {
   run_id?: string | null;
   name: string;
   kind?: string | null;
+  /** Agent role (e.g. `main`, `explore`, `reviewer`); falls back to `kind`. */
+  role?: string | null;
   /** Lifecycle state; nodes of an interrupted run may report "cancelled". */
   state?: string | null;
   model?: string | null;

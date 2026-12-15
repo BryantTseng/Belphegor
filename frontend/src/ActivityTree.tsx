@@ -3,7 +3,7 @@ import type { ActivityNode, Run } from "./types";
 import { EmptyState } from "./components/Shared";
 import { ALL_RUNS } from "./runScope";
 import type { RunScope } from "./runScope";
-import { buildRunBadges, runBadgeAria, runBadgeForNode } from "./runLabel";
+import { buildRunBadges, nodeRoleLabel, runBadgeAria, runBadgeForNode } from "./runLabel";
 import {
   elapsedMs,
   fmtCost,
@@ -119,7 +119,7 @@ export function ActivityTree({
                       {badge.short}
                     </span>
                   ) : null}
-                  {node.kind ? <span className="kb-tree-kind">{node.kind}</span> : null}
+                  <span className="kb-tree-kind">{nodeRoleLabel(node)}</span>
                   {node.model ? <span className="kb-mono">{node.model}</span> : null}
                   <span>{fmtElapsed(elapsedMs(node.started_at, node.ended_at, now))}</span>
                   <span>{fmtTokens(tokens)} tok</span>

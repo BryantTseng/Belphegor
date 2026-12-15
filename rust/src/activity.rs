@@ -619,6 +619,7 @@ fn empty_root(
         "parent_id": Value::Null,
         "name": format!("{agent} main session"),
         "kind": "main",
+        "role": "main",
         "state": state,
         "model": Value::Null,
         "started_at": Value::Null,
@@ -854,11 +855,22 @@ fn oc_node(row: &OcSessionRow, root_id: &str, active: bool) -> Value {
     let cost_usd = py_float(Some(&row.cost))
         .map(json_number)
         .unwrap_or(Value::Null);
+    let role = if is_root {
+        "main".to_string()
+    } else {
+        let agent = normalize_agent(&python_str_or_empty(Some(&row.agent)));
+        if agent.is_empty() {
+            "subagent".to_string()
+        } else {
+            agent
+        }
+    };
     json!({
         "id": row.id,
         "parent_id": parent_id,
         "name": name,
         "kind": if is_root { "main" } else { "subagent" },
+        "role": role,
         "state": state,
         "model": model,
         "started_at": iso_value(&row.time_created),
@@ -1141,6 +1153,29 @@ fn claude_state(objects: &[Value], active: bool) -> &'static str {
     "idle"
 }
 
+fn claude_subagent_role(path: &Path) -> String {
+    let fallback = || "subagent".to_string();
+    let Some(stem) = path
+        .file_stem()
+        .map(|value| value.to_string_lossy().into_owned())
+    else {
+        return fallback();
+    };
+    let meta_path = path.with_file_name(format!("{stem}.meta.json"));
+    let Ok(bytes) = fs::read(&meta_path) else {
+        return fallback();
+    };
+    let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else {
+        return fallback();
+    };
+    let role = meta
+        .get("agentType")
+        .and_then(Value::as_str)
+        .map(normalize_agent)
+        .unwrap_or_default();
+    if role.is_empty() { fallback() } else { role }
+}
+
 fn claude_node(
     node_id: &str,
     objects: &[Value],
@@ -1150,6 +1185,11 @@ fn claude_node(
     active: bool,
     path: &Path,
 ) -> Value {
+    let role = if kind == "main" {
+        "main".to_string()
+    } else {
+        claude_subagent_role(path)
+    };
     let (input, output, cache_read, cache_write, model) = claude_usage(objects);
     let mut started = objects
         .first()
@@ -1182,6 +1222,7 @@ fn claude_node(
         "parent_id": parent_id.map(|value| Value::String(value.to_string())).unwrap_or(Value::Null),
         "name": name,
         "kind": kind,
+        "role": role,
         "state": claude_state(objects, active),
         "model": model.map(Value::String).unwrap_or(Value::Null),
         "started_at": iso_from_any(&started),
@@ -2753,6 +2794,7 @@ mod tests {
         let child = &nodes[1];
         assert_eq!(root["id"], "ses_root");
         assert_eq!(root["kind"], "main");
+        assert_eq!(root["role"], "main");
         assert_eq!(root["state"], "completed");
         assert_eq!(root["model"], "opencode-go/deepseek-v4.1-flash");
         assert_eq!(root["tokens"]["input"], 100);
@@ -2765,8 +2807,37 @@ mod tests {
         assert_eq!(child["id"], "ses_child");
         assert_eq!(child["parent_id"], "ses_root");
         assert_eq!(child["kind"], "subagent");
+        assert_eq!(child["role"], "explore");
         assert_eq!(child["state"], "idle");
         assert!(!result.to_string().contains("SEKRET_TOKEN"));
+    }
+
+    #[test]
+    fn oc_subagent_role_falls_back_to_subagent_when_agent_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            "UPDATE session_v2 SET agent = NULL WHERE id = 'ses_child'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let (state, logs) = base_paths(dir.path());
+        let result = build_activity_inner(
+            "card-1",
+            Some("ses_root"),
+            "opencode",
+            &state,
+            &logs,
+            false,
+            None,
+            Some(&db),
+        );
+        let nodes = result["nodes"].as_array().unwrap();
+        assert_eq!(nodes[1]["kind"], "subagent");
+        assert_eq!(nodes[1]["role"], "subagent");
     }
 
     #[test]
@@ -2810,6 +2881,7 @@ mod tests {
         let nodes = result["nodes"].as_array().unwrap();
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0]["id"], "ses_root");
+        assert_eq!(nodes[0]["role"], "main");
         assert_eq!(nodes[0]["has_transcript"], false);
         assert_eq!(nodes[0]["available"], false);
         assert_eq!(nodes[0]["state"], "unknown");
@@ -3212,6 +3284,12 @@ mod tests {
             fs::read(&sub).unwrap(),
         )
         .unwrap();
+        fs::write(
+            project_dir.join("agent-abc123.meta.json"),
+            json!({"agentType": "Explore"}).to_string(),
+        )
+        .unwrap();
+        fs::write(project_dir.join("agent-nometa.jsonl"), "").unwrap();
         let result = build_activity_inner(
             "card-c",
             Some("ses_claude"),
@@ -3231,6 +3309,25 @@ mod tests {
             .collect();
         assert!(ids.contains("ses_claude"));
         assert!(ids.contains("agent-abc123"));
+        let nodes = result["nodes"].as_array().unwrap();
+        let main_node = nodes
+            .iter()
+            .find(|node| node["id"] == "ses_claude")
+            .unwrap();
+        let child_node = nodes
+            .iter()
+            .find(|node| node["id"] == "agent-abc123")
+            .unwrap();
+        let no_meta_node = nodes
+            .iter()
+            .find(|node| node["id"] == "agent-nometa")
+            .unwrap();
+        assert_eq!(main_node["kind"], "main");
+        assert_eq!(main_node["role"], "main");
+        assert_eq!(child_node["kind"], "subagent");
+        assert_eq!(child_node["role"], "explore");
+        assert_eq!(no_meta_node["kind"], "subagent");
+        assert_eq!(no_meta_node["role"], "subagent");
 
         let page = read_transcript_inner(
             "card-c",
