@@ -502,6 +502,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/move", any(move_card))
         .route("/api/kanban/interrupt", any(interrupt))
         .route("/api/kanban/stop", any(stop))
+        .route("/mcp", any(crate::mcp::mcp_route))
         .route(
             "/api/kanban/activity",
             crate::webhook::get_only(activity_route),
@@ -637,12 +638,12 @@ fn stamp_detail(state: &AppState, detail: &mut CardDetail) {
 
 /// `POST /api/kanban/interrupt` (`server.py:1295-1320`): `kanban.interrupt`
 /// (`kanban.py:1074-1135`) steers a fresh turn, or stops with no text.
-async fn interrupt(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn interrupt(State(state): State<AppState>, request: Request) -> Response {
     interrupt_route(state, request, false).await
 }
 
 /// The legacy stop endpoint: the same service call, never steered.
-async fn stop(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn stop(State(state): State<AppState>, request: Request) -> Response {
     interrupt_route(state, request, true).await
 }
 
@@ -1491,7 +1492,9 @@ fn json_value(status: u16, body: Value) -> Response {
     .into_response()
 }
 
-async fn boards(State(state): State<AppState>) -> Result<JsonBody<BoardsResponse>, ApiError> {
+pub(crate) async fn boards(
+    State(state): State<AppState>,
+) -> Result<JsonBody<BoardsResponse>, ApiError> {
     let public_url = state.config.public_url.clone();
     let boards = with_db(state.config.db_path.clone(), move |conn| {
         db::boards(conn, &public_url)
@@ -1500,7 +1503,7 @@ async fn boards(State(state): State<AppState>) -> Result<JsonBody<BoardsResponse
     Ok(JsonBody(StatusCode::OK, BoardsResponse { boards }))
 }
 
-async fn board(
+pub(crate) async fn board(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
 ) -> Result<JsonBody<BoardSnapshot>, ApiError> {
@@ -1523,7 +1526,7 @@ async fn board(
     Ok(JsonBody(StatusCode::OK, snapshot))
 }
 
-async fn card(
+pub(crate) async fn card(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
 ) -> Result<JsonBody<CardDetail>, ApiError> {
@@ -1550,7 +1553,7 @@ async fn card(
 /// Python also enqueues a run when the card carries the trigger label
 /// (`kanban.py:534-535`); the job queue stays in the Python runner (Phase 3), so
 /// this route only writes the card and its labels.
-async fn create_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn create_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -1660,7 +1663,7 @@ fn normalize_labels(labels: &[Value]) -> Vec<(String, String)> {
 /// (`sqlite.py:1215-1226`). Python also enqueues a follow-up run for the card;
 /// the job queue stays in the Python runner (Phase 3), so this route only writes
 /// the comment row.
-async fn comments(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn comments(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         // Python only dispatches POSTs here; every other method keeps the bare
         // 404 of the fallback (`server.py:1310`, `routes::fallback`).
@@ -1701,7 +1704,7 @@ async fn comments(State(state): State<AppState>, request: Request) -> Response {
 /// Python also invalidates the snapshot cache and enqueues a run when the card
 /// lands in an action column; both live in the Python runner (Phase 3), so this
 /// route only writes the card row.
-async fn move_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn move_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -2141,7 +2144,7 @@ fn content_type_value(value: &str) -> HeaderValue {
 /// the Python reader (Phase 3), so nothing is invalidated here. `runs` comes
 /// from the run journal in Python (`kanban.py:426-442`), which is not ported
 /// either, so only the session entry the card's own footer implies is returned.
-async fn edit_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn edit_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -2230,7 +2233,7 @@ async fn edit_card(State(state): State<AppState>, request: Request) -> Response 
 /// answer the label row / the deleted id. Python also enqueues a run when `add`
 /// attaches the trigger label (`kanban.py:706-708`); the job queue stays in the
 /// Python runner (Phase 3), so this route only writes the rows.
-async fn labels(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn labels(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -2366,7 +2369,7 @@ pub struct AuditCardResponse {
 
 /// `POST /api/kanban/audit` (`server.py:1253-1258`): attach `audit-request` and
 /// enqueue an audit without moving the card (`kanban.request_audit`).
-async fn audit_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn audit_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -2418,7 +2421,7 @@ fn delete_card_busy(state: &AppState, card_id: &str) -> Option<String> {
 /// The provider row goes first; the best-effort artifact purge (reports,
 /// receipt, prompt extra, journal, task dirs) runs only after a card was
 /// actually deleted. Session logs are never touched.
-async fn delete_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn delete_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -2762,7 +2765,7 @@ fn py_repr(value: &Value) -> String {
 /// `_cross_origin_write` (`server.py:382-406`): reject a write whose `Origin`
 /// host:port differs from the request `Host`. A missing `Origin` (curl, agents)
 /// is allowed. An unparseable URL is treated as foreign.
-fn cross_origin_write(headers: &HeaderMap) -> bool {
+pub(crate) fn cross_origin_write(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return false;
     };

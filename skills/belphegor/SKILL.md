@@ -9,6 +9,7 @@ description: >-
   commenting on kanban cards, checking board or Belphegor status, managing the
   Belphegor systemd service, inspecting kanban task directories, or adding
   new board or agent providers, or declaring an access tool (e.g. Trello, Linear, Claude, kubectl).
+  Also covers using the in-daemon MCP endpoint (`POST /mcp`) when configured.
 ---
 
 # Belphegor (default install at `~/workspace/belphegor/`; adjust if installed elsewhere)
@@ -23,7 +24,7 @@ Belphegor does **not** install, copy, or symlink this skill — `install.sh` nev
 - OpenCode: copy or symlink it into `~/.config/opencode/skills/`.
 - Per repo: copy or symlink it into that repo's `.claude/skills/`.
 
-The `kb-investigation` / `kb-verification` / `kb-diagram` skills are not shipped here; add your own globals if you want them. Agents operate the board through the bridge's HTTP API (`/api/kanban/*`); the former agent-facing board CLI has been retired.
+The `kb-investigation` / `kb-verification` / `kb-diagram` skills are not shipped here; add your own globals if you want them. Agents operate the board through the bridge's MCP server (`POST /mcp`) when configured, or its HTTP API (`/api/kanban/*`) otherwise; the former agent-facing board CLI has been retired.
 
 ## Critical Safety Rules
 
@@ -36,9 +37,31 @@ The `kb-investigation` / `kb-verification` / `kb-diagram` skills are not shipped
 4. **Never grant access or click approvals:** `access:*` labels (e.g. `access:gh`, `access:kubectl`) and `/access?...` approval links are strictly the user's to grant. Never add `access:*` labels, post `approve`/`deny` comments, or POST to `/access` or `/api/kanban/access`. No tool is built in: the user declares each one in a `[tools.<name>]` table in `~/.config/belphegor/config.toml` (see **Access Tools** below), and agents only request an item with `ACCESS_REQUEST: <kind>`.
 5. **Never print secrets:** `~/.config/belphegor/config.toml` (the `[secrets]` section) holds tokens/secrets (`chmod 600`). Never echo or log its contents.
 
-## Operating the Board (HTTP API)
+## Operating the Board (MCP + HTTP API)
 
-The board CLI has been retired. Agents operate the board through the bridge's HTTP API at `[runtime] public_url` (default `http://localhost:8787`; read it from `~/.config/belphegor/config.toml`). The bridge must be running. JSON `POST` endpoints expect `Content-Type: application/json`. Safety guardrails are your responsibility: the HTTP API does not run the retired CLI's checks (it does reject bridge-managed labels such as `access:*`, `session:*`, `model:*`, `audit*`).
+**MCP server (preferred when configured):** the daemon exposes a stateless Streamable HTTP MCP endpoint at `POST http://localhost:8787/mcp` (use `[runtime] public_url`). It has no authentication — same local-only trust boundary as the HTTP API — so never expose it publicly without external access control. If the `belphegor` MCP server is configured in your client, prefer its tools for board operations: `list_boards`, `get_board`, `get_card`, `create_card`, `edit_card`, `move_card`, `comment_card`, `update_labels`, `delete_card`, `audit_card`, `interrupt_card`, `stop_card`. The safety rules above apply identically (never attach the trigger label unless explicitly asked, never grant `access:*` or approve access, never include session metadata, cards never move to **Done** automatically, and `delete_card`/`interrupt_card`/`stop_card` are destructive).
+
+Client setup:
+
+Claude Code:
+
+```bash
+claude mcp add --transport http belphegor http://localhost:8787/mcp
+```
+
+OpenCode (`opencode.json`):
+
+```json
+{ "mcp": { "belphegor": { "type": "remote", "url": "http://localhost:8787/mcp" } } }
+```
+
+Generic (`.mcp.json`):
+
+```json
+{"mcpServers":{"belphegor":{"type":"http","url":"http://localhost:8787/mcp"}}}
+```
+
+**HTTP API (fallback):** the board CLI has been retired. When MCP tools are not configured, agents operate the board through the bridge's HTTP API at `[runtime] public_url` (default `http://localhost:8787`; read it from `~/.config/belphegor/config.toml`). The bridge must be running. JSON `POST` endpoints expect `Content-Type: application/json`. Safety guardrails are your responsibility: neither MCP nor the HTTP API runs the retired CLI's checks (the API does reject bridge-managed labels such as `access:*`, `session:*`, `model:*`, `audit*`).
 
 Missing features are UI-only unless an API endpoint exists: checklists have no `/api/kanban/*` routes, so manage them in the card drawer UI, and never edit the SQLite file directly.
 
