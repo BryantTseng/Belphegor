@@ -112,7 +112,7 @@ Success is 200 unless stated. Native-board writes share one error mapper:
 | 27 | POST | `/api/kanban/access` | Approve/deny access | `{card_id, comment_id, action, items?}` | `{ok, flash}` or `{error}`; 400/409/403 | `server.py:996-1024` |
 | 28 | POST | `/api/kanban/attachments` | Upload attachment | raw body + `?card_id&name`; `Content-Type` header | `{ok, attachment}`; 400/413 | `server.py:1025-1063` |
 | 29 | POST | `/api/kanban/pr-sync` | Force PR link sync | `{card_id}` or `{task_id}` | `{ok, card_id, links, pr_sync:{last_checked_at,last_error}}`; 400/404/500 | `server.py:1064-1109` |
-| 30 | POST | `/api/kanban/cards` | Create card | `{board_id, list_id, title, description?, labels?}` | `{ok, card}`; 400 | `server.py:1133-1148` |
+| 30 | POST | `/api/kanban/cards` | Create card | `{board_id, list_id, title, description?, labels?, blocker_ids?}` | `{ok, card}`; 400, 404 unknown blocker, 409 cross-board blocker | `server.py:1133-1148` |
 | 31 | POST | `/api/kanban/edit` | Edit title/description | `{card_id, title?/description?}` | `{ok, ...}`; 400/404 | `server.py:1149-1168` |
 | 32 | POST | `/api/kanban/delete` | Delete card + purge | `{card_id}` | `{ok, ...}`; 409 busy, 404 missing, 400 | `server.py:1169-1180` |
 | 33 | POST | `/api/kanban/labels` | Add/remove/edit/delete label | `{action: add\|remove\|edit\|delete, card_id?, title?, color?, label_id?}` | `{ok, ...}`; 400 | `server.py:1181-1216` |

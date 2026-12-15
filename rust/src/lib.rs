@@ -21,6 +21,7 @@ pub mod lifecycle;
 pub mod live_transcript;
 pub mod liveness;
 pub mod markdown;
+pub mod mcp;
 pub mod notifications;
 pub mod overview;
 pub mod page_theme;

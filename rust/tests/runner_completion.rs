@@ -488,6 +488,134 @@ fn runner_completion_done_gates_receipt_auto_access_and_one_run_cleanup() {
 }
 
 #[test]
+fn plan_title_directive_renames_card_only_after_plan_approval() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("board.sqlite3");
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO boards VALUES ('b1','General',0,'{NOW}','{NOW}');
+         INSERT INTO lists VALUES
+           ('l1','b1','Need Action','active',1,'{NOW}','{NOW}'),
+           ('l2','b1','Planning','active',2,'{NOW}','{NOW}'),
+           ('l3','b1','Doing','active',3,'{NOW}','{NOW}'),
+           ('l4','b1','Done','closed',4,'{NOW}','{NOW}');
+         INSERT INTO cards VALUES ('c1','b1','l1','Old card title','','1','{NOW}','{NOW}');
+         INSERT INTO labels VALUES ('lbl-ai','b1','ai','',1,'{NOW}','{NOW}');
+         INSERT INTO card_labels VALUES ('c1','lbl-ai','{NOW}');"
+    ))
+    .unwrap();
+    drop(conn);
+
+    let log_path = dir.path().join("prompts.log");
+    let count_path = dir.path().join("calls.txt");
+    let script = dir.path().join("fake-opencode");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" != \"run\" ]; then exit 1; fi\nprintf '%s\\n' \"$@\" >> '{}'\nn=$(cat '{}' 2>/dev/null || echo 0)\nn=$((n+1))\necho \"$n\" > '{}'\nif [ \"$n\" -eq 1 ]; then\n  printf '%s\\n' '{{\"type\":\"text\",\"sessionID\":\"ses_rename\",\"part\":{{\"type\":\"text\",\"text\":\"# Plan\\nTITLE: Add card rename after plan\\n\\nSTATUS: NEEDS_INPUT\"}}}}'\nelse\n  printf '%s\\n' '{{\"type\":\"text\",\"sessionID\":\"ses_rename\",\"part\":{{\"type\":\"text\",\"text\":\"Implemented.\\n\\nSTATUS: DONE\"}}}}'\nfi\nexit 0\n",
+            log_path.display(),
+            count_path.display(),
+            count_path.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut config = test_config(&db);
+    config.config_file = dir.path().join("config.toml");
+    let env = HashMap::from([
+        (
+            "BELPHEGOR_OPENCODE_BIN".to_string(),
+            script.display().to_string(),
+        ),
+        ("HOME".to_string(), dir.path().display().to_string()),
+        ("WEBHOOK_SECRET".to_string(), "test-secret".to_string()),
+    ]);
+    let runner = Runner::new(config, env, Arc::new(Mutex::new(HashMap::new())));
+    runner.enqueue_now("c1");
+
+    let latest_comment_body = || -> String {
+        let conn = Connection::open(&db).unwrap();
+        conn.query_row(
+            "SELECT body_text FROM comments WHERE card_id='c1' AND author_kind='bot' \
+             ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .unwrap()
+        .unwrap_or_default()
+    };
+    let report_latest = || -> Option<Value> {
+        std::fs::read_to_string(dir.path().join("state/reports/c1_latest.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+    };
+    let card_title = || -> String {
+        Connection::open(&db)
+            .unwrap()
+            .query_row("SELECT title FROM cards WHERE id='c1'", [], |r| r.get(0))
+            .unwrap()
+    };
+
+    // Plan turn: proposal is stored and stripped, but the card title is untouched.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let report = report_latest();
+        let comment = latest_comment_body();
+        if report.as_ref().is_some_and(|r| r["phase"] == "plan") && comment.contains("Plan") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "plan run did not finish: {comment}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let comment = latest_comment_body();
+    assert!(!comment.contains("TITLE:"), "plan comment: {comment}");
+    let report = report_latest().unwrap();
+    assert_eq!(report["proposed_title"], "Add card rename after plan");
+    assert_eq!(report["title"], "Old card title");
+    assert_eq!(card_title(), "Old card title");
+
+    // Approve the plan: the implementation turn applies the rename.
+    runner.board().post_user_comment("c1", "do it").unwrap();
+    runner.enqueue_now("c1");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let report = report_latest();
+        if report.as_ref().is_some_and(|r| r["phase"] == "implement")
+            && card_title() == "Add card rename after plan"
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "implement run did not finish: title={} comment={}",
+            card_title(),
+            latest_comment_body()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(card_title(), "Add card rename after plan");
+    let report = report_latest().unwrap();
+    assert_eq!(report["phase"], "implement");
+    assert_eq!(report["title"], "Add card rename after plan");
+    assert!(report.get("proposed_title").is_none(), "{report}");
+    let comment = latest_comment_body();
+    assert!(comment.contains("Implemented."), "comment: {comment}");
+    assert!(
+        comment.contains("🏷️ Card renamed to `Add card rename after plan`."),
+        "comment: {comment}"
+    );
+    runner.shutdown();
+}
+
+#[test]
 fn board_attachment_sync_and_upload_helpers() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("board.sqlite3");

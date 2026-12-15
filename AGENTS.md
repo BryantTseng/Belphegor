@@ -73,6 +73,16 @@ raw download while the legacy `inline=1` is accepted and equivalent to the defau
   later `BRANCH:` lines are ignored so PR links and published history stay stable. If an approved
   plan still sits on its placeholder branch, the bridge falls back to the card-title slug.
 
+### Card title proposals
+
+- On the plan turn the agent may emit one `TITLE: <concise title>` line (plain text, <=120 chars).
+  `agent_output.extract_title_directive` strips it from the plan reply and the plan report stores
+  `proposed_title`; the card title is **not** changed at plan time.
+- When the user approves the plan and the implementation turn starts, the runner applies the
+  proposal with a compare-and-set title update (`Board::rename_card_title`; a manual title edit
+  wins), uses the new title for that turn's report and notifications, and appends
+  `🏷️ Card renamed to …` only when it changed. Follow-up turns never rename the card again.
+
 ### Stopping or Interrupting a Running Card
 
 The card drawer exposes two run controls while a run/plan turn is actually live (a queued card has

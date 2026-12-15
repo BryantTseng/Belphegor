@@ -285,9 +285,10 @@ fn lookup_model_rates(model_name: &str, table: &HashMap<String, [f64; 4]>) -> Op
     }
     let initial = candidates.clone();
     for base in initial {
-        let stripped_date = strip_date_suffix(&base);
+        let stripped_variant = strip_variant_suffix(&base);
+        let stripped_date = strip_date_suffix(&stripped_variant);
         let stripped_effort = strip_effort_suffix(&stripped_date);
-        for candidate in [stripped_date, stripped_effort] {
+        for candidate in [stripped_variant, stripped_date, stripped_effort] {
             if !candidate.is_empty() && !candidates.contains(&candidate) {
                 candidates.push(candidate);
             }
@@ -313,6 +314,14 @@ fn lookup_model_rates(model_name: &str, table: &HashMap<String, [f64; 4]>) -> Op
         }
     }
     None
+}
+
+/// Strips a trailing `#variant` (e.g. `#high`) from a configured model id.
+fn strip_variant_suffix(text: &str) -> String {
+    match text.rsplit_once('#') {
+        Some((prefix, _)) if !prefix.is_empty() => prefix.to_string(),
+        _ => text.to_string(),
+    }
 }
 
 /// `_DATE_SUFFIX_RE = re.compile(r"-20\d{6}$")`.
@@ -736,6 +745,25 @@ mod tests {
             Some([3.0e-6, 4.0e-6, 0.0, 0.0])
         );
         assert_eq!(lookup_model_rates("missing", &table), None);
+    }
+
+    #[test]
+    fn lookup_model_rates_strips_variant_suffix() {
+        let table = HashMap::from([
+            ("claude-x".to_string(), [3.0e-6, 4.0e-6, 0.0, 0.0]),
+            (
+                "anthropic/claude-sonnet-4.6".to_string(),
+                [1.5e-6, 7.5e-6, 0.0, 0.0],
+            ),
+        ]);
+        assert_eq!(
+            lookup_model_rates("claude-x#high", &table),
+            Some([3.0e-6, 4.0e-6, 0.0, 0.0])
+        );
+        assert_eq!(
+            lookup_model_rates("openrouter/anthropic/claude-sonnet-4.6#high", &table),
+            Some([1.5e-6, 7.5e-6, 0.0, 0.0])
+        );
     }
 
     #[tokio::test]
