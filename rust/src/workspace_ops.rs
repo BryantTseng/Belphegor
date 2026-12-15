@@ -1,10 +1,11 @@
 //! Workspace preparation, branch renaming and git footer helpers for the
 //! Phase-3 runner, mirroring `belphegor/workspace.py`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -12,11 +13,56 @@ use serde::Serialize;
 use crate::config::Config;
 use crate::db;
 use crate::preview_support::{
-    RepoCtx, TaskRow, preview_workspace, resolve_workdir, workspace_mode_of,
+    RepoCtx, RepoEntry, TaskRow, preview_workspace, resolve_workdir, workspace_mode_of,
 };
 
 const RESERVED_BRANCH_NAMES: [&str; 5] = ["main", "master", "trunk", "head", "detached"];
 const BRANCH_SLUG_MAX: usize = 48;
+
+/// Full Python `repo_ctx` shape for a provisioned workspace, including the
+/// source repo and per-sub-repo worktree paths that `preview_support::RepoCtx`
+/// (a read-only preview type) deliberately omits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedRepoEntry {
+    pub name: String,
+    pub repo_path: PathBuf,
+    pub worktree: PathBuf,
+    pub branch: String,
+    pub base_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedRepoCtx {
+    pub name: String,
+    pub repo_path: PathBuf,
+    pub branch: String,
+    pub base_ref: String,
+    pub mode: String,
+    pub multi_repo: bool,
+    pub repos: Vec<OwnedRepoEntry>,
+}
+
+impl OwnedRepoCtx {
+    /// Project the owned paths onto the shared read-only preview context.
+    pub fn to_repo_ctx(&self) -> RepoCtx {
+        RepoCtx {
+            name: self.name.clone(),
+            branch: self.branch.clone(),
+            base_ref: self.base_ref.clone(),
+            mode: self.mode.clone(),
+            multi_repo: self.multi_repo,
+            repos: self
+                .repos
+                .iter()
+                .map(|entry| RepoEntry {
+                    name: entry.name.clone(),
+                    branch: entry.branch.clone(),
+                    base_ref: entry.base_ref.clone(),
+                })
+                .collect(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedWorkspace {
@@ -25,21 +71,508 @@ pub struct PreparedWorkspace {
     pub warning: Option<String>,
 }
 
-/// Derive the workspace via `preview_workspace` and make sure its directory
-/// exists. A filesystem failure is logged and never panics.
+/// `workspace.ensure_task_workspace`: create/reuse the real task workspace
+/// (single worktree, multi-repo umbrella, in-place checkout, or scratch repo)
+/// and return `(cwd, owned_repo_ctx)`.
+pub fn ensure_task_workspace(
+    config: &Config,
+    task: &TaskRow,
+) -> Result<(PathBuf, Option<OwnedRepoCtx>), String> {
+    let title_slug = title_slug(&task.title);
+    let branch_slug = branch_placeholder(&task.id);
+    let ws_mode = workspace_mode_of(config, task)?;
+    let resolved = resolve_workdir(config, task)?;
+    let agent = git_agent_name(&config.agent);
+
+    if let Some((workdir_name, repo_list)) = resolved {
+        if repo_list.len() == 1 {
+            let (repo_name, repo_path) = &repo_list[0];
+            if !repo_path.join(".git").exists() {
+                return Err(format!(
+                    "Configured repo `{repo_name}` is not a git repo: {}",
+                    repo_path.display()
+                ));
+            }
+            if ws_mode.as_deref() == Some("in-place") {
+                let branch =
+                    git_stdout_agent(repo_path, &["rev-parse", "--abbrev-ref", "HEAD"], &agent);
+                let branch = if branch.is_empty() {
+                    "HEAD".to_string()
+                } else {
+                    branch
+                };
+                let base_ref = default_base_ref(repo_path, &agent);
+                return Ok((
+                    repo_path.clone(),
+                    Some(OwnedRepoCtx {
+                        name: repo_name.clone(),
+                        repo_path: repo_path.clone(),
+                        branch,
+                        base_ref,
+                        mode: "in-place".to_string(),
+                        multi_repo: false,
+                        repos: Vec::new(),
+                    }),
+                ));
+            }
+            let existing = sorted_task_dirs(
+                &config.tasks_root,
+                &format!("{workdir_name}-task-{}-", task.id),
+            );
+            let wt = match existing.first() {
+                Some(first) if first.join(".git").exists() => first.clone(),
+                _ => config
+                    .tasks_root
+                    .join(format!("{workdir_name}-task-{}-{branch_slug}", task.id)),
+            };
+            let (branch, base_ref) = ensure_git_worktree(
+                repo_path,
+                &wt,
+                &branch_slug,
+                repo_name,
+                Some(&branch_slug),
+                &agent,
+            )?;
+            return Ok((
+                wt.clone(),
+                Some(OwnedRepoCtx {
+                    name: repo_name.clone(),
+                    repo_path: repo_path.clone(),
+                    branch,
+                    base_ref,
+                    mode: "worktree".to_string(),
+                    multi_repo: false,
+                    repos: Vec::new(),
+                }),
+            ));
+        }
+
+        if repo_list.len() > 1 {
+            if ws_mode.as_deref() == Some("in-place") {
+                let parent_dir = parent_or_self(&repo_list[0].1);
+                let mut repos = Vec::new();
+                for (sname, spath) in &repo_list {
+                    let branch =
+                        git_stdout_agent(spath, &["rev-parse", "--abbrev-ref", "HEAD"], &agent);
+                    let branch = if branch.is_empty() {
+                        "HEAD".to_string()
+                    } else {
+                        branch
+                    };
+                    repos.push(OwnedRepoEntry {
+                        name: sname.clone(),
+                        repo_path: spath.clone(),
+                        worktree: spath.clone(),
+                        branch,
+                        base_ref: default_base_ref(spath, &agent),
+                    });
+                }
+                let branch = repos
+                    .first()
+                    .map(|entry| entry.branch.clone())
+                    .unwrap_or_default();
+                let base_ref = repos
+                    .first()
+                    .map(|entry| entry.base_ref.clone())
+                    .unwrap_or_default();
+                return Ok((
+                    parent_dir.clone(),
+                    Some(OwnedRepoCtx {
+                        name: workdir_name,
+                        repo_path: parent_dir,
+                        branch,
+                        base_ref,
+                        mode: "in-place".to_string(),
+                        multi_repo: true,
+                        repos,
+                    }),
+                ));
+            }
+            let umbrella_lock = repo_lock(&format!("{workdir_name}::umbrella"));
+            let _guard = umbrella_lock.lock().unwrap_or_else(|err| err.into_inner());
+            let repo_paths: Vec<PathBuf> = repo_list.iter().map(|(_, path)| path.clone()).collect();
+            let shared_branch = unique_branch_name(&repo_paths, &branch_slug);
+            let existing = sorted_task_dirs(
+                &config.tasks_root,
+                &format!("{workdir_name}-task-{}-", task.id),
+            );
+            let umbrella = match existing.first() {
+                Some(first) if first.is_dir() => first.clone(),
+                _ => config
+                    .tasks_root
+                    .join(format!("{workdir_name}-task-{}-{branch_slug}", task.id)),
+            };
+            fs::create_dir_all(&umbrella).map_err(|err| err.to_string())?;
+            let mut repos = Vec::new();
+            for (sname, spath) in &repo_list {
+                let wt = umbrella.join(sname);
+                let (branch, base_ref) = ensure_git_worktree(
+                    spath,
+                    &wt,
+                    &shared_branch,
+                    &format!("{workdir_name}/{sname}"),
+                    None,
+                    &agent,
+                )?;
+                repos.push(OwnedRepoEntry {
+                    name: sname.clone(),
+                    repo_path: spath.clone(),
+                    worktree: wt,
+                    branch,
+                    base_ref,
+                });
+            }
+            let branch = repos
+                .first()
+                .map(|entry| entry.branch.clone())
+                .unwrap_or_else(|| shared_branch.clone());
+            let base_ref = repos
+                .first()
+                .map(|entry| entry.base_ref.clone())
+                .unwrap_or_else(|| default_base_ref(&repo_list[0].1, &agent));
+            let repo_path = parent_or_self(&repo_list[0].1);
+            return Ok((
+                umbrella,
+                Some(OwnedRepoCtx {
+                    name: workdir_name,
+                    repo_path,
+                    branch,
+                    base_ref,
+                    mode: "worktree".to_string(),
+                    multi_repo: true,
+                    repos,
+                }),
+            ));
+        }
+    }
+
+    let existing = sorted_task_dirs(&config.tasks_root, &format!("task-{}-", task.id));
+    let dir = existing.first().cloned().unwrap_or_else(|| {
+        config
+            .tasks_root
+            .join(format!("task-{}-{title_slug}", task.id))
+    });
+    fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    ensure_repo_as(&dir, &agent);
+    Ok((dir, None))
+}
+
+/// Provision the workspace for a run, logging (never panicking) on failure and
+/// falling back to the read-only preview path with a warning.
 pub fn prepare_workspace(config: &Config, task: &TaskRow) -> PreparedWorkspace {
-    let preview = preview_workspace(config, task);
-    if let Err(err) = std::fs::create_dir_all(&preview.cwd) {
+    match ensure_task_workspace(config, task) {
+        Ok((cwd, owned)) => {
+            ensure_git_exclude(&cwd, ".kanban-attachments/");
+            ensure_git_exclude(&cwd, ".agents/");
+            PreparedWorkspace {
+                cwd,
+                repo_ctx: owned.as_ref().map(OwnedRepoCtx::to_repo_ctx),
+                warning: None,
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "ensure_task_workspace failed; using preview workspace");
+            let preview = preview_workspace(config, task);
+            if let Err(io_err) = fs::create_dir_all(&preview.cwd) {
+                tracing::warn!(
+                    path = %preview.cwd.display(),
+                    %io_err,
+                    "could not create task workspace directory"
+                );
+            }
+            let warning = preview.warning.or_else(|| {
+                Some(format!(
+                    "Could not derive workspace ({err}); using preview defaults."
+                ))
+            });
+            PreparedWorkspace {
+                cwd: preview.cwd,
+                repo_ctx: preview.repo_ctx,
+                warning,
+            }
+        }
+    }
+}
+
+fn git_agent_name(agent: &str) -> String {
+    let name = db::py_strip(agent);
+    if name.is_empty() {
+        "opencode".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn git_command_agent(cwd: &Path, args: &[&str], agent: &str) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("-c")
+        .arg(format!("user.name={agent}"))
+        .arg("-c")
+        .arg(format!("user.email={agent}@kanban.local"))
+        .arg("-c")
+        .arg("commit.gpgsign=false")
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null());
+    command
+}
+
+/// Run a git command and return trimmed stdout regardless of exit status
+/// (Python `workspace.git` ignores the return code and returns stdout).
+fn git_stdout_agent(cwd: &Path, args: &[&str], agent: &str) -> String {
+    let Ok(output) = git_command_agent(cwd, args, agent).output() else {
+        return String::new();
+    };
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// `workspace._repo_lock`: process-wide per-key serialization.
+fn repo_lock(key: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|err| err.into_inner());
+    Arc::clone(
+        guard
+            .entry(key.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
+fn column_safe_names(paths: &[PathBuf]) -> HashSet<String> {
+    let pairs: Vec<(String, PathBuf)> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| (index.to_string(), path.clone()))
+        .collect();
+    repo_branch_names(&pairs)
+}
+
+/// `workspace._unique_branch_name` (without the rename-only `ignore` set).
+fn unique_branch_name(repo_paths: &[PathBuf], slug: &str) -> String {
+    let stripped = db::py_strip(slug);
+    let base = if stripped.is_empty() {
+        "task"
+    } else {
+        stripped
+    };
+    let taken = column_safe_names(repo_paths);
+    if !taken.contains(base) {
+        return base.to_string();
+    }
+    for number in 2..=50 {
+        let candidate = format!("{base}-{number}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{base}-51")
+}
+
+/// `workspace._default_base_ref`.
+fn default_base_ref(repo_path: &Path, agent: &str) -> String {
+    for reference in ["origin/main", "origin/master", "main", "master"] {
+        let found = git_stdout_agent(
+            repo_path,
+            &["rev-parse", "-q", "--verify", reference],
+            agent,
+        );
+        if !found.is_empty() {
+            return reference.to_string();
+        }
+    }
+    "HEAD".to_string()
+}
+
+/// `workspace._ensure_git_worktree`: create or reuse a worktree under the
+/// per-repo lock; `slug` picks a collision-free branch inside the same lock.
+fn ensure_git_worktree(
+    repo_path: &Path,
+    wt: &Path,
+    branch: &str,
+    lock_key: &str,
+    slug: Option<&str>,
+    agent: &str,
+) -> Result<(String, String), String> {
+    if !repo_path.join(".git").exists() {
+        return Err(format!(
+            "Configured repo `{}` is not a git repo: {}",
+            repo_path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            repo_path.display()
+        ));
+    }
+    let lock = repo_lock(lock_key);
+    let _guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+    if wt.exists() && wt.join(".git").exists() {
+        let cur = git_stdout_agent(wt, &["rev-parse", "--abbrev-ref", "HEAD"], agent);
+        let cur_branch = if cur.is_empty() {
+            branch.to_string()
+        } else {
+            cur
+        };
+        return Ok((cur_branch, default_base_ref(repo_path, agent)));
+    }
+    let mut branch = branch.to_string();
+    if let Some(slug) = slug {
+        branch = unique_branch_name(std::slice::from_ref(&repo_path.to_path_buf()), slug);
+    }
+    if let Some(parent) = wt.parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let fetch = git_command_agent(repo_path, &["fetch", "--prune", "origin"], agent);
+    let _ = crate::tools::run_with_timeout(fetch, Duration::from_secs(30));
+    let base_ref = default_base_ref(repo_path, agent);
+    let exists = !git_stdout_agent(
+        repo_path,
+        &[
+            "rev-parse",
+            "-q",
+            "--verify",
+            &format!("refs/heads/{branch}"),
+        ],
+        agent,
+    )
+    .is_empty();
+    let wt_text = wt.to_string_lossy().into_owned();
+    let mut command = git_command_agent(repo_path, &[], agent);
+    if exists {
+        command.args(["worktree", "add", &wt_text, &branch]);
+    } else {
+        command.args(["worktree", "add", "-b", &branch, &wt_text, &base_ref]);
+    }
+    let output = command.output().map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        let repo_name = repo_path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return Err(format!("git worktree add failed for {repo_name}: {detail}"));
+    }
+    tracing::info!(
+        path = %wt.display(),
+        %branch,
+        %base_ref,
+        "created worktree"
+    );
+    Ok((branch, base_ref))
+}
+
+/// `workspace.ensure_repo`: turn a scratch directory into a git repo and record
+/// pre-existing files in an initial commit.
+pub fn ensure_repo(cwd: &Path) -> Result<(), String> {
+    ensure_repo_as(cwd, "opencode");
+    Ok(())
+}
+
+fn ensure_repo_as(cwd: &Path, agent: &str) {
+    if cwd.join(".git").exists() {
+        return;
+    }
+    let init = git_command_agent(cwd, &["init", "-q"], agent).output();
+    if let Err(err) = init {
+        tracing::warn!(path = %cwd.display(), %err, "could not initialize scratch repo");
+        return;
+    }
+    let _ = git_command_agent(cwd, &["add", "-A"], agent).output();
+    let _ = git_command_agent(
+        cwd,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start (files present before git tracking)",
+        ],
+        agent,
+    )
+    .output();
+}
+
+/// `workspace._ensure_git_exclude`: add `pattern` to the repository's shared
+/// `<git-common-dir>/info/exclude` (works for linked worktrees too).
+pub fn ensure_git_exclude(cwd: &Path, pattern: &str) {
+    let common = git_stdout_plain(cwd, &["rev-parse", "--git-common-dir"]);
+    if common.is_empty() {
+        return;
+    }
+    let mut git_dir = PathBuf::from(&common);
+    if !git_dir.is_absolute() {
+        git_dir = cwd.join(git_dir);
+        git_dir = fs::canonicalize(&git_dir).unwrap_or(git_dir);
+    }
+    let exclude = git_dir.join("info").join("exclude");
+    if let Err(err) = (|| -> std::io::Result<()> {
+        if let Some(parent) = exclude.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let existing = if exclude.exists() {
+            fs::read_to_string(&exclude).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if existing.lines().any(|line| line.trim() == pattern) {
+            return Ok(());
+        }
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&exclude)?;
+        use std::io::Write;
+        if !existing.is_empty() && !existing.ends_with('\n') {
+            writeln!(file)?;
+        }
+        writeln!(file, "{pattern}")?;
+        Ok(())
+    })() {
         tracing::warn!(
-            path = %preview.cwd.display(),
+            path = %exclude.display(),
             %err,
-            "could not create task workspace directory"
+            "could not update git exclude"
         );
     }
-    PreparedWorkspace {
-        cwd: preview.cwd,
-        repo_ctx: preview.repo_ctx,
-        warning: preview.warning,
+}
+
+fn git_stdout_plain(cwd: &Path, args: &[&str]) -> String {
+    let Ok(output) = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return String::new();
+    };
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn sorted_task_dirs(tasks_root: &Path, prefix: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(tasks_root) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with(prefix) {
+            out.push(entry.path());
+        }
+    }
+    out.sort();
+    out
+}
+
+fn parent_or_self(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => PathBuf::from("."),
+        Some(parent) => parent.to_path_buf(),
+        None => path.to_path_buf(),
     }
 }
 

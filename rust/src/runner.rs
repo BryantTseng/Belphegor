@@ -1,10 +1,6 @@
 //! Task dispatch and the agent run loop (`belphegor/runner.py` + the
 //! stop/interrupt/delete service methods from `belphegor/kanban.py`).
 //!
-//! Deferred from the Python oracle: PR link sync / merge follow-up
-//! normalisation, verification receipts, intake flows, attachment upload, git
-//! commit/push gates, and one-run access cleanup.
-
 #![allow(clippy::too_many_arguments)]
 
 use std::collections::{HashMap, HashSet};
@@ -14,12 +10,18 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::agent_output::{self, FOLLOWUPS_LIST_NAME, SUBTASK_LIST_NAME, StatusQuality};
+use crate::agent_output::{
+    self, ATTACHMENTS_DIR_NAME, FOLLOWUPS_LIST_NAME, SUBTASK_LIST_NAME, StatusQuality,
+};
+use crate::approvals_format::{self, AutoPrAccessGate};
 use crate::audit;
 use crate::board_ops::{self, Board, Comment, Task};
 use crate::config::Config;
+use crate::git_gates;
+use crate::intake;
 use crate::journal::{RunStart, clean_run_label};
 use crate::notifications;
+use crate::pr_links::{self, PrRepoCtx, PrRepoEntry};
 use crate::preview_support::{CommentRow, TaskRow};
 use crate::prompt_build;
 use crate::providers::{claude, opencode};
@@ -38,6 +40,7 @@ const SESSION_COLOR: &str = "9e9e9e";
 const MODEL_LABEL_COLOR: &str = "00acc1";
 const INTERIM_NUDGE: &str = "Your previous message was an interim update and was **not** posted: it ended without a final report. Finish any work still in flight, run the read-only reviewer on the combined diff and the verification receipt, wait for its verdict, then post the final report ending with exactly one `STATUS:` line. Do not send a progress note or a promise.";
 const INTERIM_WARNING: &str = "⚠️ The agent ended its turn before a final report.";
+const REPLY_CONTRACT_RECAP: &str = "Reply contract recap: end with `STATUS: DONE` or `STATUS: NEEDS_INPUT`; a `QUESTIONS:` block goes before the status line; keep `CHECKLIST:` item text byte-identical; `ACCESS_REQUEST: <items>` on its own line, reason on the next; in the plan turn, `BRANCH: <kebab-slug>` on its own line names the card's branch.";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct InterruptResult {
@@ -562,7 +565,7 @@ fn live_branch(cwd: &Path, repo_ctx: &crate::preview_support::RepoCtx) -> String
 }
 
 fn handle_rt(rt: &Runtime, task_id: &str) {
-    let task = match rt.board.load_task(task_id) {
+    let mut task = match rt.board.load_task(task_id) {
         Ok(task) => task,
         Err(err) => {
             tracing::warn!(task = task_id, %err, "load_task failed");
@@ -649,6 +652,36 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
     let new_session = session_id.is_none();
     if new_session && task.done {
         return;
+    }
+
+    if new_session {
+        if intake::needs_intake(rt, &task) {
+            if !pending.is_empty() {
+                pending = intake::apply_intake_reply(rt, &task, &pending);
+                task = match rt.board.load_task(task_id) {
+                    Ok(fresh) => fresh,
+                    Err(_) => return,
+                };
+            }
+            if intake::needs_intake(rt, &task) {
+                if intake::should_post_intake_prompt(rt, &task, &comments) {
+                    let _ = rt
+                        .board
+                        .post_comment(task_id, &intake::intake_comment_text(rt, &task));
+                    let _ = rt.board.move_to(&task, "need action");
+                    notifications::notify(
+                        &rt.env,
+                        &task,
+                        "⚙️ Configure new card",
+                        "Pick a target repo or leave the board default before starting.",
+                    );
+                }
+                return;
+            }
+        }
+        if let Ok(fresh) = rt.board.load_task(task_id) {
+            task = fresh;
+        }
     }
 
     let mut plan_only = !rt.journal.has_approved_plan(task_id);
@@ -847,6 +880,9 @@ struct TurnState {
     access_footer: String,
     access_reason: String,
     access_errors: Vec<String>,
+    cred_errors: Vec<String>,
+    run_env: HashMap<String, String>,
+    run_started_at: f64,
 }
 
 impl Default for TurnState {
@@ -877,6 +913,9 @@ impl Default for TurnState {
             access_footer: String::new(),
             access_reason: String::new(),
             access_errors: Vec::new(),
+            cred_errors: Vec::new(),
+            run_env: HashMap::new(),
+            run_started_at: 0.0,
         }
     }
 }
@@ -961,6 +1000,12 @@ fn handle_cancel(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> bo
     if decision.column == routing::COLUMN_NEED_ACTION {
         let _ = rt.board.move_to(&params.task, "need action");
         let _ = rt.board.post_comment(&params.task_id, STOPPED_RUN_NOTE);
+        notifications::notify(
+            &rt.env,
+            &params.task,
+            &format!("⏹ {} run stopped by user", rt.config.agent),
+            &state.reply,
+        );
     }
     tracing::info!(
         task = params.task_id,
@@ -968,6 +1013,199 @@ fn handle_cancel(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> bo
         "run interrupted by user"
     );
     true
+}
+
+fn cleanup_one_run_access(rt: &Runtime, task_id: &str) {
+    let one_run: HashSet<String> = crate::tools::declared_tool_specs(&rt.config.config_file)
+        .into_iter()
+        .filter(|tool| tool.one_run)
+        .map(|tool| tool.kind)
+        .collect();
+    if one_run.is_empty() {
+        return;
+    }
+    let task = match rt.board.load_task(task_id) {
+        Ok(task) => task,
+        Err(err) => {
+            tracing::warn!(task = task_id, %err, "one-run access cleanup: load_task failed");
+            return;
+        }
+    };
+    if let Err(err) = rt.board.remove_labels(&task, |title| {
+        title
+            .strip_prefix(task_model::ACCESS_PREFIX)
+            .and_then(|rest| rest.split(':').next())
+            .is_some_and(|kind| one_run.contains(kind))
+    }) {
+        tracing::warn!(task = task_id, %err, "one-run access cleanup failed");
+    }
+}
+
+struct TempRunDir {
+    path: PathBuf,
+}
+
+impl TempRunDir {
+    fn create() -> Option<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..100 {
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("belphegor-run-{}-{seq}", std::process::id()));
+            if std::fs::create_dir(&path).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700));
+                }
+                return Some(Self { path });
+            }
+        }
+        None
+    }
+}
+
+impl Drop for TempRunDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn ensure_git_exclude(cwd: &Path, pattern: &str) {
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "--git-common-dir"])
+        .current_dir(cwd)
+        .output();
+    let Ok(output) = output else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let common = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if common.is_empty() {
+        return;
+    }
+    let common_path = PathBuf::from(&common);
+    let git_dir = if common_path.is_absolute() {
+        common_path
+    } else {
+        cwd.join(common_path)
+    };
+    let exclude = git_dir.join("info").join("exclude");
+    if let Some(parent) = exclude.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let existing = std::fs::read_to_string(&exclude).unwrap_or_default();
+    if existing.lines().any(|line| line.trim() == pattern) {
+        return;
+    }
+    let needs_newline = !existing.is_empty() && !existing.ends_with('\n');
+    let mut append = String::new();
+    if needs_newline {
+        append.push('\n');
+    }
+    append.push_str(pattern);
+    append.push('\n');
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&exclude)
+    {
+        let _ = file.write_all(append.as_bytes());
+    }
+}
+
+fn pr_repo_ctx(cwd: &Path, ctx: &crate::preview_support::RepoCtx) -> PrRepoCtx {
+    let mut repos = Vec::new();
+    if ctx.multi_repo {
+        for repo in &ctx.repos {
+            repos.push(PrRepoEntry {
+                worktree: Some(cwd.join(&repo.name)),
+                repo_path: None,
+                branch: Some(repo.branch.clone()),
+            });
+        }
+    }
+    PrRepoCtx {
+        branch: Some(ctx.branch.clone()),
+        repo_path: None,
+        repos,
+    }
+}
+
+fn is_merge_followup(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let has_word = |needle: &str| {
+        let bytes = lower.as_bytes();
+        let mut from = 0usize;
+        while let Some(offset) = lower[from..].find(needle) {
+            let start = from + offset;
+            let end = start + needle.len();
+            let before = start == 0
+                || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+            let after =
+                end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            if before && after {
+                return true;
+            }
+            from = end;
+        }
+        false
+    };
+    has_word("merge") && (has_word("pr") || has_word("pull request"))
+}
+
+fn notification_summary(reply: &str) -> String {
+    let first = agent_output::first_paragraph(reply);
+    let trimmed = first.trim_start();
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("tl;dr") {
+        let mut rest = &trimmed[5..];
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
+        return rest.trim().to_string();
+    }
+    first
+}
+
+fn compute_commits_total(cwd: &Path, ctx: &crate::preview_support::RepoCtx) -> Option<i64> {
+    if ctx.multi_repo {
+        let known: Vec<i64> = ctx
+            .repos
+            .iter()
+            .filter_map(|repo| {
+                git_gates::commits_ahead(&cwd.join(&repo.name), Some(&repo.base_ref))
+            })
+            .collect();
+        if known.is_empty() {
+            None
+        } else {
+            Some(known.into_iter().sum())
+        }
+    } else {
+        git_gates::commits_ahead(cwd, Some(&ctx.base_ref))
+    }
+}
+
+fn compute_unpushed_commits(cwd: &Path, ctx: &crate::preview_support::RepoCtx) -> Option<i64> {
+    if ctx.multi_repo {
+        let known: Vec<i64> = ctx
+            .repos
+            .iter()
+            .filter_map(|repo| {
+                git_gates::unpushed_commits(&cwd.join(&repo.name), Some(&repo.branch))
+            })
+            .collect();
+        if known.is_empty() {
+            None
+        } else {
+            Some(known.into_iter().sum())
+        }
+    } else {
+        git_gates::unpushed_commits(cwd, Some(&ctx.branch))
+    }
 }
 
 fn run_task(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
@@ -981,12 +1219,14 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
         status: "NEEDS_INPUT".to_string(),
         reply: "⚠️ Bridge error before the run started.".to_string(),
         attached_session_id: params.session_id.clone(),
+        run_started_at: pr_links::now_epoch_seconds(),
         ..TurnState::default()
     };
     let result = run_turn_inner(rt, params, &mut state);
-    // finally: journal report warning + finish_run, release slot.
+    // finally: journal report warning + finish_run, release slot, one-run cleanup.
     finish_journal(rt, params, &mut state);
     rt.jobs.release_slot();
+    cleanup_one_run_access(rt, &params.task_id);
     result?;
 
     if rt.force() {
@@ -1009,16 +1249,20 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
     let mut requested = state.requested.clone();
 
     // ACCESS_REQUEST directive.
-    if let Some((_, raw)) = agent_output::find_access_request(&reply) {
-        let (items, errors) = crate::approvals_format::parse_access_items(&raw);
-        access_reason = access_reason_for(&reply, &raw);
+    if let Some(marker) = agent_output::find_access_request_span(&reply) {
+        let raw = marker.raw.clone();
+        let (items, errors) =
+            approvals_format::parse_access_items_for_config(&raw, &rt.config.config_file);
+        access_reason = agent_output::access_reason(&reply, Some(&marker));
         let (stripped, _) = agent_output::extract_access_request(&reply);
         reply = stripped.trim_end().to_string();
         if !items.is_empty() {
             status = "NEEDS_INPUT".to_string();
             requested = items.clone();
             state.access_requested = true;
-            access_footer.push_str(&crate::approvals_format::access_request_block(
+            access_footer.push_str(&approvals_format::access_request_block_for_env(
+                &rt.env,
+                &rt.config.public_url,
                 &params.task_id,
                 &params.placeholder_id,
                 &items,
@@ -1047,15 +1291,79 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
         }
     }
 
-    // Attachment directives are stripped; upload is deferred.
-    let (stripped_reply, _attach_specs) = agent_output::extract_attachments(&reply);
+    // ATTACH directives: upload resolved workspace files onto the card.
+    let (stripped_reply, attach_specs) = agent_output::extract_attachments(&reply);
     reply = stripped_reply;
+    let mut uploaded_atts: Vec<serde_json::Value> = Vec::new();
+    let mut attach_footer = String::new();
+    if !attach_specs.is_empty()
+        && let Some(cwd) = state.cwd.clone()
+    {
+        let mut uploaded_names: Vec<String> = Vec::new();
+        let mut attach_errors: Vec<String> = Vec::new();
+        let eff_sid = state
+            .attached_session_id
+            .clone()
+            .or_else(|| params.session_id.clone());
+        for (raw_path, disp_name) in &attach_specs {
+            let (resolved, err) = agent_output::resolve_attachable_path(
+                raw_path,
+                &cwd,
+                eff_sid.as_deref(),
+                Some(&cwd),
+                rt.config.max_attachment_bytes,
+            );
+            let Some(path) = resolved else {
+                attach_errors.push(err.unwrap_or_else(|| format!("`{raw_path}`: invalid")));
+                continue;
+            };
+            match rt.board.upload_attachment_file(
+                &params.task_id,
+                &rt.config.attachments_dir,
+                &path,
+                disp_name.as_deref(),
+                rt.config.max_attachment_bytes,
+            ) {
+                Ok(Some((att, mime))) => {
+                    uploaded_names.push(att.name.clone());
+                    uploaded_atts.push(serde_json::json!({
+                        "name": att.name,
+                        "url": att.url,
+                        "is_image": att.is_image,
+                        "mime": mime,
+                    }));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    let name = path
+                        .file_name()
+                        .map(|part| part.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| raw_path.clone());
+                    attach_errors.push(format!("`{name}`: upload failed ({err})"));
+                }
+            }
+        }
+        if !uploaded_names.is_empty() {
+            let listing: Vec<String> = uploaded_names
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect();
+            attach_footer.push_str(&format!("\n\n📎 Attached to card: {}", listing.join(", ")));
+        }
+        if !attach_errors.is_empty() {
+            attach_footer.push_str(&format!(
+                "\n\n⚠️ Could not attach: {}",
+                attach_errors.join("; ")
+            ));
+        }
+    }
 
     // Questions.
     let (stripped_reply, questions) = questions::extract_questions(&reply);
     reply = stripped_reply;
     let question_json = question_dicts(&questions);
     let questions_parsed = !questions.is_empty();
+    let notif_summary = notification_summary(&reply);
 
     // Retire live subagent tracking before routing.
     if status == "DONE" {
@@ -1079,7 +1387,7 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
             tracing::warn!(task = params.task_id, %err, "reading checklist items failed");
         }
     }
-    let followups: Vec<String> = if open_items.is_empty() {
+    let mut followups: Vec<String> = if open_items.is_empty() {
         Vec::new()
     } else {
         match rt
@@ -1097,6 +1405,199 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
             Err(_) => Vec::new(),
         }
     };
+
+    // Discover and persist PR links, then normalise Follow-ups.
+    let reports_dir = rt.config.state_root.join("reports");
+    let pr_ctx_opt = match (&state.repo_ctx, &state.cwd) {
+        (Some(ctx), Some(cwd)) => Some(pr_repo_ctx(cwd, ctx)),
+        _ => None,
+    };
+    let (links, pr_errors) = pr_links::collect_pr_links(
+        &params.task_id,
+        pr_ctx_opt.as_ref(),
+        state.cwd.as_deref(),
+        &reply,
+        Some(state.run_started_at),
+        Some(&state.run_env),
+    );
+    let checked_at = crate::verification::utc_timestamp(None);
+    let joined_errors = if pr_errors.is_empty() {
+        None
+    } else {
+        Some(pr_errors.join("; "))
+    };
+    let pr_sync = match pr_links::save_pr_link_state(
+        &reports_dir,
+        &params.task_id,
+        &links,
+        Some(&checked_at),
+        joined_errors.as_deref(),
+    ) {
+        Ok(_) => serde_json::json!({
+            "last_checked_at": checked_at,
+            "last_error": joined_errors,
+        }),
+        Err(err) => {
+            tracing::warn!(task = params.task_id, %err, "persisting PR links failed");
+            serde_json::json!({
+                "last_error": joined_errors
+                    .clone()
+                    .unwrap_or_else(|| "failed to persist PR link state".to_string()),
+            })
+        }
+    };
+    let persisted_links = pr_links::load_pr_links(&reports_dir, &params.task_id);
+    let pr_known = pr_links::merge_links(&[&links[..], &persisted_links[..]]);
+    let pr_present = !pr_known.is_empty();
+    if !pr_known.is_empty() {
+        let mut canonical: Vec<(String, bool)> = Vec::new();
+        for link in &pr_known {
+            let mut number: Option<String> = match link.get("number") {
+                Some(serde_json::Value::String(text)) if !text.is_empty() => Some(text.clone()),
+                Some(serde_json::Value::Number(num)) => Some(num.to_string()),
+                _ => None,
+            };
+            if number.is_none() {
+                number = link
+                    .get("url")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(pr_links::parse_pr_url)
+                    .map(|parsed| parsed.number);
+            }
+            let Some(number) = number else {
+                continue;
+            };
+            let merged = link
+                .get("state")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_lowercase()
+                == "merged";
+            canonical.push((format!("Merge PR #{number}"), merged));
+        }
+        if !canonical.is_empty() {
+            let merged_items: Vec<String> = followups
+                .iter()
+                .filter(|name| is_merge_followup(name))
+                .cloned()
+                .collect();
+            if !merged_items.is_empty() {
+                let items: Vec<(String, bool)> =
+                    merged_items.into_iter().map(|name| (name, true)).collect();
+                if let Err(err) =
+                    rt.board
+                        .sync_checklist(&params.task_id, FOLLOWUPS_LIST_NAME, &items, false)
+                {
+                    tracing::warn!(task = params.task_id, %err, "normalizing merge Follow-ups failed");
+                }
+            }
+            if let Err(err) =
+                rt.board
+                    .sync_checklist(&params.task_id, FOLLOWUPS_LIST_NAME, &canonical, false)
+            {
+                tracing::warn!(task = params.task_id, %err, "normalizing merge Follow-ups failed");
+            }
+            if let Ok(items) = rt.board.open_checklist_items(&params.task_id, &[]) {
+                open_items = items;
+            }
+            if let Ok(non_followup) = rt
+                .board
+                .open_checklist_items(&params.task_id, &[FOLLOWUPS_LIST_NAME])
+            {
+                let set: HashSet<String> = non_followup.into_iter().collect();
+                followups = open_items
+                    .iter()
+                    .filter(|name| !set.contains(*name))
+                    .cloned()
+                    .collect();
+            }
+        }
+    }
+
+    let mut commits_total: Option<i64> = None;
+    if let (Some(ctx), Some(cwd)) = (&state.repo_ctx, &state.cwd)
+        && !params.plan_only
+    {
+        commits_total = compute_commits_total(cwd, ctx);
+    }
+
+    if !state.access_requested
+        && !params.plan_only
+        && status == "DONE"
+        && let Some(ctx) = &state.repo_ctx
+    {
+        let pr_kind = approvals_format::pr_access_tool(&rt.config.config_file);
+        if let Some(pr_kind) = pr_kind {
+            let prior_known = rt.board.get_comments(&params.task_id);
+            if let Ok(comments) = prior_known {
+                let bot_bodies: Vec<String> = comments
+                    .iter()
+                    .filter(|comment| comment.is_bot)
+                    .map(|comment| comment.body_text.clone())
+                    .collect();
+                let body_refs: Vec<&str> = bot_bodies.iter().map(String::as_str).collect();
+                let known = approvals_format::available_access_kinds_for(&rt.config.config_file);
+                let prior_request =
+                    approvals_format::has_prior_access_request(&body_refs, &pr_kind, &known);
+                let gate = AutoPrAccessGate {
+                    status: status.clone(),
+                    plan_only: params.plan_only,
+                    has_repo: true,
+                    commits_ahead: commits_total,
+                    pr_present,
+                    granted: params.granted.clone(),
+                    available: true,
+                    prior_request,
+                    branch: ctx.branch.clone(),
+                };
+                if let Some(reason) = approvals_format::auto_pr_access_reason(&pr_kind, &gate) {
+                    status = "NEEDS_INPUT".to_string();
+                    requested = vec![pr_kind.clone()];
+                    state.access_requested = true;
+                    access_reason = reason.clone();
+                    access_footer.push_str(&approvals_format::access_request_block_for_env(
+                        &rt.env,
+                        &rt.config.public_url,
+                        &params.task_id,
+                        &params.placeholder_id,
+                        std::slice::from_ref(&pr_kind),
+                        Some(&reason),
+                    ));
+                }
+            } else {
+                tracing::warn!(
+                    task = params.task_id,
+                    "reading comments for prior access requests failed"
+                );
+            }
+        }
+    }
+
+    let mut unpushed_commits: Option<i64> = None;
+    if let (Some(ctx), Some(cwd)) = (&state.repo_ctx, &state.cwd)
+        && !params.plan_only
+    {
+        unpushed_commits = compute_unpushed_commits(cwd, ctx);
+    }
+    if status == "DONE"
+        && !params.plan_only
+        && state.repo_ctx.is_some()
+        && !state.access_requested
+        && commits_total.unwrap_or(0) > 0
+        && !pr_present
+        && unpushed_commits.is_none()
+    {
+        status = "NEEDS_INPUT".to_string();
+        state.guard_notices.push(format!(
+            "🚧 Not finished yet: {} commit(s) not pushed and no PR; push and open the PR.",
+            commits_total.unwrap_or(0)
+        ));
+    }
+    let finish_gate_blocked = status == "DONE"
+        && state.repo_ctx.is_some()
+        && !params.plan_only
+        && open_items.is_empty()
+        && (unpushed_commits.unwrap_or(0) > 0 || state.dirty_worktree);
 
     if !state.provider_error && !state.timed_out && !rt.force() {
         if params.plan_only && (state.dirty_worktree || state.plan_heads_changed) {
@@ -1135,9 +1636,9 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
         checklist_unreadable,
         open_checklist_items: open_items.clone(),
         followup_items: followups.clone(),
-        pr_present: false,
+        pr_present,
         cancel_reason: String::new(),
-        unpushed_commits: None,
+        unpushed_commits,
         dirty_worktree: state.dirty_worktree,
     });
 
@@ -1156,6 +1657,9 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
         &status,
         phase,
         &question_json,
+        &uploaded_atts,
+        &links,
+        &pr_sync,
         &followups,
         &requested,
         &access_reason,
@@ -1168,12 +1672,12 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
             &question_json,
             &report_url,
             &status,
-            &[],
+            &links,
             &followups,
         )
     } else {
         let mut fallback = reply.clone();
-        let extras = crate::report_summary::format_extras_block(&[], &followups);
+        let extras = crate::report_summary::format_extras_block(&links, &followups);
         if !extras.is_empty() {
             if !fallback.trim().is_empty() {
                 fallback = format!("{}\n\n{}", fallback.trim_end(), extras);
@@ -1191,10 +1695,15 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
         && state.guard_notices.is_empty()
         && !reply.starts_with("⚠️")
     {
-        board_reply.push_str(&crate::approvals_format::proceed_block(
+        board_reply.push_str(&approvals_format::proceed_block_for_env(
+            &rt.env,
+            &rt.config.public_url,
             &params.task_id,
             &params.placeholder_id,
         ));
+    }
+    if !attach_footer.is_empty() {
+        board_reply.push_str(&attach_footer);
     }
     if !state.branch_notice.is_empty() {
         board_reply.push_str(&format!("\n\n{}", state.branch_notice));
@@ -1232,16 +1741,8 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
                 .to_string(),
         );
     }
-    if status == "DONE"
-        && state.repo_ctx.is_some()
-        && !params.plan_only
-        && open_items.is_empty()
-        && state.dirty_worktree
-    {
-        state.guard_notices.push(
-            "🚧 Not finished yet: uncommitted changes present; commit and push before finishing."
-                .to_string(),
-        );
+    if finish_gate_blocked {
+        notices.push(format!("🚧 Not finished yet: {}.", decision.reason));
     }
     notices.extend(state.guard_notices.iter().cloned());
     if !notices.is_empty() {
@@ -1252,7 +1753,70 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
         .board
         .publish(&params.task_id, &params.placeholder_id, &board_reply);
 
+    if !links.is_empty() {
+        let announced: Vec<serde_json::Value> = links
+            .iter()
+            .map(|link| {
+                let mut item = link.clone();
+                if let Some(map) = item.as_object_mut() {
+                    map.insert("announced".to_string(), serde_json::Value::Bool(true));
+                }
+                item
+            })
+            .collect();
+        if let Err(err) = pr_links::save_pr_links(&reports_dir, &params.task_id, &announced) {
+            tracing::warn!(task = params.task_id, %err, "marking PR links announced failed");
+        }
+    }
+
     let _ = rt.board.move_to(&params.task, "need action");
+    let agent = &rt.config.agent;
+    if decision.column == routing::COLUMN_PENDING {
+        notifications::notify(
+            &rt.env,
+            &params.task,
+            &format!("✅ {agent} ready in Need Action"),
+            &notif_summary,
+        );
+    } else if status == "DONE" && !open_items.is_empty() {
+        notifications::notify(
+            &rt.env,
+            &params.task,
+            &format!(
+                "⏸️ {agent} reported DONE with {} open checklist item(s)",
+                open_items.len()
+            ),
+            &notif_summary,
+        );
+    } else if !requested.is_empty() {
+        notifications::notify(
+            &rt.env,
+            &params.task,
+            &format!("🔐 {agent} needs access: {}", requested.join(", ")),
+            &notif_summary,
+        );
+    } else if board_reply.starts_with("⚠️") {
+        notifications::notify(
+            &rt.env,
+            &params.task,
+            &format!("⚠️ {agent} run failed"),
+            &notif_summary,
+        );
+    } else if finish_gate_blocked {
+        notifications::notify(
+            &rt.env,
+            &params.task,
+            &format!("⏳ {agent} reported DONE with work still unpushed"),
+            &notif_summary,
+        );
+    } else {
+        notifications::notify(
+            &rt.env,
+            &params.task,
+            &format!("❓ {agent} needs your input"),
+            &notif_summary,
+        );
+    }
     tracing::info!(
         task = params.task_id,
         status = status.as_str(),
@@ -1280,12 +1844,6 @@ fn question_dicts(questions: &[questions::Question]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn access_reason_for(reply: &str, _raw: &str) -> String {
-    let first = agent_output::first_paragraph(reply);
-    let line = first.lines().next().unwrap_or("").trim();
-    line.chars().take(400).collect()
-}
-
 fn save_report_for(
     rt: &Runtime,
     params: &TurnParams,
@@ -1294,31 +1852,48 @@ fn save_report_for(
     status: &str,
     phase: &str,
     questions: &[serde_json::Value],
+    attachments: &[serde_json::Value],
+    pr_links_value: &[serde_json::Value],
+    pr_sync: &serde_json::Value,
     followups: &[String],
     requested: &[String],
     access_reason: &str,
     access_errors: &[String],
 ) -> String {
-    let payload = serde_json::json!({
-        "task_id": params.task_id,
-        "comment_id": params.placeholder_id,
-        "title": params.task.title,
-        "status": status,
-        "mode": "plan-first",
-        "phase": phase,
-        "agent_name": rt.config.agent,
-        "model": state.result.as_ref().and_then(|r| r.model.clone()).unwrap_or_default(),
-        "git_footer": state.git_footer,
-        "raw_markdown": reply,
-        "questions": questions,
-        "attachments": [],
-        "pr_links": [],
-        "pr_sync": {},
-        "followups": followups,
-        "requested_access": requested,
-        "access_reason": access_reason,
-        "access_errors": access_errors,
-    });
+    let mut payload = serde_json::Map::new();
+    payload.insert("task_id".into(), serde_json::json!(params.task_id));
+    payload.insert(
+        "comment_id".into(),
+        serde_json::json!(params.placeholder_id),
+    );
+    payload.insert("title".into(), serde_json::json!(params.task.title));
+    payload.insert("status".into(), serde_json::json!(status));
+    payload.insert("mode".into(), serde_json::json!("plan-first"));
+    payload.insert("phase".into(), serde_json::json!(phase));
+    payload.insert("agent_name".into(), serde_json::json!(rt.config.agent));
+    payload.insert(
+        "model".into(),
+        serde_json::json!(
+            state
+                .result
+                .as_ref()
+                .and_then(|r| r.model.clone())
+                .unwrap_or_default()
+        ),
+    );
+    payload.insert("git_footer".into(), serde_json::json!(state.git_footer));
+    payload.insert("raw_markdown".into(), serde_json::json!(reply));
+    payload.insert("questions".into(), serde_json::json!(questions));
+    payload.insert("attachments".into(), serde_json::json!(attachments));
+    payload.insert("pr_links".into(), serde_json::json!(pr_links_value));
+    payload.insert("pr_sync".into(), pr_sync.clone());
+    payload.insert("followups".into(), serde_json::json!(followups));
+    payload.insert("requested_access".into(), serde_json::json!(requested));
+    payload.insert("access_reason".into(), serde_json::json!(access_reason));
+    if !access_errors.is_empty() {
+        payload.insert("access_errors".into(), serde_json::json!(access_errors));
+    }
+    let payload = serde_json::Value::Object(payload);
     let reports_dir = rt.config.state_root.join("reports");
     let saved = crate::report_store::save_report(&reports_dir, &payload).is_ok();
     if !saved {
@@ -1440,6 +2015,63 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
     if params.plan_only {
         state.plan_head_before = workspace_ops::workspace_heads(&prepared.cwd, &prepared.repo_ctx);
     }
+    ensure_git_exclude(&prepared.cwd, &format!("{ATTACHMENTS_DIR_NAME}/"));
+    ensure_git_exclude(&prepared.cwd, ".agents/");
+    let inbound = rt
+        .board
+        .sync_attachments_in(
+            &params.task_id,
+            &prepared.cwd.join(ATTACHMENTS_DIR_NAME),
+            &rt.config.attachments_dir,
+            rt.config.max_attachment_bytes,
+        )
+        .unwrap_or_else(|err| {
+            tracing::warn!(task = params.task_id, %err, "syncing inbound attachments failed");
+            Vec::new()
+        });
+    let mut run_prompt = params.prompt.clone();
+    if !inbound.is_empty() {
+        let intro =
+            crate::prompts::render_unit(&rt.config.prompts_file, "task.attachments_intro", &[])
+                .unwrap_or_default();
+        let block = agent_output::format_inbound_attachments(
+            &inbound,
+            Some(&prepared.cwd),
+            Some(&prepared.cwd),
+            &intro,
+        );
+        if !block.is_empty() {
+            run_prompt = format!("{run_prompt}\n\n{block}");
+        }
+    }
+    let secret = approvals_format::webhook_secret_for(&rt.env);
+    let receipt = crate::verification::load(
+        &rt.config.state_root.join("verification"),
+        &params.task_id,
+        &prepared.cwd,
+        Some(&secret),
+    );
+    let block = crate::verification::prompt_block(receipt.as_ref());
+    if !block.is_empty() {
+        run_prompt = format!("{run_prompt}\n\n{block}");
+    }
+    run_prompt = format!("{run_prompt}\n\n{REPLY_CONTRACT_RECAP}");
+    let _ = rt
+        .board
+        .remove_labels(&params.task, |title| title == audit::AUDITED_LABEL);
+    let _temp_dir = TempRunDir::create();
+    let tmp_path = _temp_dir
+        .as_ref()
+        .map(|dir| dir.path.clone())
+        .unwrap_or_else(|| rt.config.state_root.clone());
+    let (creds_env, cred_errors) =
+        approvals_format::credentials_for(&params.granted, &tmp_path, &rt.config.config_file);
+    let fence_env =
+        approvals_format::gh_fence_env(&params.granted, &tmp_path, &rt.config.config_file);
+    let mut extra_env = creds_env;
+    extra_env.extend(fence_env);
+    state.cred_errors = cred_errors;
+    state.run_env = extra_env.clone();
     let workspace = crate::preview_support::WorkspacePreview {
         cwd: prepared.cwd.clone(),
         repo_ctx: prepared.repo_ctx.clone(),
@@ -1476,10 +2108,11 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
         &row,
         &prepared.cwd,
         &system_instructions,
-        &params.prompt,
+        &run_prompt,
         canonical_sid.as_deref(),
         params.resume,
         params.new_session,
+        &extra_env,
     );
     if outcome.is_ok()
         && let Some(items) = params.consume_steer.as_deref()
@@ -1510,6 +2143,7 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
                 sid_for_nudge.as_deref(),
                 true,
                 false,
+                &extra_env,
             );
         }
     }
@@ -1576,6 +2210,14 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
                 state.status = "NEEDS_INPUT".to_string();
                 state.reply.push_str(&format!("\n\n{INTERIM_WARNING}"));
             }
+            if !state.cred_errors.is_empty() {
+                state
+                    .reply
+                    .push_str("\n\n⚠️ Some granted access could not be provided:\n");
+                for error in &state.cred_errors {
+                    state.reply.push_str(&format!("- {error}\n"));
+                }
+            }
             state.result = Some(result);
         }
         Err(err) => {
@@ -1600,6 +2242,25 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
         state.status = "NEEDS_INPUT".to_string();
         state.reply = "⚠️ _Interrupted: the bridge was stopped during this run. Work in the workspace was preserved. Comment to continue._"
             .to_string();
+    }
+
+    if let Some(cwd) = state.cwd.clone()
+        && !state.provider_error
+        && !state.timed_out
+        && !rt.force()
+        && state.status == "DONE"
+    {
+        let secret = approvals_format::webhook_secret_for(&rt.env);
+        if let Some(receipt) = crate::verification::capture(&state.reply, &cwd)
+            && let Err(err) = crate::verification::save(
+                &rt.config.state_root.join("verification"),
+                &params.task_id,
+                &receipt,
+                Some(&secret),
+            )
+        {
+            tracing::warn!(task = params.task_id, %err, "saving verification receipt failed");
+        }
     }
 
     if state.cwd.is_some() && !state.provider_error && !state.timed_out {
@@ -1762,6 +2423,7 @@ fn call_provider(
     session_id: Option<&str>,
     resume: bool,
     new_session: bool,
+    env_extra: &HashMap<String, String>,
 ) -> Result<ProviderResult, String> {
     use crate::providers::common::{AgentError, RunHooks, RunTaskRequest};
 
@@ -1867,7 +2529,6 @@ fn call_provider(
         cancelled: Some(cancelled_cb),
     };
 
-    let env_extra: HashMap<String, String> = HashMap::new();
     let phase = if params.plan_only {
         "plan"
     } else {
@@ -1880,7 +2541,7 @@ fn call_provider(
         system_instructions,
         resume,
         cwd,
-        env_extra: Some(&env_extra),
+        env_extra: Some(env_extra),
         log_dir: &rt.config.logs_dir(),
         timeout: Duration::from_secs(rt.config.run_timeout.max(0) as u64),
         model_override: None,

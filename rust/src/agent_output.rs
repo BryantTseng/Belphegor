@@ -8,6 +8,7 @@ pub const SUBTASK_LIST_NAME: &str = "Subagents & Tasks";
 pub const FOLLOWUPS_LIST_NAME: &str = "Follow-ups";
 pub const RESERVED_CHECKLIST_NAMES: [&str; 2] = [SUBTASK_LIST_NAME, FOLLOWUPS_LIST_NAME];
 pub const ACCESS_REQUEST_MARKER: &str = "ACCESS_REQUEST:";
+pub const ATTACHMENTS_DIR_NAME: &str = ".kanban-attachments";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusQuality {
@@ -593,6 +594,461 @@ pub fn parse_access_request_items(raw: &str) -> Vec<String> {
         }
         return Vec::new();
     }
+}
+
+// ---------- attachments ----------
+
+fn expand_user_path(text: &str) -> String {
+    if text == "~" {
+        return std::env::var("HOME").unwrap_or_else(|_| text.to_string());
+    }
+    if let Some(rest) = text.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return format!("{home}/{rest}");
+    }
+    text.to_string()
+}
+
+fn lexical_normalize(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(Component::RootDir.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    out
+}
+
+fn contains_dot_git(path: &std::path::Path) -> bool {
+    path.components()
+        .any(|component| component.as_os_str() == ".git")
+}
+
+/// `agent_output.resolve_attachable_path` (`agent_output.py:130-190`).
+pub fn resolve_attachable_path(
+    raw_path: &str,
+    cwd: &std::path::Path,
+    session_id: Option<&str>,
+    agent_cwd: Option<&std::path::Path>,
+    max_bytes: i64,
+) -> (Option<std::path::PathBuf>, Option<String>) {
+    use std::path::PathBuf;
+    let mut p_str = raw_path.trim().to_string();
+    if let Some(rest) = p_str.strip_prefix("file://") {
+        p_str = rest.to_string();
+    }
+    let mut p = PathBuf::from(expand_user_path(&p_str));
+    if p.is_absolute()
+        && let Some(agent_cwd) = agent_cwd
+    {
+        let norm_p = lexical_normalize(&p);
+        let norm_agent = lexical_normalize(agent_cwd);
+        let host_cwd = cwd
+            .canonicalize()
+            .unwrap_or_else(|_| lexical_normalize(cwd));
+        if norm_agent != host_cwd
+            && let Ok(rel) = norm_p.strip_prefix(&norm_agent)
+        {
+            p = cwd.join(rel);
+        }
+    }
+    if !p.is_absolute() {
+        p = cwd.join(p);
+    }
+    let resolved = match p.canonicalize() {
+        Ok(path) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return (None, Some(format!("`{raw_path}`: file not found")));
+        }
+        Err(err) => {
+            return (None, Some(format!("`{raw_path}`: invalid path ({err})")));
+        }
+    };
+    if !resolved.is_file() {
+        return (None, Some(format!("`{raw_path}`: not a regular file")));
+    }
+    let mut allowed_roots = vec![
+        cwd.canonicalize()
+            .unwrap_or_else(|_| lexical_normalize(cwd)),
+    ];
+    if let Some(session_id) = session_id.filter(|sid| {
+        !sid.is_empty()
+            && sid
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    }) && let Ok(home) = std::env::var("HOME")
+    {
+        let brain = PathBuf::from(home)
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join(session_id);
+        if brain.exists()
+            && let Ok(canonical) = brain.canonicalize()
+        {
+            allowed_roots.push(canonical);
+        }
+    }
+    let inside = allowed_roots
+        .iter()
+        .any(|root| resolved == *root || resolved.starts_with(root));
+    if !inside {
+        return (
+            None,
+            Some(format!("`{raw_path}`: outside allowed workspace")),
+        );
+    }
+    if contains_dot_git(&resolved) {
+        return (
+            None,
+            Some(format!(
+                "`{raw_path}`: files inside `.git` cannot be attached"
+            )),
+        );
+    }
+    let lower_name = resolved
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let forbidden_names = [
+        ".env",
+        ".netrc",
+        "credentials",
+        "id_rsa",
+        "id_ed25519",
+        "id_ecdsa",
+        "id_dsa",
+    ];
+    let forbidden_suffixes = [".pem", ".key", ".p12", ".pfx", ".kdbx"];
+    if forbidden_names.contains(&lower_name.as_str())
+        || lower_name.starts_with(".env.")
+        || forbidden_suffixes
+            .iter()
+            .any(|suffix| lower_name.ends_with(suffix))
+    {
+        return (
+            None,
+            Some(format!(
+                "`{}`: sensitive file type blocked",
+                resolved
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            )),
+        );
+    }
+    let size = resolved.metadata().map(|meta| meta.len()).unwrap_or(0);
+    if size as i64 > max_bytes {
+        return (
+            None,
+            Some(format!(
+                "`{}`: exceeds {} MB limit",
+                resolved
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                max_bytes / (1024 * 1024)
+            )),
+        );
+    }
+    (Some(resolved), None)
+}
+
+/// One synced card attachment for the inbound prompt block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundAttachment {
+    pub id: String,
+    pub name: String,
+    /// `"file"` or `"link"`.
+    pub kind: String,
+    pub url: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub is_image: bool,
+    pub local_path: Option<std::path::PathBuf>,
+}
+
+/// `agent_output.format_inbound_attachments` (`agent_output.py:193-221`).
+pub fn format_inbound_attachments(
+    attachments: &[InboundAttachment],
+    host_cwd: Option<&std::path::Path>,
+    agent_cwd: Option<&std::path::Path>,
+    intro: &str,
+) -> String {
+    if attachments.is_empty() {
+        return String::new();
+    }
+    let host_root = host_cwd.map(|path| {
+        path.canonicalize()
+            .unwrap_or_else(|_| lexical_normalize(path))
+    });
+    let mut lines: Vec<String> = Vec::new();
+    for att in attachments {
+        if att.kind == "link" {
+            lines.push(format!("- [link] {}: {}", att.name, att.url));
+        } else if let Some(local_path) = &att.local_path {
+            let mut display_path = local_path.clone();
+            if let (Some(host_root), Some(agent_cwd)) = (host_root.as_ref(), agent_cwd) {
+                let resolved_agent = agent_cwd
+                    .canonicalize()
+                    .unwrap_or_else(|_| lexical_normalize(agent_cwd));
+                if resolved_agent != *host_root
+                    && let Ok(resolved) = local_path.canonicalize()
+                    && let Ok(rel) = resolved.strip_prefix(host_root)
+                {
+                    display_path = agent_cwd.join(rel);
+                }
+            }
+            let kind_tag = if att.is_image {
+                "image".to_string()
+            } else if !att.mime_type.is_empty() {
+                att.mime_type.clone()
+            } else {
+                "file".to_string()
+            };
+            let size_kb = if att.size_bytes > 0 {
+                ((att.size_bytes + 1023) / 1024).max(1)
+            } else {
+                0
+            };
+            let size_note = if size_kb > 0 {
+                format!(", {size_kb} KB")
+            } else {
+                String::new()
+            };
+            lines.push(format!(
+                "- `{}` ({}; {}{})",
+                display_path.display(),
+                att.name,
+                kind_tag,
+                size_note
+            ));
+        } else {
+            lines.push(format!(
+                "- {} (could not be downloaded / exceeds size limit)",
+                att.name
+            ));
+        }
+    }
+    format!("{intro}\n{}", lines.join("\n"))
+}
+
+/// `agent_output.skills_footer` (`agent_output.py:224-246`).
+pub fn skills_footer(skills: &[String]) -> String {
+    let mut used: Vec<String> = Vec::new();
+    for skill in skills {
+        let name = skill.trim();
+        if !name.is_empty() && !used.iter().any(|existing| existing == name) {
+            used.push(name.to_string());
+        }
+    }
+    used.truncate(12);
+    if used.is_empty() {
+        "\n\n*Skills used: none*".to_string()
+    } else {
+        format!("\n\n*Skills used: {}*", used.join(", "))
+    }
+}
+
+// ---------- access reason ----------
+
+fn splitline_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start = 0usize;
+    let mut iter = text.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        let is_break = matches!(
+            ch,
+            '\n' | '\r'
+                | '\u{000b}'
+                | '\u{000c}'
+                | '\u{001c}'
+                | '\u{001d}'
+                | '\u{001e}'
+                | '\u{0085}'
+                | '\u{2028}'
+                | '\u{2029}'
+        );
+        if !is_break {
+            continue;
+        }
+        spans.push((start, idx));
+        if ch == '\r' && matches!(iter.peek(), Some(&(_, '\n'))) {
+            iter.next();
+        }
+        start = iter.peek().map_or(text.len(), |&(next_idx, _)| next_idx);
+    }
+    if start < text.len() {
+        spans.push((start, text.len()));
+    }
+    spans
+}
+
+/// First `ACCESS_REQUEST:` line with its byte span and raw item remainder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessRequestMatch {
+    pub line_index: usize,
+    pub raw: String,
+    pub end_byte: usize,
+}
+
+pub fn find_access_request_span(text: &str) -> Option<AccessRequestMatch> {
+    for (idx, (start, end)) in splitline_spans(text).into_iter().enumerate() {
+        let line = &text[start..end];
+        if let Some(raw) = access_request_raw(line) {
+            return Some(AccessRequestMatch {
+                line_index: idx,
+                raw: raw.to_string(),
+                end_byte: end,
+            });
+        }
+    }
+    None
+}
+
+fn clean_reason_line(line: &str) -> String {
+    line.chars()
+        .filter(|ch| !matches!(ch, '`' | '*' | '_' | '#' | '>'))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn is_tldr_label(line: &str) -> bool {
+    let trimmed = line.trim();
+    let without_stars = trimmed.trim_matches('*').trim();
+    let lowered = without_stars.to_lowercase();
+    if lowered == "tl;dr" {
+        return true;
+    }
+    let rest = lowered
+        .strip_prefix("tl;dr")
+        .map(|rest| rest.trim().trim_end_matches(':').trim().to_string())
+        .unwrap_or_default();
+    rest.is_empty() && without_stars.to_lowercase().starts_with("tl;dr")
+}
+
+fn is_control_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let after_stars = trimmed.trim_start_matches('*').trim_start();
+    let lower = after_stars.to_lowercase();
+    for token in ["status", "checklist", "attach", "branch", "access_request"] {
+        if let Some(rest) = lower.strip_prefix(token) {
+            let rest = rest.trim_start();
+            if rest.starts_with(':') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn reason_suitable(line: &str) -> bool {
+    let text = line.trim();
+    if text.is_empty() {
+        return false;
+    }
+    if ["#", "```", "~~~", "|", "![", "<"]
+        .iter()
+        .any(|noise| text.starts_with(noise))
+    {
+        return false;
+    }
+    if is_tldr_label(text) || is_control_line(text) {
+        return false;
+    }
+    true
+}
+
+fn reason_prose<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut fenced = false;
+    for line in lines {
+        let text = line.trim();
+        if text.starts_with("```") || text.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced || !reason_suitable(text) {
+            continue;
+        }
+        let cleaned = clean_reason_line(text);
+        if !cleaned.is_empty() {
+            return Some(cleaned.chars().take(400).collect());
+        }
+    }
+    None
+}
+
+fn inline_access_reason(raw: &str) -> String {
+    let text =
+        raw.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '>' | '_' | '~'));
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    loop {
+        let rest = &text[pos..];
+        let mut probe = rest;
+        if let Some(stripped) = probe.strip_prefix('`') {
+            probe = stripped;
+        }
+        let Some(first_len) = match_access_body(probe) else {
+            break;
+        };
+        let mut consumed = match_access_body(probe).unwrap_or(0);
+        let mut after = &probe[first_len..];
+        if let Some(after_colon) = after.strip_prefix(':')
+            && let Some(second_len) = match_access_body(after_colon)
+        {
+            consumed = first_len + 1 + second_len;
+            after = &after_colon[second_len..];
+        }
+        if after.starts_with('`') {
+            consumed += 1;
+        }
+        let backtick_prefix = rest.len() - probe.len();
+        pos += backtick_prefix + consumed;
+        let b = text.as_bytes();
+        while pos < b.len() && matches!(b[pos], b' ' | b'\t') {
+            pos += 1;
+        }
+        if pos < b.len() && b[pos] == b',' {
+            pos += 1;
+            while pos < b.len() && matches!(b[pos], b' ' | b'\t') {
+                pos += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    let _ = bytes;
+    text[pos..]
+        .trim_matches(|c: char| " \t\r\n.;!)]}(—–-".contains(c))
+        .chars()
+        .take(400)
+        .collect()
+}
+
+/// `runner._access_reason` (`runner.py:129-189`): human "why" for an access
+/// footer, or `""` when there is none.
+pub fn access_reason(reply: &str, marker: Option<&AccessRequestMatch>) -> String {
+    if let Some(marker) = marker {
+        let after = reply.get(marker.end_byte..).unwrap_or("");
+        if let Some(found) = reason_prose(after.lines()) {
+            return found;
+        }
+        let inline = inline_access_reason(&marker.raw);
+        if !inline.is_empty() {
+            return inline;
+        }
+    }
+    reason_prose(reply.lines()).unwrap_or_default()
 }
 
 /// True when `text` contains an opening fenced `mermaid` block (backticks or tildes).

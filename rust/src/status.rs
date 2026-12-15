@@ -29,10 +29,8 @@ pub fn init_start_time() {
 }
 
 /// Marks the process as shutting down for `GET /api/status` and the webhook
-/// catch-all's `503`. `main.rs::shutdown_signal` sets it before axum drains.
-///
-/// Known divergence: `POST /api/service` does not set this flag yet, matching
-/// the skeleton's maintenance routes, which only return the service message.
+/// catch-all's `503`. `POST /api/service` and `main.rs::shutdown_signal` set it
+/// before draining.
 pub fn set_shutting_down(value: bool) {
     SHUTTING_DOWN.store(value, Ordering::SeqCst);
 }

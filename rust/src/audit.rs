@@ -546,8 +546,6 @@ pub fn maybe_audit(rt: &Runtime, task: &Task, session_id: &str) {
             .map(|label| label.title.clone())
             .collect(),
     };
-    // shortcut: repo-card git worktree provisioning is not ported yet; audit
-    // audits the derived directory until runner workspace provisioning lands.
     let prepared = workspace_ops::prepare_workspace(&rt.config, &row);
     let placeholder =
         match rt

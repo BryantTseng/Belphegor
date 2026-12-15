@@ -18,6 +18,7 @@ use crate::config::Config;
 use crate::db::py_strip;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+const CREDENTIAL_TIMEOUT: Duration = Duration::from_secs(60);
 const RETIRED_KEYS: [&str; 3] = ["enabled", "aws_readonly_profiles", "ap_bin"];
 
 /// One row of `describe_access_tools(env)`.
@@ -28,10 +29,71 @@ pub struct ToolInfo {
     pub state: &'static str,
 }
 
-struct ToolSpec {
-    kind: String,
-    description: String,
-    check: String,
+/// One declared `[tools.<kind>]` table (`tools.Tool`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSpec {
+    pub kind: String,
+    pub description: String,
+    pub check: String,
+    /// Env entries in declaration order; non-`cmd:` values already have
+    /// `~`/`$VAR` expansion applied (`tools.Tool.__init__`).
+    pub env: Vec<(String, String)>,
+    pub opens_pr: bool,
+    pub one_run: bool,
+}
+
+impl ToolSpec {
+    /// `Tool.available()`: empty check is available, else `check` exits 0.
+    pub fn available(&self) -> bool {
+        spec_available(self)
+    }
+
+    /// `Tool.describe()`.
+    pub fn describe(&self) -> String {
+        if self.description.is_empty() {
+            self.kind.clone()
+        } else {
+            format!("{} ({})", self.kind, self.description)
+        }
+    }
+
+    /// `Tool.credentials(tmpdir)`: resolve `cmd:` and `{tmpdir}` entries.
+    pub fn credentials(&self, tmpdir: &Path) -> Result<Vec<(String, String)>, String> {
+        let mut resolved: Vec<(String, String)> = Vec::new();
+        let tmp = tmpdir.to_string_lossy();
+        for (key, value) in &self.env {
+            if let Some(command) = value.strip_prefix("cmd:") {
+                let mut shell = Command::new("/bin/sh");
+                shell.arg("-c").arg(command);
+                let (status, stdout, stderr) = match run_capture(shell, CREDENTIAL_TIMEOUT) {
+                    Some((status, stdout, stderr)) => (status, stdout, stderr),
+                    None => {
+                        return Err(format!(
+                            "`{command}` failed: timed out after {} seconds",
+                            CREDENTIAL_TIMEOUT.as_secs()
+                        ));
+                    }
+                };
+                if !status.success() {
+                    let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
+                    let stdout = String::from_utf8_lossy(&stdout).trim().to_string();
+                    let detail = if !stderr.is_empty() { stderr } else { stdout };
+                    let code = status
+                        .code()
+                        .map(|code| code.to_string())
+                        .unwrap_or_else(|| "signal".to_string());
+                    return Err(format!("`{command}` failed (exit {code}): {detail}"));
+                }
+                resolved.push((
+                    key.clone(),
+                    String::from_utf8_lossy(&stdout).trim().to_string(),
+                ));
+            } else {
+                resolved.push((key.clone(), value.replace("{tmpdir}", &tmp)));
+            }
+        }
+        Ok(resolved)
+    }
 }
 
 /// Async entry point for the axum route.
@@ -64,13 +126,22 @@ pub fn available_access_tool_descriptions(config: &Config) -> Vec<String> {
     load_tool_specs(&config.config_file)
         .into_iter()
         .filter(spec_available)
-        .map(|spec| {
-            if spec.description.is_empty() {
-                spec.kind
-            } else {
-                format!("{} ({})", spec.kind, spec.description)
-            }
-        })
+        .map(|spec| spec.describe())
+        .collect()
+}
+
+/// `declared_access_tools(env)` (`tools/__init__.py:116-148`): every valid
+/// declared tool, declaration order, without running `check`.
+pub fn declared_tool_specs(path: &Path) -> Vec<ToolSpec> {
+    load_tool_specs(path)
+}
+
+/// `load_access_tools(env)` (`tools/__init__.py:160-166`): declared tools whose
+/// `check` passes, declaration order.
+pub fn available_tool_specs(path: &Path) -> Vec<ToolSpec> {
+    load_tool_specs(path)
+        .into_iter()
+        .filter(spec_available)
         .collect()
 }
 
@@ -109,18 +180,104 @@ fn load_tool_specs(path: &Path) -> Vec<ToolSpec> {
         };
         let description = py_str_or_empty(spec.get("description"));
         let check = py_str_or_empty(spec.get("check"));
+        let mut env: Vec<(String, String)> = Vec::new();
+        if let Some(table) = spec.get("env").and_then(toml::Value::as_table) {
+            for (key, value) in table {
+                let text = py_str_value(value);
+                let resolved = if text.starts_with("cmd:") {
+                    text
+                } else {
+                    expand_vars(&expand_user(&text))
+                };
+                env.push((key.clone(), resolved));
+            }
+        }
+        let opens_pr = spec.get("opens_pr").is_some_and(py_truthy);
+        let one_run = spec.get("one_run").is_some_and(py_truthy);
         if let Some(existing) = specs.iter_mut().find(|entry| entry.kind == kind) {
             existing.description = description;
             existing.check = check;
+            existing.env = env;
+            existing.opens_pr = opens_pr;
+            existing.one_run = one_run;
         } else {
             specs.push(ToolSpec {
                 kind,
                 description,
                 check,
+                env,
+                opens_pr,
+                one_run,
             });
         }
     }
     specs
+}
+
+fn py_truthy(value: &toml::Value) -> bool {
+    !py_falsy(value)
+}
+
+/// `os.path.expanduser` for the `~`/`~/` forms.
+fn expand_user(text: &str) -> String {
+    if text == "~" {
+        return std::env::var("HOME").unwrap_or_else(|_| text.to_string());
+    }
+    if let Some(rest) = text.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return format!("{home}/{rest}");
+    }
+    text.to_string()
+}
+
+/// `os.path.expandvars` for `$NAME` / `${NAME}` with process env.
+fn expand_vars(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'$' {
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        let start = i;
+        if bytes.get(i + 1) == Some(&b'{') {
+            if let Some(close) = text[i + 2..].find('}') {
+                let name = &text[i + 2..i + 2 + close];
+                if !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    && let Ok(value) = std::env::var(name)
+                {
+                    out.push_str(&value);
+                    i = i + 2 + close + 1;
+                    continue;
+                }
+            }
+            out.push('$');
+            i += 1;
+        } else {
+            let mut end = i + 1;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                end += 1;
+            }
+            if end > i + 1 {
+                let name = &text[i + 1..end];
+                if let Ok(value) = std::env::var(name) {
+                    out.push_str(&value);
+                    i = end;
+                    continue;
+                }
+            }
+            out.push('$');
+            i = start + 1;
+        }
+    }
+    out
 }
 
 /// `^[a-z0-9][a-z0-9_-]{0,31}$`.
@@ -358,9 +515,14 @@ fn py_float_str(number: f64) -> String {
 /// pipes close, all within `timeout`. On timeout the whole group is killed so a
 /// background descendant cannot keep the pipes open past the deadline.
 pub(crate) fn run_with_timeout(
-    mut command: Command,
+    command: Command,
     timeout: Duration,
 ) -> Option<(ExitStatus, Vec<u8>)> {
+    run_capture(command, timeout).map(|(status, stdout, _stderr)| (status, stdout))
+}
+
+/// Like [`run_with_timeout`] but also returns captured stderr.
+fn run_capture(mut command: Command, timeout: Duration) -> Option<(ExitStatus, Vec<u8>, Vec<u8>)> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -391,11 +553,11 @@ pub(crate) fn run_with_timeout(
         kill_group(pgid, &mut child);
         return None;
     };
-    if wait_drain(err, deadline).is_none() {
+    let Some(stderr) = wait_drain(err, deadline) else {
         kill_group(pgid, &mut child);
         return None;
-    }
-    Some((status, stdout))
+    };
+    Some((status, stdout, stderr))
 }
 
 fn wait_drain(handle: Option<thread::JoinHandle<Vec<u8>>>, deadline: Instant) -> Option<Vec<u8>> {

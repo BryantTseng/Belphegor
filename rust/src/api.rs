@@ -515,6 +515,7 @@ pub fn router(state: AppState) -> Router {
             crate::webhook::get_only(transcript_stream_route),
         )
         .route("/api/kanban/links", any(links))
+        .route("/api/kanban/pr-sync", any(pr_sync_route))
         .route("/api/kanban/attachments", any(attachments))
         .route(
             "/api/kanban/attachment",
@@ -1309,9 +1310,9 @@ async fn create_board_route(State(state): State<AppState>, request: Request) -> 
     }
 }
 
-/// `POST /api/service` (`server.py:918-926`): report the restart/stop message.
-/// This slice performs no shutdown or restart; the response shape is all.
-async fn service_route(State(_state): State<AppState>, request: Request) -> Response {
+/// `POST /api/service` (`server.py:918-926`): report the restart/stop message
+/// and request a graceful drain with the matching shutdown reason.
+async fn service_route(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -1329,8 +1330,120 @@ async fn service_route(State(_state): State<AppState>, request: Request) -> Resp
             return ApiError::bad_request(python_json_error(&err, &text)).into_response();
         }
     };
-    let (status, body) = boards::handle_service(&data);
+    let (status, body) = boards::handle_service_with_runtime(state.runner.runtime(), &data);
     json_value(status, body)
+}
+
+/// `POST /api/kanban/pr-sync` (`server.py:1074-1122`): force a PR link sync
+/// for one card and return the persisted links plus non-secret sync metadata.
+async fn pr_sync_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_value = data
+        .get("card_id")
+        .filter(|value| !py_falsy(value))
+        .or_else(|| data.get("task_id").filter(|value| !py_falsy(value)));
+    let card_id = match crate::reports::validate_id(&py_str(card_value), "card_id") {
+        Ok(card_id) => card_id,
+        Err(message) => return ApiError::bad_request(message).into_response(),
+    };
+    let runtime = Arc::clone(state.runner.runtime());
+    let requested_id = card_id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let task = match runtime.board.load_task(&card_id) {
+            Ok(task) => task,
+            Err(_) => {
+                return (404, json!({"error": "card not found"}));
+            }
+        };
+        let row = crate::preview_support::TaskRow {
+            id: task.id.clone(),
+            title: task.title.clone(),
+            description: task.description.clone(),
+            board_name: task.board_name.clone(),
+            labels: task
+                .labels
+                .iter()
+                .map(|label| label.title.clone())
+                .collect(),
+        };
+        let preview = crate::preview_support::preview_workspace(&runtime.config, &row);
+        let repo_ctx = preview
+            .repo_ctx
+            .as_ref()
+            .map(|ctx| pr_repo_ctx_from_preview(&preview.cwd, ctx));
+        let reports_dir = runtime.config.state_root.join("reports");
+        let links = crate::pr_links::sync_pr_links(
+            &card_id,
+            &reports_dir,
+            Some(&runtime.config.tasks_root),
+            repo_ctx.as_ref(),
+            Some(&preview.cwd),
+            true,
+            Some(&runtime.env),
+            None,
+            None,
+        );
+        let sync_state = crate::pr_links::load_pr_link_state(&reports_dir, &card_id);
+        let mut pr_sync = serde_json::Map::new();
+        pr_sync.insert(
+            "last_checked_at".to_string(),
+            sync_state
+                .last_checked_at
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+        );
+        pr_sync.insert(
+            "last_error".to_string(),
+            sync_state
+                .last_error
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+        );
+        let mut body = serde_json::Map::new();
+        body.insert("ok".to_string(), Value::Bool(true));
+        body.insert("card_id".to_string(), Value::String(requested_id));
+        body.insert("links".to_string(), Value::Array(links));
+        body.insert("pr_sync".to_string(), Value::Object(pr_sync));
+        (200, Value::Object(body))
+    })
+    .await;
+    match result {
+        Ok((status, body)) => json_value(status, body),
+        Err(_) => ApiError::internal("PR sync failed").into_response(),
+    }
+}
+
+fn pr_repo_ctx_from_preview(
+    cwd: &std::path::Path,
+    ctx: &crate::preview_support::RepoCtx,
+) -> crate::pr_links::PrRepoCtx {
+    let mut repos = Vec::new();
+    if ctx.multi_repo {
+        for repo in &ctx.repos {
+            repos.push(crate::pr_links::PrRepoEntry {
+                worktree: Some(cwd.join(&repo.name)),
+                repo_path: None,
+                branch: Some(repo.branch.clone()),
+            });
+        }
+    }
+    crate::pr_links::PrRepoCtx {
+        branch: Some(ctx.branch.clone()),
+        repo_path: None,
+        repos,
+    }
 }
 
 /// `POST /api/tasks/delete` (`server.py:927-975`): delete one task directory or

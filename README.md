@@ -1,6 +1,13 @@
 # Belphegor
 
-Belphegor connects a local **SQLite kanban board** to headless **`claude`** or **`opencode`** sessions. One Python service hosts the board, web console, prompt editor, run scheduler, on-demand audits, and live agent transcripts from a single process. The board and attachments are local files — there is no external board service, database server, or Docker requirement for the board itself. Board and agent runtimes are pluggable through `BoardProvider` and `AgentProvider` interfaces.
+Belphegor connects a local **SQLite kanban board** to headless **`claude`** or **`opencode`** sessions. One Rust daemon (`belphegord`) hosts the board, web console, prompt editor, run scheduler, on-demand audits, and live agent transcripts from a single process. The board and attachments are local files — there is no external board service, database server, or Docker requirement for the board itself. The legacy Python implementation remains in the tree only as the parity oracle during the removal slice; it is not installed or started by `install.sh`, the systemd unit, or `run.sh`.
+
+**Requirements**
+
+- Linux with a `systemd` user session, or macOS with the bundled `run.sh`.
+- A Rust toolchain (`cargo`; stable, edition 2024) and `git`.
+- An authenticated provider CLI: `opencode` (default) or `claude`, run on the host.
+- Optional host `gh` for PR link sync and `notify-send` notifications. Docker is not needed by the daemon; rootless Docker is only allowed for ephemeral test containers an agent starts itself.
 
 ## Features
 
@@ -12,11 +19,6 @@ Belphegor connects a local **SQLite kanban board** to headless **`claude`** or *
 
 ## Requirements
 
-- Linux with a `systemd` user session, or macOS with the bundled `run.sh`.
-- Python **3.11+** (stdlib `tomllib`), [`uv`](https://docs.astral.sh/uv/), and `git`.
-- An authenticated provider CLI: `opencode` (default) or `claude`, run on the host.
-- Optional host `gh` for PR link sync and `notify-send` notifications. Docker is not needed by the bridge; rootless Docker is only allowed for ephemeral test containers an agent starts itself.
-
 ## Install
 
 ```bash
@@ -24,7 +26,7 @@ git clone https://github.com/BryantTseng/Belphegor.git ~/workspace/belphegor
 cd ~/workspace/belphegor && ./install.sh
 ```
 
-`install.sh` links `~/workspace/belphegor` to the checkout, creates `~/.config/belphegor/config.toml` (`0600` inside a `0700` directory), generates the signing secret and public URL, and installs and enables `belphegor.service` **without starting it**. It never creates, symlinks, copies, or cleans any provider skill directory. Re-running it is safe: existing values are never overwritten.
+`install.sh` builds `rust/` with `cargo build --release --locked`, installs `~/.local/bin/belphegord` (`0755`), links `~/workspace/belphegor` to the checkout, and runs `belphegord --init-config` to create `~/.config/belphegor/config.toml` (`0600` inside a `0700` directory) with a generated signing secret and public URL. It installs and enables `belphegor.service` **without starting it**, and never creates, symlinks, copies, or cleans any provider skill directory. Re-running it is safe: an existing config is never overwritten.
 
 ## Configure
 
@@ -62,7 +64,7 @@ curl -sf http://127.0.0.1:8787/api/status   # trigger, concurrency, jobs, uptime
 journalctl --user -u belphegor -f
 ```
 
-Open `[runtime] public_url`: `GET /` redirects to the board at `/kanban` (likewise `/board` and the legacy `/ui` route). Per-run logs are written under `~/.local/share/belphegor/logs/`.
+The systemd unit runs the installed `~/.local/bin/belphegord` binary. For a local dev run use `./run.sh` (debug `cargo run`) or `./run.sh --release` (installed binary or release build); neither needs Python. Open `[runtime] public_url`: `GET /` redirects to the board at `/kanban` (likewise `/board` and the legacy `/ui` route). Per-run logs are written under `~/.local/share/belphegor/logs/`.
 
 ## Using the board
 
@@ -143,17 +145,17 @@ Skills are discovered natively: Claude Code reads `~/.claude/skills` and the pro
 
 ## Versioning
 
-`VERSION` holds the intentional semver base and is the only version file you edit. At runtime `version.py` appends git build metadata — `1.0.0+build.<commit-count>.<short-sha>`, plus `.dirty` when tracked files have uncommitted changes — so the displayed version advances with every commit. The value appears at `/health` and `/api/status`, in the console header, and as the read-only `BELPHEGOR_VERSION` setting. Set the `BELPHEGOR_VERSION_BUILD` process environment variable to `off` (also `0`/`false`/`no`) to show the plain base; it is read before config, so it is not a `config.toml` key. A checkout without git falls back to the base version.
+`VERSION` holds the intentional semver base and is the only version file you edit. At build time the Rust `build.rs` bakes git build metadata into `belphegord` — `1.0.0+build.<commit-count>.<short-sha>`, plus `.dirty` when tracked files have uncommitted changes — so the displayed version advances with every commit. The value appears at `/health` and `/api/status`, in the console header, and as the read-only `BELPHEGOR_VERSION` setting. Set the `BELPHEGOR_VERSION_BUILD` process environment variable to `off` (also `0`/`false`/`no`) to show the plain base; it is read at build time, so it is not a `config.toml` key. A checkout without git falls back to the base version.
 
 ```bash
-python3 bump_version.py patch            # 1.0.0 -> 1.0.1
+python3 bump_version.py patch            # dev helper: 1.0.0 -> 1.0.1
 python3 bump_version.py minor            # 1.0.0 -> 1.1.0
 python3 bump_version.py major            # 1.0.0 -> 2.0.0
 python3 bump_version.py --set 1.0.0      # pin an exact version
 python3 bump_version.py patch --dry-run  # print without writing
 ```
 
-`VERSION` is watched, so bumping it triggers the same graceful reload as a Python source change.
+Rebuild/reinstall (`./install.sh` or `./run.sh --release`) after bumping `VERSION` so the new build metadata is compiled in.
 
 ## Operations and backups
 
@@ -165,12 +167,11 @@ journalctl --user -u belphegor -f
 
 Set `[runtime] notify = "off"` (or `BELPHEGOR_NOTIFY=off`) to disable desktop notifications. State lives in four places:
 
-1. **Board database** — `~/.local/share/belphegor/board/board.sqlite3` (plus `-wal`/`-shm` while running). Take a consistent copy with SQLite's backup API, never by copying a live file:
+1. **Board database** — `~/.local/share/belphegor/board/board.sqlite3` (plus `-wal`/`-shm` while running). Take a consistent copy with `.backup`, never by copying a live file:
    ```bash
    mkdir -p ~/backups/belphegor
-   python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d)' \
-     "$HOME/.local/share/belphegor/board/board.sqlite3" \
-     "$HOME/backups/belphegor/board-$(date +%F).sqlite3"
+   sqlite3 "$HOME/.local/share/belphegor/board/board.sqlite3" \
+     ".backup '$HOME/backups/belphegor/board-$(date +%F).sqlite3'"
    ```
    Restore with the service stopped so it reopens the restored file.
 2. **Board attachments** — `~/.local/share/belphegor/board/attachments/`; archive it with the DB so comment links keep resolving.
@@ -182,73 +183,43 @@ Set `[runtime] notify = "off"` (or `BELPHEGOR_NOTIFY=off`) to disable desktop no
 ```text
 belphegor/
 ├── README.md / AGENTS.md        # guide + agent guardrails (CLAUDE.md, GEMINI.md symlinks)
-├── bridge.py                     # thin uv PEP 723 entrypoint
 ├── VERSION / version.py / bump_version.py
-├── config.py / config_bootstrap.py / config.example.toml
-├── prompts.py / settings_schema.py / page_theme.py
-├── belphegor/                    # runtime implementation
-│   ├── main.py / runtime.py / lifecycle.py / liveness.py
-│   ├── runner.py / jobs.py / routing.py / run_events.py
-│   ├── task_model.py / agent_output.py / prompt_build.py
-│   ├── agent_prompts.py          # reviewer/auditor prompt text
-│   ├── workspace.py / pr_links.py / activity.py / live_transcript.py
-│   ├── audit.py / approvals.py / intake.py / reports.py / overview.py
-│   ├── notifications.py / build_info.py / kanban.py
-│   └── web/                      # server.py (HTTP routes)
-├── console/                      # stdlib multi-page console
-│   ├── __init__.py / layout.py / assets.py
-│   ├── pages/                    # kanban, boards, tools, tasks, settings, prompts, logs
-│   └── static/                   # console.css, common.js, pages/*.js, favicon + app icons, built kanban/ bundle
-├── frontend/                     # React + Vite source for the native board
-├── providers/                    # __init__, common, transcripts, streaming, pricing
-│   ├── sqlite.py                 # built-in board backend
-│   ├── claude.py / opencode.py
-│   └── opencode_live.py          # SSE live transcript bridge
-├── report/                       # markdown, questions, page, store
-├── ui_backend/                   # settings, pricing, catalog, tasks, logs
+├── config.example.toml
+├── rust/                        # Rust daemon workspace: belphegord (axum + tokio + SQLite)
+│   ├── src/                     # HTTP/API, board, runner, providers, console, config, bootstrap
+│   └── tests/                   # Rust integration + parity suites
+├── console/static/              # console.css, common.js, pages/*.js, icons, built kanban/ bundle
+├── frontend/                    # React + Vite source for the native board
 ├── skills/belphegor/SKILL.md     # optional board-usage skill (not installed automatically)
-├── scripts/
-│   └── make_icons.py              # regenerate favicon + app icons: uv run --no-project --with pillow python scripts/make_icons.py
+├── scripts/make_icons.py        # dev-only icon generator
 ├── install.sh / run.sh / belphegor.service
-└── tests/                        # offline unit tests
+├── tests/                       # Python oracle test suite (parity reference during removal)
+├── bridge.py, belphegor/, providers/, console/pages/, report/, ui_backend/, tools/  # legacy Python oracle (not serving)
+└── docs/backend-migration/      # migration contract and parity notes
 ```
 
-## Rust runner port (Phase 3)
+## Rust daemon (`belphegord`)
 
-`rust/` is a parallel axum backend (`belphegord`) that now runs the task loop natively:
-`rust/src/runner.rs` (dispatch, interrupt/stop/delete), `jobs.rs`, `runtime.rs`,
-`journal.rs`, `liveness.rs`, `process.rs`, `agent_output.rs`, `prompt_build.rs`,
-`task_model.rs`, `routing.rs`, `workspace_ops.rs`, `questions.rs`,
-`report_store.rs`/`report_summary.rs`, `approvals_format.rs`, `activity.rs`,
-`transcript_stream.rs`, `live_transcript.rs`, plus `providers/{common,claude,opencode,opencode_live}.rs`.
-
-New routes: `POST /api/kanban/interrupt` and `/api/kanban/stop` (steer or stop a live/queued
-turn, 409 when nothing is live), `GET /api/kanban/transcript` (paged transcript),
-`GET /api/kanban/transcript/stream` (SSE snapshot/entry/done frames with a 15s `: ping`),
-and `GET /api/kanban/activity` (run history + agent tree). Board/card responses now carry the
-runner overlay (`active`, `last_run_status`, `runs`) and the write routes enqueue exactly like
-Python: create with the trigger label, comments (piercing), moves into action columns, label
-adds, and the delete busy gate/drain.
+`rust/` builds the single serving binary `belphegord` (axum + tokio + bundled SQLite). It ports the
+board, runner/providers, journal/activity/reports, signed links, audits, bootstrap, console and
+webhook routes; the legacy Python tree remains only as the parity oracle until the removal slice.
+`install.sh` builds it with `cargo build --release --locked` and installs it to
+`~/.local/bin/belphegord`; the systemd unit runs that binary.
 
 ```bash
 cd rust
-cargo test                    # lib + http + runner integration suites
+cargo build --release --locked
+cargo test
 cargo clippy --all-targets -- -D warnings
-python3 ../tools/parity/journal_parity.py --check      # Python journal fixture
-python3 ../tools/parity/transcript_parity.py --check   # live transcript/SSE fixture
+cargo run -- --port 8788      # local run bound to 127.0.0.1
 ```
-
-Known omissions/divergences: audit execution, report pages plus Q&A/access approval routes,
-PR link sync, verification receipts, intake forms, attachment upload, notifications, and the
-git commit/push gates stay in Python. Activity uses a fixed 3600s run timeout, and workspace
-detail in the Rust card payload is still `null`.
 
 ## Testing
 
 ```bash
-python3 -m unittest discover -s tests -q
+cd rust && cargo fmt --check && cargo test
+python3 -m unittest discover -s tests -q    # Python parity oracle (not serving)
 bash -n install.sh run.sh
-python3 -m compileall -q .
 cd frontend && npm ci && npm test && npm run build
 ```
 
@@ -256,8 +227,8 @@ The Python suite is offline-safe: no network or live board service is required. 
 
 ## Adding providers
 
-- **Board:** the bundled SQLite board (`providers/sqlite.py`) is the only backend; a new one would implement `providers/<board>.py` against `BoardProvider` and be wired in `providers/__init__.py`.
-- **Agent:** implement `providers/<agent>.py` against `AgentProvider`, register it in `providers/__init__.py`, set `[runtime] agent_provider`, and restart.
+- **Board:** the bundled SQLite board in `rust/src/db.rs` / `rust/src/boards.rs` is the only backend; the legacy `providers/sqlite.py` is the oracle reference.
+- **Agent:** add the provider in `rust/src/providers/`, register it in `rust/src/providers/mod.rs`, set `[runtime] agent_provider`, rebuild/reinstall, and restart.
 
 ## Troubleshooting
 

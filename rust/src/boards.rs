@@ -5,8 +5,8 @@
 //! (`overview.py:122-178`) and `runtime.request_service_action`
 //! (`runtime.py:123-133`). Both handlers return `(status, ordered JSON body)`
 //! so the integrator only has to parse the request body and wrap the response.
-//! Service actions report the exact message only; this port never triggers a
-//! shutdown or restart.
+//! `handle_service_with_runtime` records the shutdown reason and drain flag;
+//! `handle_service` remains the pure message-only variant.
 
 use std::io::Read;
 use std::path::Path;
@@ -506,7 +506,7 @@ pub fn handle_create_board(
 }
 
 /// `runtime.request_service_action` (`runtime.py:123-133`): exact message for
-/// `restart`/`stop`, `ValueError` text otherwise. No shutdown side effect.
+/// `restart`/`stop`, `ValueError` text otherwise, without runtime side effects.
 pub fn request_service_action(action: &str) -> Result<&'static str, String> {
     match action {
         "restart" => Ok(RESTART_MESSAGE),
@@ -518,29 +518,28 @@ pub fn request_service_action(action: &str) -> Result<&'static str, String> {
     }
 }
 
-/// `POST /api/service` (`server.py:918-926`) over an already-parsed JSON body.
-///
-/// Response: `200 {"ok": true, "message": ...}` or `400 {"error": ...}`.
-/// Python's `data or {}` means only a truthy non-object fails `.get`.
-pub fn handle_service(data: &Value) -> (u16, Value) {
-    let action = match data {
-        value if py_falsy(value) => String::new(),
+/// Parse and normalize the `/api/service` `action`, returning `(400 body)`
+/// early for a truthy non-object JSON body like Python's `data.get`.
+fn service_action(data: &Value) -> Result<String, (u16, Value)> {
+    match data {
+        value if py_falsy(value) => Ok(String::new()),
         Value::Object(map) => match map.get("action") {
-            None => String::new(),
-            Some(value) if py_falsy(value) => String::new(),
-            Some(value) => py_strip(&py_str_value(value)).to_lowercase(),
+            None => Ok(String::new()),
+            Some(value) if py_falsy(value) => Ok(String::new()),
+            Some(value) => Ok(py_strip(&py_str_value(value)).to_lowercase()),
         },
-        other => {
-            return (
-                400,
-                error_body(&format!(
-                    "'{}' object has no attribute 'get'",
-                    py_type_name(other)
-                )),
-            );
-        }
-    };
-    match request_service_action(&action) {
+        other => Err((
+            400,
+            error_body(&format!(
+                "'{}' object has no attribute 'get'",
+                py_type_name(other)
+            )),
+        )),
+    }
+}
+
+fn service_response(result: Result<&'static str, String>) -> (u16, Value) {
+    match result {
         Ok(message) => {
             let mut body = Map::new();
             body.insert("ok".to_string(), Value::Bool(true));
@@ -549,6 +548,27 @@ pub fn handle_service(data: &Value) -> (u16, Value) {
         }
         Err(message) => (400, error_body(&message)),
     }
+}
+
+/// `POST /api/service` (`server.py:918-926`) over an already-parsed JSON body.
+///
+/// Pure message-only variant (kept for callers/tests without a runtime).
+pub fn handle_service(data: &Value) -> (u16, Value) {
+    let action = match service_action(data) {
+        Ok(action) => action,
+        Err(err) => return err,
+    };
+    service_response(request_service_action(&action))
+}
+
+/// `POST /api/service` with a live runtime: performs the graceful drain and
+/// records the restart/stop shutdown reason.
+pub fn handle_service_with_runtime(rt: &crate::runtime::Runtime, data: &Value) -> (u16, Value) {
+    let action = match service_action(data) {
+        Ok(action) => action,
+        Err(err) => return err,
+    };
+    service_response(rt.request_service_action(&action))
 }
 
 #[cfg(test)]
