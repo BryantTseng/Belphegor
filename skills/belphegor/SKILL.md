@@ -118,15 +118,14 @@ The bridge stores the board in a local SQLite database and the HTTP API resolves
   - Database: `~/.local/share/belphegor/board/board.sqlite3` (override `[paths] board_db` / `BELPHEGOR_BOARD_DB`)
   - Attachments: `~/.local/share/belphegor/board/attachments/` (override `[paths] board_attachments` / `BELPHEGOR_BOARD_ATTACHMENTS`)
   - Run journals, transcripts, logs, and reports stay in `~/.local/share/belphegor/` (`runs/`, `logs/`, `reports/`).
-- **Backup & restore:** take a consistent SQLite backup (stdlib Python, no `sqlite3` CLI needed) rather than copying a live file:
+- **Backup & restore:** take a consistent SQLite backup with the `sqlite3` CLI's `.backup` command rather than copying a live file:
   ```bash
   mkdir -p ~/backups/belphegor
-  python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d)' \
-    "$HOME/.local/share/belphegor/board/board.sqlite3" \
-    "$HOME/backups/belphegor/board-$(date +%F).sqlite3"
+  sqlite3 "$HOME/.local/share/belphegor/board/board.sqlite3" \
+    ".backup '$HOME/backups/belphegor/board-$(date +%F).sqlite3'"
   tar -C ~/.local/share/belphegor/board -czf ~/backups/belphegor/attachments-$(date +%F).tar.gz attachments
   ```
-  Restore while the bridge is stopped: copy the `.sqlite3` file back to `board.sqlite3`, extract `attachments/`, then start the bridge.
+  Restore while the daemon is stopped: copy the `.sqlite3` file back to `board.sqlite3`, extract `attachments/`, then start the service.
 
 | Order | List | Role |
 | :---: | :--- | :--- |
@@ -151,17 +150,17 @@ The bridge stores the board in a local SQLite database and the HTTP API resolves
 - **Live Checklists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands, and `Agent`/`Task`/`TodoWrite` calls automatically stream live into a native `Subagents & Tasks` checklist on the card and check off when finished; on `opencode`/`claude`, subagent items appear as `[subagent] <role> · <description>` (role = agent type, e.g. `general` / `explore` / `reviewer`).
 - **Two-Way Card Attachments:** Card attachments are copied into `<task-dir>/.kanban-attachments/` (git-excluded) before each run so agents can inspect images/PDFs/files; agents can emit `ATTACH: <path>` to upload generated images/files directly onto the card.
 - **Host audit logs:** `~/.local/share/belphegor/logs/<conversation-id>.jsonl`
-- **Bridge service commands** (the bridge always runs on this machine):
+- **Service commands** (the Rust daemon `belphegord` always runs on this machine; `install.sh` installs it to `~/.local/bin/belphegord`; the legacy Python tree is only the parity oracle and does not serve):
   ```bash
   lsof -iTCP:8787 -sTCP:LISTEN
   curl -sf http://127.0.0.1:8787/health
   # Linux (systemd):
   systemctl --user status|restart|stop belphegor
   journalctl --user -u belphegor -f
-  # macOS (standalone runner):
-  ~/workspace/belphegor/run.sh
+  # macOS / local dev (builds and runs the Rust daemon):
+  ~/workspace/belphegor/run.sh [--release]
   ```
-- **Editing `bridge.py` or `providers/*.py`** triggers graceful drain + exit `3`, and systemd restarts automatically.
+- **Updating the daemon:** `./install.sh` rebuilds the Rust release binary and reinstalls it; restart the service. The unit restarts on failure and on exit code `3` (if the daemon requests a reload), with `TimeoutStopSec=180` bounding graceful drain.
 - **Access Tools (`[tools.<name>]`):** no tool is built in and none is offered until the user declares it in `~/.config/belphegor/config.toml`, one table per tool:
 
   ```toml

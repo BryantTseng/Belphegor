@@ -40,6 +40,7 @@ pub struct Runtime {
     steer_inbox: Mutex<HashMap<String, Vec<SteerItem>>>,
     shutdown: Arc<AtomicBool>,
     force: Arc<AtomicBool>,
+    shutdown_reason: Mutex<String>,
 }
 
 impl Runtime {
@@ -75,6 +76,7 @@ impl Runtime {
             steer_inbox: Mutex::new(HashMap::new()),
             shutdown,
             force,
+            shutdown_reason: Mutex::new("stop".to_string()),
         })
     }
 
@@ -226,6 +228,8 @@ impl Runtime {
 
     // ---- shutdown --------------------------------------------------------
 
+    pub const EXIT_RELOAD: i32 = 3;
+
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
         self.jobs.shutdown();
@@ -233,6 +237,65 @@ impl Runtime {
 
     pub fn is_shutdown(&self) -> bool {
         self.shutdown.load(Ordering::SeqCst)
+    }
+
+    pub fn shutdown_reason(&self) -> String {
+        self.shutdown_reason
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    pub fn set_shutdown_reason(&self, reason: &str) {
+        *self
+            .shutdown_reason
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = reason.to_string();
+    }
+
+    /// `runtime.request_service_action` plus the graceful-drain flag and
+    /// `status.shutting_down` bit used by `/api/status` and the webhook 503.
+    pub fn request_service_action(&self, action: &str) -> Result<&'static str, String> {
+        match action {
+            "restart" => {
+                self.set_shutdown_reason("reload");
+                self.shutdown();
+                crate::status::set_shutting_down(true);
+                Ok("Restarting Belphegor after active runs finish...")
+            }
+            "stop" => {
+                self.set_shutdown_reason("stop");
+                self.shutdown();
+                crate::status::set_shutting_down(true);
+                Ok("Stopping Belphegor after active runs finish...")
+            }
+            other => Err(format!(
+                "Unsupported service action: {}",
+                crate::db::py_repr_str(other)
+            )),
+        }
+    }
+
+    /// Exit status for `main` after the HTTP server drains: 3 reload, else 0.
+    pub fn exit_code(&self) -> i32 {
+        if self.shutdown_reason() == "reload" {
+            Self::EXIT_RELOAD
+        } else {
+            0
+        }
+    }
+
+    /// Wait up to `timeout` for shutdown (polling keeps the runtime free of a
+    /// second condvar shared with `JobManager`).
+    pub fn wait_for_shutdown(&self, timeout: std::time::Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        while !self.is_shutdown() {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(200)));
+        }
     }
 
     pub fn force(&self) -> bool {

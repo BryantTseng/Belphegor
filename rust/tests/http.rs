@@ -219,6 +219,7 @@ fn base_config(db: &Path) -> Config {
         max_concurrent: 2,
         extra_repos: Vec::new(),
         just_do_it_label: "just-do-it".to_string(),
+        share_cargo_target: true,
     }
 }
 
@@ -538,8 +539,22 @@ fn status_app(dir: &Path) -> (Router, std::path::PathBuf, std::path::PathBuf) {
     (app, config_file, env_file)
 }
 
+static SHUTDOWN_STATUS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct ShutdownFlagReset;
+
+impl Drop for ShutdownFlagReset {
+    fn drop(&mut self) {
+        belphegord::status::set_shutting_down(false);
+    }
+}
+
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn status_route_matches_python_contract() {
+    let _guard = SHUTDOWN_STATUS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let (app, config_file, env_file) = status_app(dir.path());
     let (status, headers, bytes) = send(&app, Method::GET, "/api/status").await;
@@ -6957,7 +6972,12 @@ async fn boards_worktree_creation_initializes_a_repo() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn service_actions_answer_shapes_without_stopping() {
+    let _guard = SHUTDOWN_STATUS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _reset = ShutdownFlagReset;
     let dir = tempfile::tempdir().unwrap();
     let db = seed_db(dir.path());
     let app = app_for(&db);
@@ -6986,9 +7006,12 @@ async fn service_actions_answer_shapes_without_stopping() {
             String::from_utf8(bytes).unwrap(),
             format!("{{\"ok\": true, \"message\": \"{expected}\"}}")
         );
+        assert!(belphegord::status::is_shutting_down());
     }
-    // Nothing asked the process to stop: /health still answers.
+    // A service action only records shutdown state; /health still answers.
     assert_eq!(get_json(&app, "/health").await.0, StatusCode::OK);
+    let (_, status_body) = get_json(&app, "/api/status").await;
+    assert_eq!(status_body["shutting_down"], true);
 
     for (body, error) in [
         (
@@ -7015,6 +7038,125 @@ async fn service_actions_answer_shapes_without_stopping() {
         let (status, headers, body) = send(&app, method.clone(), "/api/service").await;
         assert_bare_404(status, &headers, &body, &format!("{method} /api/service"));
     }
+}
+
+#[tokio::test]
+async fn pr_sync_route_validates_and_reports_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/kanban/pr-sync",
+        r#"{"card_id":"../../etc/passwd"}"#,
+        Some("http://evil.test"),
+        Some("localhost:8787"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_json_headers(&headers);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "cross-origin writes are not allowed");
+
+    for (body, expected) in [
+        (r#"{"card_id":"../../etc/passwd"}"#, "invalid card_id"),
+        ("{}", "card_id is required"),
+        ("[]", "Expected JSON object"),
+        (
+            "{not json",
+            "Invalid JSON body: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+        ),
+    ] {
+        let (status, headers, bytes) =
+            post_json(&app, "/api/kanban/pr-sync", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_json_headers(&headers);
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"], expected, "{body}");
+    }
+
+    for body in [
+        r#"{"card_id":"does-not-exist"}"#,
+        r#"{"task_id":"does-not-exist"}"#,
+        r#"{"card_id":false,"task_id":"does-not-exist"}"#,
+    ] {
+        let (status, headers, bytes) =
+            post_json(&app, "/api/kanban/pr-sync", body, None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_json_headers(&headers);
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"], "card not found", "{body}");
+    }
+
+    for method in [Method::GET, Method::PUT, Method::DELETE, Method::HEAD] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/kanban/pr-sync").await;
+        assert_bare_404(
+            status,
+            &headers,
+            &body,
+            &format!("{method} /api/kanban/pr-sync"),
+        );
+    }
+}
+
+#[tokio::test]
+async fn pr_sync_route_returns_links_and_sync_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let state_reports = dir.path().join("state/reports");
+    std::fs::create_dir_all(&state_reports).unwrap();
+    let card_id = "1797000000000000001";
+    let sidecar = state_reports.join(format!("{card_id}.prs.json"));
+    std::fs::write(
+        &sidecar,
+        serde_json::json!({
+            "links": [{
+                "url": "https://github.com/acme/widget/pull/42",
+                "repo": "acme/widget",
+                "branch": "kanban/x",
+                "state": "open",
+                "source": "gh"
+            }],
+            "last_checked_at": null,
+            "last_error": null
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let app = app_for(&db);
+
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/kanban/pr-sync",
+        &format!(r#"{{"task_id":"{card_id}"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["ok", "card_id", "links", "pr_sync"]);
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["card_id"], card_id);
+    assert_eq!(
+        body["links"][0]["url"],
+        "https://github.com/acme/widget/pull/42"
+    );
+    assert_eq!(
+        keys_in_order(&body["pr_sync"]),
+        ["last_checked_at", "last_error"]
+    );
+    assert!(body["pr_sync"]["last_checked_at"].is_string());
+    assert!(
+        body["pr_sync"]["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("no workspace/branch available")
+    );
+    let saved: Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+    assert_eq!(saved["last_checked_at"], body["pr_sync"]["last_checked_at"]);
 }
 
 #[tokio::test]

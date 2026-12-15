@@ -1,0 +1,111 @@
+{
+  "access_reasons": [
+    {
+      "has_marker": true,
+      "reason": "Push the branch and open the PR.",
+      "reply": "Intro prose that is not the reason.\n\nACCESS_REQUEST: gh\nPush the branch and open the PR.\n\nSTATUS: NEEDS_INPUT"
+    },
+    {
+      "has_marker": true,
+      "reason": "We need gh to push the fix.",
+      "reply": "## TL;DR\nWe need gh to push the fix.\n\nACCESS_REQUEST: gh\n\nSTATUS: NEEDS_INPUT"
+    },
+    {
+      "has_marker": true,
+      "reason": "deploy the stack",
+      "reply": "ACCESS_REQUEST: `gh`, deploy — deploy the stack\n\nSTATUS: NEEDS_INPUT"
+    },
+    {
+      "has_marker": false,
+      "reason": "Intro paragraph.",
+      "reply": "Intro paragraph.\n\n## Details\nMore.\n\nSTATUS: NEEDS_INPUT"
+    },
+    {
+      "has_marker": true,
+      "reason": "First real paragraph.",
+      "reply": "```\nACCESS_REQUEST: gh\n```\n\nFirst real paragraph."
+    },
+    {
+      "has_marker": false,
+      "reason": "TL;DR: Ship it.",
+      "reply": "**TL;DR:** Ship it.\n\nSTATUS: NEEDS_INPUT"
+    }
+  ],
+  "git_gates": {
+    "never_pushed": {
+      "commits_ahead_base": 2,
+      "commits_ahead_blank": null,
+      "commits_ahead_head": 0,
+      "commits_ahead_missing": null,
+      "unpushed_never_pushed": null
+    },
+    "pushed": {
+      "unpushed_after_local_commit": 1
+    }
+  },
+  "tools": {
+    "available_order": [
+      "gh",
+      "locked"
+    ],
+    "config_toml": "[tools.gh]\ndescription = \"GitHub CLI as the user\"\ncheck = \"true\"\nenv = { GH_TOKEN = \"cmd:printf 'tok\\\\n'\", GH_HOST = \"cmd:printf boom >&2; exit 3\" }\nopens_pr = true\n\n[tools.deploy]\ndescription = \"Deploy CLI, one run only\"\ncheck = \"false\"\nenv = { AZURE_CONFIG_DIR = \"{tmpdir}/azure\", HOME_CFG = \"~/bel\" }\none_run = true\n\n[tools.gitlab]\ndescription = \"GitLab CLI\"\ncheck = \"exit 1\"\nopens_pr = true\n\n[tools.locked]\ndescription = \"No check needed\"\nenv = { LITERAL = \"value\" }\n",
+    "credentials_env": {},
+    "credentials_errors": [
+      "`deploy`: disabled on this machine",
+      "`missing`: disabled on this machine"
+    ],
+    "declared_flags": {
+      "deploy": {
+        "available": false,
+        "one_run": true,
+        "opens_pr": false
+      },
+      "gh": {
+        "available": true,
+        "one_run": false,
+        "opens_pr": true
+      },
+      "gitlab": {
+        "available": false,
+        "one_run": false,
+        "opens_pr": true
+      },
+      "locked": {
+        "available": true,
+        "one_run": false,
+        "opens_pr": false
+      }
+    },
+    "declared_order": [
+      "gh",
+      "deploy",
+      "gitlab",
+      "locked"
+    ],
+    "deploy_credentials": {
+      "AZURE_CONFIG_DIR": "/tmp/run/azure",
+      "HOME_CFG": "/home/tester/bel"
+    },
+    "fence_deploy": {
+      "GH_CONFIG_DIR": "/tmp/run",
+      "GH_ENTERPRISE_TOKEN": "",
+      "GH_TOKEN": "",
+      "GITHUB_TOKEN": ""
+    },
+    "fence_gh": {},
+    "fence_none": {
+      "GH_CONFIG_DIR": "/tmp/run",
+      "GH_ENTERPRISE_TOKEN": "",
+      "GH_TOKEN": "",
+      "GITHUB_TOKEN": ""
+    },
+    "fence_other_pr": {
+      "GH_CONFIG_DIR": "/tmp/run",
+      "GH_ENTERPRISE_TOKEN": "",
+      "GH_TOKEN": "",
+      "GITHUB_TOKEN": ""
+    },
+    "gh_error": "`printf boom >&2; exit 3` failed (exit 3): boom",
+    "pr_tool": "gh"
+  }
+}

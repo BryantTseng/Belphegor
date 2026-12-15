@@ -1,16 +1,19 @@
-# belphegord — board API (Rust port)
+# belphegord — Rust daemon
 
-Read endpoints plus the writes ported so far (`POST /api/kanban/cards`,
-`POST /api/kanban/edit`, `POST /api/kanban/delete`, `POST /api/kanban/comments`,
-`POST /api/kanban/move`, `POST /api/kanban/labels`, `POST /api/kanban/links`,
-`POST /api/kanban/audit`, `POST /api/kanban/attachments`), the attachment download
-(`GET /api/kanban/attachment`), the boards overview (`GET /api/boards`), the
-maintenance writes (`POST /api/settings`, `POST /api/boards`, `POST /api/service`,
-`GET`/`POST /api/prompts`, `POST /api/prompts/reset`, `POST /api/prompts/card`,
-`POST /api/tasks/delete`), the prompt preview (`GET /api/prompts/preview`), the
-Phase 4a signed-link/report routes, the webhook catch-all, and `--init-config`.
-**Python is still the default backend**: nothing in `bridge.py`, `install.sh`, the
-systemd unit, or the frontend calls this binary.
+The serving binary for Belphegor. It implements the board read/write routes
+(`POST /api/kanban/cards`, `/edit`, `/delete`, `/comments`, `/move`, `/labels`,
+`/links`, `/audit`, `/pr-sync`, `/attachments`, plus interrupt/stop and the
+transcript/activity routes), the attachment download (`GET /api/kanban/attachment`),
+the boards overview (`GET /api/boards`), the maintenance writes (`POST /api/settings`,
+`POST /api/boards`, `POST /api/service`, `GET`/`POST /api/prompts`,
+`POST /api/prompts/reset`, `POST /api/prompts/card`, `POST /api/tasks/delete`), the
+prompt preview (`GET /api/prompts/preview`), the Phase 4a signed-link/report routes,
+the runner, lifecycle reconcile/recovery loop, real worktree provisioning, the
+webhook catch-all, and `--init-config`. **Deployment switch landed:** `install.sh`
+builds `belphegord` with `cargo build --release --locked` and installs
+`~/.local/bin/belphegord`; the systemd unit runs it and `run.sh` runs the Rust
+daemon. The legacy Python tree remains in-tree only as the parity oracle for the
+removal slice and is not installed or started by those entrypoints.
 
 ## Works now
 - `GET /health` → `{ok, board, agent, version}` (`server.py:503-507`).
@@ -82,8 +85,9 @@ systemd unit, or the frontend calls this binary.
 - `POST /api/service` (`server.py:918-926`, `runtime.py:123-133`):
   `200 {"ok": true, "message": …}` for `restart`/`stop` (`str(... or
   "").strip().lower()`), else `400 {"error": "Unsupported service action: '<x>'"}`.
-  **The answer is only the shape**: this port never sets a shutdown flag, so the
-  process keeps serving (see Known divergence).
+  `restart` sets the runtime shutdown reason to `reload` and exits `3` after active
+  runs drain (systemd restarts it); `stop` uses `stop` and exits `0`. Both set the
+  process `shutting_down` bit (`GET /api/status`, webhook `503`) and reject new work.
 - `POST /api/tasks/delete` (`server.py:927-975`, `ui_backend/tasks.py:1-234`):
   one task dir (`200 {"ok": true, "deleted", "path", "freed_bytes",
   "tasks_overview"}`) or `all is true` (`"deleted"` list + `"failed"` list instead
@@ -295,6 +299,14 @@ systemd unit, or the frontend calls this binary.
   (provider `ValueError` parity with `_kanban_error`), and a genuine board/provider failure to `500`.
   POST-only with a bare `404` for other methods, `403` for a foreign `Origin`, and the same 1 MiB
   body/origin/no-store rules as the other writes.
+- `POST /api/kanban/pr-sync` → `200 {"ok": true, "card_id": "<id>", "links": [...],
+  "pr_sync": {"last_checked_at": ..., "last_error": ...}}` (`server.py:1074-1122`): POST-only,
+  cross-origin `403`, 1 MiB declared-body JSON parsing (`400 Expected JSON object` for non-objects),
+  `card_id` (or truthy fallback `task_id`) validated with `reports.validate_id` (`400 card_id is
+  required` / `invalid card_id`), unknown card `404 {"error": "card not found"}`, then a forced
+  `pr_links::sync_pr_links` over the card's preview workspace/cwd and best-effort `PrRepoCtx`,
+  saving the sidecar under `<state_root>/reports/<card>.prs.json`; unexpected failures answer
+  `500 {"error": "PR sync failed"}`. Tokens/gh stderr stay redacted in the returned metadata.
 - `POST /api/kanban/attachments` → `200 {"ok": true, "attachment": {id, name, is_image,
   size_bytes, url}}` (`server.py:1025-1063`, `kanban.py:1163-1249`, `sqlite.py:1675-1756`): a
   raw-body upload framed by the declared `Content-Length` only (a missing or blank header is `0`,
@@ -397,10 +409,10 @@ systemd unit, or the frontend calls this binary.
   `tests/fixtures/transcript_parity.json`, kills a real process group, and exercises the
   interrupt/stop/delete matrix. `python3 tools/parity/runner_parity.py` runs both fixture
   `--check` scripts plus the runner suite.
-- **Known gaps:** the runner run loop does not yet call PR link sync / merge follow-up
-  normalisation, verification receipt capture/save, runner-side attachment upload, intake flows,
-  one-run access cleanup or the git commit/push gates; those stay Python-side. Activity uses a
-  fixed 3600 s run timeout.
+- **Known gaps:** see *Not implemented / not wired* at the bottom; Phase 5 wired PR link sync,
+  merge-follow-up normalization, verification receipts, runner-side attachment sync/upload,
+  intake, one-run access cleanup, auto-PR access, report payloads and the git commit/push DONE
+  gates. Activity uses a fixed 3600 s run timeout.
 
 ## Phase 4a signed links and reports
 - **Signed pages:** `/access`, `/proceed`, `/setup` use the exact standalone
@@ -433,10 +445,11 @@ systemd unit, or the frontend calls this binary.
   parity: `python3 tools/parity/signed_reports_parity.py` (default build+compare,
   `68/68 cases OK`, includes Python-link-on-Rust, Rust-report-URL-in-Python and crypto
   checks; `--python-only` is `66/66`).
-- **Known limitations:** PR sidecars are read/merged into report detail by the Rust report routes;
-  the new PR-links core and verification modules are not yet wired into the Rust runner run loop
-  (Python remains authoritative there); canonical JSON uses serde number formatting, so exotic
-  non-integral float receipt payloads could differ from Python's float formatting.
+- **Known limitations:** PR sidecars are read/merged into report detail by the Rust report routes
+  and written by the runner / `POST /api/kanban/pr-sync`; verification receipts are captured,
+  injected into the next prompt and saved by the runner. Canonical JSON uses serde number
+  formatting, so exotic non-integral float receipt payloads could differ from Python's float
+  formatting.
 
 ## Phase 4b/5 modules
 
@@ -455,7 +468,7 @@ systemd unit, or the frontend calls this binary.
 ### Webhook catch-all (`webhook.rs`)
 - Ports `server.py:1314-1345`: unmatched POSTs read the declared `Content-Length` body, lowercase
   headers, call the provider `parse_webhook` seam (401 `PermissionError`, 400 other errors), answer
-  `503` while shutting down (set by `main.rs` on SIGTERM/Ctrl-C), and otherwise `200` empty; parsed
+  `503` while shutting down (set by `main.rs` on SIGTERM/Ctrl-C or by `POST /api/service`), and otherwise `200` empty; parsed
   events enqueue the task unless a bot comment is filtered. It also preserves Python's signed-route
   `startswith("/access?")` rule and `POST /board*` redirect. `get_only` registers every GET-only
   JSON/console route so POST reaches the webhook while HEAD/PUT/PATCH/DELETE/OPTIONS stay a bare
@@ -470,7 +483,10 @@ systemd unit, or the frontend calls this binary.
   `workspace_ops.rs` ports `kanban._workspace_for`: worktree/scratch/in-place/multi-repo
   resolution, git dirty/ignored file classification, branch and path selection; it fills the
   `workspace` field of card detail/edit/label/link responses and shares discovery helpers with
-  `preview_support.rs`.
+  `preview_support.rs`. `workspace_ops::ensure_task_workspace` / `prepare_workspace` now provision
+  real single-repo/multi-repo worktrees, in-place checkouts and scratch repos (`OwnedRepoCtx`
+  keeps source repo paths; preview derivation stays read-only), used by both runner runs and
+  audits.
 - Tests/parity: `cargo test --test overview` and `python3 tools/parity/boards_parity.py` (live
   Python/Rust diff over a seeded DB, repos and task directories).
 
@@ -481,7 +497,8 @@ systemd unit, or the frontend calls this binary.
   `0600` save/load/clear persistence.
 - Tests/parity: `cargo test --test verification` replays `tests/fixtures/verification_parity.json`;
   `python3 tools/parity/verification_parity.py` re-captures the fixture and runs the Rust test.
-  Runner-loop receipt generation/saving is still not wired (see gaps above).
+  The runner loads/injects the short receipt block before the reply recap, captures and saves a
+  receipt on trustworthy `STATUS: DONE` (`runner_completion` integration test).
 
 ### PR links core (`pr_links.rs`)
 - Ports `belphegor/pr_links.py`: PR URL parsing/normalization/find/repo, canonical comment URL,
@@ -492,8 +509,8 @@ systemd unit, or the frontend calls this binary.
   `tasks_root`, `env`, `now`) are explicit so the runner/reconcile wiring can pass a config snapshot.
 - Tests/parity: `cargo test --test pr_links`; `python3 tools/parity/pr_links_parity.py` checks the
   deterministic fixture (all fixture links carry explicit `first_seen_at` timestamps so reruns do
-  not drift). Runner PR sync/follow-up integration and the Python `/api/kanban/pr-sync` route are
-  not wired in Rust yet.
+  not drift). Wired into the runner (sync, report payload, canonical `Merge PR #N` follow-up),
+  lifecycle reconciliation (`sync_late_pr_links`) and `POST /api/kanban/pr-sync`.
 
 ### Bootstrap (`bootstrap.rs`)
 - Ports `config_bootstrap.py`: `ensure_config`/`init` create or repair `config.toml` from
@@ -502,9 +519,59 @@ systemd unit, or the frontend calls this binary.
   installs. `belphegord --init-config` runs `bootstrap::init()`, prints `Config ready: …` /
   `Console: …`, and exits `0` on success or `1` on error; `--help` lists the flag.
 - Tests/parity: `cargo test --test bootstrap`; `python3 tools/parity/bootstrap_parity.py` compares
-  clean subprocess runs (files, modes, env, `init` stdout, failure cases) with Python.
+  clean subprocess runs (files, modes, env, `init` stdout, failure cases) with Python. A binary
+  installed outside the checkout falls back to the embedded `config.example.toml` template when
+  the build-tree template is missing.
 
-## Shadow mode (Python serves, Rust shadows)
+## Phase 5 runner completion, lifecycle and deployment
+
+### Runner completion (`runner.rs`, `git_gates.rs`, `tools.rs`, `approvals_format.rs`, `agent_output.rs`, `board_ops.rs`)
+- Loads/injects the short verification receipt block before the reply recap, captures/saves a
+  signed receipt on a trustworthy `STATUS: DONE`, and gates repo-card completion via
+  `git_gates::commits_ahead` / `unpushed_commits` (never-pushed/dirty branches stay in Need Action;
+  protected live branches are never renamed; plan-only runs reject tracked changes).
+- Collects/saves/reports PR links in the canonical report payload, normalizes merge follow-ups to
+  `Merge PR #N`, adds auto-PR access requests (per-tool `opens_pr`), resolves declarative tool
+  credentials/`gh` fence env, performs one-run `access:*` cleanup, syncs inbound/outbound card
+  attachments, emits notifications and writes the complete report payload
+  (`followups`/`pr_links`/`pr_sync`/`attachments`/access fields).
+- Intake hook in `handle_rt`: sessionless new cards requiring target/config prompt get the
+  `### ⚙️ Configure this run` comment, move to Need Action and notify; repo keyword replies attach
+  `repo:<name>` and continue to the normal turn.
+- Tests/parity: `cargo test --test runner_completion` replays `tests/fixtures/runner_completion.json`
+  (access reasons, tool credentials/flags/fence env, git gate counts, attachment boundary, fake
+  provider end-to-end run); `python3 tools/parity/runner_completion_parity.py`.
+
+### Lifecycle, intake and worktrees (`lifecycle.rs`, `intake.rs`, `runtime.rs`, `workspace_ops.rs`)
+- `lifecycle.rs` ports `ensure_setup` (7-column convergence, labels seeded, retired labels purged,
+  legacy list migration), `list_triggered_tasks`, `recover_interrupted` (placeholder repair,
+  queued-card return, orphan journal closure, audit intent restore), `needs_work`,
+  `reconcile_once`/`reconcile_loop`, `force_stop`, and `sync_late_pr_links`. `main.rs` spawns the
+  reconcile loop on startup; `runtime.rs` tracks shutdown reason/drain flag, exit code (3 reload,
+  0 stop) and service actions.
+- `intake.rs` ports visibility/intake checks, prompt text/link generation and repo keyword reply
+  handling. `workspace_ops.rs` provisions real worktrees via `OwnedRepoCtx` while keeping
+  read-only preview derivation for `/api/prompts/preview` and `/api/kanban/pr-sync`.
+- Shutdown handling in `main.rs` drains active runs on SIGINT/SIGTERM or service action, logs the
+  active jobs, and a second signal forces `lifecycle::force_stop` (SIGKILL + interrupt markers);
+  exits with the runtime exit code.
+- Tests/parity: `cargo test --test lifecycle --test intake --test worktree` replay
+  `tests/fixtures/lifecycle_parity.json`; `python3 tools/parity/lifecycle_parity.py --check`.
+
+### Deployment switch
+- `install.sh` requires `cargo` (not Python/`uv`), builds `cargo build --release --locked`,
+  installs `~/.local/bin/belphegord` (`0755`), links `~/workspace/belphegor`, runs
+  `belphegord --init-config`, and installs/enables the user service; `belphegor.service` runs
+  `belphegord` with `Restart=on-failure` / `RestartForceExitStatus=3` and
+  `TimeoutStopSec=180`; `run.sh [--release]` runs the Rust daemon (debug `cargo run` or installed
+  release binary): exit `0` stops, exit `3` restarts immediately, and any other non-zero exit
+  restarts after 5 s. `install.sh` stages the binary atomically beside `~/.local/bin/belphegord`
+  and skips service enable with a message when `systemctl` is absent. `skills/belphegor/SKILL.md`, `README.md`,
+  `AGENTS.md` and `docs/backend-migration/phase-0-parity-spec.md` were updated for the default
+  switch. `tests/test_install_sh.py` covers the installer; the Python suite remains the parity
+  oracle (still green).
+
+## Shadow mode (legacy Python oracle, Rust shadows)
 With `BELPHEGOR_BACKEND=rust` the Python bridge keeps serving every response and,
 for JSON `GET` read routes (`/health` and `/api/*` except
 `/api/kanban/transcript/stream` and `/api/kanban/attachment`), sends the same request
@@ -517,7 +584,7 @@ metadata, ids) and never alters the Python response.
 ## Run
 ```bash
 cargo run -p belphegord -- --port 8788   # bind defaults to 127.0.0.1
-cargo test                               # 343 unit + 116 HTTP + 55 integration tests
+cargo test                               # 345 unit + 118 HTTP + 76 other integration tests (incl. new Phase 5 suites)
 ```
 Point at a board with `BELPHEGOR_BOARD_DB` or `[paths] board_db` in `$BELPHEGOR_CONFIG_FILE` (TOML wins over env, `config.py:237-242`); `[runtime] bind`/`port` set the flag defaults.
 
@@ -559,24 +626,31 @@ git index changes. Set `BELPHEGOR_VERSION_BUILD=off` (or `0`/`false`/`no`) at bu
 bare base; set it at runtime to serve the bare base even from a metadata-bearing binary.
 
 ## Not implemented / not wired
-Python remains the default backend, and these remain Python-only or unwired in Rust:
-runner report generation/saving, PR link sync / `POST /api/kanban/pr-sync` and merge-follow-up
-normalisation, verification receipt capture/save in the run loop, runner-side attachment upload
-handling, intake flows, one-run access cleanup, and the runner git commit/push gates. The audit and
-notifications modules, overview/workspace, verification, PR-links core, bootstrap and webhook
-parser seam are ported as separate modules/tests above, but only the audit/request path, overview
-endpoints, card workspace field, webhook catch-all and `--init-config` are wired here; `POST
-/api/service` still only returns the response shape (it does not trigger shutdown/drain). Card and
-comment `body_html` uses the full `markdown.rs` port. Read routes open `SQLITE_OPEN_READ_ONLY`;
-the card/edit/delete/comment/move/label/link/attachment/audit write routes and card workspace
-inspection open or read the board as needed.
+The Rust daemon is the deployed backend (`install.sh`, systemd unit, `run.sh`); the legacy Python
+tree is the parity oracle for the removal slice. Remaining honest gaps in the Rust port:
+- Pricing is cache-only on `GET /api/models` / `/api/status` (no live OpenRouter fetch/cache write
+  even when a pricing URL is configured), and a cold `opencode models` binary failure does not
+  start Python's background catalog retry.
+- External webhook provider parsers are not ported (only the built-in polling-only provider and
+  the `set_webhook_parser` seam).
+- There is no source-file mtime watcher auto-reload in `belphegord`; `POST /api/service`
+  (`restart`) exits `3`, which systemd (`Restart=on-failure`) and `run.sh` restart (the latter
+  immediately for `3`, after 5 s for any other non-zero; `0` stops). `bump_version.py` remains a
+  dev helper; rebuild/reinstall after version changes.
+- **Skills-used footer (intentional known gap):** `agent_output::skills_footer` is ported, but
+  provider `extract_skills_used` in `rust/src/providers/{claude,opencode}.rs` is still a
+  `Vec::new()` stub; transcript skill-tool extraction is not ported, so Rust reports omit the
+  `*Skills used: ...*` footer that Python appends. `belphegor/` remains the oracle.
+- Audit, runner completion, lifecycle/intake/worktrees, PR sync, verification, bootstrap,
+  overview/workspace and webhook seam are ported and wired as described above; Python remains the
+  reference for parity tests only. Card/comment `body_html` uses the full `markdown.rs` port. Read
+  routes open `SQLITE_OPEN_READ_ONLY`; write routes and workspace inspection open/read the board as
+  needed.
 
 ## Known divergence (parity gaps to close before shadow mode)
-- **Audit workspace provisioning (known gap):** `audit::maybe_audit` uses
-  `workspace_ops::prepare_workspace`, which only derives the workspace path and creates the
-  directory. Python's `ensure_task_workspace` also provisions real git worktrees for repo cards.
-  Until the runner workspace provisioning is ported, audits on repo cards run against the derived
-  directory instead of a provisioned worktree (marked with a `shortcut:` comment in `audit.rs`).
+- **Audit workspace provisioning (now implemented):** `workspace_ops::prepare_workspace` provisions
+  real git worktrees/repos via `ensure_task_workspace`, so runner runs and audits on repo cards use
+  provisioned worktrees like Python (falling back to the preview path with a warning on error).
 - **`active` on snapshot cards (now implemented):** Python stamps live run state (`run`/`plan`/`audit`/`queued`)
   in `kanban._apply_active` (`kanban.py:134-160`); the Rust board/card routes read the shared runner
   state and stamp `active`, `last_run_status`, `runs` and the `workspace_ops` detail.
@@ -586,8 +660,9 @@ inspection open or read the board as needed.
   for the built-in polling-only provider) while HEAD/PUT/PATCH/DELETE/OPTIONS stay a bare `404`;
   signed routes require a query string for GET/POST and otherwise fall through/404; `POST /board*`
   redirects to `/kanban`. The write routes (`cards`, `edit`, `delete`, `comments`, `move`, `labels`,
-  `links`, `audit`, `attachments`, board create, `service`, task delete, signed-link/report POSTs)
-  are method-gated by hand (`POST` only, bare `404` otherwise). The remaining method gap is
+  `links`, `audit`, `pr-sync`, `attachments`, board create, `service`, task delete,
+  signed-link/report POSTs) are method-gated by hand (`POST` only, bare `404` otherwise). The
+  remaining method gap is
   Python's `401`/`400` for non-builtin webhook parsers, which can be installed through the seam
   but no external provider parser is ported.
 - **Malformed JSON wording:** `python_json_error` (`api.rs`) translates serde's
@@ -654,22 +729,19 @@ inspection open or read the board as needed.
 - **Attachment side effects:** Python's `kanban.upload_attachment` (`kanban.py:1245`) also drops
   the snapshot cache, which lives in the Python reader (Phase 3), so nothing is invalidated here;
   an upload starts no run in either backend.
-- **Service actions answer only the shape:** `runtime.request_service_action` (`runtime.py:123-133`)
-  sets the shutdown flag and reason, so Python actually drains and exits (reload/stop). The Rust
-  port returns the identical `{ok, message}` and never triggers service restart/stop; the OS
-  shutdown signal does set `shutting_down` (and the webhook catch-all then answers `503`), so
-  `POST /api/service` remains informational here.
+- **Service actions (now wired):** `runtime.request_service_action` (`runtime.py:123-133`)
+  sets the runtime shutdown flag/reason and the process `shutting_down` bit; `main.rs` waits for
+  active runs to drain and exits `3` for `reload` / `0` for `stop` (matching Python). Second
+  SIGINT/SIGTERM forces active processes down via `lifecycle::force_stop`. The only remaining gap
+  is Python's source-change auto-reload watcher.
 - **Settings write cache invalidation:** Python's write also updates `runtime.ENV` and drops the
   pricing/catalog caches the Settings page reads (`ui_backend`/`pricing` refreshes are Phase 3).
   This port merges the values into its env map and rebuilds the settings snapshot, so both GET
   routes reflect the write, but it caches no pricing state to invalidate. The config file itself is
   byte-identical to Python's (same renderer), modes included.
-- **Active-run state:** `runtime.active_jobs()` (task id -> `run`/`plan`/`audit`) is owned by the
-  Python runner. `AppState.active_jobs` exists and is threaded through `POST /api/tasks/delete`,
-  but the binary starts with it empty and never mutates it until the runner slice lands, so its two
-  `409` refusals are unreachable there (the HTTP contract tests seed the map and pin the exact
-  messages). `delete_card_busy` is still always `None` and `/api/status` keeps `active_jobs: {}`
-  for the same reason.
+- **Active-run state:** `runtime.active_jobs()` (task id -> `run`/`plan`/`audit`) is shared
+  between the Rust runner/job manager, `POST /api/tasks/delete`, delete busy gates and
+  `/api/status`, so live runs are visible and the `409` refusals are reachable.
 - **Board create side effects:** Python clears its `_BOARDS_CACHE` after a successful create and the
   tasks cache after a task delete (`overview.py`). Those caches live in the Python reader, and this
   port walks/re-reads per request, so there is nothing to invalidate; the rows and directories are

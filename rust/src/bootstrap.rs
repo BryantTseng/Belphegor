@@ -19,6 +19,10 @@ use crate::settings_write;
 
 pub const DEFAULT_PUBLIC_URL: &str = "http://localhost:8787";
 
+/// Embedded `config.example.toml` used when the build-tree template is absent
+/// (e.g. a binary installed outside the checkout).
+const EMBEDDED_TEMPLATE: &str = include_str!("../../config.example.toml");
+
 /// Result of [`ensure_config`] / [`init`].
 #[derive(Debug, Clone)]
 pub struct BootstrapOutcome {
@@ -93,6 +97,7 @@ pub fn ensure_config_with(
         Some(path) => path.to_path_buf(),
         None => settings::env_path(env),
     };
+    let embedded_fallback = template_path.is_none();
     let template = match template_path {
         Some(path) => path.to_path_buf(),
         None => default_template_path(),
@@ -127,11 +132,7 @@ pub fn ensure_config_with(
             // Best effort like Python's try/except OSError.
             let _ = set_mode(parent, 0o700);
         }
-        let text = if template.is_file() {
-            fs::read_to_string(&template).map_err(|err| err.to_string())?
-        } else {
-            settings_write::render_empty_config()
-        };
+        let text = template_contents(&template, embedded_fallback)?;
         write_private(&config_path, &text)?;
         tracing::info!(path = %config_path.display(), "created config");
         created_config = true;
@@ -151,6 +152,16 @@ pub fn ensure_config_with(
         used_legacy_env: false,
         created_config,
     })
+}
+
+fn template_contents(template: &Path, allow_embedded: bool) -> Result<String, String> {
+    if template.is_file() {
+        fs::read_to_string(template).map_err(|err| err.to_string())
+    } else if allow_embedded {
+        Ok(EMBEDDED_TEMPLATE.to_string())
+    } else {
+        Ok(settings_write::render_empty_config())
+    }
 }
 
 /// `config_bootstrap.main(["init"])`: ensure the config and print the two
@@ -467,4 +478,22 @@ fn flatten_config(data: &toml::Table) -> Result<HashMap<String, String>, String>
         }
     }
     Ok(flat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_default_template_uses_embedded_example() {
+        let missing = Path::new("/nonexistent/belphegor/config.example.toml");
+        let text = template_contents(missing, true).unwrap();
+        assert_eq!(text, EMBEDDED_TEMPLATE);
+        assert!(text.starts_with("# Belphegor configuration (the only file you edit)."));
+        assert!(text.contains("[secrets]"));
+
+        // Explicit template paths keep the parity empty-config fallback.
+        let explicit = template_contents(missing, false).unwrap();
+        assert_eq!(explicit, settings_write::render_empty_config());
+    }
 }

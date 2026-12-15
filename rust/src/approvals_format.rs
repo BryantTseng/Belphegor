@@ -6,7 +6,8 @@
 //! the approval base URL and `WEBHOOK_SECRET` from the process environment at
 //! call time, matching the runner's other signed links.
 
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use crate::report_store::{constant_time_eq, form_urlencode, hmac_sha256_hex};
 
@@ -14,22 +15,38 @@ pub const ACCESS_REQUEST_HEAD: &str = "🔐 Access requested:";
 
 // ---------- environment ----------
 
-/// `runtime.ENV["BELPHEGOR_PUBLIC_URL"]` (with the runner's approval override).
-fn approval_base() -> String {
+/// Approval base URL from env, falling back to the configured public URL and
+/// then `http://localhost:<port>` (`approvals.py:234-236`).
+pub fn approval_base_for_env(env: &HashMap<String, String>, config_public_url: &str) -> String {
     for key in ["BELPHEGOR_APPROVAL_BASE", "BELPHEGOR_PUBLIC_URL"] {
-        if let Ok(value) = std::env::var(key) {
+        if let Some(value) = env.get(key) {
             let value = value.trim();
             if !value.is_empty() {
                 return value.to_string();
             }
         }
     }
-    let port = std::env::var("BELPHEGOR_PORT")
-        .ok()
+    let public_url = config_public_url.trim();
+    if !public_url.is_empty() {
+        return public_url.to_string();
+    }
+    let port = env
+        .get("BELPHEGOR_PORT")
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "8787".to_string());
     format!("http://localhost:{port}")
+}
+
+/// `runtime.SECRET` (`WEBHOOK_SECRET`, empty when unset).
+pub fn webhook_secret_for(env: &HashMap<String, String>) -> String {
+    env.get("WEBHOOK_SECRET").cloned().unwrap_or_default()
+}
+
+/// `runtime.ENV["BELPHEGOR_PUBLIC_URL"]` (with the runner's approval override).
+fn approval_base() -> String {
+    let env: HashMap<String, String> = std::env::vars().collect();
+    approval_base_for_env(&env, "")
 }
 
 fn webhook_secret() -> String {
@@ -38,9 +55,13 @@ fn webhook_secret() -> String {
 
 /// Kinds declared in `[tools.<name>]` and available on this machine.
 fn available_access_kinds() -> Vec<String> {
-    crate::tools::list_tools_sync(&config_file_path())
+    available_access_kinds_for(&config_file_path())
+}
+
+/// Available declared access kinds for an explicit config file.
+pub fn available_access_kinds_for(config_file: &Path) -> Vec<String> {
+    crate::tools::available_tool_specs(config_file)
         .into_iter()
-        .filter(|tool| tool.state == "enabled")
         .map(|tool| tool.kind)
         .collect()
 }
@@ -64,6 +85,11 @@ fn config_file_path() -> PathBuf {
 /// Parse the remainder of an `ACCESS_REQUEST:` line into items/errors.
 pub fn parse_access_items(raw: &str) -> (Vec<String>, Vec<String>) {
     parse_access_items_known(raw, &available_access_kinds())
+}
+
+/// Like [`parse_access_items`] using an explicit config file (runtime env).
+pub fn parse_access_items_for_config(raw: &str, config_file: &Path) -> (Vec<String>, Vec<String>) {
+    parse_access_items_known(raw, &available_access_kinds_for(config_file))
 }
 
 pub fn parse_access_items_known(raw: &str, known: &[String]) -> (Vec<String>, Vec<String>) {
@@ -312,6 +338,25 @@ pub fn access_request_block(
     )
 }
 
+/// Canonical ACCESS_REQUEST block signed from the runtime env/config snapshot.
+pub fn access_request_block_for_env(
+    env: &HashMap<String, String>,
+    config_public_url: &str,
+    task_id: &str,
+    request_comment_id: &str,
+    items: &[String],
+    reason: Option<&str>,
+) -> String {
+    access_request_block_with(
+        &approval_base_for_env(env, config_public_url),
+        &webhook_secret_for(env),
+        task_id,
+        request_comment_id,
+        items,
+        reason.unwrap_or(""),
+    )
+}
+
 fn access_request_block_with(
     base: &str,
     secret: &str,
@@ -419,6 +464,21 @@ pub fn proceed_block(task_id: &str, plan_comment_id: &str) -> String {
     )
 }
 
+/// Plan-approval block signed from the runtime env/config snapshot.
+pub fn proceed_block_for_env(
+    env: &HashMap<String, String>,
+    config_public_url: &str,
+    task_id: &str,
+    plan_comment_id: &str,
+) -> String {
+    proceed_block_with(
+        &approval_base_for_env(env, config_public_url),
+        &webhook_secret_for(env),
+        task_id,
+        plan_comment_id,
+    )
+}
+
 // ---------- automatic pre-PR request ----------
 
 /// Gates for the bridge's automatic pre-PR access request.
@@ -483,6 +543,79 @@ pub fn has_prior_access_request(bot_bodies: &[&str], item: &str, known: &[String
         }
     }
     false
+}
+
+// ---------- granted credentials / gh fence ----------
+
+/// `approvals.pr_access_tool(env)`: first declared+available tool with `opens_pr`.
+pub fn pr_access_tool(config_file: &Path) -> Option<String> {
+    crate::tools::available_tool_specs(config_file)
+        .into_iter()
+        .find(|tool| tool.opens_pr)
+        .map(|tool| tool.kind)
+}
+
+/// `approvals.credentials_for` (`approvals.py:518-532`): turn granted access
+/// items into env vars using the declared tools. Returns `(env, errors)`.
+pub fn credentials_for(
+    granted: &[String],
+    tmpdir: &Path,
+    config_file: &Path,
+) -> (HashMap<String, String>, Vec<String>) {
+    let tools = crate::tools::available_tool_specs(config_file);
+    let mut env: HashMap<String, String> = HashMap::new();
+    let mut errors: Vec<String> = Vec::new();
+    for item in granted {
+        let normalized = item.trim().trim_matches('`').to_lowercase();
+        let kind = normalized.split(':').next().unwrap_or("");
+        let Some(tool) = tools.iter().find(|tool| tool.kind == kind) else {
+            errors.push(format!("`{item}`: disabled on this machine"));
+            continue;
+        };
+        match tool.credentials(tmpdir) {
+            Ok(values) => {
+                for (key, value) in values {
+                    env.insert(key, value);
+                }
+            }
+            Err(err) => {
+                let message = format!("`{item}`: {}", err.trim());
+                errors.push(message.trim().chars().take(300).collect());
+            }
+        }
+    }
+    (env, errors)
+}
+
+/// `approvals.gh_fence_env` (`approvals.py:535-556`): blank `gh` credentials
+/// unless a `gh`/`opens_pr` tool was granted.
+pub fn gh_fence_env(
+    granted: &[String],
+    tmpdir: &Path,
+    config_file: &Path,
+) -> HashMap<String, String> {
+    let mut pr_kinds: HashSet<String> = ["gh".to_string()].into_iter().collect();
+    for tool in crate::tools::available_tool_specs(config_file) {
+        if tool.opens_pr {
+            pr_kinds.insert(tool.kind);
+        }
+    }
+    for item in granted {
+        let normalized = item.trim().trim_matches('`').to_lowercase();
+        let kind = normalized.split(':').next().unwrap_or("");
+        if pr_kinds.contains(kind) {
+            return HashMap::new();
+        }
+    }
+    HashMap::from([
+        (
+            "GH_CONFIG_DIR".to_string(),
+            tmpdir.to_string_lossy().to_string(),
+        ),
+        ("GH_TOKEN".to_string(), String::new()),
+        ("GITHUB_TOKEN".to_string(), String::new()),
+        ("GH_ENTERPRISE_TOKEN".to_string(), String::new()),
+    ])
 }
 
 #[cfg(test)]

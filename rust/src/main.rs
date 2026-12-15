@@ -1,9 +1,8 @@
 //! `belphegord` — Rust board API server.
 //!
 //! Serves the ported `/api/*`, `/kanban` console, signed-link/report routes and
-//! webhook catch-all from the existing SQLite board file. Python remains the
-//! default backend (not wired to this binary); `--init-config` bootstraps a
-//! config without Python.
+//! webhook catch-all from the existing SQLite board file. `--init-config`
+//! bootstraps a config without Python.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +32,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let active_jobs = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let runner = belphegord::runner::Runner::new(cfg.clone(), env.clone(), active_jobs.clone());
     runner.finish_orphan_runs();
+    let runtime = Arc::clone(runner.runtime());
+    let reconcile_runtime = Arc::clone(&runtime);
+    std::thread::spawn(move || belphegord::lifecycle::reconcile_loop(&reconcile_runtime));
 
     let state = AppState {
         config: Arc::new(cfg.clone()),
@@ -55,8 +57,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     axum::serve(listener, api::router(state))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown_signal(Arc::clone(&runtime)))
         .await?;
+    if runtime.force() {
+        belphegord::lifecycle::force_stop(&runtime);
+    }
+    let code = runtime.exit_code();
+    if code != 0 {
+        std::process::exit(code);
+    }
     Ok(())
 }
 
@@ -91,32 +100,76 @@ fn apply_cli_overrides(cfg: &mut Config) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        if let Err(err) = tokio::signal::ctrl_c().await {
-            tracing::warn!(%err, "failed to listen for ctrl-c");
-        }
-    };
+async fn shutdown_signal(rt: Arc<belphegord::runtime::Runtime>) {
+    let mut shutdown_started = false;
 
     #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(err) => tracing::warn!(%err, "failed to listen for SIGTERM"),
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .map_err(|err| tracing::warn!(%err, "failed to listen for SIGINT"))
+        .ok();
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|err| tracing::warn!(%err, "failed to listen for SIGTERM"))
+        .ok();
+
+    loop {
+        if !shutdown_started && rt.is_shutdown() {
+            shutdown_started = true;
+            belphegord::status::set_shutting_down(true);
+            log_shutdown(&rt);
         }
-    };
+        if shutdown_started && (rt.force() || rt.active_kinds().is_empty()) {
+            break;
+        }
 
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
+        #[cfg(unix)]
+        let signal = tokio::select! {
+            _ = wait_signal(&mut interrupt) => Some("interrupt"),
+            _ = wait_signal(&mut terminate) => Some("terminate"),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => None,
+        };
+        #[cfg(not(unix))]
+        let signal = tokio::select! {
+            _ = tokio::signal::ctrl_c() => Some("interrupt"),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => None,
+        };
 
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
+        if let Some(name) = signal {
+            if !shutdown_started {
+                shutdown_started = true;
+                rt.shutdown();
+                belphegord::status::set_shutting_down(true);
+                tracing::info!(signal = name, "shutting down");
+                log_shutdown(&rt);
+            } else {
+                tracing::warn!(signal = name, "second signal: stopping active runs now");
+                rt.set_force(true);
+            }
+        }
     }
-    belphegord::status::set_shutting_down(true);
-    tracing::info!("shutting down");
+}
+
+#[cfg(unix)]
+async fn wait_signal(signal: &mut Option<tokio::signal::unix::Signal>) {
+    match signal {
+        Some(signal) => {
+            let _ = signal.recv().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+fn log_shutdown(rt: &belphegord::runtime::Runtime) {
+    let active = rt.active_kinds();
+    if active.is_empty() {
+        tracing::info!(reason = %rt.shutdown_reason(), "shutting down");
+    } else {
+        tracing::info!(
+            reason = %rt.shutdown_reason(),
+            jobs = %belphegord::lifecycle::describe_jobs(&active),
+            "shutting down after active runs finish; signal again to stop them now"
+        );
+    }
 }
 
 /// Identity of the committed board bundle, mirroring `belphegor/build_info.py`:

@@ -715,6 +715,299 @@ impl Board {
         let conn = db::open(&self.db_path).map_err(|err| err.to_string())?;
         labels_for_card(&conn, card_id).map_err(|err| err.to_string())
     }
+
+    /// `BuiltinBoard.upload_attachment` for an `ATTACH:` file: store the bytes
+    /// via `db::upload_attachment`, then read back the resolved MIME type.
+    pub fn upload_attachment_file(
+        &self,
+        card_id: &str,
+        attachments_dir: &std::path::Path,
+        file_path: &std::path::Path,
+        name: Option<&str>,
+        max_bytes: i64,
+    ) -> Result<Option<(crate::api::Attachment, String)>, String> {
+        if !file_path.is_file() {
+            return Ok(None);
+        }
+        let data = std::fs::read(file_path).map_err(|err| err.to_string())?;
+        if data.len() as i64 > max_bytes {
+            tracing::warn!(card = card_id, path = %file_path.display(), "attachment exceeds size limit");
+            return Ok(None);
+        }
+        let raw_name = name.unwrap_or("").replace('\\', "/");
+        let base = raw_name.rsplit('/').next().unwrap_or("").trim().to_string();
+        let chosen = if base.is_empty() {
+            file_path
+                .file_name()
+                .map(|part| part.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else {
+            base
+        };
+        let conn = db::open_rw(&self.db_path).map_err(|err| err.to_string())?;
+        // `header_mime` is only used to suffix an extensionless name; the
+        // provider resolves the stored MIME from the name/bytes (`db::upload_attachment`).
+        let attachment = db::upload_attachment(&conn, card_id, &chosen, &data, "", attachments_dir)
+            .map_err(|err| match err {
+                db::DbError::Value(message) | db::DbError::Key(message) => message,
+                db::DbError::Db(err) => err.to_string(),
+                db::DbError::Io(err) => err.to_string(),
+            })?;
+        db::secure_db_files(&self.db_path);
+        let mime: String = conn
+            .query_row(
+                "SELECT mime_type FROM attachments WHERE id = ?1",
+                [&attachment.id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+            .unwrap_or_default();
+        Ok(Some((attachment, mime)))
+    }
+
+    /// `BuiltinBoard.sync_attachments_in` (`sqlite.py:1821-1950`): copy card
+    /// files into `<dest>` and return the prompt-list entries.
+    pub fn sync_attachments_in(
+        &self,
+        card_id: &str,
+        dest_dir: &std::path::Path,
+        attachments_dir: &std::path::Path,
+        max_bytes: i64,
+    ) -> Result<Vec<crate::agent_output::InboundAttachment>, String> {
+        use crate::agent_output::InboundAttachment;
+        use std::os::unix::fs::PermissionsExt;
+        let conn = db::open(&self.db_path).map_err(|err| err.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, kind, url, mime_type, size_bytes, storage_path \
+                 FROM attachments WHERE card_id = ?1 ORDER BY created_at, id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows: Vec<(String, String, String, String, String, i64, String)> = stmt
+            .query_map([card_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    row.get::<_, i64>(5).unwrap_or(0),
+                    row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                ))
+            })
+            .map_err(|err| err.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())?;
+        drop(stmt);
+        let mut results = Vec::new();
+        for (id, raw_name, raw_kind, url, stored_mime, mut size_bytes, storage_path) in rows {
+            let name = {
+                let stripped = db::py_strip(&raw_name);
+                if stripped.is_empty() {
+                    "attachment".to_string()
+                } else {
+                    stripped.to_string()
+                }
+            };
+            let kind = raw_kind.trim().to_lowercase();
+            if kind == "link" {
+                results.push(InboundAttachment {
+                    id,
+                    name,
+                    kind: "link".to_string(),
+                    url,
+                    mime_type: String::new(),
+                    size_bytes: 0,
+                    is_image: false,
+                    local_path: None,
+                });
+                continue;
+            }
+            if kind != "file" {
+                continue;
+            }
+            let storage = std::path::PathBuf::from(&storage_path);
+            let source = if storage.is_absolute() {
+                storage
+            } else {
+                attachments_dir.join(storage)
+            };
+            let mut head = Vec::new();
+            if stored_mime.trim().is_empty()
+                || stored_mime
+                    .trim()
+                    .to_lowercase()
+                    .split(';')
+                    .next()
+                    .map(|base| base == "application/octet-stream")
+                    .unwrap_or(false)
+                    && source.is_file()
+            {
+                head = std::fs::read(&source)
+                    .map(|data| data[..data.len().min(32)].to_vec())
+                    .unwrap_or_default();
+            }
+            let mime_type = resolve_inbound_mime(&stored_mime, &name, &head, &source);
+            let is_image = matches!(
+                mime_type
+                    .to_lowercase()
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim(),
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif"
+            );
+            let mut local_path = None;
+            if size_bytes <= max_bytes && source.is_file() {
+                let (stem, ext) = split_name(&name);
+                let ext_final = ext;
+                let filename = format!(
+                    "{}-{}{}",
+                    id.chars()
+                        .rev()
+                        .take(6)
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect::<String>(),
+                    safe_inbound_name(&stem),
+                    ext_final
+                );
+                let _ = std::fs::create_dir_all(dest_dir);
+                let _ = std::fs::set_permissions(dest_dir, std::fs::Permissions::from_mode(0o700));
+                let candidate = dest_dir.join(&filename);
+                let reusable = candidate.is_file()
+                    && candidate.metadata().map(|m| m.len()).unwrap_or(0) > 0
+                    && (size_bytes == 0
+                        || candidate.metadata().map(|m| m.len() as i64).unwrap_or(-1)
+                            == size_bytes);
+                let mut ok = reusable;
+                if !reusable {
+                    let tmp = candidate.with_file_name(format!("{filename}.part"));
+                    let copied = std::fs::read(&source).ok().and_then(|bytes| {
+                        std::fs::write(&tmp, bytes).ok()?;
+                        let _ =
+                            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+                        std::fs::rename(&tmp, &candidate).ok()
+                    });
+                    if copied.is_some() {
+                        ok = true;
+                    } else {
+                        let _ = std::fs::remove_file(&tmp);
+                    }
+                }
+                if ok {
+                    if let Ok(meta) = candidate.metadata() {
+                        size_bytes = meta.len() as i64;
+                    }
+                    local_path = Some(candidate);
+                }
+            }
+            results.push(InboundAttachment {
+                url: format!("/api/kanban/attachment?id={id}"),
+                id,
+                name,
+                kind: "file".to_string(),
+                mime_type,
+                size_bytes,
+                is_image,
+                local_path,
+            });
+        }
+        Ok(results)
+    }
+}
+
+fn safe_inbound_name(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|ch| ch == '.' || ch == '_');
+    let clipped: String = trimmed.chars().take(100).collect();
+    if clipped.is_empty() {
+        "attachment".to_string()
+    } else {
+        clipped
+    }
+}
+
+fn split_name(name: &str) -> (String, String) {
+    let slash = name.replace('\\', "/");
+    let base = slash.rsplit('/').next().unwrap_or(name);
+    match base.rfind('.') {
+        Some(idx) if idx > 0 => {
+            let stem = base[..idx].to_string();
+            let ext = base[idx..].to_string();
+            if base.rsplit('.').next().unwrap_or("").contains('/') {
+                (base.to_string(), String::new())
+            } else {
+                (stem, ext)
+            }
+        }
+        _ => (base.to_string(), String::new()),
+    }
+}
+
+fn resolve_inbound_mime(stored: &str, name: &str, head: &[u8], source: &std::path::Path) -> String {
+    let stored_text = stored.trim();
+    let generic = {
+        let base = stored_text
+            .to_lowercase()
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        base.is_empty() || base == "application/octet-stream"
+    };
+    if !generic {
+        return stored_text.to_string();
+    }
+    let _ = source;
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return "image/png".to_string();
+    }
+    if head.starts_with(b"\xff\xd8\xff") {
+        return "image/jpeg".to_string();
+    }
+    if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        return "image/gif".to_string();
+    }
+    if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        return "image/webp".to_string();
+    }
+    let lower = name.to_lowercase();
+    let table = [
+        (".png", "image/png"),
+        (".jpg", "image/jpeg"),
+        (".jpeg", "image/jpeg"),
+        (".gif", "image/gif"),
+        (".webp", "image/webp"),
+        (".avif", "image/avif"),
+        (".pdf", "application/pdf"),
+        (".txt", "text/plain"),
+        (".md", "text/markdown"),
+        (".json", "application/json"),
+        (".html", "text/html"),
+        (".svg", "image/svg+xml"),
+    ];
+    for (suffix, mime) in table {
+        if lower.ends_with(suffix) {
+            return mime.to_string();
+        }
+    }
+    "application/octet-stream".to_string()
 }
 
 fn valid_id(value: &str) -> bool {

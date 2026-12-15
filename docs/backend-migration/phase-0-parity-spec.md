@@ -1,8 +1,17 @@
 # Phase 0 — Backend parity spec (Python -> Rust + axum)
 
-Status: direction approved by the user (Rust + axum). This run is documentation
-only: no production code, tests, config, README, commit, or push. No behavior
-changes. No Rust code exists yet; everything below is a target, not a fact.
+Status: direction approved by the user (Rust + axum). This document is the
+frozen historical Phase 0 spec (documentation only; no production code, tests,
+config, README, commit, or push at that time). Phase 5 deployment switch is in
+progress: `install.sh`, `belphegor.service`, and `run.sh` now build and run the
+Rust `belphegord` daemon, and `belphegord --init-config` bootstraps config.
+The legacy Python implementation remains in-tree only as the parity oracle
+until the removal slice and is not serving. Everything below describes the
+Phase 0 starting point, not current state.
+
+Rollback note (Phase 5): the previous Python deployment remains restorable by
+checking out the last Python release tag and re-running that tag's `install.sh`
+(and reinstalling the unit) until the Python tree is removed.
 
 Companion reference: `docs/backend-migration/contract-inventory.md` (cited as
 "inventory §N"). All current-behavior claims there carry `path:line` evidence.
