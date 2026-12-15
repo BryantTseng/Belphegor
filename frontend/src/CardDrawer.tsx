@@ -958,10 +958,6 @@ function CardProperties({
       {workspace ? (
         <>
           <span className="kb-prop">
-            <span className="kb-prop-label">Mode</span>
-            <span>{workspace.mode ?? "—"}</span>
-          </span>
-          <span className="kb-prop">
             <span className="kb-prop-label">Branch</span>
             <span className="kb-prop-mono kb-mono" title={workspace.branch ?? undefined}>
               {workspace.branch ?? "—"}
@@ -1385,8 +1381,6 @@ function DetailsTab({
         <h3>Workspace</h3>
         {card.workspace ? (
           <dl className="kb-workspace">
-            <dt>mode</dt>
-            <dd>{card.workspace.mode ?? "—"}</dd>
             <dt>path</dt>
             <dd className="kb-mono">{card.workspace.path ?? "—"}</dd>
             <dt>branch</dt>
@@ -1518,6 +1512,7 @@ function DependenciesTab({
           ) : null}
         </div>
       </section>
+
     </div>
   );
 }

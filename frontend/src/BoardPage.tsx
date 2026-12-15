@@ -1175,6 +1175,7 @@ export function BoardPage() {
       <div className="kb-shell-main">
         <TopBar
           boardName={boardName}
+          boardMode={board?.mode}
           live={boardHasActive(board)}
           viewMode={viewMode}
           onViewModeChange={setViewMode}

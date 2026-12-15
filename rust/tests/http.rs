@@ -219,7 +219,6 @@ fn base_config(db: &Path) -> Config {
         run_timeout: 3600,
         max_concurrent: 2,
         extra_repos: Vec::new(),
-        just_do_it_label: "just-do-it".to_string(),
         share_cargo_target: true,
     }
 }
@@ -725,6 +724,7 @@ async fn board_snapshot_returns_lists_cards_and_labels() {
         [
             "id",
             "name",
+            "mode",
             "columns",
             "labels",
             "cards",
@@ -734,6 +734,7 @@ async fn board_snapshot_returns_lists_cards_and_labels() {
     );
     assert_eq!(body["id"], "b1");
     assert_eq!(body["name"], "General");
+    assert_eq!(body["mode"], "scratch");
     assert_eq!(body["trigger_label"], "ai");
     assert_eq!(body["build_id"], "testbuild");
 
@@ -890,7 +891,8 @@ async fn card_detail_matches_the_provider_shape() {
     assert_eq!(body["runs"][0]["session_id"], "ses_abc");
     assert_eq!(body["runs"][0]["kind"], "session");
     assert_eq!(body["runs"][0]["status"], "attached");
-    assert_eq!(body["workspace"], Value::Null);
+    assert_eq!(body["workspace"]["mode"], "scratch");
+    assert_eq!(body["workspace"]["path"], Value::Null);
 }
 
 #[tokio::test]
@@ -2159,7 +2161,8 @@ async fn edit_card_post_updates_only_the_given_fields() {
     assert_eq!(response["card"]["title"], "Renamed");
     assert_eq!(response["card"]["description"], "");
     assert_eq!(response["runs"], Value::Array(Vec::new()));
-    assert_eq!(response["workspace"], Value::Null);
+    assert_eq!(response["workspace"]["mode"], "scratch");
+    assert_eq!(response["workspace"]["path"], Value::Null);
     // The response is the same detail body the read route returns.
     let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={first}")).await;
     assert_eq!(status, StatusCode::OK);
@@ -6020,7 +6023,7 @@ const EDITABLE_KEYS: [&str; 30] = [
     "BELPHEGOR_MODEL_PRICING",
 ];
 
-const VALUES_KEYS: [&str; 43] = [
+const VALUES_KEYS: [&str; 42] = [
     "BELPHEGOR_AGENT_PROVIDER",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_RUN_TIMEOUT",
@@ -6047,7 +6050,6 @@ const VALUES_KEYS: [&str; 43] = [
     "BELPHEGOR_BACKLOG_BUCKET",
     "BELPHEGOR_QUEUE_BUCKET",
     "BELPHEGOR_PLANNING_BUCKET",
-    "BELPHEGOR_JUST_DO_IT_LABEL",
     "BELPHEGOR_DEFAULT_BOARD_NAME",
     "BELPHEGOR_TASKS_ROOT",
     "BELPHEGOR_STATE_ROOT",
@@ -6103,7 +6105,7 @@ fn settings_env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 }
 
 /// No config file and no setting in env: every editable key is `""` in schema
-/// order, `values` carries the 43 non-secret keys (derived three filled), both
+/// order, `values` carries the 42 non-secret keys (derived three filled), both
 /// secrets are `false`, and the 26 restart keys are sorted.
 #[tokio::test]
 async fn settings_defaults_are_empty_and_keep_schema_order() {
@@ -7023,7 +7025,7 @@ async fn boards_scratch_creation_writes_the_provider_rows() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(labels, ["ai", "just-do-it"]);
+    assert_eq!(labels, ["ai"]);
     drop(conn);
 
     let (status, _, bytes) = post_json(
