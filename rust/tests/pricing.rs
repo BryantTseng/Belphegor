@@ -23,6 +23,11 @@ use belphegord::settings::Settings;
 
 const PAYLOAD: &str = include_str!("fixtures/pricing_parity.json");
 
+/// `catalog::PRICING_MEM_CACHE` is process-global; serialize tests that touch
+/// the env-keyed cost-estimation path so parallel fetches cannot leak into
+/// URL-off/stale-cache assertions.
+static PRICING_ENV_LOCK: Mutex<()> = Mutex::new(());
+
 fn write_exe(path: &Path, body: &str) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).unwrap();
@@ -210,6 +215,84 @@ fn ssl_cert_file_from_toml_and_env_reaches_curl_args() {
 }
 
 #[test]
+fn runtime_env_propagates_toml_pricing_and_ssl_cert_for_cost_estimation() {
+    let _guard = PRICING_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let usage = ModelUsage {
+        model: "openai/gpt-5".to_string(),
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reported_cost_usd: None,
+    };
+
+    // TOML `url = "off"` beats a process env URL and must not spawn curl.
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, log) = install_fake_curl(dir.path(), PAYLOAD);
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        "[pricing]\nurl = \"off\"\ncache_ttl = 0\n[runtime]\nssl_cert_file = \"/etc/ssl/toml-ca.pem\"\n",
+    )
+    .unwrap();
+    let env = env_for(
+        dir.path(),
+        &[
+            ("BELPHEGOR_PRICING_URL", "https://process.test/models"),
+            ("PATH", bin.to_str().unwrap()),
+        ],
+    );
+    let config = Config::resolve(&env, &config_path);
+    let runtime =
+        belphegord::runtime::Runtime::new(config, env, Arc::new(Mutex::new(HashMap::new())));
+    assert_eq!(
+        runtime.env.get("BELPHEGOR_PRICING_URL").map(String::as_str),
+        Some("off")
+    );
+    assert_eq!(
+        runtime.env.get("SSL_CERT_FILE").map(String::as_str),
+        Some("/etc/ssl/toml-ca.pem")
+    );
+    assert_eq!(
+        runtime.env.get("BELPHEGOR_STATE_ROOT").map(String::as_str),
+        Some(dir.path().join("state").to_str().unwrap())
+    );
+    assert!(estimate_model_cost_usd(&usage, &runtime.env).is_none());
+    assert!(!log.exists(), "curl must not be invoked when TOML sets off");
+
+    // TOML enabled URL + CA cert override process env and reach cost estimation.
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, log) = install_fake_curl(dir.path(), PAYLOAD);
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        "[pricing]\nurl = \"https://pricing.test/models\"\ncache_ttl = 0\n[runtime]\nssl_cert_file = \"/etc/ssl/toml-ca.pem\"\n",
+    )
+    .unwrap();
+    let env = env_for(
+        dir.path(),
+        &[
+            ("BELPHEGOR_PRICING_URL", "off"),
+            ("SSL_CERT_FILE", "/etc/ssl/process-ca.pem"),
+            ("PATH", bin.to_str().unwrap()),
+        ],
+    );
+    let config = Config::resolve(&env, &config_path);
+    let runtime =
+        belphegord::runtime::Runtime::new(config, env, Arc::new(Mutex::new(HashMap::new())));
+    let cost = estimate_model_cost_usd(&usage, &runtime.env).unwrap();
+    assert!((cost - 11.25).abs() < 1e-9, "unexpected cost {cost}");
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.contains("--cacert /etc/ssl/toml-ca.pem"),
+        "TOML CA cert missing: {calls}"
+    );
+    assert!(!calls.contains("process-ca.pem"), "{calls}");
+}
+
+#[test]
 fn invalid_or_option_like_pricing_urls_do_not_spawn_curl() {
     for url in [
         "-https://evil.test/models",
@@ -262,6 +345,9 @@ fn fetch_failure_falls_back_to_stale_cache_and_keeps_it() {
 
 #[test]
 fn url_off_and_empty_disables_fetch_and_keeps_stale_cache() {
+    let _guard = PRICING_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let (bin, log) = install_fake_curl(dir.path(), PAYLOAD);
     std::fs::create_dir_all(dir.path().join("state")).unwrap();
@@ -288,6 +374,7 @@ fn url_off_and_empty_disables_fetch_and_keeps_stale_cache() {
             dir.path().join("state").display().to_string(),
         ),
         ("BELPHEGOR_PRICING_URL".to_string(), "off".to_string()),
+        ("BELPHEGOR_PRICING_CACHE_TTL".to_string(), "0".to_string()),
         ("PATH".to_string(), bin.to_str().unwrap().to_string()),
     ]);
     assert_eq!(load_pricing_for_env(&env).len(), 1);
@@ -299,6 +386,9 @@ fn url_off_and_empty_disables_fetch_and_keeps_stale_cache() {
 
 #[test]
 fn model_pricing_overrides_and_cost_estimation_stay_parity() {
+    let _guard = PRICING_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let env = HashMap::from([
         (

@@ -293,6 +293,31 @@ impl Config {
     pub fn logs_dir(&self) -> PathBuf {
         self.state_root.join("logs")
     }
+
+    /// Mirror resolved TOML/env config values into an env-style snapshot so
+    /// env-driven helpers (provider cost estimation) see TOML overrides.
+    pub fn apply_runtime_env(&self, env: &mut HashMap<String, String>) {
+        env.insert(
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            self.state_root.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "BELPHEGOR_PRICING_URL".to_string(),
+            self.pricing_url.clone(),
+        );
+        env.insert(
+            "BELPHEGOR_PRICING_CACHE_TTL".to_string(),
+            self.pricing_cache_ttl.to_string(),
+        );
+        match &self.ssl_cert_file {
+            Some(value) => {
+                env.insert("SSL_CERT_FILE".to_string(), value.clone());
+            }
+            None => {
+                env.remove("SSL_CERT_FILE");
+            }
+        }
+    }
 }
 
 fn process_env() -> HashMap<String, String> {
