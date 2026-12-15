@@ -364,6 +364,31 @@ impl Board {
         })
     }
 
+    /// Compare-and-set the card title; returns true only when the row changed.
+    pub fn rename_card_title(
+        &self,
+        card_id: &str,
+        expected_title: &str,
+        new_title: &str,
+    ) -> Result<bool, String> {
+        let tid = db::py_strip(card_id);
+        let new_title = db::py_strip(new_title);
+        if new_title.is_empty() {
+            return Err("title cannot be empty".to_string());
+        }
+        self.with_write(|conn| {
+            ensure_card(conn, tid)?;
+            let changed = conn
+                .execute(
+                    "UPDATE cards SET title = ?1, updated_at = ?2 \
+                     WHERE id = ?3 AND title = ?4 AND title != ?1",
+                    rusqlite::params![new_title, now_iso(), tid, expected_title],
+                )
+                .map_err(|err| err.to_string())?;
+            Ok(changed > 0)
+        })
+    }
+
     pub fn move_to(&self, task: &Task, bucket: &str) -> Result<bool, String> {
         let target = db::py_strip(bucket).to_lowercase();
         if target.is_empty() {
@@ -1418,6 +1443,53 @@ mod tests {
             Some(uid.as_str())
         );
         assert_eq!(board.newest_human_comment_id("c2", "steer me"), None);
+    }
+
+    #[test]
+    fn rename_card_title_is_compare_and_set_and_keeps_description() {
+        let (_dir, board) = setup();
+        board
+            .attach_session_label("c1", "ses_keep", "", "", "opencode")
+            .unwrap();
+        let raw_before: String = db::open(&board.db_path)
+            .unwrap()
+            .query_row("SELECT description FROM cards WHERE id = 'c1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+
+        assert!(
+            board
+                .rename_card_title("c1", "Card One", "Renamed Card")
+                .unwrap()
+        );
+        let task = board.load_task("c1").unwrap();
+        assert_eq!(task.title, "Renamed Card");
+        assert_eq!(task.session_id.as_deref(), Some("ses_keep"));
+        let raw_after: String = db::open(&board.db_path)
+            .unwrap()
+            .query_row("SELECT description FROM cards WHERE id = 'c1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(raw_after, raw_before);
+
+        // Already equal to the requested title: no-op.
+        assert!(
+            !board
+                .rename_card_title("c1", "Renamed Card", "Renamed Card")
+                .unwrap()
+        );
+        // Expected title mismatch: no-op, manual title preserved.
+        assert!(
+            !board
+                .rename_card_title("c1", "Card One", "Stale Title")
+                .unwrap()
+        );
+        assert_eq!(board.load_task("c1").unwrap().title, "Renamed Card");
+        // Empty titles are rejected.
+        assert!(board.rename_card_title("c1", "Renamed Card", "  ").is_err());
+        assert_eq!(board.load_task("c1").unwrap().title, "Renamed Card");
     }
 
     #[test]

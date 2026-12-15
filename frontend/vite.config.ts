@@ -12,6 +12,8 @@ export default defineConfig({
     emptyOutDir: true,
     manifest: "manifest.json",
     sourcemap: false,
+    // Preserve line breaks in CSS so separate edits merge cleanly in Git.
+    cssMinify: false,
     rollupOptions: {
       // Named input so the extracted stylesheet is assets/app.css (Vite names
       // CSS after the entry chunk, which would otherwise be "index").

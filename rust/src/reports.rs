@@ -694,6 +694,7 @@ pub fn load_pr_link_state(reports_dir: &Path, task_id: &str) -> Value {
         }
         _ => {}
     }
+    links.retain(|link| !crate::pr_links::is_gh_protected_link(link));
     let mut state = Map::new();
     state.insert("task_id".into(), Value::String(task_id.to_string()));
     state.insert("links".into(), Value::Array(merge_links(&links)));
@@ -957,6 +958,24 @@ fn report_pr_sync(raw: Option<&Value>) -> Value {
     }
 }
 
+/// Strip a legacy trailing `*Skills used: ...*` footer line from report markdown
+/// for display only. Stored report JSON is left untouched.
+pub(crate) fn strip_skills_footer(markdown: &str) -> &str {
+    let trimmed = markdown.trim_end();
+    let line_start = trimmed.rfind('\n').map_or(0, |idx| idx + 1);
+    let line = trimmed[line_start..].trim();
+    let Some(delim) = line.chars().next().filter(|ch| *ch == '*' || *ch == '_') else {
+        return markdown;
+    };
+    if line.chars().count() < 2 || !line.ends_with(delim) {
+        return markdown;
+    }
+    if !line.trim_matches(delim).starts_with("Skills used:") {
+        return markdown;
+    }
+    trimmed[..line_start].trim_end()
+}
+
 pub fn report_detail(
     config: &Config,
     task_id: &str,
@@ -1043,7 +1062,9 @@ pub fn report_detail(
     );
     out.insert(
         "body_html".into(),
-        Value::String(markdown_to_html(&py_str_truthy(report.get("raw_markdown")))),
+        Value::String(markdown_to_html(strip_skills_footer(&py_str_truthy(
+            report.get("raw_markdown"),
+        )))),
     );
     out.insert(
         "attachments".into(),
@@ -1242,7 +1263,80 @@ where
 mod tests {
     use super::*;
     use crate::markdown::pr_link_label;
+    use crate::report_store::save_report;
     use serde_json::json;
+
+    #[test]
+    fn strip_skills_footer_removes_only_trailing_legacy_footer() {
+        assert_eq!(
+            strip_skills_footer("## Summary\n\nBody\n\n*Skills used: a, b*"),
+            "## Summary\n\nBody"
+        );
+        assert_eq!(
+            strip_skills_footer("Body\n\n*Skills used: none*\n  \n"),
+            "Body"
+        );
+        assert_eq!(strip_skills_footer("Body\n\n_Skills used: a_"), "Body");
+        assert_eq!(strip_skills_footer("Body\n\n**Skills used: a**"), "Body");
+        let middle = "We mention *Skills used: a* here.\n\nMore text.";
+        assert_eq!(strip_skills_footer(middle), middle);
+        let inline = "Line\n\nHere is *Skills used: a* inline";
+        assert_eq!(strip_skills_footer(inline), inline);
+        let no_footer = "## TL;DR\nNo footer.";
+        assert_eq!(strip_skills_footer(no_footer), no_footer);
+    }
+
+    #[test]
+    fn report_detail_hides_legacy_skills_footer_without_editing_stored_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("board.sqlite3");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE comments (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                card_id TEXT NOT NULL, body_text TEXT NOT NULL DEFAULT '',
+                author_kind TEXT NOT NULL DEFAULT 'bot',
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            INSERT INTO comments (id, card_id, body_text, author_kind, created_at, updated_at)
+            VALUES ('c1', 't1', 'report', 'bot', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');",
+        )
+        .unwrap();
+        drop(conn);
+        let env = HashMap::from([
+            (
+                "BELPHEGOR_BOARD_DB".to_string(),
+                db_path.display().to_string(),
+            ),
+            (
+                "BELPHEGOR_STATE_ROOT".to_string(),
+                dir.path().display().to_string(),
+            ),
+            (
+                "BELPHEGOR_TASKS_ROOT".to_string(),
+                dir.path().join("tasks").display().to_string(),
+            ),
+        ]);
+        let config = Config::resolve(&env, &dir.path().join("absent.toml"));
+        let raw = "## TL;DR\nHello\n\n*Skills used: skill-a, skill-b*";
+        save_report(
+            &reports_dir(&config),
+            &json!({
+                "task_id": "t1",
+                "comment_id": "c1",
+                "title": "Card 1",
+                "status": "DONE",
+                "raw_markdown": raw,
+            }),
+        )
+        .unwrap();
+        let detail = report_detail(&config, "t1", "c1").unwrap();
+        let body = detail["body_html"].as_str().unwrap();
+        assert!(body.contains("TL;DR"));
+        assert!(!body.contains("Skills used"));
+        let stored = load_report(&reports_dir(&config), "t1", "c1").unwrap();
+        assert_eq!(stored["raw_markdown"], raw);
+    }
 
     #[test]
     fn id_validation_and_form_validation() {

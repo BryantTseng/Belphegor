@@ -16,6 +16,7 @@ Belphegor connects a local **SQLite kanban board** to headless **`claude`** or *
 - **Plan-first + orchestrator** on every card, automatically and without labels: investigate, write a spec, then delegate implementation and review to subagents after explicit approval.
 - **On-demand audit** of the run and every subagent with an estimated cost breakdown, plus live subagent tracking in a `Subagents & Tasks` checklist and streaming transcripts.
 - **Two-way attachments**, **provider-native skills** (your globals plus repo/project skills, with one optional board-usage skill shipped here), **model labels**, **fallback stacks**, and **reconciliation/liveness recovery** across restarts.
+- **In-daemon MCP server** at `POST /mcp` (stateless Streamable HTTP) exposing the board's common operations as MCP tools for agents.
 
 ## Requirements
 
@@ -73,14 +74,14 @@ The pipeline has exactly seven columns:
 | Column | Meaning |
 | --- | --- |
 | **Backlog** | Parked drafts; ignored even with the trigger label until moved out. |
-| **To-Do** | Ready to run; moves to **Queue** when every run slot is busy. |
-| **Queue** | Waiting for a free slot; moves onward automatically when one frees. |
+| **To-Do** | Ready to run; moves to **Queue** when every run slot is busy or an upstream blocker is not yet **Done**. |
+| **Queue** | Waiting for a free slot or an unfinished blocker; moves onward automatically when a slot frees or every blocker reaches **Done**. |
 | **Need Action** | Question, approval, access request, setup need, failure, finished run, or audit result awaiting you. |
 | **Planning** | Plan-first phase: gather information and write the spec, no production changes. |
 | **Doing** | Implementation run in progress, with periodic progress comments. |
 | **Done** | Closed and user-only; the bridge never moves a card here. |
 
-Applying the configured **trigger label** (`[board] trigger_label`, default `ai`) to an open card outside **Backlog** starts the pipeline. A card can also wait on dependencies: link one card as **blocked by** another in its drawer's **Details** tab, and it stays in **To-Do** until every blocker reaches **Done**, then starts automatically. A pending user comment (or a requested audit) still runs a blocked card.
+Applying the configured **trigger label** (`[board] trigger_label`, default `ai`) to an open card outside **Backlog** starts the pipeline. A card can also wait on dependencies: link one card as **blocked by** another in its drawer's **Dependencies** tab, and a triggered card moves to **Queue** until every blocker reaches **Done** (staying in **Queue** across restarts), then starts automatically on reconcile. A pending user comment (or a requested audit) still runs a blocked card.
 
 Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and `POST /api/kanban/edit` preserve it, and comments resume the same session.
 
@@ -90,11 +91,11 @@ Audits are on demand, never a column move. Open the card drawer and click **🔍
 
 Attachments are two-way: card files are copied into `<task-dir>/.kanban-attachments/` before each run, and an agent can emit `ATTACH: <path>` (optionally `| <title>`) to publish a file back to the card. Uploads are capped by `[runtime] max_attachment_mb` (default 100 MB); images render inline, while other files — including SVG and HTML — stay download links.
 
-Workspace mode follows the board; no `worktree`/`scratch` label is attached. A repo/workdir board gets an isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on a fresh `<slug>` branch from `origin/main` (from the card title; numeric `-2`, `-3`, … suffix on collision, no `kanban/` prefix), so parallel cards never collide. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. A multi-repo workdir plans without creating any worktrees or branches; the plan emits `REPOS: a, b` alongside `BRANCH:`, and implementation creates worktrees/branches only for the selected repos, reusing existing worktrees and never falling back to all repos when no selection exists. A general board gets a standalone scratch git repo per card under the tasks root. Legacy `worktree` / `scratch` / `in-place` / `just-do-it` labels on older cards are still honored for routing: `just-do-it` is an optional legacy label that maps a legacy card to worktree routing, does not change mode/orchestration, and is never attached to new cards. Repo cards carry `repo:<name>` and resolve repos from `~/workspace/belphegor/repos/<name>`. The bridge also attaches a `model:<name>` label for the model each run used and attributes bot activity separately.
+Workspace mode is strictly board-bound; no `worktree`/`scratch` label is attached. A repo/workdir board gets an isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on a fresh `<slug>` branch from `origin/main` (from the card title; numeric `-2`, `-3`, … suffix on collision, no `kanban/` prefix), so parallel cards never collide. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. A multi-repo workdir plans without creating any worktrees or branches; the plan emits `REPOS: a, b` alongside `BRANCH:`, and implementation creates worktrees/branches only for the selected repos, reusing existing worktrees and never falling back to all repos when no selection exists. A general board gets a standalone scratch git repo per card under the tasks root. Legacy per-card mode labels (`worktree`, `scratch`, `in-place`, `just-do-it`) are retired: they are purged and ignored for routing, so old cards follow their board's mode. The board mode is exposed on `GET /api/kanban/board` and shown as a compact chip next to the board name in the TopBar. Repo cards carry `repo:<name>` and resolve repos from `~/workspace/belphegor/repos/<name>`. The bridge also attaches a `model:<name>` label for the model each run used and attributes bot activity separately.
 
 ## Native board
 
-The board (`/kanban`) is the app entry point — `/`, `/board`, and the legacy `/ui` route redirect here — and it is a React + Vite app under `frontend/` that calls Belphegor's own `/api/kanban/*` endpoints. The card drawer's **Details** tab shows the full description rendered as Markdown, with an **Edit** button that swaps in a textarea and saves through `POST /api/kanban/edit`; the hidden `<!-- <provider>-session:<uuid> -->` session tag is preserved automatically. The drawer header also offers a green **✓ Done** action, which moves the card to the board's Done column (it is hidden once the card is there and disabled while a turn or audit is live or a run is queued, and it costs no agent tokens), and **Delete**, which asks for confirmation and then hard-deletes the card through `POST /api/kanban/delete`, purging its workspace/worktree, run journal, reports, verification receipt, prompt extra, and attachments (session logs are kept); a live, planned, audited, or claimed run is refused with a 409. The **Comments** tab opens first, the **Agents** tab shows a spawn graph with a Graph/Tree toggle, per-node live transcripts, and a run selector, and the **Files** tab lists attachments.
+The board (`/kanban`) is the app entry point — `/`, `/board`, and the legacy `/ui` route redirect here — and it is a React + Vite app under `frontend/` that calls Belphegor's own `/api/kanban/*` endpoints. The card drawer shows no Mode chip (workspace mode is board-bound and shown next to the board name in the TopBar). The **Details** tab shows the full description rendered as Markdown, with an **Edit** button that swaps in a textarea and saves through `POST /api/kanban/edit`; the hidden `<!-- <provider>-session:<uuid> -->` session tag is preserved automatically. The drawer header also offers a green **✓ Done** action, which moves the card to the board's Done column (it is hidden once the card is there and disabled while a turn or audit is live or a run is queued, and it costs no agent tokens), and **Delete**, which asks for confirmation and then hard-deletes the card through `POST /api/kanban/delete`, purging its workspace/worktree, run journal, reports, verification receipt, prompt extra, and attachments (session logs are kept); a live, planned, audited, or claimed run is refused with a 409. The **Comments** tab opens first, the **Agents** tab shows a spawn graph with a Graph/Tree toggle, per-node live transcripts, and a run selector, and the **Files** tab lists attachments.
 
 Comments render newest first. The composer supports **Attach**, paste, and drag-and-drop; uploaded files become native attachments and are inserted into the Markdown you are writing. The board chimes when a card enters **Need Action**, with a persisted mute toggle and background polling. Build output is committed under `console/static/kanban/`, so the bridge serves it with **no Node.js at runtime**; rebuild with `cd frontend && npm ci && npm run build`.
 
@@ -141,7 +142,35 @@ Skills come from the providers themselves: your user-global skill directories (`
 
 The repo ships **one optional skill**: `skills/belphegor/SKILL.md`, which describes how to use and connect to this kanban board. Belphegor does **not** install or symlink it — `install.sh` leaves every skill directory untouched. To use it, copy or symlink the `skills/belphegor/` directory yourself into `~/.claude/skills/` (Claude Code), `~/.config/opencode/skills/` (OpenCode), or a repo's `.claude/skills/`. The `kb-investigation` / `kb-verification` / `kb-diagram` skills are the user's own globals, not shipped here.
 
-Skills are discovered natively: Claude Code reads `~/.claude/skills` and the project's own skills, and OpenCode discovers its global and project skills. The former agent-facing board CLI has been retired; agents operate the board through the bridge's HTTP API (`/api/kanban/*`) as documented in `skills/belphegor/SKILL.md`.
+Skills are discovered natively: Claude Code reads `~/.claude/skills` and the project's own skills, and OpenCode discovers its global and project skills. The former agent-facing board CLI has been retired; agents operate the board through the in-daemon **MCP server** when configured, with the bridge's HTTP API (`/api/kanban/*`) — both documented in `skills/belphegor/SKILL.md` — as the fallback and safety guide. The skill itself remains an optional reference; the MCP server and HTTP API are always available from the running daemon.
+
+## MCP server
+
+`belphegord` exposes a **stateless Streamable HTTP** MCP endpoint at `POST http://localhost:8787/mcp` (use `[runtime] public_url` in installed setups). It has **no authentication** — the same local-only trust boundary as the existing HTTP API — so do not expose it publicly without external access control.
+
+Client setup:
+
+Claude Code:
+
+```bash
+claude mcp add --transport http belphegor http://localhost:8787/mcp
+```
+
+OpenCode (`opencode.json`):
+
+```json
+{ "mcp": { "belphegor": { "type": "remote", "url": "http://localhost:8787/mcp" } } }
+```
+
+Generic (`.mcp.json`):
+
+```json
+{"mcpServers":{"belphegor":{"type":"http","url":"http://localhost:8787/mcp"}}}
+```
+
+Tools (12): `list_boards`, `get_board`, `get_card`, `create_card`, `edit_card`, `move_card`, `comment_card`, `update_labels`, `delete_card`, `audit_card`, `interrupt_card`, `stop_card`.
+
+The same safety rules apply as with the HTTP API: never attach the trigger label unless the user explicitly asked, never grant `access:*` labels or approve access, never include session metadata, and know that cards never move to **Done** automatically while `delete_card` and the run controls (`interrupt_card`, `stop_card`) are destructive. `skills/belphegor/SKILL.md` remains the optional fallback and safety guide.
 
 ## Versioning
 

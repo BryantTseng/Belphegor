@@ -13,9 +13,8 @@ use rusqlite::OptionalExtension;
 use crate::config::{Config, python_resolve_path};
 use crate::db;
 
-const WORKTREE_LABEL: &str = "worktree";
-const INPLACE_LABEL: &str = "in-place";
-const SCRATCH_LABEL: &str = "scratch";
+const WORKTREE_MODE: &str = "worktree";
+const SCRATCH_MODE: &str = "scratch";
 const REPO_LABEL_PREFIX: &str = "repo:";
 const GIT_BRANCH_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -278,7 +277,7 @@ pub fn preview_workspace(config: &Config, task: &TaskRow) -> WorkspacePreview {
                 name: "repo".to_string(),
                 branch: "preview".to_string(),
                 base_ref: "origin/main".to_string(),
-                mode: WORKTREE_LABEL.to_string(),
+                mode: WORKTREE_MODE.to_string(),
                 multi_repo: false,
                 repos: Vec::new(),
             }),
@@ -292,7 +291,6 @@ pub fn preview_workspace(config: &Config, task: &TaskRow) -> WorkspacePreview {
 fn derive_workspace(config: &Config, task: &TaskRow) -> Result<(PathBuf, Option<RepoCtx>), String> {
     let title_slug = title_slug(&task.title);
     let branch_slug = branch_placeholder(&task.id);
-    let ws_mode = workspace_mode_of(config, task)?;
     let resolved = resolve_workdir(config, task)?;
 
     if let Some((workdir_name, repo_list)) = resolved {
@@ -304,27 +302,6 @@ fn derive_workspace(config: &Config, task: &TaskRow) -> Result<(PathBuf, Option<
                     repo_path.display()
                 ));
             }
-            if ws_mode.as_deref() == Some(INPLACE_LABEL) {
-                let branch = git(repo_path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-                let branch = if branch.is_empty() {
-                    "HEAD".to_string()
-                } else {
-                    branch
-                };
-                let base_ref = default_base_ref(repo_path)?;
-                return Ok((
-                    repo_path.clone(),
-                    Some(RepoCtx {
-                        name: repo_name.clone(),
-                        branch,
-                        base_ref,
-                        mode: INPLACE_LABEL.to_string(),
-                        multi_repo: false,
-                        repos: Vec::new(),
-                    }),
-                ));
-            }
-
             let default_branch = unique_branch_name(std::slice::from_ref(repo_path), &branch_slug);
             let existing = glob_task_dirs(
                 &config.tasks_root,
@@ -353,7 +330,7 @@ fn derive_workspace(config: &Config, task: &TaskRow) -> Result<(PathBuf, Option<
                     name: repo_name.clone(),
                     branch,
                     base_ref,
-                    mode: WORKTREE_LABEL.to_string(),
+                    mode: WORKTREE_MODE.to_string(),
                     multi_repo: false,
                     repos: Vec::new(),
                 }),
@@ -371,37 +348,6 @@ fn derive_workspace(config: &Config, task: &TaskRow) -> Result<(PathBuf, Option<
                     .tasks_root
                     .join(format!("{workdir_name}-task-{}-{branch_slug}", task.id))
             });
-            if ws_mode.as_deref() == Some(INPLACE_LABEL) {
-                let parent_dir = parent_or_self(&repo_list[0].1);
-                let mut repos = Vec::new();
-                for (name, path) in &repo_list {
-                    let branch = git(path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-                    let branch = if branch.is_empty() {
-                        "HEAD".to_string()
-                    } else {
-                        branch
-                    };
-                    repos.push(RepoEntry {
-                        name: name.clone(),
-                        branch,
-                        base_ref: default_base_ref(path)?,
-                    });
-                }
-                let branch = repos[0].branch.clone();
-                let base_ref = repos[0].base_ref.clone();
-                return Ok((
-                    parent_dir,
-                    Some(RepoCtx {
-                        name: workdir_name,
-                        branch,
-                        base_ref,
-                        mode: INPLACE_LABEL.to_string(),
-                        multi_repo: true,
-                        repos,
-                    }),
-                ));
-            }
-
             let plan = crate::workspace_ops::read_workspace_plan(&umbrella);
             let selected: HashSet<String> = plan
                 .as_ref()
@@ -464,7 +410,7 @@ fn derive_workspace(config: &Config, task: &TaskRow) -> Result<(PathBuf, Option<
                     name: workdir_name,
                     branch,
                     base_ref,
-                    mode: WORKTREE_LABEL.to_string(),
+                    mode: WORKTREE_MODE.to_string(),
                     multi_repo: true,
                     repos,
                 }),
@@ -481,43 +427,26 @@ fn derive_workspace(config: &Config, task: &TaskRow) -> Result<(PathBuf, Option<
     Ok((dir, None))
 }
 
-/// `workspace.workspace_mode_of` + `task_model.workspace_mode_of`
-/// (`belphegor/workspace.py:147-163`, `task_model.py:172-204`).
+/// Workspace mode is strictly board-bound: empty board name -> `None`,
+/// a board matching a discovered workdir -> `worktree`, otherwise `scratch`.
+pub(crate) fn board_workspace_mode(
+    config: &Config,
+    board_name: &str,
+) -> Result<Option<String>, String> {
+    let board_key = db::py_strip(board_name).to_lowercase();
+    if board_key.is_empty() {
+        return Ok(None);
+    }
+    let workdirs = discover_workdirs(config)?;
+    if workdirs.contains_key(&board_key) {
+        Ok(Some(WORKTREE_MODE.to_string()))
+    } else {
+        Ok(Some(SCRATCH_MODE.to_string()))
+    }
+}
+
 pub(crate) fn workspace_mode_of(config: &Config, task: &TaskRow) -> Result<Option<String>, String> {
-    let low: Vec<String> = task
-        .labels
-        .iter()
-        .map(|label| db::py_strip(label).to_lowercase())
-        .collect();
-    let board_key = db::py_strip(&task.board_name).to_lowercase();
-    if !board_key.is_empty() {
-        let workdirs = discover_workdirs(config)?;
-        if !workdirs.contains_key(&board_key) {
-            return Ok(Some(SCRATCH_LABEL.to_string()));
-        }
-    }
-    if low.iter().any(|label| label == SCRATCH_LABEL) {
-        return Ok(Some(SCRATCH_LABEL.to_string()));
-    }
-    if low
-        .iter()
-        .any(|label| *label == config.just_do_it_label.to_lowercase())
-    {
-        return Ok(Some(WORKTREE_LABEL.to_string()));
-    }
-    if low.iter().any(|label| label == INPLACE_LABEL) {
-        return Ok(Some(INPLACE_LABEL.to_string()));
-    }
-    if low.iter().any(|label| label == WORKTREE_LABEL) {
-        return Ok(Some(WORKTREE_LABEL.to_string()));
-    }
-    if low.iter().any(|label| label.starts_with(REPO_LABEL_PREFIX)) {
-        return Ok(Some(WORKTREE_LABEL.to_string()));
-    }
-    if !board_key.is_empty() {
-        return Ok(Some(WORKTREE_LABEL.to_string()));
-    }
-    Ok(None)
+    board_workspace_mode(config, &task.board_name)
 }
 
 pub(crate) type ResolvedWorkdir = Option<(String, Vec<(String, PathBuf)>)>;
@@ -530,9 +459,6 @@ pub(crate) fn resolve_workdir(config: &Config, task: &TaskRow) -> Result<Resolve
         .map(|label| db::py_strip(label).to_string())
         .collect();
     let lower: Vec<String> = stripped.iter().map(|label| label.to_lowercase()).collect();
-    if lower.iter().any(|label| label == SCRATCH_LABEL) {
-        return Ok(None);
-    }
     let workdirs = discover_workdirs(config)?;
     let board_key = db::py_strip(&task.board_name).to_lowercase();
     if !board_key.is_empty() {
@@ -858,14 +784,6 @@ fn repo_branch_names(repo_paths: &[PathBuf]) -> HashSet<String> {
     names
 }
 
-fn parent_or_self(path: &Path) -> PathBuf {
-    match path.parent() {
-        Some(parent) if parent.as_os_str().is_empty() => PathBuf::from("."),
-        Some(parent) => parent.to_path_buf(),
-        None => path.to_path_buf(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -945,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_modes_and_paths_follow_label_precedence() {
+    fn workspace_modes_and_paths_follow_board_rule() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = config_for(dir.path());
         fake_repo(&cfg.repos_root.join("clerk"));
@@ -962,18 +880,20 @@ mod tests {
         assert!(preview.cwd.ends_with("clerk-task-555-wip-cfa1150f"));
         assert!(!preview.cwd.exists());
 
-        // scratch label wins over the repo board and resolves to scratch path.
-        let preview = preview_workspace(&cfg, &task("555", "clerk", &["scratch"]));
-        assert!(preview.warning.is_none());
-        assert!(preview.repo_ctx.is_none());
-        assert!(preview.cwd.ends_with("task-555-fix-thing"));
-        assert!(!preview.cwd.exists());
-
-        // in-place keeps the repo path and reports its branch.
-        let preview = preview_workspace(&cfg, &task("555", "clerk", &["in-place"]));
-        let ctx = preview.repo_ctx.unwrap();
-        assert_eq!(ctx.mode, "in-place");
-        assert_eq!(preview.cwd, cfg.repos_root.join("clerk"));
+        // Legacy labels never override the board mode or workdir selection.
+        for label in [
+            "scratch",
+            "worktree",
+            "in-place",
+            "just-do-it",
+            "repo:clerk",
+        ] {
+            let preview = preview_workspace(&cfg, &task("555", "clerk", &[label]));
+            assert!(preview.warning.is_none(), "{label}");
+            let ctx = preview.repo_ctx.unwrap();
+            assert_eq!(ctx.mode, "worktree", "{label}");
+            assert_eq!(ctx.name, "clerk", "{label}");
+        }
 
         // general board is always scratch, even with a repo label.
         let preview = preview_workspace(&cfg, &task("555", "General", &["repo:clerk"]));

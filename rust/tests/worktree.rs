@@ -1,4 +1,4 @@
-//! Worktree/scratch/in-place provisioning parity with `workspace.ensure_task_workspace`.
+//! Worktree/scratch provisioning parity with `workspace.ensure_task_workspace`.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -404,7 +404,7 @@ fn multi_repo_selection_change_reuses_existing_worktree_and_adds_only_selected()
 }
 
 #[test]
-fn in_place_returns_source_repo_without_task_directory() {
+fn legacy_in_place_label_follows_board_worktree_mode() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = config_for(dir.path());
     let repo = cfg.repos_root.join("clerk");
@@ -413,18 +413,18 @@ fn in_place_returns_source_repo_without_task_directory() {
 
     let (cwd, ctx) = ensure_task_workspace(&cfg, &row, false).unwrap();
     let owned = ctx.unwrap();
-    assert_eq!(cwd, repo);
-    assert_eq!(owned.mode, "in-place");
-    assert_eq!(owned.branch, "main");
+    assert_eq!(owned.mode, "worktree");
+    assert_eq!(owned.branch, branch_placeholder("555"));
     assert_eq!(owned.repo_path, repo);
-    assert!(std::fs::read_dir(&cfg.tasks_root).unwrap().next().is_none());
+    assert!(cwd.starts_with(&cfg.tasks_root));
+    assert!(cwd.ends_with(format!("clerk-task-555-{}", branch_placeholder("555"))));
 }
 
 #[test]
 fn scratch_creates_git_repo_and_shared_excludes_idempotently() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = config_for(dir.path());
-    let row = task("555", "Fix Thing", "General", &["scratch"]);
+    let row = task("555", "Fix Thing", "General", &[]);
 
     let (cwd, ctx) = ensure_task_workspace(&cfg, &row, false).unwrap();
     assert!(ctx.is_none());

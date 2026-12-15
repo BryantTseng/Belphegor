@@ -53,7 +53,7 @@ pub struct PreviewResponse {
 pub fn subagent_tool_hint(agent_name: &str) -> String {
     match agent_name.trim().to_lowercase().as_str() {
         "claude" => "the `Agent` tool (issue independent `Agent` calls together to run children in parallel; use the read-only `reviewer` subagent for review)".to_string(),
-        "opencode" => "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use the read-only `reviewer` subagent for review; `general` / `explore` for implementation and research)".to_string(),
+        "opencode" => "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use the read-only `reviewer` subagent for review; `general` / `explore` for implementation and research; `subagent` calls return immediately while children run in the background — keep the turn alive with one blocking shell `sleep` call per wait round (e.g. `sleep 15`), not repeated `date`/status polling, and resume as soon as `<background-result>` arrives)".to_string(),
         _ => "your provider's subagent/task tool".to_string(),
     }
 }
@@ -159,11 +159,6 @@ fn location_line(ctx: &RepoCtx, view_cwd: &str, source_workdir: Option<&Path>) -
             "You are working inside multi-repo workspace `{}` at `{view_cwd}` containing `{}` repositories: {sub_desc}. Make commits inside each modified repository subdirectory rather than the parent folder. {source_note}",
             ctx.name,
             ctx.repos.len()
-        )
-    } else if ctx.mode == "in-place" {
-        format!(
-            "You are working **in-place** inside repository `{}` at `{view_cwd}` (current branch: `{}`). Do NOT discard unrelated uncommitted user changes; create or switch to a feature branch before making commits. ",
-            ctx.name, ctx.branch
         )
     } else {
         format!(
@@ -435,11 +430,31 @@ mod tests {
         );
         assert_eq!(
             subagent_tool_hint("  OpenCode "),
-            "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use the read-only `reviewer` subagent for review; `general` / `explore` for implementation and research)"
+            "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use the read-only `reviewer` subagent for review; `general` / `explore` for implementation and research; `subagent` calls return immediately while children run in the background — keep the turn alive with one blocking shell `sleep` call per wait round (e.g. `sleep 15`), not repeated `date`/status polling, and resume as soon as `<background-result>` arrives)"
         );
         assert_eq!(
             subagent_tool_hint("unknown"),
             "your provider's subagent/task tool"
+        );
+    }
+
+    #[test]
+    fn orchestrator_prompt_warns_against_busy_polling() {
+        let units = prompts::list_units(Path::new("/nonexistent-prompts-store"));
+        let orchestrator = units
+            .iter()
+            .find(|unit| unit.id == "system.orchestrator")
+            .expect("system.orchestrator unit");
+        assert!(orchestrator.text.contains("never busy-poll with `date`"));
+        assert!(
+            orchestrator
+                .text
+                .contains("single blocking `sleep` per wait round")
+        );
+        assert!(
+            orchestrator
+                .text
+                .contains("stop waiting when results arrive")
         );
     }
 

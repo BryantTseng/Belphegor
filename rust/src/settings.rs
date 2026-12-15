@@ -1,7 +1,7 @@
 //! `GET /api/settings` and `GET /api/settings/meta` payloads.
 //!
 //! Mirrors `ui_backend/settings.py:27-84` (`read_editable_settings`,
-//! `read_settings_values`, `secret_status`, `get_settings_meta`), the 45-row
+//! `read_settings_values`, `secret_status`, `get_settings_meta`), the 44-row
 //! schema at `settings_schema.py:54-315`, the TOML/env mapping and value
 //! decoding at `settings_schema.py:324-470`, and `config.py:189-215`
 //! (`flatten_config` / `read_config_values`).
@@ -52,7 +52,7 @@ pub(crate) struct Setting {
 
 /// Every `settings_schema.SETTINGS` row in schema order (`settings_schema.py:54-298`).
 #[rustfmt::skip]
-pub(crate) const SETTINGS: [Setting; 45] = [
+pub(crate) const SETTINGS: [Setting; 44] = [
     Setting { key: "BELPHEGOR_AGENT_PROVIDER", section: Some("runtime"), toml_key: Some("agent_provider"), kind: Kind::Select, secret: false, read_only: false, restart: true, default: "opencode", choices: &["opencode", "claude"], minimum: None, maximum: None, help: "Headless agent runtime used to run cards." },
     Setting { key: "BELPHEGOR_MAX_CONCURRENT", section: Some("runtime"), toml_key: Some("max_concurrent"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "2", choices: &[], minimum: Some(1.0), maximum: Some(16.0), help: "Maximum number of task directories running at once (1-16)." },
     Setting { key: "BELPHEGOR_RUN_TIMEOUT", section: Some("runtime"), toml_key: Some("run_timeout"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "3600", choices: &[], minimum: Some(30.0), maximum: Some(86400.0), help: "Per-run wall-clock timeout (30-86400 seconds)." },
@@ -79,7 +79,6 @@ pub(crate) const SETTINGS: [Setting; 45] = [
     Setting { key: "BELPHEGOR_BACKLOG_BUCKET", section: Some("board"), toml_key: Some("backlog_bucket"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "backlog", choices: &[], minimum: None, maximum: None, help: "Cards here stay parked; edit config.toml and restart." },
     Setting { key: "BELPHEGOR_QUEUE_BUCKET", section: Some("board"), toml_key: Some("queue_bucket"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "queue", choices: &[], minimum: None, maximum: None, help: "Column shown while a run waits for a free slot; edit config.toml and restart." },
     Setting { key: "BELPHEGOR_PLANNING_BUCKET", section: Some("board"), toml_key: Some("planning_bucket"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "planning", choices: &[], minimum: None, maximum: None, help: "Plan-first runs park here while the orchestrator gathers info and plans." },
-    Setting { key: "BELPHEGOR_JUST_DO_IT_LABEL", section: Some("board"), toml_key: Some("just_do_it_label"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "just-do-it", choices: &[], minimum: None, maximum: None, help: "Optional legacy label with no effect on mode or orchestration (every card is plan-first + orchestrated); edit config.toml and restart." },
     Setting { key: "BELPHEGOR_DEFAULT_BOARD_NAME", section: Some("board"), toml_key: Some("default_board_name"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "General", choices: &[], minimum: None, maximum: None, help: "Board created by the built-in backend on first start; edit config.toml and restart." },
     Setting { key: "BELPHEGOR_TASKS_ROOT", section: Some("paths"), toml_key: Some("tasks_root"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/workspace/kanban-tasks", choices: &[], minimum: None, maximum: None, help: "Root directory for per-card task directories." },
     Setting { key: "BELPHEGOR_STATE_ROOT", section: Some("paths"), toml_key: Some("state_root"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/.local/share/belphegor", choices: &[], minimum: None, maximum: None, help: "Directory for logs, reports, and runtime state." },

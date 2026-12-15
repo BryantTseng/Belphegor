@@ -619,6 +619,7 @@ fn empty_root(
         "parent_id": Value::Null,
         "name": format!("{agent} main session"),
         "kind": "main",
+        "role": "main",
         "state": state,
         "model": Value::Null,
         "started_at": Value::Null,
@@ -628,6 +629,7 @@ fn empty_root(
         "has_transcript": false,
         "available": available,
         "run_id": Value::Null,
+        "skills_used": [],
     })
 }
 
@@ -825,7 +827,81 @@ fn oc_state(row: &OcSessionRow, root: bool, active: bool) -> &'static str {
     oc_terminal_state(row)
 }
 
-fn oc_node(row: &OcSessionRow, root_id: &str, active: bool) -> Value {
+fn oc_skills_for_session(conn: &Connection, session_id: &str) -> Vec<String> {
+    let mut used: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT sp.type, sp.data FROM session_part sp WHERE sp.session_id = ? ORDER BY sp.rowid",
+    ) else {
+        return used;
+    };
+    let Ok(rows) = stmt.query_map(params![session_id], |row| {
+        Ok((value_at(row, 0), value_at(row, 1)))
+    }) else {
+        return used;
+    };
+    for (ptype_value, pdata) in rows.flatten() {
+        let data = parse_part(&pdata);
+        let Some(data_map) = data.as_object() else {
+            continue;
+        };
+        let ptype_raw = if truthy(&ptype_value) {
+            ptype_value.clone()
+        } else {
+            data_map.get("type").cloned().unwrap_or(Value::Null)
+        };
+        let ptype = if truthy(&ptype_raw) {
+            python_str(&ptype_raw)
+        } else {
+            String::new()
+        };
+        if ptype.trim().to_lowercase() != "tool" {
+            continue;
+        }
+        let tool = data_map
+            .get("name")
+            .filter(|value| truthy(value))
+            .or_else(|| data_map.get("tool").filter(|value| truthy(value)))
+            .map(python_str)
+            .unwrap_or_default();
+        if tool.trim().to_lowercase() != "skill" {
+            continue;
+        }
+        let empty_state = Map::new();
+        let state = data_map
+            .get("state")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty_state);
+        let status = state
+            .get("status")
+            .filter(|value| truthy(value))
+            .map(python_str)
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        if !status.is_empty() && status != "completed" && status != "done" {
+            continue;
+        }
+        let empty_input = Map::new();
+        let input = state
+            .get("input")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty_input);
+        let mut skill = String::new();
+        for key in ["id", "skill", "name"] {
+            if let Some(value) = input.get(key).filter(|value| truthy(value)) {
+                skill = python_str(value).trim().to_string();
+                break;
+            }
+        }
+        if !skill.is_empty() && seen.insert(skill.clone()) {
+            used.push(skill);
+        }
+    }
+    used
+}
+
+fn oc_node(row: &OcSessionRow, root_id: &str, active: bool, skills_used: Vec<String>) -> Value {
     let is_root = row.id == root_id;
     let state = oc_state(row, is_root, active);
     let parent_id = if is_root {
@@ -854,11 +930,22 @@ fn oc_node(row: &OcSessionRow, root_id: &str, active: bool) -> Value {
     let cost_usd = py_float(Some(&row.cost))
         .map(json_number)
         .unwrap_or(Value::Null);
+    let role = if is_root {
+        "main".to_string()
+    } else {
+        let agent = normalize_agent(&python_str_or_empty(Some(&row.agent)));
+        if agent.is_empty() {
+            "subagent".to_string()
+        } else {
+            agent
+        }
+    };
     json!({
         "id": row.id,
         "parent_id": parent_id,
         "name": name,
         "kind": if is_root { "main" } else { "subagent" },
+        "role": role,
         "state": state,
         "model": model,
         "started_at": iso_value(&row.time_created),
@@ -872,6 +959,7 @@ fn oc_node(row: &OcSessionRow, root_id: &str, active: bool) -> Value {
         "cost_usd": cost_usd,
         "has_transcript": true,
         "available": true,
+        "skills_used": skills_used,
     })
 }
 
@@ -897,7 +985,10 @@ fn oc_build_at(db_path: &Path, session_id: Option<&str>, active: bool) -> (Vec<V
     }
     let nodes = rows
         .iter()
-        .map(|row| oc_node(row, session_id, active))
+        .map(|row| {
+            let skills_used = oc_skills_for_session(&conn, &row.id);
+            oc_node(row, session_id, active, skills_used)
+        })
         .collect();
     (nodes, true)
 }
@@ -1141,6 +1232,99 @@ fn claude_state(objects: &[Value], active: bool) -> &'static str {
     "idle"
 }
 
+fn claude_subagent_role(path: &Path) -> String {
+    let fallback = || "subagent".to_string();
+    let Some(stem) = path
+        .file_stem()
+        .map(|value| value.to_string_lossy().into_owned())
+    else {
+        return fallback();
+    };
+    let meta_path = path.with_file_name(format!("{stem}.meta.json"));
+    let Ok(bytes) = fs::read(&meta_path) else {
+        return fallback();
+    };
+    let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else {
+        return fallback();
+    };
+    let role = meta
+        .get("agentType")
+        .and_then(Value::as_str)
+        .map(normalize_agent)
+        .unwrap_or_default();
+    if role.is_empty() { fallback() } else { role }
+}
+
+fn claude_skills(objects: &[Value]) -> Vec<String> {
+    let mut calls: Vec<(String, String)> = Vec::new();
+    let mut errors: HashSet<String> = HashSet::new();
+    for object in objects {
+        let Some(message) = object.get("message").and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(content) = message.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in content {
+            let Some(item) = item.as_object() else {
+                continue;
+            };
+            match item.get("type").and_then(Value::as_str) {
+                Some("tool_use") => {
+                    let name = item
+                        .get("name")
+                        .filter(|value| truthy(value))
+                        .map(python_str)
+                        .unwrap_or_default();
+                    if name.trim().to_lowercase() != "skill" {
+                        continue;
+                    }
+                    let empty_input = Map::new();
+                    let input = item
+                        .get("input")
+                        .and_then(Value::as_object)
+                        .unwrap_or(&empty_input);
+                    let mut skill = String::new();
+                    for key in ["skill", "name", "id", "command"] {
+                        if let Some(value) = input.get(key).filter(|value| truthy(value)) {
+                            skill = python_str(value).trim().trim_start_matches('/').to_string();
+                            break;
+                        }
+                    }
+                    if !skill.is_empty() {
+                        let call_id = item
+                            .get("id")
+                            .filter(|value| truthy(value))
+                            .map(python_str)
+                            .unwrap_or_default();
+                        calls.push((call_id, skill));
+                    }
+                }
+                Some("tool_result") if item.get("is_error").is_some_and(truthy) => {
+                    let call_id = item
+                        .get("tool_use_id")
+                        .filter(|value| truthy(value))
+                        .map(python_str)
+                        .unwrap_or_default();
+                    errors.insert(call_id);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut used: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (call_id, skill) in calls {
+        if !call_id.is_empty() && errors.contains(&call_id) {
+            continue;
+        }
+        if seen.insert(skill.clone()) {
+            used.push(skill);
+        }
+    }
+    used
+}
+
 fn claude_node(
     node_id: &str,
     objects: &[Value],
@@ -1150,7 +1334,13 @@ fn claude_node(
     active: bool,
     path: &Path,
 ) -> Value {
+    let role = if kind == "main" {
+        "main".to_string()
+    } else {
+        claude_subagent_role(path)
+    };
     let (input, output, cache_read, cache_write, model) = claude_usage(objects);
+    let skills_used = claude_skills(objects);
     let mut started = objects
         .first()
         .and_then(|object| object.get("timestamp"))
@@ -1182,6 +1372,7 @@ fn claude_node(
         "parent_id": parent_id.map(|value| Value::String(value.to_string())).unwrap_or(Value::Null),
         "name": name,
         "kind": kind,
+        "role": role,
         "state": claude_state(objects, active),
         "model": model.map(Value::String).unwrap_or(Value::Null),
         "started_at": iso_from_any(&started),
@@ -1195,6 +1386,7 @@ fn claude_node(
         "cost_usd": Value::Null,
         "has_transcript": true,
         "available": true,
+        "skills_used": skills_used,
     })
 }
 
@@ -2753,6 +2945,9 @@ mod tests {
         let child = &nodes[1];
         assert_eq!(root["id"], "ses_root");
         assert_eq!(root["kind"], "main");
+        assert_eq!(root["role"], "main");
+        assert_eq!(root["skills_used"], json!([]));
+        assert_eq!(child["skills_used"], json!([]));
         assert_eq!(root["state"], "completed");
         assert_eq!(root["model"], "opencode-go/deepseek-v4.1-flash");
         assert_eq!(root["tokens"]["input"], 100);
@@ -2765,8 +2960,283 @@ mod tests {
         assert_eq!(child["id"], "ses_child");
         assert_eq!(child["parent_id"], "ses_root");
         assert_eq!(child["kind"], "subagent");
+        assert_eq!(child["role"], "explore");
         assert_eq!(child["state"], "idle");
         assert!(!result.to_string().contains("SEKRET_TOKEN"));
+    }
+
+    #[test]
+    fn oc_subagent_role_falls_back_to_subagent_when_agent_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            "UPDATE session_v2 SET agent = NULL WHERE id = 'ses_child'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let (state, logs) = base_paths(dir.path());
+        let result = build_activity_inner(
+            "card-1",
+            Some("ses_root"),
+            "opencode",
+            &state,
+            &logs,
+            false,
+            None,
+            Some(&db),
+        );
+        let nodes = result["nodes"].as_array().unwrap();
+        assert_eq!(nodes[1]["kind"], "subagent");
+        assert_eq!(nodes[1]["role"], "subagent");
+    }
+
+    #[test]
+    fn opencode_skills_used_are_filtered_per_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let conn = Connection::open(&db).unwrap();
+        let now: i64 = 1_700_000_000_000;
+        conn.execute(
+            "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) \
+             VALUES (?,?,?,?,?,?,?)",
+            params!["msg_child", "ses_child", "assistant", 1, now + 400, now + 400, "{}"],
+        )
+        .unwrap();
+        let parts = vec![
+            (
+                "msg_1",
+                "ses_root",
+                10,
+                "tool",
+                json!({
+                    "type": "tool",
+                    "name": "Skill",
+                    "state": {
+                        "status": "completed",
+                        "input": {"id": "alpha", "skill": "ignored"}
+                    }
+                })
+                .to_string(),
+            ),
+            (
+                "msg_1",
+                "ses_root",
+                11,
+                "tool",
+                json!({
+                    "type": "tool",
+                    "tool": "skill",
+                    "state": {"status": "DONE", "input": {"name": "beta"}}
+                })
+                .to_string(),
+            ),
+            (
+                "msg_2",
+                "ses_root",
+                10,
+                "tool",
+                json!({
+                    "type": "tool",
+                    "name": "skill",
+                    "state": {"status": "", "input": {"id": " alpha "}}
+                })
+                .to_string(),
+            ),
+            (
+                "msg_2",
+                "ses_root",
+                11,
+                "tool",
+                json!({
+                    "type": "tool",
+                    "name": "skill",
+                    "state": {"status": "completed", "input": {"skill": "  gamma  "}}
+                })
+                .to_string(),
+            ),
+            (
+                "msg_2",
+                "ses_root",
+                12,
+                "tool",
+                json!({
+                    "type": "tool",
+                    "name": "skill",
+                    "state": {"status": "error", "input": {"id": "failed"}}
+                })
+                .to_string(),
+            ),
+            (
+                "msg_2",
+                "ses_root",
+                13,
+                "tool",
+                json!({
+                    "type": "tool",
+                    "name": "skill",
+                    "state": {"status": "running", "input": {"id": "running"}}
+                })
+                .to_string(),
+            ),
+            ("msg_2", "ses_root", 14, "tool", "not json".to_string()),
+            (
+                "msg_2",
+                "ses_root",
+                15,
+                "text",
+                json!({
+                    "type": "text",
+                    "name": "skill",
+                    "state": {"status": "completed", "input": {"id": "not-a-tool"}}
+                })
+                .to_string(),
+            ),
+            (
+                "msg_child",
+                "ses_child",
+                0,
+                "tool",
+                json!({
+                    "type": "tool",
+                    "name": "skill",
+                    "state": {"status": "completed", "input": {"skill": "child-skill"}}
+                })
+                .to_string(),
+            ),
+        ];
+        for (message_id, session_id, ordinal, ptype, data) in parts {
+            conn.execute(
+                "INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, \
+                 time_created, time_updated, data) VALUES (?,?,?,?,?,?,?,?)",
+                params![
+                    message_id,
+                    session_id,
+                    ordinal,
+                    ptype,
+                    Option::<String>::None,
+                    now + 500,
+                    now + 500,
+                    data
+                ],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let (state, logs) = base_paths(dir.path());
+        let result = build_activity_inner(
+            "card-1",
+            Some("ses_root"),
+            "opencode",
+            &state,
+            &logs,
+            false,
+            None,
+            Some(&db),
+        );
+        let nodes = result["nodes"].as_array().unwrap();
+        let root = nodes.iter().find(|node| node["id"] == "ses_root").unwrap();
+        let child = nodes.iter().find(|node| node["id"] == "ses_child").unwrap();
+        assert_eq!(root["skills_used"], json!(["alpha", "beta", "gamma"]));
+        assert_eq!(child["skills_used"], json!(["child-skill"]));
+    }
+
+    #[test]
+    fn claude_skills_used_are_filtered_per_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, logs) = base_paths(dir.path());
+        fs::create_dir_all(&logs).unwrap();
+        let main_lines = [
+            "not json".to_string(),
+            json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:00:01Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "tool_use", "id": "call_1", "name": "Skill", "input": {"skill": " /brainstorming "}},
+                        {"type": "tool_use", "id": "call_2", "name": "skill", "input": {"name": "from-name", "id": "from-id"}},
+                        {"type": "tool_use", "id": "call_3", "name": "SKILL", "input": {"id": "from-id"}},
+                        {"type": "tool_use", "id": "call_4", "name": "skill", "input": {"command": "/cmd-skill"}},
+                        {"type": "tool_use", "id": "call_fail", "name": "skill", "input": {"skill": "failed-skill"}},
+                        {"type": "tool_use", "id": "call_5", "name": "skill", "input": {"skill": "brainstorming"}}
+                    ]
+                }
+            })
+            .to_string(),
+            json!({
+                "type": "user",
+                "timestamp": "2026-01-01T00:00:02Z",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": "call_fail", "is_error": true}
+                    ]
+                }
+            })
+            .to_string(),
+        ];
+        fs::write(logs.join("ses_skills.jsonl"), main_lines.join("\n") + "\n").unwrap();
+        let project_dir = dir
+            .path()
+            .join("state/task-card-s/projects/proj/ses_skills/subagents");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::write(
+            project_dir.join("agent-sub1.jsonl"),
+            json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:00:03Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "tool_use", "id": "s1", "name": "Skill", "input": {"skill": "sub-skill"}}
+                    ]
+                }
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        let result = build_activity_inner(
+            "card-s",
+            Some("ses_skills"),
+            "claude",
+            &state,
+            &logs,
+            false,
+            Some("card-s"),
+            None,
+        );
+        let nodes = result["nodes"].as_array().unwrap();
+        let main = nodes
+            .iter()
+            .find(|node| node["id"] == "ses_skills")
+            .unwrap();
+        let sub = nodes
+            .iter()
+            .find(|node| node["id"] == "agent-sub1")
+            .unwrap();
+        assert_eq!(
+            main["skills_used"],
+            json!(["brainstorming", "from-name", "from-id", "cmd-skill"])
+        );
+        assert_eq!(sub["skills_used"], json!(["sub-skill"]));
+
+        fs::write(logs.join("ses_empty.jsonl"), "not json\n").unwrap();
+        let empty = build_activity_inner(
+            "card-s",
+            Some("ses_empty"),
+            "claude",
+            &state,
+            &logs,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(empty["nodes"][0]["skills_used"], json!([]));
     }
 
     #[test]
@@ -2810,6 +3280,7 @@ mod tests {
         let nodes = result["nodes"].as_array().unwrap();
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0]["id"], "ses_root");
+        assert_eq!(nodes[0]["role"], "main");
         assert_eq!(nodes[0]["has_transcript"], false);
         assert_eq!(nodes[0]["available"], false);
         assert_eq!(nodes[0]["state"], "unknown");
@@ -3212,6 +3683,12 @@ mod tests {
             fs::read(&sub).unwrap(),
         )
         .unwrap();
+        fs::write(
+            project_dir.join("agent-abc123.meta.json"),
+            json!({"agentType": "Explore"}).to_string(),
+        )
+        .unwrap();
+        fs::write(project_dir.join("agent-nometa.jsonl"), "").unwrap();
         let result = build_activity_inner(
             "card-c",
             Some("ses_claude"),
@@ -3231,6 +3708,25 @@ mod tests {
             .collect();
         assert!(ids.contains("ses_claude"));
         assert!(ids.contains("agent-abc123"));
+        let nodes = result["nodes"].as_array().unwrap();
+        let main_node = nodes
+            .iter()
+            .find(|node| node["id"] == "ses_claude")
+            .unwrap();
+        let child_node = nodes
+            .iter()
+            .find(|node| node["id"] == "agent-abc123")
+            .unwrap();
+        let no_meta_node = nodes
+            .iter()
+            .find(|node| node["id"] == "agent-nometa")
+            .unwrap();
+        assert_eq!(main_node["kind"], "main");
+        assert_eq!(main_node["role"], "main");
+        assert_eq!(child_node["kind"], "subagent");
+        assert_eq!(child_node["role"], "explore");
+        assert_eq!(no_meta_node["kind"], "subagent");
+        assert_eq!(no_meta_node["role"], "subagent");
 
         let page = read_transcript_inner(
             "card-c",

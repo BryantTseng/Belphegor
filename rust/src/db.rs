@@ -152,20 +152,7 @@ pub fn link_card(
     add: bool,
     attachments_dir: &Path,
 ) -> Result<CardDetail, DbError> {
-    // `_ID_RE.fullmatch` on both ids is one "unknown card" (`kanban.py:739-740`),
-    // checked before the self-link test.
-    if !crate::api::valid_card_id(card_id) || !crate::api::valid_card_id(blocker_id) {
-        return Err(DbError::Value("unknown card".to_string()));
-    }
-    if card_id == blocker_id {
-        return Err(DbError::Value("self link".to_string()));
-    }
-    // `_link_task` resolves each side (`kanban.py:743-744`), then the board.
-    let blocked_board = link_card_board(conn, card_id)?;
-    let blocker_board = link_card_board(conn, blocker_id)?;
-    if blocked_board != blocker_board {
-        return Err(DbError::Value("cross board".to_string()));
-    }
+    validate_card_link(conn, card_id, blocker_id)?;
     conn.execute_batch("BEGIN IMMEDIATE")?;
     match write_card_link(conn, blocker_id, card_id, add) {
         Ok(()) => conn.execute_batch("COMMIT")?,
@@ -175,6 +162,26 @@ pub fn link_card(
         }
     }
     card(conn, card_id, attachments_dir)
+}
+
+/// The `_link` checks (`kanban.py:739-744`): id syntax, self link, then both
+/// cards resolve on the same board.
+fn validate_card_link(conn: &Connection, card_id: &str, blocker_id: &str) -> Result<(), DbError> {
+    // `_ID_RE.fullmatch` on both ids is one "unknown card", checked before the
+    // self-link test.
+    if !crate::api::valid_card_id(card_id) || !crate::api::valid_card_id(blocker_id) {
+        return Err(DbError::Value("unknown card".to_string()));
+    }
+    if card_id == blocker_id {
+        return Err(DbError::Value("self link".to_string()));
+    }
+    // `_link_task` resolves each side, then the board.
+    let blocked_board = link_card_board(conn, card_id)?;
+    let blocker_board = link_card_board(conn, blocker_id)?;
+    if blocked_board != blocker_board {
+        return Err(DbError::Value("cross board".to_string()));
+    }
+    Ok(())
 }
 
 /// The `get_task` lookup behind `_link_task` (`sqlite.py:971-979`): a card the
@@ -1058,6 +1065,7 @@ fn update_card(
 /// `kanban.create_card` (`kanban.py:508-545`), inside `_write`'s
 /// `BEGIN IMMEDIATE` / `COMMIT` (`sqlite.py:472-482`). The returned card is the
 /// re-read detail snapshot Python takes after the labels were attached.
+#[allow(clippy::too_many_arguments)]
 pub fn create_card(
     conn: &Connection,
     board_id: &str,
@@ -1065,11 +1073,18 @@ pub fn create_card(
     title: &str,
     description: &str,
     labels: &[(String, String)],
+    blocker_ids: &[String],
     attachments_dir: &Path,
 ) -> Result<DetailCard, DbError> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
-    let created = insert_card(conn, board_id, list_id, title, description)
-        .and_then(|card_id| attach_labels(conn, board_id, &card_id, labels).map(|()| card_id));
+    let created = insert_card(conn, board_id, list_id, title, description).and_then(|card_id| {
+        attach_labels(conn, board_id, &card_id, labels)?;
+        for blocker_id in blocker_ids {
+            validate_card_link(conn, &card_id, blocker_id)?;
+            write_card_link(conn, blocker_id, &card_id, true)?;
+        }
+        Ok(card_id)
+    });
     let card_id = match created {
         Ok(card_id) => {
             conn.execute_batch("COMMIT")?;
@@ -1743,14 +1758,13 @@ pub fn create_board(
         }
 
         // `_seed_labels` (`sqlite.py:755-787`): existing titles are read once,
-        // then the trigger label (`4f7cff`) and `just-do-it` (`ad1457`) are
-        // appended at `MAX(position) + 65536` steps.
+        // then the trigger label (`4f7cff`) is appended at `MAX(position) + 65536`.
         let trigger = if trigger_label.is_empty() {
             "ai"
         } else {
             trigger_label
         };
-        let defaults = [(trigger, "4f7cff"), ("just-do-it", "ad1457")];
+        let defaults = [(trigger, "4f7cff")];
         let mut stmt = conn.prepare("SELECT title FROM labels WHERE board_id = ?1")?;
         let existing: std::collections::HashSet<String> = stmt
             .query_map([board_id.as_str()], |row| row.get::<_, String>(0))?
@@ -1924,6 +1938,7 @@ pub fn board(
     Ok(BoardSnapshot {
         id,
         name: name.unwrap_or_default(),
+        mode: String::new(),
         columns,
         labels,
         cards,
@@ -1940,7 +1955,7 @@ pub fn card(
     let row = conn
         .query_row(
             "SELECT c.id, c.title, c.description, c.list_id, l.name, l.type, c.position, \
-                    c.board_id \
+                    c.board_id, b.name \
              FROM cards c JOIN boards b ON b.id = c.board_id \
              JOIN lists l ON l.id = c.list_id WHERE c.id = ?1",
             [card_id],
@@ -1954,11 +1969,22 @@ pub fn card(
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, f64>(6)?,
                     row.get::<_, String>(7)?,
+                    row.get::<_, Option<String>>(8)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, title, description, list_id, list_name, list_type, position, board_id)) = row
+    let Some((
+        id,
+        title,
+        description,
+        list_id,
+        list_name,
+        list_type,
+        position,
+        board_id,
+        board_name,
+    )) = row
     else {
         return Err(DbError::Value(format!("card {card_id} not found")));
     };
@@ -2089,6 +2115,7 @@ pub fn card(
         },
         runs,
         workspace: None,
+        board_name: board_name.unwrap_or_default(),
     })
 }
 
@@ -3269,14 +3296,11 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(labels.len(), 2);
+        assert_eq!(labels.len(), 1);
         assert_eq!(labels[0].1, "ai");
         assert_eq!(labels[0].2, "4f7cff");
         assert_eq!(labels[0].3, 65536.0);
         assert_eq!(labels[0].0.len(), 19);
-        assert_eq!(labels[1].1, "just-do-it");
-        assert_eq!(labels[1].2, "ad1457");
-        assert_eq!(labels[1].3, 131072.0);
 
         assert!(matches!(
             create_board(&conn, "  ", &columns, "ai", ""),

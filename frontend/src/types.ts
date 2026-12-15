@@ -144,6 +144,8 @@ export interface BoardData {
   labels?: CardLabel[];
   /** Agent trigger label configured for this board, shown in the create picker. */
   trigger_label?: string | null;
+  /** Workspace mode for every card on this board ("worktree" | "scratch"). */
+  mode?: string | null;
   /** Bundle identity of the JS this tab loaded; injected by the bridge on each response. */
   build_id?: string;
 }
@@ -227,6 +229,8 @@ export interface ActivityNode {
   run_id?: string | null;
   name: string;
   kind?: string | null;
+  /** Agent role (e.g. `main`, `explore`, `reviewer`); falls back to `kind`. */
+  role?: string | null;
   /** Lifecycle state; nodes of an interrupted run may report "cancelled". */
   state?: string | null;
   model?: string | null;
@@ -235,6 +239,8 @@ export interface ActivityNode {
   tokens?: TokenCounts | null;
   cost_usd?: number | null;
   has_transcript?: boolean;
+  /** Skills loaded/used by this agent, when the backend reports them. */
+  skills_used?: string[] | null;
 }
 
 export interface ActivityResponse {
@@ -279,6 +285,8 @@ export interface NewCardInput {
   description?: string;
   /** Board labels to attach at creation; omitted or empty means none. */
   labels?: Array<{ title: string; color?: string | null }>;
+  /** Existing cards that block the new one; omitted or empty means none. */
+  blocker_ids?: string[];
 }
 
 // Run report / Q&A contract ------------------------------------------------

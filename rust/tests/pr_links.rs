@@ -9,7 +9,7 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use belphegord::pr_links;
+use belphegord::{pr_links, reports};
 use serde_json::{Map, Value, json};
 
 const NOW: f64 = 1_767_268_800.0; // 2026-01-01T12:00:00Z
@@ -634,4 +634,102 @@ fn stale_helper_skips_done_and_backlog() {
     assert!(result.is_empty());
     let map: Map<String, Value> = Map::new();
     assert!(map.is_empty());
+}
+
+#[test]
+fn protected_current_branch_is_never_queried() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = tmp.path().join("gh.log");
+    let script = format!(
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> '{log}'
+if [ "$1" = "repo" ]; then exit 1; fi
+case "$*" in
+  *"--head feat-x"*)
+    printf '%s' '[{{"url":"https://github.com/acme/widget/pull/7","headRefName":"feat-x","state":"OPEN"}}]'
+    ;;
+  *) printf '[]' ;;
+esac
+"#,
+        log = log.display()
+    );
+    write_script(&bin, "gh", &script);
+    let repo = tmp.path().join("repo");
+    make_repo(&repo, "git@github.com:acme/widget.git", "main");
+    let _guard = prepend_path(&bin);
+    let ctx = pr_links::PrRepoCtx {
+        branch: Some("feat-x".to_string()),
+        repo_path: None,
+        repos: Vec::new(),
+    };
+    let (links, errors) =
+        pr_links::collect_pr_links("abc123", Some(&ctx), Some(&repo), "", Some(NOW), None);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0]["branch"], "feat-x");
+    let text = script_log(&log);
+    assert!(text.contains("--head feat-x"), "{text}");
+    assert!(!text.contains("--head main"), "{text}");
+}
+
+#[test]
+fn protected_only_target_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    make_repo(&repo, "git@github.com:acme/widget.git", "main");
+    let targets = pr_links::workspace_targets(None, Some(&repo), "abc123", None);
+    assert!(targets.is_empty(), "{targets:?}");
+    let ctx = pr_links::PrRepoCtx {
+        branch: Some(" MASTER ".to_string()),
+        repo_path: Some(repo.clone()),
+        repos: Vec::new(),
+    };
+    let targets = pr_links::workspace_targets(Some(&ctx), None, "abc123", None);
+    assert!(targets.is_empty(), "{targets:?}");
+}
+
+#[test]
+fn sidecar_and_reports_loader_drop_gh_protected_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reports_dir = tmp.path().join("reports");
+    fs::create_dir_all(&reports_dir).unwrap();
+    let payload = json!({
+        "task_id": "taskp",
+        "links": [
+            {"url": "https://github.com/acme/widget/pull/1", "repo": "acme/widget", "number": 1, "branch": "main", "state": "merged", "source": "gh"},
+            {"url": "https://github.com/acme/widget/pull/2", "repo": "acme/widget", "number": 2, "branch": " Trunk ", "state": "open", "source": "gh"},
+            {"url": "https://github.com/acme/widget/pull/3", "repo": "acme/widget", "number": 3, "branch": "feat-x", "state": "open", "source": "gh"},
+            {"url": "https://github.com/acme/widget/pull/4", "repo": "acme/widget", "number": 4, "branch": "main", "state": "open", "source": "reply"},
+            {"url": "https://github.com/acme/widget/pull/5", "repo": "acme/widget", "number": 5, "branch": "main", "state": "open"}
+        ]
+    });
+    fs::write(
+        pr_links::sidecar_path(&reports_dir, "taskp"),
+        serde_json::to_string(&payload).unwrap(),
+    )
+    .unwrap();
+    let state = pr_links::load_pr_link_state(&reports_dir, "taskp");
+    let urls: Vec<&str> = state
+        .links
+        .iter()
+        .filter_map(|link| link.get("url").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://github.com/acme/widget/pull/3",
+            "https://github.com/acme/widget/pull/4",
+            "https://github.com/acme/widget/pull/5",
+        ]
+    );
+    let report_state = reports::load_pr_link_state(&reports_dir, "taskp");
+    let report_urls: Vec<&str> = report_state["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|link| link.get("url").and_then(Value::as_str))
+        .collect();
+    assert_eq!(report_urls, urls);
 }

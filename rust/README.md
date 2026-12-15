@@ -72,8 +72,9 @@ or runtime. Parity scripts cited below are archived reference paths only.
   `python3 archive/python-oracle/tools/parity/prompts_parity.py` (39/39 cases).
 - `POST /api/boards` (`server.py:903-917`, `overview.py:119-178`): `200 {"ok":
   true, "board": {id, name, url, columns, card_count}, "path": …, "mode": …}`.
-  `scratch` boards write the 7 standard columns plus the trigger/`just-do-it`
-  labels into the board DB and point `path` at the tasks root; `worktree` boards
+  `POST /api/boards` accepts `mode` only for creation (it is board-bound, not
+  per-card). `scratch` boards write the 7 standard columns plus the trigger
+  label into the board DB and point `path` at the tasks root; `worktree` boards
   `git init -b main` + an initial commit (or `git clone` when `git_url` is set)
   under `paths.repos_root` (`BELPHEGOR_REPOS_ROOT`, default
   `~/workspace/belphegor/repos`) before the same DB rows, `path` naming the repo.
@@ -107,7 +108,7 @@ or runtime. Parity scripts cited below are archived reference paths only.
   `400 {"error": "Expected JSON object"}`.
 - `GET /api/settings` → the 30 editable keys, and `GET /api/settings/meta` →
   `{env_path, config_path, values, secrets, restart_keys}` (`server.py:540-543`,
-  `ui_backend/settings.py:27-84`, `settings_schema.py:54-315,324-470`): `values` carries the 43
+  `ui_backend/settings.py:27-84`, `settings_schema.py:54-315,324-470`): `values` carries the 42
   non-secret keys in schema order, `secrets` the two secret keys (`WEBHOOK_SECRET`,
   `OPENCODE_CONFIG_CONTENT`) as set/not-set booleans only — their values never enter the payload —
   and `restart_keys` the 26 restart-required keys, sorted. Per key the TOML file wins over process
@@ -184,9 +185,9 @@ or runtime. Parity scripts cited below are archived reference paths only.
   user comments after the last bot comment, and the card's extra; without an approved plan
   (`run.started` with `kind: "implement"` in any `<state_root>/runs/<slug>/events.jsonl`) it
   uses plan-first ordering and plan summary, otherwise implement ordering and the repo summary.
-  The workspace is derived read-only from the board label/repo labels/repos root (worktree,
-  in-place, multi-repo and scratch modes) with the Python fallback warning when derivation
-  fails; provider wrapping matches Python (`opencode` `<bridge_instructions>`, `claude`
+  The workspace is derived read-only from the board mode/repo labels/repos root (worktree,
+  multi-repo and scratch modes; legacy per-card mode labels are retired and ignored) with the
+  Python fallback warning when derivation fails; provider wrapping matches Python (`opencode` `<bridge_instructions>`, `claude`
   `[claude --append-system-prompt]` + `[claude -p prompt]` with the Claude `max_turns = 100`
   limits note, others `system\n\ntask`). Preview errors answer `400 {"error": "<msg>"}` with
   the same headers, including `invalid task id` and `card <id> not found`; GET-only with `POST`
@@ -248,12 +249,19 @@ or runtime. Parity scripts cited below are archived reference paths only.
   re-read detail card (the `GET /api/kanban/card` shape, `active`/`last_run_status` `null`), so
   labels are already visible. `board_id`/`list_id`/`title` are stripped and required, `labels` must
   be a list or `null`, `description` is stored verbatim (`str(... or "")`, no strip) and a title is
-  capped nowhere. One `BEGIN IMMEDIATE` writes the `cards` row (19-digit id, `…Z` seconds
-  timestamps, `MAX(position)+1` in the list or `65536` for an empty one) plus one `card_labels` row
-  per label, reusing a board label that matches case-insensitively or creating it at
-  `MAX(position)+65536` with `4f7cff` as the default color. An unknown list and a list on another
-  board are the one `400 {"error": "list does not belong to the requested board"}`. Same `403`/`404`
-  gates and `0600` handoff as the other writes.
+  capped nowhere. Optional `blocker_ids` (absent/null/`[]` none) is a list of non-empty strings,
+  stripped and deduplicated in order; any non-list, non-string or blank entry is the one
+  `400 {"error": "blocker_ids must be a list of non-empty strings"}`. One `BEGIN IMMEDIATE` writes
+  the `cards` row (19-digit id, `…Z` seconds timestamps, `MAX(position)+1` in the list or `65536`
+  for an empty one) plus one `card_labels` row per label, reusing a board label that matches
+  case-insensitively or creating it at `MAX(position)+65536` with `4f7cff` as the default color,
+  then validates each blocker like `/api/kanban/links` (unknown/invalid id → `404 {"error":
+  "unknown card"}`, blocker on another board → `409 {"error": "cross board"}`) and inserts the
+  `card_links` rows in that same transaction, so any failure rolls back the card, labels and links.
+  The response card carries the resulting `blocked_by` links. An unknown list and a list on
+  another board are the one `400 {"error": "list does not belong to the requested board"}`. Same
+  `403`/`404` gates and `0600` handoff as the other writes; the trigger enqueue happens only after
+  the commit succeeds.
 - `POST /api/kanban/labels` → the four label actions (`server.py:1181-1216`, `kanban.py:696-726` +
   `807-836`, `sqlite.py:1246-1291` + `1324-1336` + `1338-1399`). `action` is
   `str(... or "add").strip().lower()`, so it defaults to `add` when absent or falsy (`null`, `false`,
@@ -409,6 +417,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
 - **Transcripts:** `GET /api/kanban/transcript` (paged, `after`/`limit`/`tail`/`updated_after`),
   `GET /api/kanban/transcript/stream` (`text/event-stream`, snapshot → entry → done with a 15 s
   `: ping`, no `Content-Length`), `GET /api/kanban/activity` (`{card_id, runs, nodes, available}`).
+  Activity nodes carry per-agent `skills_used` (extracted from each node's completed skill tool
+  calls), shown as chips in the Agents tab tree and transcript header.
 - **Modules:** `runner.rs`, `jobs.rs`, `runtime.rs`, `journal.rs`, `liveness.rs`, `process.rs`,
   `agent_output.rs`, `task_model.rs`, `routing.rs`, `workspace_ops.rs`, `questions.rs`,
   `report_store.rs`/`report_summary.rs`, `approvals_format.rs`, `activity.rs`,
@@ -435,6 +445,8 @@ or runtime. Parity scripts cited below are archived reference paths only.
   `mark_done`, `audit`) via `reports.rs`. `/api/kanban/report` GET returns
   `{report, url}` / `{report}` with Python key order, and POST returns
   `{ok, flash}`/`{error}` with matching validation, closed `409` and cross-origin `403`.
+  Reports no longer append a `Skills used` footer; legacy trailing footers are hidden at
+  display time in report detail and the standalone page without editing stored JSON.
 - **Markdown & SVG:** `markdown.rs` ports `report/markdown.py` and the page inline
   renderer: headings, lists, tables, images, autolinks, footnotes-style constructs,
   Q&A cleanup, PR link helpers and fenced `svg`/`diagram-design` XML parsing, sanitizing
@@ -488,13 +500,13 @@ or runtime. Parity scripts cited below are archived reference paths only.
 ### Overview and workspace (`overview.rs`, `workspace_ops.rs`, `preview_support.rs`)
 - `GET /api/boards` ports `overview.boards_overview` (`boards`, `unlinked_repos`, `repos_root`,
   `tasks_root`, `standard_columns`, `error`) while `POST /api/boards` keeps board creation.
-  `workspace_ops.rs` ports `kanban._workspace_for`: worktree/scratch/in-place/multi-repo
+  `workspace_ops.rs` ports `kanban._workspace_for`: board-bound worktree/scratch/multi-repo
   resolution, git dirty/ignored file classification, branch and path selection; it fills the
-  `workspace` field of card detail/edit/label/link responses and shares discovery helpers with
-  `preview_support.rs`. `workspace_ops::ensure_task_workspace` / `prepare_workspace` now provision
-  real single-repo/multi-repo worktrees, in-place checkouts and scratch repos (`OwnedRepoCtx`
-  keeps source repo paths; preview derivation stays read-only), used by both runner runs and
-  audits.
+  `workspace` field of card detail/edit/label/link responses (with `workspace.mode` taken from
+  the card's board) and shares discovery helpers with `preview_support.rs`.
+  `workspace_ops::ensure_task_workspace` / `prepare_workspace` provision real
+  single-repo/multi-repo worktrees and scratch repos (`OwnedRepoCtx` keeps source repo paths;
+  preview derivation stays read-only), used by both runner runs and audits.
 - Tests/parity: `cargo test --test overview` and `python3 archive/python-oracle/tools/parity/boards_parity.py` (live
   Python/Rust diff over a seeded DB, repos and task directories).
 
@@ -630,10 +642,6 @@ port:
   (`Restart=on-failure`) and `run.sh` (immediately for `3`, after 5 s for any other non-zero; `0`
   stops). `bump_version.py` remains an optional Python dev helper; rebuild/reinstall after
   version changes.
-- **Skills-used footer (intentional known gap):** `agent_output::skills_footer` is ported, but
-  provider `extract_skills_used` in `rust/src/providers/{claude,opencode}.rs` is still a
-  `Vec::new()` stub; transcript skill-tool extraction is not ported, so Rust reports omit the
-  `*Skills used: ...*` footer that the Python oracle appended.
 - Audit, runner completion, lifecycle/intake/worktrees, PR sync, verification, bootstrap,
   overview/workspace and webhook seam are ported and wired as described above; the archived oracle
   is reference for parity tests only. Card/comment `body_html` uses the full `markdown.rs` port. Read

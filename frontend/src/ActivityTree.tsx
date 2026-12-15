@@ -3,7 +3,7 @@ import type { ActivityNode, Run } from "./types";
 import { EmptyState } from "./components/Shared";
 import { ALL_RUNS } from "./runScope";
 import type { RunScope } from "./runScope";
-import { buildRunBadges, runBadgeAria, runBadgeForNode } from "./runLabel";
+import { buildRunBadges, nodeRoleLabel, runBadgeAria, runBadgeForNode } from "./runLabel";
 import {
   elapsedMs,
   fmtCost,
@@ -87,6 +87,7 @@ export function ActivityTree({
         const tone = live ? "live" : isNodeError(node) ? "error" : isNodeSuccess(node) ? "ok" : "idle";
         const tokens = totalTokens(node);
         const badge = showRuns ? runBadgeForNode(badges, node) : null;
+        const skills = (node.skills_used ?? []).map((skill) => skill.trim()).filter(Boolean);
         return (
           <li key={node.id}>
             <button
@@ -119,12 +120,26 @@ export function ActivityTree({
                       {badge.short}
                     </span>
                   ) : null}
-                  {node.kind ? <span className="kb-tree-kind">{node.kind}</span> : null}
+                  <span className="kb-tree-kind">{nodeRoleLabel(node)}</span>
                   {node.model ? <span className="kb-mono">{node.model}</span> : null}
                   <span>{fmtElapsed(elapsedMs(node.started_at, node.ended_at, now))}</span>
                   <span>{fmtTokens(tokens)} tok</span>
                   <span>{fmtCost(node.cost_usd)}</span>
                 </span>
+                {skills.length > 0 ? (
+                  <span
+                    className="kb-skill-chips"
+                    role="list"
+                    aria-label={`Skills: ${skills.join(", ")}`}
+                    title={`Skills: ${skills.join(", ")}`}
+                  >
+                    {skills.map((skill, index) => (
+                      <span key={`${skill}:${index}`} className="kb-skill-chip" role="listitem">
+                        {skill}
+                      </span>
+                    ))}
+                  </span>
+                ) : null}
               </span>
             </button>
           </li>
