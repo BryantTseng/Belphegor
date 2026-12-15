@@ -17,11 +17,13 @@ use serde_json::{Map, Value, json};
 use crate::live_transcript::{LiveSession, LiveTranscriptStore, global_store};
 use crate::process::{ProcRegistry, StreamSpec, spawn_stream};
 use crate::providers::common::{
-    AgentError, AgentResult, CLAUDE_SECRET_KEYS, ProgressCallback, REVIEWER_INSTRUCTIONS,
-    RunTaskRequest, SUBTASK_LIST, SubtaskCallback, describe_tool, exit_code, expand_tilde,
-    filter_secret_keys, first_truthy, format_tool_call, is_model_fallback_error, is_truthy,
-    iter_jsonl, message_content, parse_json_line, parse_model_list, resolve_model_candidates,
-    spawn_progress_ticker, subagent_label, tail_chars, truncate_chars, uuid4, which,
+    AgentError, AgentResult, AuditProvider, CLAUDE_SECRET_KEYS, ModelUsage, ProgressCallback,
+    REVIEWER_INSTRUCTIONS, RunTaskRequest, SUBTASK_LIST, SubagentAudit, SubtaskCallback,
+    UsageSummary, describe_tool, estimate_model_cost_usd, exit_code, expand_tilde,
+    extract_result_text, filter_secret_keys, first_truthy, format_tool_call,
+    is_model_fallback_error, is_truthy, iter_jsonl, json_float, json_int, message_content,
+    parse_json_line, parse_model_list, python_json_dumps, resolve_model_candidates,
+    spawn_progress_ticker, subagent_label, tail_chars, truncate_chars, truthy_str, uuid4, which,
 };
 
 #[derive(Clone, Debug)]
@@ -889,24 +891,184 @@ impl ClaudeAgent {
         outcome
     }
 
-    fn transcript_files(&self, session_id: &str, log_dir: &Path) -> Vec<PathBuf> {
+    pub fn run_audit(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: Duration,
+        procs: Option<Arc<ProcRegistry>>,
+    ) -> Result<String, AgentError> {
+        let base_cmd = vec![
+            self.claude_bin.clone(),
+            "-p".to_string(),
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--verbose".to_string(),
+            "--allowedTools".to_string(),
+            "Read,Grep,Glob".to_string(),
+            "--append-system-prompt".to_string(),
+            auditor_prompt.to_string(),
+        ];
+        let candidates: Vec<Option<String>> = if self.auditor_models.is_empty() {
+            vec![None]
+        } else {
+            self.auditor_models.iter().cloned().map(Some).collect()
+        };
+        let mut last: Option<AgentResult> = None;
+        for (idx, audit_model) in candidates.iter().enumerate() {
+            let mut cmd = base_cmd.clone();
+            if let Some(model) = audit_model.as_deref().filter(|model| !model.is_empty()) {
+                cmd.push("--model".to_string());
+                cmd.push(model.to_string());
+            }
+            let mut env = self.base_env.clone();
+            env.insert("GIT_TERMINAL_PROMPT".to_string(), "0".to_string());
+            let res = self.run_streaming(ClaudeStreamRequest {
+                cmd,
+                cwd: cwd.to_path_buf(),
+                env,
+                timeout,
+                procs: procs.clone(),
+                stdin_text: Some(dossier.to_string()),
+                on_progress: None,
+                on_subtask: None,
+                log_path: None,
+                session_id: None,
+                default_model: None,
+                card_id: None,
+                live_store: None,
+            })?;
+            let fallback = res.is_error
+                && idx + 1 < candidates.len()
+                && is_model_fallback_error(Some(&res.text));
+            if fallback {
+                let next_model = candidates[idx + 1].as_deref().unwrap_or("default");
+                tracing::warn!(
+                    task = task_id,
+                    model = audit_model.as_deref().unwrap_or("default"),
+                    next = next_model,
+                    "claude auditor model failed; retrying"
+                );
+                last = Some(res);
+                continue;
+            }
+            return Ok(res.text);
+        }
+        Ok(last.map(|res| res.text).unwrap_or_default())
+    }
+
+    fn transcript_files_for(
+        &self,
+        session_id: &str,
+        log_dir: &Path,
+        task_id: Option<&str>,
+    ) -> Vec<PathBuf> {
         let mut files = Vec::new();
         let primary = log_dir.join(format!("{session_id}.jsonl"));
         if primary.is_file() {
             files.push(primary);
         }
+        let glob_children = |base: &Path, out: &mut Vec<PathBuf>| {
+            if let Ok(entries) = fs::read_dir(base) {
+                for entry in entries.flatten() {
+                    let candidate = entry.path().join(format!("{session_id}.jsonl"));
+                    if candidate.is_file() {
+                        out.push(candidate);
+                    }
+                }
+            }
+        };
         let host_projects = expand_tilde("~/.claude/projects");
-        if host_projects.is_dir()
-            && let Ok(entries) = fs::read_dir(&host_projects)
+        if host_projects.is_dir() {
+            glob_children(&host_projects, &mut files);
+        }
+        if let Some(task_id) = task_id.filter(|id| !id.is_empty())
+            && self.state_root.is_dir()
         {
-            for entry in entries.flatten() {
-                let candidate = entry.path().join(format!("{session_id}.jsonl"));
-                if candidate.is_file() {
-                    files.push(candidate);
+            let task_proj = self
+                .state_root
+                .join(format!("task-{task_id}"))
+                .join("projects");
+            if task_proj.is_dir() {
+                glob_children(&task_proj, &mut files);
+            }
+        }
+        files
+    }
+
+    fn project_roots(&self, task_id: Option<&str>) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        let host = expand_tilde("~/.claude/projects");
+        if host.is_dir() {
+            roots.push(host);
+        }
+        if let Some(task_id) = task_id.filter(|id| !id.is_empty()) {
+            for root in [
+                self.state_root
+                    .join("state")
+                    .join(format!("task-{task_id}"))
+                    .join("projects"),
+                self.state_root
+                    .join(format!("task-{task_id}"))
+                    .join("projects"),
+            ] {
+                if root.is_dir() {
+                    roots.push(root);
+                }
+            }
+        }
+        roots
+    }
+
+    fn subagent_transcript_files(&self, session_id: &str, task_id: Option<&str>) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        for base in self.project_roots(task_id) {
+            let Ok(projects) = fs::read_dir(&base) else {
+                continue;
+            };
+            for project in projects.flatten() {
+                let sub = project.path().join(session_id).join("subagents");
+                let Ok(entries) = fs::read_dir(&sub) else {
+                    continue;
+                };
+                let mut candidates: Vec<PathBuf> =
+                    entries
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|path| {
+                            path.is_file()
+                                && path.file_name().and_then(|name| name.to_str()).is_some_and(
+                                    |name| name.starts_with("agent-") && name.ends_with(".jsonl"),
+                                )
+                        })
+                        .collect();
+                candidates.sort();
+                for candidate in candidates {
+                    let resolved =
+                        fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+                    if seen.insert(resolved) {
+                        files.push(candidate);
+                    }
                 }
             }
         }
         files
+    }
+
+    fn transcript_files(&self, session_id: &str, log_dir: &Path) -> Vec<PathBuf> {
+        self.transcript_files_for(session_id, log_dir, None)
+    }
+
+    fn claude_input_json(item: &Value) -> String {
+        let input = item
+            .get("input")
+            .filter(|value| is_truthy(value))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        truncate_chars(&python_json_dumps(&input), 800)
     }
 
     pub fn extract_tool_calls(&self, session_id: &str, log_dir: &Path) -> Vec<String> {
@@ -928,28 +1090,19 @@ impl ClaudeAgent {
                 for item in message_content(&entry) {
                     match item.get("type").and_then(Value::as_str).unwrap_or("") {
                         "tool_use" => {
-                            let id = item
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let name = item
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("?")
-                                .to_string();
-                            let input = item.get("input").cloned().unwrap_or_else(|| json!({}));
-                            let serialized =
-                                serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string());
-                            calls.push((id, name, truncate_chars(&serialized, 800)));
+                            let id = truthy_str(item.get("id"));
+                            let name = {
+                                let name = truthy_str(item.get("name"));
+                                if name.is_empty() {
+                                    "?".to_string()
+                                } else {
+                                    name
+                                }
+                            };
+                            calls.push((id, name, Self::claude_input_json(item)));
                         }
                         "tool_result" if item.get("is_error").map(is_truthy).unwrap_or(false) => {
-                            let id = item
-                                .get("tool_use_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            errors.insert(id);
+                            errors.insert(truthy_str(item.get("tool_use_id")));
                         }
                         _ => {}
                     }
@@ -976,6 +1129,490 @@ impl ClaudeAgent {
             .collect()
     }
 
+    pub fn extract_subagent_audits(
+        &self,
+        session_id: &str,
+        log_dir: &Path,
+        task_id: Option<&str>,
+    ) -> Vec<SubagentAudit> {
+        let files = self.transcript_files_for(session_id, log_dir, task_id);
+        if files.is_empty() {
+            return Vec::new();
+        }
+        let mut order: Vec<String> = Vec::new();
+        let mut meta: HashMap<String, (String, String)> = HashMap::new();
+        let mut reports: HashMap<String, String> = HashMap::new();
+        let mut child_calls: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
+        let mut child_errors: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+
+        for file in files {
+            for entry in iter_jsonl(&file) {
+                let content = entry
+                    .get("message")
+                    .and_then(Value::as_object)
+                    .and_then(|message| message.get("content"));
+                let Some(Value::Array(content)) = content else {
+                    continue;
+                };
+                let parent_tid = truthy_str(entry.get("parent_tool_use_id"));
+                if !parent_tid.is_empty() {
+                    for item in content {
+                        match item.get("type").and_then(Value::as_str).unwrap_or("") {
+                            "tool_use" => {
+                                let id = truthy_str(item.get("id"));
+                                let name = {
+                                    let name = truthy_str(item.get("name"));
+                                    if name.is_empty() {
+                                        "?".to_string()
+                                    } else {
+                                        name
+                                    }
+                                };
+                                child_calls.entry(parent_tid.clone()).or_default().push((
+                                    id,
+                                    name,
+                                    Self::claude_input_json(item),
+                                ));
+                            }
+                            "tool_result"
+                                if item.get("is_error").map(is_truthy).unwrap_or(false) =>
+                            {
+                                child_errors
+                                    .entry(parent_tid.clone())
+                                    .or_default()
+                                    .insert(truthy_str(item.get("tool_use_id")));
+                            }
+                            _ => {}
+                        }
+                    }
+                } else {
+                    for item in content {
+                        match item.get("type").and_then(Value::as_str).unwrap_or("") {
+                            "tool_use"
+                                if matches!(
+                                    item.get("name").and_then(Value::as_str),
+                                    Some("Agent" | "Task")
+                                ) =>
+                            {
+                                let tid = truthy_str(item.get("id"));
+                                if tid.is_empty() {
+                                    continue;
+                                }
+                                let empty = Map::new();
+                                let inp = item
+                                    .get("input")
+                                    .and_then(Value::as_object)
+                                    .unwrap_or(&empty);
+                                let desc_raw = {
+                                    let value = truthy_str(inp.get("description"));
+                                    if value.is_empty() {
+                                        let stype = truthy_str(inp.get("subagent_type"));
+                                        if stype.is_empty() {
+                                            "subagent".to_string()
+                                        } else {
+                                            stype
+                                        }
+                                    } else {
+                                        value
+                                    }
+                                };
+                                let desc = desc_raw.trim().to_string();
+                                let stype = truthy_str(inp.get("subagent_type")).trim().to_string();
+                                let label = if !stype.is_empty()
+                                    && !desc.to_lowercase().contains(&stype.to_lowercase())
+                                {
+                                    format!("{desc} ({stype})")
+                                } else {
+                                    desc.clone()
+                                };
+                                let prompt_source = truthy_str(inp.get("prompt"));
+                                let prompt_raw = if prompt_source.is_empty() {
+                                    desc.clone()
+                                } else {
+                                    prompt_source
+                                };
+                                let prompt = truncate_chars(prompt_raw.trim(), 2000);
+                                if !meta.contains_key(&tid) {
+                                    order.push(tid.clone());
+                                }
+                                meta.insert(tid, (truncate_chars(&label, 160), prompt));
+                            }
+                            "tool_result" => {
+                                let tid = truthy_str(item.get("tool_use_id"));
+                                if meta.contains_key(&tid) {
+                                    let txt = extract_result_text(
+                                        item.get("content").unwrap_or(&Value::Null),
+                                    );
+                                    if !txt.is_empty() {
+                                        reports.insert(tid, truncate_chars(&txt, 2500));
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        // On-disk Claude subagent JSONL files (legacy state_root or host ~/.claude).
+        let mut sub_dirs: Vec<PathBuf> = self
+            .subagent_transcript_files(session_id, task_id)
+            .into_iter()
+            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .collect();
+        for base in self.project_roots(task_id) {
+            if let Ok(entries) = fs::read_dir(&base) {
+                for project in entries.flatten() {
+                    let candidate = project.path().join("subagents");
+                    if candidate.is_dir() {
+                        sub_dirs.push(candidate);
+                    }
+                }
+            }
+        }
+        let mut seen_subfiles: std::collections::HashSet<PathBuf> =
+            std::collections::HashSet::new();
+        for sdir in sub_dirs {
+            let Ok(entries) = fs::read_dir(&sdir) else {
+                continue;
+            };
+            let mut subfiles: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.is_file()
+                        && path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| {
+                                name.starts_with("agent-") && name.ends_with(".jsonl")
+                            })
+                })
+                .collect();
+            subfiles.sort();
+            for sf in subfiles {
+                let resolved = fs::canonicalize(&sf).unwrap_or_else(|_| sf.clone());
+                if !seen_subfiles.insert(resolved) {
+                    continue;
+                }
+                let stem = sf
+                    .file_stem()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let sid_key = format!("file:{stem}");
+                let mut s_calls: Vec<(String, String, String)> = Vec::new();
+                let mut s_errs: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                let mut s_prompt = String::new();
+                let mut s_report = String::new();
+                for entry in iter_jsonl(&sf) {
+                    let empty = Map::new();
+                    let msg = entry
+                        .get("message")
+                        .and_then(Value::as_object)
+                        .unwrap_or(&empty);
+                    let role = {
+                        let role = truthy_str(msg.get("role"));
+                        if role.is_empty() {
+                            truthy_str(entry.get("type"))
+                        } else {
+                            role
+                        }
+                    };
+                    let content = msg.get("content");
+                    if role == "user" && s_prompt.is_empty() {
+                        s_prompt = truncate_chars(
+                            &extract_result_text(content.unwrap_or(&Value::Null)),
+                            2000,
+                        );
+                    }
+                    if let Some(Value::Array(items)) = content {
+                        for item in items {
+                            match item.get("type").and_then(Value::as_str).unwrap_or("") {
+                                "tool_use" => {
+                                    let id = truthy_str(item.get("id"));
+                                    let name = {
+                                        let name = truthy_str(item.get("name"));
+                                        if name.is_empty() {
+                                            "?".to_string()
+                                        } else {
+                                            name
+                                        }
+                                    };
+                                    s_calls.push((id, name, Self::claude_input_json(item)));
+                                }
+                                "tool_result"
+                                    if item.get("is_error").map(is_truthy).unwrap_or(false) =>
+                                {
+                                    s_errs.insert(truthy_str(item.get("tool_use_id")));
+                                }
+                                "text" if role == "assistant" => {
+                                    let text = truthy_str(item.get("text"));
+                                    if !text.is_empty() {
+                                        s_report = truncate_chars(text.trim(), 2500);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else if role == "assistant"
+                        && let Some(Value::String(text)) = content
+                        && !text.trim().is_empty()
+                    {
+                        s_report = truncate_chars(text.trim(), 2500);
+                    }
+                }
+                let mut matched_tid: Option<String> = None;
+                for tid in &order {
+                    let has_calls = child_calls.get(tid).is_some_and(|calls| !calls.is_empty());
+                    let (_, meta_prompt) = &meta[tid];
+                    if has_calls || s_prompt.is_empty() || meta_prompt.is_empty() {
+                        continue;
+                    }
+                    let s_head = truncate_chars(&s_prompt, 120);
+                    let m_head = truncate_chars(meta_prompt, 120);
+                    if meta_prompt.contains(&s_head) || s_prompt.contains(&m_head) {
+                        matched_tid = Some(tid.clone());
+                        break;
+                    }
+                }
+                if let Some(tid) = matched_tid {
+                    child_calls.insert(tid.clone(), s_calls);
+                    child_errors.insert(tid.clone(), s_errs);
+                    if !s_report.is_empty()
+                        && reports.get(&tid).map(|r| r.is_empty()).unwrap_or(true)
+                    {
+                        reports.insert(tid, s_report);
+                    }
+                } else if !s_calls.is_empty() || !s_report.is_empty() {
+                    order.push(sid_key.clone());
+                    meta.insert(sid_key.clone(), (stem, s_prompt));
+                    child_calls.insert(sid_key.clone(), s_calls);
+                    child_errors.insert(sid_key.clone(), s_errs);
+                    if !s_report.is_empty() {
+                        reports.insert(sid_key, s_report);
+                    }
+                }
+            }
+        }
+
+        let mut audits = Vec::new();
+        for tid in order {
+            let Some((name, prompt)) = meta.get(&tid).cloned() else {
+                continue;
+            };
+            let errs = child_errors.get(&tid).cloned().unwrap_or_default();
+            let mut unique: HashMap<String, (String, String)> = HashMap::new();
+            let mut c_order: Vec<String> = Vec::new();
+            if let Some(calls) = child_calls.get(&tid) {
+                for (id, name, input) in calls {
+                    if !unique.contains_key(id) {
+                        c_order.push(id.clone());
+                    }
+                    unique.insert(id.clone(), (name.clone(), input.clone()));
+                }
+            }
+            let formatted_calls: Vec<String> = c_order
+                .into_iter()
+                .map(|id| {
+                    let (name, input) = &unique[&id];
+                    format_tool_call(name, input, errs.contains(&id))
+                })
+                .collect();
+            audits.push(SubagentAudit {
+                id: tid.clone(),
+                name,
+                prompt,
+                tool_calls: formatted_calls,
+                final_report: reports.get(&tid).cloned().unwrap_or_default(),
+            });
+        }
+        audits
+    }
+
+    pub fn extract_usage_summary(
+        &self,
+        session_id: &str,
+        log_dir: &Path,
+        task_id: Option<&str>,
+    ) -> UsageSummary {
+        let primary = log_dir.join(format!("{session_id}.jsonl"));
+        let files = if primary.is_file() {
+            vec![primary]
+        } else {
+            self.transcript_files_for(session_id, log_dir, task_id)
+        };
+        if files.is_empty() {
+            return UsageSummary::default();
+        }
+        let mut reported_total = 0.0_f64;
+        let mut has_reported = false;
+        let mut result_by_model: Vec<ModelUsage> = Vec::new();
+        let mut msg_order: Vec<String> = Vec::new();
+        let mut latest_by_msg_id: HashMap<String, (bool, String, Map<String, Value>)> =
+            HashMap::new();
+        let mut anon_msgs: Vec<(bool, String, Map<String, Value>)> = Vec::new();
+
+        for file in files {
+            for ev in iter_jsonl(&file) {
+                match ev.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "result" => {
+                        if let Some(value) = ev.get("total_cost_usd").filter(|v| !v.is_null())
+                            && let Some(cost) = json_float(value)
+                        {
+                            reported_total += cost;
+                            has_reported = true;
+                        }
+                        if let Some(model_usage) = ev.get("modelUsage").and_then(Value::as_object) {
+                            for (mname, info) in model_usage {
+                                let Some(info) = info.as_object() else {
+                                    continue;
+                                };
+                                let m = {
+                                    let trimmed = mname.trim();
+                                    if trimmed.is_empty() {
+                                        "claude".to_string()
+                                    } else {
+                                        trimmed.to_string()
+                                    }
+                                };
+                                let index =
+                                    match result_by_model.iter().position(|usage| usage.model == m)
+                                    {
+                                        Some(index) => index,
+                                        None => {
+                                            result_by_model.push(ModelUsage {
+                                                model: m.clone(),
+                                                ..ModelUsage::default()
+                                            });
+                                            result_by_model.len() - 1
+                                        }
+                                    };
+                                let usage = &mut result_by_model[index];
+                                usage.input_tokens += json_int(info.get("inputTokens"));
+                                usage.output_tokens += json_int(info.get("outputTokens"));
+                                usage.cache_read_tokens +=
+                                    json_int(info.get("cacheReadInputTokens"));
+                                usage.cache_write_tokens +=
+                                    json_int(info.get("cacheCreationInputTokens"));
+                                if let Some(cost) =
+                                    info.get("costUSD").filter(|value| !value.is_null())
+                                    && let Some(cost) = json_float(cost)
+                                {
+                                    usage.reported_cost_usd =
+                                        Some(usage.reported_cost_usd.unwrap_or(0.0) + cost);
+                                }
+                            }
+                        }
+                    }
+                    "assistant" => {
+                        let empty = Map::new();
+                        let msg = ev
+                            .get("message")
+                            .and_then(Value::as_object)
+                            .unwrap_or(&empty);
+                        let Some(usage) = msg.get("usage").and_then(Value::as_object) else {
+                            continue;
+                        };
+                        let is_sub = ev.get("parent_tool_use_id").map(is_truthy).unwrap_or(false);
+                        let raw_model = truthy_str(msg.get("model"));
+                        let raw_model = if raw_model.is_empty() {
+                            self.model.clone().unwrap_or_else(|| "claude".to_string())
+                        } else {
+                            raw_model
+                        };
+                        let m = {
+                            let trimmed = raw_model.trim();
+                            if trimmed.is_empty() {
+                                "claude".to_string()
+                            } else {
+                                trimmed.to_string()
+                            }
+                        };
+                        let mid = truthy_str(msg.get("id"));
+                        if mid.is_empty() {
+                            anon_msgs.push((is_sub, m, usage.clone()));
+                        } else {
+                            if !latest_by_msg_id.contains_key(&mid) {
+                                msg_order.push(mid.clone());
+                            }
+                            latest_by_msg_id.insert(mid, (is_sub, m, usage.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut parent_by_model: Vec<ModelUsage> = Vec::new();
+        let mut sub_by_model: Vec<ModelUsage> = Vec::new();
+        let ordered: Vec<(bool, String, Map<String, Value>)> = msg_order
+            .iter()
+            .filter_map(|mid| latest_by_msg_id.get(mid).cloned())
+            .chain(anon_msgs)
+            .collect();
+        for (is_sub, model, usage) in ordered {
+            let bucket = if is_sub {
+                &mut sub_by_model
+            } else {
+                &mut parent_by_model
+            };
+            let index = match bucket.iter().position(|item| item.model == model) {
+                Some(index) => index,
+                None => {
+                    bucket.push(ModelUsage {
+                        model: model.clone(),
+                        ..ModelUsage::default()
+                    });
+                    bucket.len() - 1
+                }
+            };
+            let item = &mut bucket[index];
+            item.input_tokens += json_int(usage.get("input_tokens"));
+            item.output_tokens += json_int(usage.get("output_tokens"));
+            item.cache_read_tokens += json_int(usage.get("cache_read_input_tokens"));
+            item.cache_write_tokens += json_int(usage.get("cache_creation_input_tokens"));
+        }
+
+        let (models, sub_models) = if !result_by_model.is_empty() {
+            (result_by_model, Vec::new())
+        } else {
+            (parent_by_model, sub_by_model)
+        };
+        if has_reported {
+            return UsageSummary {
+                models,
+                subagent_models: sub_models,
+                reported_cost_usd: Some(reported_total),
+                estimated_cost_usd: None,
+                cost_note: "(reported by Claude Code)".to_string(),
+            };
+        }
+        let mut known: Vec<f64> = Vec::new();
+        for usage in models.iter().chain(sub_models.iter()) {
+            if let Some(cost) = estimate_model_cost_usd(usage, &self.base_env) {
+                known.push(cost);
+            }
+        }
+        let est_total = if known.is_empty() {
+            None
+        } else {
+            Some(known.iter().sum())
+        };
+        UsageSummary {
+            models,
+            subagent_models: sub_models,
+            reported_cost_usd: None,
+            estimated_cost_usd: est_total,
+            cost_note: if est_total.is_some() {
+                "(estimated via OpenRouter pricing)".to_string()
+            } else {
+                String::new()
+            },
+        }
+    }
+
     pub fn extract_skills_used(
         &self,
         _session_id: &str,
@@ -989,6 +1626,42 @@ impl ClaudeAgent {
 /// Module-level factory used by the runner (`claude::from_env`).
 pub fn from_env(env: &HashMap<String, String>) -> ClaudeAgent {
     ClaudeAgent::from_env(env)
+}
+
+impl AuditProvider for ClaudeAgent {
+    fn run_audit(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: Duration,
+        procs: Option<Arc<ProcRegistry>>,
+    ) -> Result<String, AgentError> {
+        ClaudeAgent::run_audit(self, task_id, auditor_prompt, dossier, cwd, timeout, procs)
+    }
+
+    fn extract_tool_calls(&self, session_id: &str, log_dir: &Path) -> Vec<String> {
+        ClaudeAgent::extract_tool_calls(self, session_id, log_dir)
+    }
+
+    fn extract_subagent_audits(
+        &self,
+        session_id: &str,
+        log_dir: &Path,
+        task_id: Option<&str>,
+    ) -> Vec<SubagentAudit> {
+        ClaudeAgent::extract_subagent_audits(self, session_id, log_dir, task_id)
+    }
+
+    fn extract_usage_summary(
+        &self,
+        session_id: &str,
+        log_dir: &Path,
+        task_id: Option<&str>,
+    ) -> UsageSummary {
+        ClaudeAgent::extract_usage_summary(self, session_id, log_dir, task_id)
+    }
 }
 
 #[cfg(test)]

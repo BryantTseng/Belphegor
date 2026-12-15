@@ -462,7 +462,7 @@ fn derive_workspace(config: &Config, task: &TaskRow) -> Result<(PathBuf, Option<
 
 /// `workspace.workspace_mode_of` + `task_model.workspace_mode_of`
 /// (`belphegor/workspace.py:147-163`, `task_model.py:172-204`).
-fn workspace_mode_of(config: &Config, task: &TaskRow) -> Result<Option<String>, String> {
+pub(crate) fn workspace_mode_of(config: &Config, task: &TaskRow) -> Result<Option<String>, String> {
     let low: Vec<String> = task
         .labels
         .iter()
@@ -499,10 +499,10 @@ fn workspace_mode_of(config: &Config, task: &TaskRow) -> Result<Option<String>, 
     Ok(None)
 }
 
-type ResolvedWorkdir = Option<(String, Vec<(String, PathBuf)>)>;
+pub(crate) type ResolvedWorkdir = Option<(String, Vec<(String, PathBuf)>)>;
 
 /// `workspace.resolve_workdir` (`belphegor/workspace.py:111-144`).
-fn resolve_workdir(config: &Config, task: &TaskRow) -> Result<ResolvedWorkdir, String> {
+pub(crate) fn resolve_workdir(config: &Config, task: &TaskRow) -> Result<ResolvedWorkdir, String> {
     let stripped: Vec<String> = task
         .labels
         .iter()
@@ -587,7 +587,9 @@ pub(crate) fn discover_repos(config: &Config) -> Result<HashMap<String, PathBuf>
 }
 
 /// `workspace.discover_workdirs` (`belphegor/workspace.py:40-75`).
-fn discover_workdirs(config: &Config) -> Result<HashMap<String, Vec<(String, PathBuf)>>, String> {
+pub(crate) fn discover_workdirs(
+    config: &Config,
+) -> Result<HashMap<String, Vec<(String, PathBuf)>>, String> {
     let mut out: HashMap<String, Vec<(String, PathBuf)>> = HashMap::new();
     if config.repos_root.is_dir() {
         for child in read_dir_sorted(&config.repos_root)? {

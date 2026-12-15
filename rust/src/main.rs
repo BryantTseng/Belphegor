@@ -1,9 +1,9 @@
-//! `belphegord` — board API skeleton with read routes and the first write.
+//! `belphegord` — Rust board API server.
 //!
-//! Serves `/health`, the three read-only `/api/kanban` board routes and
-//! `POST /api/kanban/comments` from the existing SQLite board file. The comment
-//! write is the only one: everything else stays in Python, which remains the
-//! default backend and is not wired to this binary.
+//! Serves the ported `/api/*`, `/kanban` console, signed-link/report routes and
+//! webhook catch-all from the existing SQLite board file. Python remains the
+//! default backend (not wired to this binary); `--init-config` bootstraps a
+//! config without Python.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -74,8 +74,15 @@ fn apply_cli_overrides(cfg: &mut Config) -> Result<(), Box<dyn std::error::Error
                 let raw = args.next().ok_or("--port needs a number")?;
                 cfg.port = raw.parse().map_err(|_| format!("invalid --port: {raw}"))?;
             }
+            "--init-config" => match belphegord::bootstrap::init() {
+                Ok(_) => std::process::exit(0),
+                Err(err) => {
+                    eprintln!("{err}");
+                    std::process::exit(1);
+                }
+            },
             "--help" | "-h" => {
-                println!("usage: belphegord [--bind ADDR] [--port PORT]");
+                println!("usage: belphegord [--bind ADDR] [--port PORT] [--init-config]");
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument: {other}").into()),
@@ -108,6 +115,7 @@ async fn shutdown_signal() {
         _ = ctrl_c => {},
         _ = terminate => {},
     }
+    belphegord::status::set_shutting_down(true);
     tracing::info!("shutting down");
 }
 

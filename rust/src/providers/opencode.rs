@@ -16,12 +16,13 @@ use serde_json::{Map, Value, json};
 use crate::live_transcript::global_store;
 use crate::process::{ProcRegistry, StreamSpec, spawn_stream};
 use crate::providers::common::{
-    AgentError, AgentResult, OPENCODE_SECRET_KEYS, ProgressCallback, REVIEWER_INSTRUCTIONS,
-    RunTaskRequest, SUBTASK_LIST, SessionIdCallback, SubtaskCallback, collapse_whitespace,
-    describe_tool, exit_code, filter_secret_keys, first_truthy, is_model_fallback_error, is_truthy,
-    iter_jsonl, parse_json_line, parse_model_list, py_str, resolve_model_candidates,
+    AgentError, AgentResult, AuditProvider, ModelUsage, OPENCODE_SECRET_KEYS, ProgressCallback,
+    REVIEWER_INSTRUCTIONS, RunTaskRequest, SUBTASK_LIST, SessionIdCallback, SubagentAudit,
+    SubtaskCallback, UsageSummary, collapse_whitespace, describe_tool, estimate_model_cost_usd,
+    exit_code, filter_secret_keys, first_truthy, is_model_fallback_error, is_truthy, iter_jsonl,
+    json_int, parse_json_line, parse_model_list, py_str, resolve_model_candidates,
     spawn_progress_ticker, subagent_label as common_subagent_label, tail_chars, truncate_chars,
-    which,
+    truthy_str, which,
 };
 use crate::providers::opencode_live::{OpenCodeLiveServer, OpenCodeLiveStream, end_live_sessions};
 
@@ -891,6 +892,277 @@ impl OpenCodeAgent {
         outcome
     }
 
+    pub fn run_audit(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: Duration,
+        procs: Option<Arc<ProcRegistry>>,
+    ) -> Result<String, AgentError> {
+        let full_prompt = format!(
+            "<auditor_instructions>\n{auditor_prompt}\n</auditor_instructions>\n\n{dossier}"
+        );
+        let mut env = self.base_env.clone();
+        env.insert("GIT_TERMINAL_PROMPT".to_string(), "0".to_string());
+        env.insert(
+            "OPENCODE_CONFIG_CONTENT".to_string(),
+            self.config_content_str(AUDIT_PERMISSION_CONFIG),
+        );
+        let candidates: Vec<Option<String>> = if self.auditor_models.is_empty() {
+            vec![None]
+        } else {
+            self.auditor_models.iter().cloned().map(Some).collect()
+        };
+        let mut last: Option<AgentResult> = None;
+        for (idx, audit_model) in candidates.iter().enumerate() {
+            let cmd = self.build_cmd(
+                &full_prompt,
+                None,
+                false,
+                audit_model.as_deref(),
+                None,
+                None,
+            );
+            let req = OpenCodeStreamRequest {
+                cmd,
+                cwd: cwd.to_path_buf(),
+                env: env.clone(),
+                timeout,
+                procs: procs.clone(),
+                on_progress: None,
+                on_session_id: None,
+                on_subtask: None,
+                log_dir: None,
+                known_session_id: None,
+                default_model: audit_model.clone(),
+                card_id: None,
+            };
+            let res = self.run_streaming(req)?;
+            let fallback = res.is_error
+                && idx + 1 < candidates.len()
+                && is_model_fallback_error(Some(&res.text));
+            if fallback {
+                let next_model = candidates[idx + 1].as_deref().unwrap_or("default");
+                tracing::warn!(
+                    task = task_id,
+                    model = audit_model.as_deref().unwrap_or("default"),
+                    next = next_model,
+                    "opencode auditor model failed; retrying"
+                );
+                last = Some(res);
+                continue;
+            }
+            return Ok(res.text);
+        }
+        Ok(last.map(|res| res.text).unwrap_or_default())
+    }
+
+    pub fn extract_subagent_audits(
+        &self,
+        session_id: &str,
+        log_dir: &Path,
+        _task_id: Option<&str>,
+    ) -> Vec<SubagentAudit> {
+        let path = log_dir.join(format!("{session_id}.jsonl"));
+        if !path.is_file() {
+            return Vec::new();
+        }
+        let mut audits = Vec::new();
+        for ev in iter_jsonl(&path) {
+            if ev
+                .get("type")
+                .map(py_str)
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase()
+                != "tool_use"
+            {
+                continue;
+            }
+            let empty = Map::new();
+            let part = ev.get("part").and_then(Value::as_object).unwrap_or(&empty);
+            let tool_name = first_truthy(part, &["tool", "name"])
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+            if !is_subagent_tool(&tool_name) {
+                continue;
+            }
+            let empty_state = Map::new();
+            let state = part
+                .get("state")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty_state);
+            let empty_input = Map::new();
+            let inp = state
+                .get("input")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty_input);
+            let mut call_id = truthy_str(part.get("callID"));
+            if call_id.is_empty() {
+                call_id = truthy_str(part.get("id"));
+            }
+            if call_id.is_empty() {
+                call_id = format!("sub-{}", audits.len() + 1);
+            }
+            let desc = first_truthy(inp, &["description", "subagent_type", "agent"])
+                .unwrap_or_else(|| "subagent".to_string())
+                .trim()
+                .to_string();
+            let stype = first_truthy(inp, &["subagent_type", "agent"])
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let name = if !stype.is_empty() && !desc.to_lowercase().contains(&stype.to_lowercase())
+            {
+                format!("{desc} ({stype})")
+            } else {
+                desc
+            };
+            let prompt = truncate_chars(truthy_str(inp.get("prompt")).trim(), 800);
+            let output = truncate_chars(truthy_str(state.get("output")).trim(), 1500);
+            audits.push(SubagentAudit {
+                id: call_id,
+                name,
+                prompt,
+                tool_calls: Vec::new(),
+                final_report: output,
+            });
+        }
+        audits
+    }
+
+    pub fn extract_usage_summary(
+        &self,
+        session_id: &str,
+        log_dir: &Path,
+        _task_id: Option<&str>,
+    ) -> UsageSummary {
+        let path = log_dir.join(format!("{session_id}.jsonl"));
+        if !path.is_file() {
+            return UsageSummary::default();
+        }
+        let mut by_model: Vec<ModelUsage> = Vec::new();
+        let mut reported_cost = 0.0_f64;
+        let mut has_reported_cost = false;
+        let default_m =
+            normalize_model_label(self.model.as_deref()).unwrap_or_else(|| "opencode".to_string());
+        let token_value = |tokens: &Map<String, Value>, keys: &[&str]| -> i64 {
+            for key in keys {
+                if let Some(value) = tokens.get(*key).filter(|value| is_truthy(value)) {
+                    return json_int(Some(value));
+                }
+            }
+            0
+        };
+        for ev in iter_jsonl(&path) {
+            if ev
+                .get("type")
+                .map(py_str)
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase()
+                != "step_finish"
+            {
+                continue;
+            }
+            let empty = Map::new();
+            let part = ev.get("part").and_then(Value::as_object).unwrap_or(&empty);
+            let raw_m = part
+                .get("modelID")
+                .filter(|v| is_truthy(v))
+                .or_else(|| part.get("model").filter(|v| is_truthy(v)))
+                .or_else(|| ev.get("modelID").filter(|v| is_truthy(v)))
+                .or_else(|| ev.get("model").filter(|v| is_truthy(v)));
+            let m = match raw_m {
+                Some(value) => {
+                    normalize_model_label(Some(&py_str(value))).unwrap_or_else(|| default_m.clone())
+                }
+                None => default_m.clone(),
+            };
+            let empty_tokens = Map::new();
+            let tokens = part
+                .get("tokens")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty_tokens);
+            let empty_cache = Map::new();
+            let cache = tokens
+                .get("cache")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty_cache);
+            let inp_tok = token_value(tokens, &["input", "prompt"]);
+            let out_tok = token_value(tokens, &["output", "completion"]);
+            let cr_tok = {
+                let value = token_value(cache, &["read"]);
+                if value != 0 {
+                    value
+                } else {
+                    token_value(tokens, &["cache_read"])
+                }
+            };
+            let cw_tok = {
+                let value = token_value(cache, &["write"]);
+                if value != 0 {
+                    value
+                } else {
+                    token_value(tokens, &["cache_write"])
+                }
+            };
+            let index = match by_model.iter().position(|usage| usage.model == m) {
+                Some(index) => index,
+                None => {
+                    by_model.push(ModelUsage {
+                        model: m.clone(),
+                        ..ModelUsage::default()
+                    });
+                    by_model.len() - 1
+                }
+            };
+            let usage = &mut by_model[index];
+            usage.input_tokens += inp_tok;
+            usage.output_tokens += out_tok;
+            usage.cache_read_tokens += cr_tok;
+            usage.cache_write_tokens += cw_tok;
+            if let Some(cost) = part.get("cost").and_then(Value::as_f64)
+                && cost >= 0.0
+            {
+                has_reported_cost = true;
+                reported_cost += cost;
+                usage.reported_cost_usd = Some(usage.reported_cost_usd.unwrap_or(0.0) + cost);
+            }
+        }
+        let models = by_model;
+        let mut known: Vec<f64> = Vec::new();
+        for usage in &models {
+            if let Some(cost) = estimate_model_cost_usd(usage, &self.base_env) {
+                known.push(cost);
+            }
+        }
+        let estimated = if known.is_empty() {
+            None
+        } else {
+            let sum: f64 = known.iter().sum();
+            Some((sum * 1_000_000.0).round() / 1_000_000.0)
+        };
+        UsageSummary {
+            models,
+            subagent_models: Vec::new(),
+            reported_cost_usd: if has_reported_cost {
+                Some((reported_cost * 1_000_000.0).round() / 1_000_000.0)
+            } else {
+                None
+            },
+            estimated_cost_usd: estimated,
+            cost_note: if has_reported_cost {
+                "reported by OpenCode".to_string()
+            } else {
+                "estimated via OpenRouter pricing".to_string()
+            },
+        }
+    }
+
     pub fn extract_tool_calls(&self, session_id: &str, log_dir: &Path) -> Vec<String> {
         let path = log_dir.join(format!("{session_id}.jsonl"));
         if !path.is_file() {
@@ -946,6 +1218,42 @@ impl OpenCodeAgent {
 /// Module-level factory used by the runner (`opencode::from_env`).
 pub fn from_env(env: &HashMap<String, String>) -> OpenCodeAgent {
     OpenCodeAgent::from_env(env)
+}
+
+impl AuditProvider for OpenCodeAgent {
+    fn run_audit(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: Duration,
+        procs: Option<Arc<ProcRegistry>>,
+    ) -> Result<String, AgentError> {
+        OpenCodeAgent::run_audit(self, task_id, auditor_prompt, dossier, cwd, timeout, procs)
+    }
+
+    fn extract_tool_calls(&self, session_id: &str, log_dir: &Path) -> Vec<String> {
+        OpenCodeAgent::extract_tool_calls(self, session_id, log_dir)
+    }
+
+    fn extract_subagent_audits(
+        &self,
+        session_id: &str,
+        log_dir: &Path,
+        task_id: Option<&str>,
+    ) -> Vec<SubagentAudit> {
+        OpenCodeAgent::extract_subagent_audits(self, session_id, log_dir, task_id)
+    }
+
+    fn extract_usage_summary(
+        &self,
+        session_id: &str,
+        log_dir: &Path,
+        task_id: Option<&str>,
+    ) -> UsageSummary {
+        OpenCodeAgent::extract_usage_summary(self, session_id, log_dir, task_id)
+    }
 }
 
 #[cfg(test)]

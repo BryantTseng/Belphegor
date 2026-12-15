@@ -2,12 +2,18 @@
 //! Phase-3 runner, mirroring `belphegor/workspace.py`.
 
 use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use serde::Serialize;
 
 use crate::config::Config;
 use crate::db;
-use crate::preview_support::{RepoCtx, TaskRow, preview_workspace};
+use crate::preview_support::{
+    RepoCtx, TaskRow, preview_workspace, resolve_workdir, workspace_mode_of,
+};
 
 const RESERVED_BRANCH_NAMES: [&str; 5] = ["main", "master", "trunk", "head", "detached"];
 const BRANCH_SLUG_MAX: usize = 48;
@@ -35,6 +41,306 @@ pub fn prepare_workspace(config: &Config, task: &TaskRow) -> PreparedWorkspace {
         repo_ctx: preview.repo_ctx,
         warning: preview.warning,
     }
+}
+
+const DIRTY_FILES_LIMIT: usize = 8;
+const DIRTY_IGNORED_PREFIXES: [&str; 2] = [".agents/", ".kanban-attachments/"];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DirtySummary {
+    pub modified: i64,
+    pub added: i64,
+    pub deleted: i64,
+    pub untracked: i64,
+}
+
+impl DirtySummary {
+    fn total(&self) -> i64 {
+        self.modified + self.added + self.deleted + self.untracked
+    }
+
+    fn merge(&mut self, other: &DirtySummary) {
+        self.modified += other.modified;
+        self.added += other.added;
+        self.deleted += other.deleted;
+        self.untracked += other.untracked;
+    }
+}
+
+/// `kanban._workspace_for` (`kanban.py:348-423`), in Python's key order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WorkspaceView {
+    pub mode: Option<String>,
+    pub path: Option<String>,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub dirty: Option<bool>,
+    pub dirty_count: i64,
+    pub dirty_files: Vec<String>,
+    pub dirty_summary: DirtySummary,
+}
+
+fn valid_workspace_card_id(card_id: &str) -> bool {
+    !card_id.is_empty()
+        && card_id.len() <= 128
+        && card_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
+fn workspace_dirs(tasks_root: &Path, card_id: &str) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(tasks_root) else {
+        return Vec::new();
+    };
+    let mid = format!("-task-{card_id}-");
+    let prefix = format!("task-{card_id}-");
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !(name.contains(&mid) || name.starts_with(&prefix)) {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn workspace_git_repos(path: &Path) -> Vec<(PathBuf, String)> {
+    if path.join(".git").exists() {
+        return vec![(path.to_path_buf(), String::new())];
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return Vec::new();
+    };
+    let mut children: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy().into_owned();
+        if name.starts_with('.') || !path.is_dir() || !path.join(".git").exists() {
+            continue;
+        }
+        children.push((name, path));
+    }
+    children.sort_by(|left, right| left.0.cmp(&right.0));
+    children
+        .into_iter()
+        .map(|(name, path)| (path, format!("{name}/")))
+        .collect()
+}
+
+fn select_workspace_dir(
+    dirs: &[PathBuf],
+    mode: Option<&str>,
+    card_id: &str,
+    workdir_name: Option<&str>,
+) -> Option<PathBuf> {
+    if dirs.is_empty() {
+        return None;
+    }
+    let scratch_prefix = format!("task-{card_id}-");
+    let workdir_prefix = workdir_name.map(|name| format!("{name}-task-{card_id}-"));
+    let mut best: Option<((i32, i32, i32, String), PathBuf)> = None;
+    for path in dirs {
+        let name = path
+            .file_name()
+            .map(|part| part.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let has_git = if workspace_git_repos(path).is_empty() {
+            1
+        } else {
+            0
+        };
+        let workdir_mismatch = match &workdir_prefix {
+            Some(prefix) if name.starts_with(prefix.as_str()) => 0,
+            Some(_) => 1,
+            None => 0,
+        };
+        let is_scratch = name.starts_with(&scratch_prefix);
+        let mode_mismatch = match mode {
+            Some("scratch") if is_scratch => 0,
+            Some("scratch") => 1,
+            Some("worktree") if is_scratch => 1,
+            Some("worktree") => 0,
+            _ => 0,
+        };
+        let key = (has_git, workdir_mismatch, mode_mismatch, name);
+        let better = match &best {
+            None => true,
+            Some((best_key, _)) => key < *best_key,
+        };
+        if better {
+            best = Some((key, path.clone()));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+fn classify_dirty(code: &str) -> &'static str {
+    if code.contains("??") {
+        "untracked"
+    } else if code.contains('A') {
+        "added"
+    } else if code.contains('D') {
+        "deleted"
+    } else {
+        "modified"
+    }
+}
+
+fn is_ignored_dirty_path(target: &str) -> bool {
+    DIRTY_IGNORED_PREFIXES.iter().any(|ignored| {
+        let bare = ignored.trim_end_matches('/');
+        target == bare || target.starts_with(ignored)
+    })
+}
+
+/// `kanban._dirty_for_repo` (`kanban.py:288-345`): NUL-delimited porcelain
+/// records, lenient UTF-8, rename/copy originals skipped, bridge dirs filtered.
+fn dirty_for_repo(path: &Path, prefix: &str) -> Option<(DirtySummary, Vec<String>)> {
+    let mut command = Command::new("git");
+    command
+        .args(["status", "--porcelain", "-z"])
+        .current_dir(path);
+    let (status, stdout) = crate::tools::run_with_timeout(command, Duration::from_secs(30))?;
+    if !status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&stdout);
+    let records: Vec<&str> = raw.split('\0').collect();
+    let mut summary = DirtySummary::default();
+    let mut files = Vec::new();
+    let mut index = 0;
+    while index < records.len() {
+        let entry = records[index];
+        index += 1;
+        if db::py_strip(entry).is_empty() {
+            continue;
+        }
+        let chars: Vec<char> = entry.chars().collect();
+        let code: String = chars.iter().take(2).collect();
+        let target: String = if chars.len() > 3 {
+            chars[3..].iter().collect()
+        } else {
+            String::new()
+        };
+        if code.contains('R') || code.contains('C') {
+            index += 1;
+        }
+        if target.is_empty() || is_ignored_dirty_path(&target) {
+            continue;
+        }
+        match classify_dirty(&code) {
+            "untracked" => summary.untracked += 1,
+            "added" => summary.added += 1,
+            "deleted" => summary.deleted += 1,
+            _ => summary.modified += 1,
+        }
+        if files.len() < DIRTY_FILES_LIMIT {
+            files.push(format!("{prefix}{target}"));
+        }
+    }
+    Some((summary, files))
+}
+
+fn git_trimmed(cwd: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Best-effort workspace metadata for a card (`kanban._workspace_for`), never
+/// raising. The board name is intentionally absent, matching Python's
+/// `_task_from_card` (`kanban.py:189-205`), which leaves `project_name` empty.
+pub fn workspace_for(
+    config: &Config,
+    card_id: &str,
+    title: &str,
+    labels: &[String],
+) -> Option<WorkspaceView> {
+    if !valid_workspace_card_id(card_id) {
+        return None;
+    }
+    let dirs = workspace_dirs(&config.tasks_root, card_id);
+    let task = TaskRow {
+        id: card_id.to_string(),
+        title: title.to_string(),
+        description: String::new(),
+        board_name: String::new(),
+        labels: labels.to_vec(),
+    };
+    let mut mode = workspace_mode_of(config, &task).unwrap_or(None);
+    let workdir_name = match resolve_workdir(config, &task) {
+        Ok(Some((name, _repos))) => Some(name),
+        _ => None,
+    };
+    let path = select_workspace_dir(&dirs, mode.as_deref(), card_id, workdir_name.as_deref());
+    let scratch_prefix = format!("task-{card_id}-");
+    if mode.is_none()
+        && let Some(selected) = &path
+    {
+        let name = selected
+            .file_name()
+            .map(|part| part.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        mode = Some(if name.starts_with(&scratch_prefix) {
+            "scratch".to_string()
+        } else {
+            "worktree".to_string()
+        });
+    }
+    if mode.is_none() && path.is_none() {
+        return None;
+    }
+
+    let mut branch = None;
+    let mut head = None;
+    let mut dirty = None;
+    let mut dirty_count = 0;
+    let mut dirty_files = Vec::new();
+    let mut dirty_summary = DirtySummary::default();
+    let repos = path.as_deref().map(workspace_git_repos).unwrap_or_default();
+    if !repos.is_empty() {
+        branch = git_trimmed(&repos[0].0, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        head = git_trimmed(&repos[0].0, &["rev-parse", "--short", "HEAD"]);
+        let mut unknown = false;
+        for (repo, prefix) in &repos {
+            match dirty_for_repo(repo, prefix) {
+                None => unknown = true,
+                Some((summary, files)) => {
+                    dirty_summary.merge(&summary);
+                    for rel in files {
+                        if dirty_files.len() >= DIRTY_FILES_LIMIT {
+                            break;
+                        }
+                        dirty_files.push(rel);
+                    }
+                }
+            }
+        }
+        dirty_count = dirty_summary.total();
+        dirty = if unknown { None } else { Some(dirty_count > 0) };
+    }
+
+    Some(WorkspaceView {
+        mode,
+        path: path.map(|selected| selected.to_string_lossy().into_owned()),
+        branch,
+        head,
+        dirty,
+        dirty_count,
+        dirty_files,
+        dirty_summary,
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

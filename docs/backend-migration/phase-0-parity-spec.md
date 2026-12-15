@@ -89,7 +89,7 @@ All `src/...` paths below live under the `rust/` workspace.
 | `belphegor/verification.py` | `src/verification/` | tree hash, receipt sign/verify |
 | `version.py`, `build_info.py` | `src/build/` | version string, bundle build id |
 | `tools/` | `src/tools/` | gh/azure/aws access tools |
-| `scripts/belphegor.py` | `src/bin/belphegor.rs` | agent-facing CLI, same subcommands/output |
+| `scripts/belphegor.py` | — (retired; agents use HTTP API + `skills/belphegor/SKILL.md`) | historical agent-facing CLI; `src/bin/belphegor.rs` not ported |
 
 ## Rust stack
 

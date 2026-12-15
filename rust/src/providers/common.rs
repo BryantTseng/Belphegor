@@ -20,6 +20,69 @@ use serde_json::{Map, Value};
 use crate::live_transcript::LiveTranscriptStore;
 use crate::process::ProcRegistry;
 
+/// `providers.ModelUsage`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModelUsage {
+    pub model: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub reported_cost_usd: Option<f64>,
+}
+
+/// `providers.SubagentAudit`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SubagentAudit {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub tool_calls: Vec<String>,
+    pub final_report: String,
+}
+
+/// `providers.UsageSummary`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsageSummary {
+    pub models: Vec<ModelUsage>,
+    pub subagent_models: Vec<ModelUsage>,
+    pub reported_cost_usd: Option<f64>,
+    pub estimated_cost_usd: Option<f64>,
+    pub cost_note: String,
+}
+
+impl UsageSummary {
+    pub fn primary_cost_usd(&self) -> Option<f64> {
+        self.reported_cost_usd.or(self.estimated_cost_usd)
+    }
+}
+
+/// Provider surface used by audit dossier assembly and execution.
+pub trait AuditProvider: Send + Sync {
+    fn run_audit(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: std::time::Duration,
+        procs: Option<Arc<ProcRegistry>>,
+    ) -> Result<String, AgentError>;
+    fn extract_tool_calls(&self, session_id: &str, log_dir: &Path) -> Vec<String>;
+    fn extract_subagent_audits(
+        &self,
+        session_id: &str,
+        log_dir: &Path,
+        task_id: Option<&str>,
+    ) -> Vec<SubagentAudit>;
+    fn extract_usage_summary(
+        &self,
+        session_id: &str,
+        log_dir: &Path,
+        task_id: Option<&str>,
+    ) -> UsageSummary;
+}
+
 /// `providers.common.PROGRESS_EVERY` (seconds).
 pub const PROGRESS_EVERY: u64 = 30;
 /// `providers.common.SUBTASK_LIST`.
@@ -751,6 +814,347 @@ where
     ProgressTicker {
         cancel: Some(sender),
     }
+}
+
+/// Python `json.dumps(value, ensure_ascii=False)` (default `", "` / `": "`).
+pub fn python_json_dumps(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(true) => "true".to_string(),
+        Value::Bool(false) => "false".to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string()),
+        Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(python_json_dumps).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Value::Object(map) => {
+            let parts: Vec<String> = map
+                .iter()
+                .map(|(key, item)| {
+                    format!(
+                        "{}: {}",
+                        serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string()),
+                        python_json_dumps(item)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+    }
+}
+
+/// Python `int(value or 0)` for JSON scalar tokens.
+pub fn json_int(value: Option<&Value>) -> i64 {
+    let Some(value) = value else {
+        return 0;
+    };
+    if !is_truthy(value) {
+        return 0;
+    }
+    match value {
+        Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|n| n as i64))
+            .unwrap_or(0),
+        Value::String(text) => text
+            .trim()
+            .parse::<i64>()
+            .unwrap_or_else(|_| text.trim().parse::<f64>().map(|n| n as i64).unwrap_or(0)),
+        _ => 0,
+    }
+}
+
+/// Python `float(value)` for JSON scalars; `None` when conversion fails.
+pub fn json_float(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn pricing_state_root(env: &HashMap<String, String>) -> PathBuf {
+    let raw = env
+        .get("BELPHEGOR_STATE_ROOT")
+        .map(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("~/.local/share/belphegor");
+    expand_tilde(raw)
+}
+
+fn load_pricing_rates(state_root: &Path) -> Vec<(String, [f64; 4])> {
+    let path = state_root.join("openrouter-pricing-cache.json");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(object) = value.as_object() else {
+        return Vec::new();
+    };
+    let Some(raw_models) = object.get("models").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut parsed = Vec::new();
+    for (key, raw) in raw_models {
+        let Some(items) = raw.as_array() else {
+            continue;
+        };
+        if items.len() != 4 {
+            continue;
+        }
+        let mut rates = [0.0; 4];
+        let mut ok = true;
+        for (index, item) in items.iter().enumerate() {
+            match json_float(item) {
+                Some(number) => rates[index] = number,
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            parsed.push((key.clone(), rates));
+        }
+    }
+    parsed
+}
+
+fn load_pricing_table(env: &HashMap<String, String>) -> Vec<(String, [f64; 4])> {
+    let mut table = load_pricing_rates(&pricing_state_root(env));
+    let raw = env
+        .get("BELPHEGOR_MODEL_PRICING")
+        .map(|value| value.trim())
+        .unwrap_or("");
+    if raw.is_empty() {
+        return table;
+    }
+    let Ok(Value::Object(overrides)) = serde_json::from_str::<Value>(raw) else {
+        return table;
+    };
+    for (key, value) in overrides {
+        let Some(items) = value.as_array() else {
+            continue;
+        };
+        if items.len() < 2 {
+            continue;
+        }
+        let (Some(input), Some(output)) = (
+            items.first().and_then(json_float),
+            items.get(1).and_then(json_float),
+        ) else {
+            continue;
+        };
+        let inp = input / 1_000_000.0;
+        let out = output / 1_000_000.0;
+        let cr = if items.len() >= 3 {
+            items[2]
+                .as_f64()
+                .map(|v| v / 1_000_000.0)
+                .unwrap_or(inp * 0.1)
+        } else {
+            inp * 0.1
+        };
+        let cw = if items.len() >= 4 {
+            items[3].as_f64().map(|v| v / 1_000_000.0).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let normalized = key.trim().to_lowercase();
+        let rates = [inp, out, cr, cw];
+        if let Some(existing) = table.iter_mut().find(|(name, _)| *name == normalized) {
+            existing.1 = rates;
+        } else {
+            table.push((normalized, rates));
+        }
+    }
+    table
+}
+
+fn strip_date_suffix(value: &str) -> String {
+    // `-20\d{6}$`
+    let bytes = value.as_bytes();
+    if bytes.len() >= 9 {
+        let tail = &value[bytes.len() - 9..];
+        if tail.starts_with("-20") && tail.as_bytes()[3..].iter().all(|ch| ch.is_ascii_digit()) {
+            return value[..bytes.len() - 9].to_string();
+        }
+    }
+    value.to_string()
+}
+
+fn strip_effort_suffix(value: &str) -> String {
+    for suffix in ["-minimal", "-low", "-medium", "-high", "-max"] {
+        if let Some(stripped) = value.strip_suffix(suffix) {
+            return stripped.to_string();
+        }
+    }
+    value.to_string()
+}
+
+fn lookup_model_rates(model_name: &str, table: &[(String, [f64; 4])]) -> Option<[f64; 4]> {
+    if model_name.is_empty() || table.is_empty() {
+        return None;
+    }
+    let mut norm: Vec<(String, [f64; 4])> = Vec::new();
+    for (key, rates) in table {
+        if !norm.iter().any(|(name, _)| name == key) {
+            norm.push((key.clone(), *rates));
+        }
+        let dashed = key.replace('.', "-");
+        if !norm.iter().any(|(name, _)| name == &dashed) {
+            norm.push((dashed, *rates));
+        }
+    }
+    let m = model_name.trim().to_lowercase();
+    let mut candidates = vec![m.clone()];
+    if let Some((_, slug)) = m.split_once('/') {
+        candidates.push(slug.to_string());
+    }
+    let snapshot = candidates.clone();
+    for base in snapshot {
+        let stripped_date = strip_date_suffix(&base);
+        let stripped_effort = strip_effort_suffix(&stripped_date);
+        for item in [stripped_date, stripped_effort] {
+            if !item.is_empty() && !candidates.contains(&item) {
+                candidates.push(item);
+            }
+        }
+    }
+    for candidate in &candidates {
+        for variant in [candidate.clone(), candidate.replace('.', "-")] {
+            if let Some((_, rates)) = norm.iter().find(|(key, _)| *key == variant) {
+                return Some(*rates);
+            }
+        }
+    }
+    // Longest boundary-aligned prefix match.
+    let mut keys: Vec<&(String, [f64; 4])> = norm.iter().collect();
+    keys.sort_by_key(|(key, _)| std::cmp::Reverse(key.len()));
+    for candidate in &candidates {
+        let normalized = candidate.replace('.', "-");
+        for (key, rates) in &keys {
+            if normalized.starts_with(&format!("{key}-")) {
+                return Some(*rates);
+            }
+        }
+    }
+    None
+}
+
+/// `providers.pricing.estimate_model_cost_usd` (cache + overrides, no network).
+pub fn estimate_model_cost_usd(usage: &ModelUsage, env: &HashMap<String, String>) -> Option<f64> {
+    if let Some(reported) = usage.reported_cost_usd {
+        return Some(reported);
+    }
+    if usage.input_tokens == 0
+        && usage.output_tokens == 0
+        && usage.cache_read_tokens == 0
+        && usage.cache_write_tokens == 0
+    {
+        return Some(0.0);
+    }
+    let table = load_pricing_table(env);
+    let [r_in, r_out, r_cr, r_cw] = lookup_model_rates(&usage.model, &table)?;
+    Some(
+        usage.input_tokens as f64 * r_in
+            + usage.output_tokens as f64 * r_out
+            + usage.cache_read_tokens as f64 * r_cr
+            + usage.cache_write_tokens as f64 * r_cw,
+    )
+}
+
+fn format_int_commas(value: i64) -> String {
+    let negative = value < 0;
+    let digits = value.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (index, ch) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if negative { format!("-{out}") } else { out }
+}
+
+/// `providers.pricing.format_usage_summary`.
+pub fn format_usage_summary(summary: &UsageSummary, env: &HashMap<String, String>) -> String {
+    let mut rows: Vec<(bool, &ModelUsage)> = Vec::new();
+    for usage in &summary.models {
+        rows.push((false, usage));
+    }
+    for usage in &summary.subagent_models {
+        rows.push((true, usage));
+    }
+    if rows.is_empty() && summary.primary_cost_usd().is_none() {
+        return String::new();
+    }
+    let cost_str = match summary.primary_cost_usd() {
+        Some(cost) => {
+            let prefix = if summary.reported_cost_usd.is_some() {
+                ""
+            } else {
+                "~"
+            };
+            if cost < 0.10 {
+                format!("**{prefix}${cost:.4}**")
+            } else {
+                format!("**{prefix}${cost:.2}**")
+            }
+        }
+        None => "**unknown**".to_string(),
+    };
+    let note = if summary.cost_note.is_empty() {
+        String::new()
+    } else {
+        format!(" _{}_", summary.cost_note)
+    };
+    let tot_in: i64 = rows.iter().map(|(_, u)| u.input_tokens).sum();
+    let tot_cr: i64 = rows.iter().map(|(_, u)| u.cache_read_tokens).sum();
+    let tot_cw: i64 = rows.iter().map(|(_, u)| u.cache_write_tokens).sum();
+    let tot_out: i64 = rows.iter().map(|(_, u)| u.output_tokens).sum();
+    let mut tok_parts = vec![format!("{} in", format_int_commas(tot_in))];
+    if tot_cr != 0 {
+        tok_parts.push(format!("{} cache-read", format_int_commas(tot_cr)));
+    }
+    if tot_cw != 0 {
+        tok_parts.push(format!("{} cache-write", format_int_commas(tot_cw)));
+    }
+    tok_parts.push(format!("{} out", format_int_commas(tot_out)));
+    let mut lines = vec![format!(
+        "💰 **Estimated Cost:** {cost_str} ({}){note}",
+        tok_parts.join(", ")
+    )];
+    for (is_sub, usage) in rows {
+        let tag = if is_sub {
+            format!("subagent `{}`", usage.model)
+        } else {
+            format!("`{}`", usage.model)
+        };
+        let mc_str = match estimate_model_cost_usd(usage, env) {
+            Some(mc) => format!(" (~${mc:.4})"),
+            None => String::new(),
+        };
+        let mut parts = vec![format!("{} in", format_int_commas(usage.input_tokens))];
+        if usage.cache_read_tokens != 0 {
+            parts.push(format!(
+                "{} cache-read",
+                format_int_commas(usage.cache_read_tokens)
+            ));
+        }
+        if usage.cache_write_tokens != 0 {
+            parts.push(format!(
+                "{} cache-write",
+                format_int_commas(usage.cache_write_tokens)
+            ));
+        }
+        parts.push(format!("{} out", format_int_commas(usage.output_tokens)));
+        lines.push(format!("- {tag}: {}{mc_str}", parts.join(", ")));
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]

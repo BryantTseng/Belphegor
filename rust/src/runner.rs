@@ -1,9 +1,9 @@
 //! Task dispatch and the agent run loop (`belphegor/runner.py` + the
 //! stop/interrupt/delete service methods from `belphegor/kanban.py`).
 //!
-//! Deferred from the Python oracle: audit execution, PR link sync / merge
-//! follow-up normalisation, verification receipts, intake flows, attachment
-//! upload, notifications, git commit/push gates, and one-run access cleanup.
+//! Deferred from the Python oracle: PR link sync / merge follow-up
+//! normalisation, verification receipts, intake flows, attachment upload, git
+//! commit/push gates, and one-run access cleanup.
 
 #![allow(clippy::too_many_arguments)]
 
@@ -15,9 +15,11 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::agent_output::{self, FOLLOWUPS_LIST_NAME, SUBTASK_LIST_NAME, StatusQuality};
+use crate::audit;
 use crate::board_ops::{self, Board, Comment, Task};
 use crate::config::Config;
 use crate::journal::{RunStart, clean_run_label};
+use crate::notifications;
 use crate::preview_support::{CommentRow, TaskRow};
 use crate::prompt_build;
 use crate::providers::{claude, opencode};
@@ -154,6 +156,15 @@ impl Runner {
 
     pub fn enqueue_now(&self, card_id: &str) {
         self.rt.jobs.enqueue_now(card_id);
+    }
+
+    /// `kanban.request_audit`: attach `audit-request` and enqueue without
+    /// moving the card.
+    pub fn request_audit(
+        &self,
+        card_id: &str,
+    ) -> Result<audit::AuditRequest, audit::AuditRequestError> {
+        audit::request_audit(&self.rt, card_id)
     }
 
     pub fn cancel_queued(&self, card_id: &str) -> bool {
@@ -611,11 +622,32 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
         return;
     }
 
-    let new_session = session_id.is_none();
-    if new_session && task.done {
+    // An audit request needs an existing agent session to inspect. Without one
+    // the card would fall into the `new_session` branch below and start a
+    // fresh, quota-consuming run, so drop the trigger and tell the user instead.
+    if session_id.is_none() && task_model::wants_audit(&labels) {
+        let _ = rt.board.post_comment(
+            task_id,
+            "⚠️ _Nothing to audit yet — this card has no agent session._",
+        );
+        let _ = rt
+            .board
+            .remove_labels(&task, |title| title == audit::AUDIT_REQUEST_LABEL);
+        notifications::notify(
+            &rt.env,
+            &task,
+            "⚠️ Nothing to audit yet",
+            "This card has no agent session, so there is no run to audit.",
+        );
+        tracing::info!(
+            task = task_id,
+            "audit requested without an agent session; skipped"
+        );
         return;
     }
-    if new_session && task_model::wants_audit(&labels) {
+
+    let new_session = session_id.is_none();
+    if new_session && task.done {
         return;
     }
 
@@ -667,6 +699,9 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
                 return;
             }
         }
+    } else if task_model::wants_audit(&labels) {
+        audit::maybe_audit(rt, &task, session_id.as_deref().unwrap_or(""));
+        return;
     } else {
         return;
     };

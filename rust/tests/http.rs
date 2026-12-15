@@ -651,11 +651,10 @@ async fn status_route_matches_python_contract() {
 }
 
 #[tokio::test]
-async fn status_route_is_get_only_bare_404() {
+async fn status_route_is_get_only_webhook_for_post() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _, _) = status_app(dir.path());
     for method in [
-        Method::POST,
         Method::PUT,
         Method::PATCH,
         Method::DELETE,
@@ -665,6 +664,13 @@ async fn status_route_is_get_only_bare_404() {
         let (status, headers, body) = send(&app, method.clone(), "/api/status").await;
         assert_bare_404(status, &headers, &body, &format!("{method} /api/status"));
     }
+    let (status, headers, body) = send(&app, Method::POST, "/api/status").await;
+    assert_eq!(status, StatusCode::OK, "POST /api/status");
+    assert!(body.is_empty(), "POST /api/status body");
+    assert!(
+        headers.get(header::CONTENT_TYPE).is_none(),
+        "POST /api/status"
+    );
 }
 
 #[tokio::test]
@@ -4659,13 +4665,7 @@ async fn attachment_route_is_get_only() {
     let id = "1798000000000000101";
     seed_attachment(&db, id, "shot.png", "file", "image/png", 14, Some(b"png"));
 
-    for method in [
-        Method::HEAD,
-        Method::POST,
-        Method::PUT,
-        Method::DELETE,
-        Method::OPTIONS,
-    ] {
+    for method in [Method::HEAD, Method::PUT, Method::DELETE, Method::OPTIONS] {
         let (status, headers, body) = send(
             &app,
             method.clone(),
@@ -4676,6 +4676,18 @@ async fn attachment_route_is_get_only() {
         assert!(body.is_empty(), "{method} body");
         assert!(headers.get(header::CONTENT_TYPE).is_none(), "{method}");
     }
+    let (status, headers, body) = send(
+        &app,
+        Method::POST,
+        &format!("/api/kanban/attachment?id={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "POST falls through to webhook");
+    assert!(body.is_empty(), "POST body");
+    assert!(
+        headers.get(header::CONTENT_TYPE).is_none(),
+        "POST content type"
+    );
 }
 
 fn post_raw_with_length<'a>(
@@ -5280,7 +5292,6 @@ async fn non_get_methods_get_a_bare_404() {
     ] {
         for method in [
             Method::HEAD,
-            Method::POST,
             Method::PUT,
             Method::PATCH,
             Method::DELETE,
@@ -5294,6 +5305,14 @@ async fn non_get_methods_get_a_bare_404() {
                 "{method} {uri} content type"
             );
         }
+        // POST falls through to the built-in webhook catch-all (200 empty).
+        let (status, headers, body) = send(&app, Method::POST, uri).await;
+        assert_eq!(status, StatusCode::OK, "POST {uri}");
+        assert!(body.is_empty(), "POST {uri} body");
+        assert!(
+            headers.get(header::CONTENT_TYPE).is_none(),
+            "POST {uri} content type"
+        );
     }
 }
 
@@ -5719,8 +5738,7 @@ async fn tasks_and_logs_are_get_only_json_with_python_headers() {
     assert_eq!(body, serde_json::json!({"recent_logs": []}));
 
     // HEAD/PUT/PATCH/DELETE get a bare 404 here, as Python answers them
-    // (`server.py:455-466`); POST does too, but Python's POST falls through to
-    // the webhook catch-all instead, which this port does not have.
+    // (`server.py:455-466`); POST falls through to the webhook catch-all.
     for method in [Method::PUT, Method::PATCH, Method::DELETE, Method::HEAD] {
         for uri in ["/api/tasks", "/api/logs"] {
             let (status, _, body) = send(&app, method.clone(), uri).await;
@@ -5729,9 +5747,10 @@ async fn tasks_and_logs_are_get_only_json_with_python_headers() {
         }
     }
     for uri in ["/api/tasks", "/api/logs"] {
-        let (status, _, body) = send(&app, Method::POST, uri).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "POST {uri}");
+        let (status, headers, body) = send(&app, Method::POST, uri).await;
+        assert_eq!(status, StatusCode::OK, "POST {uri}");
         assert!(body.is_empty(), "POST {uri}");
+        assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
     }
 }
 
@@ -6125,7 +6144,7 @@ async fn settings_meta_is_get_only_and_settings_takes_the_post() {
     let uri = "/api/settings/meta";
     let (status, _) = get_json(&app, uri).await;
     assert_eq!(status, StatusCode::OK, "GET {uri}");
-    for method in [Method::POST, Method::PUT, Method::DELETE, Method::HEAD] {
+    for method in [Method::PUT, Method::DELETE, Method::HEAD] {
         let (status, headers, body) = send(&app, method.clone(), uri).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
         assert!(body.is_empty(), "{method} {uri} body");
@@ -6134,6 +6153,10 @@ async fn settings_meta_is_get_only_and_settings_takes_the_post() {
             "{method} {uri}"
         );
     }
+    let (status, headers, body) = send(&app, Method::POST, uri).await;
+    assert_eq!(status, StatusCode::OK, "POST {uri} webhook");
+    assert!(body.is_empty(), "POST {uri} body");
+    assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
 }
 
 // ------------------------------------------------- settings POST / prompts
@@ -6654,9 +6677,12 @@ async fn prompts_routes_are_method_gated() {
             assert_bare_404(status, &headers, &body, &format!("{method} {uri}"));
         }
     }
-    // GET /api/boards stays out of scope: the bare 404, as documented.
+    // GET /api/boards serves the boards overview; POST creation shares the path.
     let (status, headers, body) = send(&app, Method::GET, "/api/boards").await;
-    assert_bare_404(status, &headers, &body, "GET /api/boards");
+    assert_eq!(status, StatusCode::OK, "GET /api/boards");
+    assert_json_headers(&headers);
+    let overview: Value = serde_json::from_slice(&body).unwrap();
+    assert!(overview.get("boards").is_some(), "GET /api/boards body");
 }
 
 #[tokio::test]
@@ -7576,7 +7602,6 @@ async fn tools_and_models_routes_are_get_only() {
         let (status, _) = get_json(&app, uri).await;
         assert_eq!(status, StatusCode::OK, "GET {uri}");
         for method in [
-            Method::POST,
             Method::PUT,
             Method::PATCH,
             Method::DELETE,
@@ -7591,6 +7616,10 @@ async fn tools_and_models_routes_are_get_only() {
                 "{method} {uri}"
             );
         }
+        let (status, headers, body) = send(&app, Method::POST, uri).await;
+        assert_eq!(status, StatusCode::OK, "POST {uri}");
+        assert!(body.is_empty(), "POST {uri} body");
+        assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
     }
 }
 
@@ -7952,7 +7981,6 @@ async fn prompts_preview_errors_and_get_only_gate() {
     let (status, _) = get_json(&app, uri).await;
     assert_eq!(status, StatusCode::OK, "GET {uri}");
     for method in [
-        Method::POST,
         Method::PUT,
         Method::PATCH,
         Method::DELETE,
@@ -7967,6 +7995,10 @@ async fn prompts_preview_errors_and_get_only_gate() {
             "{method} {uri}"
         );
     }
+    let (status, headers, body) = send(&app, Method::POST, uri).await;
+    assert_eq!(status, StatusCode::OK, "POST {uri}");
+    assert!(body.is_empty(), "POST {uri} body");
+    assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
 }
 
 const MAX_SYSTEM_PROMPT_CHARS: usize = 13_800;
@@ -8221,6 +8253,184 @@ async fn create_card_with_trigger_label_queues_behind_a_full_runner() {
     );
 
     runner.cancel_queued(&card_id);
+    runner.jobs().finish_job(holder);
+    runner.jobs().release_slot();
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn audit_route_gates_and_enqueues_without_moving() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let mut config = base_config(&db);
+    config.max_concurrent = 1;
+    let env = HashMap::from([(
+        "BELPHEGOR_CONFIG_FILE".to_string(),
+        config.config_file.display().to_string(),
+    )]);
+    let settings = Settings::load(&env);
+    let active_jobs = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
+    let holder = "1797000000000000001";
+    runner
+        .jobs()
+        .acquire_slot(runner.board(), holder, "hold", "run", None)
+        .unwrap();
+    let app = router(AppState {
+        config: Arc::new(config),
+        settings: Arc::new(std::sync::RwLock::new(settings)),
+        env: Arc::new(std::sync::Mutex::new(env)),
+        active_jobs,
+        runner: Arc::clone(&runner),
+        version: Arc::from(VERSION.trim()),
+        build_id: Arc::from("testbuild"),
+        static_dir: belphegord::routes::static_dir(),
+        catalog: Arc::new(belphegord::catalog::CatalogState::new()),
+    });
+
+    for method in [
+        Method::GET,
+        Method::HEAD,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+    ] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/kanban/audit").await;
+        assert_bare_404(
+            status,
+            &headers,
+            &body,
+            &format!("{method} /api/kanban/audit"),
+        );
+    }
+
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/audit",
+        r#"{"card_id":"1797000000000000002"}"#,
+        Some("http://evil.test"),
+        Some("localhost:8787"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "cross-origin writes are not allowed"}"#
+    );
+
+    let (status, _, bytes) = post_json(&app, "/api/kanban/audit", "{not json", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .starts_with(r#"{"error": "Invalid JSON body"#)
+    );
+
+    let (status, _, bytes) = post_json(&app, "/api/kanban/audit", "[]", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "Expected JSON object"}"#
+    );
+
+    for body in ["{}", r#"{"card_id":"   "}"#] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/audit", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "card_id is required"}"#,
+            "{body}"
+        );
+    }
+
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/audit",
+        r#"{"card_id":"../bad"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "invalid card_id"}"#
+    );
+
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/audit",
+        r#"{"card_id":"999"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "card 999 not found"}"#
+    );
+
+    let target = "1797000000000000002";
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/kanban/audit",
+        &format!(r#"{{"card_id":"  {target}  "}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!(r#"{{"ok": true, "card_id": "{target}", "queued": true}}"#)
+    );
+    let conn = Connection::open(&db).unwrap();
+    let list_id: String = conn
+        .query_row("SELECT list_id FROM cards WHERE id = ?1", [target], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(list_id, "l1", "audit does not move the card");
+    let labels: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM card_labels cl JOIN labels l ON l.id = cl.label_id \
+             WHERE cl.card_id = ?1 AND l.title = 'audit-request'",
+            [target],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(labels, 1);
+    drop(conn);
+
+    // Duplicate request stays idempotent and answers the same body.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/audit",
+        &format!(r#"{{"card_id":"{target}"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!(r#"{{"ok": true, "card_id": "{target}", "queued": true}}"#)
+    );
+
+    runner.cancel_queued(target);
     runner.jobs().finish_job(holder);
     runner.jobs().release_slot();
     runner.shutdown();

@@ -788,7 +788,6 @@ fn ordered_items(section: &str, rows: &[(String, Native)]) -> Vec<(String, Nativ
     items
 }
 
-#[allow(dead_code)]
 fn render_config(data: &ConfigData) -> String {
     let mut lines: Vec<String> = vec![format!("config_version = {}", data.version), String::new()];
     for section in SECTION_ORDER {
@@ -813,6 +812,39 @@ fn render_config(data: &ConfigData) -> String {
         lines.pop();
     }
     lines.join("\n") + "\n"
+}
+
+/// `config.render_config({})`: the fallback when `config.example.toml` is missing.
+pub(crate) fn render_empty_config() -> String {
+    render_config(&ConfigData::new())
+}
+
+/// `config.update_config(path, updates, allow_secret=True)` for bootstrap:
+/// validate env-style updates, then create or update the TOML file atomically.
+pub(crate) fn update_config_with_secret(
+    config_file: &Path,
+    env_file: &Path,
+    updates: &[(String, String)],
+) -> Result<(), String> {
+    let mut parsed: Vec<(&'static Setting, Native)> = Vec::with_capacity(updates.len());
+    for (key, raw) in updates {
+        let setting = settings::setting_by_key(key)
+            .ok_or_else(|| format!("unknown setting {}", settings::py_quote(key)))?;
+        if setting.section.is_none() || setting.toml_key.is_none() {
+            return Err(format!(
+                "setting {} is derived and cannot be persisted",
+                settings::py_quote(key)
+            ));
+        }
+        if raw.contains('\n') || raw.contains('\r') {
+            return Err(format!(
+                "setting {} must be single-line",
+                settings::py_quote(key)
+            ));
+        }
+        parsed.push((setting, encode_setting_value(setting, raw)?));
+    }
+    apply_config_update(config_file, env_file, &parsed)
 }
 
 fn apply_config_update(
@@ -868,7 +900,7 @@ fn apply_config_update(
     Ok(())
 }
 
-fn normalize_newlines(text: &str) -> String {
+pub(crate) fn normalize_newlines(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -884,7 +916,7 @@ fn normalize_newlines(text: &str) -> String {
     out
 }
 
-fn splitlines_keepends(text: &str) -> Vec<String> {
+pub(crate) fn splitlines_keepends(text: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut start = 0usize;
     let bytes = text.as_bytes();
@@ -922,7 +954,7 @@ fn splitlines_keepends(text: &str) -> Vec<String> {
     lines
 }
 
-fn strip_line_ending(line: &str) -> &str {
+pub(crate) fn strip_line_ending(line: &str) -> &str {
     if let Some(stripped) = line.strip_suffix("\r\n") {
         return stripped;
     }
@@ -1016,7 +1048,7 @@ fn strip_env_value(value: &str) -> String {
     text.to_string()
 }
 
-fn parse_env_line(line: &str) -> Option<(String, String)> {
+pub(crate) fn parse_env_line(line: &str) -> Option<(String, String)> {
     let chars: Vec<char> = line.chars().collect();
     let len = chars.len();
     let mut start = 0usize;
@@ -1069,7 +1101,7 @@ fn parse_env_line(line: &str) -> Option<(String, String)> {
 
 /// `config.py:137-160` (`load_env_file`), preserving first-seen key order and
 /// letting later entries overwrite values.
-fn load_env_file(path: &Path) -> Vec<(String, String)> {
+pub(crate) fn load_env_file(path: &Path) -> Vec<(String, String)> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(_) => return Vec::new(),
