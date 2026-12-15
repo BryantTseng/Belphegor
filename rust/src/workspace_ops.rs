@@ -62,8 +62,44 @@ fn fail_result(
     }
 }
 
-fn is_protected_branch(name: &str) -> bool {
+pub fn is_protected_branch(name: &str) -> bool {
     RESERVED_BRANCH_NAMES.contains(&name.trim().to_lowercase().as_str())
+}
+
+/// Current branch name, or `""` outside a git repository.
+pub fn current_branch(cwd: &Path) -> String {
+    git_raw(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default()
+}
+
+/// `git status --porcelain` text (`""` when git is unavailable).
+pub fn status_porcelain(cwd: &Path) -> String {
+    git_raw(cwd, &["status", "--porcelain"]).unwrap_or_default()
+}
+
+/// True when porcelain reports tracked work: untracked `??` lines are
+/// deliverables, never unfinished work (`runner._tracked_dirty_lines`).
+pub fn tracked_dirty_lines(porcelain: &str) -> bool {
+    porcelain
+        .lines()
+        .any(|line| !line.trim().is_empty() && !line.starts_with("??"))
+}
+
+/// Full HEAD sha, or `""` outside a repository.
+pub fn head_full(cwd: &Path) -> String {
+    git_raw(cwd, &["rev-parse", "HEAD"]).unwrap_or_default()
+}
+
+/// Commit whatever the run changed; `None` when nothing changed
+/// (`workspace.commit_run`).
+pub fn commit_run(cwd: &Path, message: &str) -> Option<String> {
+    let _ = git_raw(cwd, &["add", "-A"]);
+    if status_porcelain(cwd).is_empty() {
+        return None;
+    }
+    let _ = git_raw(cwd, &["commit", "-q", "-m", message]);
+    git_raw(cwd, &["rev-parse", "--short", "HEAD"])
+        .ok()
+        .filter(|hash| !hash.is_empty())
 }
 
 /// `workspace._normalize_branch_slug` (`workspace.py:536-545`), capped at 48.
@@ -721,5 +757,36 @@ mod tests {
         assert!(prepared.warning.is_none());
         assert!(prepared.cwd.ends_with("task-555-fix-thing"));
         assert!(prepared.cwd.is_dir());
+    }
+
+    #[test]
+    fn protected_branches_and_commit_run_match_python() {
+        for name in ["main", " MASTER ", "trunk", "HEAD", "detached"] {
+            assert!(is_protected_branch(name), "{name}");
+        }
+        assert!(!is_protected_branch("feature/x"));
+        assert!(!tracked_dirty_lines("?? screenshot.png\n"));
+        assert!(tracked_dirty_lines(" M src/lib.rs\n?? shot.png\n"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.test"]);
+        git(&["config", "user.name", "Test"]);
+        std::fs::write(cwd.join("a.txt"), "one").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "start"]);
+        std::fs::write(cwd.join("a.txt"), "two").unwrap();
+        let commit = commit_run(cwd, "run: second").expect("tracked change committed");
+        assert!(!commit.is_empty());
+        assert!(status_porcelain(cwd).is_empty());
+        assert!(commit_run(cwd, "run: third").is_none());
     }
 }

@@ -542,6 +542,14 @@ fn interrupt_validates_card_id_text_and_liveness() {
         InterruptError::AuditCannotInterrupt
     );
     active.lock().unwrap().remove("c1");
+
+    // A missing card propagates the board error and queues nothing.
+    let err = runner.interrupt("c404", Some("go")).unwrap_err();
+    assert!(matches!(err, InterruptError::Board(_)), "{err:?}");
+    assert_eq!(err.status_code(), 400);
+    assert_eq!(err.message(), "card c404 not found");
+    assert!(runner.runtime().peek_steer("c404").is_empty());
+    assert!(!runner.is_busy("c404"));
 }
 
 #[test]

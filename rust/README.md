@@ -504,33 +504,27 @@ comment, move, label, link and attachment routes open read-write.
   hits this.
 - **Float formatting:** Rust's `serde_json` writes `1e16`, `json.dumps` writes `1e+16`, so a
   large/exponential `position` differs byte-wise.
-- **Create side effects:** Python's `kanban.create_card` (`kanban.py:525-535`) invalidates the
-  snapshot cache and enqueues a run when the created card carries the trigger label, so its
-  `active` reads `"queued"`. The job queue and cache live in the Python runner (Phase 3), so a card
-  created here starts no run and the response's `active` stays `null`.
+- **Create side effects:** implemented. The route enqueues when the trigger label was requested or
+  is present and stamps the response after enqueueing, so `active`/`runs` read `"queued"` while the
+  card waits for a slot.
 - **Label attach atomicity:** Python attaches each label in its own `_write` and logs a failed one
   (`kanban.py:519-523`), keeping the card and the labels already attached. This port attaches them
   in the create transaction, so a label write error rolls the whole card back (a `500`) instead of
   leaving a partially labeled card.
-- **Comment write side effects:** Python's `kanban.comment` (`kanban.py:936-937`) also enqueues a
-  follow-up run and invalidates the snapshot cache; the job queue stays in the Python runner
-  (Phase 3), so a comment written here posts no run.
+- **Comment write side effects:** implemented: a successful comment enqueues a piercing follow-up
+  run, like `kanban.comment` (`kanban.py:936-937`).
 - **Move side effects:** Python's `kanban.move_card` (`kanban.py:853-868`) likewise invalidates the
   snapshot cache and enqueues a run when the card lands in an action column (`to-do`/`todo`,
-  `planning`, `doing`, `need action`). This route only writes the row, so a move here starts no run
-  (the same Phase-3 reason).
+  `planning`, `doing`, `need action`). This route now enqueues the same way after reading the
+  landing column.
 - **Edit side effects and `runs`:** Python's `kanban.edit_card` (`kanban.py:572`) drops the snapshot
   cache, which lives in the Python reader (Phase 3), so nothing is invalidated here. Its response's
-  `runs` comes from the run journal (`kanban.py:426-442`) and `workspace` from git/workspace
-  inspection (`kanban.py:348-424`), neither of which is ported: `runs` carries only the
-  session-attached entry the card's own description footer implies (the same entry the read route
-  returns) and `workspace` is always `null`.
+  `runs` comes from the run journal (`kanban.py:426-442`) and is now ported; `workspace`
+  (`kanban.py:348-424`) is still `null`.
 - **Label side effects and `runs`:** Python's `kanban.add_label` (`kanban.py:708`) enqueues a run
   when `add` attaches the trigger label, and all four label actions drop the snapshot cache
-  (`kanban.py:709,725,825,835`). The job queue and cache live in the Python runner and reader
-  (Phase 3), so this route only writes the rows: adding the trigger label here starts no run, and
-  `add`/`remove` carry the same `runs`/`workspace` baseline as the read route (only the
-  session-attached entry, `workspace` always `null`).
+  (`kanban.py:709,725,825,835`). Adding the trigger label now enqueues a run; `add`/`remove`
+  carry the runner `runs` overlay, while `workspace` stays `null`.
 - **Link side effects:** Python's `kanban._link` (`kanban.py:753`) only drops the snapshot cache
   after a link write; that cache lives in the Python reader (Phase 3), so nothing is invalidated
   here. A link write starts no run in either backend.

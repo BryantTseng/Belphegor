@@ -643,7 +643,9 @@ async fn interrupt_route(state: AppState, request: Request, force_stop: bool) ->
 fn interrupt_error(err: &InterruptError) -> ApiError {
     match err.status_code() {
         400 => ApiError::bad_request(err.message()),
-        _ => ApiError::conflict(err.message()),
+        404 => ApiError::not_found(err.message()),
+        409 => ApiError::conflict(err.message()),
+        _ => ApiError::internal(err.message()),
     }
 }
 
@@ -1423,10 +1425,10 @@ async fn create_card(State(state): State<AppState>, request: Request) -> Respons
                 .iter()
                 .any(|label| label.title == trigger_label);
             let card_id = card.core.id.clone();
-            stamp_card(&state, &mut card);
             if requested_trigger || present_trigger {
                 state.runner.enqueue_once(&card_id, false);
             }
+            stamp_card(&state, &mut card);
             JsonBody(StatusCode::OK, CreateCardResponse { ok: true, card }).into_response()
         }
         Err(err) => err.into_response(),

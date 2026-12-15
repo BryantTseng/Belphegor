@@ -50,12 +50,23 @@ pub enum InterruptError {
     AuditCannotInterrupt,
     NoLiveRun,
     InvalidText(String),
+    /// A board write failed (for example posting the steering comment).
+    Board(String),
 }
 
 impl InterruptError {
     pub fn status_code(&self) -> u16 {
         match self {
             InterruptError::InvalidCardId | InterruptError::InvalidText(_) => 400,
+            InterruptError::Board(message) => {
+                if message.starts_with("card ") && message.ends_with(" not found")
+                    || message.starts_with("invalid ")
+                {
+                    400
+                } else {
+                    500
+                }
+            }
             InterruptError::AuditCannotInterrupt | InterruptError::NoLiveRun => 409,
         }
     }
@@ -66,6 +77,7 @@ impl InterruptError {
             InterruptError::AuditCannotInterrupt => "an audit cannot be interrupted".to_string(),
             InterruptError::NoLiveRun => "no live run for this card".to_string(),
             InterruptError::InvalidText(message) => message.clone(),
+            InterruptError::Board(message) => message.clone(),
         }
     }
 }
@@ -272,7 +284,7 @@ impl Runner {
         let was_live = journal_live || claimed || active || has_procs;
 
         if let Err(err) = self.rt.board.post_user_comment(cid, body) {
-            tracing::warn!(card = cid, %err, "posting steer comment failed");
+            return Err(InterruptError::Board(err));
         }
         let comment_id = self.rt.board.newest_human_comment_id(cid, body);
         self.rt
@@ -792,6 +804,9 @@ struct TurnState {
     cancel_reason: String,
     branch_notice: String,
     dirty_worktree: bool,
+    plan_heads_changed: bool,
+    plan_head_before: std::collections::HashMap<String, String>,
+    live_branches: Vec<String>,
     guard_notices: Vec<String>,
     requested: Vec<String>,
     access_footer: String,
@@ -819,6 +834,9 @@ impl Default for TurnState {
             cancel_reason: String::new(),
             branch_notice: String::new(),
             dirty_worktree: false,
+            plan_heads_changed: false,
+            plan_head_before: std::collections::HashMap::new(),
+            live_branches: Vec::new(),
             guard_notices: Vec::new(),
             requested: Vec::new(),
             access_footer: String::new(),
@@ -1045,6 +1063,31 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
         }
     };
 
+    if !state.provider_error && !state.timed_out && !rt.force() {
+        if params.plan_only && (state.dirty_worktree || state.plan_heads_changed) {
+            status = "NEEDS_INPUT".to_string();
+            state.guard_notices.push(
+                "🚧 Plan turn changed tracked files; review before implementing.".to_string(),
+            );
+        }
+        let mut protected: Vec<String> = state
+            .live_branches
+            .iter()
+            .filter(|branch| workspace_ops::is_protected_branch(branch))
+            .cloned()
+            .collect();
+        protected.sort();
+        protected.dedup();
+        if !protected.is_empty() {
+            status = "NEEDS_INPUT".to_string();
+            let labels: Vec<String> = protected.iter().map(|b| format!("`{b}`")).collect();
+            state.guard_notices.push(format!(
+                "🚧 Worktree is on protected branch {}; refusing to publish.",
+                labels.join(", ")
+            ));
+        }
+    }
+
     let decision = routing::decide_target_column(&routing::RunSignals {
         status: status.clone(),
         status_quality: map_quality(state.status_quality),
@@ -1151,6 +1194,17 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
     if decision.column != routing::COLUMN_PENDING && checklist_unreadable {
         notices.push(
             "⚠️ Checklist items could not be read; keeping this card in Need Action so Follow-ups are not missed."
+                .to_string(),
+        );
+    }
+    if status == "DONE"
+        && state.repo_ctx.is_some()
+        && !params.plan_only
+        && open_items.is_empty()
+        && state.dirty_worktree
+    {
+        state.guard_notices.push(
+            "🚧 Not finished yet: uncommitted changes present; commit and push before finishing."
                 .to_string(),
         );
     }
@@ -1348,6 +1402,24 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
     }
     state.cwd = Some(prepared.cwd.clone());
     state.repo_ctx = prepared.repo_ctx.clone();
+    if params.plan_only {
+        let key = prepared
+            .repo_ctx
+            .as_ref()
+            .map(|ctx| ctx.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| {
+                prepared
+                    .cwd
+                    .file_name()
+                    .map(|part| part.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+        let head = workspace_ops::head_full(&prepared.cwd);
+        if !head.is_empty() {
+            state.plan_head_before.insert(key, head);
+        }
+    }
     let workspace = crate::preview_support::WorkspacePreview {
         cwd: prepared.cwd.clone(),
         repo_ctx: prepared.repo_ctx.clone(),
@@ -1586,7 +1658,71 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
     }
 
     if let Some(cwd) = state.cwd.clone() {
-        state.git_footer = workspace_ops::git_footer(&cwd, &state.repo_ctx);
+        match state.repo_ctx.clone() {
+            Some(ctx) if !ctx.multi_repo => {
+                let branch = live_branch(&cwd, &ctx);
+                if !branch.is_empty() {
+                    state.live_branches.push(branch.clone());
+                }
+                state.dirty_worktree =
+                    workspace_ops::tracked_dirty_lines(&workspace_ops::status_porcelain(&cwd));
+                if params.plan_only {
+                    let head = workspace_ops::head_full(&cwd);
+                    let key = if ctx.name.is_empty() {
+                        cwd.file_name()
+                            .map(|part| part.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    } else {
+                        ctx.name.clone()
+                    };
+                    if !head.is_empty() && state.plan_head_before.get(&key) != Some(&head) {
+                        state.plan_heads_changed = true;
+                    }
+                }
+                state.git_footer = workspace_ops::git_footer(&cwd, &state.repo_ctx);
+            }
+            Some(ctx) => {
+                for repo in &ctx.repos {
+                    let wt = cwd.join(&repo.name);
+                    let branch = workspace_ops::current_branch(&wt);
+                    if !branch.is_empty() {
+                        state.live_branches.push(branch);
+                    }
+                    let dirty =
+                        workspace_ops::tracked_dirty_lines(&workspace_ops::status_porcelain(&wt));
+                    state.dirty_worktree = state.dirty_worktree || dirty;
+                    if params.plan_only {
+                        let head = workspace_ops::head_full(&wt);
+                        if !head.is_empty() && state.plan_head_before.get(&repo.name) != Some(&head)
+                        {
+                            state.plan_heads_changed = true;
+                        }
+                    }
+                }
+                state.git_footer = workspace_ops::git_footer(&cwd, &state.repo_ctx);
+            }
+            None => {
+                state.dirty_worktree =
+                    workspace_ops::tracked_dirty_lines(&workspace_ops::status_porcelain(&cwd));
+                if params.plan_only {
+                    let head = workspace_ops::head_full(&cwd);
+                    let key = cwd
+                        .file_name()
+                        .map(|part| part.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if !head.is_empty() && state.plan_head_before.get(&key) != Some(&head) {
+                        state.plan_heads_changed = true;
+                    }
+                } else {
+                    let first_line = params.prompt.lines().next().unwrap_or("").trim();
+                    let message =
+                        format!("run: {}", first_line.chars().take(72).collect::<String>());
+                    if let Some(commit) = workspace_ops::commit_run(&cwd, &message) {
+                        state.git_footer = Some(format!("commit `{commit}`"));
+                    }
+                }
+            }
+        }
     }
 
     Ok(())
