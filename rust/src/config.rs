@@ -468,6 +468,24 @@ fn home_dir() -> PathBuf {
         .unwrap_or_default()
 }
 
+/// Merge `[secrets]` (and secret `[extra]` keys) from `config_file` into the
+/// runtime env map. A non-empty process env value wins; config fills missing
+/// or empty keys; empty values are never inserted.
+pub fn merge_secret_env(env: &mut HashMap<String, String>, config_file: &Path) {
+    let values = crate::settings::read_config_values(config_file);
+    for setting in crate::settings::SETTINGS
+        .iter()
+        .filter(|setting| setting.secret)
+    {
+        if env.get(setting.key).is_some_and(|value| !value.is_empty()) {
+            continue;
+        }
+        if let Some(value) = values.get(setting.key).filter(|value| !value.is_empty()) {
+            env.insert(setting.key.to_string(), value.clone());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,5 +817,52 @@ mod tests {
 
         let env = HashMap::from([("BELPHEGOR_RUN_TIMEOUT".to_string(), "-5".to_string())]);
         assert_eq!(Config::resolve(&env, &absent).run_timeout, -5);
+    }
+
+    #[test]
+    fn merge_secret_env_fills_only_missing_or_empty_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[secrets]\nwebhook_secret = \"from-config\"\nopencode_config_content = \"{}\"\n",
+        )
+        .unwrap();
+
+        let mut env = HashMap::new();
+        merge_secret_env(&mut env, &path);
+        assert_eq!(
+            env.get("WEBHOOK_SECRET").map(String::as_str),
+            Some("from-config")
+        );
+        assert_eq!(
+            env.get("OPENCODE_CONFIG_CONTENT").map(String::as_str),
+            Some("{}")
+        );
+
+        let mut env = HashMap::from([
+            ("WEBHOOK_SECRET".to_string(), "from-env".to_string()),
+            ("OPENCODE_CONFIG_CONTENT".to_string(), String::new()),
+        ]);
+        merge_secret_env(&mut env, &path);
+        assert_eq!(
+            env.get("WEBHOOK_SECRET").map(String::as_str),
+            Some("from-env")
+        );
+        assert_eq!(
+            env.get("OPENCODE_CONFIG_CONTENT").map(String::as_str),
+            Some("{}")
+        );
+
+        let mut env = HashMap::from([("WEBHOOK_SECRET".to_string(), String::new())]);
+        merge_secret_env(&mut env, &dir.path().join("absent.toml"));
+        assert_eq!(env.get("WEBHOOK_SECRET").map(String::as_str), Some(""));
+        assert!(!env.contains_key("OPENCODE_CONFIG_CONTENT"));
+
+        let empty = dir.path().join("empty.toml");
+        std::fs::write(&empty, "[secrets]\nwebhook_secret = \"\"\n").unwrap();
+        let mut env = HashMap::new();
+        merge_secret_env(&mut env, &empty);
+        assert!(env.is_empty());
     }
 }

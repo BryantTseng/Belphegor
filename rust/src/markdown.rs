@@ -1654,9 +1654,27 @@ fn is_hr(stripped: &str) -> bool {
     matches!(stripped, "---" | "***" | "___")
 }
 
+fn fence_open(stripped: &str) -> Option<(char, usize, &str)> {
+    let ch = stripped.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let count = stripped.chars().take_while(|c| *c == ch).count();
+    if count < 3 {
+        return None;
+    }
+    Some((ch, count, stripped[count..].trim()))
+}
+
+fn is_fence_close(line: &str, ch: char, count: usize) -> bool {
+    let stripped = line.trim();
+    let run = stripped.chars().take_while(|c| *c == ch).count();
+    run >= count && stripped[run..].trim().is_empty()
+}
+
 fn heading(stripped: &str) -> Option<(usize, &str)> {
     let level = stripped.chars().take_while(|c| *c == '#').count();
-    if !(1..=4).contains(&level) {
+    if !(1..=6).contains(&level) {
         return None;
     }
     let rest = &stripped[level..];
@@ -1769,11 +1787,11 @@ pub fn markdown_to_html(md: &str) -> String {
             i += 1;
             continue;
         }
-        if let Some(fence) = stripped.strip_prefix("```") {
-            let lang = fence.trim().to_string();
+        if let Some((fence_ch, fence_len, info)) = fence_open(stripped) {
+            let lang = info.to_string();
             let mut code_lines: Vec<&str> = Vec::new();
             i += 1;
-            while i < lines.len() && !lines[i].trim().starts_with("```") {
+            while i < lines.len() && !is_fence_close(lines[i], fence_ch, fence_len) {
                 code_lines.push(lines[i]);
                 i += 1;
             }
@@ -1891,7 +1909,7 @@ pub fn markdown_to_html(md: &str) -> String {
             let s = lines[i].trim();
             let table_break = s.contains('|') && i + 1 < lines.len() && is_table_sep(lines[i + 1]);
             if !s.is_empty()
-                && (s.starts_with("```")
+                && (fence_open(s).is_some()
                     || s.starts_with('#')
                     || s.starts_with('>')
                     || is_hr(s)
@@ -1937,6 +1955,20 @@ mod tests {
             markdown_to_html("a_b_c _italic_"),
             "<p>a_b_c <em>italic</em></p>"
         );
+        assert_eq!(
+            markdown_to_html("~~~\ncode\n~~~"),
+            "<pre><code>code</code></pre>"
+        );
+        assert_eq!(
+            markdown_to_html("~~~mermaid\nflowchart LR\n~~~"),
+            "<div class=\"mermaid-wrap\"><pre class=\"mermaid\">flowchart LR</pre></div>"
+        );
+        assert_eq!(
+            markdown_to_html("~~~~python\nprint(1)\n~~~~"),
+            "<pre><code class=\"lang-python\">print(1)</code></pre>"
+        );
+        assert_eq!(markdown_to_html("##### Small"), "<h5>Small</h5>");
+        assert_eq!(markdown_to_html("###### Smaller"), "<h6>Smaller</h6>");
     }
 
     #[test]

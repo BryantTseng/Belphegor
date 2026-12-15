@@ -9,9 +9,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::preview_support::CommentRow;
 use crate::report_store::{constant_time_eq, form_urlencode, hmac_sha256_hex};
 
 pub const ACCESS_REQUEST_HEAD: &str = "🔐 Access requested:";
+pub const ACCESS_COLOR: &str = "7e57c2";
 
 // ---------- environment ----------
 
@@ -239,6 +241,208 @@ fn scan_known_access_items(raw: &str, known: &[String]) -> (Vec<String>, Vec<Str
         }
     }
     (items, errors)
+}
+
+// ---------- user access decisions ----------
+
+/// Parsed `approve` / `deny` user comment command.
+pub fn parse_access_command(text: &str) -> Option<(String, Vec<String>)> {
+    let trimmed = text.trim_start();
+    for action in ["approve", "deny"] {
+        if let Some(head) = trimmed.get(..action.len())
+            && head.eq_ignore_ascii_case(action)
+        {
+            let rest = &trimmed[action.len()..];
+            let boundary = rest
+                .chars()
+                .next()
+                .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+            if !boundary {
+                continue;
+            }
+            let items = rest
+                .split(|ch: char| ch == ',' || ch.is_whitespace())
+                .filter(|token| !token.is_empty())
+                .map(str::to_string)
+                .collect();
+            return Some((action.to_string(), items));
+        }
+    }
+    None
+}
+
+/// Items advertised by the newest bot access-request comment.
+pub fn latest_access_request(comments: &[CommentRow], marker: &str) -> Vec<String> {
+    latest_access_request_at(comments, marker)
+        .map(|(_, items)| items)
+        .unwrap_or_default()
+}
+
+fn latest_access_request_at(comments: &[CommentRow], marker: &str) -> Option<(usize, Vec<String>)> {
+    for (index, comment) in comments.iter().enumerate().rev() {
+        if !comment.is_bot {
+            continue;
+        }
+        let Some((_, rest)) = comment.body_text.split_once(marker) else {
+            continue;
+        };
+        let line = rest.lines().next().unwrap_or("");
+        let items = if let Some(tokens) = leading_access_items(line) {
+            tokens
+        } else {
+            line.split(',')
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        let items = items
+            .into_iter()
+            .map(|item| item.trim().trim_matches('`').trim().to_lowercase())
+            .filter(|item| !item.is_empty())
+            .collect();
+        return Some((index, items));
+    }
+    None
+}
+
+fn looks_like_pr_link_body(body: &str) -> bool {
+    body.lines().any(|line| {
+        let text = line.trim();
+        text.starts_with('🔗') || text.to_ascii_lowercase().starts_with("pull request:")
+    })
+}
+
+fn access_request_open(comments: &[CommentRow], request_index: usize) -> bool {
+    comments[request_index + 1..].iter().all(|comment| {
+        if comment.is_bot {
+            looks_like_pr_link_body(&comment.body_text)
+        } else {
+            parse_access_command(&comment.body_text).is_some()
+        }
+    })
+}
+
+/// Result of applying pending access commands: items to grant and prompt notes.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct AccessDecisions {
+    pub notes: Vec<String>,
+    pub granted: Vec<String>,
+}
+
+fn push_note(notes: &mut Vec<String>, note: String) {
+    if !notes.contains(&note) {
+        notes.push(note);
+    }
+}
+
+/// Apply pending `approve` / `deny` user comments against the latest open request.
+pub fn apply_access_decisions(
+    comments: &[CommentRow],
+    pending: &[String],
+    known: &[String],
+) -> AccessDecisions {
+    let mut decisions = AccessDecisions::default();
+    let latest = latest_access_request_at(comments, ACCESS_REQUEST_HEAD);
+    let latest_items = latest
+        .as_ref()
+        .map(|(_, items)| items.clone())
+        .unwrap_or_default();
+    let open = latest
+        .as_ref()
+        .is_some_and(|(index, _)| access_request_open(comments, *index));
+
+    for text in pending {
+        let Some((action, explicit)) = parse_access_command(text) else {
+            continue;
+        };
+        let raw_items: Vec<String> = if explicit.is_empty() {
+            latest_items.clone()
+        } else {
+            explicit
+        };
+        if action == "deny" {
+            if raw_items.is_empty() {
+                if latest.is_none() {
+                    push_note(
+                        &mut decisions.notes,
+                        "The user DENIED access: the request. Continue without it or explain what you can't do."
+                            .to_string(),
+                    );
+                }
+                continue;
+            }
+            if !open {
+                continue;
+            }
+            let denied: Vec<String> = raw_items
+                .iter()
+                .map(|item| item.trim().trim_matches('`').trim().to_lowercase())
+                .filter(|item| !item.is_empty() && latest_items.contains(item))
+                .collect();
+            if denied.is_empty() {
+                continue;
+            }
+            push_note(
+                &mut decisions.notes,
+                format!(
+                    "The user DENIED access: {}. Continue without it or explain what you can't do.",
+                    denied.join(", ")
+                ),
+            );
+            continue;
+        }
+
+        if raw_items.is_empty() && latest.is_none() {
+            continue;
+        }
+        let mut errors: Vec<String> = Vec::new();
+        if !open {
+            push_note(
+                &mut decisions.notes,
+                "These approvals were rejected by the bridge: the access request was already answered or superseded"
+                    .to_string(),
+            );
+            continue;
+        }
+        let mut granted_now: Vec<String> = Vec::new();
+        for raw in &raw_items {
+            match normalize_access_item(raw, known) {
+                Err(error) => errors.push(error),
+                Ok(item) => {
+                    if !latest_items.contains(&item) {
+                        errors.push(format!("`{item}`: not part of the latest access request"));
+                    } else if !granted_now.contains(&item) {
+                        granted_now.push(item);
+                    }
+                }
+            }
+        }
+        if !granted_now.is_empty() {
+            push_note(
+                &mut decisions.notes,
+                format!(
+                    "The user APPROVED access: {}. It is available in this run.",
+                    granted_now.join(", ")
+                ),
+            );
+            for item in granted_now {
+                if !decisions.granted.contains(&item) {
+                    decisions.granted.push(item);
+                }
+            }
+        }
+        if !errors.is_empty() {
+            push_note(
+                &mut decisions.notes,
+                format!(
+                    "These approvals were rejected by the bridge: {}",
+                    errors.join("; ")
+                ),
+            );
+        }
+    }
+    decisions
 }
 
 /// Collapse whitespace and truncate an access reason to 300 characters.
@@ -802,6 +1006,92 @@ mod tests {
         ] {
             assert!(auto_pr_access_reason("gh", &blocked).is_none());
         }
+    }
+
+    fn comment_row(body: &str, is_bot: bool) -> CommentRow {
+        CommentRow {
+            body_text: body.to_string(),
+            is_bot,
+        }
+    }
+
+    fn request_row(items: &[&str]) -> CommentRow {
+        let display = items
+            .iter()
+            .map(|item| format!("`{item}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        comment_row(&format!("report\n{ACCESS_REQUEST_HEAD} {display}"), true)
+    }
+
+    #[test]
+    fn access_decisions_apply_approve_deny_subset_and_stale() {
+        let known = known();
+        let comments = vec![
+            comment_row("earlier", true),
+            request_row(&["gh", "deploy"]),
+            comment_row("approve", false),
+        ];
+        let decisions = apply_access_decisions(&comments, &["approve".to_string()], &known);
+        assert_eq!(decisions.granted, strings(&["gh", "deploy"]));
+        assert!(
+            decisions.notes[0].contains("The user APPROVED access: gh, deploy"),
+            "{:?}",
+            decisions.notes
+        );
+
+        let decisions = apply_access_decisions(&comments, &["approve gh".to_string()], &known);
+        assert_eq!(decisions.granted, strings(&["gh"]));
+
+        let decisions = apply_access_decisions(&comments, &["deny".to_string()], &known);
+        assert!(decisions.granted.is_empty());
+        assert!(
+            decisions.notes[0].contains("The user DENIED access: gh, deploy"),
+            "{:?}",
+            decisions.notes
+        );
+
+        let decisions = apply_access_decisions(&comments, &["approve azure".to_string()], &known);
+        assert!(decisions.granted.is_empty());
+        assert!(
+            decisions
+                .notes
+                .iter()
+                .any(|note| note.contains("not part of"))
+        );
+
+        let stale = vec![
+            request_row(&["gh"]),
+            comment_row("approve gh", false),
+            comment_row("never mind", false),
+        ];
+        let decisions = apply_access_decisions(&stale, &["approve gh".to_string()], &known);
+        assert!(decisions.granted.is_empty());
+        assert!(
+            decisions
+                .notes
+                .iter()
+                .any(|note| note.contains("superseded"))
+        );
+    }
+
+    #[test]
+    fn access_command_requires_word_boundary_and_dedupes() {
+        assert_eq!(
+            parse_access_command("  Approve gh, deploy"),
+            Some(("approve".to_string(), strings(&["gh", "deploy"])))
+        );
+        assert!(parse_access_command("approved the plan").is_none());
+        assert!(parse_access_command("please approve").is_none());
+        let known = known();
+        let comments = vec![request_row(&["gh"])];
+        let decisions = apply_access_decisions(
+            &comments,
+            &["approve gh".to_string(), "approve gh".to_string()],
+            &known,
+        );
+        assert_eq!(decisions.granted, strings(&["gh"]));
+        assert_eq!(decisions.notes.len(), 1);
     }
 
     #[test]
