@@ -411,6 +411,7 @@ function TranscriptView({
   };
 
   const unavailable = node.has_transcript === false || available === false;
+  const skills = (node.skills_used ?? []).map((skill) => skill.trim()).filter(Boolean);
 
   return (
     <div className={preview ? "kb-transcript kb-transcript-preview" : "kb-transcript"}>
@@ -432,6 +433,21 @@ function TranscriptView({
                 {runBadge.intent}
               </span>
             </>
+          ) : null}
+          {skills.length > 0 ? (
+            <span
+              className="kb-transcript-skills"
+              role="list"
+              aria-label={`Skills: ${skills.join(", ")}`}
+              title={`Skills: ${skills.join(", ")}`}
+            >
+              <span className="kb-muted kb-small">Skills:</span>
+              {skills.map((skill, index) => (
+                <span key={`${skill}:${index}`} className="kb-skill-chip" role="listitem">
+                  {skill}
+                </span>
+              ))}
+            </span>
           ) : null}
         </div>
         <div className="kb-transcript-status">

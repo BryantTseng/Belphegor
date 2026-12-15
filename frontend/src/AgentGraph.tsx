@@ -144,6 +144,7 @@ function GraphSvg(props: {
           const kind = activity.kind?.trim() || "agent";
           const state = activity.state?.trim() || "unknown";
           const model = activity.model?.trim();
+          const skills = (activity.skills_used ?? []).map((skill) => skill.trim()).filter(Boolean);
           const title = truncate(name, 18);
           const badge = showRuns ? runBadgeForNode(badges, activity) : null;
           // The chip takes the front of the line; keep the whole label clipped
@@ -163,6 +164,7 @@ function GraphSvg(props: {
             fmtElapsed(elapsedMs(activity.started_at, activity.ended_at, now)),
             `${fmtTokens(totalTokens(activity))} tokens`,
             activity.cost_usd != null ? fmtCost(activity.cost_usd) : "",
+            skills.length > 0 ? `Skills: ${skills.join(", ")}` : "",
           ]
             .filter(Boolean)
             .join(" · ");
@@ -171,6 +173,7 @@ function GraphSvg(props: {
             ariaParts.push(runBadgeAria(badge));
           }
           if (model) ariaParts.push(model);
+          if (skills.length > 0) ariaParts.push(`skills: ${skills.join(", ")}`);
           const ariaLabel = ariaParts.join(", ");
           const classes = [
             "kb-graph-node",

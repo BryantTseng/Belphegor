@@ -841,23 +841,6 @@ pub fn format_inbound_attachments(
     format!("{intro}\n{}", lines.join("\n"))
 }
 
-/// `agent_output.skills_footer` (`agent_output.py:224-246`).
-pub fn skills_footer(skills: &[String]) -> String {
-    let mut used: Vec<String> = Vec::new();
-    for skill in skills {
-        let name = skill.trim();
-        if !name.is_empty() && !used.iter().any(|existing| existing == name) {
-            used.push(name.to_string());
-        }
-    }
-    used.truncate(12);
-    if used.is_empty() {
-        "\n\n*Skills used: none*".to_string()
-    } else {
-        format!("\n\n*Skills used: {}*", used.join(", "))
-    }
-}
-
 // ---------- access reason ----------
 
 fn splitline_spans(text: &str) -> Vec<(usize, usize)> {

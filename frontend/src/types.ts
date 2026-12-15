@@ -235,6 +235,8 @@ export interface ActivityNode {
   tokens?: TokenCounts | null;
   cost_usd?: number | null;
   has_transcript?: boolean;
+  /** Skills loaded/used by this agent, when the backend reports them. */
+  skills_used?: string[] | null;
 }
 
 export interface ActivityResponse {
