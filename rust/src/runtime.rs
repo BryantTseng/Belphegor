@@ -46,9 +46,10 @@ pub struct Runtime {
 impl Runtime {
     pub fn new(
         config: Config,
-        env: HashMap<String, String>,
+        mut env: HashMap<String, String>,
         active_jobs: Arc<Mutex<HashMap<String, String>>>,
     ) -> Arc<Self> {
+        config.apply_runtime_env(&mut env);
         let timeout = config.run_timeout as f64;
         let journal = Journal::new(config.state_root.clone(), timeout);
         let liveness = Liveness::new(config.state_root.clone(), timeout);

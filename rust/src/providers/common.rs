@@ -816,12 +816,38 @@ where
     }
 }
 
+/// Python `repr(float)` / `json.dumps` float formatting.
+fn python_float_repr(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
+    let text = format!("{value:?}");
+    match text.split_once('e') {
+        Some((mantissa, exponent)) => {
+            let exp: i32 = exponent.parse().unwrap_or(0);
+            format!(
+                "{mantissa}e{}{:02}",
+                if exp < 0 { '-' } else { '+' },
+                exp.abs()
+            )
+        }
+        None => text,
+    }
+}
+
 /// Python `json.dumps(value, ensure_ascii=False)` (default `", "` / `": "`).
 pub fn python_json_dumps(value: &Value) -> String {
     match value {
         Value::Null => "null".to_string(),
         Value::Bool(true) => "true".to_string(),
         Value::Bool(false) => "false".to_string(),
+        Value::Number(number) if number.is_f64() => number
+            .as_f64()
+            .map(python_float_repr)
+            .unwrap_or_else(|| number.to_string()),
         Value::Number(number) => number.to_string(),
         Value::String(text) => serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string()),
         Value::Array(items) => {
@@ -874,57 +900,10 @@ pub fn json_float(value: &Value) -> Option<f64> {
     }
 }
 
-fn pricing_state_root(env: &HashMap<String, String>) -> PathBuf {
-    let raw = env
-        .get("BELPHEGOR_STATE_ROOT")
-        .map(|value| value.as_str())
-        .filter(|value| !value.is_empty())
-        .unwrap_or("~/.local/share/belphegor");
-    expand_tilde(raw)
-}
-
-fn load_pricing_rates(state_root: &Path) -> Vec<(String, [f64; 4])> {
-    let path = state_root.join("openrouter-pricing-cache.json");
-    let Ok(text) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return Vec::new();
-    };
-    let Some(object) = value.as_object() else {
-        return Vec::new();
-    };
-    let Some(raw_models) = object.get("models").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-    let mut parsed = Vec::new();
-    for (key, raw) in raw_models {
-        let Some(items) = raw.as_array() else {
-            continue;
-        };
-        if items.len() != 4 {
-            continue;
-        }
-        let mut rates = [0.0; 4];
-        let mut ok = true;
-        for (index, item) in items.iter().enumerate() {
-            match json_float(item) {
-                Some(number) => rates[index] = number,
-                None => {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if ok {
-            parsed.push((key.clone(), rates));
-        }
-    }
-    parsed
-}
-
 fn load_pricing_table(env: &HashMap<String, String>) -> Vec<(String, [f64; 4])> {
-    let mut table = load_pricing_rates(&pricing_state_root(env));
+    let mut table: Vec<(String, [f64; 4])> = crate::catalog::load_pricing_for_env(env)
+        .into_iter()
+        .collect();
     let raw = env
         .get("BELPHEGOR_MODEL_PRICING")
         .map(|value| value.trim())

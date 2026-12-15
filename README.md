@@ -1,6 +1,6 @@
 # Belphegor
 
-Belphegor connects a local **SQLite kanban board** to headless **`claude`** or **`opencode`** sessions. One Rust daemon (`belphegord`) hosts the board, web console, prompt editor, run scheduler, on-demand audits, and live agent transcripts from a single process. The board and attachments are local files — there is no external board service, database server, or Docker requirement for the board itself. The legacy Python implementation remains in the tree only as the parity oracle during the removal slice; it is not installed or started by `install.sh`, the systemd unit, or `run.sh`.
+Belphegor connects a local **SQLite kanban board** to headless **`claude`** or **`opencode`** sessions. One Rust daemon (`belphegord`) hosts the board, web console, prompt editor, run scheduler, on-demand audits, and live agent transcripts from a single process. The board and attachments are local files — there is no external board service, database server, or Docker requirement for the board itself. The Python production tree has been removed; the Python parity oracle (tests and tools) is archived under `archive/python-oracle/` for one release (backlog card `1797339465509551571`). Rollback is via tag `python-oracle-final` at commit `19bc0f9` (the last Python-serving main merge, PR #180; PR #181 moved serving to Rust).
 
 **Requirements**
 
@@ -64,7 +64,7 @@ curl -sf http://127.0.0.1:8787/api/status   # trigger, concurrency, jobs, uptime
 journalctl --user -u belphegor -f
 ```
 
-The systemd unit runs the installed `~/.local/bin/belphegord` binary. For a local dev run use `./run.sh` (debug `cargo run`) or `./run.sh --release` (installed binary or release build); neither needs Python. Open `[runtime] public_url`: `GET /` redirects to the board at `/kanban` (likewise `/board` and the legacy `/ui` route). Per-run logs are written under `~/.local/share/belphegor/logs/`.
+The systemd unit runs the installed `~/.local/bin/belphegord` binary. For a local dev run use `./run.sh` (debug `cargo run`) or `./run.sh --release` (installed binary or release build). Open `[runtime] public_url`: `GET /` redirects to the board at `/kanban` (likewise `/board` and the legacy `/ui` route). Per-run logs are written under `~/.local/share/belphegor/logs/`.
 
 ## Using the board
 
@@ -155,7 +155,11 @@ python3 bump_version.py --set 1.0.0      # pin an exact version
 python3 bump_version.py patch --dry-run  # print without writing
 ```
 
-Rebuild/reinstall (`./install.sh` or `./run.sh --release`) after bumping `VERSION` so the new build metadata is compiled in.
+Rebuild/reinstall (`./install.sh` or `./run.sh --release`) after bumping `VERSION` so the new build metadata is compiled in. `bump_version.py` is a self-contained optional dev-only script that requires `python3`; neither the daemon nor `install.sh` needs Python.
+
+## Python removal and rollback
+
+The Python production tree (`bridge.py`, `belphegor/`, `providers/`, `console/pages/`, `report/`, `ui_backend/`, and the old `tests/`/`tools/parity/` at the repo root) is removed from the working tree. The Python parity oracle tests and tools live under `archive/python-oracle/` for one release (backlog card `1797339465509551571`); they are not part of current checks or runtime. To roll back to the last Python release, check out tag `python-oracle-final` (commit `19bc0f9`, the last Python-serving main merge before PR #181 moved serving to Rust), run that tag's old Python `install.sh`/`belphegor.service` (it uses `uv run bridge.py`), and reinstall; the daemon is Rust in this tree.
 
 ## Operations and backups
 
@@ -183,18 +187,17 @@ Set `[runtime] notify = "off"` (or `BELPHEGOR_NOTIFY=off`) to disable desktop no
 ```text
 belphegor/
 ├── README.md / AGENTS.md        # guide + agent guardrails (CLAUDE.md, GEMINI.md symlinks)
-├── VERSION / version.py / bump_version.py
+├── VERSION / bump_version.py    # optional self-contained Python dev version-bump helper (not needed to install/serve)
 ├── config.example.toml
 ├── rust/                        # Rust daemon workspace: belphegord (axum + tokio + SQLite)
 │   ├── src/                     # HTTP/API, board, runner, providers, console, config, bootstrap
-│   └── tests/                   # Rust integration + parity suites
+│   └── tests/                   # Rust integration suites (incl. install.rs installer smoke)
 ├── console/static/              # console.css, common.js, pages/*.js, icons, built kanban/ bundle
 ├── frontend/                    # React + Vite source for the native board
 ├── skills/belphegor/SKILL.md     # optional board-usage skill (not installed automatically)
 ├── scripts/make_icons.py        # dev-only icon generator
 ├── install.sh / run.sh / belphegor.service
-├── tests/                       # Python oracle test suite (parity reference during removal)
-├── bridge.py, belphegor/, providers/, console/pages/, report/, ui_backend/, tools/  # legacy Python oracle (not serving)
+├── archive/python-oracle/       # archived Python oracle tests/tools for one release (not serving)
 └── docs/backend-migration/      # migration contract and parity notes
 ```
 
@@ -202,7 +205,8 @@ belphegor/
 
 `rust/` builds the single serving binary `belphegord` (axum + tokio + bundled SQLite). It ports the
 board, runner/providers, journal/activity/reports, signed links, audits, bootstrap, console and
-webhook routes; the legacy Python tree remains only as the parity oracle until the removal slice.
+webhook routes; the Python production tree is removed, and the archived parity oracle lives under
+`archive/python-oracle/` for one release.
 `install.sh` builds it with `cargo build --release --locked` and installs it to
 `~/.local/bin/belphegord`; the systemd unit runs that binary.
 
@@ -217,17 +221,17 @@ cargo run -- --port 8788      # local run bound to 127.0.0.1
 ## Testing
 
 ```bash
-cd rust && cargo fmt --check && cargo test
-python3 -m unittest discover -s tests -q    # Python parity oracle (not serving)
+cd rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 bash -n install.sh run.sh
 cd frontend && npm ci && npm test && npm run build
+./install.sh                              # real-HOME smoke; `cargo test --test install` uses a fake $HOME
 ```
 
-The Python suite is offline-safe: no network or live board service is required. Frontend tests run with Node's built-in test runner.
+The Rust suite is offline-safe: harnesses use temp directories and no network or live board service. `cargo test --test install` runs `install.sh` in a fake `$HOME` with stub `cargo`/`systemctl` and failing `python3`/`uv` stubs. The archived Python oracle suite under `archive/python-oracle/tests/` is for reference only and is not part of current checks; frontend tests run with Node's built-in test runner.
 
 ## Adding providers
 
-- **Board:** the bundled SQLite board in `rust/src/db.rs` / `rust/src/boards.rs` is the only backend; the legacy `providers/sqlite.py` is the oracle reference.
+- **Board:** the bundled SQLite board in `rust/src/db.rs` / `rust/src/boards.rs` is the only backend.
 - **Agent:** add the provider in `rust/src/providers/`, register it in `rust/src/providers/mod.rs`, set `[runtime] agent_provider`, rebuild/reinstall, and restart.
 
 ## Troubleshooting

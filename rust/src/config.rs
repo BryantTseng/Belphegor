@@ -74,6 +74,9 @@ pub struct Config {
     pub opencode_bin: Option<String>,
     /// The `PATH` used for binary lookups (`shutil.which`).
     pub path_env: String,
+    /// `[runtime] ssl_cert_file` / `SSL_CERT_FILE`: optional CA bundle path
+    /// for outbound TLS requests; empty is `None`.
+    pub ssl_cert_file: Option<String>,
     /// `runtime.RUN_TIMEOUT`: `[runtime] run_timeout` / `BELPHEGOR_RUN_TIMEOUT`, seconds.
     pub run_timeout: i64,
     /// `runtime.MAX_CONCURRENT`: `[runtime] max_concurrent` / `BELPHEGOR_MAX_CONCURRENT`.
@@ -254,6 +257,8 @@ impl Config {
             .get("PATH")
             .cloned()
             .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
+        let ssl_cert_file = setting(&table, env, "runtime", "ssl_cert_file", "SSL_CERT_FILE")
+            .map(|raw| expand_home(&raw).to_string_lossy().into_owned());
 
         Self {
             bind,
@@ -275,6 +280,7 @@ impl Config {
             catalog_timeout,
             opencode_bin,
             path_env,
+            ssl_cert_file,
             run_timeout,
             max_concurrent,
             extra_repos,
@@ -286,6 +292,31 @@ impl Config {
     /// `runtime.LOGS_DIR` (`runtime.py:42`): session JSONL logs under the state root.
     pub fn logs_dir(&self) -> PathBuf {
         self.state_root.join("logs")
+    }
+
+    /// Mirror resolved TOML/env config values into an env-style snapshot so
+    /// env-driven helpers (provider cost estimation) see TOML overrides.
+    pub fn apply_runtime_env(&self, env: &mut HashMap<String, String>) {
+        env.insert(
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            self.state_root.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "BELPHEGOR_PRICING_URL".to_string(),
+            self.pricing_url.clone(),
+        );
+        env.insert(
+            "BELPHEGOR_PRICING_CACHE_TTL".to_string(),
+            self.pricing_cache_ttl.to_string(),
+        );
+        match &self.ssl_cert_file {
+            Some(value) => {
+                env.insert("SSL_CERT_FILE".to_string(), value.clone());
+            }
+            None => {
+                env.remove("SSL_CERT_FILE");
+            }
+        }
     }
 }
 
@@ -597,6 +628,10 @@ mod tests {
             "/usr/bin/opencode".to_string(),
         );
         env.insert("PATH".to_string(), "/bin:/usr/bin".to_string());
+        env.insert(
+            "SSL_CERT_FILE".to_string(),
+            "/etc/ssl/env-ca.pem".to_string(),
+        );
 
         let cfg = Config::resolve(&env, &config_file);
         assert_eq!(cfg.config_file, config_file);
@@ -605,6 +640,7 @@ mod tests {
         assert_eq!(cfg.catalog_timeout, 2.5);
         assert_eq!(cfg.opencode_bin.as_deref(), Some("/opt/opencode"));
         assert_eq!(cfg.path_env, "/bin:/usr/bin");
+        assert_eq!(cfg.ssl_cert_file.as_deref(), Some("/etc/ssl/env-ca.pem"));
 
         // Missing file: env fills, empty falls to defaults.
         let absent = dir.path().join("absent.toml");
@@ -625,6 +661,7 @@ mod tests {
         assert_eq!(cfg.catalog_timeout, DEFAULT_MODEL_CATALOG_TIMEOUT);
         assert_eq!(cfg.opencode_bin, None);
         assert_eq!(cfg.path_env, "");
+        assert_eq!(cfg.ssl_cert_file, None);
 
         let bad_env = HashMap::from([
             ("BELPHEGOR_PRICING_CACHE_TTL".to_string(), "-5".to_string()),

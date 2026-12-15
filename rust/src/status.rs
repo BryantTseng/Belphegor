@@ -132,7 +132,7 @@ pub async fn status_route(State(state): State<AppState>, method: Method) -> Resp
             .settings
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        pricing_overview(config, &settings.editable, now_secs())
+        pricing_overview(&state.catalog, config, &settings.editable, now_secs())
     };
 
     JsonBody(
@@ -174,13 +174,16 @@ const MODEL_FIELDS: [&str; 6] = [
     "BELPHEGOR_CLAUDE_MODEL",
 ];
 
-/// `get_pricing_overview(env, settings)` (`ui_backend/pricing.py:19-82`).
-///
-/// shortcut: pricing is cache-only (no live OpenRouter refresh or cache write),
-/// matching the `/api/models` port; upgrade when a refresh task is ported.
-fn pricing_overview(config: &Config, settings: &Map<String, Value>, now: f64) -> PricingOverview {
+/// `get_pricing_overview(env, settings)` (`ui_backend/pricing.py:19-82`),
+/// sharing the catalog's pricing cache/refresh path.
+fn pricing_overview(
+    catalog: &crate::catalog::CatalogState,
+    config: &Config,
+    settings: &Map<String, Value>,
+    now: f64,
+) -> PricingOverview {
     let cache_file = config.state_root.join("openrouter-pricing-cache.json");
-    let table = load_pricing_table(&cache_file);
+    let table = crate::catalog::load_pricing_rates(catalog, config, now);
     let meta = pricing_cache_meta(&cache_file, now);
     let (cache_age_sec, cache_fetched_at) = match meta {
         Some((age, fetched)) => (Some(age), Some(fetched)),
@@ -344,54 +347,6 @@ fn round_per_million(rate: f64) -> f64 {
     }
     // Python's round(x, 4) rounds the exact binary value half-to-even.
     format!("{scaled:.4}").parse::<f64>().unwrap_or(scaled)
-}
-
-/// Cache-only `_load_openrouter_pricing` (`providers/pricing.py:87-159`): any
-/// parse error drops the whole table to `{}` like Python's broad `except`.
-fn load_pricing_table(path: &Path) -> HashMap<String, [f64; 4]> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return HashMap::new();
-    };
-    let Some(object) = value.as_object() else {
-        return HashMap::new();
-    };
-    if let Some(value) = object.get("fetched_at").filter(|value| !json_falsy(value))
-        && py_float(value).is_err()
-    {
-        return HashMap::new();
-    }
-    let Some(raw_models) = object.get("models").filter(|value| !json_falsy(value)) else {
-        return HashMap::new();
-    };
-    let Some(models) = raw_models.as_object() else {
-        return HashMap::new();
-    };
-    let mut parsed = HashMap::new();
-    for (id, raw) in models {
-        let Some(values) = raw.as_array() else {
-            continue;
-        };
-        if values.len() != 4 {
-            continue;
-        }
-        let Ok(input) = py_float(&values[0]) else {
-            return HashMap::new();
-        };
-        let Ok(output) = py_float(&values[1]) else {
-            return HashMap::new();
-        };
-        let Ok(cache_read) = py_float(&values[2]) else {
-            return HashMap::new();
-        };
-        let Ok(cache_write) = py_float(&values[3]) else {
-            return HashMap::new();
-        };
-        parsed.insert(id.clone(), [input, output, cache_read, cache_write]);
-    }
-    parsed
 }
 
 /// `get_pricing_overview`'s cache age block (`ui_backend/pricing.py:27-47`).
@@ -727,8 +682,9 @@ mod tests {
         ]);
         let config = Config::resolve(&env, &absent);
         let settings = Map::new();
+        let catalog = CatalogState::new();
 
-        let missing = pricing_overview(&config, &settings, 1000.0);
+        let missing = pricing_overview(&catalog, &config, &settings, 1000.0);
         assert_eq!(missing.cached_models_count, 0);
         assert_eq!(missing.cache_age_sec, None);
         assert_eq!(missing.cache_fetched_at, None);
@@ -740,14 +696,15 @@ mod tests {
             r#"{"fetched_at": 900, "models": {"a/x": [0.1e-6, 0.2e-6, 0.0, 0.0]}}"#,
         )
         .unwrap();
-        let stale = pricing_overview(&config, &settings, 1000.0);
+        let stale = pricing_overview(&catalog, &config, &settings, 1000.0);
         assert_eq!(stale.cache_age_sec, Some(100));
         assert_eq!(stale.cache_fetched_at, Some(900));
         assert!(stale.cache_stale);
         assert_eq!(stale.cached_models_count, 1);
 
         std::fs::write(&cache_file, "not json").unwrap();
-        let corrupt = pricing_overview(&config, &settings, now_secs());
+        let fresh_catalog = CatalogState::new();
+        let corrupt = pricing_overview(&fresh_catalog, &config, &settings, now_secs());
         assert_eq!(corrupt.cached_models_count, 0);
         assert!(corrupt.cache_fetched_at.is_some());
         assert!(corrupt.cache_age_sec.is_some());
