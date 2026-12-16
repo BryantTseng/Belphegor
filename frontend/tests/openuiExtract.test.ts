@@ -40,6 +40,15 @@ test("extracts multiple OpenUI blocks and preserves surrounding HTML", () => {
   });
 });
 
+test("strips invalid OpenUI source from HTML so raw DSL never remains", () => {
+  const html =
+    '<p>Summary</p><pre><code class="lang-openui">not valid openui(</code></pre><p>Details</p>';
+  assert.deepEqual(extractOpenUiBlocks(html), {
+    blocks: ["not valid openui("],
+    html: "<p>Summary</p><p>Details</p>",
+  });
+});
+
 test("ignores pre blocks with other languages or classes", () => {
   const html =
     '<pre><code class="lang-openui2">x</code></pre>' +
