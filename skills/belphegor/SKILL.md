@@ -130,7 +130,7 @@ curl -sf -X POST "$BASE/api/kanban/delete" -H 'Content-Type: application/json' \
   -d "{\"card_id\":\"$CARD_ID\"}"
 ```
 
-**Audit is on demand, never a column move.** Primary path: open the card detail drawer in the native board (`$BASE/kanban`) and click **🔍 Audit** in the drawer header or **Details** tab, or **🔍 Run Audit** in the report panel. The HTTP API also exposes `POST /api/kanban/audit` with `{"card_id": "$CARD_ID"}` (returns `{"ok": true, "card_id": "...", "queued": true}`). The audit is read-only, covers the parent run **and** every spawned subagent, and appends a **💰 Estimated Cost** breakdown to the audit comment. It **always returns the card to Need Action**: a clean pass attaches the `audited` label, while findings show as red `audit:<flag>` labels plus the audit comment — there is no **Flagged** column. Re-audit any time from the same button; never simulate an audit by moving a card between columns.
+**Audit is on demand, never a column move.** Primary path: open the card detail drawer in the native board (`$BASE/kanban`) and click **🔍 Audit** in the drawer header, or **🔍 Run Audit** in the report panel. The HTTP API also exposes `POST /api/kanban/audit` with `{"card_id": "$CARD_ID"}` (returns `{"ok": true, "card_id": "...", "queued": true}`). The audit is read-only, covers the parent run **and** every spawned subagent, and appends a **💰 Estimated Cost** breakdown to the audit comment. It **always returns the card to Need Action**: a clean pass attaches the `audited` label, while findings show as red `audit:<flag>` labels plus the audit comment — there is no **Flagged** column. Re-audit any time from the same button; never simulate an audit by moving a card between columns.
 
 ## Board & Columns (built-in SQLite)
 
