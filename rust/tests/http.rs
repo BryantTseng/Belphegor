@@ -7655,7 +7655,7 @@ async fn models_route_with_empty_cache_uses_defaults() {
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         keys_in_order(&body),
-        ["models", "opencode_models", "catalogs"]
+        ["models", "opencode_models", "claude_models", "catalogs"]
     );
     assert_eq!(body["models"], serde_json::json!([]));
     assert_eq!(
@@ -7665,7 +7665,8 @@ async fn models_route_with_empty_cache_uses_defaults() {
             {"id": "opencode/deepseek-v4.1-flash", "label": "opencode/deepseek-v4.1-flash"}
         ])
     );
-    assert_eq!(keys_in_order(&body["catalogs"]), ["opencode"]);
+    assert_eq!(body["claude_models"], serde_json::json!([]));
+    assert_eq!(keys_in_order(&body["catalogs"]), ["opencode", "claude"]);
     assert_eq!(
         keys_in_order(&body["catalogs"]["opencode"]),
         ["source", "refreshing", "available", "fetched_at", "count"]
@@ -7678,6 +7679,20 @@ async fn models_route_with_empty_cache_uses_defaults() {
             "available": false,
             "fetched_at": null,
             "count": 2
+        })
+    );
+    assert_eq!(
+        keys_in_order(&body["catalogs"]["claude"]),
+        ["source", "refreshing", "available", "fetched_at", "count"]
+    );
+    assert_eq!(
+        body["catalogs"]["claude"],
+        serde_json::json!({
+            "source": "default",
+            "refreshing": false,
+            "available": false,
+            "fetched_at": null,
+            "count": 0
         })
     );
 }
@@ -7953,6 +7968,103 @@ async fn models_route_uses_and_caches_the_opencode_binary_catalog() {
         assert!(catalog["fetched_at"].as_i64().is_some_and(|ts| ts > 0));
     }
     assert!(marker.is_file());
+}
+
+#[tokio::test]
+async fn models_route_discovers_and_caches_claude_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "# empty\n").unwrap();
+    let log = dir.path().join("curl.log");
+    let fail = dir.path().join("fail-curl");
+    let payload = dir.path().join("claude-payload.json");
+    std::fs::write(
+        &payload,
+        r#"{"data":[
+            {"id":" claude-sonnet-4-5 ","display_name":" Claude Sonnet 4.5 "},
+            {"id":"claude-haiku-4-5","display_name":"   "},
+            {"id":"claude-opus-4-1"},
+            {"id":"   "},
+            {"display_name":"missing-id"},
+            "bad-entry"
+        ]}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+    let script = dir.path().join("bin/curl");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s' \"$*\" >> '{}'\nfor a in \"$@\"; do case \"$a\" in @*) h=$(/bin/cat \"${{a#@}}\"); printf ' %s' \"$h\" >> '{}';; esac; done\nprintf '\\n' >> '{}'\nif [ -f '{}' ]; then exit 22; fi\n/bin/cat '{}'\n",
+            log.display(),
+            log.display(),
+            log.display(),
+            fail.display(),
+            payload.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    use std::os::unix::fs::PermissionsExt;
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let env = models_env(
+        dir.path(),
+        &[
+            ("ANTHROPIC_API_KEY", " sk-ant-http "),
+            ("ANTHROPIC_BASE_URL", "https://anthropic.test/"),
+        ],
+    );
+    let app = models_app_for(&config_file, env);
+
+    for attempt in 0..2 {
+        let (status, body) = get_json(&app, "/api/models").await;
+        assert_eq!(status, StatusCode::OK, "attempt {attempt}");
+        assert_eq!(
+            keys_in_order(&body),
+            ["models", "opencode_models", "claude_models", "catalogs"],
+            "attempt {attempt}"
+        );
+        assert_eq!(
+            body["claude_models"],
+            serde_json::json!([
+                {"id": "claude-sonnet-4-5", "label": "Claude Sonnet 4.5"},
+                {"id": "claude-haiku-4-5", "label": "claude-haiku-4-5"},
+                {"id": "claude-opus-4-1", "label": "claude-opus-4-1"}
+            ]),
+            "attempt {attempt}"
+        );
+        assert_eq!(
+            keys_in_order(&body["catalogs"]),
+            ["opencode", "claude"],
+            "attempt {attempt}"
+        );
+        let catalog = &body["catalogs"]["claude"];
+        assert_eq!(
+            keys_in_order(catalog),
+            ["source", "refreshing", "available", "fetched_at", "count"],
+            "attempt {attempt}"
+        );
+        assert_eq!(catalog["source"], "api", "attempt {attempt}");
+        assert_eq!(catalog["refreshing"], false, "attempt {attempt}");
+        assert_eq!(catalog["available"], true, "attempt {attempt}");
+        assert_eq!(catalog["count"], 3, "attempt {attempt}");
+        assert!(
+            catalog["fetched_at"].as_i64().is_some_and(|ts| ts > 0),
+            "attempt {attempt}"
+        );
+    }
+
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(calls.lines().count(), 1);
+    let line = calls.lines().next().unwrap();
+    assert!(
+        line.contains(" -- https://anthropic.test/v1/models?limit=1000"),
+        "{line}"
+    );
+    assert!(line.contains("x-api-key: sk-ant-http"), "{line}");
+    assert!(line.contains("anthropic-version: 2023-06-01"), "{line}");
 }
 
 #[tokio::test]

@@ -29,6 +29,8 @@ const MODEL_CATALOG_FAILURE_BACKOFF: f64 = 30.0;
 const MODEL_CATALOG_BG_TIMEOUT: u64 = 60;
 /// `providers/pricing.py::_load_openrouter_pricing` urlopen timeout.
 const PRICING_FETCH_TIMEOUT: u64 = 15;
+/// Anthropic Models API default base URL.
+const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 
 /// One searchable OpenRouter model with per-1M USD rates.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -39,12 +41,15 @@ pub struct PricingModel {
     pub output_per_m: f64,
 }
 
-/// One `opencode models` entry.
+/// One `opencode models` entry (also the `{id, label}` shape of Claude models).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OpenCodeModel {
     pub id: String,
     pub label: String,
 }
+
+/// One Anthropic Models API entry in `claude_models`.
+pub type ClaudeModel = OpenCodeModel;
 
 /// `_catalog_info` (`ui_backend/catalog.py:135-156`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -60,6 +65,7 @@ pub struct CatalogInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CatalogsInfo {
     pub opencode: CatalogInfo,
+    pub claude: CatalogInfo,
 }
 
 /// `GET /api/models` body (`belphegor/web/server.py:551-558`).
@@ -67,6 +73,7 @@ pub struct CatalogsInfo {
 pub struct ModelsResponse {
     pub models: Vec<PricingModel>,
     pub opencode_models: Vec<OpenCodeModel>,
+    pub claude_models: Vec<ClaudeModel>,
     pub catalogs: CatalogsInfo,
 }
 
@@ -74,6 +81,7 @@ pub struct ModelsResponse {
 pub struct CatalogState {
     pricing: Mutex<Option<PricingCache>>,
     opencode: Arc<Mutex<OpenCodeState>>,
+    claude: Mutex<ClaudeState>,
 }
 
 impl CatalogState {
@@ -85,6 +93,10 @@ impl CatalogState {
                 refreshing: false,
                 retry_after: 0.0,
             })),
+            claude: Mutex::new(ClaudeState {
+                cache: None,
+                retry_after: 0.0,
+            }),
         }
     }
 }
@@ -104,6 +116,11 @@ struct PricingCache {
 struct OpenCodeState {
     cache: Option<(f64, Vec<OpenCodeModel>)>,
     refreshing: bool,
+    retry_after: f64,
+}
+
+struct ClaudeState {
+    cache: Option<(f64, Vec<ClaudeModel>)>,
     retry_after: f64,
 }
 
@@ -135,15 +152,18 @@ pub fn pricing_url_enabled(url: &str) -> bool {
 pub async fn models_response(
     state: &CatalogState,
     config: &Config,
+    env: &HashMap<String, String>,
     query: &str,
     limit: usize,
 ) -> ModelsResponse {
     let models = list_pricing_models(state, config, query, limit);
     let opencode_models = list_opencode_models(state, config).await;
-    let catalogs = model_catalog_info(state, config);
+    let claude_models = list_claude_models(state, config, env).await;
+    let catalogs = model_catalog_info_for_env(state, config, env);
     ModelsResponse {
         models,
         opencode_models,
+        claude_models,
         catalogs,
     }
 }
@@ -325,7 +345,7 @@ fn load_pricing_core(
     table
 }
 
-fn pricing_url_scheme_allowed(url: &str) -> bool {
+fn url_scheme_allowed(url: &str) -> bool {
     let trimmed = url.trim();
     let Some((scheme, rest)) = trimmed.split_once("://") else {
         return false;
@@ -338,7 +358,7 @@ fn fetch_pricing_payload(
     path_env: Option<&str>,
     ssl_cert_file: Option<&str>,
 ) -> Option<Value> {
-    if !pricing_url_scheme_allowed(url) {
+    if !url_scheme_allowed(url) {
         return None;
     }
     let mut command = Command::new("curl");
@@ -737,14 +757,283 @@ fn fetch_models_sync(bin: &str, timeout: Duration) -> Option<Vec<OpenCodeModel>>
     }
 }
 
+/// Anthropic credentials resolved from the request env snapshot.
+#[derive(Clone)]
+enum AnthropicAuth {
+    Bearer(String),
+    ApiKey(String),
+}
+
+impl AnthropicAuth {
+    fn header_line(&self) -> String {
+        match self {
+            Self::Bearer(token) => format!("Authorization: Bearer {token}"),
+            Self::ApiKey(key) => format!("x-api-key: {key}"),
+        }
+    }
+}
+
+fn env_trimmed<'a>(env: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
+    env.get(key)
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty() && !value.contains(['\r', '\n']))
+}
+
+/// Precedence: auth token -> API key -> Claude Code OAuth -> Claude OAuth.
+fn resolve_anthropic_auth(env: &HashMap<String, String>) -> Option<AnthropicAuth> {
+    if let Some(token) = env_trimmed(env, "ANTHROPIC_AUTH_TOKEN") {
+        return Some(AnthropicAuth::Bearer(token.to_string()));
+    }
+    if let Some(key) = env_trimmed(env, "ANTHROPIC_API_KEY") {
+        return Some(AnthropicAuth::ApiKey(key.to_string()));
+    }
+    if let Some(token) = env_trimmed(env, "CLAUDE_CODE_OAUTH_TOKEN") {
+        return Some(AnthropicAuth::Bearer(token.to_string()));
+    }
+    if let Some(token) = env_trimmed(env, "CLAUDE_OAUTH_TOKEN") {
+        return Some(AnthropicAuth::Bearer(token.to_string()));
+    }
+    None
+}
+
+fn anthropic_models_endpoint(env: &HashMap<String, String>) -> Option<String> {
+    let raw = env_trimmed(env, "ANTHROPIC_BASE_URL").unwrap_or(DEFAULT_ANTHROPIC_BASE_URL);
+    let base = raw.trim_end_matches('/');
+    if !url_scheme_allowed(base) {
+        return None;
+    }
+    if base.ends_with("/v1") {
+        Some(format!("{base}/models?limit=1000"))
+    } else {
+        Some(format!("{base}/v1/models?limit=1000"))
+    }
+}
+
+/// Parse Anthropic `GET /v1/models` payload; an empty or malformed list fails.
+fn parse_claude_models(payload: &Value) -> Option<Vec<ClaudeModel>> {
+    let data = payload.get("data")?.as_array()?;
+    let mut models = Vec::new();
+    for item in data {
+        let Some(object) = item.as_object() else {
+            continue;
+        };
+        let Some(id) = object
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let label = object
+            .get("display_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .unwrap_or(id);
+        models.push(ClaudeModel {
+            id: id.to_string(),
+            label: label.to_string(),
+        });
+    }
+    (!models.is_empty()).then_some(models)
+}
+
+struct TempHeaderFile(std::path::PathBuf);
+
+impl Drop for TempHeaderFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn write_header_file(state_root: &Path, header: &str) -> Option<TempHeaderFile> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    if std::fs::create_dir_all(state_root).is_err() {
+        return None;
+    }
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..100 {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = state_root.join(format!(".claude-auth-{}-{seq}.hdr", std::process::id()));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        match options.open(&path) {
+            Ok(mut file) => {
+                let written = file.write_all(format!("{header}\n").as_bytes());
+                if written.is_err() {
+                    let _ = std::fs::remove_file(&path);
+                    return None;
+                }
+                return Some(TempHeaderFile(path));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn fetch_claude_models_sync(
+    endpoint: &str,
+    auth: &AnthropicAuth,
+    timeout_secs: f64,
+    path_env: &str,
+    ssl_cert_file: Option<&str>,
+    state_root: &Path,
+) -> Option<Vec<ClaudeModel>> {
+    let header_file = write_header_file(state_root, &auth.header_line())?;
+    let mut command = Command::new("curl");
+    if !path_env.is_empty() {
+        command.env("PATH", path_env);
+    }
+    let timeout_text = timeout_secs.to_string();
+    command.args([
+        "--silent",
+        "--show-error",
+        "--fail",
+        "--max-time",
+        &timeout_text,
+        "--connect-timeout",
+        &timeout_text,
+        "--header",
+        "User-Agent: belphegor/1.0",
+        "--header",
+        "Accept: application/json",
+        "--header",
+        "anthropic-version: 2023-06-01",
+    ]);
+    command
+        .arg("--header")
+        .arg(format!("@{}", header_file.0.display()));
+    if let Some(cert) = ssl_cert_file.map(str::trim).filter(|cert| !cert.is_empty()) {
+        command.arg("--cacert").arg(cert);
+    }
+    command.arg("--").arg(endpoint);
+    let timeout = Duration::from_secs_f64(timeout_secs.max(0.001));
+    let (status, stdout) = run_with_timeout(command, timeout)?;
+    if !status.success() {
+        return None;
+    }
+    let payload: Value = serde_json::from_slice(&stdout).ok()?;
+    parse_claude_models(&payload)
+}
+
+/// Discover Claude models from the Anthropic Models API with a per-state cache.
+pub async fn list_claude_models(
+    state: &CatalogState,
+    config: &Config,
+    env: &HashMap<String, String>,
+) -> Vec<ClaudeModel> {
+    let now = now_secs();
+    let auth = {
+        let guard = lock(&state.claude);
+        if let Some((timestamp, models)) = guard.cache.as_ref()
+            && (now - *timestamp) < MODEL_CATALOG_TTL
+        {
+            return models.clone();
+        }
+        let cached = || {
+            guard
+                .cache
+                .as_ref()
+                .map(|(_, models)| models.clone())
+                .unwrap_or_default()
+        };
+        if now < guard.retry_after {
+            return cached();
+        }
+        let Some(auth) = resolve_anthropic_auth(env) else {
+            return cached();
+        };
+        auth
+    };
+
+    let fetched = match anthropic_models_endpoint(env) {
+        Some(endpoint) => {
+            let timeout_secs = config.catalog_timeout;
+            let path_env = config.path_env.clone();
+            let ssl_cert_file = config.ssl_cert_file.clone();
+            let state_root = config.state_root.clone();
+            tokio::task::spawn_blocking(move || {
+                fetch_claude_models_sync(
+                    &endpoint,
+                    &auth,
+                    timeout_secs,
+                    &path_env,
+                    ssl_cert_file.as_deref(),
+                    &state_root,
+                )
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+        None => None,
+    };
+
+    let mut guard = lock(&state.claude);
+    if let Some(models) = fetched {
+        guard.cache = Some((now_secs(), models.clone()));
+        guard.retry_after = 0.0;
+        return models;
+    }
+    guard.retry_after = now_secs() + MODEL_CATALOG_FAILURE_BACKOFF;
+    guard
+        .cache
+        .as_ref()
+        .map(|(_, models)| models.clone())
+        .unwrap_or_default()
+}
+
 /// `model_catalog_info` (`ui_backend/catalog.py:159-174`): describe catalog
 /// provenance without triggering a refresh.
 pub fn model_catalog_info(state: &CatalogState, config: &Config) -> CatalogsInfo {
+    model_catalog_info_for_env(state, config, &HashMap::new())
+}
+
+/// Catalog provenance with the request env snapshot for Anthropic availability.
+pub fn model_catalog_info_for_env(
+    state: &CatalogState,
+    config: &Config,
+    env: &HashMap<String, String>,
+) -> CatalogsInfo {
     let now = now_secs();
     let available = resolve_opencode_bin(config).is_some();
-    let guard = lock(&state.opencode);
-    let opencode = catalog_entry(guard.cache.as_ref(), available, guard.refreshing, now);
-    CatalogsInfo { opencode }
+    let opencode = {
+        let guard = lock(&state.opencode);
+        catalog_entry(guard.cache.as_ref(), available, guard.refreshing, now)
+    };
+    let claude = claude_catalog_info(state, env, now);
+    CatalogsInfo { opencode, claude }
+}
+
+fn claude_catalog_info(
+    state: &CatalogState,
+    env: &HashMap<String, String>,
+    now: f64,
+) -> CatalogInfo {
+    let available = resolve_anthropic_auth(env).is_some();
+    let guard = lock(&state.claude);
+    let (source, count, fetched_at) = match &guard.cache {
+        Some((timestamp, models)) => {
+            let source = if (now - *timestamp) < MODEL_CATALOG_TTL {
+                "api"
+            } else {
+                "cache"
+            };
+            (source, models.len(), Some(*timestamp as i64))
+        }
+        None => ("default", 0, None),
+    };
+    CatalogInfo {
+        source,
+        refreshing: false,
+        available,
+        fetched_at,
+        count,
+    }
 }
 
 fn catalog_entry(
@@ -1052,11 +1341,11 @@ mod tests {
         assert_eq!(cached[0].id, "provider/model-a");
 
         // Top-level response shape and field order.
-        let response = models_response(&state, &config, "nope", 10).await;
+        let response = models_response(&state, &config, &HashMap::new(), "nope", 10).await;
         assert_eq!(
             serde_json::to_string(&response).unwrap(),
             format!(
-                r#"{{"models":[],"opencode_models":[{{"id":"provider/model-a","label":"provider/model-a"}},{{"id":"provider/model-b","label":"provider/model-b"}}],"catalogs":{{"opencode":{{"source":"binary","refreshing":false,"available":true,"fetched_at":{},"count":2}}}}}}"#,
+                r#"{{"models":[],"opencode_models":[{{"id":"provider/model-a","label":"provider/model-a"}},{{"id":"provider/model-b","label":"provider/model-b"}}],"claude_models":[],"catalogs":{{"opencode":{{"source":"binary","refreshing":false,"available":true,"fetched_at":{},"count":2}},"claude":{{"source":"default","refreshing":false,"available":false,"fetched_at":null,"count":0}}}}}}"#,
                 info.opencode.fetched_at.unwrap()
             )
         );
@@ -1121,5 +1410,322 @@ mod tests {
         let result = fetch_models_sync(script.to_str().unwrap(), Duration::from_millis(50));
         assert!(result.is_none());
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    fn write_fake_curl(dir: &Path, payload: &str) -> (PathBuf, PathBuf) {
+        let bin = dir.join("bin");
+        let log = dir.join("curl.log");
+        let fail = dir.join("fail-curl");
+        let payload_file = dir.join("claude-payload.json");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(&payload_file, payload).unwrap();
+        write_script(
+            &bin,
+            "curl",
+            &format!(
+                "#!/bin/sh\nprintf '%s' \"$*\" >> '{}'\nfor a in \"$@\"; do case \"$a\" in @*) h=$(/bin/cat \"${{a#@}}\"); printf ' %s' \"$h\" >> '{}';; esac; done\nprintf '\\n' >> '{}'\nif [ -f '{}' ]; then exit 22; fi\n/bin/cat '{}'\n",
+                log.display(),
+                log.display(),
+                log.display(),
+                fail.display(),
+                payload_file.display()
+            ),
+        );
+        (bin, log)
+    }
+
+    fn claude_env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect()
+    }
+
+    const CLAUDE_PAYLOAD: &str = r#"{"data":[
+        {"id":" claude-sonnet-4-5 ","display_name":" Claude Sonnet 4.5 "},
+        {"id":"claude-haiku-4-5","display_name":"   "},
+        {"id":"claude-opus-4-1"},
+        {"id":"   "},
+        {"display_name":"missing-id"},
+        "not-an-object"
+    ]}"#;
+
+    fn claude_sample_models() -> Vec<ClaudeModel> {
+        vec![
+            ClaudeModel {
+                id: "claude-sonnet-4-5".into(),
+                label: "Claude Sonnet 4.5".into(),
+            },
+            ClaudeModel {
+                id: "claude-haiku-4-5".into(),
+                label: "claude-haiku-4-5".into(),
+            },
+            ClaudeModel {
+                id: "claude-opus-4-1".into(),
+                label: "claude-opus-4-1".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn anthropic_auth_precedence_trims_and_formats_headers() {
+        let mut env = HashMap::new();
+        assert!(resolve_anthropic_auth(&env).is_none());
+
+        env.insert("ANTHROPIC_AUTH_TOKEN".into(), "   ".into());
+        env.insert("ANTHROPIC_API_KEY".into(), " sk-key ".into());
+        assert_eq!(
+            resolve_anthropic_auth(&env).unwrap().header_line(),
+            "x-api-key: sk-key"
+        );
+
+        env.insert("ANTHROPIC_AUTH_TOKEN".into(), " bearer-a ".into());
+        env.insert("CLAUDE_CODE_OAUTH_TOKEN".into(), " code-oauth ".into());
+        env.insert("CLAUDE_OAUTH_TOKEN".into(), " plain-oauth ".into());
+        assert_eq!(
+            resolve_anthropic_auth(&env).unwrap().header_line(),
+            "Authorization: Bearer bearer-a"
+        );
+
+        env.remove("ANTHROPIC_AUTH_TOKEN");
+        assert_eq!(
+            resolve_anthropic_auth(&env).unwrap().header_line(),
+            "x-api-key: sk-key"
+        );
+
+        env.remove("ANTHROPIC_API_KEY");
+        assert_eq!(
+            resolve_anthropic_auth(&env).unwrap().header_line(),
+            "Authorization: Bearer code-oauth"
+        );
+
+        env.remove("CLAUDE_CODE_OAUTH_TOKEN");
+        assert_eq!(
+            resolve_anthropic_auth(&env).unwrap().header_line(),
+            "Authorization: Bearer plain-oauth"
+        );
+
+        env.insert("CLAUDE_OAUTH_TOKEN".into(), "   ".into());
+        assert!(resolve_anthropic_auth(&env).is_none());
+    }
+
+    #[test]
+    fn anthropic_models_endpoint_defaults_validates_and_joins_v1() {
+        let empty = HashMap::new();
+        assert_eq!(
+            anthropic_models_endpoint(&empty).as_deref(),
+            Some("https://api.anthropic.com/v1/models?limit=1000")
+        );
+        for (base, expected) in [
+            (
+                " https://anthropic.test/ ",
+                Some("https://anthropic.test/v1/models?limit=1000"),
+            ),
+            (
+                "https://anthropic.test/v1/",
+                Some("https://anthropic.test/v1/models?limit=1000"),
+            ),
+            (
+                "http://localhost:8080",
+                Some("http://localhost:8080/v1/models?limit=1000"),
+            ),
+            ("ftp://anthropic.test", None),
+            ("not-a-url", None),
+        ] {
+            let env = claude_env(&[("ANTHROPIC_BASE_URL", base)]);
+            assert_eq!(
+                anthropic_models_endpoint(&env).as_deref(),
+                expected,
+                "{base}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_parser_reads_ids_labels_and_rejects_empty_or_bad_payloads() {
+        let payload: Value = serde_json::from_str(CLAUDE_PAYLOAD).unwrap();
+        assert_eq!(parse_claude_models(&payload), Some(claude_sample_models()));
+
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({"data": {}}),
+            serde_json::json!({"data": []}),
+            serde_json::json!({"data": [{"id": 1}, {}, "text"]}),
+            serde_json::json!({"data": [{"id": "   "}]}),
+            serde_json::json!([]),
+        ] {
+            assert_eq!(parse_claude_models(&bad), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_models_fetch_cache_reuse_and_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, log) = write_fake_curl(dir.path(), CLAUDE_PAYLOAD);
+        let config = test_config(
+            dir.path(),
+            &[
+                ("PATH", bin.to_str().unwrap()),
+                ("BELPHEGOR_MODEL_CATALOG_TIMEOUT", "7"),
+            ],
+        );
+        let env = claude_env(&[
+            ("ANTHROPIC_API_KEY", " sk-test "),
+            ("ANTHROPIC_BASE_URL", " https://anthropic.test/ "),
+        ]);
+        let state = CatalogState::new();
+
+        let models = list_claude_models(&state, &config, &env).await;
+        assert_eq!(models, claude_sample_models());
+
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let line = calls.lines().next().unwrap();
+        assert!(
+            line.contains(" -- https://anthropic.test/v1/models?limit=1000"),
+            "{line}"
+        );
+        assert!(line.contains("x-api-key: sk-test"), "{line}");
+        assert_eq!(line.matches("sk-test").count(), 1, "{line}");
+        assert!(line.contains("anthropic-version: 2023-06-01"), "{line}");
+        assert!(line.contains("User-Agent: belphegor/1.0"), "{line}");
+        assert!(line.contains("--max-time 7"), "{line}");
+        assert!(line.contains("--connect-timeout 7"), "{line}");
+
+        let info = model_catalog_info_for_env(&state, &config, &env);
+        assert_eq!(info.claude.source, "api");
+        assert!(!info.claude.refreshing);
+        assert!(info.claude.available);
+        assert_eq!(info.claude.count, 3);
+        assert!(info.claude.fetched_at.is_some_and(|ts| ts > 0));
+
+        // A second call inside the TTL is served from memory without another curl.
+        let again = list_claude_models(&state, &config, &env).await;
+        assert_eq!(again, models);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+        let again_info = model_catalog_info_for_env(&state, &config, &env);
+        assert_eq!(again_info.claude.source, "api");
+        assert_eq!(again_info.claude.fetched_at, info.claude.fetched_at);
+        assert_eq!(again_info.claude.count, 3);
+    }
+
+    #[tokio::test]
+    async fn claude_models_without_credentials_are_empty_and_never_call_curl() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, log) = write_fake_curl(dir.path(), CLAUDE_PAYLOAD);
+        let config = test_config(dir.path(), &[("PATH", bin.to_str().unwrap())]);
+        let env = HashMap::new();
+        let state = CatalogState::new();
+
+        assert!(list_claude_models(&state, &config, &env).await.is_empty());
+        assert!(!log.exists());
+
+        let info = model_catalog_info_for_env(&state, &config, &env);
+        assert_eq!(info.claude.source, "default");
+        assert!(!info.claude.refreshing);
+        assert!(!info.claude.available);
+        assert_eq!(info.claude.fetched_at, None);
+        assert_eq!(info.claude.count, 0);
+
+        // Blank credential values are ignored as well.
+        let blank = claude_env(&[("ANTHROPIC_AUTH_TOKEN", "  "), ("ANTHROPIC_API_KEY", "\t")]);
+        assert!(list_claude_models(&state, &config, &blank).await.is_empty());
+        assert!(!log.exists());
+    }
+
+    #[tokio::test]
+    async fn claude_models_failed_refresh_keeps_stale_cache_and_backs_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, log) = write_fake_curl(dir.path(), "{}");
+        std::fs::write(dir.path().join("fail-curl"), "fail").unwrap();
+        let config = test_config(dir.path(), &[("PATH", bin.to_str().unwrap())]);
+        let env = claude_env(&[("ANTHROPIC_API_KEY", "sk-test")]);
+        let state = CatalogState::new();
+        let stale = claude_sample_models();
+        lock(&state.claude).cache = Some((1.0, stale.clone()));
+
+        let models = list_claude_models(&state, &config, &env).await;
+        assert_eq!(models, stale);
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 1);
+
+        let info = model_catalog_info_for_env(&state, &config, &env);
+        assert_eq!(info.claude.source, "cache");
+        assert!(!info.claude.refreshing);
+        assert!(info.claude.available);
+        assert_eq!(info.claude.fetched_at, Some(1));
+        assert_eq!(info.claude.count, 3);
+        assert!(lock(&state.claude).retry_after > now_secs());
+
+        // During the failure backoff the stale cache is returned without curl.
+        assert_eq!(list_claude_models(&state, &config, &env).await, stale);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn claude_models_failed_cold_fetch_is_empty_default_and_backs_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, log) = write_fake_curl(dir.path(), CLAUDE_PAYLOAD);
+        std::fs::write(dir.path().join("fail-curl"), "fail").unwrap();
+        let config = test_config(dir.path(), &[("PATH", bin.to_str().unwrap())]);
+        let env = claude_env(&[("ANTHROPIC_AUTH_TOKEN", "tok")]);
+        let state = CatalogState::new();
+
+        assert!(list_claude_models(&state, &config, &env).await.is_empty());
+        let info = model_catalog_info_for_env(&state, &config, &env);
+        assert_eq!(info.claude.source, "default");
+        assert!(!info.claude.refreshing);
+        assert!(info.claude.available);
+        assert_eq!(info.claude.fetched_at, None);
+        assert_eq!(info.claude.count, 0);
+        assert!(lock(&state.claude).retry_after > now_secs());
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 1);
+
+        // A retry inside the failure backoff does not call curl again.
+        assert!(list_claude_models(&state, &config, &env).await.is_empty());
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn claude_models_fetch_creates_missing_state_root_and_cleans_header_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, log) = write_fake_curl(dir.path(), CLAUDE_PAYLOAD);
+        let state_root = dir.path().join("missing/state");
+        assert!(!state_root.exists());
+        let config = test_config(
+            &state_root,
+            &[
+                ("PATH", bin.to_str().unwrap()),
+                ("HOME", dir.path().to_str().unwrap()),
+            ],
+        );
+        let env = claude_env(&[("ANTHROPIC_API_KEY", "sk-test")]);
+        let state = CatalogState::new();
+
+        let models = list_claude_models(&state, &config, &env).await;
+        assert_eq!(models, claude_sample_models());
+        assert!(state_root.is_dir());
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 1);
+        assert!(calls.contains("x-api-key: sk-test"), "{calls}");
+        assert!(
+            std::fs::read_dir(&state_root).unwrap().all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".claude-auth-")),
+            "temp header file was left behind"
+        );
+
+        // The temp header file exists only during the fetch and is mode 0600.
+        let handle = write_header_file(&state_root, "x-api-key: sk-test").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let path = handle.0.clone();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(handle);
+        assert!(!path.exists());
     }
 }

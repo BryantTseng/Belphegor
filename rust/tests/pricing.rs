@@ -461,7 +461,7 @@ async fn cold_catalog_failure_reports_refreshing_and_retries_in_background() {
         r#"{"fetched_at": 1, "models": {"stale/model": [0.000001, 0.000002, 0, 0]}}"#,
     )
     .unwrap();
-    let response = models_response(&state2, &config, "", 10).await;
+    let response = models_response(&state2, &config, &env, "", 10).await;
     assert_eq!(response.models.len(), 1);
     assert_eq!(response.models[0].id, "stale/model");
 }
