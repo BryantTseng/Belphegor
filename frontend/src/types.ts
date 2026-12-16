@@ -352,12 +352,6 @@ export interface ReportAccess {
   still_open: boolean;
 }
 
-/** Reader-first summary shown at the top of new reports. */
-export interface ReportGlance {
-  outcome: string;
-  next_action: string;
-}
-
 /** Full report payload rendered inside the card drawer's slide-over panel. */
 export interface ReportDetail {
   task_id: string;
@@ -371,10 +365,6 @@ export interface ReportDetail {
   git_footer?: string | null;
   saved_at?: string | null;
   body_html?: string | null;
-  /** True only for reports generated in the reader-first format. */
-  reader_first?: boolean;
-  /** At-a-glance summary for reader-first reports; null on historical ones. */
-  glance?: ReportGlance | null;
   attachments?: ReportAttachment[];
   questions?: ReportQuestion[];
   /** Pull requests announced during the run (normalized, safe URLs). */
