@@ -272,10 +272,43 @@ fn add_repos_root_policy(repos_root: &Path, read_only: &mut Vec<PathBuf>) {
     }
 }
 
+/// Allow a resolved PATH executable (following symlinks) and, when it is
+/// npm's CLI script, its own npm package directory for runtime requires.
+fn add_resolved_executable(candidate: &Path, read_only: &mut Vec<PathBuf>) {
+    push_existing(read_only, candidate);
+    let Ok(canonical) = std::fs::canonicalize(candidate) else {
+        return;
+    };
+    for dir in canonical.ancestors() {
+        let is_npm_pkg = dir.file_name().is_some_and(|name| name == "npm")
+            && dir
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .is_some_and(|name| name == "node_modules");
+        if is_npm_pkg {
+            push_existing(read_only, dir);
+            break;
+        }
+    }
+}
+
 fn add_path_dirs_and_executable(spec: &SandboxSpec<'_>, cwd: &Path, read_only: &mut Vec<PathBuf>) {
     if let Some(path_env) = spec.env.get("PATH") {
         for dir in path_env.split(':').filter(|dir| !dir.is_empty()) {
             push_existing(read_only, Path::new(dir));
+        }
+    }
+    if let Some(path_env) = spec.env.get("PATH") {
+        // Conventional Node tools may live behind PATH symlinks (e.g.
+        // `~/.local/bin/npx -> .../node/bin/npx -> .../npm/bin/npx-cli.js`).
+        for tool in ["node", "npm", "npx"] {
+            for dir in path_env.split(':').filter(|dir| !dir.is_empty()) {
+                let candidate = Path::new(dir).join(tool);
+                if candidate.is_file() {
+                    add_resolved_executable(&candidate, read_only);
+                    break;
+                }
+            }
         }
     }
     let Some(program) = spec.cmd.first() else {
@@ -293,7 +326,7 @@ fn add_path_dirs_and_executable(spec: &SandboxSpec<'_>, cwd: &Path, read_only: &
         for dir in path_env.split(':').filter(|dir| !dir.is_empty()) {
             let candidate = Path::new(dir).join(program);
             if candidate.is_file() {
-                push_existing(read_only, &candidate);
+                add_resolved_executable(&candidate, read_only);
                 break;
             }
         }
@@ -318,6 +351,23 @@ const READ_ONLY_SYSTEM_DIRS: &[&str] = &[
     "/Library",
     "/private/var/db",
 ];
+
+// Runtime config files often symlinked out of `/etc` (e.g. systemd-resolved,
+// container bind mounts); canonical targets must be allowed explicitly.
+const READ_ONLY_SYSTEM_FILES: &[&str] = &[
+    "/etc/resolv.conf",
+    "/etc/hosts",
+    "/etc/nsswitch.conf",
+    "/etc/localtime",
+    "/etc/gai.conf",
+    "/etc/host.conf",
+];
+
+fn add_existing_read_only(list: &mut Vec<PathBuf>, paths: &[&str]) {
+    for path in paths {
+        push_existing(list, Path::new(path));
+    }
+}
 
 fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<SandboxPolicy> {
     let mut read_write = Vec::new();
@@ -372,6 +422,9 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
         push_existing(&mut read_only, &home.join(".config/git"));
         push_existing(&mut read_only, &xdg_config.join("git"));
 
+        // Playwright launches browsers from its cache; read-only is enough.
+        push_existing(&mut read_only, &xdg_cache.join("ms-playwright"));
+
         let cargo_home = env_path(spec.env, "CARGO_HOME").unwrap_or_else(|| home.join(".cargo"));
         push_created_dir(&mut read_write, &cargo_home);
 
@@ -422,6 +475,7 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
     for system_dir in READ_ONLY_SYSTEM_DIRS {
         push_existing(&mut read_only, Path::new(system_dir));
     }
+    add_existing_read_only(&mut read_only, READ_ONLY_SYSTEM_FILES);
     add_path_dirs_and_executable(spec, &cwd, &mut read_only);
 
     read_write.sort();
@@ -779,6 +833,41 @@ mod tests {
         for required in ["/System", "/Library", "/private/var/db"] {
             assert!(READ_ONLY_SYSTEM_DIRS.contains(&required));
         }
+        for required in [
+            "/etc/resolv.conf",
+            "/etc/hosts",
+            "/etc/nsswitch.conf",
+            "/etc/localtime",
+            "/etc/gai.conf",
+            "/etc/host.conf",
+        ] {
+            assert!(READ_ONLY_SYSTEM_FILES.contains(&required));
+            assert!(Path::new(required).is_absolute());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_system_files_canonicalize_symlinks_and_skip_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("real-resolv.conf");
+        std::fs::write(&target, "nameserver 127.0.0.1\n").unwrap();
+        let link = root.path().join("resolv.conf");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let missing = root.path().join("missing.conf");
+
+        let paths = [
+            link.to_str().unwrap(),
+            missing.to_str().unwrap(),
+            target.to_str().unwrap(),
+        ];
+        let mut read_only = Vec::new();
+        add_existing_read_only(&mut read_only, &paths);
+
+        let canonical_target = std::fs::canonicalize(&target).unwrap();
+        assert_eq!(read_only, vec![canonical_target]);
+        assert!(!read_only.contains(&link));
+        assert!(!read_only.contains(&missing));
     }
 
     #[test]
@@ -1604,6 +1693,51 @@ mod tests {
         };
         let err = build_command(&spec).unwrap_err();
         assert!(err.to_string().contains("cannot resolve sandbox cwd"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_node_tools_resolve_symlinks_without_allowing_their_parents() {
+        let root = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        let prefix = root.join("node-runtime");
+        let npm_pkg = prefix.join("lib/node_modules/npm");
+        let cli = npm_pkg.join("bin/npx-cli.js");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "#!/usr/bin/env node\n").unwrap();
+        let node_bin = prefix.join("bin/node");
+        std::fs::create_dir_all(node_bin.parent().unwrap()).unwrap();
+        std::fs::write(&node_bin, "").unwrap();
+        std::os::unix::fs::symlink(
+            "../lib/node_modules/npm/bin/npx-cli.js",
+            prefix.join("bin/npx"),
+        )
+        .unwrap();
+        let path_bin = root.join("local/bin");
+        std::fs::create_dir_all(&path_bin).unwrap();
+        std::os::unix::fs::symlink(&node_bin, path_bin.join("node")).unwrap();
+        std::os::unix::fs::symlink(prefix.join("bin/npx"), path_bin.join("npx")).unwrap();
+
+        let cmd = vec!["/bin/sh".to_string()];
+        let env = HashMap::from([
+            ("HOME".to_string(), root.display().to_string()),
+            ("PATH".to_string(), path_bin.display().to_string()),
+        ]);
+        let spec = SandboxSpec {
+            cmd: &cmd,
+            cwd: &root,
+            env: &env,
+            source_roots: &[],
+            readonly_roots: &[],
+        };
+        let mut read_only = Vec::new();
+        add_path_dirs_and_executable(&spec, &root, &mut read_only);
+
+        assert!(read_only.contains(&cli));
+        assert!(read_only.contains(&npm_pkg));
+        assert!(read_only.contains(&node_bin));
+        assert!(!read_only.contains(&prefix));
+        assert!(!read_only.contains(&prefix.join("lib")));
     }
 
     #[cfg(target_os = "linux")]
