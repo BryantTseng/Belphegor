@@ -2025,21 +2025,36 @@ fn build_activity_inner(
         runs = journal.list_runs(task_id);
     }
     let agent = normalize_agent(agent_name);
+    let effective_session = session_id
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| latest_run_session(task_id, card_id, state_root));
+    let effective_session = effective_session.as_deref();
     let (mut nodes, available) = match agent.as_str() {
         "opencode" => {
             let db_path = oc_db_override
                 .map(Path::to_path_buf)
                 .unwrap_or_else(opencode_db_path);
-            oc_build_at(&db_path, session_id, active)
+            oc_build_at(&db_path, effective_session, active)
         }
-        "claude" => claude_build(session_id, active, state_root, logs_dir, task_id),
+        "claude" => claude_build(effective_session, active, state_root, logs_dir, task_id),
         _ => (Vec::new(), false),
     };
     attribute_runs(&mut nodes, &runs);
     settle_nodes(&mut nodes, &runs);
 
     if nodes.is_empty() {
-        let root = empty_root(card_id, session_id, agent_name, false, "unknown");
+        let live = active && effective_session.is_some();
+        let mut root = empty_root(
+            card_id,
+            effective_session,
+            agent_name,
+            false,
+            if live { "running" } else { "unknown" },
+        );
+        if live && let Some(map) = root.as_object_mut() {
+            map.insert("has_transcript".into(), Value::Bool(true));
+        }
         return json!({
             "card_id": card_id,
             "runs": runs,
@@ -2242,11 +2257,19 @@ fn with_live(page: &mut Value, node_id: &str, agent: Option<&str>, live: Option<
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    if live_flag || entries.is_empty() {
-        let merged = merge_live(&entries, node_id, agent, live);
+    let mut merged = entries;
+    if live_flag || merged.is_empty() {
+        merged = merge_live(&merged, node_id, agent, live);
         if let Some(map) = page.as_object_mut() {
-            map.insert("entries".into(), Value::Array(merged));
+            map.insert("entries".into(), Value::Array(merged.clone()));
         }
+    }
+    if live_flag
+        && !merged.is_empty()
+        && let Some(map) = page.as_object_mut()
+    {
+        map.insert("available".into(), Value::Bool(true));
+        map.insert("done".into(), Value::Bool(false));
     }
 }
 
@@ -2625,12 +2648,22 @@ fn read_transcript_inner(
     let raw_limit = if limit == 0 { DEFAULT_LIMIT } else { limit };
     let page_limit = raw_limit.clamp(1, MAX_LIMIT);
     let agent = normalize_agent(agent_name);
+    let provider = matches!(agent.as_str(), "opencode" | "claude");
+    let root_session = if provider {
+        session_id
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| latest_run_session(task_id, card_id, state_root))
+    } else {
+        None
+    };
+    let node = if provider && node == "main" {
+        root_session.clone().unwrap_or(node)
+    } else {
+        node
+    };
     let mut page = match agent.as_str() {
         "opencode" => {
-            let root_session = session_id
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .or_else(|| latest_run_session(task_id, card_id, state_root));
             let db_path = oc_db_override
                 .map(Path::to_path_buf)
                 .unwrap_or_else(opencode_db_path);
@@ -2645,23 +2678,17 @@ fn read_transcript_inner(
                 updated_after,
             )
         }
-        "claude" => {
-            let parent_session = session_id
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .or_else(|| latest_run_session(task_id, card_id, state_root));
-            claude_transcript(
-                &node,
-                parent_session.as_deref(),
-                task_id,
-                after,
-                page_limit,
-                tail,
-                active,
-                state_root,
-                logs_dir,
-            )
-        }
+        "claude" => claude_transcript(
+            &node,
+            root_session.as_deref(),
+            task_id,
+            after,
+            page_limit,
+            tail,
+            active,
+            state_root,
+            logs_dir,
+        ),
         _ => empty_transcript(&node, after),
     };
     with_live(&mut page, &node, Some(agent.as_str()), live);
@@ -3286,6 +3313,77 @@ mod tests {
         assert_eq!(nodes[0]["state"], "unknown");
     }
 
+    #[test]
+    fn activity_resolves_session_from_latest_run_when_footer_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let (state, logs) = base_paths(dir.path());
+        let journal = Journal::new(&state, DEFAULT_RUN_TIMEOUT);
+        journal.start_run(&crate::journal::RunStart {
+            task_id: "card-j",
+            agent: "opencode",
+            session_id: Some("ses_root"),
+            ..Default::default()
+        });
+        let result = build_activity_inner(
+            "card-j",
+            None,
+            "opencode",
+            &state,
+            &logs,
+            false,
+            Some("card-j"),
+            Some(&db),
+        );
+        assert_eq!(result["available"], true);
+        assert_eq!(result["nodes"][0]["id"], "ses_root");
+    }
+
+    #[test]
+    fn activity_live_fallback_root_uses_resolved_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, logs) = base_paths(dir.path());
+        let missing = dir.path().join("missing.db");
+        let journal = Journal::new(&state, DEFAULT_RUN_TIMEOUT);
+        journal.start_run(&crate::journal::RunStart {
+            task_id: "card-live",
+            agent: "opencode",
+            session_id: Some("ses_live"),
+            ..Default::default()
+        });
+        let result = build_activity_inner(
+            "card-live",
+            None,
+            "opencode",
+            &state,
+            &logs,
+            true,
+            Some("card-live"),
+            Some(&missing),
+        );
+        let nodes = result["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0]["id"], "ses_live");
+        assert_eq!(nodes[0]["state"], "running");
+        assert_eq!(nodes[0]["has_transcript"], true);
+
+        let unresolved = build_activity_inner(
+            "card-none",
+            None,
+            "opencode",
+            &state,
+            &logs,
+            true,
+            Some("card-none"),
+            Some(&missing),
+        );
+        let root = &unresolved["nodes"][0];
+        assert_eq!(root["id"], "main");
+        assert_eq!(root["state"], "unknown");
+        assert_eq!(root["has_transcript"], false);
+    }
+
     fn read_oc(
         db: &Path,
         node: &str,
@@ -3390,6 +3488,128 @@ mod tests {
         let missing = read_oc(&db, "ses_missing", false, 0, 200, false, None, None);
         assert_eq!(missing["available"], false);
         assert!(missing["entries"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn transcript_synthetic_main_node_resolves_to_root_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let (state, logs) = base_paths(dir.path());
+        let journal = Journal::new(&state, DEFAULT_RUN_TIMEOUT);
+        journal.start_run(&crate::journal::RunStart {
+            task_id: "card-1",
+            agent: "opencode",
+            session_id: Some("ses_root"),
+            ..Default::default()
+        });
+        let page = read_transcript_inner(
+            "card-1",
+            "main",
+            "opencode",
+            &state,
+            &logs,
+            false,
+            0,
+            200,
+            Some("card-1"),
+            None,
+            false,
+            None,
+            None,
+            Some(&db),
+        );
+        assert_eq!(page["node_id"], "ses_root");
+        assert_eq!(page["available"], true);
+        assert_eq!(page["entries"].as_array().unwrap().len(), 4);
+
+        let child = read_transcript_inner(
+            "card-1",
+            "ses_child",
+            "opencode",
+            &state,
+            &logs,
+            false,
+            0,
+            200,
+            Some("card-1"),
+            None,
+            false,
+            None,
+            None,
+            Some(&db),
+        );
+        assert_eq!(child["node_id"], "ses_child");
+
+        let (claude_state, claude_logs) = base_paths(&dir.path().join("claude"));
+        fs::create_dir_all(&claude_logs).unwrap();
+        fs::write(
+            claude_logs.join("ses_claude.jsonl"),
+            json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:00:01Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "hi"}]}
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        let claude_page = read_transcript_inner(
+            "card-c",
+            "main",
+            "claude",
+            &claude_state,
+            &claude_logs,
+            false,
+            0,
+            200,
+            None,
+            Some("ses_claude"),
+            false,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(claude_page["node_id"], "ses_claude");
+        assert_eq!(claude_page["available"], true);
+        assert_eq!(claude_page["entries"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn transcript_live_only_session_is_available_and_not_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let (state, logs) = base_paths(dir.path());
+        let mut snapshots = HashMap::new();
+        snapshots.insert(
+            "ses_live".to_string(),
+            vec![live_part("live:0", 1_000_000_000_000, "streaming")],
+        );
+        let store = FakeLive::new(snapshots, true);
+        let page = read_transcript_inner(
+            "card-live",
+            "main",
+            "opencode",
+            &state,
+            &logs,
+            true,
+            0,
+            200,
+            Some("card-live"),
+            Some("ses_live"),
+            false,
+            None,
+            Some(&store),
+            Some(&db),
+        );
+        assert_eq!(page["node_id"], "ses_live");
+        assert_eq!(page["live"], true);
+        assert_eq!(page["available"], true);
+        assert_eq!(page["done"], false);
+        let entries = page["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["key"], "live:0");
     }
 
     #[test]
