@@ -3,7 +3,8 @@
 //! Mirrors `belphegor/web/server.py:427-503` (route order, method gates) and
 //! `console/assets.py:44-73` (`resolve_static`). Everything here is reached
 //! through the router fallback, so axum's implicit `HEAD`-serves-`GET` rule
-//! cannot apply. Page markup lives in [`crate::console`].
+//! cannot apply; unmatched `POST`s go to [`crate::webhook`]. Page markup lives
+//! in [`crate::console`].
 
 use std::path::{Path, PathBuf};
 
@@ -37,10 +38,17 @@ pub fn static_dir() -> PathBuf {
 /// Catch-all for paths no JSON route claims (`server.py:453-466`, `do_GET`).
 ///
 /// Python answers a bare 404 for every method except GET and POST; POST falls
-/// through to the webhook catch-all (`server.py:1314-1322`), which is not
-/// ported, so POST gets the same bare 404 here.
+/// through to the webhook catch-all (`server.py:1314-1345`), after the legacy
+/// `/board*` redirect (`server.py:806-807`).
 pub async fn fallback(State(state): State<AppState>, req: Request) -> Response {
-    if req.method() != Method::GET {
+    let method = req.method().clone();
+    if method == Method::POST {
+        if is_legacy_board_redirect(req.uri().path()) {
+            return redirect_to_kanban();
+        }
+        return crate::webhook::handle(state, req).await;
+    }
+    if method != Method::GET {
         return StatusCode::NOT_FOUND.into_response();
     }
     let path = req.uri().path();
@@ -70,9 +78,14 @@ fn html_response(body: String) -> Response {
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+/// `/board` and every `/board/...` (`server.py:441-447`, POST included).
+fn is_legacy_board_redirect(path: &str) -> bool {
+    path == "/board" || path.starts_with("/board/")
+}
+
 /// `/`, `/ui`, `/board` and every `/board/...` (`server.py:432-447`).
 fn is_redirect(path: &str) -> bool {
-    matches!(path, "/" | "/ui" | "/board") || path.starts_with("/board/")
+    matches!(path, "/" | "/ui") || is_legacy_board_redirect(path)
 }
 
 /// 302 to the native board: `Location` and `Content-Length: 0`, no content type.

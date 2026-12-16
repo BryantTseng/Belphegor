@@ -3,21 +3,23 @@ Description=Belphegor (built-in board <-> headless agent sessions)
 After=network-online.target docker.service
 Wants=docker.service
 
-# The bridge loads ~/.config/belphegor/config.toml itself (no EnvironmentFile).
+# The daemon loads ~/.config/belphegor/config.toml itself (no EnvironmentFile).
 [Service]
 Type=simple
 WorkingDirectory=%h/workspace/belphegor
 Environment="PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
-ExecStart=/bin/sh -c 'exec uv run bridge.py'
+ExecStart=%h/.local/bin/belphegord
 
-# Restart on crashes and on exit code 3 (auto-reload when bridge.py/providers change),
-# but stay stopped when explicitly stopped (clean exit 0).
+# Restart on crashes, and on exit code 3 if the daemon requests a reload
+# (e.g. the /api/service restart action), but stay stopped when explicitly
+# stopped (clean exit 0).
 Restart=on-failure
 RestartForceExitStatus=3
 RestartSec=2
 
-# Send SIGTERM only to the main process so bridge.py can drain running jobs cleanly;
-# escalate to the cgroup only if TimeoutStopSec expires.
+# Send SIGTERM only to the main process so belphegord can drain running jobs
+# cleanly; TimeoutStopSec bounds the drain before systemd escalates to the
+# cgroup.
 KillMode=mixed
 TimeoutStopSec=180
 

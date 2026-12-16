@@ -1,8 +1,21 @@
 # Phase 0 — Backend parity spec (Python -> Rust + axum)
 
-Status: direction approved by the user (Rust + axum). This run is documentation
-only: no production code, tests, config, README, commit, or push. No behavior
-changes. No Rust code exists yet; everything below is a target, not a fact.
+Status: direction approved by the user (Rust + axum). This document is the
+frozen historical Phase 0 spec (documentation only; no production code, tests,
+config, README, commit, or push at that time). Phase 5 deployment switch is in
+progress: `install.sh`, `belphegor.service`, and `run.sh` now build and run the
+Rust `belphegord` daemon, and `belphegord --init-config` bootstraps config.
+The legacy Python production tree has been removed (Phase 5 removal slice
+complete); the archived oracle tests/tools were removed after their one-release
+cycle, and nothing Python serves.
+Everything below describes the Phase 0 starting point, not current state.
+
+Rollback note (Phase 5): the previous Python deployment is restorable from the
+historical tag `python-oracle-final` (commit `19bc0f9`, the last Python-serving
+main merge, PR #180, before PR #181 moved serving to Rust), which remains in git
+history, by checking out that tag and re-running its old Python
+`install.sh`/unit (it uses `uv run bridge.py`), reinstalling the systemd user
+unit. The archived oracle was removed after its one-release cycle.
 
 Companion reference: `docs/backend-migration/contract-inventory.md` (cited as
 "inventory §N"). All current-behavior claims there carry `path:line` evidence.
@@ -89,7 +102,7 @@ All `src/...` paths below live under the `rust/` workspace.
 | `belphegor/verification.py` | `src/verification/` | tree hash, receipt sign/verify |
 | `version.py`, `build_info.py` | `src/build/` | version string, bundle build id |
 | `tools/` | `src/tools/` | gh/azure/aws access tools |
-| `scripts/belphegor.py` | `src/bin/belphegor.rs` | agent-facing CLI, same subcommands/output |
+| `scripts/belphegor.py` | — (retired; agents use HTTP API + `skills/belphegor/SKILL.md`) | historical agent-facing CLI; `src/bin/belphegor.rs` not ported |
 
 ## Rust stack
 

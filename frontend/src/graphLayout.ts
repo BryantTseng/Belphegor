@@ -10,10 +10,17 @@ export interface PositionedNode {
   depth: number;
 }
 
+export interface GraphPoint {
+  x: number;
+  y: number;
+}
+
 export interface GraphEdge {
   id: string;
   from: PositionedNode;
   to: PositionedNode;
+  /** Orthogonal polyline from parent bottom to child top. */
+  points: GraphPoint[];
 }
 
 export interface GraphLayout {
@@ -28,6 +35,12 @@ export const GRAPH_NODE_HEIGHT = 46;
 
 const H_GAP = 24;
 const V_GAP = 56;
+const ROW_GAP = 36;
+const MAX_COLUMNS = 4;
+const MAX_ROW_WIDTH =
+  MAX_COLUMNS * GRAPH_NODE_WIDTH + (MAX_COLUMNS - 1) * H_GAP;
+/** Margin for the left-side routing trunk of each parent's children block. */
+const X_PAD = H_GAP / 2;
 const MAX_NODES = 200;
 
 /**
@@ -155,9 +168,67 @@ function buildTree(
   return { byParent, roots };
 }
 
+interface SubtreeMetrics {
+  width: number;
+  height: number;
+}
+
+interface PackedItem extends SubtreeMetrics {
+  id: string;
+}
+
+interface PackedRow {
+  items: PackedItem[];
+  width: number;
+  height: number;
+}
+
+/** Greedy left-to-right row packing bounded by `MAX_ROW_WIDTH`. */
+function packRows(items: PackedItem[]): PackedRow[] {
+  const rows: PackedRow[] = [];
+  let current: PackedRow | null = null;
+
+  for (const item of items) {
+    if (current && current.width + H_GAP + item.width > MAX_ROW_WIDTH) {
+      rows.push(current);
+      current = null;
+    }
+    if (!current) {
+      current = { items: [item], width: item.width, height: item.height };
+    } else {
+      current.items.push(item);
+      current.width += H_GAP + item.width;
+      current.height = Math.max(current.height, item.height);
+    }
+  }
+  if (current) rows.push(current);
+  return rows;
+}
+
+/** Drop duplicate and collinear vertices so paths stay minimal and orthogonal. */
+function simplifyPoints(raw: GraphPoint[]): GraphPoint[] {
+  const points: GraphPoint[] = [];
+  for (const point of raw) {
+    const last = points[points.length - 1];
+    if (last && last.x === point.x && last.y === point.y) continue;
+    if (points.length >= 2) {
+      const prev = points[points.length - 2];
+      const collinearX = prev.x === last.x && last.x === point.x;
+      const collinearY = prev.y === last.y && last.y === point.y;
+      if (collinearX || collinearY) {
+        points[points.length - 1] = point;
+        continue;
+      }
+    }
+    points.push(point);
+  }
+  return points;
+}
+
 /**
- * Deterministic top-down tidy tree. Pure: no clock, no DOM, no randomness, so
- * the same `ActivityNode[]` topology always produces the same geometry.
+ * Deterministic top-down tidy tree that wraps wide sibling groups into a
+ * bounded multi-row grid. Pure: no clock, no DOM, no randomness, so the same
+ * `ActivityNode[]` topology always produces the same geometry.
  */
 export function buildGraphLayout(nodes: ActivityNode[]): GraphLayout {
   const unique = dedupeById(nodes);
@@ -170,89 +241,147 @@ export function buildGraphLayout(nodes: ActivityNode[]): GraphLayout {
   const parents = resolveParents(selected);
   const { byParent, roots } = buildTree(selected, parents);
 
-  const widths = new Map<string, number>();
+  const metrics = new Map<string, SubtreeMetrics>();
 
-  const measure = (node: ActivityNode): number => {
-    const cached = widths.get(node.id);
+  const measure = (node: ActivityNode): SubtreeMetrics => {
+    const cached = metrics.get(node.id);
     if (cached !== undefined) return cached;
 
     const children = byParent.get(node.id) ?? [];
     let width = GRAPH_NODE_WIDTH;
+    let height = GRAPH_NODE_HEIGHT;
 
     if (children.length > 0) {
-      let childrenWidth = H_GAP * (children.length - 1);
-      for (const child of children) childrenWidth += measure(child);
-      width = Math.max(width, childrenWidth);
+      const rows = packRows(
+        children.map((child) => {
+          const childMetrics = measure(child);
+          return { id: child.id, ...childMetrics };
+        }),
+      );
+      const blockWidth = rows.reduce((max, row) => Math.max(max, row.width), 0);
+      const blockHeight =
+        rows.reduce((total, row) => total + row.height, 0) +
+        ROW_GAP * (rows.length - 1);
+      width = Math.max(GRAPH_NODE_WIDTH, blockWidth);
+      height = GRAPH_NODE_HEIGHT + V_GAP + blockHeight;
     }
 
-    widths.set(node.id, width);
-    return width;
+    const result = { width, height };
+    metrics.set(node.id, result);
+    return result;
   };
 
   const positioned: PositionedNode[] = [];
   const edges: GraphEdge[] = [];
-  let maxDepth = 0;
 
   const place = (
     node: ActivityNode,
     left: number,
+    top: number,
     depth: number,
-    parent: PositionedNode | null,
-  ): void => {
-    const subtreeWidth = widths.get(node.id) ?? GRAPH_NODE_WIDTH;
+  ): PositionedNode => {
+    const subtreeWidth = measure(node).width;
     const x = left + (subtreeWidth - GRAPH_NODE_WIDTH) / 2;
-    const y = depth * (GRAPH_NODE_HEIGHT + V_GAP);
 
     const current: PositionedNode = {
       node,
       x,
-      y,
+      y: top,
       width: GRAPH_NODE_WIDTH,
       height: GRAPH_NODE_HEIGHT,
       depth,
     };
 
-    if (depth > maxDepth) maxDepth = depth;
     positioned.push(current);
-    if (parent) {
-      edges.push({
-        id: `${parent.node.id}->${node.id}`,
-        from: parent,
-        to: current,
-      });
-    }
 
     const children = byParent.get(node.id) ?? [];
-    if (children.length === 0) return;
+    if (children.length === 0) return current;
 
-    let childrenWidth = H_GAP * (children.length - 1);
-    for (const child of children) {
-      childrenWidth += widths.get(child.id) ?? GRAPH_NODE_WIDTH;
+    const childById = new Map(children.map((child) => [child.id, child]));
+    const rows = packRows(
+      children.map((child) => {
+        const childMetrics = measure(child);
+        return { id: child.id, ...childMetrics };
+      }),
+    );
+
+    const parentBottom = top + GRAPH_NODE_HEIGHT;
+    const parentCenterX = x + GRAPH_NODE_WIDTH / 2;
+    const rail0Y = parentBottom + V_GAP / 2;
+    // Left margin of this subtree is clear of its cards and of the gap to the
+    // previous sibling cell, so the trunk never crosses a node rect.
+    const trunkX = left - H_GAP / 2;
+
+    let rowTop = parentBottom + V_GAP;
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+      const row = rows[rowIndex];
+      const railY = rowIndex === 0 ? rail0Y : rowTop - ROW_GAP / 2;
+      let childLeft = left;
+
+      for (const item of row.items) {
+        const child = childById.get(item.id);
+        if (!child) continue;
+        const childPos = place(child, childLeft, rowTop, depth + 1);
+        const childCenterX = childPos.x + childPos.width / 2;
+        const rawPoints: GraphPoint[] =
+          rowIndex === 0
+            ? [
+                { x: parentCenterX, y: parentBottom },
+                { x: parentCenterX, y: rail0Y },
+                { x: childCenterX, y: rail0Y },
+                { x: childCenterX, y: childPos.y },
+              ]
+            : [
+                { x: parentCenterX, y: parentBottom },
+                { x: parentCenterX, y: rail0Y },
+                { x: trunkX, y: rail0Y },
+                { x: trunkX, y: railY },
+                { x: childCenterX, y: railY },
+                { x: childCenterX, y: childPos.y },
+              ];
+        edges.push({
+          id: `${current.node.id}->${child.id}`,
+          from: current,
+          to: childPos,
+          points: simplifyPoints(rawPoints),
+        });
+        childLeft += item.width + H_GAP;
+      }
+
+      rowTop += row.height + ROW_GAP;
     }
 
-    let cursor = left + (subtreeWidth - childrenWidth) / 2;
-    for (const child of children) {
-      place(child, cursor, depth + 1, current);
-      cursor += (widths.get(child.id) ?? GRAPH_NODE_WIDTH) + H_GAP;
-    }
+    return current;
   };
 
-  let cursor = 0;
-  for (const root of roots) {
-    const rootWidth = measure(root);
-    place(root, cursor, 0, null);
-    cursor += rootWidth + H_GAP;
+  const rootById = new Map(roots.map((root) => [root.id, root]));
+  const rootRows = packRows(
+    roots.map((root) => {
+      const rootMetrics = measure(root);
+      return { id: root.id, ...rootMetrics };
+    }),
+  );
+
+  let rootTop = 0;
+  for (const row of rootRows) {
+    let rootLeft = X_PAD;
+    for (const item of row.items) {
+      const root = rootById.get(item.id);
+      if (!root) continue;
+      place(root, rootLeft, rootTop, 0);
+      rootLeft += item.width + H_GAP;
+    }
+    rootTop += row.height + ROW_GAP;
   }
 
-  const width =
-    roots.length === 0
-      ? 0
-      : roots.reduce(
-          (total, root) => total + (widths.get(root.id) ?? GRAPH_NODE_WIDTH),
-          0,
-        ) +
-        H_GAP * (roots.length - 1);
-  const height = maxDepth * (GRAPH_NODE_HEIGHT + V_GAP) + GRAPH_NODE_HEIGHT;
+  const contentWidth = rootRows.reduce(
+    (max, row) => Math.max(max, row.width),
+    0,
+  );
+  const height =
+    rootRows.reduce((total, row) => total + row.height, 0) +
+    ROW_GAP * (rootRows.length - 1);
+  const width = contentWidth === 0 ? 0 : contentWidth + X_PAD * 2;
 
   return { nodes: positioned, edges, width, height };
 }

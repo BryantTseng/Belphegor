@@ -679,6 +679,7 @@ export function BoardPage() {
     description: string;
     listId: string;
     labels: SelectedLabelPayload[];
+    blockerIds: string[];
     files: File[];
   }) => {
     if (!effectiveBoardId) return;
@@ -692,6 +693,7 @@ export function BoardPage() {
         title: input.title,
         description: input.description,
         labels: input.labels,
+        ...(input.blockerIds.length > 0 ? { blocker_ids: input.blockerIds } : {}),
       });
     } catch {
       // createMutation.onError feeds `newCardError`; swallow the rejection here.
@@ -1185,6 +1187,7 @@ export function BoardPage() {
       <div className="kb-shell-main">
         <TopBar
           boardName={boardName}
+          boardMode={board?.mode}
           live={boardHasActive(board)}
           viewMode={viewMode}
           onViewModeChange={setViewMode}
@@ -1299,6 +1302,7 @@ export function BoardPage() {
       <NewCardModal
         open={newCard.open}
         columns={columns}
+        cards={board?.cards ?? []}
         initialListId={newCard.listId}
         labels={labels}
         triggerLabel={board?.trigger_label}

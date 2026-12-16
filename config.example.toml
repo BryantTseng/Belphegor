@@ -70,9 +70,6 @@ backlog_bucket = "backlog"
 queue_bucket = "queue"
 # Plan-first runs park here while the orchestrator gathers info and plans.
 planning_bucket = "planning"
-# Optional legacy label with no effect on mode or orchestration
-# (every card is plan-first + orchestrated).
-just_do_it_label = "just-do-it"
 # Board created by the built-in backend on first start.
 default_board_name = "General"
 

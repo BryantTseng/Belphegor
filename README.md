@@ -1,6 +1,13 @@
 # Belphegor
 
-Belphegor connects a local **SQLite kanban board** to headless **`claude`** or **`opencode`** sessions. One Python service hosts the board, web console, prompt editor, run scheduler, on-demand audits, and live agent transcripts from a single process. The board and attachments are local files — there is no external board service, database server, or Docker requirement for the board itself. Board and agent runtimes are pluggable through `BoardProvider` and `AgentProvider` interfaces.
+Belphegor connects a local **SQLite kanban board** to headless **`claude`** or **`opencode`** sessions. One Rust daemon (`belphegord`) hosts the board, web console, prompt editor, run scheduler, on-demand audits, and live agent transcripts from a single process. The board and attachments are local files — there is no external board service, database server, or Docker requirement for the board itself. The Python production tree and its parity oracle archive were removed after the one-release cycle (backlog card `1797339465509551571`); rollback tag `python-oracle-final` at commit `19bc0f9` (the last Python-serving main merge, PR #180; PR #181 moved serving to Rust) remains in git history.
+
+**Requirements**
+
+- Linux with a `systemd` user session, or macOS with the bundled `run.sh`.
+- A Rust toolchain (`cargo`; stable, edition 2024) and `git`.
+- An authenticated provider CLI: `opencode` (default) or `claude`, run on the host.
+- Optional host `gh` for PR link sync and `notify-send` notifications. Docker is not needed by the daemon; rootless Docker is only allowed for ephemeral test containers an agent starts itself.
 
 ## Features
 
@@ -9,13 +16,9 @@ Belphegor connects a local **SQLite kanban board** to headless **`claude`** or *
 - **Plan-first + orchestrator** on every card, automatically and without labels: investigate, write a spec, then delegate implementation and review to subagents after explicit approval.
 - **On-demand audit** of the run and every subagent with an estimated cost breakdown, plus live subagent tracking in a `Subagents & Tasks` checklist and streaming transcripts.
 - **Two-way attachments**, **provider-native skills** (your globals plus repo/project skills, with one optional board-usage skill shipped here), **model labels**, **fallback stacks**, and **reconciliation/liveness recovery** across restarts.
+- **In-daemon MCP server** at `POST /mcp` (stateless Streamable HTTP) exposing the board's common operations as MCP tools for agents.
 
 ## Requirements
-
-- Linux with a `systemd` user session, or macOS with the bundled `run.sh`.
-- Python **3.11+** (stdlib `tomllib`), [`uv`](https://docs.astral.sh/uv/), and `git`.
-- An authenticated provider CLI: `opencode` (default) or `claude`, run on the host.
-- Optional host `gh` for PR link sync and `notify-send` notifications. Docker is not needed by the bridge; rootless Docker is only allowed for ephemeral test containers an agent starts itself.
 
 ## Install
 
@@ -24,7 +27,7 @@ git clone https://github.com/BryantTseng/Belphegor.git ~/workspace/belphegor
 cd ~/workspace/belphegor && ./install.sh
 ```
 
-`install.sh` links `~/workspace/belphegor` to the checkout, creates `~/.config/belphegor/config.toml` (`0600` inside a `0700` directory), generates the signing secret and public URL, and installs and enables `belphegor.service` **without starting it**. It never creates, symlinks, copies, or cleans any provider skill directory. Re-running it is safe: existing values are never overwritten.
+`install.sh` builds `rust/` with `cargo build --release --locked`, installs `~/.local/bin/belphegord` (`0755`), links `~/workspace/belphegor` to the checkout, and runs `belphegord --init-config` to create `~/.config/belphegor/config.toml` (`0600` inside a `0700` directory) with a generated signing secret and public URL. It installs and enables `belphegor.service` **without starting it**, and never creates, symlinks, copies, or cleans any provider skill directory. Re-running it is safe: an existing config is never overwritten.
 
 ## Configure
 
@@ -62,7 +65,7 @@ curl -sf http://127.0.0.1:8787/api/status   # trigger, concurrency, jobs, uptime
 journalctl --user -u belphegor -f
 ```
 
-Open `[runtime] public_url`: `GET /` redirects to the board at `/kanban` (likewise `/board` and the legacy `/ui` route). Per-run logs are written under `~/.local/share/belphegor/logs/`.
+The systemd unit runs the installed `~/.local/bin/belphegord` binary. For a local dev run use `./run.sh` (debug `cargo run`) or `./run.sh --release` (installed binary or release build). Open `[runtime] public_url`: `GET /` redirects to the board at `/kanban` (likewise `/board` and the legacy `/ui` route). Per-run logs are written under `~/.local/share/belphegor/logs/`.
 
 ## Using the board
 
@@ -71,16 +74,16 @@ The pipeline has exactly seven columns:
 | Column | Meaning |
 | --- | --- |
 | **Backlog** | Parked drafts; ignored even with the trigger label until moved out. |
-| **To-Do** | Ready to run; moves to **Queue** when every run slot is busy. |
-| **Queue** | Waiting for a free slot; moves onward automatically when one frees. |
+| **To-Do** | Ready to run; moves to **Queue** when every run slot is busy or an upstream blocker is not yet **Done**. |
+| **Queue** | Waiting for a free slot or an unfinished blocker; moves onward automatically when a slot frees or every blocker reaches **Done**. |
 | **Need Action** | Question, approval, access request, setup need, failure, finished run, or audit result awaiting you. |
 | **Planning** | Plan-first phase: gather information and write the spec, no production changes. |
 | **Doing** | Implementation run in progress, with periodic progress comments. |
 | **Done** | Closed and user-only; the bridge never moves a card here. |
 
-Applying the configured **trigger label** (`[board] trigger_label`, default `ai`) to an open card outside **Backlog** starts the pipeline. A card can also wait on dependencies: link one card as **blocked by** another in its drawer's **Details** tab, and it stays in **To-Do** until every blocker reaches **Done**, then starts automatically. A pending user comment (or a requested audit) still runs a blocked card.
+Applying the configured **trigger label** (`[board] trigger_label`, default `ai`) to an open card outside **Backlog** starts the pipeline. A card can also wait on dependencies: link one card as **blocked by** another in its drawer's **Dependencies** tab, and a triggered card moves to **Queue** until every blocker reaches **Done** (staying in **Queue** across restarts), then starts automatically on reconcile. A pending user comment (or a requested audit) still runs a blocked card.
 
-Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and bundled CLI preserve it, and comments resume the same session.
+Every card runs plan-first and orchestrated automatically — the bridge enforces both and the agent never chooses between planning and implementation; no `plan-first`/`orchestrator` labels are attached or needed. The conversation ID is stored invisibly at the bottom of the card description as `<!-- <provider>-session:<uuid> -->`; never edit that session footer by hand — the board editor and `POST /api/kanban/edit` preserve it, and comments resume the same session.
 
 Plan-first runs end in **Need Action** with numbered questions. Answer them on the card or use the Q&A **Do it** button. Implementation unlocks only on an explicit approval comment: `do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`. Bare replies such as `ok`, `yes`, `sounds good`, `ship it`, or `approved` are answers, not approval; the gate reads only the latest genuine user comment.
 
@@ -88,11 +91,11 @@ Audits are on demand, never a column move. Open the card drawer and click **🔍
 
 Attachments are two-way: card files are copied into `<task-dir>/.kanban-attachments/` before each run, and an agent can emit `ATTACH: <path>` (optionally `| <title>`) to publish a file back to the card. Uploads are capped by `[runtime] max_attachment_mb` (default 100 MB); images render inline, while other files — including SVG and HTML — stay download links.
 
-Workspace mode follows the board; no `worktree`/`scratch` label is attached. A repo/workdir board gets an isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on a fresh `<slug>` branch from `origin/main` (from the card title; numeric `-2`, `-3`, … suffix on collision, no `kanban/` prefix), so parallel cards never collide. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. A general board gets a standalone scratch git repo per card under the tasks root. Legacy `worktree` / `scratch` / `in-place` / `just-do-it` labels on older cards are still honored for routing: `just-do-it` is an optional legacy label that maps a legacy card to worktree routing, does not change mode/orchestration, and is never attached to new cards. Repo cards carry `repo:<name>` and resolve repos from `~/workspace/belphegor/repos/<name>`. The bridge also attaches a `model:<name>` label for the model each run used and attributes bot activity separately.
+Workspace mode is strictly board-bound; no `worktree`/`scratch` label is attached. A repo/workdir board gets an isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on a fresh `<slug>` branch from `origin/main` (from the card title; numeric `-2`, `-3`, … suffix on collision, no `kanban/` prefix), so parallel cards never collide. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. A multi-repo workdir plans without creating any worktrees or branches; the plan emits `REPOS: a, b` alongside `BRANCH:`, and implementation creates worktrees/branches only for the selected repos, reusing existing worktrees and never falling back to all repos when no selection exists. A general board gets a standalone scratch git repo per card under the tasks root. Legacy per-card mode labels (`worktree`, `scratch`, `in-place`, `just-do-it`) are retired: they are purged and ignored for routing, so old cards follow their board's mode. The board mode is exposed on `GET /api/kanban/board` and shown as a compact chip next to the board name in the TopBar. Repo cards carry `repo:<name>` and resolve repos from `~/workspace/belphegor/repos/<name>`. The bridge also attaches a `model:<name>` label for the model each run used and attributes bot activity separately.
 
 ## Native board
 
-The board (`/kanban`) is the app entry point — `/`, `/board`, and the legacy `/ui` route redirect here — and it is a React + Vite app under `frontend/` that calls Belphegor's own `/api/kanban/*` endpoints. The card drawer's **Details** tab shows the full description rendered as Markdown, with an **Edit** button that swaps in a textarea and saves through `POST /api/kanban/edit`; the hidden `<!-- <provider>-session:<uuid> -->` session tag is preserved automatically. The drawer header also offers a green **✓ Done** action, which moves the card to the board's Done column (it is hidden once the card is there and disabled while a turn or audit is live or a run is queued, and it costs no agent tokens), and **Delete**, which asks for confirmation and then hard-deletes the card through `POST /api/kanban/delete`, purging its workspace/worktree, run journal, reports, verification receipt, prompt extra, and attachments (session logs are kept); a live, planned, audited, or claimed run is refused with a 409. The **Comments** tab opens first, the **Agents** tab shows a spawn graph with a Graph/Tree toggle, per-node live transcripts, and a run selector, and the **Files** tab lists attachments.
+The board (`/kanban`) is the app entry point — `/`, `/board`, and the legacy `/ui` route redirect here — and it is a React + Vite app under `frontend/` that calls Belphegor's own `/api/kanban/*` endpoints. The card drawer shows no Mode chip (workspace mode is board-bound and shown next to the board name in the TopBar). The **Details** tab shows the full description rendered as Markdown, with an **Edit** button that swaps in a textarea and saves through `POST /api/kanban/edit`; the hidden `<!-- <provider>-session:<uuid> -->` session tag is preserved automatically. The drawer header also offers a green **✓ Done** action, which moves the card to the board's Done column (it is hidden once the card is there and disabled while a turn or audit is live or a run is queued, and it costs no agent tokens), and **Delete**, which asks for confirmation and then hard-deletes the card through `POST /api/kanban/delete`, purging its workspace/worktree, run journal, reports, verification receipt, prompt extra, and attachments (session logs are kept); a live, planned, audited, or claimed run is refused with a 409. The **Comments** tab opens first, the **Agents** tab shows a spawn graph with a Graph/Tree toggle, per-node live transcripts, and a run selector, and the **Files** tab lists attachments.
 
 Comments render newest first. The composer supports **Attach**, paste, and drag-and-drop; uploaded files become native attachments and are inserted into the Markdown you are writing. The board chimes when a card enters **Need Action**, with a persisted mute toggle and background polling. Build output is committed under `console/static/kanban/`, so the bridge serves it with **no Node.js at runtime**; rebuild with `cd frontend && npm ci && npm run build`.
 
@@ -139,21 +142,53 @@ Skills come from the providers themselves: your user-global skill directories (`
 
 The repo ships **one optional skill**: `skills/belphegor/SKILL.md`, which describes how to use and connect to this kanban board. Belphegor does **not** install or symlink it — `install.sh` leaves every skill directory untouched. To use it, copy or symlink the `skills/belphegor/` directory yourself into `~/.claude/skills/` (Claude Code), `~/.config/opencode/skills/` (OpenCode), or a repo's `.claude/skills/`. The `kb-investigation` / `kb-verification` / `kb-diagram` skills are the user's own globals, not shipped here.
 
-Skills are discovered natively: Claude Code reads `~/.claude/skills` and the project's own skills, and OpenCode discovers its global and project skills. The agent-facing board CLI is run from the checkout (`python3 scripts/belphegor.py ...`), also through the `~/workspace/belphegor` symlink.
+Skills are discovered natively: Claude Code reads `~/.claude/skills` and the project's own skills, and OpenCode discovers its global and project skills. The former agent-facing board CLI has been retired; agents operate the board through the in-daemon **MCP server** when configured, with the bridge's HTTP API (`/api/kanban/*`) — both documented in `skills/belphegor/SKILL.md` — as the fallback and safety guide. The skill itself remains an optional reference; the MCP server and HTTP API are always available from the running daemon.
+
+## MCP server
+
+`belphegord` exposes a **stateless Streamable HTTP** MCP endpoint at `POST http://localhost:8787/mcp` (use `[runtime] public_url` in installed setups). It has **no authentication** — the same local-only trust boundary as the existing HTTP API — so do not expose it publicly without external access control.
+
+Client setup:
+
+Claude Code:
+
+```bash
+claude mcp add --transport http belphegor http://localhost:8787/mcp
+```
+
+OpenCode (`opencode.json`):
+
+```json
+{ "mcp": { "belphegor": { "type": "remote", "url": "http://localhost:8787/mcp" } } }
+```
+
+Generic (`.mcp.json`):
+
+```json
+{"mcpServers":{"belphegor":{"type":"http","url":"http://localhost:8787/mcp"}}}
+```
+
+Tools (12): `list_boards`, `get_board`, `get_card`, `create_card`, `edit_card`, `move_card`, `comment_card`, `update_labels`, `delete_card`, `audit_card`, `interrupt_card`, `stop_card`.
+
+The same safety rules apply as with the HTTP API: never attach the trigger label unless the user explicitly asked, never grant `access:*` labels or approve access, never include session metadata, and know that cards never move to **Done** automatically while `delete_card` and the run controls (`interrupt_card`, `stop_card`) are destructive. `skills/belphegor/SKILL.md` remains the optional fallback and safety guide.
 
 ## Versioning
 
-`VERSION` holds the intentional semver base and is the only version file you edit. At runtime `version.py` appends git build metadata — `1.0.0+build.<commit-count>.<short-sha>`, plus `.dirty` when tracked files have uncommitted changes — so the displayed version advances with every commit. The value appears at `/health` and `/api/status`, in the console header, and as the read-only `BELPHEGOR_VERSION` setting. Set the `BELPHEGOR_VERSION_BUILD` process environment variable to `off` (also `0`/`false`/`no`) to show the plain base; it is read before config, so it is not a `config.toml` key. A checkout without git falls back to the base version.
+`VERSION` holds the intentional semver base and is the only version file you edit. At build time the Rust `build.rs` bakes git build metadata into `belphegord` — `1.0.0+build.<commit-count>.<short-sha>`, plus `.dirty` when tracked files have uncommitted changes — so the displayed version advances with every commit. The value appears at `/health` and `/api/status`, in the console header, and as the read-only `BELPHEGOR_VERSION` setting. Set the `BELPHEGOR_VERSION_BUILD` process environment variable to `off` (also `0`/`false`/`no`) to show the plain base; it is read at build time, so it is not a `config.toml` key. A checkout without git falls back to the base version.
 
 ```bash
-python3 bump_version.py patch            # 1.0.0 -> 1.0.1
+python3 bump_version.py patch            # dev helper: 1.0.0 -> 1.0.1
 python3 bump_version.py minor            # 1.0.0 -> 1.1.0
 python3 bump_version.py major            # 1.0.0 -> 2.0.0
 python3 bump_version.py --set 1.0.0      # pin an exact version
 python3 bump_version.py patch --dry-run  # print without writing
 ```
 
-`VERSION` is watched, so bumping it triggers the same graceful reload as a Python source change.
+Rebuild/reinstall (`./install.sh` or `./run.sh --release`) after bumping `VERSION` so the new build metadata is compiled in. `bump_version.py` is a self-contained optional dev-only script that requires `python3`; neither the daemon nor `install.sh` needs Python.
+
+## Python removal and rollback
+
+The Python production tree (`bridge.py`, `belphegor/`, `providers/`, `console/pages/`, `report/`, `ui_backend/`, and the old `tests/`/`tools/parity/` at the repo root) and its parity oracle archive were removed after the one-release cycle (backlog card `1797339465509551571`); neither was part of current checks or runtime. To roll back to the last Python release, check out the historical tag `python-oracle-final` (commit `19bc0f9`, the last Python-serving main merge before PR #181 moved serving to Rust) from git history, run that tag's old Python `install.sh`/`belphegor.service` (it uses `uv run bridge.py`), and reinstall; the daemon is Rust in this tree.
 
 ## Operations and backups
 
@@ -165,12 +200,11 @@ journalctl --user -u belphegor -f
 
 Set `[runtime] notify = "off"` (or `BELPHEGOR_NOTIFY=off`) to disable desktop notifications. State lives in four places:
 
-1. **Board database** — `~/.local/share/belphegor/board/board.sqlite3` (plus `-wal`/`-shm` while running). Take a consistent copy with SQLite's backup API, never by copying a live file:
+1. **Board database** — `~/.local/share/belphegor/board/board.sqlite3` (plus `-wal`/`-shm` while running). Take a consistent copy with `.backup`, never by copying a live file:
    ```bash
    mkdir -p ~/backups/belphegor
-   python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d)' \
-     "$HOME/.local/share/belphegor/board/board.sqlite3" \
-     "$HOME/backups/belphegor/board-$(date +%F).sqlite3"
+   sqlite3 "$HOME/.local/share/belphegor/board/board.sqlite3" \
+     ".backup '$HOME/backups/belphegor/board-$(date +%F).sqlite3'"
    ```
    Restore with the service stopped so it reopens the restored file.
 2. **Board attachments** — `~/.local/share/belphegor/board/attachments/`; archive it with the DB so comment links keep resolving.
@@ -182,53 +216,51 @@ Set `[runtime] notify = "off"` (or `BELPHEGOR_NOTIFY=off`) to disable desktop no
 ```text
 belphegor/
 ├── README.md / AGENTS.md        # guide + agent guardrails (CLAUDE.md, GEMINI.md symlinks)
-├── bridge.py                     # thin uv PEP 723 entrypoint
-├── VERSION / version.py / bump_version.py
-├── config.py / config_bootstrap.py / config.example.toml
-├── prompts.py / settings_schema.py / page_theme.py
-├── belphegor/                    # runtime implementation
-│   ├── main.py / runtime.py / lifecycle.py / liveness.py
-│   ├── runner.py / jobs.py / routing.py / run_events.py
-│   ├── task_model.py / agent_output.py / prompt_build.py
-│   ├── agent_prompts.py          # reviewer/auditor prompt text
-│   ├── workspace.py / pr_links.py / activity.py / live_transcript.py
-│   ├── audit.py / approvals.py / intake.py / reports.py / overview.py
-│   ├── notifications.py / build_info.py / kanban.py
-│   └── web/                      # server.py (HTTP routes)
-├── console/                      # stdlib multi-page console
-│   ├── __init__.py / layout.py / assets.py
-│   ├── pages/                    # kanban, boards, tools, tasks, settings, prompts, logs
-│   └── static/                   # console.css, common.js, pages/*.js, favicon + app icons, built kanban/ bundle
-├── frontend/                     # React + Vite source for the native board
-├── providers/                    # __init__, common, transcripts, streaming, pricing
-│   ├── sqlite.py                 # built-in board backend
-│   ├── claude.py / opencode.py
-│   └── opencode_live.py          # SSE live transcript bridge
-├── report/                       # markdown, questions, page, store
-├── ui_backend/                   # settings, pricing, catalog, tasks, logs
+├── VERSION / bump_version.py    # optional self-contained Python dev version-bump helper (not needed to install/serve)
+├── config.example.toml
+├── rust/                        # Rust daemon workspace: belphegord (axum + tokio + SQLite)
+│   ├── src/                     # HTTP/API, board, runner, providers, console, config, bootstrap
+│   └── tests/                   # Rust integration suites (incl. install.rs installer smoke)
+├── console/static/              # console.css, common.js, pages/*.js, icons, built kanban/ bundle
+├── frontend/                    # React + Vite source for the native board
 ├── skills/belphegor/SKILL.md     # optional board-usage skill (not installed automatically)
-├── scripts/
-│   ├── belphegor.py               # agent-facing board CLI (run from the checkout)
-│   └── make_icons.py              # regenerate favicon + app icons: uv run --no-project --with pillow python scripts/make_icons.py
+├── scripts/make_icons.py        # dev-only icon generator
 ├── install.sh / run.sh / belphegor.service
-└── tests/                        # offline unit tests
+└── docs/backend-migration/      # migration contract and parity notes
+```
+
+## Rust daemon (`belphegord`)
+
+`rust/` builds the single serving binary `belphegord` (axum + tokio + bundled SQLite). It ports the
+board, runner/providers, journal/activity/reports, signed links, audits, bootstrap, console and
+webhook routes; the Python production tree and archived parity oracle were removed after the
+one-release cycle (rollback tag `python-oracle-final` remains in git history).
+`install.sh` builds it with `cargo build --release --locked` and installs it to
+`~/.local/bin/belphegord`; the systemd unit runs that binary.
+
+```bash
+cd rust
+cargo build --release --locked
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo run -- --port 8788      # local run bound to 127.0.0.1
 ```
 
 ## Testing
 
 ```bash
-python3 -m unittest discover -s tests -q
+cd rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 bash -n install.sh run.sh
-python3 -m compileall -q .
 cd frontend && npm ci && npm test && npm run build
+./install.sh                              # real-HOME smoke; `cargo test --test install` uses a fake $HOME
 ```
 
-The Python suite is offline-safe: no network or live board service is required. Frontend tests run with Node's built-in test runner.
+The Rust suite is offline-safe: harnesses use temp directories and no network or live board service. `cargo test --test install` runs `install.sh` in a fake `$HOME` with stub `cargo`/`systemctl` and failing `python3`/`uv` stubs. The archived Python oracle was removed after its one-release cycle and is not part of current checks; frontend tests run with Node's built-in test runner.
 
 ## Adding providers
 
-- **Board:** the bundled SQLite board (`providers/sqlite.py`) is the only backend; a new one would implement `providers/<board>.py` against `BoardProvider` and be wired in `providers/__init__.py`.
-- **Agent:** implement `providers/<agent>.py` against `AgentProvider`, register it in `providers/__init__.py`, set `[runtime] agent_provider`, and restart.
+- **Board:** the bundled SQLite board in `rust/src/db.rs` / `rust/src/boards.rs` is the only backend.
+- **Agent:** add the provider in `rust/src/providers/`, register it in `rust/src/providers/mod.rs`, set `[runtime] agent_provider`, rebuild/reinstall, and restart.
 
 ## Troubleshooting
 

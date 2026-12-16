@@ -1,31 +1,68 @@
 //! JSON shapes and handlers for the board API: the read routes plus the writes
-//! (`POST /api/kanban/cards`, `/comments`, `/move`, `/edit`, `/labels`,
-//! `/links`) and the raw-body attachment upload (`/attachments`).
+//! (`POST /api/kanban/cards`, `/comments`, `/move`, `/edit`, `/delete`,
+//! `/labels`, `/links`, `/audit`), maintenance routes (settings, prompts,
+//! boards, service, tasks) and the raw-body attachment upload (`/attachments`).
 //!
 //! Shapes and key order mirror `belphegor/web/server.py:503-623` and
 //! `providers/sqlite.py::board_snapshot` / `card_detail`.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{RawQuery, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::any;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::activity;
+use crate::attachment;
+use crate::boards;
+use crate::catalog;
 use crate::config::Config;
 use crate::db::{self, DbError};
+use crate::lifecycle;
+use crate::prompt_build;
+use crate::prompts;
+use crate::purge;
+use crate::runner::{self, InterruptError};
+use crate::settings;
+use crate::settings_write;
+use crate::tools;
+use crate::transcript_stream;
 use crate::ui_backend::{self, LogError};
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
+    /// Settings snapshot; `POST /api/settings` refreshes it after a write.
+    pub settings: Arc<RwLock<settings::Settings>>,
+    /// Env snapshot the settings routes resolve against; a successful write
+    /// merges into it (`runtime.ENV.update`) so the next GET sees the values.
+    pub env: Arc<Mutex<HashMap<String, String>>>,
+    /// `runtime.active_jobs()`: task id -> `run`/`plan`/`audit`. Shared with the
+    /// runner, which owns the dispatch loop.
+    pub active_jobs: Arc<Mutex<HashMap<String, String>>>,
+    /// Task dispatch, run journal, process registry and live transcript store.
+    pub runner: Arc<runner::Runner>,
     pub version: Arc<str>,
     pub build_id: Arc<str>,
     /// Console asset root served under `/static/` (`routes::static_dir`).
     pub static_dir: std::path::PathBuf,
+    /// In-process pricing/catalog cache shared by `/api/models` requests.
+    pub catalog: Arc<catalog::CatalogState>,
+}
+
+impl AppState {
+    /// The snapshot behind the two settings GET routes.
+    fn settings(&self) -> std::sync::RwLockReadGuard<'_, settings::Settings> {
+        self.settings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 #[derive(Serialize)]
@@ -39,6 +76,17 @@ pub struct Health {
     pub board: &'static str,
     pub agent: String,
     pub version: String,
+}
+
+/// `GET /api/settings/meta` body (`ui_backend/settings.py:75-83`), in Python's
+/// key order.
+#[derive(Serialize)]
+pub struct SettingsMeta<'a> {
+    pub env_path: &'a str,
+    pub config_path: &'a str,
+    pub values: &'a serde_json::Map<String, Value>,
+    pub secrets: &'a serde_json::Map<String, Value>,
+    pub restart_keys: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -109,6 +157,7 @@ pub struct SnapshotCard {
 pub struct BoardSnapshot {
     pub id: String,
     pub name: String,
+    pub mode: String,
     pub columns: Vec<Column>,
     pub labels: Vec<Label>,
     pub cards: Vec<SnapshotCard>,
@@ -164,19 +213,24 @@ pub struct DetailCard {
 }
 
 #[derive(Serialize)]
-pub struct SessionRun {
-    pub session_id: String,
-    pub kind: &'static str,
-    pub status: &'static str,
-    pub active: bool,
-}
-
-#[derive(Serialize)]
 pub struct CardDetail {
     pub card: DetailCard,
-    pub runs: Vec<SessionRun>,
-    /// Always `null` in Phase 1a: workspace/git inspection is not ported yet.
-    pub workspace: Option<()>,
+    pub runs: Vec<serde_json::Value>,
+    /// `kanban._workspace_for`: `null` when no board mode exists; otherwise
+    /// `{mode, path: null, ...}` when no task directory exists yet.
+    pub workspace: Option<crate::workspace_ops::WorkspaceView>,
+    #[serde(skip)]
+    pub board_name: String,
+}
+
+/// `{"ok": true, "card_id", "delivery", "comment_id"}` for an interrupt/stop
+/// (`server.py:1312-1320` merges the service's dict under `ok`).
+#[derive(Serialize)]
+pub struct InterruptResponse {
+    pub ok: bool,
+    pub card_id: String,
+    pub delivery: String,
+    pub comment_id: Option<String>,
 }
 
 /// The `{"ok": true, "card": <detail card>}` envelope for card creation
@@ -217,6 +271,22 @@ pub struct DeleteLabelResponse {
     pub deleted: String,
 }
 
+/// `{"ok": true, "card_id": <id>, "deleted": true}` for a card delete
+/// (`server.py:1169-1180`, `kanban.py:679`).
+#[derive(Serialize)]
+pub struct DeleteCardResponse {
+    pub ok: bool,
+    pub card_id: String,
+    pub deleted: bool,
+}
+
+/// `{"ok": true, "card_id": <id>}` for a manual session reset.
+#[derive(Serialize)]
+pub struct ResetSessionResponse {
+    pub ok: bool,
+    pub card_id: String,
+}
+
 /// The `{"ok": true, "result": <scalar>}` envelope for a write whose service
 /// result is not a dict (`server.py:1304-1311`).
 #[derive(Serialize)]
@@ -240,6 +310,30 @@ pub struct LinkResponse {
 pub struct UploadResponse {
     pub ok: bool,
     pub attachment: Attachment,
+}
+
+/// `{"ok": true, "unit": <payload>}` for a prompt override save
+/// (`server.py:856-860`).
+#[derive(Serialize)]
+pub struct PromptUnitResponse {
+    pub ok: bool,
+    pub unit: prompts::UnitPayload,
+}
+
+/// `{"ok": true, "path", "units", "cards"}` for a reset (`server.py:865-875`).
+#[derive(Serialize)]
+pub struct PromptResetResponse {
+    pub ok: bool,
+    pub path: String,
+    pub units: Vec<prompts::UnitPayload>,
+    pub cards: serde_json::Map<String, Value>,
+}
+
+/// `{"ok": true, "cards"}` for a per-card extra (`server.py:882-884`).
+#[derive(Serialize)]
+pub struct PromptCardResponse {
+    pub ok: bool,
+    pub cards: serde_json::Map<String, Value>,
 }
 
 /// Success/error JSON with Python's headers (`server.py:255-262`).
@@ -339,6 +433,13 @@ impl ApiError {
         }
     }
 
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            message: message.into(),
+        }
+    }
+
     pub fn not_found(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
@@ -375,20 +476,77 @@ impl IntoResponse for ApiError {
 }
 
 pub fn router(state: AppState) -> Router {
+    crate::status::init_start_time();
     Router::new()
-        .route("/health", get(health))
-        .route("/api/tasks", any(tasks))
-        .route("/api/logs", any(logs))
-        .route("/api/kanban/boards", get(boards))
-        .route("/api/kanban/board", get(board))
-        .route("/api/kanban/card", get(card))
+        .route("/health", crate::webhook::get_only(health))
+        .route(
+            "/api/status",
+            crate::webhook::get_only(crate::status::status_route),
+        )
+        .route("/api/tasks", crate::webhook::get_only(tasks))
+        .route("/api/logs", crate::webhook::get_only(logs))
+        .route("/api/settings", any(settings_payload))
+        .route(
+            "/api/settings/meta",
+            crate::webhook::get_only(settings_meta),
+        )
+        .route("/api/prompts", any(prompts_route))
+        .route("/api/prompts/reset", any(prompts_reset_route))
+        .route("/api/prompts/card", any(prompts_card_route))
+        .route("/api/boards", any(boards_route))
+        .route("/api/service", any(service_route))
+        .route("/api/tasks/delete", any(delete_tasks_route))
+        .route("/api/tools", crate::webhook::get_only(access_tools))
+        .route("/api/models", crate::webhook::get_only(models))
+        .route(
+            "/api/prompts/preview",
+            crate::webhook::get_only(prompts_preview),
+        )
+        .route("/api/kanban/boards", crate::webhook::get_only(boards))
+        .route("/api/kanban/board", crate::webhook::get_only(board))
+        .route("/api/kanban/card", crate::webhook::get_only(card))
         .route("/api/kanban/cards", any(create_card))
         .route("/api/kanban/edit", any(edit_card))
+        .route("/api/kanban/delete", any(delete_card))
         .route("/api/kanban/labels", any(labels))
+        .route("/api/kanban/audit", any(audit_card))
         .route("/api/kanban/comments", any(comments))
         .route("/api/kanban/move", any(move_card))
+        .route("/api/kanban/interrupt", any(interrupt))
+        .route("/api/kanban/stop", any(stop))
+        .route("/api/kanban/reset-session", any(reset_session))
+        .route("/mcp", any(crate::mcp::mcp_route))
+        .route(
+            "/api/kanban/activity",
+            crate::webhook::get_only(activity_route),
+        )
+        .route(
+            "/api/kanban/transcript",
+            crate::webhook::get_only(transcript_route),
+        )
+        .route(
+            "/api/kanban/transcript/stream",
+            crate::webhook::get_only(transcript_stream_route),
+        )
         .route("/api/kanban/links", any(links))
+        .route("/api/kanban/pr-sync", any(pr_sync_route))
         .route("/api/kanban/attachments", any(attachments))
+        .route(
+            "/api/kanban/attachment",
+            crate::webhook::get_only(attachment_get),
+        )
+        .route("/access", any(crate::signed_routes::access_route))
+        .route("/proceed", any(crate::signed_routes::proceed_route))
+        .route("/setup", any(crate::signed_routes::setup_route))
+        .route("/report", any(crate::report_routes::report_page_route))
+        .route(
+            "/api/kanban/report",
+            any(crate::report_routes::report_api_route),
+        )
+        .route(
+            "/api/kanban/access",
+            any(crate::signed_routes::access_api_route),
+        )
         .fallback(crate::routes::fallback)
         .with_state(state)
 }
@@ -403,6 +561,393 @@ async fn health(State(state): State<AppState>) -> JsonBody<Health> {
             version: state.version.to_string(),
         },
     )
+}
+
+// ---------------------------------------------------------------------------
+// Runner overlays and live transcript routes (Phase 3)
+// ---------------------------------------------------------------------------
+
+/// `liveness.active_kind(cid) or ("queued" if cid in jobs.queued_ids() else None)`
+/// (`kanban.py:468-470`).
+fn card_active(state: &AppState, card_id: &str) -> Option<String> {
+    state.runner.active_kind(card_id).or_else(|| {
+        state
+            .runner
+            .queued_ids()
+            .contains(card_id)
+            .then(|| "queued".to_string())
+    })
+}
+
+/// `_last_run_status` (`kanban.py:445-462`): newest journaled status, degraded to
+/// `None` when the journal has nothing to say.
+fn newest_run_status(state: &AppState, card_id: &str) -> Option<String> {
+    state
+        .runner
+        .journal()
+        .list_runs(card_id)
+        .first()
+        .and_then(|run| run.get("status"))
+        .and_then(Value::as_str)
+        .filter(|status| !status.is_empty())
+        .map(str::to_string)
+}
+
+/// `_runs_for` (`kanban.py:426-442`), in Python's key order.
+fn runs_for(state: &AppState, card_id: &str, session_id: Option<&str>) -> Vec<Value> {
+    let mut runs = Vec::new();
+    if let Some(kind) = state.runner.active_kind(card_id) {
+        runs.push(json!({
+            "id": card_id,
+            "kind": kind,
+            "status": "active",
+            "active": true,
+        }));
+    } else if state.runner.queued_ids().contains(card_id) {
+        runs.push(json!({
+            "id": card_id,
+            "kind": "queued",
+            "status": "queued",
+            "active": true,
+        }));
+    }
+    if let Some(session_id) = session_id.filter(|value| !value.is_empty()) {
+        runs.push(json!({
+            "session_id": session_id,
+            "kind": "session",
+            "status": "attached",
+            "active": false,
+        }));
+    }
+    runs
+}
+
+fn stamp_card(state: &AppState, card: &mut DetailCard) {
+    card.active = card_active(state, &card.core.id);
+    card.last_run_status = newest_run_status(state, &card.core.id);
+}
+
+fn stamp_detail(state: &AppState, detail: &mut CardDetail) {
+    stamp_card(state, &mut detail.card);
+    detail.runs = runs_for(
+        state,
+        &detail.card.core.id,
+        detail.card.core.session_id.as_deref(),
+    );
+    let labels: Vec<String> = detail
+        .card
+        .core
+        .labels
+        .iter()
+        .map(|label| label.title.clone())
+        .collect();
+    detail.workspace = crate::workspace_ops::workspace_for(
+        &state.config,
+        &detail.card.core.id,
+        &detail.card.core.title,
+        &detail.board_name,
+        &labels,
+    );
+}
+
+/// `POST /api/kanban/interrupt` (`server.py:1295-1320`): `kanban.interrupt`
+/// (`kanban.py:1074-1135`) steers a fresh turn, or stops with no text.
+pub(crate) async fn interrupt(State(state): State<AppState>, request: Request) -> Response {
+    interrupt_route(state, request, false).await
+}
+
+/// The legacy stop endpoint: the same service call, never steered.
+pub(crate) async fn stop(State(state): State<AppState>, request: Request) -> Response {
+    interrupt_route(state, request, true).await
+}
+
+async fn interrupt_route(state: AppState, request: Request, force_stop: bool) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_id = py_text(data.get("card_id"));
+    if card_id.is_empty() {
+        return ApiError::bad_request("card_id is required").into_response();
+    }
+    // The type gate runs before the stop route drops the text (`server.py:1301-1307`).
+    let text = match data.get("text") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.as_str()),
+        Some(_) => return ApiError::bad_request("text must be a string").into_response(),
+    };
+    let text = if force_stop { None } else { text };
+    match state.runner.interrupt(&card_id, text) {
+        Ok(result) => JsonBody(
+            StatusCode::OK,
+            InterruptResponse {
+                ok: true,
+                card_id: result.card_id,
+                delivery: result.delivery,
+                comment_id: result.comment_id,
+            },
+        )
+        .into_response(),
+        Err(err) => interrupt_error(&err).into_response(),
+    }
+}
+
+fn interrupt_error(err: &InterruptError) -> ApiError {
+    match err.status_code() {
+        400 => ApiError::bad_request(err.message()),
+        404 => ApiError::not_found(err.message()),
+        409 => ApiError::conflict(err.message()),
+        _ => ApiError::internal(err.message()),
+    }
+}
+
+/// The `card_id`/`node_id`/`after`/`limit`/`tail`/`updated_after` query snapshot
+/// shared by `/api/kanban/transcript` and its SSE variant (`server.py:297-330`,
+/// `661-717`).
+struct TranscriptQuery {
+    card_id: String,
+    node_id: String,
+    after: i64,
+    limit: i64,
+    tail: bool,
+    updated_after: Option<i64>,
+}
+
+fn transcript_query(raw: &str, default_limit: i64) -> Result<TranscriptQuery, ApiError> {
+    let card_id = query_value(raw, "card_id")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let node_id = query_value(raw, "node_id")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if card_id.is_empty() || node_id.is_empty() {
+        return Err(ApiError::bad_request("card_id and node_id are required"));
+    }
+    let after = match query_value(raw, "after") {
+        Some(raw) => py_int(&raw)
+            .ok_or_else(|| ApiError::bad_request("after must be an integer"))?
+            .max(0),
+        None => 0,
+    };
+    let limit = match query_value(raw, "limit") {
+        Some(raw) => {
+            py_int(&raw).ok_or_else(|| ApiError::bad_request("limit must be an integer"))?
+        }
+        None => default_limit,
+    };
+    let limit = limit.clamp(1, activity::MAX_LIMIT);
+    let tail = matches!(
+        query_value(raw, "tail")
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase()
+            .as_str(),
+        "1" | "true" | "yes" | "on"
+    );
+    let updated_after = match query_value(raw, "updated_after") {
+        None => None,
+        Some(raw) => {
+            let value = py_int(&raw).ok_or_else(|| {
+                ApiError::bad_request("updated_after must be a non-negative integer")
+            })?;
+            if value < 0 {
+                return Err(ApiError::bad_request(
+                    "updated_after must be a non-negative integer",
+                ));
+            }
+            Some(value)
+        }
+    };
+    Ok(TranscriptQuery {
+        card_id,
+        node_id,
+        after,
+        limit,
+        tail,
+        updated_after,
+    })
+}
+
+/// The card's session footer, resolved through the card detail like
+/// `kanban.card(...).get("session_id")` (`server.py:316-318`, `645-648`).
+async fn card_session(state: &AppState, card_id: &str) -> Result<Option<String>, ApiError> {
+    let attachments_dir = state.config.attachments_dir.clone();
+    let card_id = card_id.to_string();
+    let detail = with_db(state.config.db_path.clone(), move |conn| {
+        db::card(conn, &card_id, &attachments_dir)
+    })
+    .await?;
+    Ok(detail.card.core.session_id)
+}
+
+async fn transcript_page(state: &AppState, query: &TranscriptQuery) -> Result<Value, ApiError> {
+    let session_id = card_session(state, &query.card_id).await?;
+    let active = state.runner.active_kind(&query.card_id).is_some();
+    let config = state.config.clone();
+    let store = Arc::clone(state.runner.live());
+    let card_id = query.card_id.clone();
+    let node_id = query.node_id.clone();
+    let after = query.after;
+    let limit = query.limit;
+    let tail = query.tail;
+    let updated_after = query.updated_after;
+    tokio::task::spawn_blocking(move || {
+        activity::read_transcript(
+            &card_id,
+            &node_id,
+            &config.agent,
+            &config.state_root,
+            &config.logs_dir(),
+            active,
+            after,
+            limit,
+            Some(&card_id),
+            session_id.as_deref(),
+            tail,
+            updated_after,
+            Some(store.as_ref()),
+        )
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("transcript task failed: {err}")))
+}
+
+/// `GET /api/kanban/transcript` (`server.py:661-717`).
+async fn transcript_route(
+    State(state): State<AppState>,
+    method: Method,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let params = match transcript_query(query.as_deref().unwrap_or(""), 2000) {
+        Ok(params) => params,
+        Err(err) => return err.into_response(),
+    };
+    match transcript_page(&state, &params).await {
+        Ok(page) => JsonBody(StatusCode::OK, page).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// `GET /api/kanban/transcript/stream` (`server.py:297-337`): snapshot read,
+/// then SSE frames until `done` or the client disconnects.
+async fn transcript_stream_route(
+    State(state): State<AppState>,
+    method: Method,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let params = match transcript_query(query.as_deref().unwrap_or(""), 200) {
+        Ok(params) => params,
+        Err(err) => return err.into_response(),
+    };
+    let snapshot = match transcript_page(&state, &params).await {
+        Ok(snapshot) => snapshot,
+        Err(err) => return err.into_response(),
+    };
+    let body = sse_body(Arc::clone(state.runner.live()), &params.node_id, snapshot);
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/event-stream"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::CONNECTION, "close"),
+            (HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// One background thread drains the synchronous SSE iterator into a bounded
+/// tokio channel; dropping the response body closes the receiver, the next send
+/// fails and the thread unsubscribes (`server.py:328-337`).
+fn sse_body(
+    store: Arc<crate::live_transcript::LiveTranscriptStore>,
+    node_id: &str,
+    snapshot: Value,
+) -> Body {
+    let (sender, receiver) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+    let node_id = node_id.to_string();
+    std::thread::spawn(move || {
+        let mut stream = transcript_stream::transcript_stream_events(
+            Some(store),
+            &node_id,
+            &snapshot,
+            transcript_stream::SSE_PING_SECONDS,
+        );
+        while let Some(frame) = stream.next_frame() {
+            if sender.blocking_send(frame).is_err() {
+                break;
+            }
+        }
+    });
+    let frames = futures_util::stream::unfold(receiver, |mut receiver| async move {
+        receiver
+            .recv()
+            .await
+            .map(|frame| (Ok::<Vec<u8>, std::convert::Infallible>(frame), receiver))
+    });
+    Body::from_stream(frames)
+}
+
+/// `GET /api/kanban/activity` (`server.py:634-652`): the card's run history and
+/// agent tree, live transcript included.
+async fn activity_route(
+    State(state): State<AppState>,
+    method: Method,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let card_id = query_value(query.as_deref().unwrap_or(""), "card_id")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if card_id.is_empty() {
+        return ApiError::bad_request("card_id is required").into_response();
+    }
+    let session_id = match card_session(&state, &card_id).await {
+        Ok(session_id) => session_id,
+        Err(err) => return err.into_response(),
+    };
+    let active = state.runner.active_kind(&card_id).is_some();
+    let config = state.config.clone();
+    let store = Arc::clone(state.runner.live());
+    let run_card_id = card_id.clone();
+    let built = tokio::task::spawn_blocking(move || {
+        activity::build_activity(
+            &run_card_id,
+            session_id.as_deref(),
+            &config.agent,
+            &config.state_root,
+            &config.logs_dir(),
+            active,
+            Some(&run_card_id),
+            Some(store.as_ref()),
+        )
+    })
+    .await;
+    match built {
+        Ok(value) => JsonBody(StatusCode::OK, value).into_response(),
+        Err(err) => ApiError::internal(format!("activity task failed: {err}")).into_response(),
+    }
 }
 
 /// `GET /api/tasks` (`server.py:534-537`): `overview.tasks_overview(force)`
@@ -471,7 +1016,499 @@ async fn logs(
     }
 }
 
-async fn boards(State(state): State<AppState>) -> Result<JsonBody<BoardsResponse>, ApiError> {
+/// `GET` / `POST /api/settings` (`server.py:540-541`, `816-847`,
+/// `ui_backend/settings.py:35-41`): the editable keys, or a validated write that
+/// persists `config.toml`, merges the values into the env map and refreshes the
+/// snapshot. Only `restarting` echoes the request flag; the process never
+/// restarts here.
+async fn settings_payload(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() == Method::GET {
+        return JsonBody(StatusCode::OK, state.settings().editable.clone()).into_response();
+    }
+    if request.method() != Method::POST {
+        // Same bare 404 as `/api/tasks` (`server.py:455-466`).
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let bytes = match read_declared_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return err.into_response(),
+    };
+    let text = match decode_utf8(&bytes) {
+        Ok(text) => text,
+        Err(message) => return ApiError::bad_request(message).into_response(),
+    };
+    let data: Value = match serde_json::from_str(&text) {
+        Ok(data) => data,
+        Err(err) => {
+            return ApiError::bad_request(python_json_error(&err, &text)).into_response();
+        }
+    };
+    let raw_settings = match data
+        .as_object()
+        .and_then(|object| object.get("settings"))
+        .and_then(Value::as_object)
+    {
+        Some(settings) => settings,
+        None => {
+            return ApiError::bad_request("Expected JSON object with 'settings'").into_response();
+        }
+    };
+    let restart = data.get("restart").is_some_and(|value| !py_falsy(value));
+    let (config_path, env_path, env_snapshot) = {
+        let env = state
+            .env
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (
+            settings::config_path(&env),
+            settings::env_path(&env),
+            env.clone(),
+        )
+    };
+    let response = match settings_write::update_settings(
+        &config_path,
+        &env_path,
+        &env_snapshot,
+        raw_settings,
+        restart,
+    ) {
+        Ok(response) => response,
+        Err(message) => return ApiError::bad_request(message).into_response(),
+    };
+    {
+        let mut env = state
+            .env
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        settings::merge_updates_into_env(&mut env, &response.updated);
+        let mut snapshot = state
+            .settings
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        snapshot.refresh(&env);
+    }
+    JsonBody(StatusCode::OK, response).into_response()
+}
+
+/// `GET /api/tools` (`server.py:538-539`, `tools/__init__.py:116-157`): the
+/// declared access tools in config order with their `check` state.
+async fn access_tools(State(state): State<AppState>, method: Method) -> Response {
+    if method != Method::GET {
+        // Same bare 404 as `/api/tasks` (`server.py:455-466`).
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let tools = tools::list_tools(&state.config.config_file).await;
+    JsonBody(StatusCode::OK, tools).into_response()
+}
+
+/// `GET /api/models` (`server.py:546-558`): cached/refreshed pricing, the
+/// opencode model catalog, and catalog provenance.
+async fn models(
+    State(state): State<AppState>,
+    method: Method,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let raw = query.as_deref().unwrap_or("");
+    let q = query_value(raw, "q").unwrap_or_default();
+    let limit = query_value(raw, "limit")
+        .as_deref()
+        .and_then(py_int)
+        .map(|value| value.clamp(1, 2000) as usize)
+        .unwrap_or(2000);
+    let response = catalog::models_response(&state.catalog, &state.config, &q, limit).await;
+    JsonBody(StatusCode::OK, response).into_response()
+}
+
+/// `GET /api/prompts/preview?card_id=` (`server.py:568-576`,
+/// `belphegor/prompt_build.py::preview_prompts`): the exact prompt a new session
+/// would receive, or a synthetic example when no card id is given.
+async fn prompts_preview(
+    State(state): State<AppState>,
+    method: Method,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let raw = query.as_deref().unwrap_or("");
+    let card_id = query_value(raw, "card_id")
+        .map(|raw| db::py_strip(&raw).to_string())
+        .filter(|id| !id.is_empty());
+    match prompt_build::preview_prompts(&state.config, card_id.as_deref()) {
+        Ok(response) => JsonBody(StatusCode::OK, response).into_response(),
+        Err(message) => ApiError::bad_request(message).into_response(),
+    }
+}
+
+/// `GET /api/settings/meta` (`server.py:542-543`, `ui_backend/settings.py:75-83`):
+/// every non-secret value, the two secret status booleans, and the sorted restart
+/// keys.
+async fn settings_meta(State(state): State<AppState>, method: Method) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let settings = state.settings();
+    JsonBody(
+        StatusCode::OK,
+        SettingsMeta {
+            env_path: &settings.env_path,
+            config_path: &settings.config_path,
+            values: &settings.values,
+            secrets: &settings.secrets,
+            restart_keys: &settings.restart_keys,
+        },
+    )
+    .into_response()
+}
+
+/// `GET` / `POST /api/prompts` (`server.py:559-566`, `848-860`): the unit list,
+/// or one override save. GET answers the payload directly (no `ok` wrapper).
+async fn prompts_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() == Method::GET {
+        let path = state.config.prompts_file.clone();
+        return JsonBody(StatusCode::OK, prompts::list_prompts(&path)).into_response();
+    }
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let unit_id = py_text(data.get("id"));
+    if unit_id.is_empty() {
+        return ApiError::bad_request("id is required").into_response();
+    }
+    let Some(Value::String(text)) = data.get("text") else {
+        return ApiError::bad_request("text must be a string").into_response();
+    };
+    match prompts::save_override(&state.config.prompts_file, &unit_id, text) {
+        Ok(unit) => JsonBody(StatusCode::OK, PromptUnitResponse { ok: true, unit }).into_response(),
+        Err(message) => ApiError::bad_request(message).into_response(),
+    }
+}
+
+/// `POST /api/prompts/reset` (`server.py:861-877`): `all is true` clears every
+/// override, anything else resets the named unit and answers the full state.
+async fn prompts_reset_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let path = &state.config.prompts_file;
+    if data.get("all") == Some(&Value::Bool(true)) {
+        if let Err(message) = prompts::reset_all(path) {
+            return ApiError::bad_request(message).into_response();
+        }
+    } else {
+        let unit_id = py_text(data.get("id"));
+        if unit_id.is_empty() {
+            return ApiError::bad_request("id or all=true is required").into_response();
+        }
+        if let Err(message) = prompts::reset_override(path, &unit_id) {
+            return ApiError::bad_request(message).into_response();
+        }
+    }
+    JsonBody(
+        StatusCode::OK,
+        PromptResetResponse {
+            ok: true,
+            path: prompts::store_path_string(path),
+            units: prompts::list_units(path),
+            cards: prompts::list_cards(path),
+        },
+    )
+    .into_response()
+}
+
+/// `POST /api/prompts/card` (`server.py:878-885`): save or blank-delete one
+/// card's prompt extra and answer the card map.
+async fn prompts_card_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_id = py_text(data.get("card_id"));
+    if card_id.is_empty() {
+        return ApiError::bad_request("card_id is required").into_response();
+    }
+    let Some(Value::String(text)) = data.get("text") else {
+        return ApiError::bad_request("text must be a string").into_response();
+    };
+    let path = &state.config.prompts_file;
+    if let Err(message) = prompts::set_card_extra(path, &card_id, text) {
+        return ApiError::bad_request(message).into_response();
+    }
+    JsonBody(
+        StatusCode::OK,
+        PromptCardResponse {
+            ok: true,
+            cards: prompts::list_cards(path),
+        },
+    )
+    .into_response()
+}
+
+/// `GET /api/boards` (`server.py:530-533`): the board/repo dashboard; every
+/// other method falls through to the existing `POST /api/boards` handler
+/// (which answers a bare 404 for anything but POST).
+async fn boards_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() == Method::GET {
+        let config = state.config.clone();
+        return match tokio::task::spawn_blocking(move || crate::overview::boards_overview(&config))
+            .await
+        {
+            Ok(payload) => JsonBody(StatusCode::OK, payload).into_response(),
+            Err(err) => {
+                ApiError::internal(format!("boards overview failed: {err}")).into_response()
+            }
+        };
+    }
+    create_board_route(State(state), request).await
+}
+
+/// `POST /api/boards` (`server.py:903-917`): create a board, plus a git repo
+/// under the repos root for worktree mode. Python's raw `json.loads` here means
+/// an empty body is `{}` while malformed JSON answers the decoder text directly.
+async fn create_board_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let bytes = match read_declared_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return err.into_response(),
+    };
+    let text = match decode_utf8(&bytes) {
+        Ok(text) => text,
+        Err(message) => return ApiError::bad_request(message).into_response(),
+    };
+    let source = if text.is_empty() { "{}" } else { text.as_str() };
+    let data: Value = match serde_json::from_str(source) {
+        Ok(data) => data,
+        Err(err) => {
+            return ApiError::bad_request(python_json_error(&err, source)).into_response();
+        }
+    };
+    let config = state.config.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        boards::handle_create_board(
+            &data,
+            &config.repos_root,
+            &config.tasks_root,
+            &config.db_path,
+            &config.public_url,
+            &config.trigger_label,
+        )
+    })
+    .await;
+    match result {
+        Ok((status, body)) => json_value(status, body),
+        Err(err) => ApiError::internal(format!("create board failed: {err}")).into_response(),
+    }
+}
+
+/// `POST /api/service` (`server.py:918-926`): report the restart/stop message
+/// and request a graceful drain with the matching shutdown reason.
+async fn service_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let bytes = match read_declared_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return err.into_response(),
+    };
+    let text = match decode_utf8(&bytes) {
+        Ok(text) => text,
+        Err(message) => return ApiError::bad_request(message).into_response(),
+    };
+    let data: Value = match serde_json::from_str(&text) {
+        Ok(data) => data,
+        Err(err) => {
+            return ApiError::bad_request(python_json_error(&err, &text)).into_response();
+        }
+    };
+    let (status, body) = boards::handle_service_with_runtime(state.runner.runtime(), &data);
+    json_value(status, body)
+}
+
+/// `POST /api/kanban/pr-sync` (`server.py:1074-1122`): force a PR link sync
+/// for one card and return the persisted links plus non-secret sync metadata.
+async fn pr_sync_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_value = data
+        .get("card_id")
+        .filter(|value| !py_falsy(value))
+        .or_else(|| data.get("task_id").filter(|value| !py_falsy(value)));
+    let card_id = match crate::reports::validate_id(&py_str(card_value), "card_id") {
+        Ok(card_id) => card_id,
+        Err(message) => return ApiError::bad_request(message).into_response(),
+    };
+    let runtime = Arc::clone(state.runner.runtime());
+    let requested_id = card_id.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let task = match runtime.board.load_task(&card_id) {
+            Ok(task) => task,
+            Err(_) => {
+                return (404, json!({"error": "card not found"}));
+            }
+        };
+        let row = crate::preview_support::TaskRow {
+            id: task.id.clone(),
+            title: task.title.clone(),
+            description: task.description.clone(),
+            board_name: task.board_name.clone(),
+            labels: task
+                .labels
+                .iter()
+                .map(|label| label.title.clone())
+                .collect(),
+        };
+        let preview = crate::preview_support::preview_workspace(&runtime.config, &row);
+        let repo_ctx = preview
+            .repo_ctx
+            .as_ref()
+            .map(|ctx| pr_repo_ctx_from_preview(&preview.cwd, ctx));
+        let reports_dir = runtime.config.state_root.join("reports");
+        let links = crate::pr_links::sync_pr_links(
+            &card_id,
+            &reports_dir,
+            Some(&runtime.config.tasks_root),
+            repo_ctx.as_ref(),
+            Some(&preview.cwd),
+            true,
+            Some(&runtime.env),
+            None,
+            None,
+        );
+        let sync_state = crate::pr_links::load_pr_link_state(&reports_dir, &card_id);
+        let mut pr_sync = serde_json::Map::new();
+        pr_sync.insert(
+            "last_checked_at".to_string(),
+            sync_state
+                .last_checked_at
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+        );
+        pr_sync.insert(
+            "last_error".to_string(),
+            sync_state
+                .last_error
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+        );
+        let mut body = serde_json::Map::new();
+        body.insert("ok".to_string(), Value::Bool(true));
+        body.insert("card_id".to_string(), Value::String(requested_id));
+        body.insert("links".to_string(), Value::Array(links));
+        body.insert("pr_sync".to_string(), Value::Object(pr_sync));
+        (200, Value::Object(body))
+    })
+    .await;
+    match result {
+        Ok((status, body)) => json_value(status, body),
+        Err(_) => ApiError::internal("PR sync failed").into_response(),
+    }
+}
+
+fn pr_repo_ctx_from_preview(
+    cwd: &std::path::Path,
+    ctx: &crate::preview_support::RepoCtx,
+) -> crate::pr_links::PrRepoCtx {
+    let mut repos = Vec::new();
+    if ctx.multi_repo {
+        for repo in &ctx.repos {
+            repos.push(crate::pr_links::PrRepoEntry {
+                worktree: Some(cwd.join(&repo.name)),
+                repo_path: None,
+                branch: Some(repo.branch.clone()),
+            });
+        }
+    }
+    crate::pr_links::PrRepoCtx {
+        branch: Some(ctx.branch.clone()),
+        repo_path: None,
+        repos,
+    }
+}
+
+/// `POST /api/tasks/delete` (`server.py:927-975`): delete one task directory or
+/// all of them after the active-run checks, then answer the fresh overview.
+async fn delete_tasks_route(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let bytes = match read_declared_body(request).await {
+        Ok(bytes) => bytes,
+        Err(err) => return err.into_response(),
+    };
+    let text = match decode_utf8(&bytes) {
+        Ok(text) => text,
+        // `except Exception: Invalid JSON body` also covers an undecodable body.
+        Err(_) => return ApiError::bad_request("Invalid JSON body").into_response(),
+    };
+    let source = if text.is_empty() { "{}" } else { text.as_str() };
+    let data: Value = match serde_json::from_str(source) {
+        Ok(data) => data,
+        Err(_) => return ApiError::bad_request("Invalid JSON body").into_response(),
+    };
+    let active = state
+        .active_jobs
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let tasks_root = state.config.tasks_root.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        ui_backend::handle_delete_task_dirs(&data, &active, &tasks_root)
+    })
+    .await;
+    match result {
+        Ok((status, body)) => json_value(status, body),
+        Err(err) => ApiError::internal(format!("task delete failed: {err}")).into_response(),
+    }
+}
+
+/// Wrap an already-ordered `(status, body)` pair from the maintenance handlers.
+fn json_value(status: u16, body: Value) -> Response {
+    JsonBody(
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        body,
+    )
+    .into_response()
+}
+
+pub(crate) async fn boards(
+    State(state): State<AppState>,
+) -> Result<JsonBody<BoardsResponse>, ApiError> {
     let public_url = state.config.public_url.clone();
     let boards = with_db(state.config.db_path.clone(), move |conn| {
         db::boards(conn, &public_url)
@@ -480,7 +1517,7 @@ async fn boards(State(state): State<AppState>) -> Result<JsonBody<BoardsResponse
     Ok(JsonBody(StatusCode::OK, BoardsResponse { boards }))
 }
 
-async fn board(
+pub(crate) async fn board(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
 ) -> Result<JsonBody<BoardSnapshot>, ApiError> {
@@ -493,14 +1530,21 @@ async fn board(
     }
     let trigger_label = state.config.trigger_label.clone();
     let build_id = state.build_id.to_string();
-    let snapshot = with_db(state.config.db_path.clone(), move |conn| {
+    let mut snapshot = with_db(state.config.db_path.clone(), move |conn| {
         db::board(conn, &board_id, &trigger_label, &build_id)
     })
     .await?;
+    snapshot.mode = crate::preview_support::board_workspace_mode(&state.config, &snapshot.name)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "scratch".to_string());
+    for card in &mut snapshot.cards {
+        card.active = card_active(&state, &card.core.id);
+    }
     Ok(JsonBody(StatusCode::OK, snapshot))
 }
 
-async fn card(
+pub(crate) async fn card(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
 ) -> Result<JsonBody<CardDetail>, ApiError> {
@@ -512,10 +1556,11 @@ async fn card(
         return Err(ApiError::bad_request("card_id is required"));
     }
     let attachments_dir = state.config.attachments_dir.clone();
-    let detail = with_db(state.config.db_path.clone(), move |conn| {
+    let mut detail = with_db(state.config.db_path.clone(), move |conn| {
         db::card(conn, &card_id, &attachments_dir)
     })
     .await?;
+    stamp_detail(&state, &mut detail);
     Ok(JsonBody(StatusCode::OK, detail))
 }
 
@@ -526,7 +1571,7 @@ async fn card(
 /// Python also enqueues a run when the card carries the trigger label
 /// (`kanban.py:534-535`); the job queue stays in the Python runner (Phase 3), so
 /// this route only writes the card and its labels.
-async fn create_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn create_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -551,8 +1596,39 @@ async fn create_card(State(state): State<AppState>, request: Request) -> Respons
         Some(Value::Array(items)) => normalize_labels(items),
         Some(_) => return ApiError::bad_request("labels must be a list").into_response(),
     };
+    let blocker_ids = match data.get("blocker_ids") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut ids: Vec<String> = Vec::with_capacity(items.len());
+            for item in items {
+                let Value::String(raw) = item else {
+                    return ApiError::bad_request(
+                        "blocker_ids must be a list of non-empty strings",
+                    )
+                    .into_response();
+                };
+                let id = db::py_strip(raw);
+                if id.is_empty() {
+                    return ApiError::bad_request(
+                        "blocker_ids must be a list of non-empty strings",
+                    )
+                    .into_response();
+                }
+                if !ids.iter().any(|existing| existing.as_str() == id) {
+                    ids.push(id.to_string());
+                }
+            }
+            ids
+        }
+        Some(_) => {
+            return ApiError::bad_request("blocker_ids must be a list of non-empty strings")
+                .into_response();
+        }
+    };
     // `str(data.get("description") or "")` is not stripped (`server.py:1146`).
     let description = py_str(data.get("description"));
+    let trigger_label = state.config.trigger_label.clone();
+    let requested_trigger = labels.iter().any(|(title, _)| title == &trigger_label);
     let attachments_dir = state.config.attachments_dir.clone();
     let created = with_write_db(state.config.db_path.clone(), move |conn| {
         db::create_card(
@@ -562,13 +1638,26 @@ async fn create_card(State(state): State<AppState>, request: Request) -> Respons
             &title,
             &description,
             &labels,
+            &blocker_ids,
             &attachments_dir,
         )
-        .map_err(ApiError::from_db)
+        .map_err(link_error)
     })
     .await;
     match created {
-        Ok(card) => JsonBody(StatusCode::OK, CreateCardResponse { ok: true, card }).into_response(),
+        Ok(mut card) => {
+            let present_trigger = card
+                .core
+                .labels
+                .iter()
+                .any(|label| label.title == trigger_label);
+            let card_id = card.core.id.clone();
+            if requested_trigger || present_trigger {
+                state.runner.enqueue_once(&card_id, false);
+            }
+            stamp_card(&state, &mut card);
+            JsonBody(StatusCode::OK, CreateCardResponse { ok: true, card }).into_response()
+        }
         Err(err) => err.into_response(),
     }
 }
@@ -622,7 +1711,7 @@ fn normalize_labels(labels: &[Value]) -> Vec<(String, String)> {
 /// (`sqlite.py:1215-1226`). Python also enqueues a follow-up run for the card;
 /// the job queue stays in the Python runner (Phase 3), so this route only writes
 /// the comment row.
-async fn comments(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn comments(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         // Python only dispatches POSTs here; every other method keeps the bare
         // 404 of the fallback (`server.py:1310`, `routes::fallback`).
@@ -643,12 +1732,16 @@ async fn comments(State(state): State<AppState>, request: Request) -> Response {
     if card_id.is_empty() || text.is_empty() {
         return ApiError::bad_request("card_id and text are required").into_response();
     }
+    let run_id = card_id.clone();
     let written = with_write_db(state.config.db_path.clone(), move |conn| {
-        db::add_comment(conn, &card_id, &text).map_err(ApiError::from_db)
+        db::add_comment(conn, &run_id, &text).map_err(ApiError::from_db)
     })
     .await;
     match written {
-        Ok(()) => JsonBody(StatusCode::OK, OkResponse { ok: true }).into_response(),
+        Ok(()) => {
+            state.runner.enqueue_once(&card_id, true);
+            JsonBody(StatusCode::OK, OkResponse { ok: true }).into_response()
+        }
         Err(err) => err.into_response(),
     }
 }
@@ -659,7 +1752,7 @@ async fn comments(State(state): State<AppState>, request: Request) -> Response {
 /// Python also invalidates the snapshot cache and enqueues a run when the card
 /// lands in an action column; both live in the Python runner (Phase 3), so this
 /// route only writes the card row.
-async fn move_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn move_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -687,12 +1780,31 @@ async fn move_card(State(state): State<AppState>, request: Request) -> Response 
             None => return ApiError::bad_request(POSITION_ERROR).into_response(),
         },
     };
+    let lookup_id = card_id.clone();
     let moved = with_write_db(state.config.db_path.clone(), move |conn| {
-        db::move_card(conn, &card_id, &list_id, position).map_err(ApiError::from_db)
+        let moved =
+            db::move_card(conn, &lookup_id, &list_id, position).map_err(ApiError::from_db)?;
+        let list_name = if moved {
+            db::card_list_name(conn, &lookup_id).map_err(ApiError::from_db)?
+        } else {
+            None
+        };
+        Ok((moved, list_name))
     })
     .await;
     match moved {
-        Ok(result) => JsonBody(StatusCode::OK, MoveResponse { ok: true, result }).into_response(),
+        Ok((result, list_name)) => {
+            if result {
+                let target = list_name.unwrap_or_default().trim().to_lowercase();
+                if matches!(
+                    target.as_str(),
+                    "planning" | "doing" | "need action" | "to-do" | "todo"
+                ) {
+                    state.runner.enqueue_once(&card_id, false);
+                }
+            }
+            JsonBody(StatusCode::OK, MoveResponse { ok: true, result }).into_response()
+        }
         Err(err) => err.into_response(),
     }
 }
@@ -747,19 +1859,41 @@ async fn links(State(state): State<AppState>, request: Request) -> Response {
         return ApiError::bad_request("invalid request").into_response();
     }
     let attachments_dir = state.config.attachments_dir.clone();
+    let write_card_id = card_id.clone();
     let written = with_write_db(state.config.db_path.clone(), move |conn| {
-        db::link_card(conn, &card_id, &blocker_id, add, &attachments_dir).map_err(link_error)
+        db::link_card(conn, &write_card_id, &blocker_id, add, &attachments_dir).map_err(link_error)
     })
     .await;
     match written {
-        Ok(detail) => JsonBody(
-            StatusCode::OK,
-            LinkResponse {
-                ok: true,
-                card: detail.card,
-            },
-        )
-        .into_response(),
+        Ok(mut detail) => {
+            if add {
+                let parked = match state.runner.runtime().board.load_task(&card_id) {
+                    Ok(task) => lifecycle::park_blocked_in_queue(state.runner.runtime(), &task),
+                    Err(_) => false,
+                };
+                if parked {
+                    let attachments_dir = state.config.attachments_dir.clone();
+                    let lookup_id = card_id.clone();
+                    detail = match with_db(state.config.db_path.clone(), move |conn| {
+                        db::card(conn, &lookup_id, &attachments_dir)
+                    })
+                    .await
+                    {
+                        Ok(fresh) => fresh,
+                        Err(err) => return err.into_response(),
+                    };
+                }
+            }
+            stamp_card(&state, &mut detail.card);
+            JsonBody(
+                StatusCode::OK,
+                LinkResponse {
+                    ok: true,
+                    card: detail.card,
+                },
+            )
+            .into_response()
+        }
         Err(err) => err.into_response(),
     }
 }
@@ -896,6 +2030,178 @@ async fn attachments(State(state): State<AppState>, request: Request) -> Respons
     }
 }
 
+/// Types a browser renders inline without a sandbox (`server.py:48-62`).
+const NATIVE_INLINE_TYPES: [&str; 7] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+    "application/pdf",
+    "text/plain",
+];
+
+/// Active content (`server.py:60-62`): inline only under a sandbox CSP.
+const ACTIVE_CONTENT_TYPES: [&str; 3] = ["text/html", "application/xhtml+xml", "image/svg+xml"];
+
+/// `GET /api/kanban/attachment?id=` (`server.py:703-775`): one smart endpoint.
+///
+/// Without a flag: natively renderable types are inline, active content is
+/// inline under the sandbox CSP, text-ish types get a `<pre>` preview page and
+/// everything else a "no inline preview" page with a Download button. The
+/// legacy `inline=1` is accepted and ignored, and `download=1` forces the
+/// attachment download.
+///
+/// Python's route table lists only GET, so `do_HEAD` and friends answer the
+/// bare 404 (`server.py:453-466`). Python's POST instead falls through to the
+/// webhook catch-all, which is not ported, so this port answers the same bare
+/// 404 there (the same convention as every other route here).
+async fn attachment_get(
+    State(state): State<AppState>,
+    method: Method,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let query = query.unwrap_or_default();
+    let id =
+        query_value(&query, "id").map_or_else(String::new, |raw| db::py_strip(&raw).to_string());
+    if id.is_empty() {
+        return ApiError::bad_request("id is required").into_response();
+    }
+    let download = query_value(&query, "download").is_some_and(|raw| {
+        matches!(
+            db::py_strip(&raw).to_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
+    let cap = state.config.max_attachment_bytes;
+    let attachments_dir = state.config.attachments_dir.clone();
+    let lookup_id = id.clone();
+    let found = with_db(state.config.db_path.clone(), move |conn| {
+        db::attachment_bytes(conn, &lookup_id, cap, &attachments_dir)
+    })
+    .await;
+    let (data, content_type, filename) = match found {
+        Ok(Some(found)) => found,
+        // `if not result` (`server.py:739-740`): unknown id, wrong kind, no file.
+        Ok(None) => return ApiError::not_found("attachment not found").into_response(),
+        Err(err) => return err.into_response(),
+    };
+    let filename = if filename.is_empty() {
+        "attachment".to_string()
+    } else {
+        filename
+    };
+    let lowered = content_type.to_lowercase();
+    let base_type = lowered.split(';').next().unwrap_or("").trim();
+    if download {
+        return send_attachment(&data, &content_type, &filename, false, false);
+    }
+    if NATIVE_INLINE_TYPES.contains(&base_type) {
+        return send_attachment(&data, &content_type, &filename, true, false);
+    }
+    if ACTIVE_CONTENT_TYPES.contains(&base_type) {
+        return send_attachment(&data, &content_type, &filename, true, true);
+    }
+    let download_url = format!("/api/kanban/attachment?id={id}&download=1");
+    let (text, truncated) = if attachment::is_text_preview_type(base_type) {
+        let (text, truncated) = attachment::preview_text(&data);
+        (Some(text), truncated)
+    } else {
+        (None, false)
+    };
+    let mime = if content_type.is_empty() {
+        "application/octet-stream"
+    } else {
+        &content_type
+    };
+    let page = attachment::render_preview_page(
+        &filename,
+        mime,
+        data.len() as i64,
+        &download_url,
+        text.as_deref(),
+        truncated,
+    );
+    send_attachment_page(&page)
+}
+
+/// `_send_attachment` (`server.py:333-369`): the exact download contract.
+///
+/// Without `sandbox` an active stored type is downgraded to
+/// `application/octet-stream` (the forced-download path), and only a sandboxed
+/// or natively renderable response is ever `inline`.
+fn send_attachment(
+    data: &[u8],
+    content_type: &str,
+    filename: &str,
+    inline: bool,
+    sandbox: bool,
+) -> Response {
+    let stored = content_type.trim();
+    let safe_type = if stored.is_empty() {
+        "application/octet-stream"
+    } else {
+        stored
+    };
+    let lowered = safe_type.to_lowercase();
+    let base_type = lowered.split(';').next().unwrap_or("").trim();
+    let safe_type = if !sandbox && ACTIVE_CONTENT_TYPES.contains(&base_type) {
+        "application/octet-stream"
+    } else {
+        safe_type
+    };
+    let renderable = sandbox || NATIVE_INLINE_TYPES.contains(&base_type);
+    let disposition = if inline && renderable {
+        "inline"
+    } else {
+        "attachment"
+    };
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type_value(safe_type))
+        .header(header::CONTENT_LENGTH, data.len())
+        .header(
+            header::CONTENT_DISPOSITION,
+            header_value(&attachment::content_disposition(disposition, filename)),
+        )
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    if sandbox {
+        builder = builder.header(header::CONTENT_SECURITY_POLICY, attachment::SANDBOX_CSP);
+    }
+    builder
+        .body(Body::from(data.to_vec()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// `_send_attachment_page` (`server.py:371-380`): a generated preview page,
+/// non-cacheable and `nosniff`.
+fn send_attachment_page(page: &str) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::CONTENT_LENGTH, page.len())
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::from(page.to_string()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// A stored header value; an empty fallback keeps an unencodable byte from
+/// panicking (the stored MIME type and the disposition are ASCII by contract).
+fn header_value(value: &str) -> HeaderValue {
+    HeaderValue::from_str(value).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+/// `Content-Type` falls back to the generic type (`_send_attachment`'s
+/// `content_type or "application/octet-stream"`), never to an empty header.
+fn content_type_value(value: &str) -> HeaderValue {
+    HeaderValue::from_str(value)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"))
+}
+
 /// `POST /api/kanban/edit` (`server.py:1149-1168`): the field gates, then
 /// `kanban.edit_card` (`kanban.py:548-573`) -> the provider's `edit_card`
 /// (`sqlite.py:2279-2330`) and the detail re-read `kanban.card` takes
@@ -905,7 +2211,7 @@ async fn attachments(State(state): State<AppState>, request: Request) -> Respons
 /// the Python reader (Phase 3), so nothing is invalidated here. `runs` comes
 /// from the run journal in Python (`kanban.py:426-442`), which is not ported
 /// either, so only the session entry the card's own footer implies is returned.
-async fn edit_card(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn edit_card(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -978,7 +2284,8 @@ async fn edit_card(State(state): State<AppState>, request: Request) -> Response 
     })
     .await;
     match edited {
-        Ok(detail) => {
+        Ok(mut detail) => {
+            stamp_detail(&state, &mut detail);
             JsonBody(StatusCode::OK, EditCardResponse { ok: true, detail }).into_response()
         }
         Err(err) => err.into_response(),
@@ -993,7 +2300,7 @@ async fn edit_card(State(state): State<AppState>, request: Request) -> Response 
 /// answer the label row / the deleted id. Python also enqueues a run when `add`
 /// attaches the trigger label (`kanban.py:706-708`); the job queue stays in the
 /// Python runner (Phase 3), so this route only writes the rows.
-async fn labels(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn labels(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -1087,6 +2394,7 @@ async fn labels(State(state): State<AppState>, request: Request) -> Response {
         return ApiError::bad_request("action must be 'add' or 'remove'").into_response();
     }
     let attachments_dir = state.config.attachments_dir.clone();
+    let trigger_request = action == "add" && title == state.config.trigger_label;
     let written = if action == "add" {
         // `color is not None and not isinstance(color, str)` (`server.py:1211-1213`).
         let color = match data.get("color") {
@@ -1094,22 +2402,184 @@ async fn labels(State(state): State<AppState>, request: Request) -> Response {
             Some(Value::String(value)) => Some(value.clone()),
             Some(_) => return ApiError::bad_request("color must be a string").into_response(),
         };
+        let lookup_id = card_id.clone();
         with_write_db(state.config.db_path.clone(), move |conn| {
-            db::add_label(conn, &card_id, &title, color.as_deref(), &attachments_dir)
+            db::add_label(conn, &lookup_id, &title, color.as_deref(), &attachments_dir)
                 .map_err(ApiError::from_db)
         })
         .await
     } else {
+        let lookup_id = card_id.clone();
         with_write_db(state.config.db_path.clone(), move |conn| {
-            db::remove_label(conn, &card_id, &title, &attachments_dir).map_err(ApiError::from_db)
+            db::remove_label(conn, &lookup_id, &title, &attachments_dir).map_err(ApiError::from_db)
         })
         .await
     };
     match written {
-        Ok(detail) => {
+        Ok(mut detail) => {
+            stamp_detail(&state, &mut detail);
+            if trigger_request {
+                state.runner.enqueue_once(&card_id, false);
+            }
             JsonBody(StatusCode::OK, EditCardResponse { ok: true, detail }).into_response()
         }
         Err(err) => err.into_response(),
+    }
+}
+
+#[derive(Serialize)]
+pub struct AuditCardResponse {
+    pub ok: bool,
+    pub card_id: String,
+    pub queued: bool,
+}
+
+/// `POST /api/kanban/audit` (`server.py:1253-1258`): attach `audit-request` and
+/// enqueue an audit without moving the card (`kanban.request_audit`).
+pub(crate) async fn audit_card(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_id = py_text(data.get("card_id"));
+    if card_id.is_empty() {
+        return ApiError::bad_request("card_id is required").into_response();
+    }
+    match state.runner.request_audit(&card_id) {
+        Ok(result) => JsonBody(
+            StatusCode::OK,
+            AuditCardResponse {
+                ok: true,
+                card_id: result.card_id,
+                queued: result.queued,
+            },
+        )
+        .into_response(),
+        Err(err) => JsonBody(
+            StatusCode::from_u16(err.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            ErrorBody {
+                error: err.message(),
+            },
+        )
+        .into_response(),
+    }
+}
+
+/// `kanban.delete_card`'s busy gate (`kanban.py:651-681`): the runner reports an
+/// audit or a live/claimed/registered turn. The initial check runs before the
+/// drain, the re-check after it.
+fn delete_card_busy(state: &AppState, card_id: &str) -> Option<String> {
+    state.runner.delete_busy_reason(card_id)
+}
+
+/// `POST /api/kanban/delete` (`server.py:1169-1180`): `kanban.delete_card`
+/// (`kanban.py:651-681`) -> the provider's `delete_card`
+/// (`sqlite.py:1063-1090`) -> `kanban._purge_card_artifacts`.
+///
+/// The provider row goes first; the best-effort artifact purge (reports,
+/// receipt, prompt extra, journal, task dirs) runs only after a card was
+/// actually deleted. Session logs are never touched.
+pub(crate) async fn delete_card(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_id = py_text(data.get("card_id"));
+    if card_id.is_empty() {
+        return ApiError::bad_request("card_id is required").into_response();
+    }
+    if !valid_card_id(&card_id) {
+        return ApiError::bad_request("invalid card_id").into_response();
+    }
+    if let Some(message) = delete_card_busy(&state, &card_id) {
+        return JsonBody(StatusCode::CONFLICT, ErrorBody { error: message }).into_response();
+    }
+    state.runner.before_delete_drain(&card_id);
+    if let Some(message) = delete_card_busy(&state, &card_id) {
+        return JsonBody(StatusCode::CONFLICT, ErrorBody { error: message }).into_response();
+    }
+    let attachments_dir = state.config.attachments_dir.clone();
+    let lookup_id = card_id.clone();
+    let deleted = with_write_db(state.config.db_path.clone(), move |conn| {
+        db::delete_card(conn, &lookup_id, &attachments_dir).map_err(ApiError::from_db)
+    })
+    .await;
+    match deleted {
+        Ok(true) => {
+            let config = state.config.clone();
+            let purge_id = card_id.clone();
+            if let Err(err) = tokio::task::spawn_blocking(move || {
+                purge::purge_card_artifacts(&config, &purge_id);
+            })
+            .await
+            {
+                tracing::warn!(card = %card_id, %err, "card artifact purge failed");
+            }
+            state.runner.liveness().reset_cache();
+            JsonBody(
+                StatusCode::OK,
+                DeleteCardResponse {
+                    ok: true,
+                    card_id,
+                    deleted: true,
+                },
+            )
+            .into_response()
+        }
+        Ok(false) => ApiError::not_found(format!("card {card_id} not found")).into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// `POST /api/kanban/reset-session`: clear a card's stored session so the next
+/// turn starts fresh (recording a handoff and draining queued/steer state).
+pub(crate) async fn reset_session(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_id = py_text(data.get("card_id"));
+    if card_id.is_empty() {
+        return ApiError::bad_request("card_id is required").into_response();
+    }
+    match state.runner.reset_session(&card_id) {
+        Ok(card_id) => {
+            JsonBody(StatusCode::OK, ResetSessionResponse { ok: true, card_id }).into_response()
+        }
+        Err(err) => JsonBody(
+            StatusCode::from_u16(err.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            ErrorBody {
+                error: err.message(),
+            },
+        )
+        .into_response(),
     }
 }
 
@@ -1141,6 +2611,69 @@ fn py_position(value: &Value) -> Option<f64> {
 
 /// Body cap shared with `_read_json_body` (`server.py:410-426`).
 const JSON_BODY_LIMIT: usize = 1024 * 1024;
+
+/// `int(self.headers.get("Content-Length", 0) or 0)`: only the declared bytes
+/// are the body, and a missing or blank header reads none. A chunked or
+/// no-length POST therefore reads an empty body and never consumes the stream,
+/// exactly like Python's `rfile.read(length) if length else b""`.
+async fn read_declared_body(request: Request) -> Result<Vec<u8>, ApiError> {
+    let declared = match request.headers().get(header::CONTENT_LENGTH) {
+        None => 0_u64,
+        Some(raw) => {
+            let text = raw.to_str().unwrap_or("").trim();
+            if text.is_empty() {
+                0
+            } else {
+                text.parse::<u64>()
+                    .map_err(|_| ApiError::bad_request("Invalid Content-Length header"))?
+            }
+        }
+    };
+    if declared == 0 {
+        return Ok(Vec::new());
+    }
+    let limit = usize::try_from(declared).unwrap_or(usize::MAX);
+    axum::body::to_bytes(request.into_body(), limit)
+        .await
+        .map(|bytes| bytes.to_vec())
+        .map_err(|_| ApiError::bad_request("Invalid Content-Length header"))
+}
+
+/// `body.decode("utf-8")` with Python's `UnicodeDecodeError` text, because the
+/// routes that skip `_read_json_body` answer the decoder message directly.
+fn decode_utf8(bytes: &[u8]) -> Result<String, String> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Ok(text.to_string()),
+        // shortcut: names the error the way CPython's UTF-8 decoder does for the
+        // common invalid-lead / continuation / truncated cases only. Upgrade if
+        // a parity fixture sends a rarer malformed sequence.
+        Err(err) => {
+            let position = err.valid_up_to();
+            let message = match err.error_len() {
+                None => format!(
+                    "'utf-8' codec can't decode bytes in position {position}-{}: unexpected end of data",
+                    bytes.len().saturating_sub(1)
+                ),
+                Some(1) => {
+                    let byte = bytes[position];
+                    let reason = if matches!(byte, 0xc2..=0xf4) {
+                        "invalid continuation byte"
+                    } else {
+                        "invalid start byte"
+                    };
+                    format!(
+                        "'utf-8' codec can't decode byte 0x{byte:02x} in position {position}: {reason}"
+                    )
+                }
+                Some(len) => format!(
+                    "'utf-8' codec can't decode bytes in position {position}-{}: invalid continuation byte",
+                    position + len - 1
+                ),
+            };
+            Err(message)
+        }
+    }
+}
 
 /// `_read_json_body`: `Content-Length` checks, then UTF-8 JSON, with an empty
 /// body read as `{}`, and Python's error text from `python_json_error`.
@@ -1333,7 +2866,7 @@ fn py_repr(value: &Value) -> String {
 /// `_cross_origin_write` (`server.py:382-406`): reject a write whose `Origin`
 /// host:port differs from the request `Host`. A missing `Origin` (curl, agents)
 /// is allowed. An unparseable URL is treated as foreign.
-fn cross_origin_write(headers: &HeaderMap) -> bool {
+pub(crate) fn cross_origin_write(headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN) else {
         return false;
     };
@@ -1441,11 +2974,13 @@ where
     .map_err(|err| ApiError::internal(format!("database task failed: {err}")))?
 }
 
-/// First `key=value` pair, like `parse_qs(...)[0]`.
+/// First non-blank `key=value` pair, like `parse_qs(...)[0]` (which drops
+/// blank values by default).
 fn query_value(raw: &str, key: &str) -> Option<String> {
     raw.split('&').find_map(|pair| {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (percent_decode(name) == key).then(|| percent_decode(value))
+        let (name, value) = pair.split_once('=')?;
+        let value = percent_decode(value);
+        (percent_decode(name) == key && !value.is_empty()).then_some(value)
     })
 }
 
@@ -1546,6 +3081,17 @@ mod tests {
         );
         assert_eq!(query_value("x=1", "board_id"), None);
         assert_eq!(query_value("board_id=a+b", "board_id"), Some("a b".into()));
+        assert_eq!(
+            query_value("board_id=&board_id=b1", "board_id"),
+            Some("b1".to_string())
+        );
+        assert_eq!(query_value("board_id=&board_id=", "board_id"), None);
+        assert_eq!(query_value("board_id", "board_id"), None);
+        assert_eq!(query_value("q=&q=gemini", "q"), Some("gemini".to_string()));
+        assert_eq!(
+            query_value("limit=&limit=2", "limit"),
+            Some("2".to_string())
+        );
     }
 
     /// `_normalize_labels` (`kanban.py:491-505`): dicts, pairs and plain titles,

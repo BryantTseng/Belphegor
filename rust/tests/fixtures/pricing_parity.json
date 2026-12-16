@@ -1,0 +1,7 @@
+{"data":[
+  {"id":"OpenAI/GPT-5","pricing":{"prompt":"0.00000125","completion":"0.00001","input_cache_read":"0.000000125"}},
+  {"id":"openai/skip:batch","pricing":{"prompt":"0.5","completion":"0.5"}},
+  {"id":"negative/model","pricing":{"prompt":-1,"completion":0.2}},
+  {"id":"bad/float","pricing":{"prompt":"nope","completion":"0.2"}},
+  {"id":"bare-model","pricing":{"prompt":"0.000003","completion":"0.000015"}}
+]}

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type { ActivityNode, Run } from "./types";
 import { EmptyState } from "./components/Shared";
 import { buildGraphLayout, graphTopologySignature } from "./graphLayout";
-import type { GraphLayout, PositionedNode } from "./graphLayout";
+import type { GraphLayout, GraphPoint } from "./graphLayout";
 import {
   EXPANDED_PADDING,
   MAX_EXPANDED_SCALE,
@@ -12,7 +12,7 @@ import {
 import { useEscape } from "./hooks";
 import { ALL_RUNS } from "./runScope";
 import type { RunScope } from "./runScope";
-import { buildRunBadges, runBadgeAria, runBadgeForNode } from "./runLabel";
+import { buildRunBadges, nodeRoleLabel, runBadgeAria, runBadgeForNode } from "./runLabel";
 import type { RunBadge, RunBadgeIndex } from "./runLabel";
 import {
   elapsedMs,
@@ -62,7 +62,7 @@ const RUN_CHIP_GAP = 3;
 
 function nodeMeta(node: ActivityNode, now: number, withKind = true): string {
   const parts: string[] = [];
-  if (withKind) parts.push(node.kind?.trim() || "agent");
+  if (withKind) parts.push(nodeRoleLabel(node));
 
   const model = node.model?.trim();
   if (model) parts.push(model);
@@ -74,14 +74,14 @@ function nodeMeta(node: ActivityNode, now: number, withKind = true): string {
   return parts.join(" · ");
 }
 
-/** Parent bottom-center to child top-center, bowed through a shared midline. */
-function edgePath(from: PositionedNode, to: PositionedNode): string {
-  const x1 = from.x + from.width / 2;
-  const y1 = from.y + from.height;
-  const x2 = to.x + to.width / 2;
-  const y2 = to.y;
-  const midY = y1 + (y2 - y1) / 2;
-  return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+/** Orthogonal route from layout points (parent bottom to child top). */
+function edgePath(points: GraphPoint[]): string {
+  const [first, ...rest] = points;
+  if (!first) return "";
+  return [
+    `M ${first.x} ${first.y}`,
+    ...rest.map((point) => `L ${point.x} ${point.y}`),
+  ].join(" ");
 }
 
 /**
@@ -129,7 +129,7 @@ function GraphSvg(props: {
             <path
               key={edge.id}
               className={`kb-graph-edge${active ? " kb-graph-edge-active" : ""}`}
-              d={edgePath(edge.from, edge.to)}
+              d={edgePath(edge.points)}
               fill="none"
             />
           );
@@ -141,9 +141,10 @@ function GraphSvg(props: {
           const previewed = previewId === positioned.node.id;
           const tone = toneOf(activity);
           const name = activity.name?.trim() || activity.id;
-          const kind = activity.kind?.trim() || "agent";
+          const kind = nodeRoleLabel(activity);
           const state = activity.state?.trim() || "unknown";
           const model = activity.model?.trim();
+          const skills = (activity.skills_used ?? []).map((skill) => skill.trim()).filter(Boolean);
           const title = truncate(name, 18);
           const badge = showRuns ? runBadgeForNode(badges, activity) : null;
           // The chip takes the front of the line; keep the whole label clipped
@@ -163,6 +164,7 @@ function GraphSvg(props: {
             fmtElapsed(elapsedMs(activity.started_at, activity.ended_at, now)),
             `${fmtTokens(totalTokens(activity))} tokens`,
             activity.cost_usd != null ? fmtCost(activity.cost_usd) : "",
+            skills.length > 0 ? `Skills: ${skills.join(", ")}` : "",
           ]
             .filter(Boolean)
             .join(" · ");
@@ -171,6 +173,7 @@ function GraphSvg(props: {
             ariaParts.push(runBadgeAria(badge));
           }
           if (model) ariaParts.push(model);
+          if (skills.length > 0) ariaParts.push(`skills: ${skills.join(", ")}`);
           const ariaLabel = ariaParts.join(", ");
           const classes = [
             "kb-graph-node",

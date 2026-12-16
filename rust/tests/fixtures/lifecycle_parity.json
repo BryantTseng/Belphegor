@@ -1,0 +1,100 @@
+{
+  "branch_placeholders": {
+    "019383000001": "wip-c401006b",
+    "555": "wip-cfa1150f",
+    "card-1": "wip-95711ca2"
+  },
+  "intake_reply_cases": [
+    {
+      "labels": [
+        "ai",
+        "repo:clerk"
+      ],
+      "pending": [
+        "`clerk`"
+      ],
+      "remaining": []
+    },
+    {
+      "labels": [
+        "ai",
+        "repo:beta"
+      ],
+      "pending": [
+        "direct beta worktree"
+      ],
+      "remaining": [
+        "direct beta worktree"
+      ]
+    },
+    {
+      "labels": [
+        "ai"
+      ],
+      "pending": [
+        "please implement"
+      ],
+      "remaining": [
+        "please implement"
+      ]
+    }
+  ],
+  "needs_intake_cases": [
+    {
+      "board": "clerk",
+      "labels": [
+        "ai"
+      ],
+      "needs_intake": false
+    },
+    {
+      "board": "suite",
+      "labels": [
+        "ai"
+      ],
+      "needs_intake": false
+    },
+    {
+      "board": "",
+      "labels": [
+        "ai"
+      ],
+      "needs_intake": true
+    },
+    {
+      "board": "General",
+      "labels": [
+        "ai"
+      ],
+      "needs_intake": false
+    },
+    {
+      "board": "",
+      "labels": [
+        "repo:clerk"
+      ],
+      "needs_intake": false
+    },
+    {
+      "board": "",
+      "labels": [
+        "ai",
+        "session:ses_abc"
+      ],
+      "needs_intake": false
+    }
+  ],
+  "service_actions": {
+    "bogus": "Unsupported service action: 'bogus'",
+    "restart": {
+      "message": "Restarting Belphegor after active runs finish...",
+      "reason": "reload",
+      "shutdown": true
+    },
+    "stop": {
+      "message": "Stopping Belphegor after active runs finish...",
+      "reason": "stop",
+      "shutdown": true
+    }
+  }
+}

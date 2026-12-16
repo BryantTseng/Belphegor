@@ -1,0 +1,159 @@
+{
+  "cases": [
+    {
+      "name": "permission_denied",
+      "parse": "permission",
+      "headers": {
+        "X-Signature": "bad"
+      },
+      "body": "{\"event\":\"ignored\"}",
+      "shutting_down": false,
+      "status": 401,
+      "enqueued": []
+    },
+    {
+      "name": "permission_denied_while_shutting_down",
+      "parse": "permission",
+      "headers": {
+        "X-Signature": "bad"
+      },
+      "body": "{}",
+      "shutting_down": true,
+      "status": 401,
+      "enqueued": []
+    },
+    {
+      "name": "parse_failure",
+      "parse": "error",
+      "headers": {
+        "X-Signature": "bad"
+      },
+      "body": "not-json",
+      "shutting_down": false,
+      "status": 400,
+      "enqueued": []
+    },
+    {
+      "name": "parse_failure_while_shutting_down",
+      "parse": "error",
+      "headers": {
+        "X-Signature": "bad"
+      },
+      "body": "not-json",
+      "shutting_down": true,
+      "status": 400,
+      "enqueued": []
+    },
+    {
+      "name": "shutting_down",
+      "parse": "none",
+      "headers": {
+        "X-Signature": "ok"
+      },
+      "body": "{}",
+      "shutting_down": true,
+      "status": 503,
+      "enqueued": []
+    },
+    {
+      "name": "empty_event",
+      "parse": "none",
+      "headers": {
+        "X-Signature": "ok"
+      },
+      "body": "{}",
+      "shutting_down": false,
+      "status": 200,
+      "enqueued": []
+    },
+    {
+      "name": "human_comment",
+      "parse": "event",
+      "event_type": "task.comment.created",
+      "task_id": "card-human",
+      "comment": {
+        "id": "comment-1",
+        "author_kind": "human"
+      },
+      "doer_username": "alice",
+      "headers": {
+        "X-Signature": "ok"
+      },
+      "body": "{\"event\":\"task.comment.created\",\"task\":\"card-human\"}",
+      "shutting_down": false,
+      "status": 200,
+      "enqueued": [
+        "card-human"
+      ]
+    },
+    {
+      "name": "bot_comment",
+      "parse": "event",
+      "event_type": "task.comment.created",
+      "task_id": "card-bot",
+      "comment": {
+        "id": "comment-2",
+        "author_kind": "bot"
+      },
+      "doer_username": "belphegor",
+      "headers": {
+        "X-Signature": "ok"
+      },
+      "body": "{\"event\":\"task.comment.created\",\"task\":\"card-bot\"}",
+      "shutting_down": false,
+      "status": 200,
+      "enqueued": []
+    },
+    {
+      "name": "comment_without_comment",
+      "parse": "event",
+      "event_type": "task.comment.created",
+      "task_id": "card-nocomment",
+      "comment": null,
+      "doer_username": "alice",
+      "headers": {
+        "X-Signature": "ok"
+      },
+      "body": "{\"event\":\"task.comment.created\"}",
+      "shutting_down": false,
+      "status": 200,
+      "enqueued": [
+        "card-nocomment"
+      ]
+    },
+    {
+      "name": "task_updated",
+      "parse": "event",
+      "event_type": "task.updated",
+      "task_id": "card-updated",
+      "comment": null,
+      "doer_username": "alice",
+      "headers": {
+        "X-Signature": "ok"
+      },
+      "body": "{\"event\":\"task.updated\"}",
+      "shutting_down": false,
+      "status": 200,
+      "enqueued": [
+        "card-updated"
+      ]
+    },
+    {
+      "name": "task_created",
+      "parse": "event",
+      "event_type": "task.created",
+      "task_id": "card-created",
+      "comment": null,
+      "doer_username": "alice",
+      "headers": {
+        "X-Signature": "ok"
+      },
+      "body": "{\"event\":\"task.created\"}",
+      "shutting_down": false,
+      "status": 200,
+      "enqueued": [
+        "card-created"
+      ]
+    }
+  ]
+}

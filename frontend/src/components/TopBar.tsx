@@ -5,6 +5,7 @@ import { SelectMenu } from "./SelectMenu";
 
 interface Props {
   boardName?: string;
+  boardMode?: string | null;
   live: boolean;
   viewMode: BoardViewMode;
   onViewModeChange: (mode: BoardViewMode) => void;
@@ -129,6 +130,7 @@ function IconMenu() {
 
 export function TopBar({
   boardName,
+  boardMode,
   live,
   viewMode,
   onViewModeChange,
@@ -169,6 +171,12 @@ export function TopBar({
               <h2 className="kb-topbar-name" title={boardName ?? "Board"}>
                 {boardName ?? "Loading board…"}
               </h2>
+              {boardMode ? (
+                <span className="kb-chip kb-chip-mode" title={`Board workspace mode: ${boardMode}`}>
+                  <span className="kb-chip-key">Mode</span>
+                  <span className="kb-chip-value">{boardMode}</span>
+                </span>
+              ) : null}
               {live ? (
                 <span className="kb-live-pill" title="Board has active runs, audits, or plans">
                   <Spinner label="Board has active runs, audits, or plans" />

@@ -4,8 +4,11 @@
 //! `providers/sqlite.py:228-347` (boards, lists, cards, labels, card_labels,
 //! comments, checklists, checklist_items, attachments, card_links, board_meta).
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -16,6 +19,7 @@ use tower::ServiceExt;
 
 use belphegord::api::{AppState, router};
 use belphegord::config::{Config, VERSION};
+use belphegord::settings::Settings;
 
 const SCHEMA: &str = r#"
 CREATE TABLE boards (
@@ -190,26 +194,145 @@ fn app_with_cap(db: &Path, static_dir: &Path, max_attachment_bytes: i64) -> Rout
 
 /// The config a seeded board gets: no task or state tree unless a test sets one.
 fn base_config(db: &Path) -> Config {
+    let state_root = db.parent().unwrap().join("state");
     Config {
         bind: "127.0.0.1".to_string(),
         port: 8788,
         db_path: db.to_path_buf(),
         attachments_dir: attachments_root(db),
         tasks_root: db.parent().unwrap().join("tasks"),
-        state_root: db.parent().unwrap().join("state"),
+        prompts_file: state_root.join("prompt-overrides.json"),
+        state_root,
+        repos_root: db.parent().unwrap().join("repos"),
         public_url: String::new(),
         trigger_label: "ai".to_string(),
         agent: "opencode".to_string(),
         max_attachment_bytes: 100 * 1024 * 1024,
+        config_file: db.parent().unwrap().join("config.toml"),
+        env_file: db.parent().unwrap().join("env"),
+        pricing_url: "off".to_string(),
+        pricing_cache_ttl: 21_600,
+        catalog_timeout: 10.0,
+        opencode_bin: None,
+        path_env: String::new(),
+        ssl_cert_file: None,
+        run_timeout: 3600,
+        context_rotate_tokens: 150000,
+        max_concurrent: 2,
+        extra_repos: Vec::new(),
+        share_cargo_target: true,
     }
 }
 
 fn app_with_config(config: Config, static_dir: &Path) -> Router {
+    // Isolated settings snapshot: the config path lives beside the board and is
+    // never created, so no test reads the host's config.toml.
+    let dir = config.db_path.parent().unwrap().to_path_buf();
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.display().to_string()),
+        (
+            "BELPHEGOR_CONFIG_FILE".to_string(),
+            dir.join("config.toml").display().to_string(),
+        ),
+    ]);
+    let settings = Settings::load(&env);
+    let active_jobs = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
     router(AppState {
         config: Arc::new(config),
+        settings: Arc::new(std::sync::RwLock::new(settings)),
+        env: Arc::new(std::sync::Mutex::new(env)),
+        active_jobs,
+        runner,
         version: Arc::from(VERSION.trim()),
         build_id: Arc::from("testbuild"),
         static_dir: static_dir.to_path_buf(),
+        catalog: Arc::new(belphegord::catalog::CatalogState::new()),
+    })
+}
+
+/// A router whose settings snapshot comes from `config_file` + `env`.
+fn settings_app_for(config_file: &Path, env: HashMap<String, String>) -> Router {
+    app_with_env_active(config_file, env, HashMap::new())
+}
+
+/// A router built from an explicit config path + env snapshot, with a seeded
+/// `runtime.active_jobs()` map so the delete refusals can be exercised.
+fn app_with_env_active(
+    config_file: &Path,
+    mut env: HashMap<String, String>,
+    active: HashMap<String, String>,
+) -> Router {
+    env.entry("BELPHEGOR_CONFIG_FILE".to_string())
+        .or_insert_with(|| config_file.display().to_string());
+    let config = Config::resolve(&env, config_file);
+    let active_jobs = Arc::new(std::sync::Mutex::new(active));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
+    router(AppState {
+        config: Arc::new(config),
+        settings: Arc::new(std::sync::RwLock::new(Settings::load(&env))),
+        env: Arc::new(std::sync::Mutex::new(env)),
+        active_jobs,
+        runner,
+        version: Arc::from(VERSION.trim()),
+        build_id: Arc::from("testbuild"),
+        static_dir: belphegord::routes::static_dir(),
+        catalog: Arc::new(belphegord::catalog::CatalogState::new()),
+    })
+}
+
+/// An isolated env for `/api/tools` and `/api/models`: temp config, state,
+/// HOME and PATH with an empty bin dir, and pricing refresh disabled.
+fn models_env(dir: &Path, pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    let state = dir.join("state");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let mut env = HashMap::from([
+        ("HOME".to_string(), dir.display().to_string()),
+        (
+            "BELPHEGOR_CONFIG_FILE".to_string(),
+            dir.join("config.toml").display().to_string(),
+        ),
+        (
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            state.display().to_string(),
+        ),
+        ("BELPHEGOR_PRICING_URL".to_string(), "off".to_string()),
+        (
+            "BELPHEGOR_PRICING_CACHE_TTL".to_string(),
+            "1000000000000".to_string(),
+        ),
+        (
+            "BELPHEGOR_MODEL_CATALOG_TIMEOUT".to_string(),
+            "5".to_string(),
+        ),
+        ("PATH".to_string(), bin.display().to_string()),
+    ]);
+    for (key, value) in pairs {
+        env.insert((*key).to_string(), (*value).to_string());
+    }
+    env
+}
+
+/// A router for `/api/tools` and `/api/models` over a temp config/env only.
+fn models_app_for(config_file: &Path, env: HashMap<String, String>) -> Router {
+    let config = Config::resolve(&env, config_file);
+    let active_jobs = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
+    router(AppState {
+        config: Arc::new(config),
+        settings: Arc::new(std::sync::RwLock::new(Settings::load(&env))),
+        env: Arc::new(std::sync::Mutex::new(env)),
+        active_jobs,
+        runner,
+        version: Arc::from(VERSION.trim()),
+        build_id: Arc::from("testbuild"),
+        static_dir: belphegord::routes::static_dir(),
+        catalog: Arc::new(belphegord::catalog::CatalogState::new()),
     })
 }
 
@@ -344,6 +467,228 @@ async fn health_reports_the_python_key_set() {
     assert_eq!(keys, ["agent", "board", "ok", "version"]);
 }
 
+fn status_app(dir: &Path) -> (Router, std::path::PathBuf, std::path::PathBuf) {
+    let config_file = dir.join("config.toml");
+    let env_file = dir.join("custom.env");
+    let state_root = dir.join("state");
+    let repos_root = dir.join("repos");
+    let extra_repo = dir.join("elsewhere/beta");
+    for path in [
+        state_root.clone(),
+        repos_root.join("alpha/.git"),
+        repos_root.join("charlie/.git"),
+        repos_root.join("zeta/.git"),
+        repos_root.join(".hidden/.git"),
+        repos_root.join("plain"),
+        extra_repo.clone(),
+    ] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::write(
+        &config_file,
+        "[runtime]\nmax_concurrent = 4\nrun_timeout = 90\n\
+         [board]\ntrigger_label = \"triage\"\n\
+         [pricing]\ncache_ttl = 1000000000\nurl = \"off\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        state_root.join("openrouter-pricing-cache.json"),
+        r#"{"fetched_at": 1700000000, "models": {
+            "google/gemini-2.5-flash": [0.3e-6, 2.5e-6, 0.075e-6, 0.0],
+            "gemini-2.5-flash": [0.3e-6, 2.5e-6, 0.075e-6, 0.0],
+            "anthropic/claude-haiku-5.5": [0.1e-6, 0.5e-6, 0.0, 0.0],
+            "bare-unique": [1e-6, 2e-6, 3e-6, 0.0]
+        }}"#,
+    )
+    .unwrap();
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.display().to_string()),
+        (
+            "BELPHEGOR_CONFIG_FILE".to_string(),
+            config_file.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_ENV_FILE".to_string(),
+            env_file.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            state_root.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_REPOS_ROOT".to_string(),
+            repos_root.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_REPOS".to_string(),
+            format!("beta={}", extra_repo.display()),
+        ),
+        (
+            "BELPHEGOR_OPENCODE_MODEL".to_string(),
+            "openrouter/google/gemini-2.5-flash, openrouter/missing".to_string(),
+        ),
+        (
+            "BELPHEGOR_REVIEWER_MODEL".to_string(),
+            "openrouter/anthropic/claude-haiku-5.5".to_string(),
+        ),
+    ]);
+    let active = HashMap::from([
+        ("b".to_string(), "run".to_string()),
+        ("a".to_string(), "audit".to_string()),
+    ]);
+    let app = app_with_env_active(&config_file, env, active);
+    (app, config_file, env_file)
+}
+
+static SHUTDOWN_STATUS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct ShutdownFlagReset;
+
+impl Drop for ShutdownFlagReset {
+    fn drop(&mut self) {
+        belphegord::status::set_shutting_down(false);
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn status_route_matches_python_contract() {
+    let _guard = SHUTDOWN_STATUS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let (app, config_file, env_file) = status_app(dir.path());
+    let (status, headers, bytes) = send(&app, Method::GET, "/api/status").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        keys_in_order(&body),
+        [
+            "ok",
+            "board",
+            "agent",
+            "version",
+            "trigger_label",
+            "max_concurrent",
+            "run_timeout",
+            "shutting_down",
+            "uptime_sec",
+            "active_jobs",
+            "repos",
+            "board_url",
+            "config_path",
+            "env_path",
+            "pricing"
+        ]
+    );
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["board"], "builtin");
+    assert_eq!(body["agent"], "opencode");
+    assert_eq!(body["version"], VERSION.trim());
+    assert_eq!(body["trigger_label"], "triage");
+    assert_eq!(body["max_concurrent"], 4);
+    assert_eq!(body["run_timeout"], 90);
+    assert_eq!(body["shutting_down"], false);
+    assert!(body["uptime_sec"].as_i64().unwrap() >= 0);
+    assert_eq!(keys_in_order(&body["active_jobs"]), ["a", "b"]);
+    assert_eq!(
+        body["active_jobs"],
+        serde_json::json!({"a": "audit", "b": "run"})
+    );
+    assert_eq!(
+        body["repos"],
+        serde_json::json!(["alpha", "beta", "charlie", "zeta"])
+    );
+    assert_eq!(body["board_url"], "/kanban");
+    assert_eq!(body["config_path"], config_file.display().to_string());
+    assert_eq!(body["env_path"], env_file.display().to_string());
+
+    let pricing = &body["pricing"];
+    assert_eq!(
+        keys_in_order(pricing),
+        [
+            "cached_models_count",
+            "cache_age_sec",
+            "cache_fetched_at",
+            "cache_stale",
+            "configured"
+        ]
+    );
+    assert_eq!(pricing["cached_models_count"], 3);
+    assert!(pricing["cache_age_sec"].as_i64().unwrap() >= 0);
+    assert_eq!(pricing["cache_fetched_at"], 1_700_000_000);
+    assert_eq!(pricing["cache_stale"], false);
+    let configured = &pricing["configured"];
+    assert_eq!(
+        keys_in_order(configured),
+        [
+            "BELPHEGOR_OPENCODE_MODEL",
+            "BELPHEGOR_WORKER_MODEL",
+            "BELPHEGOR_REVIEWER_MODEL",
+            "BELPHEGOR_ORCHESTRATOR_MODEL",
+            "BELPHEGOR_AUDITOR_MODEL",
+            "BELPHEGOR_CLAUDE_MODEL"
+        ]
+    );
+    let opencode = configured["BELPHEGOR_OPENCODE_MODEL"].as_array().unwrap();
+    assert_eq!(
+        opencode,
+        &[
+            serde_json::json!({
+                "model": "openrouter/google/gemini-2.5-flash",
+                "input_per_m": 0.3,
+                "output_per_m": 2.5,
+                "cache_read_per_m": 0.075
+            }),
+            serde_json::json!({
+                "model": "openrouter/missing",
+                "input_per_m": null,
+                "output_per_m": null,
+                "cache_read_per_m": null
+            })
+        ]
+    );
+    assert_eq!(
+        keys_in_order(&opencode[0]),
+        ["model", "input_per_m", "output_per_m", "cache_read_per_m"]
+    );
+    assert_eq!(
+        configured["BELPHEGOR_REVIEWER_MODEL"],
+        serde_json::json!([{
+            "model": "openrouter/anthropic/claude-haiku-5.5",
+            "input_per_m": 0.1,
+            "output_per_m": 0.5,
+            "cache_read_per_m": 0.0
+        }])
+    );
+    assert_eq!(configured["BELPHEGOR_WORKER_MODEL"], serde_json::json!([]));
+    assert_eq!(configured["BELPHEGOR_CLAUDE_MODEL"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn status_route_is_get_only_webhook_for_post() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _, _) = status_app(dir.path());
+    for method in [
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::HEAD,
+        Method::OPTIONS,
+    ] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/status").await;
+        assert_bare_404(status, &headers, &body, &format!("{method} /api/status"));
+    }
+    let (status, headers, body) = send(&app, Method::POST, "/api/status").await;
+    assert_eq!(status, StatusCode::OK, "POST /api/status");
+    assert!(body.is_empty(), "POST /api/status body");
+    assert!(
+        headers.get(header::CONTENT_TYPE).is_none(),
+        "POST /api/status"
+    );
+}
+
 #[tokio::test]
 async fn boards_listing_matches_the_provider_shape() {
     let dir = tempfile::tempdir().unwrap();
@@ -380,6 +725,7 @@ async fn board_snapshot_returns_lists_cards_and_labels() {
         [
             "id",
             "name",
+            "mode",
             "columns",
             "labels",
             "cards",
@@ -389,6 +735,7 @@ async fn board_snapshot_returns_lists_cards_and_labels() {
     );
     assert_eq!(body["id"], "b1");
     assert_eq!(body["name"], "General");
+    assert_eq!(body["mode"], "scratch");
     assert_eq!(body["trigger_label"], "ai");
     assert_eq!(body["build_id"], "testbuild");
 
@@ -545,7 +892,8 @@ async fn card_detail_matches_the_provider_shape() {
     assert_eq!(body["runs"][0]["session_id"], "ses_abc");
     assert_eq!(body["runs"][0]["kind"], "session");
     assert_eq!(body["runs"][0]["status"], "attached");
-    assert_eq!(body["workspace"], Value::Null);
+    assert_eq!(body["workspace"]["mode"], "scratch");
+    assert_eq!(body["workspace"]["path"], Value::Null);
 }
 
 #[tokio::test]
@@ -1266,7 +1614,7 @@ async fn create_card_post_writes_the_row_labels_and_returns_the_detail_card() {
     let app = app_for(&db);
 
     let payload = r#"{"board_id":"b1","list_id":"l1","title":"  New card  ",
-        "description":"Hello **x**","labels":["ai","bug"]}"#;
+        "description":"Hello **x**","labels":["bug"]}"#;
     let (status, headers, body) = post_json(&app, "/api/kanban/cards", payload, None, None).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     assert_eq!(
@@ -1330,16 +1678,13 @@ async fn create_card_post_writes_the_row_labels_and_returns_the_detail_card() {
     assert_eq!(card["active"], Value::Null);
     assert_eq!(card["last_run_status"], Value::Null);
 
-    // The existing board label is reused and the new one is created a 65536 step
-    // past it (`sqlite.py:1261-1287`); card labels read back in position order.
+    // The new label is created a 65536 step past the board's existing one
+    // (`sqlite.py:1261-1287`); the card labels read back in position order.
     let labels = card["labels"].as_array().unwrap();
-    assert_eq!(labels.len(), 2);
+    assert_eq!(labels.len(), 1);
     assert_eq!(keys_in_order(&labels[0]), ["id", "title", "color"]);
-    assert_eq!(labels[0]["id"], "1797000000000000010");
-    assert_eq!(labels[0]["title"], "ai");
+    assert_eq!(labels[0]["title"], "bug");
     assert_eq!(labels[0]["color"], "4f7cff");
-    assert_eq!(labels[1]["title"], "bug");
-    assert_eq!(labels[1]["color"], "4f7cff");
 
     let label_rows = board_label_rows(&db, "b1");
     assert_eq!(label_rows.len(), 2);
@@ -1348,16 +1693,13 @@ async fn create_card_post_writes_the_row_labels_and_returns_the_detail_card() {
         ("bug", "4f7cff")
     );
     assert_eq!(label_rows[1].3, 65537.0, "MAX(position) + 65536");
-    assert_eq!(label_rows[1].0, labels[1]["id"].as_str().unwrap());
+    assert_eq!(label_rows[1].0, labels[0]["id"].as_str().unwrap());
 
-    let mut attached = card_label_ids(&db, &card_id);
-    attached.sort();
-    let mut expected = vec![
-        "1797000000000000010".to_string(),
-        labels[1]["id"].as_str().unwrap().to_string(),
-    ];
-    expected.sort();
-    assert_eq!(attached, expected, "one card_labels row per label");
+    let attached = card_label_ids(&db, &card_id);
+    assert_eq!(
+        attached,
+        vec![labels[0]["id"].as_str().unwrap().to_string()]
+    );
 
     let row = new_card_row(&db, &card_id);
     assert_eq!(row.id, card_id);
@@ -1382,7 +1724,7 @@ async fn create_card_post_writes_the_row_labels_and_returns_the_detail_card() {
         .find(|card| card["id"] == card_id.as_str())
         .expect("the new card is in the snapshot");
     assert_eq!(created["title"], "New card");
-    assert_eq!(created["labels"][1]["title"], "bug");
+    assert_eq!(created["labels"][0]["title"], "bug");
 
     let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={card_id}")).await;
     assert_eq!(status, StatusCode::OK);
@@ -1590,6 +1932,180 @@ INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at)
     assert_eq!(board_label_rows(&db, "b1").len(), 1);
 }
 
+#[tokio::test]
+async fn create_card_post_with_blockers_writes_links_and_returns_blocked_by() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let third = "1797000000000000003";
+    let seeded_cards = cards_count(&db);
+    let seeded_links = link_rows(&db);
+
+    // `null` and `[]` mean no links.
+    for blockers in ["null", "[]"] {
+        let payload = format!(
+            r#"{{"board_id":"b1","list_id":"l1","title":"No blockers","blocker_ids":{blockers}}}"#
+        );
+        let (status, body) = post(&app, "/api/kanban/cards", &payload).await;
+        assert_eq!(status, StatusCode::OK, "blocker_ids {blockers}: {body}");
+        assert_eq!(body["card"]["blocked_by"], serde_json::json!([]));
+    }
+    assert_eq!(cards_count(&db), seeded_cards + 2);
+    assert_eq!(link_rows(&db), seeded_links);
+
+    // Duplicates collapse and whitespace is stripped; labels and links are
+    // written in the same create transaction.
+    let payload = format!(
+        r#"{{"board_id":"b1","list_id":"l1","title":"Blocked","labels":["bug"],
+            "blocker_ids":[" {third} ","{first}","{third}"]}}"#
+    );
+    let (status, _, bytes) = post_json(&app, "/api/kanban/cards", &payload, None, None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&response), ["ok", "card"]);
+    assert_eq!(response["ok"], true);
+    let card = &response["card"];
+    let card_id = card["id"].as_str().unwrap().to_string();
+    assert_eq!(card["labels"][0]["title"], "bug");
+    let blocked_by = card["blocked_by"].as_array().unwrap();
+    let ids: Vec<&str> = blocked_by
+        .iter()
+        .map(|link| link["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [first, third]);
+    assert_eq!(blocked_by[0]["title"], "First");
+    assert_eq!(blocked_by[1]["title"], "Third");
+
+    assert_eq!(cards_count(&db), seeded_cards + 3);
+    let new_links: Vec<(String, String)> = link_rows(&db)
+        .into_iter()
+        .filter(|(_, blocked_id, _)| blocked_id == &card_id)
+        .map(|(blocker_id, _, _)| (blocker_id, card_id.clone()))
+        .collect();
+    assert_eq!(
+        new_links,
+        vec![
+            (first.to_string(), card_id.clone()),
+            (third.to_string(), card_id.clone())
+        ]
+    );
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={card_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["card"], detail["card"]);
+}
+
+#[tokio::test]
+async fn create_card_post_rejects_malformed_blocker_ids_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let before_cards = cards_count(&db);
+    let before_links = link_rows(&db);
+    let before_labels = board_label_rows(&db, "b1");
+
+    for blockers in [
+        r#""1797000000000000001""#.to_string(),
+        r#"{"id":"1797000000000000001"}"#.to_string(),
+        "true".to_string(),
+        "0".to_string(),
+        format!(r#"[{first}]"#),
+        r#"[null]"#.to_string(),
+        format!(r#"[["{first}"]]"#),
+        r#"[""]"#.to_string(),
+        r#"["   "]"#.to_string(),
+        format!(r#"["{first}",""]"#),
+        format!(r#"["{first}",12]"#),
+        format!(r#"["{first}",null]"#),
+    ] {
+        let payload = format!(
+            r#"{{"board_id":"b1","list_id":"l1","title":"Bad","labels":["brandnew"],"blocker_ids":{blockers}}}"#
+        );
+        let (status, _, bytes) = post_json(&app, "/api/kanban/cards", &payload, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "blocker_ids {blockers}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "blocker_ids must be a list of non-empty strings"}"#,
+            "blocker_ids {blockers}"
+        );
+    }
+    assert_eq!(cards_count(&db), before_cards);
+    assert_eq!(link_rows(&db), before_links);
+    assert_eq!(board_label_rows(&db, "b1"), before_labels);
+}
+
+#[tokio::test]
+async fn create_card_post_blocker_errors_map_links_and_roll_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let foreign = seed_foreign_card(&db);
+    let app = app_for(&db);
+    let first = "1797000000000000001";
+    let before_cards = cards_count(&db);
+    let before_links = link_rows(&db);
+    let before_labels = board_label_rows(&db, "b1");
+
+    for (blockers, status, error) in [
+        (
+            r#"["nope2"]"#.to_string(),
+            StatusCode::NOT_FOUND,
+            r#"{"error": "unknown card"}"#,
+        ),
+        (
+            r#"["1.5"]"#.to_string(),
+            StatusCode::NOT_FOUND,
+            r#"{"error": "unknown card"}"#,
+        ),
+        (
+            format!(r#"["{first}","nope2"]"#),
+            StatusCode::NOT_FOUND,
+            r#"{"error": "unknown card"}"#,
+        ),
+        (
+            format!(r#"["{foreign}"]"#),
+            StatusCode::CONFLICT,
+            r#"{"error": "cross board"}"#,
+        ),
+        (
+            format!(r#"["{first}","{foreign}"]"#),
+            StatusCode::CONFLICT,
+            r#"{"error": "cross board"}"#,
+        ),
+    ] {
+        let payload = format!(
+            r#"{{"board_id":"b1","list_id":"l1","title":"Rollback","labels":["brandnew"],"blocker_ids":{blockers}}}"#
+        );
+        let (got, _, bytes) = post_json(&app, "/api/kanban/cards", &payload, None, None).await;
+        assert_eq!(got, status, "blocker_ids {blockers}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            error,
+            "blocker_ids {blockers}"
+        );
+    }
+    assert_eq!(cards_count(&db), before_cards);
+    assert_eq!(link_rows(&db), before_links);
+    assert_eq!(board_label_rows(&db, "b1"), before_labels);
+
+    // A bad list keeps the existing 400 even when blocker_ids is present.
+    let payload =
+        format!(r#"{{"board_id":"b1","list_id":"nope","title":"X","blocker_ids":["{first}"]}}"#);
+    let (status, _, bytes) = post_json(&app, "/api/kanban/cards", &payload, None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "list does not belong to the requested board"}"#
+    );
+    assert_eq!(cards_count(&db), before_cards);
+    assert_eq!(link_rows(&db), before_links);
+}
+
 /// The `cards` columns an edit may touch, so a rejected request proving it wrote
 /// nothing and a real one proving it left the rest alone see the same row.
 fn edited_card_row(db: &Path, card_id: &str) -> (String, String, String, f64) {
@@ -1646,7 +2162,8 @@ async fn edit_card_post_updates_only_the_given_fields() {
     assert_eq!(response["card"]["title"], "Renamed");
     assert_eq!(response["card"]["description"], "");
     assert_eq!(response["runs"], Value::Array(Vec::new()));
-    assert_eq!(response["workspace"], Value::Null);
+    assert_eq!(response["workspace"]["mode"], "scratch");
+    assert_eq!(response["workspace"]["path"], Value::Null);
     // The response is the same detail body the read route returns.
     let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={first}")).await;
     assert_eq!(status, StatusCode::OK);
@@ -3063,6 +3580,47 @@ async fn links_add_and_remove_write_one_row_and_answer_the_refreshed_card() {
 }
 
 #[tokio::test]
+async fn links_add_parks_blocked_triggered_card_in_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at) \
+             VALUES ('l4', 'b1', 'Queue', 'active', 4, '{NOW}', '{NOW}');"
+        ))
+        .unwrap();
+    let app = app_for(&db);
+    let second = "1797000000000000002";
+    let third = "1797000000000000003";
+
+    // `second` is triggered and already blocked by `first`; adding `third` as a
+    // blocker triggers the link route's parking move and returns the refreshed detail.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/links",
+        &format!(r#"{{"card_id":"{second}","blocker_id":"{third}","action":"add"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let response: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(response["card"]["list_id"], "l4");
+    assert_eq!(response["card"]["list_name"], "Queue");
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={second}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["card"], detail["card"]);
+    assert_eq!(detail["card"]["list_id"], "l4");
+    assert_eq!(detail["card"]["list_name"], "Queue");
+}
+
+#[tokio::test]
 async fn links_post_matches_python_errors_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let db = seed_db(dir.path());
@@ -3733,6 +4291,640 @@ async fn attachments_route_is_post_only() {
     }
 }
 
+/// Store one attachment the way the provider does: bytes at
+/// `<attachments>/<id[:2]>/<id>` plus its row. `data=None` leaves the row
+/// dangling (a missing file), like the parity fixture's `missing` case.
+fn seed_attachment(
+    db: &Path,
+    id: &str,
+    name: &str,
+    kind: &str,
+    mime: &str,
+    size_bytes: i64,
+    data: Option<&[u8]>,
+) {
+    let parent = attachments_root(db).join(&id[..2]);
+    std::fs::create_dir_all(&parent).unwrap();
+    let path = parent.join(id);
+    if let Some(data) = data {
+        std::fs::write(&path, data).unwrap();
+    }
+    let conn = Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT INTO attachments \
+            (id, card_id, name, kind, url, mime_type, size_bytes, storage_path, created_at) \
+         VALUES (?1, '1797000000000000001', ?2, ?3, '', ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            id,
+            name,
+            kind,
+            mime,
+            size_bytes,
+            path.to_str().unwrap(),
+            NOW
+        ],
+    )
+    .unwrap();
+}
+
+/// A raster image is served inline with the stored type, the exact bytes and a
+/// `Content-Disposition` that carries both the ASCII and the RFC 5987 name.
+#[tokio::test]
+async fn attachment_get_serves_a_raster_inline() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000001";
+    let png = b"\x89PNG\r\n\x1a\nraster";
+    seed_attachment(&db, id, "shot.png", "file", "image/png", 14, Some(png));
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, png);
+    assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "image/png");
+    assert_eq!(headers.get(header::CONTENT_LENGTH).unwrap(), "14");
+    assert_eq!(
+        headers.get(header::CONTENT_DISPOSITION).unwrap(),
+        "inline; filename=\"shot.png\"; filename*=UTF-8''shot.png"
+    );
+    assert_eq!(
+        headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+    assert!(headers.get(header::CONTENT_SECURITY_POLICY).is_none());
+    assert!(headers.get(header::CACHE_CONTROL).is_none());
+}
+
+/// PDF and plain text are native inline types too, and the stored media type's
+/// parameters survive untouched.
+#[tokio::test]
+async fn attachment_get_serves_pdf_and_text_inline() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let pdf_id = "1798000000000000011";
+    let text_id = "1798000000000000012";
+    seed_attachment(
+        &db,
+        pdf_id,
+        "doc.pdf",
+        "file",
+        "application/pdf",
+        9,
+        Some(b"%PDF-1.7\n"),
+    );
+    seed_attachment(
+        &db,
+        text_id,
+        "charset.txt",
+        "file",
+        "text/plain; charset=utf-8",
+        6,
+        Some(b"hello\n"),
+    );
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={pdf_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"%PDF-1.7\n");
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/pdf"
+    );
+    assert!(
+        headers
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("inline; filename=\"doc.pdf\"")
+    );
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={text_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"hello\n");
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/plain; charset=utf-8"
+    );
+    assert!(
+        headers
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("inline")
+    );
+}
+
+/// HTML, XHTML and SVG are inline only under the sandbox CSP, with their real
+/// type kept so the browser runs them in the opaque origin.
+#[tokio::test]
+async fn attachment_get_sandboxes_active_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    for (index, (name, mime)) in [
+        ("page.html", "text/html"),
+        ("page.xhtml", "application/xhtml+xml"),
+        ("icon.svg", "image/svg+xml"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("179800000000000002{index}");
+        seed_attachment(&db, &id, name, "file", mime, 7, Some(b"<h1>x</h1>"));
+        let (status, headers, body) = send(
+            &app,
+            Method::GET,
+            &format!("/api/kanban/attachment?id={id}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{mime}");
+        assert_eq!(body, b"<h1>x</h1>", "{mime}");
+        assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), mime, "{mime}");
+        assert_eq!(
+            headers.get(header::CONTENT_SECURITY_POLICY).unwrap(),
+            "sandbox allow-scripts allow-popups",
+            "{mime}"
+        );
+        assert!(
+            headers
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("inline;"),
+            "{mime}"
+        );
+    }
+}
+
+/// `download=1` forces the classic download: active content is downgraded to
+/// `application/octet-stream` and the CSP is dropped.
+#[tokio::test]
+async fn attachment_get_download_forces_a_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000031";
+    let png_id = "1798000000000000032";
+    seed_attachment(
+        &db,
+        id,
+        "page.html",
+        "file",
+        "text/html",
+        7,
+        Some(b"<h1>x</h1>"),
+    );
+    seed_attachment(
+        &db,
+        png_id,
+        "shot.png",
+        "file",
+        "image/png",
+        14,
+        Some(b"\x89PNG\r\n\x1a\nraster"),
+    );
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={id}&download=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"<h1>x</h1>");
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_DISPOSITION).unwrap(),
+        "attachment; filename=\"page.html\"; filename*=UTF-8''page.html"
+    );
+    assert!(headers.get(header::CONTENT_SECURITY_POLICY).is_none());
+
+    let (status, headers, _body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={png_id}&download=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "image/png");
+    assert!(
+        headers
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;")
+    );
+}
+
+/// A JSON attachment lands on the preview page: escaped `<pre>`, the forced
+/// download link, `no-store` and `nosniff`, and no `Content-Disposition`.
+#[tokio::test]
+async fn attachment_get_previews_text_on_a_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000041";
+    let data = br#"{"a": "<hi>"}"#;
+    seed_attachment(
+        &db,
+        id,
+        "data.json",
+        "file",
+        "application/json",
+        data.len() as i64,
+        Some(data),
+    );
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+        "nosniff"
+    );
+    assert!(headers.get(header::CONTENT_DISPOSITION).is_none());
+    let page = String::from_utf8(body).unwrap();
+    assert!(
+        page.contains("<pre>{&quot;a&quot;: &quot;&lt;hi&gt;&quot;}</pre>"),
+        "{page}"
+    );
+    assert!(page.contains(&format!(
+        "href=\"/api/kanban/attachment?id={id}&amp;download=1\""
+    )));
+    assert!(page.contains("<span class=\"pill\">application/json</span>"));
+    assert!(!page.contains("Preview truncated"));
+}
+
+/// A binary without a preview gets the filename/MIME/size page and the
+/// no-inline-preview note.
+#[tokio::test]
+async fn attachment_get_previews_a_binary_on_a_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000051";
+    seed_attachment(
+        &db,
+        id,
+        "archive.zip",
+        "file",
+        "application/zip",
+        3,
+        Some(b"PK\x03"),
+    );
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
+    let page = String::from_utf8(body).unwrap();
+    assert!(page.contains("<h1>archive.zip</h1>"));
+    assert!(page.contains("<span class=\"pill\">application/zip</span>"));
+    assert!(page.contains("<span class=\"pill\">3 B</span>"));
+    assert!(page.contains("No inline preview is available for this file type."));
+    assert!(!page.contains("<pre>"));
+}
+
+/// A text preview over 200_000 characters is cut and says so.
+#[tokio::test]
+async fn attachment_get_truncates_a_huge_text_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000061";
+    let data = vec![b'x'; 200_005];
+    seed_attachment(
+        &db,
+        id,
+        "big.json",
+        "file",
+        "application/json",
+        200_005,
+        Some(&data),
+    );
+
+    let (status, _headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let page = String::from_utf8(body).unwrap();
+    assert!(page.contains("Preview truncated — download the file to see all of it.</p>"));
+    assert!(!page.contains(&"x".repeat(200_001)));
+}
+
+/// Python's truthy spellings force the download; the false spellings and the
+/// legacy `inline=1` alias do not.
+#[tokio::test]
+async fn attachment_get_reads_the_download_flag_like_python() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000071";
+    seed_attachment(
+        &db,
+        id,
+        "shot.png",
+        "file",
+        "image/png",
+        14,
+        Some(b"\x89PNG\r\n\x1a\nraster"),
+    );
+
+    for (extra, inline) in [
+        ("&download=true", false),
+        ("&download=yes", false),
+        ("&download=on", false),
+        ("&download=1", false),
+        ("&download=0", true),
+        ("&download=false", true),
+        ("&download=off", true),
+        ("&download=no", true),
+        ("&inline=1", true),
+        ("&inline=1&download=1", false),
+    ] {
+        let (status, headers, _body) = send(
+            &app,
+            Method::GET,
+            &format!("/api/kanban/attachment?id={id}{extra}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{extra}");
+        let disposition = headers
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let expected = if inline { "inline;" } else { "attachment;" };
+        assert!(disposition.starts_with(expected), "{extra}: {disposition}");
+    }
+}
+
+/// The rejection set: empty and traversal ids, unknown ids, the wrong kind, a
+/// missing file and both size caps.
+#[tokio::test]
+async fn attachment_get_matches_python_rejections() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    for (uri, status, error) in [
+        (
+            "/api/kanban/attachment?id=".to_string(),
+            StatusCode::BAD_REQUEST,
+            "id is required",
+        ),
+        (
+            "/api/kanban/attachment?id=../../etc/passwd".to_string(),
+            StatusCode::BAD_REQUEST,
+            "invalid attachment id",
+        ),
+        (
+            // `_ID_RE` accepts dots-free words, so a plain slug is a lookup miss.
+            "/api/kanban/attachment?id=not-an-id".to_string(),
+            StatusCode::NOT_FOUND,
+            "attachment not found",
+        ),
+        (
+            "/api/kanban/attachment?id=1799999999999999999".to_string(),
+            StatusCode::NOT_FOUND,
+            "attachment not found",
+        ),
+    ] {
+        let (actual, _, body) = send(&app, Method::GET, &uri).await;
+        assert_eq!(actual, status, "{uri}");
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            format!("{{\"error\": \"{error}\"}}"),
+            "{uri}"
+        );
+    }
+
+    // `kind='link'` and a dangling `storage_path` are both a plain miss.
+    seed_attachment(&db, "1798000000000000081", "link.md", "link", "", 0, None);
+    seed_attachment(
+        &db,
+        "1798000000000000082",
+        "missing.txt",
+        "file",
+        "text/plain",
+        0,
+        None,
+    );
+    for id in ["1798000000000000081", "1798000000000000082"] {
+        let (status, _, body) = send(
+            &app,
+            Method::GET,
+            &format!("/api/kanban/attachment?id={id}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{id}");
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            r#"{"error": "attachment not found"}"#,
+            "{id}"
+        );
+    }
+
+    // Both caps answer the provider's ValueError as a 400: the row's stored
+    // size is checked before the read, the file's real bytes after.
+    let capped = app_with_cap(&db, &belphegord::routes::static_dir(), 4);
+    seed_attachment(&db, "1798000000000000083", "row.bin", "file", "", 5, None);
+    seed_attachment(
+        &db,
+        "1798000000000000084",
+        "file.bin",
+        "file",
+        "",
+        0,
+        Some(b"12345"),
+    );
+    for id in ["1798000000000000083", "1798000000000000084"] {
+        let (status, _, body) = send(
+            &capped,
+            Method::GET,
+            &format!("/api/kanban/attachment?id={id}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id}");
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            r#"{"error": "attachment exceeds the maximum allowed size"}"#,
+            "{id}"
+        );
+    }
+
+    // `?id=%20<id>%20` is stripped before the lookup.
+    let id = "1798000000000000085";
+    seed_attachment(&db, id, "pad.png", "file", "image/png", 3, Some(b"png"));
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id=%20{id}%20"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Non-ASCII and quoted filenames produce a header-safe disposition: an ASCII
+/// fallback plus the percent-encoded UTF-8 name.
+#[tokio::test]
+async fn attachment_get_escapes_the_disposition_filename() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let unicode_id = "1798000000000000091";
+    let quoted_id = "1798000000000000092";
+    seed_attachment(
+        &db,
+        unicode_id,
+        "Option A — compact dark 1440×950.png",
+        "file",
+        "image/png",
+        3,
+        Some(b"png"),
+    );
+    seed_attachment(
+        &db,
+        quoted_id,
+        "say \"hi\".png",
+        "file",
+        "image/png",
+        3,
+        Some(b"png"),
+    );
+
+    let (status, headers, _) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={unicode_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_DISPOSITION).unwrap(),
+        "inline; filename=\"Option A  compact dark 1440950.png\"; \
+         filename*=UTF-8''Option%20A%20%E2%80%94%20compact%20dark%201440%C3%97950.png"
+    );
+
+    let (status, headers, _) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={quoted_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_DISPOSITION).unwrap(),
+        "inline; filename=\"say \\\"hi\\\".png\"; \
+         filename*=UTF-8''say%20%22hi%22.png"
+    );
+}
+
+/// A board that cannot be opened answers the same 500 JSON as the read routes.
+#[tokio::test]
+async fn attachment_get_reports_a_missing_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("absent.sqlite3");
+    let app = app_for(&db);
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        "/api/kanban/attachment?id=1798000000000000999",
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let error: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(keys_in_order(&error), ["error"]);
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("board database unavailable"),
+        "{error}"
+    );
+}
+
+/// Only GET is routed; every other verb keeps the bare fallback 404.
+#[tokio::test]
+async fn attachment_route_is_get_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let id = "1798000000000000101";
+    seed_attachment(&db, id, "shot.png", "file", "image/png", 14, Some(b"png"));
+
+    for method in [Method::HEAD, Method::PUT, Method::DELETE, Method::OPTIONS] {
+        let (status, headers, body) = send(
+            &app,
+            method.clone(),
+            &format!("/api/kanban/attachment?id={id}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+        assert!(body.is_empty(), "{method} body");
+        assert!(headers.get(header::CONTENT_TYPE).is_none(), "{method}");
+    }
+    let (status, headers, body) = send(
+        &app,
+        Method::POST,
+        &format!("/api/kanban/attachment?id={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "POST falls through to webhook");
+    assert!(body.is_empty(), "POST body");
+    assert!(
+        headers.get(header::CONTENT_TYPE).is_none(),
+        "POST content type"
+    );
+}
+
 fn post_raw_with_length<'a>(
     app: &'a Router,
     uri: &str,
@@ -3803,6 +4995,340 @@ fn file_mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
+/// Seed every bridge-side artifact the delete purge owns for `cid`, plus an
+/// unrelated counterpart and a session log that must survive.
+fn seed_delete_artifacts(db: &Path, cid: &str) {
+    let state = db.parent().unwrap().join("state");
+    let tasks = db.parent().unwrap().join("tasks");
+    for dir in [
+        state.join("reports"),
+        state.join("verification"),
+        state.join("runs").join(cid).join("session"),
+        state.join("runs").join("other"),
+        state.join("logs"),
+        tasks.join(format!("repo-task-{cid}-wip")),
+        tasks.join(format!("task-{cid}-slug")),
+        tasks.join("unrelated-dir"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(
+        state.join("reports").join(format!("{cid}_latest.json")),
+        b"{}",
+    )
+    .unwrap();
+    std::fs::write(state.join("reports").join(format!("{cid}.prs.json")), b"{}").unwrap();
+    std::fs::write(state.join("reports").join("other_latest.json"), b"{}").unwrap();
+    std::fs::write(
+        state.join("verification").join(format!("{cid}.json")),
+        b"{}",
+    )
+    .unwrap();
+    std::fs::write(state.join("verification").join("other.json"), b"{}").unwrap();
+    std::fs::write(
+        state.join("prompt-overrides.json"),
+        format!(
+            r#"{{"version":1,"overrides":{{"unit":"keep"}},"cards":{{"{cid}":"trash","other":"keep"}}}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        state.join("runs").join(cid).join("session/events.jsonl"),
+        b"{}\n",
+    )
+    .unwrap();
+    std::fs::write(state.join("runs").join("other/events.jsonl"), b"{}\n").unwrap();
+    std::fs::write(tasks.join(format!("repo-task-{cid}-wip/file")), b"x").unwrap();
+    std::fs::write(tasks.join(format!("task-{cid}-slug/file")), b"x").unwrap();
+    std::fs::write(tasks.join("unrelated-dir/keep"), b"x").unwrap();
+    std::fs::write(state.join("logs/ses_keep.jsonl"), b"{\"kept\":true}\n").unwrap();
+}
+
+fn delete_artifacts_exist(db: &Path, cid: &str) -> bool {
+    let state = db.parent().unwrap().join("state");
+    let tasks = db.parent().unwrap().join("tasks");
+    state
+        .join("reports")
+        .join(format!("{cid}_latest.json"))
+        .exists()
+        && state
+            .join("reports")
+            .join(format!("{cid}.prs.json"))
+            .exists()
+        && state
+            .join("verification")
+            .join(format!("{cid}.json"))
+            .exists()
+        && state.join("runs").join(cid).exists()
+        && tasks.join(format!("repo-task-{cid}-wip")).exists()
+}
+
+#[tokio::test]
+async fn delete_card_removes_rows_attachment_and_artifacts_and_keeps_session_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let target = "1797000000000000002";
+    let attachments = attachments_root(&db);
+    let attachment_id = "1797000000000000040";
+    let attachment_dir = attachments.join(&attachment_id[..2]);
+    std::fs::create_dir_all(&attachment_dir).unwrap();
+    let attachment_path = attachment_dir.join(attachment_id);
+    std::fs::write(&attachment_path, b"png").unwrap();
+    let outside = dir.path().join("outside.bin");
+    std::fs::write(&outside, b"keep").unwrap();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute(
+        "UPDATE attachments SET storage_path = ?1 WHERE id = ?2",
+        rusqlite::params![attachment_path.to_string_lossy(), attachment_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO attachments \
+            (id, card_id, name, kind, url, mime_type, size_bytes, storage_path, created_at) \
+         VALUES ('1797000000000000041', ?1, 'outside.bin', 'file', '', '', 4, ?2, ?3)",
+        rusqlite::params![target, outside.to_string_lossy(), NOW],
+    )
+    .unwrap();
+    drop(conn);
+    seed_delete_artifacts(&db, target);
+    let app = app_for(&db);
+
+    let body = format!(r#"{{"card_id":"  {target}  ","unknown":"ignored"}}"#);
+    let (status, headers, bytes) = post_json(&app, "/api/kanban/delete", &body, None, None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!(r#"{{"ok": true, "card_id": "{target}", "deleted": true}}"#)
+    );
+
+    let conn = Connection::open(&db).unwrap();
+    for (table, column) in [
+        ("cards", "id"),
+        ("card_labels", "card_id"),
+        ("comments", "card_id"),
+        ("checklists", "card_id"),
+        ("attachments", "card_id"),
+    ] {
+        let count: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE {column} = ?1"),
+                [target],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "{table} cascade for {target}");
+    }
+    let items: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM checklist_items WHERE checklist_id = '1797000000000000030'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(items, 0);
+    let links: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM card_links WHERE blocker_id = ?1 OR blocked_id = ?1",
+            [target],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(links, 0);
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM cards", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(remaining, 2);
+    let labels: i64 = conn
+        .query_row("SELECT COUNT(*) FROM labels", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(labels, 1);
+    drop(conn);
+
+    assert!(!attachment_path.exists(), "owned attachment file removed");
+    assert!(outside.exists(), "outside path must never be unlinked");
+    assert!(!delete_artifacts_exist(&db, target));
+    let state = dir.path().join("state");
+    let tasks = dir.path().join("tasks");
+    assert!(state.join("reports/other_latest.json").exists());
+    assert!(state.join("verification/other.json").exists());
+    assert!(state.join("runs/other/events.jsonl").exists());
+    assert!(tasks.join("unrelated-dir/keep").exists());
+    assert!(state.join("logs/ses_keep.jsonl").exists());
+    let store: Value = serde_json::from_str(
+        &std::fs::read_to_string(state.join("prompt-overrides.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(store["cards"], serde_json::json!({"other": "keep"}));
+    assert_eq!(store["overrides"], serde_json::json!({"unit": "keep"}));
+}
+
+#[tokio::test]
+async fn delete_card_missing_returns_404_without_purging_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let missing = "1797000000000000999";
+    seed_delete_artifacts(&db, missing);
+    let prompt_before =
+        std::fs::read(db.parent().unwrap().join("state/prompt-overrides.json")).unwrap();
+    let app = app_for(&db);
+
+    let body = format!(r#"{{"card_id":"{missing}"}}"#);
+    let (status, _, bytes) = post_json(&app, "/api/kanban/delete", &body, None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!(r#"{{"error": "card {missing} not found"}}"#)
+    );
+    assert_eq!(cards_count(&db), 3);
+    assert!(delete_artifacts_exist(&db, missing));
+    assert_eq!(
+        std::fs::read(db.parent().unwrap().join("state/prompt-overrides.json")).unwrap(),
+        prompt_before
+    );
+}
+
+#[tokio::test]
+async fn delete_card_matches_python_field_body_origin_and_method_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let target = "1797000000000000002";
+    seed_delete_artifacts(&db, target);
+    let app = app_for(&db);
+
+    let mut cases = vec![
+        (String::new(), StatusCode::BAD_REQUEST, "card_id is required".to_string()),
+        ("{}".to_string(), StatusCode::BAD_REQUEST, "card_id is required".to_string()),
+        (
+            r#"{"card_id":"   "}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "card_id is required".to_string(),
+        ),
+        (
+            r#"{"card_id":null}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "card_id is required".to_string(),
+        ),
+        (
+            r#"{"card_id":false}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "card_id is required".to_string(),
+        ),
+        (
+            r#"{"card_id":[]}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "card_id is required".to_string(),
+        ),
+        (
+            "[]".to_string(),
+            StatusCode::BAD_REQUEST,
+            "Expected JSON object".to_string(),
+        ),
+        (
+            r#"{"card_id":"bad/id"}"#.to_string(),
+            StatusCode::BAD_REQUEST,
+            "invalid card_id".to_string(),
+        ),
+        (
+            format!(r#"{{"card_id":"{}"}}"#, "a".repeat(129)),
+            StatusCode::BAD_REQUEST,
+            "invalid card_id".to_string(),
+        ),
+        (
+            r#"{"card_id":12}"#.to_string(),
+            StatusCode::NOT_FOUND,
+            "card 12 not found".to_string(),
+        ),
+        (
+            r#"{"card_id":"1797000000000000999"}"#.to_string(),
+            StatusCode::NOT_FOUND,
+            "card 1797000000000000999 not found".to_string(),
+        ),
+        (
+            "{not json".to_string(),
+            StatusCode::BAD_REQUEST,
+            "Invalid JSON body: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)".to_string(),
+        ),
+    ];
+    for (body, expected_status, expected_error) in cases.drain(..) {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/delete", &body, None, None).await;
+        assert_eq!(status, expected_status, "body {body:?}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!(r#"{{"error": "{expected_error}"}}"#),
+            "body {body:?}"
+        );
+    }
+
+    let payload = format!(r#"{{"card_id":"{target}"}}"#);
+    let rejection = r#"{"error": "cross-origin writes are not allowed"}"#;
+    for body in [payload.as_str(), "{not json"] {
+        for (origin, host) in [
+            (Some("http://evil.test"), Some("localhost:8788")),
+            (Some("http://localhost:9999"), Some("localhost:8788")),
+            (Some("http://localhost:8788"), None),
+        ] {
+            let (status, _, bytes) =
+                post_json(&app, "/api/kanban/delete", body, origin, host).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "origin {origin:?} body {body}"
+            );
+            assert_eq!(String::from_utf8(bytes).unwrap(), rejection);
+        }
+    }
+
+    // Chunked framing declares no Content-Length, so the body reads as `{}`.
+    let (status, _, bytes) = send_request(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/kanban/delete")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .body(Body::from(payload))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "card_id is required"}"#
+    );
+
+    for method in [
+        Method::GET,
+        Method::HEAD,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+    ] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/kanban/delete").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+        assert!(body.is_empty(), "{method} body");
+        assert!(headers.get(header::CONTENT_TYPE).is_none(), "{method}");
+    }
+
+    assert_eq!(cards_count(&db), 3);
+    assert!(delete_artifacts_exist(&db, target));
+    let store: Value = serde_json::from_str(
+        &std::fs::read_to_string(db.parent().unwrap().join("state/prompt-overrides.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(store["cards"][target], "trash");
+}
+
 #[tokio::test]
 async fn missing_database_is_a_500_json_error() {
     let dir = tempfile::tempdir().unwrap();
@@ -3849,6 +5375,21 @@ async fn missing_database_is_a_500_json_error() {
         !missing_parent.exists(),
         "a write must not create the directory"
     );
+    let (status, _, bytes) = post_json(
+        &write_app,
+        "/api/kanban/delete",
+        r#"{"card_id": "1797000000000000001"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .contains("board database unavailable")
+    );
+    assert!(!missing_parent.exists());
 }
 
 /// Hermetic static tree: one text asset, one binary asset, plus a file *outside*
@@ -3986,7 +5527,6 @@ async fn non_get_methods_get_a_bare_404() {
     ] {
         for method in [
             Method::HEAD,
-            Method::POST,
             Method::PUT,
             Method::PATCH,
             Method::DELETE,
@@ -4000,6 +5540,14 @@ async fn non_get_methods_get_a_bare_404() {
                 "{method} {uri} content type"
             );
         }
+        // POST falls through to the built-in webhook catch-all (200 empty).
+        let (status, headers, body) = send(&app, Method::POST, uri).await;
+        assert_eq!(status, StatusCode::OK, "POST {uri}");
+        assert!(body.is_empty(), "POST {uri} body");
+        assert!(
+            headers.get(header::CONTENT_TYPE).is_none(),
+            "POST {uri} content type"
+        );
     }
 }
 
@@ -4425,8 +5973,7 @@ async fn tasks_and_logs_are_get_only_json_with_python_headers() {
     assert_eq!(body, serde_json::json!({"recent_logs": []}));
 
     // HEAD/PUT/PATCH/DELETE get a bare 404 here, as Python answers them
-    // (`server.py:455-466`); POST does too, but Python's POST falls through to
-    // the webhook catch-all instead, which this port does not have.
+    // (`server.py:455-466`); POST falls through to the webhook catch-all.
     for method in [Method::PUT, Method::PATCH, Method::DELETE, Method::HEAD] {
         for uri in ["/api/tasks", "/api/logs"] {
             let (status, _, body) = send(&app, method.clone(), uri).await;
@@ -4435,8 +5982,2944 @@ async fn tasks_and_logs_are_get_only_json_with_python_headers() {
         }
     }
     for uri in ["/api/tasks", "/api/logs"] {
-        let (status, _, body) = send(&app, Method::POST, uri).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "POST {uri}");
+        let (status, headers, body) = send(&app, Method::POST, uri).await;
+        assert_eq!(status, StatusCode::OK, "POST {uri}");
         assert!(body.is_empty(), "POST {uri}");
+        assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
     }
+}
+
+// ------------------------------------------------------------------ settings
+
+const EDITABLE_KEYS: [&str; 31] = [
+    "BELPHEGOR_AGENT_PROVIDER",
+    "BELPHEGOR_MAX_CONCURRENT",
+    "BELPHEGOR_RUN_TIMEOUT",
+    "BELPHEGOR_CONTEXT_ROTATE_TOKENS",
+    "BELPHEGOR_REQUIRE_INTAKE",
+    "BELPHEGOR_NOTIFY",
+    "BELPHEGOR_MAX_ATTACHMENT_MB",
+    "BELPHEGOR_RECONCILE_EVERY",
+    "SSL_CERT_FILE",
+    "BELPHEGOR_OPENCODE_MODEL",
+    "BELPHEGOR_OPENCODE_AGENT",
+    "BELPHEGOR_OPENCODE_BIN",
+    "BELPHEGOR_WORKER_MODEL",
+    "BELPHEGOR_REVIEWER_MODEL",
+    "BELPHEGOR_ORCHESTRATOR_MODEL",
+    "BELPHEGOR_AUDITOR_MODEL",
+    "BELPHEGOR_CLAUDE_MODEL",
+    "CLAUDE_BIN",
+    "OPENCODE_CONFIG",
+    "BELPHEGOR_TASKS_ROOT",
+    "BELPHEGOR_STATE_ROOT",
+    "BELPHEGOR_REPOS_ROOT",
+    "BELPHEGOR_REPOS",
+    "BELPHEGOR_SHARE_CARGO_TARGET",
+    "BELPHEGOR_PROMPTS_FILE",
+    "BELPHEGOR_BOARD_DB",
+    "BELPHEGOR_BOARD_ATTACHMENTS",
+    "BELPHEGOR_MODEL_CATALOG_TIMEOUT",
+    "BELPHEGOR_PRICING_URL",
+    "BELPHEGOR_PRICING_CACHE_TTL",
+    "BELPHEGOR_MODEL_PRICING",
+];
+
+const VALUES_KEYS: [&str; 43] = [
+    "BELPHEGOR_AGENT_PROVIDER",
+    "BELPHEGOR_MAX_CONCURRENT",
+    "BELPHEGOR_RUN_TIMEOUT",
+    "BELPHEGOR_CONTEXT_ROTATE_TOKENS",
+    "BELPHEGOR_REQUIRE_INTAKE",
+    "BELPHEGOR_NOTIFY",
+    "BELPHEGOR_MAX_ATTACHMENT_MB",
+    "BELPHEGOR_RECONCILE_EVERY",
+    "SSL_CERT_FILE",
+    "BELPHEGOR_PORT",
+    "BELPHEGOR_BIND",
+    "BELPHEGOR_PUBLIC_URL",
+    "BELPHEGOR_OPENCODE_MODEL",
+    "BELPHEGOR_OPENCODE_AGENT",
+    "BELPHEGOR_OPENCODE_BIN",
+    "BELPHEGOR_WORKER_MODEL",
+    "BELPHEGOR_REVIEWER_MODEL",
+    "BELPHEGOR_ORCHESTRATOR_MODEL",
+    "BELPHEGOR_AUDITOR_MODEL",
+    "BELPHEGOR_CLAUDE_MODEL",
+    "CLAUDE_BIN",
+    "OPENCODE_CONFIG",
+    "BELPHEGOR_TRIGGER_LABEL",
+    "BOT_USERNAME",
+    "BELPHEGOR_BACKLOG_BUCKET",
+    "BELPHEGOR_QUEUE_BUCKET",
+    "BELPHEGOR_PLANNING_BUCKET",
+    "BELPHEGOR_DEFAULT_BOARD_NAME",
+    "BELPHEGOR_TASKS_ROOT",
+    "BELPHEGOR_STATE_ROOT",
+    "BELPHEGOR_REPOS_ROOT",
+    "BELPHEGOR_REPOS",
+    "BELPHEGOR_SHARE_CARGO_TARGET",
+    "BELPHEGOR_PROMPTS_FILE",
+    "BELPHEGOR_BOARD_DB",
+    "BELPHEGOR_BOARD_ATTACHMENTS",
+    "BELPHEGOR_MODEL_CATALOG_TIMEOUT",
+    "BELPHEGOR_PRICING_URL",
+    "BELPHEGOR_PRICING_CACHE_TTL",
+    "BELPHEGOR_MODEL_PRICING",
+    "BELPHEGOR_CONFIG_FILE",
+    "BELPHEGOR_VERSION",
+    "BELPHEGOR_ENV_FILE",
+];
+
+const RESTART_KEYS: [&str; 27] = [
+    "BELPHEGOR_AGENT_PROVIDER",
+    "BELPHEGOR_AUDITOR_MODEL",
+    "BELPHEGOR_BOARD_ATTACHMENTS",
+    "BELPHEGOR_BOARD_DB",
+    "BELPHEGOR_CLAUDE_MODEL",
+    "BELPHEGOR_CONTEXT_ROTATE_TOKENS",
+    "BELPHEGOR_MAX_ATTACHMENT_MB",
+    "BELPHEGOR_MAX_CONCURRENT",
+    "BELPHEGOR_NOTIFY",
+    "BELPHEGOR_OPENCODE_AGENT",
+    "BELPHEGOR_OPENCODE_BIN",
+    "BELPHEGOR_OPENCODE_MODEL",
+    "BELPHEGOR_ORCHESTRATOR_MODEL",
+    "BELPHEGOR_PROMPTS_FILE",
+    "BELPHEGOR_RECONCILE_EVERY",
+    "BELPHEGOR_REPOS",
+    "BELPHEGOR_REPOS_ROOT",
+    "BELPHEGOR_REQUIRE_INTAKE",
+    "BELPHEGOR_REVIEWER_MODEL",
+    "BELPHEGOR_RUN_TIMEOUT",
+    "BELPHEGOR_SHARE_CARGO_TARGET",
+    "BELPHEGOR_STATE_ROOT",
+    "BELPHEGOR_TASKS_ROOT",
+    "BELPHEGOR_WORKER_MODEL",
+    "CLAUDE_BIN",
+    "OPENCODE_CONFIG",
+    "SSL_CERT_FILE",
+];
+
+fn settings_env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}
+
+/// No config file and no setting in env: every editable key is `""` in schema
+/// order, `values` carries the 42 non-secret keys (derived three filled), both
+/// secrets are `false`, and the 26 restart keys are sorted.
+#[tokio::test]
+async fn settings_defaults_are_empty_and_keep_schema_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_path_buf();
+    let env = settings_env(&[("HOME", &home.display().to_string())]);
+    // No BELPHEGOR_CONFIG_FILE/BELPHEGOR_ENV_FILE: the defaults resolve under HOME.
+    let app = settings_app_for(&home.join(".config/belphegor/config.toml"), env);
+
+    let (status, headers, bytes) = send(&app, Method::GET, "/api/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let editable: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&editable), EDITABLE_KEYS);
+    for key in EDITABLE_KEYS {
+        assert_eq!(editable[key], "", "{key}");
+    }
+
+    let (status, meta) = get_json(&app, "/api/settings/meta").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        keys_in_order(&meta),
+        [
+            "env_path",
+            "config_path",
+            "values",
+            "secrets",
+            "restart_keys"
+        ]
+    );
+    let config_path = home.join(".config/belphegor/config.toml");
+    let env_path = home.join(".config/belphegor/env");
+    assert_eq!(meta["config_path"], config_path.display().to_string());
+    assert_eq!(meta["env_path"], env_path.display().to_string());
+
+    let values = &meta["values"];
+    assert_eq!(keys_in_order(values), VALUES_KEYS);
+    for key in VALUES_KEYS {
+        match key {
+            "BELPHEGOR_CONFIG_FILE" => assert_eq!(values[key], config_path.display().to_string()),
+            "BELPHEGOR_ENV_FILE" => assert_eq!(values[key], env_path.display().to_string()),
+            "BELPHEGOR_VERSION" => {
+                assert_eq!(values[key], belphegord::config::version());
+            }
+            _ => assert_eq!(values[key], "", "{key}"),
+        }
+    }
+
+    assert_eq!(
+        keys_in_order(&meta["secrets"]),
+        ["WEBHOOK_SECRET", "OPENCODE_CONFIG_CONTENT"]
+    );
+    assert_eq!(meta["secrets"]["WEBHOOK_SECRET"], false);
+    assert_eq!(meta["secrets"]["OPENCODE_CONFIG_CONTENT"], false);
+
+    let restart: Vec<&str> = meta["restart_keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key.as_str().unwrap())
+        .collect();
+    assert_eq!(restart, RESTART_KEYS);
+}
+
+/// TOML wins over env per key, every kind decodes to its env-style string, and
+/// keys the file omits still read the stripped env value.
+#[tokio::test]
+async fn settings_toml_overrides_env_and_decodes_each_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(
+        &config_file,
+        r#"config_version = 1
+
+[runtime]
+max_concurrent = 5
+require_intake = false
+notify = "off"
+
+[models]
+opencode = ["m1", "m2"]
+
+[board]
+trigger_label = "triage"
+
+[paths]
+tasks_root = "/srv/tasks"
+share_cargo_target = true
+
+[pricing]
+catalog_timeout = 2.5
+
+[secrets]
+opencode_config_content = "{\"providers\": {}}"
+
+[extra]
+CUSTOM_KEY = "custom"
+"#,
+    )
+    .unwrap();
+    let env = settings_env(&[
+        ("BELPHEGOR_CONFIG_FILE", &config_file.display().to_string()),
+        ("HOME", &dir.path().display().to_string()),
+        // Conflicts: the file wins.
+        ("BELPHEGOR_MAX_CONCURRENT", "9"),
+        ("BELPHEGOR_NOTIFY", "auto"),
+        ("BELPHEGOR_OPENCODE_MODEL", "env/model"),
+        ("OPENCODE_CONFIG_CONTENT", "{\"env\": true}"),
+        // File omitted: the env value (stripped) is used.
+        ("BELPHEGOR_RUN_TIMEOUT", " 120 "),
+        ("BELPHEGOR_AGENT_PROVIDER", "  claude  "),
+        // Blanks only: the secret stays unset.
+        ("WEBHOOK_SECRET", "   "),
+    ]);
+    let app = settings_app_for(&config_file, env);
+
+    let (status, editable) = get_json(&app, "/api/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(keys_in_order(&editable), EDITABLE_KEYS);
+    for (key, expected) in [
+        ("BELPHEGOR_MAX_CONCURRENT", "5"),
+        ("BELPHEGOR_REQUIRE_INTAKE", "0"),
+        ("BELPHEGOR_NOTIFY", "off"),
+        ("BELPHEGOR_OPENCODE_MODEL", "m1,m2"),
+        ("BELPHEGOR_TASKS_ROOT", "/srv/tasks"),
+        ("BELPHEGOR_SHARE_CARGO_TARGET", "1"),
+        ("BELPHEGOR_MODEL_CATALOG_TIMEOUT", "2.5"),
+        ("BELPHEGOR_RUN_TIMEOUT", "120"),
+        ("BELPHEGOR_AGENT_PROVIDER", "claude"),
+        ("BELPHEGOR_REPOS", ""),
+    ] {
+        assert_eq!(editable[key], expected, "{key}");
+    }
+
+    let (_, meta) = get_json(&app, "/api/settings/meta").await;
+    let values = &meta["values"];
+    assert_eq!(keys_in_order(values), VALUES_KEYS);
+    // Read-only keys are in `values` only.
+    assert_eq!(values["BELPHEGOR_TRIGGER_LABEL"], "triage");
+    assert!(
+        !editable
+            .as_object()
+            .unwrap()
+            .contains_key("BELPHEGOR_TRIGGER_LABEL")
+    );
+    for key in EDITABLE_KEYS {
+        assert_eq!(editable[key], values[key], "{key} agrees with values");
+    }
+    assert_eq!(
+        meta["secrets"],
+        serde_json::json!({"WEBHOOK_SECRET": false, "OPENCODE_CONFIG_CONTENT": true})
+    );
+}
+
+/// Secret keys are status booleans; neither secret value reaches either body.
+#[tokio::test]
+async fn settings_secrets_are_status_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(
+        &config_file,
+        "[secrets]\nopencode_config_content = \"toml-opencode-secret-value\"\n",
+    )
+    .unwrap();
+    let env = settings_env(&[
+        ("BELPHEGOR_CONFIG_FILE", &config_file.display().to_string()),
+        ("HOME", &dir.path().display().to_string()),
+        ("WEBHOOK_SECRET", "env-hook-secret-value"),
+    ]);
+    let app = settings_app_for(&config_file, env);
+
+    let (_, meta) = get_json(&app, "/api/settings/meta").await;
+    assert_eq!(
+        meta["secrets"],
+        serde_json::json!({"WEBHOOK_SECRET": true, "OPENCODE_CONFIG_CONTENT": true})
+    );
+    // No secret key appears among the values at all.
+    let values = meta["values"].as_object().unwrap();
+    assert!(!values.contains_key("WEBHOOK_SECRET"));
+    assert!(!values.contains_key("OPENCODE_CONFIG_CONTENT"));
+
+    for uri in ["/api/settings", "/api/settings/meta"] {
+        let (status, raw) = get(&app, uri).await;
+        assert_eq!(status, StatusCode::OK);
+        for secret in ["env-hook-secret-value", "toml-opencode-secret-value"] {
+            assert!(!raw.contains(secret), "{uri} leaked {secret}: {raw}");
+        }
+    }
+
+    // Neither secret set anywhere: both statuses are false.
+    let unset_env = settings_env(&[("HOME", &dir.path().display().to_string())]);
+    let unset = settings_app_for(&dir.path().join("absent.toml"), unset_env);
+    let (_, meta) = get_json(&unset, "/api/settings/meta").await;
+    assert_eq!(
+        meta["secrets"],
+        serde_json::json!({"WEBHOOK_SECRET": false, "OPENCODE_CONFIG_CONTENT": false})
+    );
+}
+
+/// A broken file, and one with a value Python would raise on (`int("abc")`),
+/// both drop the whole TOML map: env only, still `200`.
+#[tokio::test]
+async fn settings_invalid_toml_falls_back_to_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    let env = settings_env(&[
+        ("BELPHEGOR_CONFIG_FILE", &config_file.display().to_string()),
+        ("BELPHEGOR_AGENT_PROVIDER", "claude"),
+        ("HOME", &dir.path().display().to_string()),
+    ]);
+    for contents in [
+        "not toml [",
+        // `port` is an int setting: one bad value empties the good `max_concurrent`.
+        "[runtime]\nmax_concurrent = 4\nport = \"abc\"\n",
+    ] {
+        std::fs::write(&config_file, contents).unwrap();
+        let app = settings_app_for(&config_file, env.clone());
+
+        let (status, editable) = get_json(&app, "/api/settings").await;
+        assert_eq!(status, StatusCode::OK, "{contents:?}");
+        assert_eq!(keys_in_order(&editable), EDITABLE_KEYS, "{contents:?}");
+        assert_eq!(editable["BELPHEGOR_AGENT_PROVIDER"], "claude");
+        assert_eq!(editable["BELPHEGOR_MAX_CONCURRENT"], "", "{contents:?}");
+
+        let (status, meta) = get_json(&app, "/api/settings/meta").await;
+        assert_eq!(status, StatusCode::OK, "{contents:?}");
+        assert_eq!(meta["config_path"], config_file.display().to_string());
+        assert_eq!(
+            meta["env_path"],
+            dir.path()
+                .join(".config/belphegor/env")
+                .display()
+                .to_string()
+        );
+        assert_eq!(keys_in_order(&meta["values"]), VALUES_KEYS);
+        assert_eq!(meta["values"]["BELPHEGOR_MAX_CONCURRENT"], "");
+        assert_eq!(meta["values"]["BELPHEGOR_AGENT_PROVIDER"], "claude");
+        assert_eq!(
+            meta["secrets"],
+            serde_json::json!({"WEBHOOK_SECRET": false, "OPENCODE_CONFIG_CONTENT": false})
+        );
+    }
+}
+
+/// `/api/settings/meta` is GET-only; `/api/settings` now also takes the POST
+/// write (the save contract gets its own tests below).
+#[tokio::test]
+async fn settings_meta_is_get_only_and_settings_takes_the_post() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = settings_env(&[("HOME", &dir.path().display().to_string())]);
+    let app = settings_app_for(&dir.path().join("absent.toml"), env);
+
+    let (status, _) = get_json(&app, "/api/settings").await;
+    assert_eq!(status, StatusCode::OK, "GET /api/settings");
+    for method in [Method::PUT, Method::DELETE, Method::HEAD] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/settings").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} /api/settings");
+        assert!(body.is_empty(), "{method} /api/settings body");
+        assert!(
+            headers.get(header::CONTENT_TYPE).is_none(),
+            "{method} /api/settings"
+        );
+    }
+
+    let uri = "/api/settings/meta";
+    let (status, _) = get_json(&app, uri).await;
+    assert_eq!(status, StatusCode::OK, "GET {uri}");
+    for method in [Method::PUT, Method::DELETE, Method::HEAD] {
+        let (status, headers, body) = send(&app, method.clone(), uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert!(body.is_empty(), "{method} {uri} body");
+        assert!(
+            headers.get(header::CONTENT_TYPE).is_none(),
+            "{method} {uri}"
+        );
+    }
+    let (status, headers, body) = send(&app, Method::POST, uri).await;
+    assert_eq!(status, StatusCode::OK, "POST {uri} webhook");
+    assert!(body.is_empty(), "POST {uri} body");
+    assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
+}
+
+// ------------------------------------------------- settings POST / prompts
+
+fn assert_json_headers(headers: &HeaderMap) {
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+}
+
+fn assert_bare_404(status: StatusCode, headers: &HeaderMap, body: &[u8], label: &str) {
+    assert_eq!(status, StatusCode::NOT_FOUND, "{label}");
+    assert!(body.is_empty(), "{label} body");
+    assert!(headers.get(header::CONTENT_TYPE).is_none(), "{label}");
+}
+
+/// The config path + env a temp settings tree uses.
+fn settings_tree(dir: &Path, config: &str) -> (std::path::PathBuf, HashMap<String, String>) {
+    let config_file = dir.join("config.toml");
+    std::fs::write(&config_file, config).unwrap();
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.display().to_string()),
+        (
+            "BELPHEGOR_CONFIG_FILE".to_string(),
+            config_file.display().to_string(),
+        ),
+    ]);
+    (config_file, env)
+}
+
+#[tokio::test]
+async fn settings_post_writes_and_refreshes_the_editable_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config_file, env) = settings_tree(dir.path(), "[runtime]\nmax_concurrent = 2\n");
+    let app = settings_app_for(&config_file, env);
+
+    let body = r#"{"settings":{"BELPHEGOR_MAX_CONCURRENT":"7","BELPHEGOR_NOTIFY":"off"}}"#;
+    let (status, headers, bytes) = post_json(&app, "/api/settings", body, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_json_headers(&headers);
+    let text = String::from_utf8(bytes).unwrap();
+    assert_eq!(
+        text,
+        "{\"ok\": true, \"updated\": {\"BELPHEGOR_MAX_CONCURRENT\": \"7\", \
+         \"BELPHEGOR_NOTIFY\": \"off\"}, \"restarting\": false, \
+         \"restart_required\": true, \"restart_keys\": \
+         [\"BELPHEGOR_MAX_CONCURRENT\", \"BELPHEGOR_NOTIFY\"]}"
+    );
+    let contents = std::fs::read_to_string(&config_file).unwrap();
+    assert!(contents.contains("max_concurrent = 7"), "{contents}");
+    assert!(contents.contains("notify = \"off\""), "{contents}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&config_file)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    // The refreshed snapshot feeds both GET routes.
+    let (status, editable) = get_json(&app, "/api/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(editable["BELPHEGOR_MAX_CONCURRENT"], "7");
+    assert_eq!(editable["BELPHEGOR_NOTIFY"], "off");
+    let (_, meta) = get_json(&app, "/api/settings/meta").await;
+    assert_eq!(meta["values"]["BELPHEGOR_MAX_CONCURRENT"], "7");
+    assert_eq!(meta["values"]["BELPHEGOR_NOTIFY"], "off");
+
+    // An empty bool is falsy in Python, not a validation error.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/settings",
+        r#"{"settings":{"BELPHEGOR_REQUIRE_INTAKE":""}}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["updated"]["BELPHEGOR_REQUIRE_INTAKE"], "0");
+    let contents = std::fs::read_to_string(&config_file).unwrap();
+    assert!(contents.contains("require_intake = false\n"), "{contents}");
+    let (_, editable) = get_json(&app, "/api/settings").await;
+    assert_eq!(editable["BELPHEGOR_REQUIRE_INTAKE"], "0");
+
+    // `restart` only echoes truthiness; no config change is required.
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/settings",
+        r#"{"restart":1,"settings":{}}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_json_headers(&headers);
+    let text = String::from_utf8(bytes).unwrap();
+    assert_eq!(
+        text,
+        "{\"ok\": true, \"updated\": {}, \"restarting\": true, \
+         \"restart_required\": false, \"restart_keys\": []}"
+    );
+    // The process is still serving.
+    assert_eq!(get_json(&app, "/api/settings").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn settings_post_rejections_keep_the_config_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = "[runtime]\nmax_concurrent = 2\n";
+    let (config_file, env) = settings_tree(dir.path(), original);
+    let app = settings_app_for(&config_file, env);
+
+    for (body, error) in [
+        (
+            r#"{"settings":{"WEBHOOK_SECRET":"x"}}"#,
+            "Setting 'WEBHOOK_SECRET' is not editable via UI",
+        ),
+        (
+            r#"{"settings":{"BELPHEGOR_PORT":"9999"}}"#,
+            "Setting 'BELPHEGOR_PORT' is not editable via UI",
+        ),
+        (
+            r#"{"settings":{"NOPE":"x"}}"#,
+            "Setting 'NOPE' is not editable via UI",
+        ),
+        (
+            r#"{"settings":{"BELPHEGOR_NOTIFY":"auto\nx"}}"#,
+            "Setting 'BELPHEGOR_NOTIFY' must be single-line",
+        ),
+        (
+            r#"{"settings":{"BELPHEGOR_MAX_CONCURRENT":"0"}}"#,
+            "BELPHEGOR_MAX_CONCURRENT must be at least 1",
+        ),
+        (r#"[]"#, "Expected JSON object with 'settings'"),
+        ("{}", "Expected JSON object with 'settings'"),
+        (r#"{"settings":[]}"#, "Expected JSON object with 'settings'"),
+    ] {
+        let (status, headers, bytes) = post_json(&app, "/api/settings", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_json_headers(&headers);
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(keys_in_order(&value), ["error"], "{body}");
+        assert_eq!(value["error"], error, "{body}");
+    }
+
+    // Raw `json.loads` errors carry no `Invalid JSON body:` prefix here.
+    for (body, error) in [
+        (
+            "{not json",
+            "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+        ),
+        ("", "Expecting value: line 1 column 1 (char 0)"),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/settings", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"], error, "{body:?}");
+    }
+
+    assert_eq!(std::fs::read_to_string(&config_file).unwrap(), original);
+
+    // A rejected write never creates a missing config file.
+    let missing = dir.path().join("missing.toml");
+    let env = HashMap::from([(
+        "BELPHEGOR_CONFIG_FILE".to_string(),
+        missing.display().to_string(),
+    )]);
+    let app = settings_app_for(&missing, env);
+    let (status, _, _) = post_json(
+        &app,
+        "/api/settings",
+        r#"{"settings":{"WEBHOOK_SECRET":"x"}}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!missing.exists());
+}
+
+#[tokio::test]
+async fn settings_post_seeds_a_missing_config_from_the_legacy_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    let env_file = dir.path().join("env");
+    std::fs::write(
+        &env_file,
+        "BELPHEGOR_MAX_CONCURRENT=5\nBELPHEGOR_RUN_TIMEOUT=1800\n",
+    )
+    .unwrap();
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.path().display().to_string()),
+        (
+            "BELPHEGOR_CONFIG_FILE".to_string(),
+            config_file.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_ENV_FILE".to_string(),
+            env_file.display().to_string(),
+        ),
+    ]);
+    let app = settings_app_for(&config_file, env);
+
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/settings",
+        r#"{"settings":{"BELPHEGOR_MAX_CONCURRENT":"7"}}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(config_file.is_file());
+    let contents = std::fs::read_to_string(&config_file).unwrap();
+    assert!(contents.contains("max_concurrent = 7"), "{contents}");
+    assert!(contents.contains("run_timeout = 1800"), "{contents}");
+    let (_, editable) = get_json(&app, "/api/settings").await;
+    assert_eq!(editable["BELPHEGOR_MAX_CONCURRENT"], "7");
+    assert_eq!(editable["BELPHEGOR_RUN_TIMEOUT"], "1800");
+}
+
+#[tokio::test]
+async fn settings_post_is_uncapped_and_ignores_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config_file, env) = settings_tree(dir.path(), "[runtime]\nmax_concurrent = 2\n");
+    let app = settings_app_for(&config_file, env);
+
+    // `rfile.read(length)` with no 1 MiB cap: a larger body still parses.
+    let body = format!(
+        "{{\"settings\":{{}},\"pad\":\"{}\"}}",
+        "x".repeat(1024 * 1024 + 64)
+    );
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/settings",
+        &body,
+        Some("http://evil.test"),
+        Some("localhost:8787"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        keys_in_order(&value),
+        [
+            "ok",
+            "updated",
+            "restarting",
+            "restart_required",
+            "restart_keys"
+        ]
+    );
+    assert_eq!(value["updated"], serde_json::json!({}));
+    assert_eq!(value["restarting"], false);
+}
+
+#[tokio::test]
+async fn prompts_get_lists_units_with_an_empty_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("state/prompt-overrides.json");
+    let config_file = dir.path().join("absent.toml");
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.path().display().to_string()),
+        (
+            "BELPHEGOR_CONFIG_FILE".to_string(),
+            config_file.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            dir.path().join("state").display().to_string(),
+        ),
+    ]);
+    let app = settings_app_for(&config_file, env);
+
+    let (status, headers, bytes) = send(&app, Method::GET, "/api/prompts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["path", "units", "cards"]);
+    assert_eq!(body["path"], store.display().to_string());
+    assert_eq!(body["cards"], serde_json::json!({}));
+    let units = body["units"].as_array().unwrap();
+    assert_eq!(units.len(), 25);
+    assert_eq!(units[0]["id"], "system.identity");
+    assert_eq!(
+        keys_in_order(&units[0]),
+        [
+            "id",
+            "group",
+            "title",
+            "description",
+            "placeholders",
+            "default_text",
+            "text",
+            "is_overridden",
+            "structural"
+        ]
+    );
+    assert_eq!(units[0]["is_overridden"], false);
+    assert_eq!(units[0]["text"], units[0]["default_text"]);
+    assert!(!store.exists());
+}
+
+#[tokio::test]
+async fn prompts_post_save_reset_and_card_write_the_python_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("state/prompt-overrides.json");
+    let config_file = dir.path().join("absent.toml");
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.path().display().to_string()),
+        (
+            "BELPHEGOR_CONFIG_FILE".to_string(),
+            config_file.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            dir.path().join("state").display().to_string(),
+        ),
+    ]);
+    let app = settings_app_for(&config_file, env);
+
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/prompts",
+        r#"{"id":" task.header ","text":"custom header"}"#,
+        Some("http://evil.test"),
+        Some("localhost:8787"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["ok", "unit"]);
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["unit"]["id"], "task.header");
+    assert_eq!(body["unit"]["text"], "custom header");
+    assert_eq!(body["unit"]["is_overridden"], true);
+    assert_eq!(
+        std::fs::read_to_string(&store).unwrap(),
+        "{\n  \"cards\": {},\n  \"overrides\": {\n    \"task.header\": \"custom header\"\n  },\n  \"version\": 1\n}\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&store).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    // Reset one unit answers the whole refreshed state.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/prompts/reset",
+        r#"{"id":"task.header"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["ok", "path", "units", "cards"]);
+    assert_eq!(body["path"], store.display().to_string());
+    assert_eq!(body["units"].as_array().unwrap().len(), 25);
+    assert_eq!(body["cards"], serde_json::json!({}));
+
+    // Card extras keep insertion order; a blank text deletes one.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/prompts/card",
+        r#"{"card_id":" c1 ","text":"extra one"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["ok", "cards"]);
+    assert_eq!(body["cards"], serde_json::json!({"c1": "extra one"}));
+    let (_, _, bytes) = post_json(
+        &app,
+        "/api/prompts/card",
+        r#"{"card_id":"c2","text":"extra two"}"#,
+        None,
+        None,
+    )
+    .await;
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body["cards"]), ["c1", "c2"]);
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/prompts/card",
+        r#"{"card_id":"c1","text":"   "}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["cards"], serde_json::json!({"c2": "extra two"}));
+
+    // `all is true` only; a string "true" falls through to the id gate.
+    let (status, _, bytes) =
+        post_json(&app, "/api/prompts/reset", r#"{"all":"true"}"#, None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"], "id or all=true is required");
+    let (status, _, _) = post_json(&app, "/api/prompts/reset", r#"{"all":true}"#, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn prompts_post_validation_errors_and_caps() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("absent.toml");
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.path().display().to_string()),
+        (
+            "BELPHEGOR_CONFIG_FILE".to_string(),
+            config_file.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            dir.path().join("state").display().to_string(),
+        ),
+    ]);
+    let app = settings_app_for(&config_file, env);
+
+    for (uri, body, error) in [
+        ("/api/prompts", r#"{"text":"x"}"#, "id is required"),
+        (
+            "/api/prompts",
+            r#"{"id":"task.header"}"#,
+            "text must be a string",
+        ),
+        ("/api/prompts", r#"{"id":"nope","text":"x"}"#, "'nope'"),
+        (
+            "/api/prompts",
+            r#"{"id":"task.header","text":"{{zz}}"}"#,
+            "unknown placeholder(s) for task.header: {{zz}}",
+        ),
+        (
+            "/api/prompts/card",
+            r#"{"text":"x"}"#,
+            "card_id is required",
+        ),
+        (
+            "/api/prompts/card",
+            r#"{"card_id":"c1"}"#,
+            "text must be a string",
+        ),
+    ] {
+        let (status, headers, bytes) = post_json(&app, uri, body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {body}");
+        assert_json_headers(&headers);
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"], error, "{uri} {body}");
+    }
+
+    // `_read_json_body` keeps its prefix and 1 MiB cap for prompts.
+    let (status, _, bytes) = post_json(&app, "/api/prompts", "{", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        value["error"],
+        "Invalid JSON body: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+    );
+    let (status, _, bytes) = post_json(&app, "/api/prompts", "[]", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "Expected JSON object");
+    let big = format!(
+        "{{\"id\":\"task.header\",\"text\":\"{}\"}}",
+        "x".repeat(1024 * 1024 + 64)
+    );
+    let (status, _, bytes) = post_json(&app, "/api/prompts", &big, None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        value["error"],
+        "Request body too large (limit 1048576 bytes)"
+    );
+}
+
+#[tokio::test]
+async fn prompts_routes_are_method_gated() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("absent.toml");
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.path().display().to_string()),
+        (
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            dir.path().join("state").display().to_string(),
+        ),
+    ]);
+    let app = settings_app_for(&config_file, env);
+
+    for method in [Method::PUT, Method::DELETE, Method::HEAD] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/prompts").await;
+        assert_bare_404(status, &headers, &body, &format!("{method} /api/prompts"));
+    }
+    for uri in ["/api/prompts/reset", "/api/prompts/card"] {
+        for method in [Method::GET, Method::PUT, Method::DELETE, Method::HEAD] {
+            let (status, headers, body) = send(&app, method.clone(), uri).await;
+            assert_bare_404(status, &headers, &body, &format!("{method} {uri}"));
+        }
+    }
+    // GET /api/boards serves the boards overview; POST creation shares the path.
+    let (status, headers, body) = send(&app, Method::GET, "/api/boards").await;
+    assert_eq!(status, StatusCode::OK, "GET /api/boards");
+    assert_json_headers(&headers);
+    let overview: Value = serde_json::from_slice(&body).unwrap();
+    assert!(overview.get("boards").is_some(), "GET /api/boards body");
+}
+
+#[tokio::test]
+async fn boards_scratch_creation_writes_the_provider_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let tasks = dir.path().join("tasks");
+    let repos = dir.path().join("repos");
+    std::fs::create_dir_all(&tasks).unwrap();
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.path().display().to_string()),
+        ("BELPHEGOR_BOARD_DB".to_string(), db.display().to_string()),
+        (
+            "BELPHEGOR_TASKS_ROOT".to_string(),
+            tasks.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_REPOS_ROOT".to_string(),
+            repos.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_PUBLIC_URL".to_string(),
+            "http://localhost:8787/kanban".to_string(),
+        ),
+        ("BELPHEGOR_TRIGGER_LABEL".to_string(), "ai".to_string()),
+    ]);
+    let app = settings_app_for(&dir.path().join("absent.toml"), env);
+
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/boards",
+        r#"{"name":"  Ideas  ","mode":"scratch"}"#,
+        Some("http://evil.test"),
+        Some("localhost:8787"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["ok", "board", "path", "mode"]);
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["mode"], "scratch");
+    assert_eq!(body["path"], tasks.display().to_string());
+    assert_eq!(
+        keys_in_order(&body["board"]),
+        ["id", "name", "url", "columns", "card_count"]
+    );
+    assert_eq!(body["board"]["name"], "ideas");
+    assert_eq!(body["board"]["card_count"], 0);
+    assert_eq!(
+        body["board"]["columns"],
+        serde_json::json!([
+            "Backlog",
+            "To-Do",
+            "Queue",
+            "Need Action",
+            "Planning",
+            "Doing",
+            "Done"
+        ])
+    );
+    assert!(
+        body["board"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://localhost:8787/kanban#board=")
+    );
+    assert!(!repos.exists());
+
+    let conn = Connection::open(&db).unwrap();
+    let name: String = conn
+        .query_row(
+            "SELECT name FROM boards WHERE id = ?1",
+            [body["board"]["id"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "ideas");
+    let lists: Vec<String> = conn
+        .prepare("SELECT name FROM lists WHERE board_id = ?1 ORDER BY position")
+        .unwrap()
+        .query_map([body["board"]["id"].as_str().unwrap()], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        lists,
+        [
+            "Backlog",
+            "To-Do",
+            "Queue",
+            "Need Action",
+            "Planning",
+            "Doing",
+            "Done"
+        ]
+    );
+    let labels: Vec<String> = conn
+        .prepare("SELECT title FROM labels WHERE board_id = ?1 ORDER BY position")
+        .unwrap()
+        .query_map([body["board"]["id"].as_str().unwrap()], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(labels, ["ai"]);
+    drop(conn);
+
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/boards",
+        r#"{"name":"IDEAS","mode":"scratch"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"], "A board named 'ideas' already exists");
+}
+
+#[tokio::test]
+async fn boards_worktree_creation_initializes_a_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let repos = dir.path().join("repos");
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.path().display().to_string()),
+        ("BELPHEGOR_BOARD_DB".to_string(), db.display().to_string()),
+        (
+            "BELPHEGOR_REPOS_ROOT".to_string(),
+            repos.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_TASKS_ROOT".to_string(),
+            dir.path().join("tasks").display().to_string(),
+        ),
+    ]);
+    let app = settings_app_for(&dir.path().join("absent.toml"), env);
+
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/boards",
+        r#"{"name":"worktree-one"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["ok", "board", "path", "mode"]);
+    assert_eq!(body["mode"], "worktree");
+    assert_eq!(
+        body["path"],
+        repos.join("worktree-one").display().to_string()
+    );
+    let repo = repos.join("worktree-one");
+    assert!(repo.join(".git").exists());
+    let branch = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&branch.stdout).trim(), "main");
+    let commit = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["log", "-1", "--pretty=%s"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&commit.stdout).trim(),
+        "Initial commit"
+    );
+    let conn = Connection::open(&db).unwrap();
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM boards WHERE name = 'worktree-one'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+    drop(conn);
+
+    // An existing directory under the repos root refuses both modes.
+    std::fs::create_dir_all(repos.join("occupied")).unwrap();
+    for (mode, expected) in [
+        ("worktree", "Directory already exists: "),
+        ("scratch", "Directory exists under the repos root: "),
+    ] {
+        let body = format!(r#"{{"name":"occupied","mode":"{mode}"}}"#);
+        let (status, _, bytes) = post_json(&app, "/api/boards", &body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{mode}");
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        let message = value["error"].as_str().unwrap();
+        assert!(message.starts_with(expected), "{message}");
+        assert!(
+            message.contains(&repos.join("occupied").display().to_string()),
+            "{message}"
+        );
+    }
+
+    for (body, status_code, error) in [
+        (
+            r#"{"name":"other","mode":"bogus"}"#,
+            400,
+            "mode must be 'worktree' or 'scratch'".to_string(),
+        ),
+        (
+            r#"{"name":"Bad Name","mode":"scratch"}"#,
+            400,
+            "Board name must be lowercase letters, digits, '.', '_' or '-' (max 64 chars)"
+                .to_string(),
+        ),
+        (
+            r#"{"name":"badurl","git_url":7}"#,
+            500,
+            "'int' object has no attribute 'strip'".to_string(),
+        ),
+        (
+            r#"[]"#,
+            500,
+            "'list' object has no attribute 'get'".to_string(),
+        ),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/boards", body, None, None).await;
+        assert_eq!(status.as_u16(), status_code, "{body}");
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"], error, "{body}");
+    }
+
+    // Raw `json.loads` wording, no `Invalid JSON body:` prefix.
+    let (status, _, bytes) = post_json(&app, "/api/boards", "{not json", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        value["error"],
+        "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+    );
+    // An empty body parses as `{}`, so the name gate answers.
+    let (status, _, bytes) = post_json(&app, "/api/boards", "", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        value["error"],
+        "Board name must be lowercase letters, digits, '.', '_' or '-' (max 64 chars)"
+    );
+    // git failures clean up and answer 400 with the `git failed:` prefix.
+    let missing = dir.path().join("missing-origin");
+    let body = format!(r#"{{"name":"badclone","git_url":"{}"}}"#, missing.display());
+    let (status, _, bytes) = post_json(&app, "/api/boards", &body, None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(value["error"].as_str().unwrap().starts_with("git failed: "));
+    assert!(!repos.join("badclone").exists());
+
+    for method in [Method::PUT, Method::DELETE, Method::HEAD] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/boards").await;
+        assert_bare_404(status, &headers, &body, &format!("{method} /api/boards"));
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn service_actions_answer_shapes_without_stopping() {
+    let _guard = SHUTDOWN_STATUS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _reset = ShutdownFlagReset;
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    for (body, expected) in [
+        (
+            r#"{"action":"restart"}"#,
+            "Restarting Belphegor after active runs finish...",
+        ),
+        (
+            r#"{"action":" STOP "}"#,
+            "Stopping Belphegor after active runs finish...",
+        ),
+    ] {
+        let (status, headers, bytes) = post_json(
+            &app,
+            "/api/service",
+            body,
+            Some("http://evil.test"),
+            Some("localhost:8787"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_json_headers(&headers);
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!("{{\"ok\": true, \"message\": \"{expected}\"}}")
+        );
+        assert!(belphegord::status::is_shutting_down());
+    }
+    // A service action only records shutdown state; /health still answers.
+    assert_eq!(get_json(&app, "/health").await.0, StatusCode::OK);
+    let (_, status_body) = get_json(&app, "/api/status").await;
+    assert_eq!(status_body["shutting_down"], true);
+
+    for (body, error) in [
+        (
+            r#"{"action":"bogus"}"#,
+            "Unsupported service action: 'bogus'",
+        ),
+        ("{}", "Unsupported service action: ''"),
+        ("null", "Unsupported service action: ''"),
+        ("[]", "Unsupported service action: ''"),
+        ("[\"x\"]", "'list' object has no attribute 'get'"),
+        (
+            "{",
+            "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+        ),
+        ("", "Expecting value: line 1 column 1 (char 0)"),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/service", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"], error, "{body:?}");
+    }
+
+    for method in [Method::GET, Method::PUT, Method::DELETE, Method::HEAD] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/service").await;
+        assert_bare_404(status, &headers, &body, &format!("{method} /api/service"));
+    }
+}
+
+#[tokio::test]
+async fn pr_sync_route_validates_and_reports_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/kanban/pr-sync",
+        r#"{"card_id":"../../etc/passwd"}"#,
+        Some("http://evil.test"),
+        Some("localhost:8787"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_json_headers(&headers);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "cross-origin writes are not allowed");
+
+    for (body, expected) in [
+        (r#"{"card_id":"../../etc/passwd"}"#, "invalid card_id"),
+        ("{}", "card_id is required"),
+        ("[]", "Expected JSON object"),
+        (
+            "{not json",
+            "Invalid JSON body: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+        ),
+    ] {
+        let (status, headers, bytes) =
+            post_json(&app, "/api/kanban/pr-sync", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_json_headers(&headers);
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"], expected, "{body}");
+    }
+
+    for body in [
+        r#"{"card_id":"does-not-exist"}"#,
+        r#"{"task_id":"does-not-exist"}"#,
+        r#"{"card_id":false,"task_id":"does-not-exist"}"#,
+    ] {
+        let (status, headers, bytes) =
+            post_json(&app, "/api/kanban/pr-sync", body, None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_json_headers(&headers);
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"], "card not found", "{body}");
+    }
+
+    for method in [Method::GET, Method::PUT, Method::DELETE, Method::HEAD] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/kanban/pr-sync").await;
+        assert_bare_404(
+            status,
+            &headers,
+            &body,
+            &format!("{method} /api/kanban/pr-sync"),
+        );
+    }
+}
+
+#[tokio::test]
+async fn pr_sync_route_returns_links_and_sync_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let state_reports = dir.path().join("state/reports");
+    std::fs::create_dir_all(&state_reports).unwrap();
+    let card_id = "1797000000000000001";
+    let sidecar = state_reports.join(format!("{card_id}.prs.json"));
+    std::fs::write(
+        &sidecar,
+        serde_json::json!({
+            "links": [{
+                "url": "https://github.com/acme/widget/pull/42",
+                "repo": "acme/widget",
+                "branch": "kanban/x",
+                "state": "open",
+                "source": "gh"
+            }],
+            "last_checked_at": null,
+            "last_error": null
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let app = app_for(&db);
+
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/kanban/pr-sync",
+        &format!(r#"{{"task_id":"{card_id}"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["ok", "card_id", "links", "pr_sync"]);
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["card_id"], card_id);
+    assert_eq!(
+        body["links"][0]["url"],
+        "https://github.com/acme/widget/pull/42"
+    );
+    assert_eq!(
+        keys_in_order(&body["pr_sync"]),
+        ["last_checked_at", "last_error"]
+    );
+    assert!(body["pr_sync"]["last_checked_at"].is_string());
+    assert!(
+        body["pr_sync"]["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("no workspace/branch available")
+    );
+    let saved: Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+    assert_eq!(saved["last_checked_at"], body["pr_sync"]["last_checked_at"]);
+}
+
+#[tokio::test]
+async fn tasks_delete_single_and_all_match_python_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let tasks = dir.path().join("tasks");
+    std::fs::create_dir_all(tasks.join("task-a")).unwrap();
+    std::fs::write(tasks.join("task-a/a.txt"), b"aaaaa").unwrap();
+    std::fs::create_dir_all(tasks.join("task-b")).unwrap();
+    std::fs::write(tasks.join("task-b/b.txt"), b"bbbbbbb").unwrap();
+    std::fs::write(tasks.join("plain.txt"), b"root").unwrap();
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.path().display().to_string()),
+        ("BELPHEGOR_BOARD_DB".to_string(), db.display().to_string()),
+        (
+            "BELPHEGOR_TASKS_ROOT".to_string(),
+            tasks.display().to_string(),
+        ),
+    ]);
+    let app = settings_app_for(&dir.path().join("absent.toml"), env);
+    let root = std::fs::canonicalize(&tasks).unwrap();
+
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/tasks/delete",
+        r#"{"name":" task-a "}"#,
+        Some("http://evil.test"),
+        Some("localhost:8787"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        keys_in_order(&body),
+        ["ok", "deleted", "path", "freed_bytes", "tasks_overview"]
+    );
+    assert_eq!(body["deleted"], "task-a");
+    assert_eq!(body["freed_bytes"], 5);
+    assert_eq!(body["path"], root.join("task-a").display().to_string());
+    assert!(!tasks.join("task-a").exists());
+    assert_eq!(body["tasks_overview"]["count"], 1);
+
+    let (status, _, bytes) =
+        post_json(&app, "/api/tasks/delete", r#"{"all":true}"#, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        keys_in_order(&body),
+        ["ok", "deleted", "freed_bytes", "failed", "tasks_overview"]
+    );
+    assert_eq!(body["deleted"], serde_json::json!(["task-b"]));
+    assert_eq!(body["freed_bytes"], 7);
+    assert_eq!(body["failed"], serde_json::json!([]));
+    assert_eq!(body["tasks_overview"]["count"], 0);
+    // Files at the tasks root are never task dirs.
+    assert!(tasks.join("plain.txt").exists());
+
+    for (body, status_code, error) in [
+        (r#"{"all":1}"#, 400, "Invalid task directory name"),
+        (r#"{"name":"../evil"}"#, 400, "Invalid task directory name"),
+        (r#"{"name":""}"#, 400, "Invalid task directory name"),
+        (
+            r#"{"name":"missing"}"#,
+            404,
+            "Task directory not found: missing",
+        ),
+        (
+            r#"{"name":"plain.txt"}"#,
+            404,
+            "Task directory not found: plain.txt",
+        ),
+    ] {
+        let (status, _, bytes) = post_json(&app, "/api/tasks/delete", body, None, None).await;
+        assert_eq!(status.as_u16(), status_code, "{body}");
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"], error, "{body}");
+    }
+
+    // Malformed bodies use the literal message here, not the decoder text.
+    let (status, _, bytes) = post_json(&app, "/api/tasks/delete", "{not json", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "Invalid JSON body");
+    let (status, _, bytes) = post_json(&app, "/api/tasks/delete", "[]", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "Expected JSON object");
+    let (status, _, bytes) = post_json(&app, "/api/tasks/delete", "", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"], "Invalid task directory name");
+
+    for method in [Method::GET, Method::PUT, Method::DELETE, Method::HEAD] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/tasks/delete").await;
+        assert_bare_404(
+            status,
+            &headers,
+            &body,
+            &format!("{method} /api/tasks/delete"),
+        );
+    }
+}
+
+#[tokio::test]
+async fn tasks_delete_refuses_active_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let tasks = dir.path().join("tasks");
+    std::fs::create_dir_all(tasks.join("repo-task-55-wip")).unwrap();
+    std::fs::create_dir_all(tasks.join("task-77")).unwrap();
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.path().display().to_string()),
+        ("BELPHEGOR_BOARD_DB".to_string(), db.display().to_string()),
+        (
+            "BELPHEGOR_TASKS_ROOT".to_string(),
+            tasks.display().to_string(),
+        ),
+    ]);
+    let mut active = HashMap::new();
+    active.insert("55".to_string(), "run".to_string());
+    active.insert("77".to_string(), "plan".to_string());
+    let app = app_with_env_active(&dir.path().join("absent.toml"), env, active);
+
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/tasks/delete",
+        r#"{"name":"repo-task-55-wip"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body["error"],
+        "Refusing to delete 'repo-task-55-wip': this task directory is owned by an active run"
+    );
+    assert!(tasks.join("repo-task-55-wip").exists());
+
+    let (status, _, bytes) =
+        post_json(&app, "/api/tasks/delete", r#"{"all":true}"#, None, None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body["error"],
+        "Refusing to delete all task dirs while 2 run(s) are active: 55, 77"
+    );
+    assert!(tasks.join("task-77").exists());
+}
+
+// ---------------------------------------------------------------- tools/models
+
+#[tokio::test]
+async fn tools_route_lists_declared_tools_and_skips_bad_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    let env = models_env(dir.path(), &[]);
+
+    // Missing config and invalid TOML both answer an empty list.
+    for contents in [None, Some("not toml [")] {
+        match contents {
+            Some(text) => std::fs::write(&config_file, text).unwrap(),
+            None => {
+                let _ = std::fs::remove_file(&config_file);
+            }
+        }
+        let app = models_app_for(&config_file, env.clone());
+        let (status, body) = get_json(&app, "/api/tools").await;
+        assert_eq!(status, StatusCode::OK, "{contents:?}");
+        assert_eq!(body, serde_json::json!([]), "{contents:?}");
+    }
+
+    std::fs::write(
+        &config_file,
+        r#"[tools]
+enabled = true
+aws_readonly_profiles = "dev"
+ap_bin = "gh"
+scalar = "not a table"
+
+[tools.zeta]
+description = "last alphabetically"
+check = "true"
+
+[tools.alpha]
+description = "first alphabetically"
+check = "false"
+
+[tools."Bad Kind"]
+description = "invalid kind"
+check = "true"
+"#,
+    )
+    .unwrap();
+    let app = models_app_for(&config_file, env);
+    let (status, headers, bytes) = send(&app, Method::GET, "/api/tools").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"[{"kind": "zeta", "description": "last alphabetically", "state": "enabled"}, {"kind": "alpha", "description": "first alphabetically", "state": "unavailable"}]"#
+    );
+}
+
+#[tokio::test]
+async fn tools_route_preserves_inline_table_order_and_collection_description() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    let env = models_env(dir.path(), &[]);
+
+    // Top-level inline table: declaration order (zeta, alpha), not alphabetical.
+    std::fs::write(
+        &config_file,
+        r#"tools = { zeta = { description = "Zeta", check = "true" }, alpha = { description = "Alpha", check = "true" } }
+"#,
+    )
+    .unwrap();
+    let app = models_app_for(&config_file, env.clone());
+    let (status, bytes) = {
+        let (status, headers, bytes) = send(&app, Method::GET, "/api/tools").await;
+        assert_eq!(
+            headers.get(header::CONTENT_TYPE).unwrap(),
+            "application/json; charset=utf-8"
+        );
+        (status, bytes)
+    };
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"[{"kind": "zeta", "description": "Zeta", "state": "enabled"}, {"kind": "alpha", "description": "Alpha", "state": "enabled"}]"#
+    );
+
+    // Nonempty TOML array description must render as Python str(["x"]) -> "['x']".
+    std::fs::write(
+        &config_file,
+        r#"[tools.array]
+description = ["x"]
+check = "true"
+"#,
+    )
+    .unwrap();
+    let app = models_app_for(&config_file, env);
+    let (status, bytes) = {
+        let (status, _headers, bytes) = send(&app, Method::GET, "/api/tools").await;
+        (status, bytes)
+    };
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"[{"kind": "array", "description": "['x']", "state": "enabled"}]"#
+    );
+}
+
+#[tokio::test]
+async fn models_route_with_empty_cache_uses_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "# empty\n").unwrap();
+    let app = models_app_for(&config_file, models_env(dir.path(), &[]));
+
+    let (status, headers, bytes) = send(&app, Method::GET, "/api/models").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        keys_in_order(&body),
+        ["models", "opencode_models", "catalogs"]
+    );
+    assert_eq!(body["models"], serde_json::json!([]));
+    assert_eq!(
+        body["opencode_models"],
+        serde_json::json!([
+            {"id": "opencode-go/deepseek-v4.1-flash", "label": "opencode-go/deepseek-v4.1-flash"},
+            {"id": "opencode/deepseek-v4.1-flash", "label": "opencode/deepseek-v4.1-flash"}
+        ])
+    );
+    assert_eq!(keys_in_order(&body["catalogs"]), ["opencode"]);
+    assert_eq!(
+        keys_in_order(&body["catalogs"]["opencode"]),
+        ["source", "refreshing", "available", "fetched_at", "count"]
+    );
+    assert_eq!(
+        body["catalogs"]["opencode"],
+        serde_json::json!({
+            "source": "default",
+            "refreshing": false,
+            "available": false,
+            "fetched_at": null,
+            "count": 2
+        })
+    );
+}
+
+#[tokio::test]
+async fn models_route_reads_cache_with_filter_and_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "# empty\n").unwrap();
+    let env = models_env(dir.path(), &[]);
+    std::fs::write(
+        dir.path().join("state/openrouter-pricing-cache.json"),
+        r#"{"fetched_at": 1700000000, "models": {
+            "openai/gpt-5": [1.25e-6, 10.0e-6, 0.125e-6, 0.0],
+            "gemini-2.5-pro": [9.0e-6, 99.0e-6, 0.5e-6, 0.0],
+            "google/gemini-2.5-pro": [1.25e-6, 10.0e-6, 0.31e-6, 0.0],
+            "google/gemini-2.5-flash": [0.3e-6, 2.5e-6, 0.075e-6, 0.0],
+            "anthropic/claude-sonnet-4": [3.0e-6, 15.0e-6, 0.3e-6, 0.0],
+            "x/rounded": [0.000000123456, 0.000000123444, 0.0, 0.0]
+        }}"#,
+    )
+    .unwrap();
+    let app = models_app_for(&config_file, env);
+
+    let (status, body) = get_json(&app, "/api/models").await;
+    assert_eq!(status, StatusCode::OK);
+    let models = body["models"].as_array().unwrap();
+    assert_eq!(
+        body["models"],
+        serde_json::json!([
+            {"id": "anthropic/claude-sonnet-4", "openrouter_id": "openrouter/anthropic/claude-sonnet-4", "input_per_m": 3.0, "output_per_m": 15.0},
+            {"id": "google/gemini-2.5-flash", "openrouter_id": "openrouter/google/gemini-2.5-flash", "input_per_m": 0.3, "output_per_m": 2.5},
+            {"id": "google/gemini-2.5-pro", "openrouter_id": "openrouter/google/gemini-2.5-pro", "input_per_m": 1.25, "output_per_m": 10.0},
+            {"id": "openai/gpt-5", "openrouter_id": "openrouter/openai/gpt-5", "input_per_m": 1.25, "output_per_m": 10.0},
+            {"id": "x/rounded", "openrouter_id": "openrouter/x/rounded", "input_per_m": 0.1235, "output_per_m": 0.1234}
+        ])
+    );
+    assert_eq!(
+        keys_in_order(&models[0]),
+        ["id", "openrouter_id", "input_per_m", "output_per_m"]
+    );
+
+    for (query, expected_ids) in [
+        (
+            "?q=gemini",
+            vec!["google/gemini-2.5-flash", "google/gemini-2.5-pro"],
+        ),
+        (
+            "?q=%20GEMINI%20",
+            vec!["google/gemini-2.5-flash", "google/gemini-2.5-pro"],
+        ),
+        ("?q=missing", vec![]),
+        ("?limit=1", vec!["anthropic/claude-sonnet-4"]),
+        ("?limit=0", vec!["anthropic/claude-sonnet-4"]),
+        ("?limit=-5", vec!["anthropic/claude-sonnet-4"]),
+        (
+            "?limit=2001",
+            vec![
+                "anthropic/claude-sonnet-4",
+                "google/gemini-2.5-flash",
+                "google/gemini-2.5-pro",
+                "openai/gpt-5",
+                "x/rounded",
+            ],
+        ),
+        (
+            "?limit=abc",
+            vec![
+                "anthropic/claude-sonnet-4",
+                "google/gemini-2.5-flash",
+                "google/gemini-2.5-pro",
+                "openai/gpt-5",
+                "x/rounded",
+            ],
+        ),
+        (
+            "?limit=3.5",
+            vec![
+                "anthropic/claude-sonnet-4",
+                "google/gemini-2.5-flash",
+                "google/gemini-2.5-pro",
+                "openai/gpt-5",
+                "x/rounded",
+            ],
+        ),
+        (
+            "?q=gemini&q=claude",
+            vec!["google/gemini-2.5-flash", "google/gemini-2.5-pro"],
+        ),
+        ("?limit=1&limit=2", vec!["anthropic/claude-sonnet-4"]),
+        (
+            "?q=&q=gemini",
+            vec!["google/gemini-2.5-flash", "google/gemini-2.5-pro"],
+        ),
+        (
+            "?limit=&limit=2",
+            vec!["anthropic/claude-sonnet-4", "google/gemini-2.5-flash"],
+        ),
+        (
+            "?q=&limit=",
+            vec![
+                "anthropic/claude-sonnet-4",
+                "google/gemini-2.5-flash",
+                "google/gemini-2.5-pro",
+                "openai/gpt-5",
+                "x/rounded",
+            ],
+        ),
+    ] {
+        let (status, body) = get_json(&app, &format!("/api/models{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{query}");
+        let ids: Vec<&str> = body["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, expected_ids, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn models_route_rounds_half_ties_like_python() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "# empty\n").unwrap();
+    let env = models_env(dir.path(), &[]);
+    std::fs::write(
+        dir.path().join("state/openrouter-pricing-cache.json"),
+        r#"{"fetched_at": 1700000000, "models": {
+            "x/tie": [1.66185e-6, 1.66185e-6, 0.0, 0.0]
+        }}"#,
+    )
+    .unwrap();
+    let app = models_app_for(&config_file, env);
+
+    let (status, body) = get_json(&app, "/api/models").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["models"],
+        serde_json::json!([
+            {"id": "x/tie", "openrouter_id": "openrouter/x/tie", "input_per_m": 1.6619, "output_per_m": 1.6619}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn models_route_catalog_timeout_bounds_background_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "# empty\n").unwrap();
+    let pid_file = dir.path().join("sleep.pid");
+    let script = dir.path().join("bin/opencode");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nsleep 5 &\necho $! > '{}'\n", pid_file.display()),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    use std::os::unix::fs::PermissionsExt;
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let env = models_env(
+        dir.path(),
+        &[
+            ("BELPHEGOR_OPENCODE_BIN", script.to_str().unwrap()),
+            ("BELPHEGOR_MODEL_CATALOG_TIMEOUT", "1"),
+        ],
+    );
+    let app = models_app_for(&config_file, env);
+    let started = Instant::now();
+    let (status, body) = get_json(&app, "/api/models").await;
+    let elapsed = started.elapsed();
+    if let Ok(pid) = std::fs::read_to_string(&pid_file) {
+        let _ = Command::new("kill")
+            .args(["-9", pid.trim()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "catalog timeout took {elapsed:?}"
+    );
+    assert_eq!(
+        body["opencode_models"],
+        serde_json::json!([
+            {"id": "opencode-go/deepseek-v4.1-flash", "label": "opencode-go/deepseek-v4.1-flash"},
+            {"id": "opencode/deepseek-v4.1-flash", "label": "opencode/deepseek-v4.1-flash"}
+        ])
+    );
+    let catalog = &body["catalogs"]["opencode"];
+    assert_eq!(catalog["source"], "default");
+    assert_eq!(catalog["available"], true);
+    assert_eq!(catalog["count"], 2);
+}
+
+#[tokio::test]
+async fn models_route_serves_stale_cache_when_url_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "# empty\n").unwrap();
+    let env = models_env(
+        dir.path(),
+        &[
+            ("BELPHEGOR_PRICING_URL", "off"),
+            ("BELPHEGOR_PRICING_CACHE_TTL", "1"),
+        ],
+    );
+    std::fs::write(
+        dir.path().join("state/openrouter-pricing-cache.json"),
+        r#"{"fetched_at": 1, "models": {"stale/model": [0.000001, 0.000002, 0, 0]}}"#,
+    )
+    .unwrap();
+    let app = models_app_for(&config_file, env);
+
+    let (status, body) = get_json(&app, "/api/models").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["models"].as_array().unwrap().len(), 1);
+    assert_eq!(body["models"][0]["id"], "stale/model");
+    assert_eq!(body["models"][0]["input_per_m"], 1.0);
+    assert_eq!(body["models"][0]["output_per_m"], 2.0);
+}
+
+#[tokio::test]
+async fn models_route_uses_and_caches_the_opencode_binary_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "# empty\n").unwrap();
+    let marker = dir.path().join("invoked");
+    let script = dir.path().join("bin/opencode");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ -e '{marker}' ]; then exit 1; fi\n: > '{marker}'\nprintf 'provider/model-a\\nprovider/model-b\\nnot-a-model\\n'\n",
+            marker = marker.display()
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    use std::os::unix::fs::PermissionsExt;
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let env = models_env(
+        dir.path(),
+        &[("BELPHEGOR_OPENCODE_BIN", script.to_str().unwrap())],
+    );
+    let app = models_app_for(&config_file, env);
+
+    // The fake binary fails on a second invocation, so the repeat request must
+    // reuse the per-AppState catalog cache.
+    for attempt in 0..2 {
+        let (status, body) = get_json(&app, "/api/models").await;
+        assert_eq!(status, StatusCode::OK, "attempt {attempt}");
+        assert_eq!(
+            body["opencode_models"],
+            serde_json::json!([
+                {"id": "provider/model-a", "label": "provider/model-a"},
+                {"id": "provider/model-b", "label": "provider/model-b"}
+            ]),
+            "attempt {attempt}"
+        );
+        let catalog = &body["catalogs"]["opencode"];
+        assert_eq!(catalog["source"], "binary", "attempt {attempt}");
+        assert_eq!(catalog["refreshing"], false, "attempt {attempt}");
+        assert_eq!(catalog["available"], true, "attempt {attempt}");
+        assert_eq!(catalog["count"], 2, "attempt {attempt}");
+        assert!(catalog["fetched_at"].as_i64().is_some_and(|ts| ts > 0));
+    }
+    assert!(marker.is_file());
+}
+
+#[tokio::test]
+async fn tools_and_models_routes_are_get_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "# empty\n").unwrap();
+    let app = models_app_for(&config_file, models_env(dir.path(), &[]));
+
+    for uri in ["/api/tools", "/api/models"] {
+        let (status, _) = get_json(&app, uri).await;
+        assert_eq!(status, StatusCode::OK, "GET {uri}");
+        for method in [
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::HEAD,
+            Method::OPTIONS,
+        ] {
+            let (status, headers, body) = send(&app, method.clone(), uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert!(body.is_empty(), "{method} {uri} body");
+            assert!(
+                headers.get(header::CONTENT_TYPE).is_none(),
+                "{method} {uri}"
+            );
+        }
+        let (status, headers, body) = send(&app, Method::POST, uri).await;
+        assert_eq!(status, StatusCode::OK, "POST {uri}");
+        assert!(body.is_empty(), "POST {uri} body");
+        assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
+    }
+}
+
+// -------------------------------------------------------------------- prompts
+const PROMPTS_UNIT_IDS: [&str; 25] = [
+    "system.identity",
+    "system.workspace",
+    "system.repo_summary",
+    "system.plan_summary",
+    "system.branch_naming",
+    "system.standalone",
+    "system.limits",
+    "system.questions",
+    "system.plan_first",
+    "system.orchestrator",
+    "system.skills",
+    "system.access_granted",
+    "system.access_request",
+    "system.access_none",
+    "system.checklist",
+    "system.attachments",
+    "system.report",
+    "system.status",
+    "system.card_extra",
+    "task.header",
+    "task.comments",
+    "task.handoff",
+    "task.attachments_intro",
+    "auditor.prompt",
+    "intake.body",
+];
+
+const PROMPTS_UNIT_KEYS: [&str; 9] = [
+    "id",
+    "group",
+    "title",
+    "description",
+    "placeholders",
+    "default_text",
+    "text",
+    "is_overridden",
+    "structural",
+];
+
+const PROMPTS_PREVIEW_KEYS: [&str; 8] = [
+    "system_prompt",
+    "task_prompt",
+    "card_extra",
+    "provider",
+    "wrapped_prompt",
+    "card_id",
+    "card_title",
+    "warning",
+];
+
+fn assert_python_json_headers(headers: &HeaderMap) {
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+}
+
+/// Seed a "clerk" repo board card plus a fake `.git` repo so previews take the
+/// repo workspace path without creating a real worktree.
+fn seed_repo_preview_card(dir: &Path) -> (Router, Config) {
+    let db = seed_db(dir);
+    let config = base_config(&db);
+    std::fs::create_dir_all(config.repos_root.join("clerk").join(".git")).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(&format!(
+        r#"
+INSERT INTO boards(id, name, position, created_at, updated_at)
+    VALUES ('brepo', 'clerk', 1, '{NOW}', '{NOW}');
+INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at)
+    VALUES ('lrepo', 'brepo', 'Doing', 'active', 1, '{NOW}', '{NOW}');
+INSERT INTO cards(id, board_id, list_id, title, description, position, created_at, updated_at)
+    VALUES ('1700000000000000008', 'brepo', 'lrepo', 'Third card', 'Doing', 1, '{NOW}', '{NOW}');
+"#
+    ))
+    .unwrap();
+    drop(conn);
+    let app = app_with_config(config.clone(), &belphegord::routes::static_dir());
+    (app, config)
+}
+
+fn write_implement_journal(dir: &Path, card_id: &str) {
+    let session = dir
+        .join("state")
+        .join("runs")
+        .join(card_id)
+        .join("ses_test");
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(
+        session.join("events.jsonl"),
+        "{\"type\":\"run.started\",\"run_id\":\"r1\",\"kind\":\"implement\"}\n{\"type\":\"run.finished\",\"run_id\":\"r1\",\"status\":\"done\"}\n",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn prompts_route_serves_ordered_units_and_fresh_store_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let prompts_file = dir.path().join("state/prompt-overrides.json");
+
+    // Missing store: defaults, no file created on the read path.
+    let (status, headers, bytes) = send(&app, Method::GET, "/api/prompts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_python_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["path", "units", "cards"]);
+    assert_eq!(body["path"], prompts_file.display().to_string());
+    let units = body["units"].as_array().unwrap();
+    assert_eq!(units.len(), 25);
+    let ids: Vec<&str> = units
+        .iter()
+        .map(|unit| unit["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, PROMPTS_UNIT_IDS);
+    for unit in units {
+        assert_eq!(keys_in_order(unit), PROMPTS_UNIT_KEYS);
+        assert_eq!(unit["text"], unit["default_text"]);
+        assert_eq!(unit["is_overridden"], false);
+    }
+    assert_eq!(body["cards"], serde_json::json!({}));
+    assert!(!prompts_file.exists());
+
+    // Corrupt store falls back to defaults without failing the request.
+    std::fs::create_dir_all(prompts_file.parent().unwrap()).unwrap();
+    std::fs::write(&prompts_file, "{not json").unwrap();
+    let (status, body) = get_json(&app, "/api/prompts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["cards"], serde_json::json!({}));
+    let identity = &body["units"][0];
+    assert_eq!(identity["text"], identity["default_text"]);
+    assert_eq!(identity["is_overridden"], false);
+
+    // Overrides and card extras are read fresh per request from the config path.
+    std::fs::write(
+        &prompts_file,
+        r#"{"version": 1, "overrides": {"system.identity": "custom {{task_id}}", "system.report": 42}, "cards": {"zeta": "last", "alpha": "first", "num": 7}}"#,
+    )
+    .unwrap();
+    let (status, headers, bytes) = send(&app, Method::GET, "/api/prompts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_python_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), ["path", "units", "cards"]);
+    assert_eq!(body["path"], prompts_file.display().to_string());
+    assert_eq!(keys_in_order(&body["cards"]), ["zeta", "alpha"]);
+    assert_eq!(
+        body["cards"],
+        serde_json::json!({"zeta": "last", "alpha": "first"})
+    );
+    let identity = &body["units"][0];
+    assert_eq!(identity["text"], "custom {{task_id}}");
+    assert_eq!(identity["is_overridden"], true);
+    let report = body["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|unit| unit["id"] == "system.report")
+        .unwrap();
+    assert_eq!(report["text"], report["default_text"]);
+    assert_eq!(report["is_overridden"], false);
+}
+
+#[tokio::test]
+async fn prompts_preview_synthetic_and_wrapper_variants() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    for uri in [
+        "/api/prompts/preview",
+        "/api/prompts/preview?card_id=",
+        "/api/prompts/preview?card_id=%20%20",
+    ] {
+        let (status, headers, bytes) = send(&app, Method::GET, uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_python_json_headers(&headers);
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(keys_in_order(&body), PROMPTS_PREVIEW_KEYS, "{uri}");
+        assert_eq!(body["card_id"], "123", "{uri}");
+        assert_eq!(body["card_title"], "Example task", "{uri}");
+        assert_eq!(body["provider"], "opencode", "{uri}");
+        assert_eq!(body["card_extra"], "", "{uri}");
+        let warning = body["warning"].as_str().unwrap();
+        assert!(warning.contains("Synthetic example task"), "{uri}");
+        assert!(warning.contains("new-session"), "{uri}");
+        let task_prompt = body["task_prompt"].as_str().unwrap();
+        assert!(task_prompt.contains("Example task"), "{uri}");
+        assert!(task_prompt.contains("Example description"), "{uri}");
+        assert_eq!(
+            body["wrapped_prompt"],
+            format!(
+                "<bridge_instructions>\n{}\n</bridge_instructions>\n\n{}",
+                body["system_prompt"].as_str().unwrap(),
+                task_prompt
+            ),
+            "{uri}"
+        );
+    }
+
+    // Claude wrapper and turns note.
+    let mut config = base_config(&db);
+    config.agent = "claude".to_string();
+    let claude = app_with_config(config, &belphegord::routes::static_dir());
+    let (status, headers, bytes) = send(&claude, Method::GET, "/api/prompts/preview").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_python_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["provider"], "claude");
+    let system = body["system_prompt"].as_str().unwrap();
+    assert!(system.contains("at most 100 agent turns"));
+    assert!(system.contains("the `Agent` tool"));
+    assert_eq!(
+        body["wrapped_prompt"],
+        format!(
+            "[claude --append-system-prompt]\n{system}\n\n[claude -p prompt]\n{}",
+            body["task_prompt"].as_str().unwrap()
+        )
+    );
+}
+
+#[tokio::test]
+async fn prompts_preview_seeded_card_uses_pending_comments_and_plan_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let card_id = "1797000000000000002";
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(&format!(
+            r#"
+INSERT INTO comments(id, card_id, body_text, body_raw, author_kind, author_username, created_at, updated_at)
+    VALUES ('1797000000000000021', '{card_id}', 'Old user note', '', 'human', 'btsg', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+           ('1797000000000000022', '{card_id}', 'Bot reply', '', 'bot', 'bridge', '2026-01-01T00:00:02Z', '2026-01-01T00:00:02Z'),
+           ('1797000000000000023', '{card_id}', 'Pending note', '', 'human', 'btsg', '2026-01-01T00:00:03Z', '2026-01-01T00:00:03Z');
+"#
+        ))
+        .unwrap();
+    }
+    let prompts_file = dir.path().join("state/prompt-overrides.json");
+    std::fs::create_dir_all(prompts_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &prompts_file,
+        format!(r#"{{"cards": {{"{card_id}": "Extra rule."}}}}"#),
+    )
+    .unwrap();
+    let app = app_for(&db);
+
+    let (status, headers, bytes) = send(
+        &app,
+        Method::GET,
+        &format!("/api/prompts/preview?card_id={card_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_python_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), PROMPTS_PREVIEW_KEYS);
+    assert_eq!(body["card_id"], card_id);
+    assert_eq!(body["card_title"], "Second é");
+    assert_eq!(body["card_extra"], "Extra rule.");
+    let task_prompt = body["task_prompt"].as_str().unwrap();
+    assert!(task_prompt.starts_with("# Second é\n\nBody text"));
+    assert!(task_prompt.contains("Comments from the user:\nPending note"));
+    for stale in ["Hello **there**", "Old user note", "Bot reply"] {
+        assert!(!task_prompt.contains(stale), "leaked {stale}");
+    }
+    let system = body["system_prompt"].as_str().unwrap();
+    let plan = system
+        .find("PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE")
+        .expect("plan-first section");
+    let orchestrator = system
+        .find("ORCHESTRATOR / COORDINATOR MODE IS ACTIVE")
+        .expect("orchestrator section");
+    let report = system.find("Report formatting").expect("report section");
+    let extra = system
+        .find("## Card-specific instructions\n\nExtra rule.")
+        .expect("card extra section");
+    let status_text = belphegord::prompts::list_units(&prompts_file)
+        .into_iter()
+        .find(|unit| unit.id == "system.status")
+        .unwrap()
+        .text;
+    assert!(plan < orchestrator);
+    assert!(report < extra);
+    assert!(extra < system.rfind(status_text.trim_end()).unwrap());
+    assert!(system.trim_end().ends_with(status_text.trim_end()));
+    assert!(system.contains("standalone task directory"));
+    assert!(!system.contains("If you implemented changes"));
+}
+
+#[tokio::test]
+async fn prompts_preview_switches_to_implement_after_approved_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _config) = seed_repo_preview_card(dir.path());
+    let card_id = "1700000000000000008";
+
+    let (status, body) = get_json(&app, &format!("/api/prompts/preview?card_id={card_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["card_title"], "Third card");
+    let plan_system = body["system_prompt"].as_str().unwrap();
+    assert!(plan_system.contains("PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE"));
+    assert!(plan_system.contains("isolated `git worktree` of repository `clerk`"));
+    assert!(plan_system.contains("Plan turn:"));
+    assert!(!plan_system.contains("If you implemented changes"));
+
+    write_implement_journal(dir.path(), card_id);
+    let (status, headers, bytes) = send(
+        &app,
+        Method::GET,
+        &format!("/api/prompts/preview?card_id={card_id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_python_json_headers(&headers);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(keys_in_order(&body), PROMPTS_PREVIEW_KEYS);
+    let implement_system = body["system_prompt"].as_str().unwrap();
+    assert!(!implement_system.contains("PLAN-FIRST / SPEC-ONLY MODE IS ACTIVE"));
+    assert!(implement_system.contains("If you implemented changes"));
+    assert!(implement_system.contains("PR_URL"));
+    assert!(implement_system.contains("isolated `git worktree` of repository `clerk`"));
+    let warning = body["warning"].as_str().unwrap();
+    assert!(warning.contains("new-session"));
+    assert!(!warning.contains("Synthetic"));
+}
+
+#[tokio::test]
+async fn prompts_preview_errors_and_get_only_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    let (status, headers, bytes) =
+        send(&app, Method::GET, "/api/prompts/preview?card_id=bad%20id").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_python_json_headers(&headers);
+    assert_eq!(bytes, br#"{"error": "invalid task id"}"#);
+
+    let missing = "1700000000000000999";
+    let (status, headers, bytes) = send(
+        &app,
+        Method::GET,
+        &format!("/api/prompts/preview?card_id=%20{missing}%20"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_python_json_headers(&headers);
+    assert_eq!(
+        bytes,
+        format!(r#"{{"error": "card {missing} not found"}}"#).into_bytes()
+    );
+
+    let uri = "/api/prompts/preview";
+    let (status, _) = get_json(&app, uri).await;
+    assert_eq!(status, StatusCode::OK, "GET {uri}");
+    for method in [
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::HEAD,
+        Method::OPTIONS,
+    ] {
+        let (status, headers, body) = send(&app, method.clone(), uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+        assert!(body.is_empty(), "{method} {uri} body");
+        assert!(
+            headers.get(header::CONTENT_TYPE).is_none(),
+            "{method} {uri}"
+        );
+    }
+    let (status, headers, body) = send(&app, Method::POST, uri).await;
+    assert_eq!(status, StatusCode::OK, "POST {uri}");
+    assert!(body.is_empty(), "POST {uri} body");
+    assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
+}
+
+const MAX_SYSTEM_PROMPT_CHARS: usize = 13_800;
+
+#[tokio::test]
+async fn prompt_contract_keeps_status_last_and_both_phases_under_the_ceiling() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, config) = seed_repo_preview_card(dir.path());
+    let card_id = "1700000000000000008";
+    let status_text = belphegord::prompts::list_units(&config.prompts_file)
+        .into_iter()
+        .find(|unit| unit.id == "system.status")
+        .unwrap()
+        .text;
+
+    let check = |text: &str, phase: &str| {
+        assert!(
+            text.trim_end().ends_with(status_text.trim_end()),
+            "{phase}: status must be last"
+        );
+        assert!(
+            text.rfind(status_text.trim_end()).unwrap() > text.find("Report formatting").unwrap(),
+            "{phase}: status after report"
+        );
+        assert!(
+            text.len() <= MAX_SYSTEM_PROMPT_CHARS,
+            "{phase}: {}",
+            text.len()
+        );
+        assert!(text.len() > 8_000, "{phase}: {}", text.len());
+    };
+
+    let (status, body) = get_json(&app, &format!("/api/prompts/preview?card_id={card_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    check(body["system_prompt"].as_str().unwrap(), "plan");
+
+    write_implement_journal(dir.path(), card_id);
+    let (status, body) = get_json(&app, &format!("/api/prompts/preview?card_id={card_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    check(body["system_prompt"].as_str().unwrap(), "implement");
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 runner routes: interrupt / stop / transcript / activity
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn interrupt_route_gates_methods_origin_and_payload() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    // POST only: every other method is the bare fallback 404.
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/kanban/interrupt?card_id=1797000000000000001",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The origin gate runs before the body and the database.
+    let (status, _, _) = post_json(
+        &app,
+        "/api/kanban/interrupt",
+        "not json",
+        Some("http://evil.test"),
+        Some("localhost"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = post(&app, "/api/kanban/interrupt", r#"{"text":"x"}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "card_id is required");
+
+    let (status, body) = post(
+        &app,
+        "/api/kanban/interrupt",
+        r#"{"card_id":"1797000000000000001","text":5}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "text must be a string");
+
+    // Nothing live: both routes refuse with the shared 409 message.
+    let (status, body) = post(
+        &app,
+        "/api/kanban/interrupt",
+        r#"{"card_id":"1797000000000000001"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "no live run for this card");
+    let (status, body) = post(
+        &app,
+        "/api/kanban/stop",
+        r#"{"card_id":"1797000000000000001","text":"ignored"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "no live run for this card");
+
+    // An invalid id is the card_id gate, before the liveness probe.
+    let (status, body) = post(
+        &app,
+        "/api/kanban/interrupt",
+        r#"{"card_id":"bad id","text":"go"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid card_id");
+}
+
+#[tokio::test]
+async fn reset_session_route_clears_footer_records_handoff_and_gates_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let seeded = "1797000000000000002";
+
+    // POST only, origin gate before body/database.
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/kanban/reset-session?card_id=1797000000000000002",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = post_json(
+        &app,
+        "/api/kanban/reset-session",
+        "not json",
+        Some("http://evil.test"),
+        Some("localhost"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = post(&app, "/api/kanban/reset-session", "{}").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "card_id is required");
+    let (status, body) = post(&app, "/api/kanban/reset-session", r#"{"card_id":"bad/id"}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid card_id");
+    let (status, body) = post(&app, "/api/kanban/reset-session", "[]").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "Expected JSON object");
+    let (status, body) = post(
+        &app,
+        "/api/kanban/reset-session",
+        r#"{"card_id":"1797000000000000003"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        serde_json::json!({"ok": true, "card_id": "1797000000000000003"})
+    );
+
+    let missing = "1797000000000000999";
+    let (status, body) = post(
+        &app,
+        "/api/kanban/reset-session",
+        &format!(r#"{{"card_id":"{missing}"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], format!("card {missing} not found"));
+
+    // Success clears the footer and records a handoff under state/handoffs.
+    let (status, body) = post(
+        &app,
+        "/api/kanban/reset-session",
+        &format!(r#"{{"card_id":" {seeded} "}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({"ok": true, "card_id": seeded}));
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={seeded}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["card"]["description"], "Body text");
+    assert_eq!(detail["card"]["has_session"], false);
+    assert!(detail["card"]["session_id"].is_null());
+    let handoff_path = dir
+        .path()
+        .join("state/handoffs")
+        .join(format!("{seeded}.json"));
+    let handoff: Value = serde_json::from_slice(&std::fs::read(&handoff_path).unwrap()).unwrap();
+    assert_eq!(handoff["task_id"], seeded);
+    assert_eq!(handoff["provider"], "opencode");
+    assert_eq!(handoff["old_session_id"], "ses_abc");
+    assert!(handoff["context_tokens"].is_null());
+
+    // A card without a session is a no-op; an unfinished audit is a 409.
+    let (status, body) = post(
+        &app,
+        "/api/kanban/reset-session",
+        r#"{"card_id":"1797000000000000001"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["ok"].as_bool().unwrap());
+    let journal = belphegord::journal::Journal::new(dir.path().join("state"), 3600.0);
+    journal.start_run(&belphegord::journal::RunStart {
+        task_id: "1797000000000000001",
+        agent: "opencode",
+        kind: Some("audit"),
+        ..Default::default()
+    });
+    let fresh_app = app_for(&db);
+    let (status, body) = post(
+        &fresh_app,
+        "/api/kanban/reset-session",
+        r#"{"card_id":"1797000000000000001"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "an audit is running; wait for it to finish");
+}
+
+/// `post` returns the parsed JSON body for the route's exact bytes.
+async fn post(app: &Router, uri: &str, payload: &str) -> (StatusCode, Value) {
+    let (status, _, bytes) = post_json(app, uri, payload, None, None).await;
+    let value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|err| panic!("{uri} returned non-JSON {bytes:?}: {err}"));
+    (status, value)
+}
+
+#[tokio::test]
+async fn transcript_routes_validate_queries_and_stream_snapshot_then_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    for (uri, error) in [
+        (
+            "/api/kanban/transcript?card_id=1797000000000000001",
+            "card_id and node_id are required",
+        ),
+        (
+            "/api/kanban/transcript?card_id=1797000000000000001&node_id=n1&after=x",
+            "after must be an integer",
+        ),
+        (
+            "/api/kanban/transcript?card_id=1797000000000000001&node_id=n1&limit=x",
+            "limit must be an integer",
+        ),
+        (
+            "/api/kanban/transcript?card_id=1797000000000000001&node_id=n1&updated_after=-1",
+            "updated_after must be a non-negative integer",
+        ),
+        (
+            "/api/kanban/transcript/stream?card_id=1797000000000000001&node_id=n1&limit=x",
+            "limit must be an integer",
+        ),
+        ("/api/kanban/activity", "card_id is required"),
+    ] {
+        let (status, body) = get_json(&app, uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(body["error"], error, "{uri}");
+    }
+
+    // Missing card is the provider's 400 detail error, like `_kanban_error`.
+    let (status, body) = get_json(&app, "/api/kanban/transcript?card_id=missing&node_id=n1").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "card missing not found");
+
+    // An unknown node on a real card is an empty page, not an error.
+    let (status, body) = get_json(
+        &app,
+        "/api/kanban/transcript?card_id=1797000000000000001&node_id=ses_unknown&tail=1&updated_after=0",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["node_id"], "ses_unknown");
+    assert_eq!(body["entries"], serde_json::json!([]));
+    assert_eq!(body["done"], true);
+    assert_eq!(body["available"], false);
+
+    // The stream answers the SSE headers and snapshot+done for a dead node.
+    let (status, headers, bytes) = send(
+        &app,
+        Method::GET,
+        "/api/kanban/transcript/stream?card_id=1797000000000000001&node_id=ses_unknown",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/event-stream"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-cache");
+    assert_eq!(headers.get(header::CONNECTION).unwrap(), "close");
+    assert_eq!(headers.get("x-accel-buffering").unwrap(), "no");
+    assert!(headers.get(header::CONTENT_LENGTH).is_none());
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.starts_with("event: snapshot\ndata: {"), "{text}");
+    assert!(
+        text.ends_with("event: done\ndata: {\"done\":true}\n\n"),
+        "{text}"
+    );
+
+    // Activity answers the run history/agent tree for the card.
+    let (status, body) = get_json(&app, "/api/kanban/activity?card_id=1797000000000000001").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["card_id"], "1797000000000000001");
+    assert!(body["runs"].is_array());
+    assert!(body["nodes"].is_array());
+}
+
+#[tokio::test]
+async fn create_card_with_trigger_label_queues_behind_a_full_runner() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let mut config = base_config(&db);
+    config.max_concurrent = 1;
+    let env = HashMap::from([(
+        "BELPHEGOR_CONFIG_FILE".to_string(),
+        config.config_file.display().to_string(),
+    )]);
+    let settings = Settings::load(&env);
+    let active_jobs = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
+    // Hold the only slot so the created card can only queue.
+    let holder = "1797000000000000001";
+    runner
+        .jobs()
+        .acquire_slot(runner.board(), holder, "hold", "run", None)
+        .unwrap();
+    let app = router(AppState {
+        config: Arc::new(config),
+        settings: Arc::new(std::sync::RwLock::new(settings)),
+        env: Arc::new(std::sync::Mutex::new(env)),
+        active_jobs,
+        runner: Arc::clone(&runner),
+        version: Arc::from(VERSION.trim()),
+        build_id: Arc::from("testbuild"),
+        static_dir: belphegord::routes::static_dir(),
+        catalog: Arc::new(belphegord::catalog::CatalogState::new()),
+    });
+
+    let before_cards = cards_count(&db);
+    let before_links = link_rows(&db);
+    let (status, body) = post(
+        &app,
+        "/api/kanban/cards",
+        r#"{"board_id":"b1","list_id":"l1","title":"Blocked trigger","labels":["ai"],"blocker_ids":["nope2"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body, serde_json::json!({"error": "unknown card"}));
+    assert_eq!(cards_count(&db), before_cards);
+    assert_eq!(link_rows(&db), before_links);
+    assert!(runner.queued_ids().is_empty());
+
+    let third = "1797000000000000003";
+    let (status, body) = post(
+        &app,
+        "/api/kanban/cards",
+        r#"{"board_id":"b1","list_id":"l1","title":"Triggered","labels":["ai"],"blocker_ids":["1797000000000000003"]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let card_id = body["card"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["card"]["blocked_by"][0]["id"], third);
+    assert_eq!(body["card"]["active"], "queued");
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={card_id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["card"]["active"], "queued");
+    assert_eq!(
+        detail["runs"][0],
+        serde_json::json!({"id": card_id, "kind": "queued", "status": "queued", "active": true})
+    );
+
+    runner.cancel_queued(&card_id);
+    runner.jobs().finish_job(holder);
+    runner.jobs().release_slot();
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn audit_route_gates_and_enqueues_without_moving() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let mut config = base_config(&db);
+    config.max_concurrent = 1;
+    let env = HashMap::from([(
+        "BELPHEGOR_CONFIG_FILE".to_string(),
+        config.config_file.display().to_string(),
+    )]);
+    let settings = Settings::load(&env);
+    let active_jobs = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
+    let holder = "1797000000000000001";
+    runner
+        .jobs()
+        .acquire_slot(runner.board(), holder, "hold", "run", None)
+        .unwrap();
+    let app = router(AppState {
+        config: Arc::new(config),
+        settings: Arc::new(std::sync::RwLock::new(settings)),
+        env: Arc::new(std::sync::Mutex::new(env)),
+        active_jobs,
+        runner: Arc::clone(&runner),
+        version: Arc::from(VERSION.trim()),
+        build_id: Arc::from("testbuild"),
+        static_dir: belphegord::routes::static_dir(),
+        catalog: Arc::new(belphegord::catalog::CatalogState::new()),
+    });
+
+    for method in [
+        Method::GET,
+        Method::HEAD,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::OPTIONS,
+    ] {
+        let (status, headers, body) = send(&app, method.clone(), "/api/kanban/audit").await;
+        assert_bare_404(
+            status,
+            &headers,
+            &body,
+            &format!("{method} /api/kanban/audit"),
+        );
+    }
+
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/audit",
+        r#"{"card_id":"1797000000000000002"}"#,
+        Some("http://evil.test"),
+        Some("localhost:8787"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "cross-origin writes are not allowed"}"#
+    );
+
+    let (status, _, bytes) = post_json(&app, "/api/kanban/audit", "{not json", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        String::from_utf8(bytes)
+            .unwrap()
+            .starts_with(r#"{"error": "Invalid JSON body"#)
+    );
+
+    let (status, _, bytes) = post_json(&app, "/api/kanban/audit", "[]", None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "Expected JSON object"}"#
+    );
+
+    for body in ["{}", r#"{"card_id":"   "}"#] {
+        let (status, _, bytes) = post_json(&app, "/api/kanban/audit", body, None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            r#"{"error": "card_id is required"}"#,
+            "{body}"
+        );
+    }
+
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/audit",
+        r#"{"card_id":"../bad"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "invalid card_id"}"#
+    );
+
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/audit",
+        r#"{"card_id":"999"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"error": "card 999 not found"}"#
+    );
+
+    let target = "1797000000000000002";
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/kanban/audit",
+        &format!(r#"{{"card_id":"  {target}  "}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!(r#"{{"ok": true, "card_id": "{target}", "queued": true}}"#)
+    );
+    let conn = Connection::open(&db).unwrap();
+    let list_id: String = conn
+        .query_row("SELECT list_id FROM cards WHERE id = ?1", [target], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(list_id, "l1", "audit does not move the card");
+    let labels: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM card_labels cl JOIN labels l ON l.id = cl.label_id \
+             WHERE cl.card_id = ?1 AND l.title = 'audit-request'",
+            [target],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(labels, 1);
+    drop(conn);
+
+    // Duplicate request stays idempotent and answers the same body.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/audit",
+        &format!(r#"{{"card_id":"{target}"}}"#),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!(r#"{{"ok": true, "card_id": "{target}", "queued": true}}"#)
+    );
+
+    runner.cancel_queued(target);
+    runner.jobs().finish_job(holder);
+    runner.jobs().release_slot();
+    runner.shutdown();
 }

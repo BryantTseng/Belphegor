@@ -1,0 +1,506 @@
+{
+  "filenames": [
+    {
+      "filename": "task-1.a_b.json",
+      "task_id": "task-1.a_b"
+    },
+    {
+      "filename": "a_b_c_d.json",
+      "task_id": "a/b\\c d"
+    },
+    {
+      "filename": "task.json",
+      "task_id": ""
+    },
+    {
+      "filename": "task.json",
+      "task_id": "."
+    },
+    {
+      "filename": "task.json",
+      "task_id": ".."
+    },
+    {
+      "filename": ".._.._etc_passwd.json",
+      "task_id": "../../etc/passwd"
+    },
+    {
+      "filename": "____.json",
+      "task_id": "é😀工具"
+    },
+    {
+      "filename": ".._.json",
+      "task_id": "../"
+    },
+    {
+      "filename": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.json",
+      "task_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "filename": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.json",
+      "task_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "filename": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.json",
+      "task_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "filename": "task_newline_tab.json",
+      "task_id": "task\nnewline\ttab"
+    }
+  ],
+  "fixed_now_epoch": 1767323045,
+  "fixed_now_iso": "2026-01-02T03:04:05+00:00",
+  "parse_reply": [
+    {
+      "checks": [
+        [
+          "python -m pytest -q",
+          "12 passed"
+        ],
+        [
+          "ruff check .",
+          "clean"
+        ]
+      ],
+      "reply": "Done.\nVERIFICATION: [[\"python -m pytest -q\", \"12 passed\"], [\"ruff check .\", \"clean\"]]\n"
+    },
+    {
+      "checks": [
+        [
+          "python -m pytest -q",
+          "12 passed"
+        ]
+      ],
+      "reply": "VERIFICATION: {\"tree\": \"agent-supplied-deadbeef\", \"checks\": [{\"command\": \"python -m pytest -q\", \"result\": \"12 passed\"}]}"
+    },
+    {
+      "checks": [
+        [
+          "pytest -q",
+          "ok"
+        ]
+      ],
+      "reply": "All good.\n\n```json\nVERIFICATION: {\"checks\": [[\"pytest -q\", \"ok\"]]}\n```\n"
+    },
+    {
+      "checks": [
+        [
+          "pytest -q",
+          "ok"
+        ]
+      ],
+      "reply": "`VERIFICATION: [[\"pytest -q\", \"ok\"]]`"
+    },
+    {
+      "checks": [
+        [
+          "pytest -q",
+          "ok"
+        ]
+      ],
+      "reply": "VERIFICATION: [[\"pytest -q\", \"ok\"]]```"
+    },
+    {
+      "checks": null,
+      "reply": "no receipt here"
+    },
+    {
+      "checks": null,
+      "reply": ""
+    },
+    {
+      "checks": null,
+      "reply": "VERIFICATION:"
+    },
+    {
+      "checks": null,
+      "reply": "VERIFICATION: not json"
+    },
+    {
+      "checks": null,
+      "reply": "VERIFICATION: []"
+    },
+    {
+      "checks": null,
+      "reply": "VERIFICATION: {\"checks\": []}"
+    },
+    {
+      "checks": null,
+      "reply": "VERIFICATION: {\"checks\": \"not-a-list\"}"
+    },
+    {
+      "checks": null,
+      "reply": "VERIFICATION: {\"checks\": [[\"pytest -q\", 3]]}"
+    },
+    {
+      "checks": null,
+      "reply": "VERIFICATION: [{\"command\": \"pytest -q\"}]"
+    },
+    {
+      "checks": null,
+      "reply": "VERIFICATION: [[\"only-one\"]]"
+    },
+    {
+      "checks": null,
+      "reply": "VERIFICATION: [\"a\", \"b\"]"
+    },
+    {
+      "checks": [
+        [
+          "cmd-00",
+          "result-00"
+        ],
+        [
+          "cmd-01",
+          "result-01"
+        ],
+        [
+          "cmd-02",
+          "result-02"
+        ],
+        [
+          "cmd-03",
+          "result-03"
+        ],
+        [
+          "cmd-04",
+          "result-04"
+        ],
+        [
+          "cmd-05",
+          "result-05"
+        ],
+        [
+          "cmd-06",
+          "result-06"
+        ],
+        [
+          "cmd-07",
+          "result-07"
+        ],
+        [
+          "cmd-08",
+          "result-08"
+        ],
+        [
+          "cmd-09",
+          "result-09"
+        ],
+        [
+          "cmd-10",
+          "result-10"
+        ],
+        [
+          "cmd-11",
+          "result-11"
+        ]
+      ],
+      "reply": "VERIFICATION: [[\"cmd-00\", \"result-00\"], [\"cmd-01\", \"result-01\"], [\"cmd-02\", \"result-02\"], [\"cmd-03\", \"result-03\"], [\"cmd-04\", \"result-04\"], [\"cmd-05\", \"result-05\"], [\"cmd-06\", \"result-06\"], [\"cmd-07\", \"result-07\"], [\"cmd-08\", \"result-08\"], [\"cmd-09\", \"result-09\"], [\"cmd-10\", \"result-10\"], [\"cmd-11\", \"result-11\"], [\"cmd-12\", \"result-12\"], [\"cmd-13\", \"result-13\"], [\"cmd-14\", \"result-14\"], [\"cmd-15\", \"result-15\"], [\"cmd-16\", \"result-16\"]]"
+    },
+    {
+      "checks": [
+        [
+          "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+        ]
+      ],
+      "reply": "VERIFICATION: [[\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\", \"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\"]]"
+    },
+    {
+      "checks": null,
+      "reply": "VERIFICATION: bad\nVERIFICATION: [[\"pytest -q\", \"ok\"]]"
+    },
+    {
+      "checks": [
+        [
+          "cmd",
+          "ok"
+        ],
+        [
+          "cmd",
+          "ok"
+        ],
+        [
+          "cmd",
+          "ok"
+        ],
+        [
+          "cmd",
+          "ok"
+        ],
+        [
+          "cmd",
+          "ok"
+        ],
+        [
+          "cmd",
+          "ok"
+        ],
+        [
+          "cmd",
+          "ok"
+        ],
+        [
+          "cmd",
+          "ok"
+        ],
+        [
+          "cmd",
+          "ok"
+        ],
+        [
+          "cmd",
+          "ok"
+        ],
+        [
+          "cmd",
+          "ok"
+        ],
+        [
+          "cmd",
+          "ok"
+        ]
+      ],
+      "reply": "VERIFICATION: [[\"cmd\", \"ok\"], [\"cmd\", \"ok\"], [\"cmd\", \"ok\"], [\"cmd\", \"ok\"], [\"cmd\", \"ok\"], [\"cmd\", \"ok\"], [\"cmd\", \"ok\"], [\"cmd\", \"ok\"], [\"cmd\", \"ok\"], [\"cmd\", \"ok\"], [\"cmd\", \"ok\"], [\"cmd\", \"ok\"], [\"bad\"]]"
+    },
+    {
+      "checks": [
+        [
+          "line1\nline2",
+          "résumé 😀"
+        ]
+      ],
+      "reply": "  `` VERIFICATION:  [[\"line1\\nline2\", \"résumé 😀\"]] ``  "
+    },
+    {
+      "checks": [
+        [
+          "a\r\nb",
+          "x y"
+        ]
+      ],
+      "reply": "VERIFICATION: {\"checks\": [{\"command\": \"a\\r\\nb\", \"result\": \"x\\u2028y\"}]}"
+    }
+  ],
+  "prompt_blocks": [
+    {
+      "block": "### Verification receipt (tree abc123def456)\n\nCaptured: 2026-01-02T03:04:05+00:00\nWorking tree: clean\n\n- `python -m pytest -q` -> 12 passed\n- `ruff check .` -> clean\n\nThese results are valid for this exact tree. Do not re-run a check whose command and inputs are unchanged; re-run only if files changed, a check is missing, or a failure needs reproducing. Re-emit an updated `VERIFICATION:` line after any new run.",
+      "receipt": {
+        "at": "2026-01-02T03:04:05+00:00",
+        "checks": [
+          [
+            "python -m pytest -q",
+            "12 passed"
+          ],
+          [
+            "ruff check .",
+            "clean"
+          ]
+        ],
+        "clean": true,
+        "tree": "abc123def456"
+      }
+    },
+    {
+      "block": "### Verification receipt (tree abc123def456)\n\nCaptured: 2026-01-02T03:04:05+00:00\nWorking tree: dirty (results are provisional)\n\n- `python -m pytest -q` -> 12 passed\n\nThese results are valid for this exact tree. Do not re-run a check whose command and inputs are unchanged; re-run only if files changed, a check is missing, or a failure needs reproducing. Re-emit an updated `VERIFICATION:` line after any new run.",
+      "receipt": {
+        "at": "2026-01-02T03:04:05+00:00",
+        "checks": [
+          [
+            "python -m pytest -q",
+            "12 passed"
+          ]
+        ],
+        "clean": false,
+        "tree": "abc123def456"
+      }
+    },
+    {
+      "block": "### Verification receipt (tree 000000000000)\n\nCaptured: 2026-01-02T03:04:05+00:00\nWorking tree: clean\n\n- `echo one echo two` -> line one line two\n- `unicode 工具` -> é😀\n\nThese results are valid for this exact tree. Do not re-run a check whose command and inputs are unchanged; re-run only if files changed, a check is missing, or a failure needs reproducing. Re-emit an updated `VERIFICATION:` line after any new run.",
+      "receipt": {
+        "at": "2026-01-02T03:04:05+00:00",
+        "checks": [
+          [
+            "echo one\r\necho two",
+            "line one line two"
+          ],
+          [
+            "unicode 工具",
+            "é😀"
+          ]
+        ],
+        "clean": true,
+        "tree": "000000000000"
+      }
+    },
+    {
+      "block": "",
+      "receipt": {
+        "at": "2026-01-02T03:04:05+00:00",
+        "checks": [],
+        "clean": true,
+        "tree": "000000000000"
+      }
+    }
+  ],
+  "saves": [
+    {
+      "bytes": "{\n  \"tree\": \"abc123def456\",\n  \"checks\": [\n    [\n      \"python -m pytest -q\",\n      \"12 passed\"\n    ]\n  ],\n  \"at\": \"2026-01-02T03:04:05+00:00\",\n  \"clean\": true\n}\n",
+      "filename": "task-123.json",
+      "mode": "0600",
+      "name": "unsigned_clean",
+      "receipt": {
+        "at": "2026-01-02T03:04:05+00:00",
+        "checks": [
+          [
+            "python -m pytest -q",
+            "12 passed"
+          ]
+        ],
+        "clean": true,
+        "tree": "abc123def456"
+      },
+      "secret": null,
+      "sig": null,
+      "task_id": "task-123"
+    },
+    {
+      "bytes": "{\n  \"tree\": \"deadbeef0000\",\n  \"checks\": [],\n  \"at\": \"2026-01-02T03:04:05+00:00\",\n  \"clean\": false\n}\n",
+      "filename": ".._.._etc_passwd.json",
+      "mode": "0600",
+      "name": "unsigned_dirty_empty_checks",
+      "receipt": {
+        "at": "2026-01-02T03:04:05+00:00",
+        "checks": [],
+        "clean": false,
+        "tree": "deadbeef0000"
+      },
+      "secret": null,
+      "sig": null,
+      "task_id": "../../etc/passwd"
+    },
+    {
+      "bytes": "{\n  \"payload\": {\n    \"tree\": \"abc123\",\n    \"checks\": [\n      [\n        \"cargo test\",\n        \"ok\"\n      ],\n      [\n        \"lint\",\n        \"0 warnings\"\n      ]\n    ],\n    \"at\": \"2026-01-02T03:04:05+00:00\",\n    \"clean\": false\n  },\n  \"sig\": \"9d9a859eea9b71963f1762b5fbd0c4aa6974dca9b248fdd11901f811b1cd16e1\"\n}\n",
+      "filename": "task-123.json",
+      "mode": "0600",
+      "name": "signed_basic",
+      "receipt": {
+        "at": "2026-01-02T03:04:05+00:00",
+        "checks": [
+          [
+            "cargo test",
+            "ok"
+          ],
+          [
+            "lint",
+            "0 warnings"
+          ]
+        ],
+        "clean": false,
+        "tree": "abc123"
+      },
+      "secret": "s3cr3t",
+      "sig": "9d9a859eea9b71963f1762b5fbd0c4aa6974dca9b248fdd11901f811b1cd16e1",
+      "task_id": "task-123"
+    },
+    {
+      "bytes": "{\n  \"payload\": {\n    \"tree\": \"é😀工具\",\n    \"checks\": [\n      [\n        \"line1\\nline2\\t\\\"quoted\\\"\\\\\",\n        \"résumé 😀\"\n      ],\n      [\n        \"cmd\",\n        \"ok\\u0001\"\n      ]\n    ],\n    \"at\": \"2026-01-02T03:04:05+00:00\",\n    \"clean\": true\n  },\n  \"sig\": \"00c21b01f70b28f3bd2f5718d1ac4310ceb972ba58da82fdf32610974977864e\"\n}\n",
+      "filename": "t_che____.json",
+      "mode": "0600",
+      "name": "signed_unicode_controls",
+      "receipt": {
+        "at": "2026-01-02T03:04:05+00:00",
+        "checks": [
+          [
+            "line1\nline2\t\"quoted\"\\",
+            "résumé 😀"
+          ],
+          [
+            "cmd",
+            "ok\u0001"
+          ]
+        ],
+        "clean": true,
+        "tree": "é😀工具"
+      },
+      "secret": "s3cr3t",
+      "sig": "00c21b01f70b28f3bd2f5718d1ac4310ceb972ba58da82fdf32610974977864e",
+      "task_id": "tâche/é 😀"
+    }
+  ],
+  "tree_checkpoints": {
+    "clean_base": {
+      "clean": true,
+      "hash": "7756e373c2ba"
+    },
+    "ignored_after": {
+      "clean": false,
+      "hash": "e7a899a5a275"
+    },
+    "ignored_before": {
+      "clean": false,
+      "hash": "e7a899a5a275"
+    },
+    "oversize_head_changed": {
+      "clean": false,
+      "hash": "2f49240378c1"
+    },
+    "oversize_initial": {
+      "clean": false,
+      "hash": "11be60fae6fb"
+    },
+    "oversize_tail_changed": {
+      "clean": false,
+      "hash": "27c76deb73c0"
+    },
+    "symlink_alpha": {
+      "clean": false,
+      "hash": "a489d1907b98"
+    },
+    "symlink_beta": {
+      "clean": false,
+      "hash": "0c1c6361d348"
+    },
+    "tracked_modified": {
+      "clean": false,
+      "hash": "d76d5fbf2947"
+    },
+    "tracked_modified_again": {
+      "clean": false,
+      "hash": "3a5696dde8b9"
+    },
+    "untracked_added": {
+      "clean": false,
+      "hash": "8ce4e7debaba"
+    },
+    "untracked_mode_644": {
+      "clean": false,
+      "hash": "26d25ba5fb92"
+    },
+    "untracked_mode_755": {
+      "clean": false,
+      "hash": "71d9c3e329ce"
+    },
+    "untracked_rewritten": {
+      "clean": false,
+      "hash": "dd370bb52cd2"
+    }
+  },
+  "tree_sequence": [
+    "clean_base",
+    "tracked_modified",
+    "tracked_modified_again",
+    "untracked_added",
+    "untracked_rewritten",
+    "untracked_mode_644",
+    "untracked_mode_755",
+    "symlink_alpha",
+    "symlink_beta",
+    "ignored_before",
+    "ignored_after",
+    "oversize_initial",
+    "oversize_tail_changed",
+    "oversize_head_changed"
+  ]
+}

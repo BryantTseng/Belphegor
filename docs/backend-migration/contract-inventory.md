@@ -85,7 +85,7 @@ Success is 200 unless stated. Native-board writes share one error mapper:
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | GET | `/api/status` | Bridge status | — | `ok, board, agent, version, trigger_label, max_concurrent, run_timeout, shutting_down, uptime_sec, active_jobs, repos, board_url, config_path, env_path, pricing` | `server.py:508-529` |
 | 2 | GET | `/api/boards` | Board/repo dashboard | `?force=1` | `boards, unlinked_repos, repos_root, tasks_root, standard_columns, error` | `server.py:530-533`, `overview.py:28-94` |
-| 3 | POST | `/api/boards` | Create board/workspace | `{name, git_url?, mode: "worktree"\|"scratch"}` | `{ok, board, path, mode}`; 400 invalid; 500 failure | `server.py:903-917`, `overview.py:122-160` |
+| 3 | POST | `/api/boards` | Create board/workspace | `{name, git_url?, mode: "worktree"\|"scratch"}` (mode accepted for creation only) | `{ok, board, path, mode}`; 400 invalid; 500 failure | `server.py:903-917`, `overview.py:122-160` |
 | 4 | GET | `/api/tasks` | Task-dir sizes | `?force=1` | `root, exists, total_bytes, count, dirs[]` | `server.py:534-537`, `ui_backend/tasks.py:40-70` |
 | 5 | GET | `/api/tools` | Access tools state | — | `[{kind, description, state, variants}]` | `server.py:538-539`, `tools/__init__.py:64-84` |
 | 6 | GET | `/api/settings` | Editable settings | — | flat `{ENV_KEY: value}` (allowlisted, non-secret) | `server.py:540-541`, `ui_backend/settings.py:36-42` |
@@ -101,8 +101,8 @@ Success is 200 unless stated. Native-board writes share one error mapper:
 | 16 | POST | `/api/service` | Restart/stop request | `{action}` | `{ok, message}`; 400 | `server.py:918-926` |
 | 17 | POST | `/api/tasks/delete` | Delete task dir(s) | `{name}` or `{all: true}` | `{ok, ..., tasks_overview}`; 409 while active, 404, 400 | `server.py:927-965` |
 | 18 | GET | `/api/kanban/boards` | Board list | — | `{boards: [...]}` | `server.py:591-597`, `kanban.py:77-93` |
-| 19 | GET | `/api/kanban/board` | Board snapshot | `?board_id` (required) | `id, name, columns, labels, cards, trigger_label, build_id`; 400 | `server.py:598-612`, `kanban.py:170-189` |
-| 20 | GET | `/api/kanban/card` | Card detail | `?card_id` (required) | `{card, runs, workspace}`; 400/404 | `server.py:613-623`, `kanban.py:462-489` |
+| 19 | GET | `/api/kanban/board` | Board snapshot | `?board_id` (required) | `id, name, columns, labels, cards, trigger_label, mode, build_id`; 400 | `server.py:598-612`, `kanban.py:170-189` |
+| 20 | GET | `/api/kanban/card` | Card detail | `?card_id` (required) | `{card, runs, workspace}` (`workspace.mode` is board-derived); 400/404 | `server.py:613-623`, `kanban.py:462-489` |
 | 21 | GET | `/api/kanban/activity` | Run history + agent tree | `?card_id` (required) | `{card_id, runs, nodes, available}`; 400/404 | `server.py:624-644`, `activity.py:829-880` |
 | 22 | GET | `/api/kanban/transcript/stream` | Live transcript SSE | `?card_id&node_id&after&limit` (limit 1-500, default 200) | SSE (see 1.4); 400 | `server.py:286-331`, `server.py:645-646` |
 | 23 | GET | `/api/kanban/transcript` | Transcript page | `?card_id&node_id&after&limit&tail&updated_after` (limit 1-500, default 2000) | `node_id, entries, next_cursor, next_updated_at, done, available, live`; 400 | `server.py:647-702`, `activity.py:1373-1426` |
@@ -112,7 +112,7 @@ Success is 200 unless stated. Native-board writes share one error mapper:
 | 27 | POST | `/api/kanban/access` | Approve/deny access | `{card_id, comment_id, action, items?}` | `{ok, flash}` or `{error}`; 400/409/403 | `server.py:996-1024` |
 | 28 | POST | `/api/kanban/attachments` | Upload attachment | raw body + `?card_id&name`; `Content-Type` header | `{ok, attachment}`; 400/413 | `server.py:1025-1063` |
 | 29 | POST | `/api/kanban/pr-sync` | Force PR link sync | `{card_id}` or `{task_id}` | `{ok, card_id, links, pr_sync:{last_checked_at,last_error}}`; 400/404/500 | `server.py:1064-1109` |
-| 30 | POST | `/api/kanban/cards` | Create card | `{board_id, list_id, title, description?, labels?}` | `{ok, card}`; 400 | `server.py:1133-1148` |
+| 30 | POST | `/api/kanban/cards` | Create card | `{board_id, list_id, title, description?, labels?, blocker_ids?}` | `{ok, card}`; 400, 404 unknown blocker, 409 cross-board blocker | `server.py:1133-1148` |
 | 31 | POST | `/api/kanban/edit` | Edit title/description | `{card_id, title?/description?}` | `{ok, ...}`; 400/404 | `server.py:1149-1168` |
 | 32 | POST | `/api/kanban/delete` | Delete card + purge | `{card_id}` | `{ok, ...}`; 409 busy, 404 missing, 400 | `server.py:1169-1180` |
 | 33 | POST | `/api/kanban/labels` | Add/remove/edit/delete label | `{action: add\|remove\|edit\|delete, card_id?, title?, color?, label_id?}` | `{ok, ...}`; 400 | `server.py:1181-1216` |
@@ -194,7 +194,7 @@ Connection and write discipline:
 | IDs | 19-digit numeric strings from `time.time_ns()`, monotonic within the process | `sqlite.py:98-114` |
 | Timestamps | ISO-8601 UTC, second resolution, `Z` suffix | `sqlite.py:117-118` |
 | Attachments on disk | `<attachments>/<id[:2]>/<id>`, atomic replace, `0600`; DB stores the absolute `storage_path` | `sqlite.py:1701-1730` |
-| Seed | 7 columns and labels; trigger label color `4f7cff`, `just-do-it` `ad1457`; retired label purge | `sqlite.py:40-77`, `732-777` |
+| Seed | 7 columns and labels; trigger label color `4f7cff`; retired label purge | `sqlite.py:40-77`, `732-777` |
 | Imported MIME | explicit stored type, then suffix, then magic-byte sniff, then name | `sqlite.py:173-198` |
 
 Columns seeded in order: `Backlog`, `To-Do`, `Queue`, `Need Action`,
@@ -357,7 +357,7 @@ wall-clock timeout that kills the process group (`streaming.py:78-113`).
 | Subagent label | `[subagent] <role> · <description>`, truncated to 160 chars, prefix literal | `common.py:228-240` |
 | Live seq base | `10**12`, so live rows sort after persisted rowids | `belphegor/live_transcript.py:32` |
 | Session footer | `<!-- <provider>-session:<id> -->` at end of description; provider prefix `[A-Za-z][A-Za-z0-9_-]{0,31}` | `sqlite.py:86-93` |
-| CLI footer preservation | `scripts/belphegor.py edit` keeps the marker | `scripts/belphegor.py:23-28` |
+| Editor footer preservation | `kanban.edit_card` / `POST /api/kanban/edit` keeps the marker; retired `scripts/belphegor.py edit` also kept it | `belphegor/kanban.py:563`, `scripts/belphegor.py:23-28` |
 
 ### 3.6 Board semantics (contract, documented in AGENTS.md)
 
@@ -377,10 +377,10 @@ wall-clock timeout that kills the process group (`streaming.py:78-113`).
 Resolution: `config.toml` is authoritative; ambient env fills keys it does not
 define; the legacy `~/.config/belphegor/env` is a read-only fallback. Path
 overrides are `BELPHEGOR_CONFIG_FILE` / `BELPHEGOR_ENV_FILE` (`config.py:219-248`).
-45 settings are declared; 30 are editable through the console, 13 are read-only
+44 settings are declared; 30 are editable through the console, 12 are read-only
 (no console editing), 2 are secret (status only). 26 keys are in
 `RESTART_REQUIRED_KEYS` (everything except the 4 `restart=False` pricing keys,
-the 2 secret keys, and the 13 read-only entries) (`settings_schema.py:303-315`,
+the 2 secret keys, and the 12 read-only entries) (`settings_schema.py:303-315`,
 `366-386`).
 
 | Key (TOML) | Default | Validation | Restart |
@@ -411,7 +411,6 @@ the 2 secret keys, and the 13 read-only entries) (`settings_schema.py:303-315`,
 | `board.backlog_bucket` | `backlog` | text, read-only | yes (file edit) |
 | `board.queue_bucket` | `queue` | text, read-only | yes (file edit) |
 | `board.planning_bucket` | `planning` | text, read-only | yes (file edit) |
-| `board.just_do_it_label` | `just-do-it` | text, read-only | yes (file edit) |
 | `board.default_board_name` | `General` | text, read-only | yes (file edit) |
 | `paths.tasks_root` | `~/workspace/kanban-tasks` | path | yes |
 | `paths.state_root` | `~/.local/share/belphegor` | path | yes |
@@ -447,12 +446,16 @@ require a restart in practice.
 
 ---
 
-## 5. Agent-facing CLI
+## 5. Agent-facing CLI (retired, historical)
 
-`scripts/belphegor.py` opens the SQLite board directly (no bridge required) and
-enforces the guardrails in code: refuses `access:*`/`session:*` label edits and
-`approve`/`deny` comments, preserves the session footer, and never attaches the
-trigger label without `--trigger` (`scripts/belphegor.py:1-28`).
+`scripts/belphegor.py` was the former agent-facing CLI and is retired (`e90bd60`).
+Agents now operate the board through the bridge's HTTP API (`/api/kanban/*`),
+documented in `skills/belphegor/SKILL.md`. The historical CLI opened the SQLite
+board directly (no bridge required) and enforced guardrails in code: it refused
+`access:*`/`session:*` label edits and `approve`/`deny` comments, preserved the
+session footer, and never attached the trigger label without `--trigger`.
+
+The table below is kept as historical reference only:
 
 | Subcommand | Arguments | Evidence |
 | --- | --- | --- |
@@ -468,8 +471,9 @@ trigger label without `--trigger` (`scripts/belphegor.py:1-28`).
 | `checklist` | `card_id`, `add-list\|add\|check\|uncheck\|delete-item\|delete-list`, `target`, `--list`, `--done` | `614-626` |
 | `delete` | `card_id` | `628-638` |
 
-The exact invocation `python3 scripts/belphegor.py ...` is referenced by
-`skills/belphegor/SKILL.md:26,39-44`, `AGENTS.md:38` and `README.md:132`.
+Historical: `skills/belphegor/SKILL.md`, `AGENTS.md` and `README.md` no longer
+reference `python3 scripts/belphegor.py ...`; they point at the HTTP API and
+`skills/belphegor/SKILL.md`.
 
 ---
 

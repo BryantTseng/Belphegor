@@ -15,7 +15,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::api::{
     Attachment, BoardSnapshot, BoardSummary, CardCore, CardDetail, Checklist, ChecklistItem,
-    Column, Comment, DetailCard, Label, LinkRef, SessionRun, SnapshotCard,
+    Column, Comment, DetailCard, Label, LinkRef, SnapshotCard,
 };
 use crate::markdown::markdown_to_html;
 
@@ -152,20 +152,7 @@ pub fn link_card(
     add: bool,
     attachments_dir: &Path,
 ) -> Result<CardDetail, DbError> {
-    // `_ID_RE.fullmatch` on both ids is one "unknown card" (`kanban.py:739-740`),
-    // checked before the self-link test.
-    if !crate::api::valid_card_id(card_id) || !crate::api::valid_card_id(blocker_id) {
-        return Err(DbError::Value("unknown card".to_string()));
-    }
-    if card_id == blocker_id {
-        return Err(DbError::Value("self link".to_string()));
-    }
-    // `_link_task` resolves each side (`kanban.py:743-744`), then the board.
-    let blocked_board = link_card_board(conn, card_id)?;
-    let blocker_board = link_card_board(conn, blocker_id)?;
-    if blocked_board != blocker_board {
-        return Err(DbError::Value("cross board".to_string()));
-    }
+    validate_card_link(conn, card_id, blocker_id)?;
     conn.execute_batch("BEGIN IMMEDIATE")?;
     match write_card_link(conn, blocker_id, card_id, add) {
         Ok(()) => conn.execute_batch("COMMIT")?,
@@ -175,6 +162,26 @@ pub fn link_card(
         }
     }
     card(conn, card_id, attachments_dir)
+}
+
+/// The `_link` checks (`kanban.py:739-744`): id syntax, self link, then both
+/// cards resolve on the same board.
+fn validate_card_link(conn: &Connection, card_id: &str, blocker_id: &str) -> Result<(), DbError> {
+    // `_ID_RE.fullmatch` on both ids is one "unknown card", checked before the
+    // self-link test.
+    if !crate::api::valid_card_id(card_id) || !crate::api::valid_card_id(blocker_id) {
+        return Err(DbError::Value("unknown card".to_string()));
+    }
+    if card_id == blocker_id {
+        return Err(DbError::Value("self link".to_string()));
+    }
+    // `_link_task` resolves each side, then the board.
+    let blocked_board = link_card_board(conn, card_id)?;
+    let blocker_board = link_card_board(conn, blocker_id)?;
+    if blocked_board != blocker_board {
+        return Err(DbError::Value("cross board".to_string()));
+    }
+    Ok(())
 }
 
 /// The `get_task` lookup behind `_link_task` (`sqlite.py:971-979`): a card the
@@ -296,6 +303,75 @@ fn insert_attachment(
             Err(err)
         }
     }
+}
+
+/// `BuiltinBoard.attachment_bytes` (`sqlite.py:1758-1790`): the stored bytes
+/// for an attachment id, its MIME type, and the download filename.
+pub fn attachment_bytes(
+    conn: &Connection,
+    attachment_id: &str,
+    max_bytes: i64,
+    attachments_dir: &Path,
+) -> Result<Option<(Vec<u8>, String, String)>, DbError> {
+    let aid = py_strip(attachment_id);
+    if !crate::api::valid_card_id(aid) {
+        return Err(DbError::Value("invalid attachment id".into()));
+    }
+    let row = conn
+        .query_row(
+            "SELECT kind, name, mime_type, size_bytes, storage_path \
+             FROM attachments WHERE id = ?1",
+            [aid],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                ))
+            },
+        )
+        .optional()?;
+    let Some((kind, name, stored, size_bytes, storage_path)) = row else {
+        return Ok(None);
+    };
+    if kind != "file" {
+        return Ok(None);
+    }
+    // Python checks the row's size before touching the filesystem.
+    if size_bytes > max_bytes {
+        return Err(DbError::Value(
+            "attachment exceeds the maximum allowed size".into(),
+        ));
+    }
+    let Ok(data) = std::fs::read(attachment_path(&storage_path, attachments_dir)) else {
+        return Ok(None);
+    };
+    if data.len() as i64 > max_bytes {
+        return Err(DbError::Value(
+            "attachment exceeds the maximum allowed size".into(),
+        ));
+    }
+    let stored = py_strip(&stored);
+    // `_resolve_attachment_mime(name, stored, head=...)` has no path on the read
+    // side, so the magic bytes come before the display-name suffix.
+    let head = &data[..data.len().min(32)];
+    let mime_type = if !is_generic_mime(stored) {
+        stored.to_string()
+    } else if let Some(mime) = sniff_image_bytes(head) {
+        mime.to_string()
+    } else if let Some(mime) = guess_mime_from_name(&name) {
+        mime.to_string()
+    } else {
+        "application/octet-stream".to_string()
+    };
+    let filename = if name.is_empty() {
+        aid.to_string()
+    } else {
+        name
+    };
+    Ok(Some((data, mime_type, filename)))
 }
 
 /// `_ensure_directory` (`sqlite.py:426-431`): `mkdir -p` then `chmod 0700`.
@@ -850,6 +926,20 @@ pub fn move_card(
     }
 }
 
+/// Column name of a card, for the post-move enqueue decision
+/// (`kanban.py:872-880` reads `card_detail(...).card.list_name`).
+pub fn card_list_name(conn: &Connection, card_id: &str) -> Result<Option<String>, DbError> {
+    let name = conn
+        .query_row(
+            "SELECT l.name FROM cards c JOIN lists l ON l.id = c.list_id WHERE c.id = ?1",
+            [card_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(name)
+}
+
 fn update_move(
     conn: &Connection,
     card_id: &str,
@@ -975,6 +1065,7 @@ fn update_card(
 /// `kanban.create_card` (`kanban.py:508-545`), inside `_write`'s
 /// `BEGIN IMMEDIATE` / `COMMIT` (`sqlite.py:472-482`). The returned card is the
 /// re-read detail snapshot Python takes after the labels were attached.
+#[allow(clippy::too_many_arguments)]
 pub fn create_card(
     conn: &Connection,
     board_id: &str,
@@ -982,11 +1073,18 @@ pub fn create_card(
     title: &str,
     description: &str,
     labels: &[(String, String)],
+    blocker_ids: &[String],
     attachments_dir: &Path,
 ) -> Result<DetailCard, DbError> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
-    let created = insert_card(conn, board_id, list_id, title, description)
-        .and_then(|card_id| attach_labels(conn, board_id, &card_id, labels).map(|()| card_id));
+    let created = insert_card(conn, board_id, list_id, title, description).and_then(|card_id| {
+        attach_labels(conn, board_id, &card_id, labels)?;
+        for blocker_id in blocker_ids {
+            validate_card_link(conn, &card_id, blocker_id)?;
+            write_card_link(conn, blocker_id, &card_id, true)?;
+        }
+        Ok(card_id)
+    });
     let card_id = match created {
         Ok(card_id) => {
             conn.execute_batch("COMMIT")?;
@@ -1431,6 +1529,108 @@ fn delete_label_row(conn: &Connection, label_id: &str, trigger_label: &str) -> R
     Ok(())
 }
 
+/// `BuiltinBoard.delete_card` (`sqlite.py:1063-1090`) inside `_write`'s
+/// `BEGIN IMMEDIATE` / `COMMIT`: collect non-empty attachment paths before the
+/// cascading row delete, commit, then unlink files only if a card row went.
+pub fn delete_card(
+    conn: &Connection,
+    card_id: &str,
+    attachments_dir: &Path,
+) -> Result<bool, DbError> {
+    let tid = py_strip(card_id);
+    if tid.is_empty() {
+        return Err(DbError::Value("invalid card id".to_string()));
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let result = (|| -> Result<(bool, Vec<String>), DbError> {
+        let mut stmt = conn.prepare(
+            "SELECT storage_path FROM attachments \
+             WHERE card_id = ?1 AND storage_path != ''",
+        )?;
+        let paths = stmt
+            .query_map([tid], |row| row.get::<_, Option<String>>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|path| path.unwrap_or_default())
+            .collect::<Vec<_>>();
+        drop(stmt);
+        let deleted = conn.execute("DELETE FROM cards WHERE id = ?1", [tid])? > 0;
+        Ok((deleted, paths))
+    })();
+    match result {
+        Ok((deleted, paths)) => {
+            conn.execute_batch("COMMIT")?;
+            if !deleted {
+                return Ok(false);
+            }
+            for storage_path in paths {
+                unlink_attachment_file(&storage_path, attachments_dir);
+            }
+            Ok(true)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(err)
+        }
+    }
+}
+
+/// `_attachment_path` + `_unlink_attachment_file` (`sqlite.py:1631-1667`):
+/// resolve against the store, refuse empty/base/outside paths (including
+/// symlink escapes), ignore a missing file, then rmdir the prefix dir best
+/// effort. Never fails the delete.
+fn unlink_attachment_file(storage_path: &str, attachments_dir: &Path) {
+    let raw = py_strip(storage_path);
+    if raw.is_empty() {
+        return;
+    }
+    let Ok(base) = std::fs::canonicalize(attachments_dir) else {
+        tracing::warn!(
+            path = %attachments_dir.display(),
+            "attachment cleanup: could not resolve attachments directory"
+        );
+        return;
+    };
+    let raw_path = PathBuf::from(raw);
+    let joined = if raw_path.is_absolute() {
+        raw_path
+    } else {
+        attachments_dir.join(raw_path)
+    };
+    let path = match std::fs::canonicalize(&joined) {
+        Ok(path) => path,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => {
+            tracing::warn!(
+                path = %joined.display(),
+                %err,
+                "attachment cleanup: could not resolve path"
+            );
+            return;
+        }
+    };
+    if path == base || !path.starts_with(&base) {
+        tracing::warn!(
+            base = %base.display(),
+            path = %path.display(),
+            "attachment cleanup: refusing path outside attachments store"
+        );
+        return;
+    }
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => {
+            tracing::warn!(path = %path.display(), %err, "attachment cleanup: could not remove file");
+            return;
+        }
+    }
+    if let Some(parent) = path.parent() {
+        // Per-attachment prefix dirs hold siblings; rmdir is a no-op unless empty.
+        let _ = std::fs::remove_dir(parent);
+    }
+}
+
 /// The provider's `label` row (`sqlite.py:1338-1349`) as the API returns it.
 fn label_row(conn: &Connection, label_id: &str) -> Result<Label, DbError> {
     conn.query_row(
@@ -1497,6 +1697,119 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (yoe as i64 + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// `BuiltinBoard.create_board` (`sqlite.py:917-967`) inside `_write`'s
+/// `BEGIN IMMEDIATE` / `COMMIT` (`sqlite.py:472-482`).
+///
+/// The board, its columns and the default labels (`_default_labels`,
+/// `sqlite.py:732-734`) land in one transaction; the provider commits and
+/// secures the board file after (`db::secure_db_files` is the caller's job).
+pub fn create_board(
+    conn: &Connection,
+    name: &str,
+    columns: &[&str],
+    trigger_label: &str,
+    public_url: &str,
+) -> Result<BoardSummary, DbError> {
+    let board_name = py_strip(name);
+    if board_name.is_empty() {
+        return Err(DbError::Value("board name is required".to_string()));
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let created = (|| -> Result<BoardSummary, DbError> {
+        let now = now_iso();
+        let board_id = new_id();
+        let max_board_pos: f64 =
+            conn.query_row("SELECT COALESCE(MAX(position), 0) FROM boards", [], |row| {
+                row.get(0)
+            })?;
+        conn.execute(
+            "INSERT INTO boards(id, name, position, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            rusqlite::params![board_id, board_name, max_board_pos + 65536.0, now],
+        )?;
+
+        let mut clean_columns = Vec::new();
+        for (index, column) in columns.iter().enumerate() {
+            let column_name = py_strip(column);
+            if column_name.is_empty() {
+                continue;
+            }
+            let list_type = if column_name.to_lowercase() == "done" {
+                "closed"
+            } else {
+                "active"
+            };
+            conn.execute(
+                "INSERT INTO lists \
+                    (id, board_id, name, type, position, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                rusqlite::params![
+                    new_id(),
+                    board_id,
+                    column_name,
+                    list_type,
+                    ((index + 1) * 65536) as f64,
+                    now
+                ],
+            )?;
+            clean_columns.push(column_name.to_string());
+        }
+
+        // `_seed_labels` (`sqlite.py:755-787`): existing titles are read once,
+        // then the trigger label (`4f7cff`) is appended at `MAX(position) + 65536`.
+        let trigger = if trigger_label.is_empty() {
+            "ai"
+        } else {
+            trigger_label
+        };
+        let defaults = [(trigger, "4f7cff")];
+        let mut stmt = conn.prepare("SELECT title FROM labels WHERE board_id = ?1")?;
+        let existing: std::collections::HashSet<String> = stmt
+            .query_map([board_id.as_str()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|title| py_strip(&title).to_lowercase())
+            .collect();
+        drop(stmt);
+        let max_label_pos: f64 = conn.query_row(
+            "SELECT COALESCE(MAX(position), 0) FROM labels WHERE board_id = ?1",
+            [board_id.as_str()],
+            |row| row.get(0),
+        )?;
+        let mut position = max_label_pos.trunc() as i64;
+        for (title, color) in defaults {
+            if existing.contains(&py_strip(title).to_lowercase()) {
+                continue;
+            }
+            position += 65536;
+            conn.execute(
+                "INSERT INTO labels \
+                    (id, board_id, title, color, position, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                rusqlite::params![new_id(), board_id, title, color, position as f64, now],
+            )?;
+        }
+
+        Ok(BoardSummary {
+            url: board_url(public_url, &board_id),
+            id: board_id,
+            name: board_name.to_string(),
+            columns: clean_columns,
+            card_count: 0,
+        })
+    })();
+    match created {
+        Ok(board) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(board)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(err)
+        }
+    }
 }
 
 pub fn boards(conn: &Connection, public_url: &str) -> Result<Vec<BoardSummary>, DbError> {
@@ -1625,6 +1938,7 @@ pub fn board(
     Ok(BoardSnapshot {
         id,
         name: name.unwrap_or_default(),
+        mode: String::new(),
         columns,
         labels,
         cards,
@@ -1641,7 +1955,7 @@ pub fn card(
     let row = conn
         .query_row(
             "SELECT c.id, c.title, c.description, c.list_id, l.name, l.type, c.position, \
-                    c.board_id \
+                    c.board_id, b.name \
              FROM cards c JOIN boards b ON b.id = c.board_id \
              JOIN lists l ON l.id = c.list_id WHERE c.id = ?1",
             [card_id],
@@ -1655,11 +1969,22 @@ pub fn card(
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, f64>(6)?,
                     row.get::<_, String>(7)?,
+                    row.get::<_, Option<String>>(8)?,
                 ))
             },
         )
         .optional()?;
-    let Some((id, title, description, list_id, list_name, list_type, position, board_id)) = row
+    let Some((
+        id,
+        title,
+        description,
+        list_id,
+        list_name,
+        list_type,
+        position,
+        board_id,
+        board_name,
+    )) = row
     else {
         return Err(DbError::Value(format!("card {card_id} not found")));
     };
@@ -1766,12 +2091,12 @@ pub fn card(
     let blocks = link_maps.blocks.remove(&id).unwrap_or_default();
 
     let runs = match core.session_id.clone() {
-        Some(session_id) => vec![SessionRun {
-            session_id,
-            kind: "session",
-            status: "attached",
-            active: false,
-        }],
+        Some(session_id) => vec![serde_json::json!({
+            "session_id": session_id,
+            "kind": "session",
+            "status": "attached",
+            "active": false,
+        })],
         None => Vec::new(),
     };
 
@@ -1790,6 +2115,7 @@ pub fn card(
         },
         runs,
         workspace: None,
+        board_name: board_name.unwrap_or_default(),
     })
 }
 
@@ -1816,7 +2142,7 @@ fn card_count(conn: &Connection, board_id: &str) -> Result<i64, DbError> {
     Ok(conn.query_row(&sql, [board_id], |row| row.get(0))?)
 }
 
-fn label_dicts(conn: &Connection, card_id: &str) -> Result<Vec<Label>, DbError> {
+pub(crate) fn label_dicts(conn: &Connection, card_id: &str) -> Result<Vec<Label>, DbError> {
     let mut stmt = conn.prepare(
         "SELECT lb.id, lb.title, lb.color FROM card_labels cl \
          JOIN labels lb ON lb.id = cl.label_id WHERE cl.card_id = ?1 \
@@ -1970,7 +2296,7 @@ fn card_core(
 
 /// Split the trailing `<!-- <provider>-session:<id> -->` footer
 /// (`sqlite.py:86-96,216-221`).
-fn split_session(raw: &str) -> (String, Option<String>) {
+pub(crate) fn split_session(raw: &str) -> (String, Option<String>) {
     match parse_session_footer(raw) {
         Some((description, session_id)) => (description, Some(session_id)),
         None => (py_strip(raw).to_string(), None),
@@ -2091,6 +2417,39 @@ pub(crate) fn py_rstrip(text: &str) -> &str {
     text.trim_end_matches(is_py_space)
 }
 
+/// Python `repr(str)` for error messages (`{name!r}`): single quotes unless the
+/// text contains `'` and no `"`, with backslash/quote/control escapes.
+pub(crate) fn py_repr_str(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\x08"),
+            '\u{0b}' => out.push_str("\\x0b"),
+            '\u{0c}' => out.push_str("\\x0c"),
+            other if other == quote => {
+                out.push('\\');
+                out.push(other);
+            }
+            other if (other as u32) < 0x20 || other as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", other as u32));
+            }
+            other => out.push(other),
+        }
+    }
+    out.push(quote);
+    out
+}
+
 /// Byte length of the leading run of `text` whose chars `allowed` accepts.
 fn class_run(text: &str, allowed: impl Fn(char) -> bool) -> usize {
     text.char_indices()
@@ -2100,6 +2459,61 @@ fn class_run(text: &str, allowed: impl Fn(char) -> bool) -> usize {
 
 fn skip_space(text: &str) -> usize {
     class_run(text, is_py_space)
+}
+
+/// `BuiltinBoard.attachment_is_image` (`sqlite.py:1792-1818`): best-effort
+/// inline-image check for an existing file attachment, used by report
+/// attachment normalization.
+pub(crate) fn attachment_is_image_by_id(
+    conn: &Connection,
+    attachment_id: &str,
+    attachments_dir: &Path,
+) -> Result<Option<bool>, DbError> {
+    let aid = py_strip(attachment_id);
+    if !crate::api::valid_card_id(aid) {
+        return Err(DbError::Value("invalid attachment id".into()));
+    }
+    let row = conn
+        .query_row(
+            "SELECT kind, name, mime_type, storage_path FROM attachments WHERE id = ?1",
+            [aid],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                ))
+            },
+        )
+        .optional()?;
+    let Some((kind, name, stored, storage_path)) = row else {
+        return Ok(None);
+    };
+    if kind != "file" {
+        return Ok(None);
+    }
+    let stored = py_strip(&stored);
+    let head = if is_generic_mime(stored) {
+        let path = attachment_path(&storage_path, attachments_dir);
+        let mut head = [0u8; 32];
+        match std::fs::File::open(&path).and_then(|mut file| file.read(&mut head)) {
+            Ok(read) => head[..read].to_vec(),
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    let mime_type = if !is_generic_mime(stored) {
+        stored.to_string()
+    } else if let Some(mime) = sniff_image_bytes(&head) {
+        mime.to_string()
+    } else if let Some(mime) = guess_mime_from_name(&name) {
+        mime.to_string()
+    } else {
+        "application/octet-stream".to_string()
+    };
+    Ok(Some(is_inline_image(&mime_type)))
 }
 
 fn attachment_is_image(
@@ -2407,5 +2821,494 @@ mod tests {
         assert_eq!(upload_name("pic.png", "image/jpeg"), "pic.png");
         // The suffix survives, then sanitization caps the whole name.
         assert_eq!(upload_name("report", "text/plain"), "report.txt");
+    }
+
+    /// Minimal `attachments` table plus the temp dir the relative
+    /// `storage_path` values resolve under.
+    fn attachment_store() -> (Connection, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE attachments (
+                id TEXT PRIMARY KEY,
+                card_id TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT 'file',
+                url TEXT NOT NULL DEFAULT '',
+                mime_type TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                storage_path TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT ''
+            );",
+        )
+        .unwrap();
+        (conn, dir)
+    }
+
+    fn insert_attachment_row(
+        conn: &Connection,
+        id: &str,
+        name: &str,
+        kind: &str,
+        mime_type: &str,
+        size_bytes: i64,
+        storage_path: &str,
+    ) {
+        conn.execute(
+            "INSERT INTO attachments (id, name, kind, mime_type, size_bytes, storage_path) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![id, name, kind, mime_type, size_bytes, storage_path],
+        )
+        .unwrap();
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest-of-the-bytes";
+
+    #[test]
+    fn attachment_bytes_rejects_ids_outside_the_pattern() {
+        let (conn, dir) = attachment_store();
+        for bad in ["../x", "", "a/b", "id with space"] {
+            assert!(
+                matches!(
+                    attachment_bytes(&conn, bad, 1024, dir.path()),
+                    Err(DbError::Value(message)) if message == "invalid attachment id"
+                ),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn attachment_bytes_strips_the_id_and_resolves_a_relative_path() {
+        let (conn, dir) = attachment_store();
+        std::fs::write(dir.path().join("stored"), PNG).unwrap();
+        insert_attachment_row(&conn, "a1", "", "file", "image/png", 0, "stored");
+        let (data, mime, filename) = attachment_bytes(&conn, " a1\t", 1024, dir.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(data, PNG);
+        assert_eq!(mime, "image/png");
+        // An empty name falls back to the id.
+        assert_eq!(filename, "a1");
+    }
+
+    #[test]
+    fn attachment_bytes_prefers_a_stored_mime_type() {
+        let (conn, dir) = attachment_store();
+        std::fs::write(dir.path().join("stored"), b"a,b\n").unwrap();
+        insert_attachment_row(&conn, "a1", "pic.png", "file", "text/csv", 0, "stored");
+        assert_eq!(
+            attachment_bytes(&conn, "a1", 1024, dir.path()).unwrap(),
+            Some((
+                b"a,b\n".to_vec(),
+                "text/csv".to_string(),
+                "pic.png".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn attachment_bytes_prefers_magic_bytes_over_the_name_suffix() {
+        let (conn, dir) = attachment_store();
+        std::fs::write(dir.path().join("one"), b"a,b\n").unwrap();
+        insert_attachment_row(&conn, "a1", "notes.csv", "file", "", 0, "one");
+        assert_eq!(
+            attachment_bytes(&conn, "a1", 1024, dir.path())
+                .unwrap()
+                .unwrap()
+                .1,
+            "text/csv"
+        );
+        // `application/octet-stream` carries no information either.
+        insert_attachment_row(
+            &conn,
+            "a2",
+            "notes.csv",
+            "file",
+            "application/octet-stream",
+            0,
+            "one",
+        );
+        assert_eq!(
+            attachment_bytes(&conn, "a2", 1024, dir.path())
+                .unwrap()
+                .unwrap()
+                .1,
+            "text/csv"
+        );
+        // Bytes win over a misleading suffix: Python passes no path on reads.
+        std::fs::write(dir.path().join("png"), PNG).unwrap();
+        insert_attachment_row(&conn, "a3", "photo.txt", "file", "", 0, "png");
+        assert_eq!(
+            attachment_bytes(&conn, "a3", 1024, dir.path())
+                .unwrap()
+                .unwrap()
+                .1,
+            "image/png"
+        );
+        // A name with no suffix also falls through to the header bytes.
+        insert_attachment_row(
+            &conn,
+            "a4",
+            "clipboard",
+            "file",
+            "",
+            PNG.len() as i64,
+            "png",
+        );
+        assert_eq!(
+            attachment_bytes(&conn, "a4", 1024, dir.path())
+                .unwrap()
+                .unwrap()
+                .1,
+            "image/png"
+        );
+        // Nothing to go on: the generic default.
+        std::fs::write(dir.path().join("three"), b"\x00\x01").unwrap();
+        insert_attachment_row(&conn, "a5", "clipboard", "file", "", 0, "three");
+        assert_eq!(
+            attachment_bytes(&conn, "a5", 1024, dir.path())
+                .unwrap()
+                .unwrap()
+                .1,
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn attachment_bytes_returns_none_for_unknown_link_or_missing_file() {
+        let (conn, dir) = attachment_store();
+        assert_eq!(
+            attachment_bytes(&conn, "nope", 1024, dir.path()).unwrap(),
+            None
+        );
+        insert_attachment_row(&conn, "a1", "x", "link", "", 0, "");
+        assert_eq!(
+            attachment_bytes(&conn, "a1", 1024, dir.path()).unwrap(),
+            None
+        );
+        insert_attachment_row(&conn, "a2", "x", "file", "", 0, "missing");
+        assert_eq!(
+            attachment_bytes(&conn, "a2", 1024, dir.path()).unwrap(),
+            None
+        );
+        // An empty storage path joins to the directory, which cannot be read.
+        insert_attachment_row(&conn, "a3", "x", "file", "", 0, "");
+        assert_eq!(
+            attachment_bytes(&conn, "a3", 1024, dir.path()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn attachment_bytes_enforces_the_cap_before_and_after_reading() {
+        let (conn, dir) = attachment_store();
+        std::fs::write(dir.path().join("stored"), PNG).unwrap();
+        // The row's size is checked before the filesystem is touched.
+        insert_attachment_row(&conn, "a1", "x", "file", "", 4096, "missing");
+        // The real bytes are checked when the row lies.
+        insert_attachment_row(&conn, "a2", "x", "file", "", 0, "stored");
+        for id in ["a1", "a2"] {
+            assert!(
+                matches!(
+                    attachment_bytes(&conn, id, 8, dir.path()),
+                    Err(DbError::Value(message))
+                        if message == "attachment exceeds the maximum allowed size"
+                ),
+                "{id}"
+            );
+        }
+        assert!(
+            attachment_bytes(&conn, "a2", PNG.len() as i64, dir.path())
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    fn delete_schema() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE boards (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, position REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE lists (
+                id TEXT PRIMARY KEY, board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'active',
+                position REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE cards (
+                id TEXT PRIMARY KEY,
+                board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+                list_id TEXT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+                title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                position REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE labels (
+                id TEXT PRIMARY KEY,
+                board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+                title TEXT NOT NULL, color TEXT NOT NULL DEFAULT '',
+                position REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE card_labels (
+                card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+                label_id TEXT NOT NULL REFERENCES labels(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL, PRIMARY KEY (card_id, label_id)
+             );
+             CREATE TABLE comments (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+                body_text TEXT NOT NULL DEFAULT '', body_raw TEXT NOT NULL DEFAULT '',
+                author_kind TEXT NOT NULL DEFAULT 'bot', author_username TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE checklists (
+                id TEXT PRIMARY KEY,
+                card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, position REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE checklist_items (
+                id TEXT PRIMARY KEY,
+                checklist_id TEXT NOT NULL REFERENCES checklists(id) ON DELETE CASCADE,
+                text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+                position REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE attachments (
+                id TEXT PRIMARY KEY,
+                card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+                name TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'file',
+                url TEXT NOT NULL DEFAULT '', mime_type TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0, storage_path TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+             );
+             CREATE TABLE card_links (
+                blocker_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+                blocked_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL, PRIMARY KEY (blocker_id, blocked_id)
+             );
+             INSERT INTO boards VALUES ('b1', 'General', 0, 'now', 'now');
+             INSERT INTO lists VALUES ('l1', 'b1', 'To-Do', 'active', 0, 'now', 'now');
+             INSERT INTO cards VALUES ('c1', 'b1', 'l1', 'one', '', 0, 'now', 'now');
+             INSERT INTO cards VALUES ('c2', 'b1', 'l1', 'two', '', 1, 'now', 'now');
+             INSERT INTO labels VALUES ('lab1', 'b1', 'x', '', 0, 'now', 'now');
+             INSERT INTO card_labels VALUES ('c1', 'lab1', 'now'), ('c2', 'lab1', 'now');
+             INSERT INTO comments (id, card_id, created_at, updated_at) VALUES ('m1', 'c1', 'now', 'now');
+             INSERT INTO comments (id, card_id, created_at, updated_at) VALUES ('m2', 'c2', 'now', 'now');
+             INSERT INTO checklists VALUES ('cl1', 'c1', 'list', 0, 'now', 'now');
+             INSERT INTO checklist_items VALUES ('ci1', 'cl1', 'item', 0, 0, 'now', 'now');
+             INSERT INTO attachments (id, card_id, storage_path, created_at)
+                VALUES ('a1', 'c1', 'ab/one', 'now'), ('a2', 'c2', 'cd/two', 'now');
+             INSERT INTO card_links VALUES ('c1', 'c2', 'now');",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn delete_card_cascades_and_unlinks_after_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let attachments = dir.path().join("attachments");
+        std::fs::create_dir_all(attachments.join("ab")).unwrap();
+        std::fs::create_dir_all(attachments.join("cd")).unwrap();
+        let one = attachments.join("ab/one");
+        let two = attachments.join("cd/two");
+        std::fs::write(&one, b"one").unwrap();
+        std::fs::write(&two, b"two").unwrap();
+        let conn = delete_schema();
+
+        assert!(delete_card(&conn, " c1 ", &attachments).unwrap());
+        assert!(!one.exists());
+        assert!(!attachments.join("ab").exists());
+        assert!(two.exists(), "another card's attachment stays");
+        let count = |table: &str, clause: &str| -> i64 {
+            conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE {clause}"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(count("cards", "id = 'c1'"), 0);
+        assert_eq!(count("cards", "id = 'c2'"), 1);
+        assert_eq!(count("card_labels", "card_id = 'c1'"), 0);
+        assert_eq!(count("card_labels", "card_id = 'c2'"), 1);
+        assert_eq!(count("comments", "card_id = 'c1'"), 0);
+        assert_eq!(count("comments", "card_id = 'c2'"), 1);
+        assert_eq!(count("checklists", "card_id = 'c1'"), 0);
+        assert_eq!(count("checklist_items", "checklist_id = 'cl1'"), 0);
+        assert_eq!(count("attachments", "card_id = 'c1'"), 0);
+        assert_eq!(count("attachments", "card_id = 'c2'"), 1);
+        assert_eq!(
+            count("card_links", "blocker_id = 'c1' OR blocked_id = 'c1'"),
+            0
+        );
+    }
+
+    #[test]
+    fn delete_card_missing_returns_false_without_touching_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let attachments = dir.path().join("attachments");
+        std::fs::create_dir_all(&attachments).unwrap();
+        let file = attachments.join("keep");
+        std::fs::write(&file, b"keep").unwrap();
+        let conn = delete_schema();
+        assert!(!delete_card(&conn, "missing", &attachments).unwrap());
+        assert!(file.exists());
+        assert!(matches!(
+            delete_card(&conn, "   ", &attachments),
+            Err(DbError::Value(message)) if message == "invalid card id"
+        ));
+        assert!(
+            conn.execute("DELETE FROM cards WHERE id = 'nope'", [])
+                .unwrap()
+                == 0
+        );
+    }
+
+    #[test]
+    fn unlink_attachment_file_refuses_outside_and_cleans_prefix_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let attachments = dir.path().join("attachments");
+        std::fs::create_dir_all(attachments.join("ab")).unwrap();
+        std::fs::write(attachments.join("ab/one"), b"one").unwrap();
+        // Relative storage path removes the file and its now-empty prefix dir.
+        unlink_attachment_file("ab/one", &attachments);
+        assert!(!attachments.join("ab/one").exists());
+        assert!(!attachments.join("ab").exists());
+
+        // Absolute path inside the store is allowed.
+        std::fs::create_dir_all(attachments.join("cd")).unwrap();
+        let inside = attachments.join("cd/two");
+        std::fs::write(&inside, b"two").unwrap();
+        unlink_attachment_file(&inside.to_string_lossy(), &attachments);
+        assert!(!inside.exists());
+        assert!(!attachments.join("cd").exists());
+
+        // Missing file and empty/non-empty prefix dir are harmless no-ops.
+        std::fs::create_dir_all(attachments.join("ef")).unwrap();
+        std::fs::write(attachments.join("ef/sibling"), b"s").unwrap();
+        unlink_attachment_file("ef/missing", &attachments);
+        assert!(attachments.join("ef/sibling").exists());
+        unlink_attachment_file("", &attachments);
+        unlink_attachment_file("   ", &attachments);
+
+        // Base itself is never removed.
+        unlink_attachment_file(".", &attachments);
+        unlink_attachment_file(&attachments.to_string_lossy(), &attachments);
+        assert!(attachments.is_dir());
+
+        // Outside paths, relative and absolute, stay untouched.
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, b"outside").unwrap();
+        unlink_attachment_file("../outside.txt", &attachments);
+        unlink_attachment_file(&outside.to_string_lossy(), &attachments);
+        assert!(outside.exists());
+
+        // A symlink pointing outside resolves outside and is refused.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = attachments.join("escape");
+            symlink(&outside, &link).unwrap();
+            unlink_attachment_file("escape", &attachments);
+            assert!(outside.exists());
+            assert!(link.symlink_metadata().is_ok());
+            let existing_dir = attachments.join("existing");
+            std::fs::create_dir_all(&existing_dir).unwrap();
+            symlink(&outside, existing_dir.join("link")).unwrap();
+            unlink_attachment_file("existing/link", &attachments);
+            assert!(outside.exists());
+        }
+    }
+
+    #[test]
+    fn create_board_inserts_board_columns_and_seed_labels_in_one_shape() {
+        let conn = delete_schema();
+        let columns = [
+            "Backlog",
+            "To-Do",
+            "Queue",
+            "Need Action",
+            "Planning",
+            "Doing",
+            "Done",
+        ];
+        let board = create_board(
+            &conn,
+            "ideas",
+            &columns,
+            "ai",
+            "http://localhost:8787/kanban",
+        )
+        .unwrap();
+        assert_eq!(board.name, "ideas");
+        assert_eq!(board.id.len(), 19);
+        assert_eq!(
+            board.url,
+            format!("http://localhost:8787/kanban#board={}", board.id)
+        );
+        assert_eq!(board.columns, columns);
+        assert_eq!(board.card_count, 0);
+
+        let (position, name, created_at, updated_at): (f64, String, String, String) = conn
+            .query_row(
+                "SELECT position, name, created_at, updated_at FROM boards WHERE id = ?1",
+                [&board.id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(position, 65536.0);
+        assert_eq!(name, "ideas");
+        assert_eq!(created_at, updated_at);
+        assert_eq!(created_at.len(), 20);
+        assert!(created_at.ends_with('Z'));
+
+        let lists: Vec<(String, String, f64)> = conn
+            .prepare("SELECT name, type, position FROM lists WHERE board_id = ?1 ORDER BY position")
+            .unwrap()
+            .query_map([&board.id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(lists.len(), columns.len());
+        assert_eq!(
+            lists[0],
+            ("Backlog".to_string(), "active".to_string(), 65536.0)
+        );
+        assert_eq!(
+            lists[6],
+            ("Done".to_string(), "closed".to_string(), 7.0 * 65536.0)
+        );
+
+        let labels: Vec<(String, String, String, f64)> = conn
+            .prepare(
+                "SELECT id, title, color, position FROM labels \
+                 WHERE board_id = ?1 ORDER BY position",
+            )
+            .unwrap()
+            .query_map([&board.id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].1, "ai");
+        assert_eq!(labels[0].2, "4f7cff");
+        assert_eq!(labels[0].3, 65536.0);
+        assert_eq!(labels[0].0.len(), 19);
+
+        assert!(matches!(
+            create_board(&conn, "  ", &columns, "ai", ""),
+            Err(DbError::Value(message)) if message == "board name is required"
+        ));
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM boards", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
     }
 }

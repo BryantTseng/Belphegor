@@ -281,11 +281,10 @@ const TASKS_BODY: &str = r#"  <div class="card">
   </div>
 "#;
 
-/// Generated from `console/pages/settings.py:261` (`BODY`): the exact bytes
-/// between the shell's `<main>` and its `\n  </main>`, so the trailing newline
-/// belongs to [`SHELL`]. Refresh with
-/// `python3 -c "import console; p=console.render('settings'); print(p.split('<main>\n',1)[1].rsplit('\n  </main>',1)[0], end='')"`
-/// (before `route_gates.py --capture`).
+/// Static settings page body: the exact bytes between the shell's `<main>` and
+/// its `\n  </main>`, so the trailing newline belongs to [`SHELL`]. Update the
+/// asset bytes together with the serving console markup when changing settings
+/// HTML; no Python regeneration step is part of current checks.
 const SETTINGS_BODY: &str = include_str!("../assets/settings.html");
 
 const PROMPTS_BODY: &str = r#"  <div class="card">
