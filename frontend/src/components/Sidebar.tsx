@@ -126,7 +126,11 @@ export function Sidebar({
                         {openCount} open {openCount === 1 ? "card" : "cards"}
                       </span>
                     ) : null}
-                    {live ? <span className="kb-sr-only">{board.name} has active cards</span> : null}
+                    {live ? (
+                      <span className="kb-sr-only" role="status">
+                        {board.name} has active cards
+                      </span>
+                    ) : null}
                   </button>
                 );
               })
