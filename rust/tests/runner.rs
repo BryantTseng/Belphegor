@@ -770,3 +770,247 @@ fn plan_turn_on_protected_branch_lands_needs_input_without_proceed_link() {
     assert_eq!(status.as_deref(), Some("NEEDS_INPUT"));
     runner.shutdown();
 }
+
+fn enable_trigger(db: &Path) {
+    Connection::open(db)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO labels(id, board_id, title, color, position, created_at, updated_at)
+             VALUES ('lbl-ai', 'b1', 'ai', '', 10, '{NOW}', '{NOW}');
+             INSERT INTO card_labels(card_id, label_id, created_at)
+             VALUES ('c1', 'lbl-ai', '{NOW}');"
+        ))
+        .unwrap();
+}
+
+fn seed_session_and_comment(db: &Path, session_id: &str) {
+    let tag = format!("Body\n\n<!-- opencode-session:{session_id} -->");
+    Connection::open(db)
+        .unwrap()
+        .execute("UPDATE cards SET description = ?1 WHERE id = 'c1'", [tag])
+        .unwrap();
+    Connection::open(db)
+        .unwrap()
+        .execute(
+            "INSERT INTO comments(id, card_id, body_text, body_raw, author_kind, author_username, created_at, updated_at)
+             VALUES ('m1', 'c1', 'continue', '', 'human', 'tester', '2026-01-01T00:00:01Z', '2026-01-01T00:00:01Z')",
+            [],
+        )
+        .unwrap();
+}
+
+fn fake_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, body).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn journal_event_types(runner: &Runner, card_id: &str) -> Vec<String> {
+    let mut types = Vec::new();
+    for run in runner.journal().list_runs(card_id) {
+        let Some(run_id) = run["run_id"].as_str() else {
+            continue;
+        };
+        for event in runner.journal().read_events(run_id, 0) {
+            if let Some(kind) = event["type"].as_str() {
+                types.push(kind.to_string());
+            }
+        }
+    }
+    types
+}
+
+#[test]
+fn completed_over_threshold_turn_records_handoff_clears_footer_and_journals_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    enable_trigger(&db);
+    seed_session_and_comment(&db, "ses_existing");
+    let script = fake_script(
+        dir.path(),
+        "fake-opencode-rotate",
+        r#"#!/bin/sh
+printf '%s\n' '{"type":"text","sessionID":"ses_existing","part":{"type":"text","text":"Done.\n\nSTATUS: DONE"}}'
+printf '%s\n' '{"type":"step_finish","sessionID":"ses_existing","part":{"tokens":{"input":200000,"output":10}}}'
+exit 0
+"#,
+    );
+    let config = test_config(&db);
+    let state_root = config.state_root.clone();
+    let env = HashMap::from([
+        (
+            "BELPHEGOR_OPENCODE_BIN".to_string(),
+            script.display().to_string(),
+        ),
+        ("HOME".to_string(), dir.path().display().to_string()),
+    ]);
+    let runner = Runner::new(config, env, Arc::new(Mutex::new(HashMap::new())));
+    runner.handle("c1");
+
+    let handoff =
+        belphegord::session_rotation::load_handoff(&state_root, "c1").expect("rotation handoff");
+    assert_eq!(handoff["old_session_id"], "ses_existing");
+    assert_eq!(handoff["context_tokens"], 200000);
+    let task = runner.board().load_task("c1").unwrap();
+    assert!(
+        task.session_id.is_none(),
+        "session footer should be cleared"
+    );
+    let events = journal_event_types(&runner, "c1");
+    assert!(
+        events.iter().any(|kind| kind == "session.rotated"),
+        "missing session.rotated in {events:?}"
+    );
+    runner.shutdown();
+}
+
+#[test]
+fn error_turn_over_threshold_does_not_rotate_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    enable_trigger(&db);
+    seed_session_and_comment(&db, "ses_existing");
+    let script = fake_script(
+        dir.path(),
+        "fake-opencode-error",
+        r#"#!/bin/sh
+printf '%s\n' '{"type":"step_finish","sessionID":"ses_existing","part":{"tokens":{"input":200000}}}'
+printf '%s\n' '{"type":"error","sessionID":"ses_existing","error":{"data":{"message":"boom"}}}'
+exit 0
+"#,
+    );
+    let config = test_config(&db);
+    let state_root = config.state_root.clone();
+    let env = HashMap::from([
+        (
+            "BELPHEGOR_OPENCODE_BIN".to_string(),
+            script.display().to_string(),
+        ),
+        ("HOME".to_string(), dir.path().display().to_string()),
+    ]);
+    let runner = Runner::new(config, env, Arc::new(Mutex::new(HashMap::new())));
+    runner.handle("c1");
+
+    assert!(
+        belphegord::session_rotation::load_handoff(&state_root, "c1").is_none(),
+        "error turn must not record a handoff"
+    );
+    let task = runner.board().load_task("c1").unwrap();
+    assert_eq!(task.session_id.as_deref(), Some("ses_existing"));
+    let events = journal_event_types(&runner, "c1");
+    assert!(
+        !events.iter().any(|kind| kind == "session.rotated"),
+        "error turn must not journal rotation: {events:?}"
+    );
+    runner.shutdown();
+}
+
+#[test]
+fn timed_out_turn_over_threshold_does_not_rotate_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    enable_trigger(&db);
+    seed_session_and_comment(&db, "ses_existing");
+    let script = fake_script(
+        dir.path(),
+        "fake-opencode-timeout",
+        r#"#!/bin/sh
+printf '%s\n' '{"type":"step_finish","sessionID":"ses_existing","part":{"tokens":{"input":200000}}}'
+sleep 5
+"#,
+    );
+    let mut config = test_config(&db);
+    config.run_timeout = 1;
+    let state_root = config.state_root.clone();
+    let env = HashMap::from([
+        (
+            "BELPHEGOR_OPENCODE_BIN".to_string(),
+            script.display().to_string(),
+        ),
+        ("HOME".to_string(), dir.path().display().to_string()),
+    ]);
+    let runner = Runner::new(config, env, Arc::new(Mutex::new(HashMap::new())));
+    runner.handle("c1");
+
+    assert!(
+        belphegord::session_rotation::load_handoff(&state_root, "c1").is_none(),
+        "timed-out turn must not record a handoff"
+    );
+    let task = runner.board().load_task("c1").unwrap();
+    assert_eq!(task.session_id.as_deref(), Some("ses_existing"));
+    let events = journal_event_types(&runner, "c1");
+    assert!(
+        !events.iter().any(|kind| kind == "session.rotated"),
+        "timed-out turn must not journal rotation: {events:?}"
+    );
+    runner.shutdown();
+}
+
+#[test]
+fn failed_new_session_start_preserves_handoff_until_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    enable_trigger(&db);
+    let mut config = test_config(&db);
+    config.agent = "claude".to_string();
+    let state_root = config.state_root.clone();
+    belphegord::session_rotation::record_handoff(
+        &state_root,
+        "c1",
+        Some("claude"),
+        Some("cl-old"),
+        Some(160000),
+    );
+
+    let failed_env = HashMap::from([
+        (
+            "CLAUDE_BIN".to_string(),
+            dir.path().join("missing-claude").display().to_string(),
+        ),
+        ("HOME".to_string(), dir.path().display().to_string()),
+    ]);
+    let failed = Runner::new(
+        config.clone(),
+        failed_env,
+        Arc::new(Mutex::new(HashMap::new())),
+    );
+    failed.handle("c1");
+    let handoff =
+        belphegord::session_rotation::load_handoff(&state_root, "c1").expect("handoff preserved");
+    assert_eq!(handoff["old_session_id"], "cl-old");
+    let task = failed.board().load_task("c1").unwrap();
+    assert!(
+        task.session_id.is_none(),
+        "failed new session must not attach a session label"
+    );
+    failed.shutdown();
+
+    let script = fake_script(
+        dir.path(),
+        "fake-claude-ok",
+        r#"#!/bin/sh
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"Done.\n\nSTATUS: DONE"}'
+exit 0
+"#,
+    );
+    let ok_env = HashMap::from([
+        ("CLAUDE_BIN".to_string(), script.display().to_string()),
+        ("HOME".to_string(), dir.path().display().to_string()),
+    ]);
+    let ok = Runner::new(config, ok_env, Arc::new(Mutex::new(HashMap::new())));
+    ok.handle("c1");
+    assert!(
+        belphegord::session_rotation::load_handoff(&state_root, "c1").is_none(),
+        "successful new session should clear the handoff"
+    );
+    let task = ok.board().load_task("c1").unwrap();
+    assert!(
+        task.session_id
+            .as_deref()
+            .is_some_and(|sid| !sid.is_empty()),
+        "successful new session should attach its session id"
+    );
+    ok.shutdown();
+}

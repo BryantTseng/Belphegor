@@ -2384,9 +2384,17 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
 
     match outcome {
         Ok(result) => {
-            if let Some(sid) = result.session_id.as_deref()
-                && state.attached_session_id.is_none()
-                && params.new_session
+            let completed_ok = !result.is_error
+                && !result.timed_out
+                && !rt.is_cancelled(&params.task_id)
+                && !rt.force();
+            let new_sid = result
+                .session_id
+                .clone()
+                .or_else(|| state.attached_session_id.clone());
+            if params.new_session
+                && completed_ok
+                && let Some(sid) = new_sid.as_deref()
             {
                 let _ = rt.board.attach_session_label(
                     &params.task_id,
@@ -2399,14 +2407,7 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
                 journal_start(rt, state, params, Some(sid));
                 crate::session_rotation::clear_handoff(&rt.config.state_root, &params.task_id);
             }
-            let sid = result
-                .session_id
-                .clone()
-                .or_else(|| state.attached_session_id.clone());
-            journal_start(rt, state, params, sid.as_deref());
-            if let Some(sid) = sid.as_deref() {
-                maybe_rotate_session(rt, &params.task_id, sid, state.journal_run_id.as_deref());
-            }
+            journal_start(rt, state, params, new_sid.as_deref());
             if let Some(model) = result.model.as_deref() {
                 let label = format!("model:{model}");
                 let present = rt
@@ -2480,6 +2481,21 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
         state.status = "NEEDS_INPUT".to_string();
         state.reply = "⚠️ _Interrupted: the bridge was stopped during this run. Work in the workspace was preserved. Comment to continue._"
             .to_string();
+    }
+
+    if let Some(result) = state.result.as_ref()
+        && !state.provider_error
+        && !state.timed_out
+        && !rt.force()
+        && !rt.is_cancelled(&params.task_id)
+    {
+        let sid = result
+            .session_id
+            .as_deref()
+            .or(state.attached_session_id.as_deref());
+        if let Some(sid) = sid {
+            maybe_rotate_session(rt, &params.task_id, sid, state.journal_run_id.as_deref());
+        }
     }
 
     if params.plan_only && !state.provider_error && !state.timed_out && !rt.force() {
@@ -2770,7 +2786,6 @@ fn call_provider(
     let board = rt.board.clone();
     let journal = rt.journal.clone();
     let agent_name = rt.config.agent.clone();
-    let state_root_cb = rt.config.state_root.clone();
     let task_id_cb = params.task_id.clone();
     let placeholder_id = params.placeholder_id.clone();
     let run_label = params.run_label.clone();
@@ -2781,7 +2796,6 @@ fn call_provider(
     let on_session_cb = {
         let attached_slot = Arc::clone(&attached_slot);
         let journal_slot = Arc::clone(&journal_slot);
-        let board = board.clone();
         let journal = journal.clone();
         let agent_name = agent_name.clone();
         let task_id_cb = task_id_cb.clone();
@@ -2790,7 +2804,6 @@ fn call_provider(
         let run_kind = run_kind.clone();
         let run_trigger = run_trigger.clone();
         let cwd_cb = cwd_cb.clone();
-        let state_root_cb = state_root_cb.clone();
         Arc::new(move |sid: &str| {
             if !new_session {
                 return;
@@ -2802,13 +2815,6 @@ fn call_provider(
                 }
                 *attached = Some(sid.to_string());
             }
-            let _ = board.attach_session_label(
-                &task_id_cb,
-                sid,
-                task_model::SESSION_PREFIX,
-                SESSION_COLOR,
-                &agent_name,
-            );
             let mut journal_id = journal_slot.lock().unwrap();
             if journal_id.is_none() {
                 let cwd_str = cwd_cb.to_str();
@@ -2828,9 +2834,6 @@ fn call_provider(
                     *journal_id = Some(run_id);
                 }
             }
-            // The new session accepted the handoff prompt: consume it so a
-            // later resumed turn never re-injects the block.
-            crate::session_rotation::clear_handoff(&state_root_cb, &task_id_cb);
         }) as crate::providers::common::SessionIdCallback
     };
 

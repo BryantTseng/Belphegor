@@ -144,6 +144,7 @@ pub(crate) fn handoff_block(config: &Config, task: &TaskRow) -> String {
         let summary_raw = run
             .get("summary")
             .filter(|value| !value.is_null())
+            .filter(|value| !handoff_scalar_text(Some(value)).trim().is_empty())
             .or_else(|| run.get("label").filter(|value| !value.is_null()));
         let summary = journal::clean_run_label(&handoff_scalar_text(summary_raw), 120);
         let footer_raw = run
@@ -819,5 +820,37 @@ mod tests {
         let block = handoff_block(&config, &task);
         assert!(block.starts_with("## Handoff from previous session"));
         assert!(block.chars().count() <= 2000);
+    }
+
+    #[test]
+    fn handoff_block_falls_back_to_label_when_summary_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = handoff_test_config(dir.path());
+        let task = TaskRow {
+            id: "t1".to_string(),
+            title: "Test card".to_string(),
+            description: String::new(),
+            board_name: String::new(),
+            labels: Vec::new(),
+        };
+        session_rotation::record_handoff(
+            &config.state_root,
+            "t1",
+            Some("opencode"),
+            Some("ses_old"),
+            Some(150000),
+        );
+        let journal = Journal::new(config.state_root.clone(), 3600.0);
+        let run_id = journal.start_run(&crate::journal::RunStart {
+            task_id: "t1",
+            agent: "opencode",
+            session_id: Some("ses_old"),
+            label: Some("Fallback run label"),
+            kind: Some("implement"),
+            ..Default::default()
+        });
+        journal.finish_run(&run_id, "DONE", None, None, Some("   "));
+        let block = handoff_block(&config, &task);
+        assert!(block.contains("Fallback run label"), "{block}");
     }
 }
