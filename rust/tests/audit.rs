@@ -765,16 +765,9 @@ fn audit_task_clean_publishes_consumes_request_adds_labels_and_moves() {
     );
     assert!(labels.iter().any(|(title, _)| title == "keep"));
     assert!(
-        labels
-            .iter()
-            .any(|(title, color)| title == "model:claude-sonnet-4-6" && color == "00acc1")
+        !labels.iter().any(|(title, _)| title.starts_with("model:")),
+        "{labels:?}"
     );
-    for skipped in ["model:agy", "model:claude", "model:opencode"] {
-        assert!(
-            !labels.iter().any(|(title, _)| title == skipped),
-            "{skipped}"
-        );
-    }
     assert_eq!(board.load_task("c1").unwrap().list_id, "l2");
 }
 

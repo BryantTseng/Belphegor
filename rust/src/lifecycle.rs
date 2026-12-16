@@ -323,6 +323,19 @@ pub fn ensure_setup(rt: &Runtime) -> Result<(), String> {
             )?;
         }
 
+        // Convergent purge of legacy `model:*` labels; never the trigger label.
+        conn.execute(
+            "DELETE FROM card_labels WHERE label_id IN \
+             (SELECT id FROM labels WHERE lower(trim(title)) LIKE 'model:%' \
+              AND lower(trim(title)) != ?1)",
+            rusqlite::params![trigger_low],
+        )?;
+        conn.execute(
+            "DELETE FROM labels WHERE lower(trim(title)) LIKE 'model:%' \
+             AND lower(trim(title)) != ?1",
+            rusqlite::params![trigger_low],
+        )?;
+
         // Retire imported Auditing/Flagged lists on the default board.
         let need_action_id: Option<String> = conn
             .query_row(

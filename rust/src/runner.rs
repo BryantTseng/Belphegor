@@ -38,7 +38,6 @@ const STOPPED_NOTE: &str = "⏹ Stopped by user before it started.";
 const STOPPED_RUN_NOTE: &str =
     "⏹ _Stopped by user — the card stays in Need Action. Comment to continue._";
 const SESSION_COLOR: &str = "9e9e9e";
-const MODEL_LABEL_COLOR: &str = "00acc1";
 const INTERIM_NUDGE: &str = "Your previous message was an interim update and was **not** posted: it ended without a final report. Finish any work still in flight, run the read-only reviewer on the combined diff and the verification receipt, wait for its verdict, then post the final report ending with exactly one `STATUS:` line. Do not send a progress note or a promise.";
 const INTERIM_WARNING: &str = "⚠️ The agent ended its turn before a final report.";
 const REPLY_CONTRACT_RECAP: &str = "Reply contract recap: end with `STATUS: DONE` or `STATUS: NEEDS_INPUT`; a `QUESTIONS:` block goes before the status line; keep `CHECKLIST:` item text byte-identical; `ACCESS_REQUEST: <items>` on its own line, reason on the next; in the plan turn, `BRANCH: <kebab-slug>` on its own line names the card's branch, and an optional `TITLE: <card-title>` on its own line proposes a new card title (applied only after plan approval).";
@@ -2408,19 +2407,6 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
                 crate::session_rotation::clear_handoff(&rt.config.state_root, &params.task_id);
             }
             journal_start(rt, state, params, new_sid.as_deref());
-            if let Some(model) = result.model.as_deref() {
-                let label = format!("model:{model}");
-                let present = rt
-                    .board
-                    .task_labels(&params.task_id)
-                    .map(|labels| labels.iter().any(|l| l.title == label))
-                    .unwrap_or(false);
-                if !present {
-                    let _ = rt
-                        .board
-                        .add_label(&params.task_id, &label, MODEL_LABEL_COLOR);
-                }
-            }
             let parsed = agent_output::parse_status_detail(&result.text);
             state.reply = parsed.body;
             state.status = parsed.status;

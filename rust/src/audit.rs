@@ -31,8 +31,6 @@ pub const FLAG_COLOR: &str = "e53935";
 pub const FLAGS: [&str; 4] = ["dangerous", "out-of-scope", "secrets", "incomplete"];
 pub const DOSSIER_LIMIT: usize = 150_000;
 pub const DIFF_LIMIT: usize = 60_000;
-const MODEL_LABEL_PREFIX: &str = "model:";
-const MODEL_LABEL_COLOR: &str = "00acc1";
 const NEEDS_ACTION: &str = "need action";
 const PH: &str = "⏳";
 const ATTACHMENTS_DIR_NAME: &str = ".kanban-attachments";
@@ -702,18 +700,6 @@ pub fn audit_task_with_provider<P: AuditProvider + ?Sized>(
             .add_label(&task.id, &format!("{FLAG_PREFIX}{flag}"), FLAG_COLOR)
         {
             tracing::warn!(task = task.id, flag, %err, "attaching audit flag failed");
-        }
-    }
-    for mu in &usage_summary.models {
-        if mu.model.is_empty() || matches!(mu.model.as_str(), "agy" | "claude" | "opencode") {
-            continue;
-        }
-        let mlbl = format!("{MODEL_LABEL_PREFIX}{}", mu.model);
-        if fresh.labels.iter().any(|label| label.title == mlbl) {
-            continue;
-        }
-        if let Err(err) = rt.board.add_label(&task.id, &mlbl, MODEL_LABEL_COLOR) {
-            tracing::warn!(task = task.id, label = %mlbl, %err, "attaching model label failed");
         }
     }
     if let Err(err) = rt.board.add_label(&task.id, AUDITED_LABEL, AUDITED_COLOR) {
