@@ -1,6 +1,6 @@
 # Belphegor
 
-Belphegor connects a local **SQLite kanban board** to headless **`claude`** or **`opencode`** sessions. One Rust daemon (`belphegord`) hosts the board, web console, prompt editor, run scheduler, on-demand audits, and live agent transcripts from a single process. The board and attachments are local files — there is no external board service, database server, or Docker requirement for the board itself. The Python production tree and its parity oracle archive were removed after the one-release cycle (backlog card `1797339465509551571`); rollback tag `python-oracle-final` at commit `19bc0f9` (the last Python-serving main merge, PR #180; PR #181 moved serving to Rust) remains in git history.
+Belphegor connects a local **SQLite kanban board** to headless **`claude`** or **`opencode`** sessions. One Rust daemon (`belphegord`) hosts the board, web console, prompt editor, run scheduler, on-demand audits, and live agent transcripts from a single process. The board and attachments are local files — there is no external board service, database server, or Docker requirement for the board itself.
 
 **Requirements**
 
@@ -17,8 +17,6 @@ Belphegor connects a local **SQLite kanban board** to headless **`claude`** or *
 - **On-demand audit** of the run and every subagent with an estimated cost breakdown, plus live subagent tracking in a `Subagents & Tasks` checklist and streaming transcripts.
 - **Two-way attachments**, **provider-native skills** (your globals plus repo/project skills, with one optional board-usage skill shipped here), **model labels**, **fallback stacks**, and **reconciliation/liveness recovery** across restarts.
 - **In-daemon MCP server** at `POST /mcp` (stateless Streamable HTTP) exposing the board's common operations as MCP tools for agents.
-
-## Requirements
 
 ## Install
 
@@ -91,7 +89,7 @@ Audits are on demand, never a column move. Open the card drawer and click **🔍
 
 Attachments are two-way: card files are copied into `<task-dir>/.kanban-attachments/` before each run, and an agent can emit `ATTACH: <path>` (optionally `| <title>`) to publish a file back to the card. Uploads are capped by `[runtime] max_attachment_mb` (default 100 MB); images render inline, while other files — including SVG and HTML — stay download links.
 
-Workspace mode is strictly board-bound; no `worktree`/`scratch` label is attached. A repo/workdir board gets an isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-<slug>/` on a fresh `<slug>` branch from `origin/main` (from the card title; numeric `-2`, `-3`, … suffix on collision, no `kanban/` prefix), so parallel cards never collide. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. A multi-repo workdir plans without creating any worktrees or branches; the plan emits `REPOS: a, b` alongside `BRANCH:`, and implementation creates worktrees/branches only for the selected repos, reusing existing worktrees and never falling back to all repos when no selection exists. A general board gets a standalone scratch git repo per card under the tasks root. Legacy per-card mode labels (`worktree`, `scratch`, `in-place`, `just-do-it`) are retired: they are purged and ignored for routing, so old cards follow their board's mode. The board mode is exposed on `GET /api/kanban/board` and shown as a compact chip next to the board name in the TopBar. Repo cards carry `repo:<name>` and resolve repos from `~/workspace/belphegor/repos/<name>`. The bridge also attaches a `model:<name>` label for the model each run used and attributes bot activity separately.
+Workspace mode is strictly board-bound; no `worktree`/`scratch` label is attached. A repo/workdir board gets an isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-wip-<8hex>/` starting on a placeholder `wip-<8hex>` branch derived from the card id (the directory name keeps the placeholder), so parallel cards never collide. On the plan turn the agent emits one `BRANCH: <kebab-slug>` line; the bridge renames the branch before publish (never once pushed or linked to a PR) and the worktree path stays unchanged. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. A multi-repo workdir plans without creating any worktrees or branches; the plan emits `REPOS: a, b` alongside `BRANCH:`, and implementation creates worktrees/branches only for the selected repos, reusing existing worktrees and never falling back to all repos when no selection exists. A general board gets a standalone scratch git repo per card under the tasks root. Retired labels (`plan-first`, `orchestrator`, `worktree`, `scratch`, `in-place`, `just-do-it`, `direct`) are purged and ignored for routing, so old cards follow their board's mode. The board mode is exposed on `GET /api/kanban/board` and shown as a compact chip next to the board name in the TopBar. Repo cards carry `repo:<name>` and resolve repos from `~/workspace/belphegor/repos/<name>`. The bridge also attaches a `model:<name>` label for the model each run used and attributes bot activity separately.
 
 ## Native board
 
@@ -174,7 +172,7 @@ The same safety rules apply as with the HTTP API: never attach the trigger label
 
 ## Versioning
 
-`VERSION` holds the intentional semver base and is the only version file you edit. At build time the Rust `build.rs` bakes git build metadata into `belphegord` — `1.0.0+build.<commit-count>.<short-sha>`, plus `.dirty` when tracked files have uncommitted changes — so the displayed version advances with every commit. The value appears at `/health` and `/api/status`, in the console header, and as the read-only `BELPHEGOR_VERSION` setting. Set the `BELPHEGOR_VERSION_BUILD` process environment variable to `off` (also `0`/`false`/`no`) to show the plain base; it is read at build time, so it is not a `config.toml` key. A checkout without git falls back to the base version.
+`VERSION` holds the intentional semver base and is the only version file you edit. At build time the Rust `build.rs` bakes git build metadata into `belphegord` — `1.0.0+build.<commit-count>.<short-sha>`, plus `.dirty` when tracked files have uncommitted changes — so the displayed version advances with every commit. The value appears at `/health` and `/api/status`, in the console header, and as the read-only `BELPHEGOR_VERSION` setting. Set the `BELPHEGOR_VERSION_BUILD` environment variable to `off` (also `0`/`false`/`no`) to show the plain base; it is read at build time and at runtime (where it strips baked metadata) and is not a `config.toml` key. A checkout without git falls back to the base version.
 
 ```bash
 python3 bump_version.py patch            # dev helper: 1.0.0 -> 1.0.1
@@ -225,16 +223,14 @@ belphegor/
 ├── frontend/                    # React + Vite source for the native board
 ├── skills/belphegor/SKILL.md     # optional board-usage skill (not installed automatically)
 ├── scripts/make_icons.py        # dev-only icon generator
-├── install.sh / run.sh / belphegor.service
-└── docs/backend-migration/      # migration contract and parity notes
+└── install.sh / run.sh / belphegor.service
 ```
 
 ## Rust daemon (`belphegord`)
 
-`rust/` builds the single serving binary `belphegord` (axum + tokio + bundled SQLite). It ports the
-board, runner/providers, journal/activity/reports, signed links, audits, bootstrap, console and
-webhook routes; the Python production tree and archived parity oracle were removed after the
-one-release cycle (rollback tag `python-oracle-final` remains in git history).
+`rust/` builds the single serving binary `belphegord` (axum + tokio + bundled SQLite). It implements
+the board, runner/providers, journal/activity/reports, signed links, audits, bootstrap, console and
+webhook routes; Python and `uv` are not required.
 `install.sh` builds it with `cargo build --release --locked` and installs it to
 `~/.local/bin/belphegord`; the systemd unit runs that binary.
 
@@ -255,7 +251,7 @@ cd frontend && npm ci && npm test && npm run build
 ./install.sh                              # real-HOME smoke; `cargo test --test install` uses a fake $HOME
 ```
 
-The Rust suite is offline-safe: harnesses use temp directories and no network or live board service. `cargo test --test install` runs `install.sh` in a fake `$HOME` with stub `cargo`/`systemctl` and failing `python3`/`uv` stubs. The archived Python oracle was removed after its one-release cycle and is not part of current checks; frontend tests run with Node's built-in test runner.
+The Rust suite is offline-safe: harnesses use temp directories and no network or live board service. `cargo test --test install` runs `install.sh` in a fake `$HOME` with stub `cargo`/`systemctl` and failing `python3`/`uv` stubs. The checks require neither Python nor `uv`; frontend tests run with Node's built-in test runner.
 
 ## Adding providers
 
