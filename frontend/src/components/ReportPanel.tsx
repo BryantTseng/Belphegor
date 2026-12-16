@@ -347,6 +347,9 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
   const badgeLabel = done ? "Ready for Review" : "Needs Your Input";
   const agentModel = [report?.agent_name, report?.model].filter(Boolean).join(" · ");
   const standalone = safeUrl(response?.url);
+  const glance = report?.reader_first ? report.glance ?? null : null;
+  const glanceOutcome = glance?.outcome?.trim() ?? "";
+  const glanceNext = glance?.next_action?.trim() ?? "";
 
   return (
     <aside
@@ -416,6 +419,27 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
         ) : (
           <div className="kb-report-grid">
             <div className="kb-report-main">
+              {glanceOutcome || glanceNext ? (
+                <section className="kb-report-glance" aria-labelledby="kb-report-glance-title">
+                  <h3 id="kb-report-glance-title" className="kb-report-glance-title">
+                    At a glance
+                  </h3>
+                  <dl className="kb-report-glance-list">
+                    {glanceOutcome ? (
+                      <div className="kb-report-glance-item">
+                        <dt>Outcome</dt>
+                        <dd>{glanceOutcome}</dd>
+                      </div>
+                    ) : null}
+                    {glanceNext ? (
+                      <div className="kb-report-glance-item">
+                        <dt>Next action</dt>
+                        <dd>{glanceNext}</dd>
+                      </div>
+                    ) : null}
+                  </dl>
+                </section>
+              ) : null}
               <SafeHtml html={report.body_html} />
               {(report.attachments ?? []).length > 0 ? (
                 <section className="kb-report-attachments">

@@ -8518,6 +8518,74 @@ async fn prompt_contract_keeps_status_last_and_both_phases_under_the_ceiling() {
     check(body["system_prompt"].as_str().unwrap(), "implement");
 }
 
+#[tokio::test]
+async fn prompt_report_contract_is_universal_and_content_conditional() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _config) = seed_repo_preview_card(dir.path());
+
+    let (status, body) = get_json(&app, "/api/prompts/preview").await;
+    assert_eq!(status, StatusCode::OK);
+    let system = body["system_prompt"].as_str().unwrap();
+
+    for expected in [
+        "## TL;DR",
+        "Next: <who does what>",
+        "Next: none",
+        "No hashes, commands, file paths, branch names, or raw machine status",
+        "## Summary",
+        "## Changes",
+        "## Verification",
+        "## Limitations",
+        "## Details",
+        "never by card type",
+        "`Check | Result`",
+        "no paragraphs in cells",
+        "Never repeat bridge-rendered metadata in prose",
+        "PR_URL:`, `QUESTIONS:`, `CHECKLIST:`, `ATTACH:`, `STATUS:`",
+        "no `<script>`, external assets, or CSS",
+        "never `mermaid`/`diagram-design`",
+        "`QUESTIONS:` block, never numbered prose questions",
+        "also `ACCESS_REQUEST:`",
+    ] {
+        assert!(
+            system.contains(expected),
+            "missing report contract: {expected}"
+        );
+    }
+
+    let units = belphegord::prompts::list_units(&_config.prompts_file);
+    let unit = |id: &str| {
+        units
+            .iter()
+            .find(|unit| unit.id == id)
+            .unwrap()
+            .text
+            .clone()
+    };
+    assert!(
+        unit("system.plan_first").contains("put file-level implementation tables in `## Details`"),
+        "plan-first alignment"
+    );
+    let repo_summary = unit("system.repo_summary");
+    assert!(
+        repo_summary.contains("tests (exact commands + pass/fail counts) under `## Verification`"),
+        "repo summary alignment"
+    );
+    assert!(
+        repo_summary.contains("never restate branch, PR URL, or PR state in prose")
+            && repo_summary.contains("put any required action in `Next:`")
+            && !repo_summary.contains("**Branch**")
+            && !repo_summary.contains("**PR URL**")
+            && !repo_summary.contains("quote it in your report"),
+        "repo summary avoids repeating bridge-rendered metadata"
+    );
+    assert!(
+        unit("system.orchestrator")
+            .contains("partition table (workstreams and owners) under `## Details`"),
+        "orchestrator alignment"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Phase 3 runner routes: interrupt / stop / transcript / activity
 // ---------------------------------------------------------------------------

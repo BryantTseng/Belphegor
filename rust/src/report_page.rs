@@ -10,7 +10,19 @@ use crate::markdown::{
     render_inline,
 };
 use crate::page_theme::{BODY_FONT, FONT_FACE_CSS, THEME_COLOR_LIGHT, theme_css_all};
-use crate::reports::{report_attachments, strip_skills_footer};
+use crate::reports::{
+    collapse_details_section, is_reader_first, report_attachments, report_glance,
+    strip_skills_footer,
+};
+
+const READER_FIRST_CSS: &str = concat!(
+    "  .glance { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-bottom: 14px; }\n",
+    "  .glance-item { background: var(--input); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }\n",
+    "  .glance-label { font-size: .72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: .25rem; }\n",
+    "  .glance-value { font-size: .9rem; line-height: 1.45; overflow-wrap: anywhere; }\n",
+    "  .report-body details.kb-report-details { margin: .5rem 0 .75rem; }\n",
+    "  .report-body details.kb-report-details > summary { cursor: pointer; color: var(--accent); font-weight: 600; }\n",
+);
 
 const TEMPLATE: &str = r####"<!doctype html>
 <html lang="en">
@@ -53,7 +65,7 @@ const TEMPLATE: &str = r####"<!doctype html>
   @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
   .report-body { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px;
                   overflow-x: auto; font-size: .86rem; line-height: 1.55; }
-  .report-body h1, .report-body h2 { font-size: 1.1rem; margin: 1rem 0 .45rem; border-bottom: 1px solid var(--border); padding-bottom: .2rem; }
+@@READER_FIRST_CSS@@  .report-body h1, .report-body h2 { font-size: 1.1rem; margin: 1rem 0 .45rem; border-bottom: 1px solid var(--border); padding-bottom: .2rem; }
   .report-body h3, .report-body h4 { font-size: .98rem; margin: .9rem 0 .35rem; }
   .report-body h1:first-child, .report-body h2:first-child { margin-top: 0; }
   .report-body p { margin: 0 0 .5rem; }
@@ -166,7 +178,7 @@ const TEMPLATE: &str = r####"<!doctype html>
   </header>
   @@FLASH_HTML@@
   <div class="grid">
-    <section class="report-body">@@BODY_HTML@@@@PR_HTML@@@@FOLLOWUP_HTML@@@@ATT_HTML@@</section>
+    <section class="report-body">@@GLANCE_HTML@@@@BODY_HTML@@@@PR_HTML@@@@FOLLOWUP_HTML@@@@ATT_HTML@@</section>
     <aside>@@PANEL_HTML@@</aside>
   </div>
 </div>
@@ -750,7 +762,29 @@ pub fn render_report_page_with_context(
         "<script>setTimeout(() => { try { window.close(); } catch (_) {} }, 1500);</script>"
             .to_string()
     };
-    let body_html = markdown_to_html(strip_skills_footer(&raw_md));
+    let reader_first = is_reader_first(report);
+    let raw_body_html = markdown_to_html(strip_skills_footer(&raw_md));
+    let body_html = if reader_first {
+        collapse_details_section(&raw_body_html)
+    } else {
+        raw_body_html
+    };
+    let glance_html = if reader_first {
+        let (items, open) = match pending_access(report, still_open) {
+            Some((items, _)) => (items, true),
+            None => (Vec::new(), false),
+        };
+        match report_glance(report, &items, open) {
+            Some(glance) => format!(
+                "<div class=\"glance\" aria-label=\"Report at a glance\"><div class=\"glance-item\"><div class=\"glance-label\">Outcome</div><div class=\"glance-value\">{}</div></div><div class=\"glance-item\"><div class=\"glance-label\">Next action</div><div class=\"glance-value\">{}</div></div></div>",
+                html_escape(&str_truthy(glance.get("outcome"), "")),
+                html_escape(&str_truthy(glance.get("next_action"), ""))
+            ),
+            None => String::new(),
+        }
+    } else {
+        String::new()
+    };
 
     let mut visible_prs: Vec<Value> = merged_pr_links(report, reports_dir)
         .into_iter()
@@ -995,6 +1029,15 @@ pub fn render_report_page_with_context(
         ("@@META_BITS@@", meta_bits),
         ("@@CARD_URL_ESC@@", html_escape(card_url)),
         ("@@FLASH_HTML@@", flash_html),
+        (
+            "@@READER_FIRST_CSS@@",
+            if reader_first {
+                READER_FIRST_CSS.to_string()
+            } else {
+                String::new()
+            },
+        ),
+        ("@@GLANCE_HTML@@", glance_html),
         ("@@BODY_HTML@@", body_html),
         ("@@PR_HTML@@", pr_html),
         ("@@FOLLOWUP_HTML@@", followup_html),
