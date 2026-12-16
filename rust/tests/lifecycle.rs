@@ -185,6 +185,44 @@ fn ensure_setup_seeds_converges_and_is_idempotent() {
 }
 
 #[test]
+fn ensure_setup_purges_legacy_model_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime_for(dir.path(), &[]);
+    lifecycle::ensure_setup(&rt).unwrap();
+    insert_card(
+        &rt,
+        "c-model",
+        "To-Do",
+        &["ai", "model:claude-sonnet-4-6", "keep"],
+    );
+    lifecycle::ensure_setup(&rt).unwrap();
+    let conn = Connection::open(&rt.board.db_path).unwrap();
+    let model_rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM labels WHERE lower(trim(title)) LIKE 'model:%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(model_rows, 0);
+    let mut stmt = conn
+        .prepare(
+            "SELECT l.title FROM card_labels cl \
+             LEFT JOIN labels l ON l.id = cl.label_id WHERE cl.card_id = 'c-model'",
+        )
+        .unwrap();
+    let titles: Vec<Option<String>> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(titles.iter().all(|title| title.is_some()), "{titles:?}");
+    let mut titles: Vec<String> = titles.into_iter().flatten().collect();
+    titles.sort();
+    assert_eq!(titles, vec!["ai", "keep"]);
+}
+
+#[test]
 fn recover_handles_queued_audit_interrupted_and_markers() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime_for(dir.path(), &[]);
