@@ -45,7 +45,7 @@ trigger_label = "ai"            # label that starts a run
 default_board_name = "General"
 [models]
 opencode = ["openrouter/anthropic/claude-haiku-5.5"]  # provider fallback list, tried in order
-worker = "openrouter/mistralai/devstral-2512"
+worker = ""                     # blank uses the provider default
 reviewer = ""                   # blank falls back to the worker/parent model
 orchestrator = []
 auditor = []
@@ -104,7 +104,7 @@ Comments render newest first. The composer supports **Attach**, paste, and drag-
 | `opencode` *(default)* | Host `opencode` | `[models] opencode` fallback list, `opencode_agent`, `opencode_bin`, `opencode_config`. |
 | `claude` | Host `claude` | `[models] claude` fallback list; blank `claude_bin` auto-detects `claude` on PATH or `~/.local/bin/claude`. |
 
-Select one with `[runtime] agent_provider` and restart. Upgrading from a config that still sets `agent_provider = "agy"`: change it to `opencode` or `claude`, because the bridge refuses to start with the removed provider. Stale `agy_*` / `[models] agy*` keys are ignored. Provider model lists are tried in order. `[models] worker` is the model for built-in `general`/`explore` subagents; `[models] reviewer` is the read-only reviewer (blank falls back to the worker/parent model); `[models] orchestrator` and `[models] auditor` override those roles.
+Select one with `[runtime] agent_provider` and restart. Upgrading from a config that still sets `agent_provider = "agy"`: change it to `opencode` or `claude`, because the bridge refuses to start with the removed provider. Stale `agy_*` / `[models] agy*` keys are ignored. Provider model lists are tried in order. `[models] worker` pins built-in `general`/`explore` subagents on `opencode` and `Explore`/`general-purpose` subagents on `claude` (blank uses each provider's default); `[models] reviewer` is the read-only reviewer (blank falls back to the worker/parent model); `[models] orchestrator` and `[models] auditor` override those roles on both providers.
 
 Agents get no credentials by default, and no access tool is built in: nothing is offered until you declare it in `~/.config/belphegor/config.toml`, one `[tools.<name>]` table per tool. Agents request access with `ACCESS_REQUEST: <item>` (names only on that line, the reason on the next) and end the turn with `STATUS: NEEDS_INPUT`; the bridge posts HMAC-signed **✅ Approve / ❌ Deny** links served at `/access`. Approving attaches `access:<item>` for the run; a tool declared with `one_run = true` is dropped after one run. Access is never granted automatically. When a repo run finishes DONE with unpushed commits and no PR, the bridge automatically posts the access request for the tool declared with `opens_pr = true`, at most one automatic request per card; approving resumes the run so the next turn pushes the branch and opens the PR.
 

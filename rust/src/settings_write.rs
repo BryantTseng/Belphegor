@@ -1653,10 +1653,6 @@ mod tests {
                 json!({"BELPHEGOR_REVIEWER_MODEL": "a,b"}),
                 "BELPHEGOR_REVIEWER_MODEL accepts a single model id, not a list",
             ),
-            (
-                json!({"BELPHEGOR_WORKER_MODEL": ""}),
-                "BELPHEGOR_WORKER_MODEL must be a single non-empty model id",
-            ),
         ];
         for (raw, expected) in cases {
             let err = update_settings(&config, &env_file, &env, &map(raw), false).unwrap_err();

@@ -108,11 +108,11 @@
             <div class="field-help">Path or command name for the opencode binary.</div>
           </details>
         </div>
-        <div data-providers="opencode" data-setting-key="BELPHEGOR_WORKER_MODEL">
-          <label>OpenCode Worker Subagent Model <span class="restart-badge">restart required</span></label>
-          <div class="model-stack" id="stack-BELPHEGOR_WORKER_MODEL" data-default="openrouter/mistralai/devstral-2512"></div>
+        <div data-providers="all" data-setting-key="BELPHEGOR_WORKER_MODEL">
+          <label>Worker Subagent Model <span class="restart-badge">restart required</span></label>
+          <div class="model-stack" id="stack-BELPHEGOR_WORKER_MODEL" data-default=""></div>
           <div class="prices" id="prices-BELPHEGOR_WORKER_MODEL"></div>
-          <div class="field-help">Model used by built-in general/explore subagents.</div>
+          <div class="field-help">Model used by built-in general/explore subagents (opencode) and Explore/general-purpose subagents (claude); blank uses the provider default.</div>
         </div>
         <div data-providers="all" data-setting-key="BELPHEGOR_REVIEWER_MODEL">
           <label>Reviewer Subagent Model (read-only) <span class="restart-badge">restart required</span></label>
