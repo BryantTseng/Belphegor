@@ -319,6 +319,8 @@ fn test_config(db: &Path) -> Config {
         max_concurrent: 2,
         extra_repos: Vec::new(),
         share_cargo_target: true,
+        sandbox_enabled: true,
+        sandbox_extra_paths: Vec::new(),
     }
 }
 

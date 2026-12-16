@@ -317,7 +317,7 @@ fn location_line(ctx: &RepoCtx, view_cwd: &str, source_workdir: Option<&Path>) -
             source_workdir
                 .map(|path| {
                     format!(
-                        "Source workdir `{}` is read-only; only the worktrees listed above may be modified. ",
+                        "Source repositories are read-only; only the worktrees listed above may be modified, and unselected sibling repository contents under the source workdir `{}` may be inaccessible. ",
                         path.display()
                     )
                 })
@@ -685,7 +685,10 @@ mod tests {
         let line = location_line(&ctx, "/tmp/wd", Some(Path::new("/src/wd")));
         assert!(line.contains("containing `1` repositories"));
         assert!(line.contains("`api`"));
-        assert!(line.contains("Source workdir `/src/wd` is read-only"));
+        assert!(line.contains("Source repositories are read-only"));
+        assert!(line.contains("only the worktrees listed above may be modified"));
+        assert!(line.contains("unselected sibling repository contents"));
+        assert!(line.contains("`/src/wd` may be inaccessible"));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -606,6 +606,8 @@ impl HttpBodyReader {
 pub struct OpenCodeLiveServer {
     opencode_bin: String,
     cwd: PathBuf,
+    source_roots: Vec<PathBuf>,
+    readonly_roots: Vec<PathBuf>,
     base_env: HashMap<String, String>,
     pub env: HashMap<String, String>,
     log_dir: Option<PathBuf>,
@@ -626,6 +628,8 @@ impl OpenCodeLiveServer {
         Self {
             opencode_bin: opencode_bin.into(),
             cwd: cwd.into(),
+            source_roots: Vec::new(),
+            readonly_roots: Vec::new(),
             base_env: env.clone(),
             env,
             log_dir,
@@ -639,6 +643,16 @@ impl OpenCodeLiveServer {
 
     pub fn with_ready_timeout(mut self, seconds: f64) -> Self {
         self.ready_timeout = seconds;
+        self
+    }
+
+    pub fn with_source_roots(mut self, source_roots: Vec<PathBuf>) -> Self {
+        self.source_roots = source_roots;
+        self
+    }
+
+    pub fn with_readonly_roots(mut self, readonly_roots: Vec<PathBuf>) -> Self {
+        self.readonly_roots = readonly_roots;
         self
     }
 
@@ -676,15 +690,30 @@ impl OpenCodeLiveServer {
         let url = format!("http://127.0.0.1:{port}");
         let mut env = self.base_env.clone();
         env.insert("OPENCODE_PASSWORD".into(), password.clone());
-        let mut command = Command::new(&self.opencode_bin);
+        let cmd = vec![
+            self.opencode_bin.clone(),
+            "serve".into(),
+            "--hostname".into(),
+            "127.0.0.1".into(),
+            "--port".into(),
+            port.to_string(),
+        ];
+        let mut command = match crate::sandbox::build_command(&crate::sandbox::SandboxSpec {
+            cmd: &cmd,
+            cwd: &self.cwd,
+            env: &env,
+            source_roots: &self.source_roots,
+            readonly_roots: &self.readonly_roots,
+        }) {
+            Ok(command) => command,
+            Err(error) => {
+                tracing::warn!(
+                    "OpenCode live: sandbox setup failed ({error}); refusing to spawn live server"
+                );
+                return false;
+            }
+        };
         command
-            .args([
-                "serve",
-                "--hostname",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-            ])
             .current_dir(&self.cwd)
             .env_clear()
             .envs(&cwd_env(&env, &self.cwd))
@@ -1397,12 +1426,24 @@ mod tests {
     #[test]
     fn live_server_spawns_with_password_and_stops() {
         let tmp = tempfile::tempdir().unwrap();
+        let outside =
+            tempfile::tempdir_in("/var/tmp").unwrap_or_else(|_| tempfile::tempdir().unwrap());
+        let secret = outside.path().join("secret.txt");
+        fs::write(&secret, "top-secret\n").unwrap();
+        let quoted_secret = secret.display().to_string().replace('\'', "'\\''");
         let script = tmp.path().join("fake-opencode-serve");
         let exe = std::env::current_exe().unwrap();
         let quoted_exe = format!("'{}'", exe.display().to_string().replace('\'', "'\\''"));
+        let extra_paths = serde_json::to_string(&[exe
+            .parent()
+            .expect("test binary parent")
+            .display()
+            .to_string()])
+        .unwrap();
         let body = format!(
             r#"#!/bin/sh
 port="$5"
+if /bin/cat '{quoted_secret}' >/dev/null 2>&1; then echo leaked > sandbox-probe; else echo denied > sandbox-probe; fi
 export {FAKE_SERVER_ENV}=1
 export {FAKE_SERVER_PORT_ENV}="$port"
 exec {quoted_exe} providers::opencode_live::tests::opencode_live_fake_server_helper --exact --nocapture
@@ -1415,13 +1456,23 @@ exec {quoted_exe} providers::opencode_live::tests::opencode_live_fake_server_hel
         let mut server = OpenCodeLiveServer::new(
             script.display().to_string(),
             tmp.path(),
-            HashMap::from([(
-                "PATH".to_string(),
-                std::env::var("PATH").unwrap_or_default(),
-            )]),
+            HashMap::from([
+                (
+                    "PATH".to_string(),
+                    std::env::var("PATH").unwrap_or_default(),
+                ),
+                ("BELPHEGOR_SANDBOX_EXTRA_PATHS".to_string(), extra_paths),
+            ]),
             Some(tmp.path().to_path_buf()),
-        );
+        )
+        .with_source_roots(vec![tmp.path().to_path_buf()]);
         assert!(server.start());
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("sandbox-probe"))
+                .unwrap()
+                .trim(),
+            "denied"
+        );
         assert!(
             server
                 .url
@@ -1473,5 +1524,15 @@ exec {quoted_exe} providers::opencode_live::tests::opencode_live_fake_server_hel
         server.ready_timeout = 0.2;
         assert!(!server.start());
         assert!(server.url.is_none());
+    }
+
+    #[test]
+    fn live_server_refuses_when_sandbox_policy_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing-cwd");
+        let mut server = OpenCodeLiveServer::new("/bin/true", &missing, HashMap::new(), None);
+        assert!(!server.start());
+        assert!(server.url.is_none());
+        assert!(!server.running());
     }
 }

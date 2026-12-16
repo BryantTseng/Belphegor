@@ -221,6 +221,8 @@ pub struct StreamSpec {
     pub card_id: Option<String>,
     pub container: Option<String>,
     pub stdin_text: Option<String>,
+    pub source_roots: Vec<PathBuf>,
+    pub readonly_roots: Vec<PathBuf>,
 }
 
 /// A spawned process whose stdout streams, stderr is buffered privately, and a
@@ -249,9 +251,14 @@ pub fn spawn_stream(
     let stderr_file = anonymous_temp_file()?;
     let stderr_child = stderr_file.try_clone()?;
     let env = cwd_env(&spec.env, &spec.cwd);
-    let mut command = Command::new(&spec.cmd[0]);
+    let mut command = crate::sandbox::build_command(&crate::sandbox::SandboxSpec {
+        cmd: &spec.cmd,
+        cwd: &spec.cwd,
+        env: &spec.env,
+        source_roots: &spec.source_roots,
+        readonly_roots: &spec.readonly_roots,
+    })?;
     command
-        .args(&spec.cmd[1..])
         .current_dir(&spec.cwd)
         .env_clear()
         .envs(&env)
@@ -524,6 +531,8 @@ mod tests {
                 card_id: Some("A".to_string()),
                 container: None,
                 stdin_text: None,
+                source_roots: Vec::new(),
+                readonly_roots: Vec::new(),
             },
             Some(Arc::clone(&registry)),
         )
@@ -549,6 +558,45 @@ mod tests {
     }
 
     #[test]
+    fn spawn_stream_accepts_source_root_and_allows_worktree_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut stream = spawn_stream(
+            StreamSpec {
+                cmd: vec![
+                    "/bin/sh".to_string(),
+                    "-c".to_string(),
+                    "printf ok > marker.txt; cat marker.txt".to_string(),
+                ],
+                cwd: dir.path().to_path_buf(),
+                env: HashMap::from([(
+                    "PATH".to_string(),
+                    std::env::var("PATH").unwrap_or_default(),
+                )]),
+                timeout: Duration::from_secs(10),
+                card_id: None,
+                container: None,
+                stdin_text: None,
+                source_roots: vec![dir.path().to_path_buf()],
+                readonly_roots: Vec::new(),
+            },
+            None,
+        )
+        .unwrap();
+        let mut stdout = String::new();
+        stream
+            .stdout()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        assert!(stream.wait().unwrap().success());
+        assert_eq!(stdout, "ok");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("marker.txt")).unwrap(),
+            "ok"
+        );
+    }
+
+    #[test]
     fn wall_timeout_kills_the_group_and_sets_the_flag() {
         let dir = tempfile::tempdir().unwrap();
         let registry = Arc::new(ProcRegistry::new());
@@ -565,6 +613,8 @@ mod tests {
                 card_id: Some("A".to_string()),
                 container: None,
                 stdin_text: None,
+                source_roots: Vec::new(),
+                readonly_roots: Vec::new(),
             },
             Some(Arc::clone(&registry)),
         )

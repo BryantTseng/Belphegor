@@ -40,6 +40,9 @@ pub struct OwnedRepoCtx {
     pub mode: String,
     pub multi_repo: bool,
     pub repos: Vec<OwnedRepoEntry>,
+    /// All candidate source repo paths in this multi-repo workdir (used as
+    /// read-only candidates during fresh plan/unselected turns).
+    pub candidate_roots: Vec<PathBuf>,
 }
 
 impl OwnedRepoCtx {
@@ -70,6 +73,13 @@ pub struct PreparedWorkspace {
     pub repo_ctx: Option<RepoCtx>,
     /// Source repo (or umbrella parent, matching Python's `repo_ctx["repo_path"]`).
     pub repo_path: Option<PathBuf>,
+    /// Trusted source repo roots for sandbox read-only/git-metadata access:
+    /// the single source repo, or only the selected/owning repos of a
+    /// multi-repo workspace (never the umbrella parent).
+    pub repo_roots: Vec<PathBuf>,
+    /// Trusted read-only candidate source roots for fresh multi-repo
+    /// plan/unselected turns (source files and `.git` readable, never writable).
+    pub readonly_roots: Vec<PathBuf>,
     pub warning: Option<String>,
 }
 
@@ -200,6 +210,7 @@ pub fn ensure_task_workspace(
                     mode: "worktree".to_string(),
                     multi_repo: false,
                     repos: Vec::new(),
+                    candidate_roots: Vec::new(),
                 }),
             ));
         }
@@ -258,6 +269,7 @@ pub fn ensure_task_workspace(
                         mode: "worktree".to_string(),
                         multi_repo: true,
                         repos,
+                        candidate_roots: repo_list.iter().map(|(_, path)| path.clone()).collect(),
                     }),
                 ));
             }
@@ -333,6 +345,7 @@ pub fn ensure_task_workspace(
                     mode: "worktree".to_string(),
                     multi_repo: true,
                     repos,
+                    candidate_roots: repo_list.iter().map(|(_, path)| path.clone()).collect(),
                 }),
             ));
         }
@@ -356,10 +369,38 @@ pub fn prepare_workspace(config: &Config, task: &TaskRow, plan_only: bool) -> Pr
         Ok((cwd, owned)) => {
             ensure_git_exclude(&cwd, ".kanban-attachments/");
             ensure_git_exclude(&cwd, ".agents/");
+            let (repo_ctx, repo_path, repo_roots, readonly_roots) = match owned {
+                Some(ctx) => {
+                    let (roots, readonly) = if ctx.multi_repo {
+                        if ctx.repos.is_empty() {
+                            (Vec::new(), ctx.candidate_roots.clone())
+                        } else {
+                            (
+                                ctx.repos
+                                    .iter()
+                                    .map(|entry| entry.repo_path.clone())
+                                    .collect(),
+                                Vec::new(),
+                            )
+                        }
+                    } else {
+                        (vec![ctx.repo_path.clone()], Vec::new())
+                    };
+                    (
+                        Some(ctx.to_repo_ctx()),
+                        Some(ctx.repo_path.clone()),
+                        roots,
+                        readonly,
+                    )
+                }
+                None => (None, None, Vec::new(), Vec::new()),
+            };
             PreparedWorkspace {
                 cwd,
-                repo_ctx: owned.as_ref().map(OwnedRepoCtx::to_repo_ctx),
-                repo_path: owned.map(|ctx| ctx.repo_path),
+                repo_ctx,
+                repo_path,
+                repo_roots,
+                readonly_roots,
                 warning: None,
             }
         }
@@ -385,6 +426,8 @@ pub fn prepare_workspace(config: &Config, task: &TaskRow, plan_only: bool) -> Pr
                 cwd: preview.cwd,
                 repo_ctx: None,
                 repo_path: None,
+                repo_roots: Vec::new(),
+                readonly_roots: Vec::new(),
                 warning,
             }
         }

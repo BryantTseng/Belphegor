@@ -133,6 +133,7 @@ fn prepare_workspace_failure_falls_back_without_repo_context() {
     let prepared = prepare_workspace(&cfg, &row, false);
     assert!(prepared.repo_ctx.is_none());
     assert!(prepared.repo_path.is_none());
+    assert!(prepared.repo_roots.is_empty());
     assert!(
         prepared
             .warning
@@ -187,6 +188,10 @@ fn multi_repo_plan_only_creates_no_worktrees_or_branches() {
     assert!(!cwd.join("web").exists());
     assert!(!branch_exists(&api, &placeholder));
     assert!(!branch_exists(&web, &placeholder));
+    assert_eq!(owned.candidate_roots, vec![api.clone(), web.clone()]);
+    let prepared = prepare_workspace(&cfg, &row, true);
+    assert!(prepared.repo_roots.is_empty());
+    assert_eq!(prepared.readonly_roots, vec![api.clone(), web.clone()]);
 }
 
 #[test]
@@ -232,6 +237,8 @@ fn multi_repo_non_plan_creates_worktree_only_for_selected_repo() {
     assert_eq!(prepared.cwd, cwd);
     assert!(prepared.warning.is_none());
     assert_eq!(prepared.repo_path, Some(cfg.repos_root.join("suite")));
+    assert_eq!(prepared.repo_roots, vec![api.clone()]);
+    assert!(prepared.readonly_roots.is_empty());
     let rctx = prepared.repo_ctx.unwrap();
     assert!(rctx.multi_repo);
     assert_eq!(rctx.branch, placeholder);
@@ -277,6 +284,9 @@ fn multi_repo_non_plan_without_selection_creates_no_worktrees() {
     assert!(!cwd.join("web").exists());
     assert!(!branch_exists(&api, &placeholder));
     assert!(!branch_exists(&web, &placeholder));
+    let prepared = prepare_workspace(&cfg, &row, false);
+    assert!(prepared.repo_roots.is_empty());
+    assert_eq!(prepared.readonly_roots, vec![api.clone(), web.clone()]);
 }
 
 #[test]
@@ -391,6 +401,9 @@ fn multi_repo_selection_change_reuses_existing_worktree_and_adds_only_selected()
     assert!(!cwd.join("docs").exists());
     assert!(!branch_exists(&docs, "web-feature"));
     assert!(!branch_exists(&docs, &placeholder));
+    let prepared = prepare_workspace(&cfg, &row, false);
+    assert_eq!(prepared.repo_roots, vec![api.clone(), web.clone()]);
+    assert!(prepared.readonly_roots.is_empty());
 
     let preview = preview_workspace(&cfg, &row);
     let rctx = preview.repo_ctx.unwrap();
@@ -447,5 +460,6 @@ fn scratch_creates_git_repo_and_shared_excludes_idempotently() {
     let prepared = prepare_workspace(&cfg, &row, false);
     assert_eq!(prepared.cwd, cwd);
     assert!(prepared.repo_ctx.is_none());
+    assert!(prepared.repo_roots.is_empty());
     assert!(prepared.warning.is_none());
 }

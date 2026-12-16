@@ -102,6 +102,12 @@ board_db = "~/.local/share/belphegor/board/board.sqlite3"
 # Directory for files attached to built-in board cards.
 board_attachments = "~/.local/share/belphegor/board/attachments"
 
+[sandbox]
+# OS-level sandbox for agent runs; false disables confinement (not recommended).
+enabled = true
+# Extra paths agents may read/write (tilde-expanded).
+extra_paths = []
+
 [pricing]
 # Catalog refresh timeout when the Settings page loads (1-60s).
 catalog_timeout = 10.0
