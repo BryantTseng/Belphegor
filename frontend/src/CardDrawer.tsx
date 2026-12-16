@@ -34,7 +34,12 @@ import { LabelEditor } from "./components/LabelEditor";
 import { SelectMenu } from "./components/SelectMenu";
 import { UploadChips } from "./components/UploadChips";
 import { reportBadgeState } from "./reportBadge";
-import { isAuditLabel, isImmutableLabel, isSyntheticLabel } from "./labels";
+import {
+  isAuditLabel,
+  isImmutableLabel,
+  isSyntheticLabel,
+  unrepresentedLabels,
+} from "./labels";
 import { useAttachmentComposer } from "./useAttachmentComposer";
 import { Transcript } from "./Transcript";
 import { TranscriptPopover } from "./TranscriptPopover";
@@ -1152,6 +1157,10 @@ function DetailsTab({
     }
     return [...byTitle.values()].sort((a, b) => a.title.localeCompare(b.title));
   }, [labels, cardLabels]);
+  const summaryLabels = useMemo(
+    () => unrepresentedLabels(cardLabels, editableLabels),
+    [cardLabels, editableLabels],
+  );
 
   const changeLabel = async (
     action: "add" | "remove",
@@ -1299,15 +1308,15 @@ function DetailsTab({
 
       <section>
         <h3>Labels</h3>
-        {cardLabels.length > 0 ? (
+        {summaryLabels.length > 0 ? (
           <div className="kb-label-row">
-            {cardLabels.map((label) => (
+            {summaryLabels.map((label) => (
               <LabelChip key={label.id} label={label} />
             ))}
           </div>
-        ) : (
+        ) : cardLabels.length === 0 ? (
           <p className="kb-muted">No labels on this card yet.</p>
-        )}
+        ) : null}
         {editableLabels.length > 0 ? (
           <>
             <div className="kb-label-editor-options" aria-label="Card labels">
