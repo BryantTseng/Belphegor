@@ -314,9 +314,7 @@ export function CardTileView({
           ) : null}
 
           {description ? (
-            <p className="kb-card-description" title={description}>
-              {description}
-            </p>
+            <p className="kb-card-description">{description}</p>
           ) : null}
 
           {labels.length ? (
