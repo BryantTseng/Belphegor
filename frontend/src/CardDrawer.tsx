@@ -164,6 +164,9 @@ interface Props {
   /** Stop the running turn; the bridge moves the card to Need Action. */
   onStop: (cardId: string) => Promise<InterruptRunResponse>;
   stopPending: boolean;
+  /** Clear the stored session so the next turn starts fresh. */
+  onResetSession: (cardId: string) => Promise<unknown>;
+  resetSessionPending: boolean;
   onUpload: (cardId: string, file: File) => Promise<UploadResponse>;
   uploadPending: boolean;
   onEdit: (
@@ -199,6 +202,8 @@ export function CardDrawer({
   interruptPending,
   onStop,
   stopPending,
+  onResetSession,
+  resetSessionPending,
   onUpload,
   uploadPending,
   onEdit,
@@ -221,6 +226,7 @@ export function CardDrawer({
   } | null>(null);
   const [commentText, setCommentText] = useState("");
   const [reportCommentId, setReportCommentId] = useState<string | null>(null);
+  const [resetConfirm, setResetConfirm] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -548,6 +554,7 @@ export function CardDrawer({
   );
 
   useEffect(() => {
+    setResetConfirm(false);
     bodyRef.current?.scrollTo({ top: 0 });
   }, [tab, cardId]);
 
@@ -648,6 +655,42 @@ export function CardDrawer({
                 title="Stop the running turn and move the card to Need Action"
               >
                 ⏹ Stop
+              </button>
+            ) : null}
+            {card?.session_id && resetConfirm ? (
+              <>
+                <button
+                  type="button"
+                  className="kb-btn kb-btn-sm kb-btn-danger"
+                  onClick={() => {
+                    setResetConfirm(false);
+                    void onResetSession(card.id).catch(() => undefined);
+                  }}
+                  disabled={resetSessionPending}
+                  aria-label="Confirm new session"
+                  title="The next message will not remember this session's context"
+                >
+                  Confirm new session
+                </button>
+                <button
+                  type="button"
+                  className="kb-btn kb-btn-sm kb-btn-ghost"
+                  onClick={() => setResetConfirm(false)}
+                  disabled={resetSessionPending}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : card?.session_id ? (
+              <button
+                type="button"
+                className="kb-btn kb-btn-sm kb-btn-ghost"
+                onClick={() => setResetConfirm(true)}
+                disabled={resetSessionPending}
+                aria-label="Start a new session"
+                title="Clear the stored session so the next message starts fresh"
+              >
+                New session
               </button>
             ) : null}
             {card && doneTarget && !doneTarget.alreadyDone ? (

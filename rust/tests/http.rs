@@ -217,6 +217,7 @@ fn base_config(db: &Path) -> Config {
         path_env: String::new(),
         ssl_cert_file: None,
         run_timeout: 3600,
+        context_rotate_tokens: 150000,
         max_concurrent: 2,
         extra_repos: Vec::new(),
         share_cargo_target: true,
@@ -5990,10 +5991,11 @@ async fn tasks_and_logs_are_get_only_json_with_python_headers() {
 
 // ------------------------------------------------------------------ settings
 
-const EDITABLE_KEYS: [&str; 30] = [
+const EDITABLE_KEYS: [&str; 31] = [
     "BELPHEGOR_AGENT_PROVIDER",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_RUN_TIMEOUT",
+    "BELPHEGOR_CONTEXT_ROTATE_TOKENS",
     "BELPHEGOR_REQUIRE_INTAKE",
     "BELPHEGOR_NOTIFY",
     "BELPHEGOR_MAX_ATTACHMENT_MB",
@@ -6023,10 +6025,11 @@ const EDITABLE_KEYS: [&str; 30] = [
     "BELPHEGOR_MODEL_PRICING",
 ];
 
-const VALUES_KEYS: [&str; 42] = [
+const VALUES_KEYS: [&str; 43] = [
     "BELPHEGOR_AGENT_PROVIDER",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_RUN_TIMEOUT",
+    "BELPHEGOR_CONTEXT_ROTATE_TOKENS",
     "BELPHEGOR_REQUIRE_INTAKE",
     "BELPHEGOR_NOTIFY",
     "BELPHEGOR_MAX_ATTACHMENT_MB",
@@ -6068,12 +6071,13 @@ const VALUES_KEYS: [&str; 42] = [
     "BELPHEGOR_ENV_FILE",
 ];
 
-const RESTART_KEYS: [&str; 26] = [
+const RESTART_KEYS: [&str; 27] = [
     "BELPHEGOR_AGENT_PROVIDER",
     "BELPHEGOR_AUDITOR_MODEL",
     "BELPHEGOR_BOARD_ATTACHMENTS",
     "BELPHEGOR_BOARD_DB",
     "BELPHEGOR_CLAUDE_MODEL",
+    "BELPHEGOR_CONTEXT_ROTATE_TOKENS",
     "BELPHEGOR_MAX_ATTACHMENT_MB",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_NOTIFY",
@@ -6685,7 +6689,7 @@ async fn prompts_get_lists_units_with_an_empty_store() {
     assert_eq!(body["path"], store.display().to_string());
     assert_eq!(body["cards"], serde_json::json!({}));
     let units = body["units"].as_array().unwrap();
-    assert_eq!(units.len(), 24);
+    assert_eq!(units.len(), 25);
     assert_eq!(units[0]["id"], "system.identity");
     assert_eq!(
         keys_in_order(&units[0]),
@@ -6766,7 +6770,7 @@ async fn prompts_post_save_reset_and_card_write_the_python_store() {
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(keys_in_order(&body), ["ok", "path", "units", "cards"]);
     assert_eq!(body["path"], store.display().to_string());
-    assert_eq!(body["units"].as_array().unwrap().len(), 24);
+    assert_eq!(body["units"].as_array().unwrap().len(), 25);
     assert_eq!(body["cards"], serde_json::json!({}));
 
     // Card extras keep insertion order; a blank text deletes one.
@@ -7984,7 +7988,7 @@ async fn tools_and_models_routes_are_get_only() {
 }
 
 // -------------------------------------------------------------------- prompts
-const PROMPTS_UNIT_IDS: [&str; 24] = [
+const PROMPTS_UNIT_IDS: [&str; 25] = [
     "system.identity",
     "system.workspace",
     "system.repo_summary",
@@ -8006,6 +8010,7 @@ const PROMPTS_UNIT_IDS: [&str; 24] = [
     "system.card_extra",
     "task.header",
     "task.comments",
+    "task.handoff",
     "task.attachments_intro",
     "auditor.prompt",
     "intake.body",
@@ -8094,7 +8099,7 @@ async fn prompts_route_serves_ordered_units_and_fresh_store_state() {
     assert_eq!(keys_in_order(&body), ["path", "units", "cards"]);
     assert_eq!(body["path"], prompts_file.display().to_string());
     let units = body["units"].as_array().unwrap();
-    assert_eq!(units.len(), 24);
+    assert_eq!(units.len(), 25);
     let ids: Vec<&str> = units
         .iter()
         .map(|unit| unit["id"].as_str().unwrap())
@@ -8471,6 +8476,113 @@ async fn interrupt_route_gates_methods_origin_and_payload() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "invalid card_id");
+}
+
+#[tokio::test]
+async fn reset_session_route_clears_footer_records_handoff_and_gates_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let seeded = "1797000000000000002";
+
+    // POST only, origin gate before body/database.
+    let (status, _, _) = send(
+        &app,
+        Method::GET,
+        "/api/kanban/reset-session?card_id=1797000000000000002",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = post_json(
+        &app,
+        "/api/kanban/reset-session",
+        "not json",
+        Some("http://evil.test"),
+        Some("localhost"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = post(&app, "/api/kanban/reset-session", "{}").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "card_id is required");
+    let (status, body) = post(&app, "/api/kanban/reset-session", r#"{"card_id":"bad/id"}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid card_id");
+    let (status, body) = post(&app, "/api/kanban/reset-session", "[]").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "Expected JSON object");
+    let (status, body) = post(
+        &app,
+        "/api/kanban/reset-session",
+        r#"{"card_id":"1797000000000000003"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        serde_json::json!({"ok": true, "card_id": "1797000000000000003"})
+    );
+
+    let missing = "1797000000000000999";
+    let (status, body) = post(
+        &app,
+        "/api/kanban/reset-session",
+        &format!(r#"{{"card_id":"{missing}"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], format!("card {missing} not found"));
+
+    // Success clears the footer and records a handoff under state/handoffs.
+    let (status, body) = post(
+        &app,
+        "/api/kanban/reset-session",
+        &format!(r#"{{"card_id":" {seeded} "}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!({"ok": true, "card_id": seeded}));
+    let (status, detail) = get_json(&app, &format!("/api/kanban/card?card_id={seeded}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["card"]["description"], "Body text");
+    assert_eq!(detail["card"]["has_session"], false);
+    assert!(detail["card"]["session_id"].is_null());
+    let handoff_path = dir
+        .path()
+        .join("state/handoffs")
+        .join(format!("{seeded}.json"));
+    let handoff: Value = serde_json::from_slice(&std::fs::read(&handoff_path).unwrap()).unwrap();
+    assert_eq!(handoff["task_id"], seeded);
+    assert_eq!(handoff["provider"], "opencode");
+    assert_eq!(handoff["old_session_id"], "ses_abc");
+    assert!(handoff["context_tokens"].is_null());
+
+    // A card without a session is a no-op; an unfinished audit is a 409.
+    let (status, body) = post(
+        &app,
+        "/api/kanban/reset-session",
+        r#"{"card_id":"1797000000000000001"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["ok"].as_bool().unwrap());
+    let journal = belphegord::journal::Journal::new(dir.path().join("state"), 3600.0);
+    journal.start_run(&belphegord::journal::RunStart {
+        task_id: "1797000000000000001",
+        agent: "opencode",
+        kind: Some("audit"),
+        ..Default::default()
+    });
+    let fresh_app = app_for(&db);
+    let (status, body) = post(
+        &fresh_app,
+        "/api/kanban/reset-session",
+        r#"{"card_id":"1797000000000000001"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "an audit is running; wait for it to finish");
 }
 
 /// `post` returns the parsed JSON body for the route's exact bytes.

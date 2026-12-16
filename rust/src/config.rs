@@ -79,6 +79,9 @@ pub struct Config {
     pub ssl_cert_file: Option<String>,
     /// `runtime.RUN_TIMEOUT`: `[runtime] run_timeout` / `BELPHEGOR_RUN_TIMEOUT`, seconds.
     pub run_timeout: i64,
+    /// `runtime.CONTEXT_ROTATE_TOKENS`: rotate the session at this context-token
+    /// threshold (0 disables; invalid/negative falls back to 150000).
+    pub context_rotate_tokens: i64,
     /// `runtime.MAX_CONCURRENT`: `[runtime] max_concurrent` / `BELPHEGOR_MAX_CONCURRENT`.
     pub max_concurrent: i64,
     /// `runtime.EXPLICIT_REPOS`: `BELPHEGOR_REPOS` / `[paths] extra_repos`,
@@ -143,6 +146,16 @@ impl Config {
         )
         .and_then(|raw| raw.parse::<i64>().ok())
         .unwrap_or(3600);
+        let context_rotate_tokens = setting(
+            &table,
+            env,
+            "runtime",
+            "context_rotate_tokens",
+            "BELPHEGOR_CONTEXT_ROTATE_TOKENS",
+        )
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .filter(|tokens| *tokens >= 0)
+        .unwrap_or(150_000);
         let max_concurrent = setting(
             &table,
             env,
@@ -272,6 +285,7 @@ impl Config {
             path_env,
             ssl_cert_file,
             run_timeout,
+            context_rotate_tokens,
             max_concurrent,
             extra_repos,
             share_cargo_target,
@@ -817,6 +831,42 @@ mod tests {
 
         let env = HashMap::from([("BELPHEGOR_RUN_TIMEOUT".to_string(), "-5".to_string())]);
         assert_eq!(Config::resolve(&env, &absent).run_timeout, -5);
+    }
+
+    #[test]
+    fn context_rotate_tokens_resolves_and_falls_back_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("absent.toml");
+        assert_eq!(
+            Config::resolve(&HashMap::new(), &absent).context_rotate_tokens,
+            150_000
+        );
+        for (raw, expected) in [
+            ("0", 0),
+            ("5000", 5000),
+            ("-5", 150_000),
+            ("bogus", 150_000),
+        ] {
+            let env = HashMap::from([(
+                "BELPHEGOR_CONTEXT_ROTATE_TOKENS".to_string(),
+                raw.to_string(),
+            )]);
+            assert_eq!(
+                Config::resolve(&env, &absent).context_rotate_tokens,
+                expected,
+                "{raw}"
+            );
+        }
+        let config_file = dir.path().join("config.toml");
+        std::fs::write(&config_file, "[runtime]\ncontext_rotate_tokens = 75000\n").unwrap();
+        let env = HashMap::from([(
+            "BELPHEGOR_CONTEXT_ROTATE_TOKENS".to_string(),
+            "10".to_string(),
+        )]);
+        assert_eq!(
+            Config::resolve(&env, &config_file).context_rotate_tokens,
+            75_000
+        );
     }
 
     #[test]

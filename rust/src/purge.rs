@@ -22,6 +22,7 @@ pub fn purge_card_artifacts(config: &Config, card_id: &str) {
         tracing::warn!(card = cid, %err, "prompt extra cleanup failed");
     }
     delete_card_journal(&config.state_root, cid);
+    crate::session_rotation::clear_handoff(&config.state_root, cid);
     purge_task_dirs(&config.tasks_root, cid);
 }
 
@@ -348,6 +349,10 @@ mod tests {
         let logs = cfg.state_root.join("logs");
         fs::create_dir_all(&logs).unwrap();
         fs::write(logs.join("c1.jsonl"), b"log").unwrap();
+        let handoffs = cfg.state_root.join("handoffs");
+        fs::create_dir_all(&handoffs).unwrap();
+        fs::write(handoffs.join("c1.json"), b"{}").unwrap();
+        fs::write(handoffs.join("c2.json"), b"{}").unwrap();
 
         purge_card_artifacts(&cfg, "c1");
 
@@ -365,6 +370,8 @@ mod tests {
             logs.join("c1.jsonl").exists(),
             "session logs are never touched"
         );
+        assert!(!handoffs.join("c1.json").exists());
+        assert!(handoffs.join("c2.json").exists());
     }
 
     #[test]

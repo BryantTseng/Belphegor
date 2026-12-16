@@ -1,7 +1,7 @@
 //! `GET /api/settings` and `GET /api/settings/meta` payloads.
 //!
 //! Mirrors `ui_backend/settings.py:27-84` (`read_editable_settings`,
-//! `read_settings_values`, `secret_status`, `get_settings_meta`), the 44-row
+//! `read_settings_values`, `secret_status`, `get_settings_meta`), the 45-row
 //! schema at `settings_schema.py:54-315`, the TOML/env mapping and value
 //! decoding at `settings_schema.py:324-470`, and `config.py:189-215`
 //! (`flatten_config` / `read_config_values`).
@@ -52,10 +52,11 @@ pub(crate) struct Setting {
 
 /// Every `settings_schema.SETTINGS` row in schema order (`settings_schema.py:54-298`).
 #[rustfmt::skip]
-pub(crate) const SETTINGS: [Setting; 44] = [
+pub(crate) const SETTINGS: [Setting; 45] = [
     Setting { key: "BELPHEGOR_AGENT_PROVIDER", section: Some("runtime"), toml_key: Some("agent_provider"), kind: Kind::Select, secret: false, read_only: false, restart: true, default: "opencode", choices: &["opencode", "claude"], minimum: None, maximum: None, help: "Headless agent runtime used to run cards." },
     Setting { key: "BELPHEGOR_MAX_CONCURRENT", section: Some("runtime"), toml_key: Some("max_concurrent"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "2", choices: &[], minimum: Some(1.0), maximum: Some(16.0), help: "Maximum number of task directories running at once (1-16)." },
     Setting { key: "BELPHEGOR_RUN_TIMEOUT", section: Some("runtime"), toml_key: Some("run_timeout"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "3600", choices: &[], minimum: Some(30.0), maximum: Some(86400.0), help: "Per-run wall-clock timeout (30-86400 seconds)." },
+    Setting { key: "BELPHEGOR_CONTEXT_ROTATE_TOKENS", section: Some("runtime"), toml_key: Some("context_rotate_tokens"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "150000", choices: &[], minimum: Some(0.0), maximum: Some(50000000.0), help: "Rotate the agent session when the last request's context reaches this many tokens (0 disables)." },
     Setting { key: "BELPHEGOR_REQUIRE_INTAKE", section: Some("runtime"), toml_key: Some("require_intake"), kind: Kind::Bool, secret: false, read_only: false, restart: true, default: "1", choices: &[], minimum: None, maximum: None, help: "Park cards in Need Action when a run's workspace cannot be inferred." },
     Setting { key: "BELPHEGOR_NOTIFY", section: Some("runtime"), toml_key: Some("notify"), kind: Kind::Select, secret: false, read_only: false, restart: true, default: "auto", choices: &["auto", "off"], minimum: None, maximum: None, help: "auto uses notify-send when available; off disables desktop popups." },
     Setting { key: "BELPHEGOR_MAX_ATTACHMENT_MB", section: Some("runtime"), toml_key: Some("max_attachment_mb"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "100", choices: &[], minimum: Some(1.0), maximum: Some(1024.0), help: "Largest inbound/outbound card attachment accepted (1-1024 MB)." },

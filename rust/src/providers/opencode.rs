@@ -1163,6 +1163,64 @@ impl OpenCodeAgent {
         }
     }
 
+    /// `OpenCodeAgent.last_context_tokens` (`providers/opencode.py`): context
+    /// tokens reported by the last `step_finish` event in the session log.
+    pub fn last_context_tokens(&self, session_id: &str, log_dir: Option<&Path>) -> Option<i64> {
+        let log_dir = log_dir?;
+        let path = log_dir.join(format!("{session_id}.jsonl"));
+        if !path.is_file() {
+            return None;
+        }
+        let bytes = fs::read(&path).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        let mut last: Option<i64> = None;
+        for raw in text.lines() {
+            let Ok(ev) = serde_json::from_str::<Value>(raw) else {
+                continue;
+            };
+            let Some(object) = ev.as_object() else {
+                continue;
+            };
+            let event_type = object
+                .get("type")
+                .map(py_str)
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+            if event_type != "step_finish" {
+                continue;
+            }
+            let part = object.get("part").and_then(Value::as_object);
+            let tokens = part
+                .and_then(|part| part.get("tokens"))
+                .and_then(Value::as_object)
+                .or_else(|| object.get("tokens").and_then(Value::as_object));
+            let Some(tokens) = tokens else {
+                last = None;
+                continue;
+            };
+            let empty = Map::new();
+            let cache = tokens
+                .get("cache")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty);
+            let pick = |a: Option<&Value>, b: Option<&Value>| -> i64 {
+                if a.is_some_and(is_truthy) {
+                    json_int(a)
+                } else if b.is_some_and(is_truthy) {
+                    json_int(b)
+                } else {
+                    0
+                }
+            };
+            let input = pick(tokens.get("input"), tokens.get("prompt"));
+            let cache_read = pick(cache.get("read"), tokens.get("cache_read"));
+            let cache_write = pick(cache.get("write"), tokens.get("cache_write"));
+            last = Some(input + cache_read + cache_write);
+        }
+        last
+    }
+
     pub fn extract_tool_calls(&self, session_id: &str, log_dir: &Path) -> Vec<String> {
         let path = log_dir.join(format!("{session_id}.jsonl"));
         if !path.is_file() {
@@ -1597,6 +1655,44 @@ exit 0
         assert!(!res.is_error);
         assert_eq!(res.session_id.as_deref(), Some("ses_fb"));
         assert_eq!(res.text, "Fallback done.\nSTATUS: DONE");
+    }
+
+    #[test]
+    fn last_context_tokens_reads_the_last_step_finish_event() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_dir = tmp.path();
+        let events = [
+            json!({"type":"step_start","part":{"type":"step-start"}}),
+            json!({"type":"step_finish","part":{"cost":0.01,"tokens":{
+                "input":5000,"output":800,"cache":{"read":2000,"write":500}
+            }}}),
+            json!({"type":"step_finish","part":{"cost":0.02,"tokens":{
+                "prompt":3000,"completion":400
+            }}}),
+        ];
+        let text = events
+            .iter()
+            .map(|event| event.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(log_dir.join("ses_ctx.jsonl"), text).unwrap();
+        let agent = OpenCodeAgent::new("opencode", HashMap::new());
+        assert_eq!(
+            agent.last_context_tokens("ses_ctx", Some(log_dir)),
+            Some(3000)
+        );
+        let alt = json!({"type":"step_finish","part":{"tokens":{
+            "input":100,"cache_read":20,"cache_write":10
+        }}});
+        fs::write(log_dir.join("ses_alt.jsonl"), format!("not json\n{alt}\n")).unwrap();
+        assert_eq!(
+            agent.last_context_tokens("ses_alt", Some(log_dir)),
+            Some(130)
+        );
+        assert_eq!(agent.last_context_tokens("missing", Some(log_dir)), None);
+        assert_eq!(agent.last_context_tokens("missing", None), None);
+        fs::write(log_dir.join("other.jsonl"), r#"{"type":"text"}"#).unwrap();
+        assert_eq!(agent.last_context_tokens("other", Some(log_dir)), None);
     }
 
     #[test]

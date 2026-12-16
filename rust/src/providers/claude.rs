@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1447,6 +1447,84 @@ impl ClaudeAgent {
         audits
     }
 
+    fn line_context_tokens(raw: &[u8]) -> Option<i64> {
+        let text = String::from_utf8_lossy(raw);
+        let ev: Value = serde_json::from_str(&text).ok()?;
+        let object = ev.as_object()?;
+        if object.get("type").and_then(Value::as_str) != Some("assistant") {
+            return None;
+        }
+        if object.get("parent_tool_use_id").is_some_and(is_truthy) {
+            return None;
+        }
+        let message = object.get("message")?.as_object()?;
+        let usage = message.get("usage")?.as_object()?;
+        Some(
+            json_int(usage.get("input_tokens"))
+                + json_int(usage.get("cache_read_input_tokens"))
+                + json_int(usage.get("cache_creation_input_tokens")),
+        )
+    }
+
+    /// `ClaudeAgent.last_context_tokens` (`providers/claude.py`): input +
+    /// cache tokens of the last main-session assistant message, read from the
+    /// end of the transcript in 256 KiB chunks.
+    pub fn last_context_tokens(
+        &self,
+        session_id: &str,
+        log_dir: Option<&Path>,
+        task_id: Option<&str>,
+    ) -> Option<i64> {
+        let primary = log_dir.map(|dir| dir.join(format!("{session_id}.jsonl")));
+        let files = match primary {
+            Some(path) if path.is_file() => vec![path],
+            _ => self.transcript_files_for(
+                session_id,
+                log_dir.unwrap_or_else(|| Path::new(".")),
+                task_id,
+            ),
+        };
+        for path in files {
+            let Ok(metadata) = fs::metadata(&path) else {
+                continue;
+            };
+            let size = metadata.len();
+            if size == 0 {
+                continue;
+            }
+            let Ok(mut file) = fs::File::open(&path) else {
+                continue;
+            };
+            let mut pos = size;
+            let mut partial: Vec<u8> = Vec::new();
+            while pos > 0 {
+                let step = (256 * 1024).min(pos);
+                pos -= step;
+                if file.seek(SeekFrom::Start(pos)).is_err() {
+                    break;
+                }
+                let mut block = vec![0u8; step as usize];
+                if file.read_exact(&mut block).is_err() {
+                    break;
+                }
+                block.extend_from_slice(&partial);
+                let mut lines: Vec<&[u8]> = block.split(|&byte| byte == b'\n').collect();
+                if pos > 0 {
+                    partial = lines.first().map(|line| line.to_vec()).unwrap_or_default();
+                    if !lines.is_empty() {
+                        lines.remove(0);
+                    }
+                }
+                for raw in lines.iter().rev() {
+                    if let Some(tokens) = Self::line_context_tokens(raw) {
+                        return Some(tokens);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub fn extract_usage_summary(
         &self,
         session_id: &str,
@@ -2066,6 +2144,57 @@ mod tests {
         assert!(!store.is_live("sid-live"));
         assert!(store.get("sid-live").is_some());
         store.end("sid-live", 0.0);
+    }
+
+    #[test]
+    fn last_context_tokens_reads_the_last_parent_assistant_usage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_dir = tmp.path();
+        let events = [
+            json!({"type":"assistant","message":{"id":"m1","usage":{
+                "input_tokens":1000,"output_tokens":200,
+                "cache_read_input_tokens":4000,"cache_creation_input_tokens":500
+            }}}),
+            json!({"type":"assistant","parent_tool_use_id":"tu_sub","message":{
+                "id":"m2","usage":{"input_tokens":99999,"cache_read_input_tokens":99999}
+            }}),
+            json!({"type":"assistant","message":{"id":"m3","usage":{
+                "input_tokens":2000,"output_tokens":300,
+                "cache_read_input_tokens":3000,"cache_creation_input_tokens":100
+            }}}),
+            json!({"type":"result","result":"done"}),
+        ];
+        let text = events
+            .iter()
+            .map(|event| event.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(log_dir.join("sess-claude.jsonl"), format!("null\n{text}\n")).unwrap();
+        let agent = ClaudeAgent::new("claude", HashMap::new());
+        assert_eq!(
+            agent.last_context_tokens("sess-claude", Some(log_dir), None),
+            Some(5100)
+        );
+        assert_eq!(
+            agent.last_context_tokens("missing", Some(log_dir), None),
+            None
+        );
+
+        let old = json!({"type":"assistant","message":{"usage":{"input_tokens":99999}}});
+        let padding = json!({"type":"user","message":{"content":"x".repeat(300 * 1024)}});
+        let last = json!({"type":"assistant","message":{"usage":{
+            "input_tokens":123,"cache_read_input_tokens":7
+        }}});
+        let text = [old, padding, last]
+            .iter()
+            .map(|event| event.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(log_dir.join("sess-big.jsonl"), text).unwrap();
+        assert_eq!(
+            agent.last_context_tokens("sess-big", Some(log_dir), None),
+            Some(130)
+        );
     }
 
     #[test]

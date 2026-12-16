@@ -315,6 +315,7 @@ fn test_config(db: &Path) -> Config {
         path_env: String::new(),
         ssl_cert_file: None,
         run_timeout: 3600,
+        context_rotate_tokens: 150000,
         max_concurrent: 2,
         extra_repos: Vec::new(),
         share_cargo_target: true,

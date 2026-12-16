@@ -42,6 +42,7 @@ pub mod routes;
 pub mod routing;
 pub mod runner;
 pub mod runtime;
+pub mod session_rotation;
 pub mod settings;
 pub mod settings_write;
 pub mod signed_routes;

@@ -364,6 +364,49 @@ impl Board {
         })
     }
 
+    /// `clear_session_label` (`providers/sqlite.py`): remove session footer tags
+    /// from the card description (only `provider`'s marker when given).
+    pub fn clear_session_label(&self, card_id: &str, provider: Option<&str>) -> Result<(), String> {
+        let tid = db::py_strip(card_id);
+        if tid.is_empty() {
+            return Ok(());
+        }
+        let marker: Option<String> = provider.map(|raw| {
+            let trimmed = db::py_strip(raw);
+            if valid_provider(trimmed) {
+                trimmed.to_string()
+            } else {
+                "kanban".to_string()
+            }
+        });
+        self.with_write(|conn| {
+            let row: Option<Option<String>> = conn
+                .query_row(
+                    "SELECT description FROM cards WHERE id = ?1",
+                    [tid],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|err| err.to_string())?;
+            let Some(description) = row else {
+                return Ok(());
+            };
+            let raw = description.unwrap_or_default();
+            let new_desc = drop_session_tags(&raw, marker.as_deref())
+                .trim_matches('\n')
+                .to_string();
+            if new_desc == raw {
+                return Ok(());
+            }
+            conn.execute(
+                "UPDATE cards SET description = ?1, updated_at = ?2 WHERE id = ?3",
+                rusqlite::params![new_desc, now_iso(), tid],
+            )
+            .map_err(|err| err.to_string())?;
+            Ok(())
+        })
+    }
+
     /// Compare-and-set the card title; returns true only when the row changed.
     pub fn rename_card_title(
         &self,
@@ -1160,8 +1203,14 @@ fn strip_session_tags(text: &str) -> String {
 
 /// Match length of `SESSION_TAG_ANYWHERE_RE` (`sqlite.py:89-91`).
 fn session_tag_at(raw: &str) -> Option<usize> {
+    session_tag_with_provider(raw).map(|(length, _)| length)
+}
+
+/// Match length and provider of `SESSION_TAG_ANYWHERE_RE` at `raw`.
+fn session_tag_with_provider(raw: &str) -> Option<(usize, String)> {
     let rest = raw.strip_prefix("<!--")?;
     let mut index = raw.len() - rest.len() + skip_space(rest);
+    let provider_start = index;
     let provider = class_run(&raw[index..], |ch| {
         ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
     });
@@ -1180,7 +1229,9 @@ fn session_tag_at(raw: &str) -> Option<usize> {
             break;
         }
     }
-    index += split? + "-session:".len();
+    let split = split?;
+    let provider_name = raw[provider_start..provider_start + split].to_string();
+    index += split + "-session:".len();
     let session = class_run(&raw[index..], |ch| {
         ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-')
     });
@@ -1191,11 +1242,60 @@ fn session_tag_at(raw: &str) -> Option<usize> {
     while end > index {
         let gap = skip_space(&raw[end..]);
         if raw[end + gap..].starts_with("-->") {
-            return Some(end + gap + 3);
+            return Some((end + gap + 3, provider_name));
         }
         end -= 1;
     }
     None
+}
+
+/// `re.sub(SESSION_TAG_WITH_BLANKS_RE, ..., raw)` for `clear_session_label`:
+/// drop tags (and their preceding blank lines) matching `marker` (all when None).
+fn drop_session_tags(raw: &str, marker: Option<&str>) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut index = 0;
+    while index < raw.len() {
+        if raw[index..].starts_with('\n') {
+            let mut end = index;
+            while raw[end..].starts_with('\n') {
+                end += 1;
+            }
+            if end - index >= 2
+                && raw[end..].starts_with("<!--")
+                && let Some((length, provider)) = session_tag_with_provider(&raw[end..])
+            {
+                let span_end = end + length;
+                if marker.is_none_or(|wanted| wanted == provider) {
+                    index = span_end;
+                    continue;
+                }
+                out.push_str(&raw[index..span_end]);
+                index = span_end;
+                continue;
+            }
+            out.push_str(&raw[index..end]);
+            index = end;
+            continue;
+        }
+        if raw[index..].starts_with("<!--")
+            && let Some((length, provider)) = session_tag_with_provider(&raw[index..])
+        {
+            if marker.is_none_or(|wanted| wanted == provider) {
+                index += length;
+                continue;
+            }
+            out.push_str(&raw[index..index + length]);
+            index += length;
+            continue;
+        }
+        let ch = raw[index..]
+            .chars()
+            .next()
+            .expect("index is on a char boundary");
+        out.push(ch);
+        index += ch.len_utf8();
+    }
+    out
 }
 
 fn class_run(text: &str, allowed: impl Fn(char) -> bool) -> usize {
@@ -1539,6 +1639,46 @@ mod tests {
             })
             .unwrap();
         assert_eq!(raw, "Body\n\n<!-- kanban-session:ses_new -->");
+    }
+
+    #[test]
+    fn clear_session_label_removes_only_matching_provider_tags() {
+        let (_dir, board) = setup();
+        let conn = db::open_rw(&board.db_path).unwrap();
+        conn.execute(
+            "UPDATE cards SET description = ?1 WHERE id = 'c1'",
+            ["Body\n\n<!-- claude-session:cl-1 -->\n\n<!-- opencode-session:or-1 -->"],
+        )
+        .unwrap();
+        drop(conn);
+        board.clear_session_label("c1", Some("opencode")).unwrap();
+        let raw: String = db::open(&board.db_path)
+            .unwrap()
+            .query_row("SELECT description FROM cards WHERE id = 'c1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(raw, "Body\n\n<!-- claude-session:cl-1 -->");
+
+        let task = board.load_task("c1").unwrap();
+        assert_eq!(task.session_id.as_deref(), Some("cl-1"));
+        board.clear_session_label("c1", Some("claude")).unwrap();
+        let task = board.load_task("c1").unwrap();
+        assert_eq!(task.description, "Body");
+        assert!(task.session_id.is_none());
+        assert!(!task.labels.iter().any(|l| l.title.starts_with("session:")));
+
+        // No provider clears every tag; missing card/blank id are no-ops.
+        board
+            .attach_session_label("c1", "ses_new", "", "", "opencode")
+            .unwrap();
+        board.clear_session_label("c1", None).unwrap();
+        assert!(board.load_task("c1").unwrap().session_id.is_none());
+        board.clear_session_label("c1", Some("opencode")).unwrap();
+        board
+            .clear_session_label("missing", Some("opencode"))
+            .unwrap();
+        board.clear_session_label("   ", None).unwrap();
     }
 
     #[test]

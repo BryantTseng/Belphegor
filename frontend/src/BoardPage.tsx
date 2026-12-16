@@ -26,6 +26,7 @@ import {
   queryKeys,
   removeCardLabel,
   requestAudit,
+  resetSession,
   stopRun,
   updateCard,
   uploadAttachment,
@@ -537,6 +538,17 @@ export function BoardPage() {
     notify("Card deleted");
     setDeleteTarget(null);
   };
+
+  const resetSessionMutation = useMutation({
+    mutationFn: (cardId: string) => resetSession(cardId),
+    onSuccess: (_data, cardId) => {
+      refreshAfterInterrupt(cardId);
+      notify("Session reset; the next message starts a fresh session");
+    },
+    onError: (error) => {
+      notify(error instanceof Error ? error.message : "Reset session failed", true);
+    },
+  });
 
   const deleteMutation = useMutation({
     mutationFn: deleteCard,
@@ -1341,6 +1353,8 @@ export function BoardPage() {
           interruptPending={interruptMutation.isPending}
           onStop={(cardId) => stopMutation.mutateAsync(cardId)}
           stopPending={stopMutation.isPending}
+          onResetSession={(cardId) => resetSessionMutation.mutateAsync(cardId)}
+          resetSessionPending={resetSessionMutation.isPending}
           onUpload={(cardId, file) => uploadMutation.mutateAsync({ cardId, file })}
           uploadPending={uploadMutation.isPending}
           onEdit={(cardId, patch) => editMutation.mutateAsync({ card_id: cardId, ...patch })}

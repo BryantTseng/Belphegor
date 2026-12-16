@@ -6,8 +6,11 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::config::Config;
+use crate::journal::{self, Journal};
+use crate::pr_links;
 use crate::preview_support::{self, CommentRow, RepoCtx, TaskRow, WorkspacePreview};
 use crate::prompts;
+use crate::session_rotation;
 use crate::tools;
 
 const SYNTHETIC_WARNING: &str = "Synthetic example task: plan-first is off, orchestrator is on, and no card/board lookups were made.";
@@ -82,15 +85,172 @@ fn granted_access(task: &TaskRow) -> Vec<String> {
         .collect()
 }
 
-/// `prompt_build.build_task_prompt` (`prompt_build.py:61-87`), including
-/// resume and steering-block support.
+fn handoff_scalar_text(value: Option<&serde_json::Value>) -> String {
+    match value {
+        None | Some(serde_json::Value::Null) => String::new(),
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// `prompt_build.handoff_block` (`prompt_build.py:61-148`): concise
+/// new-session handoff after a context-budget rotation (or `""`).
+pub(crate) fn handoff_block(config: &Config, task: &TaskRow) -> String {
+    let Some(handoff) = session_rotation::load_handoff(&config.state_root, &task.id) else {
+        return String::new();
+    };
+    let old_sid = handoff_scalar_text(handoff.get("old_session_id"))
+        .trim()
+        .to_string();
+    let raw_provider = handoff_scalar_text(handoff.get("provider"))
+        .trim()
+        .to_string();
+    let provider = if raw_provider.is_empty() {
+        config.agent.trim().to_string()
+    } else {
+        raw_provider
+    };
+    let tokens_text = match handoff.get("context_tokens") {
+        None | Some(serde_json::Value::Null) => "unknown".to_string(),
+        Some(value) => handoff_scalar_text(Some(value)),
+    };
+
+    let mut lines: Vec<String> = Vec::new();
+    let repo_labels: Vec<String> = task
+        .labels
+        .iter()
+        .filter_map(|title| title.strip_prefix("repo:").map(str::to_string))
+        .collect();
+    if !repo_labels.is_empty() {
+        lines.push(format!("- Repository: {}", repo_labels.join(", ")));
+    }
+    let journal = Journal::new(config.state_root.clone(), config.run_timeout as f64);
+    for (index, run) in journal.list_runs(&task.id).iter().take(2).enumerate() {
+        let status_raw = run
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let status = if status_raw.is_empty() {
+            "unknown"
+        } else {
+            status_raw
+        };
+        let kind = run
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let summary_raw = run
+            .get("summary")
+            .filter(|value| !value.is_null())
+            .filter(|value| !handoff_scalar_text(Some(value)).trim().is_empty())
+            .or_else(|| run.get("label").filter(|value| !value.is_null()));
+        let summary = journal::clean_run_label(&handoff_scalar_text(summary_raw), 120);
+        let footer_raw = run
+            .get("git_footer")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let footer: String = footer_raw.chars().take(200).collect();
+        let mut bits = vec![format!(
+            "- {} run: status `{status}`",
+            if index == 0 { "Last" } else { "Earlier" }
+        )];
+        if !kind.is_empty() {
+            bits.push(format!("kind `{kind}`"));
+        }
+        if !summary.is_empty() {
+            bits.push(summary);
+        }
+        if !footer.is_empty() {
+            bits.push(footer);
+        }
+        lines.push(bits.join(" · "));
+    }
+    let reports_dir = config.state_root.join("reports");
+    let mut pr_texts: Vec<String> = Vec::new();
+    for link in pr_links::load_pr_links(&reports_dir, &task.id)
+        .iter()
+        .take(3)
+    {
+        let url = link
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if url.is_empty() {
+            continue;
+        }
+        let state = link
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        pr_texts.push(if state.is_empty() {
+            url.to_string()
+        } else {
+            format!("{url} ({state})")
+        });
+    }
+    if !pr_texts.is_empty() {
+        lines.push(format!("- Pull requests: {}", pr_texts.join("; ")));
+    }
+    let mut state_text = lines.join("\n");
+    if !state_text.is_empty() {
+        state_text.push('\n');
+    }
+    let transcript = if old_sid.is_empty() {
+        "(unknown)".to_string()
+    } else {
+        config
+            .logs_dir()
+            .join(format!("{old_sid}.jsonl"))
+            .display()
+            .to_string()
+    };
+    let old_sid_text = if old_sid.is_empty() {
+        "(unknown)"
+    } else {
+        old_sid.as_str()
+    };
+    let provider_text = if provider.is_empty() {
+        "unknown"
+    } else {
+        provider.as_str()
+    };
+    let block = match prompts::render_unit(
+        &config.prompts_file,
+        "task.handoff",
+        &[
+            ("old_session_id", old_sid_text),
+            ("provider", provider_text),
+            ("context_tokens", tokens_text.as_str()),
+            ("state_lines", state_text.as_str()),
+            ("transcript_path", transcript.as_str()),
+        ],
+    ) {
+        Ok(block) => block.trim().to_string(),
+        Err(_) => return String::new(),
+    };
+    if block.chars().count() > 2000 {
+        let truncated: String = block.chars().take(1997).collect();
+        format!("{}...", truncated.trim_end())
+    } else {
+        block
+    }
+}
+
+/// `prompt_build.build_task_prompt` (`prompt_build.py:150-180`), including
+/// resume, handoff and steering-block support.
 pub(crate) fn build_task_prompt(
-    prompts_file: &Path,
+    config: &Config,
     task: &TaskRow,
     pending: &[String],
     resume: bool,
     steer: Option<&[String]>,
 ) -> Result<String, String> {
+    let prompts_file = config.prompts_file.as_path();
     let header = if resume {
         String::new()
     } else {
@@ -116,16 +276,26 @@ pub(crate) fn build_task_prompt(
         )?
     };
     let steering = steer.map(steer_block).unwrap_or_default();
+    let handoff = if resume {
+        String::new()
+    } else {
+        handoff_block(config, task)
+    };
     let parts: Vec<&str> = if resume {
         [steering.as_str(), comments.as_str()]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect()
     } else {
-        [header.as_str(), steering.as_str(), comments.as_str()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect()
+        [
+            header.as_str(),
+            handoff.as_str(),
+            steering.as_str(),
+            comments.as_str(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect()
     };
     Ok(parts.join("\n\n"))
 }
@@ -372,7 +542,7 @@ pub fn preview_prompts(config: &Config, card_id: Option<&str>) -> Result<Preview
         }
     };
 
-    let task_prompt = build_task_prompt(&config.prompts_file, &task, &pending, false, None)?;
+    let task_prompt = build_task_prompt(config, &task, &pending, false, None)?;
     let workspace = preview_support::preview_workspace(config, &task);
     if let Some(warning) = workspace.warning.as_deref().filter(|w| !w.is_empty()) {
         notes.push(warning.to_string());
@@ -533,5 +703,154 @@ mod tests {
             ],
         };
         assert_eq!(granted_access(&task), vec!["gh", "deploy"]);
+    }
+
+    fn handoff_test_config(root: &Path) -> Config {
+        let mut env = std::collections::HashMap::new();
+        env.insert(
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            root.join("state").display().to_string(),
+        );
+        env.insert(
+            "BELPHEGOR_PROMPTS_FILE".to_string(),
+            root.join("state/prompt-overrides.json")
+                .display()
+                .to_string(),
+        );
+        Config::resolve(&env, &root.join("absent.toml"))
+    }
+
+    #[test]
+    fn new_session_prompt_includes_handoff_and_transcript_pointer() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = handoff_test_config(dir.path());
+        let task = TaskRow {
+            id: "t1".to_string(),
+            title: "Test card".to_string(),
+            description: "Do the work".to_string(),
+            board_name: String::new(),
+            labels: vec!["repo:demo".to_string()],
+        };
+        session_rotation::record_handoff(
+            &config.state_root,
+            "t1",
+            Some("opencode"),
+            Some("ses_old"),
+            Some(150000),
+        );
+        let journal = Journal::new(config.state_root.clone(), 3600.0);
+        let run_id = journal.start_run(&crate::journal::RunStart {
+            task_id: "t1",
+            agent: "opencode",
+            session_id: Some("ses_old"),
+            kind: Some("implement"),
+            ..Default::default()
+        });
+        journal.finish_run(
+            &run_id,
+            "DONE",
+            None,
+            Some("repo `demo` · branch `feat-x` · HEAD `abc123`"),
+            Some("Finished previous work"),
+        );
+
+        let prompt = build_task_prompt(
+            &config,
+            &task,
+            &["hello from user".to_string()],
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(prompt.contains("## Handoff from previous session"));
+        assert!(prompt.contains("context budget"));
+        assert!(prompt.contains("ses_old"));
+        assert!(prompt.contains("opencode"));
+        assert!(prompt.contains("150000"));
+        assert!(
+            prompt.contains(
+                &config
+                    .logs_dir()
+                    .join("ses_old.jsonl")
+                    .display()
+                    .to_string()
+            )
+        );
+        assert!(prompt.contains("search it selectively"));
+        assert!(prompt.contains("Finished previous work"));
+        assert!(prompt.contains("branch `feat-x`"));
+        assert!(prompt.contains("Repository: demo"));
+        assert!(prompt.contains("hello from user"));
+        assert!(
+            prompt.find("## Handoff from previous session").unwrap()
+                < prompt.find("Comments from the user").unwrap()
+        );
+
+        let resumed =
+            build_task_prompt(&config, &task, &["new comment".to_string()], true, None).unwrap();
+        assert!(!resumed.contains("## Handoff from previous session"));
+        assert!(!resumed.contains("ses_old"));
+        assert!(resumed.contains("new comment"));
+        session_rotation::clear_handoff(&config.state_root, "t1");
+        assert!(
+            !build_task_prompt(&config, &task, &["hello".to_string()], false, None)
+                .unwrap()
+                .contains("## Handoff")
+        );
+    }
+
+    #[test]
+    fn handoff_block_is_capped_at_two_thousand_chars() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = handoff_test_config(dir.path());
+        let task = TaskRow {
+            id: "t1".to_string(),
+            title: "Test card".to_string(),
+            description: String::new(),
+            board_name: String::new(),
+            labels: Vec::new(),
+        };
+        session_rotation::record_handoff(
+            &config.state_root,
+            "t1",
+            Some("opencode"),
+            Some(&"s".repeat(500)),
+            Some(999999),
+        );
+        let block = handoff_block(&config, &task);
+        assert!(block.starts_with("## Handoff from previous session"));
+        assert!(block.chars().count() <= 2000);
+    }
+
+    #[test]
+    fn handoff_block_falls_back_to_label_when_summary_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = handoff_test_config(dir.path());
+        let task = TaskRow {
+            id: "t1".to_string(),
+            title: "Test card".to_string(),
+            description: String::new(),
+            board_name: String::new(),
+            labels: Vec::new(),
+        };
+        session_rotation::record_handoff(
+            &config.state_root,
+            "t1",
+            Some("opencode"),
+            Some("ses_old"),
+            Some(150000),
+        );
+        let journal = Journal::new(config.state_root.clone(), 3600.0);
+        let run_id = journal.start_run(&crate::journal::RunStart {
+            task_id: "t1",
+            agent: "opencode",
+            session_id: Some("ses_old"),
+            label: Some("Fallback run label"),
+            kind: Some("implement"),
+            ..Default::default()
+        });
+        journal.finish_run(&run_id, "DONE", None, None, Some("   "));
+        let block = handoff_block(&config, &task);
+        assert!(block.contains("Fallback run label"), "{block}");
     }
 }

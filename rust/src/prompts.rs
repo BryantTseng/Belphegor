@@ -586,10 +586,10 @@ mod tests {
     #[test]
     fn embeds_all_units_in_stable_order() {
         let ids: Vec<&str> = UNITS.iter().map(|unit| unit.id.as_str()).collect();
-        assert_eq!(ids.len(), 24);
+        assert_eq!(ids.len(), 25);
         assert_eq!(ids[0], "system.identity");
-        assert_eq!(ids[22], "auditor.prompt");
-        assert_eq!(ids[23], "intake.body");
+        assert_eq!(ids[23], "auditor.prompt");
+        assert_eq!(ids[24], "intake.body");
         assert!(
             UNITS
                 .iter()

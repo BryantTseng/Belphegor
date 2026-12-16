@@ -280,6 +280,13 @@ pub struct DeleteCardResponse {
     pub deleted: bool,
 }
 
+/// `{"ok": true, "card_id": <id>}` for a manual session reset.
+#[derive(Serialize)]
+pub struct ResetSessionResponse {
+    pub ok: bool,
+    pub card_id: String,
+}
+
 /// The `{"ok": true, "result": <scalar>}` envelope for a write whose service
 /// result is not a dict (`server.py:1304-1311`).
 #[derive(Serialize)]
@@ -507,6 +514,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/move", any(move_card))
         .route("/api/kanban/interrupt", any(interrupt))
         .route("/api/kanban/stop", any(stop))
+        .route("/api/kanban/reset-session", any(reset_session))
         .route("/mcp", any(crate::mcp::mcp_route))
         .route(
             "/api/kanban/activity",
@@ -2538,6 +2546,40 @@ pub(crate) async fn delete_card(State(state): State<AppState>, request: Request)
         }
         Ok(false) => ApiError::not_found(format!("card {card_id} not found")).into_response(),
         Err(err) => err.into_response(),
+    }
+}
+
+/// `POST /api/kanban/reset-session`: clear a card's stored session so the next
+/// turn starts fresh (recording a handoff and draining queued/steer state).
+pub(crate) async fn reset_session(State(state): State<AppState>, request: Request) -> Response {
+    if request.method() != Method::POST {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if cross_origin_write(request.headers()) {
+        return ApiError::forbidden("cross-origin writes are not allowed").into_response();
+    }
+    let data = match read_json_body(request).await {
+        Ok(data) => data,
+        Err(err) => return err.into_response(),
+    };
+    let Value::Object(data) = data else {
+        return ApiError::bad_request("Expected JSON object").into_response();
+    };
+    let card_id = py_text(data.get("card_id"));
+    if card_id.is_empty() {
+        return ApiError::bad_request("card_id is required").into_response();
+    }
+    match state.runner.reset_session(&card_id) {
+        Ok(card_id) => {
+            JsonBody(StatusCode::OK, ResetSessionResponse { ok: true, card_id }).into_response()
+        }
+        Err(err) => JsonBody(
+            StatusCode::from_u16(err.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            ErrorBody {
+                error: err.message(),
+            },
+        )
+        .into_response(),
     }
 }
 

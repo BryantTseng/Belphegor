@@ -28,6 +28,11 @@
           <input id="BELPHEGOR_RUN_TIMEOUT" name="BELPHEGOR_RUN_TIMEOUT" type="number" min="30" max="86400" step="1" data-default="3600" oninput="formDirty=true">
           <div class="field-help">Per-run wall-clock timeout (30-86400 seconds).</div>
         </div>
+        <div data-providers="all" data-setting-key="BELPHEGOR_CONTEXT_ROTATE_TOKENS">
+          <label for="BELPHEGOR_CONTEXT_ROTATE_TOKENS">Context Rotation Threshold (tokens) <span class="restart-badge">restart required</span></label>
+          <input id="BELPHEGOR_CONTEXT_ROTATE_TOKENS" name="BELPHEGOR_CONTEXT_ROTATE_TOKENS" type="number" min="0" max="5e+07" step="1" data-default="150000" oninput="formDirty=true">
+          <div class="field-help">Rotate the agent session when the last request&#x27;s context reaches this many tokens (0 disables).</div>
+        </div>
         <div data-providers="all" data-setting-key="BELPHEGOR_REQUIRE_INTAKE">
           <label for="BELPHEGOR_REQUIRE_INTAKE">Require Intake Setup <span class="restart-badge">restart required</span></label>
           <input id="BELPHEGOR_REQUIRE_INTAKE" name="BELPHEGOR_REQUIRE_INTAKE" type="checkbox" value="1" data-default="1" onchange="formDirty=true">

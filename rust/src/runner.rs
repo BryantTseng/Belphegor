@@ -96,6 +96,34 @@ impl std::fmt::Display for InterruptError {
 
 impl std::error::Error for InterruptError {}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResetSessionError {
+    InvalidCardId,
+    Conflict(String),
+    NotFound(String),
+    Other(String),
+}
+
+impl ResetSessionError {
+    pub fn status_code(&self) -> u16 {
+        match self {
+            ResetSessionError::InvalidCardId => 400,
+            ResetSessionError::Conflict(_) => 409,
+            ResetSessionError::NotFound(_) => 404,
+            ResetSessionError::Other(_) => 500,
+        }
+    }
+
+    pub fn message(&self) -> String {
+        match self {
+            ResetSessionError::InvalidCardId => "invalid card_id".to_string(),
+            ResetSessionError::Conflict(message)
+            | ResetSessionError::NotFound(message)
+            | ResetSessionError::Other(message) => message.clone(),
+        }
+    }
+}
+
 fn valid_card_id(card_id: &str) -> bool {
     !card_id.is_empty()
         && card_id.len() <= 128
@@ -323,6 +351,61 @@ impl Runner {
             delivery: if interrupted { "interrupted" } else { "queued" }.to_string(),
             comment_id,
         })
+    }
+
+    /// `kanban.reset_session`: clear the stored session so the next turn starts
+    /// fresh; refusals while a turn/audit is live or claimed mirror `CardBusy`.
+    pub fn reset_session(&self, card_id: &str) -> Result<String, ResetSessionError> {
+        let cid = crate::db::py_strip(card_id);
+        if !valid_card_id(cid) {
+            return Err(ResetSessionError::InvalidCardId);
+        }
+        let busy_message = |kind: Option<String>| -> Option<ResetSessionError> {
+            if kind.as_deref() == Some("audit") {
+                return Some(ResetSessionError::Conflict(
+                    "an audit is running; wait for it to finish".to_string(),
+                ));
+            }
+            if kind.is_some() || self.rt.jobs.has_claimed(cid) || self.rt.has_procs(cid) {
+                return Some(ResetSessionError::Conflict(
+                    "stop the running turn before resetting the session".to_string(),
+                ));
+            }
+            None
+        };
+        if let Some(err) = busy_message(self.rt.active_kind(cid)) {
+            return Err(err);
+        }
+        let task = match self.rt.board.load_task(cid) {
+            Ok(task) => task,
+            Err(err) => {
+                if err.to_lowercase().contains("not found") {
+                    return Err(ResetSessionError::NotFound(format!("card {cid} not found")));
+                }
+                return Err(ResetSessionError::Other(err));
+            }
+        };
+        let Some(session_id) = task.session_id.clone() else {
+            return Ok(cid.to_string());
+        };
+        self.rt.jobs.cancel_queued(cid);
+        if let Some(err) = busy_message(self.rt.active_kind(cid)) {
+            return Err(err);
+        }
+        self.rt.take_steer(cid, None);
+        self.rt.clear_cancel(cid);
+        let provider = self.rt.config.agent.clone();
+        crate::session_rotation::record_handoff(
+            &self.rt.config.state_root,
+            cid,
+            Some(&provider),
+            Some(&session_id),
+            None,
+        );
+        if let Err(err) = self.rt.board.clear_session_label(cid, Some(&provider)) {
+            return Err(ResetSessionError::Other(err));
+        }
+        Ok(cid.to_string())
     }
 
     fn stop_card(&self, cid: &str) -> Result<InterruptResult, InterruptError> {
@@ -568,6 +651,57 @@ fn live_branch(cwd: &Path, repo_ctx: &crate::preview_support::RepoCtx) -> String
     repo_ctx.branch.clone()
 }
 
+/// Record a handoff and clear the card session once context exceeds budget.
+/// Runs only after a turn returns with a session id; never mid-turn.
+fn maybe_rotate_session(rt: &Runtime, task_id: &str, sid: &str, journal_run_id: Option<&str>) {
+    if sid.is_empty() {
+        return;
+    }
+    let threshold = rt.config.context_rotate_tokens;
+    if threshold <= 0 {
+        return;
+    }
+    let log_dir = rt.config.logs_dir();
+    let context = if rt.config.agent.trim().eq_ignore_ascii_case("claude") {
+        claude::from_env(&rt.env).last_context_tokens(sid, Some(&log_dir), Some(task_id))
+    } else {
+        opencode::from_env(&rt.env).last_context_tokens(sid, Some(&log_dir))
+    };
+    let Some(ctx) = context else {
+        return;
+    };
+    if ctx < threshold {
+        return;
+    }
+    let provider = rt.config.agent.clone();
+    crate::session_rotation::record_handoff(
+        &rt.config.state_root,
+        task_id,
+        Some(&provider),
+        Some(sid),
+        Some(ctx),
+    );
+    if let Err(err) = rt.board.clear_session_label(task_id, Some(&provider)) {
+        tracing::warn!(task = task_id, %err, "clearing the session label failed");
+    }
+    if let Some(run_id) = journal_run_id
+        && !rt.journal.append(
+            run_id,
+            "session.rotated",
+            serde_json::json!({
+                "old_session_id": sid,
+                "context_tokens": ctx,
+                "provider": provider,
+            }),
+        )
+    {
+        tracing::warn!(
+            task = task_id,
+            "appending the rotation to the run journal failed"
+        );
+    }
+}
+
 fn handle_rt(rt: &Runtime, task_id: &str) {
     let mut task = match rt.board.load_task(task_id) {
         Ok(task) => task,
@@ -734,7 +868,7 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
     };
     let (mut prompt, resume) = if new_session {
         match prompt_build::build_task_prompt(
-            &rt.config.prompts_file,
+            &rt.config,
             &row,
             &pending,
             false,
@@ -748,7 +882,7 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
         }
     } else if !pending.is_empty() || !steer_texts.is_empty() {
         match prompt_build::build_task_prompt(
-            &rt.config.prompts_file,
+            &rt.config,
             &row,
             &pending,
             true,
@@ -2250,9 +2384,17 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
 
     match outcome {
         Ok(result) => {
-            if let Some(sid) = result.session_id.as_deref()
-                && state.attached_session_id.is_none()
-                && params.new_session
+            let completed_ok = !result.is_error
+                && !result.timed_out
+                && !rt.is_cancelled(&params.task_id)
+                && !rt.force();
+            let new_sid = result
+                .session_id
+                .clone()
+                .or_else(|| state.attached_session_id.clone());
+            if params.new_session
+                && completed_ok
+                && let Some(sid) = new_sid.as_deref()
             {
                 let _ = rt.board.attach_session_label(
                     &params.task_id,
@@ -2263,12 +2405,9 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
                 );
                 state.attached_session_id = Some(sid.to_string());
                 journal_start(rt, state, params, Some(sid));
+                crate::session_rotation::clear_handoff(&rt.config.state_root, &params.task_id);
             }
-            let sid = result
-                .session_id
-                .clone()
-                .or_else(|| state.attached_session_id.clone());
-            journal_start(rt, state, params, sid.as_deref());
+            journal_start(rt, state, params, new_sid.as_deref());
             if let Some(model) = result.model.as_deref() {
                 let label = format!("model:{model}");
                 let present = rt
@@ -2342,6 +2481,21 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
         state.status = "NEEDS_INPUT".to_string();
         state.reply = "⚠️ _Interrupted: the bridge was stopped during this run. Work in the workspace was preserved. Comment to continue._"
             .to_string();
+    }
+
+    if let Some(result) = state.result.as_ref()
+        && !state.provider_error
+        && !state.timed_out
+        && !rt.force()
+        && !rt.is_cancelled(&params.task_id)
+    {
+        let sid = result
+            .session_id
+            .as_deref()
+            .or(state.attached_session_id.as_deref());
+        if let Some(sid) = sid {
+            maybe_rotate_session(rt, &params.task_id, sid, state.journal_run_id.as_deref());
+        }
     }
 
     if params.plan_only && !state.provider_error && !state.timed_out && !rt.force() {
@@ -2642,7 +2796,6 @@ fn call_provider(
     let on_session_cb = {
         let attached_slot = Arc::clone(&attached_slot);
         let journal_slot = Arc::clone(&journal_slot);
-        let board = board.clone();
         let journal = journal.clone();
         let agent_name = agent_name.clone();
         let task_id_cb = task_id_cb.clone();
@@ -2662,13 +2815,6 @@ fn call_provider(
                 }
                 *attached = Some(sid.to_string());
             }
-            let _ = board.attach_session_label(
-                &task_id_cb,
-                sid,
-                task_model::SESSION_PREFIX,
-                SESSION_COLOR,
-                &agent_name,
-            );
             let mut journal_id = journal_slot.lock().unwrap();
             if journal_id.is_none() {
                 let cwd_str = cwd_cb.to_str();

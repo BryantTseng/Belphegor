@@ -236,6 +236,14 @@ export function stopRun(cardId: string): Promise<InterruptRunResponse> {
   });
 }
 
+/** Clear the card's stored session so the next turn starts a fresh one. */
+export function resetSession(cardId: string): Promise<{ ok: boolean; card_id: string }> {
+  return request<{ ok: boolean; card_id: string }>("/api/kanban/reset-session", {
+    method: "POST",
+    body: JSON.stringify({ card_id: cardId }),
+  });
+}
+
 /**
  * Upload a single attachment as raw bytes. Deliberately bypasses `request()`,
  * which forces `Content-Type: application/json`; the endpoint expects the
