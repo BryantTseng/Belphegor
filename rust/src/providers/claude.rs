@@ -2489,7 +2489,7 @@ mod tests {
 
     #[test]
     fn run_task_sandboxes_agent_process_and_honors_disable_switch() {
-        let tmp = tempfile::tempdir_in("/var/tmp").unwrap_or_else(|_| tempfile::tempdir().unwrap());
+        let tmp = crate::sandbox::tempdir_outside_tmp();
         let work = tmp.path().join("work");
         fs::create_dir_all(&work).unwrap();
         let secret = tmp.path().join("secret.txt");

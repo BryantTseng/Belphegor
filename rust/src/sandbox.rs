@@ -983,6 +983,32 @@ fn build_linux_command(spec: &SandboxSpec<'_>, config: &SandboxConfig) -> io::Re
     linux::build_linux_command(spec, config)
 }
 
+/// Temp dir outside `/tmp` for fixture paths that generated policies must deny.
+#[cfg(test)]
+pub(crate) fn tempdir_outside_tmp() -> tempfile::TempDir {
+    let mut candidates = vec![PathBuf::from("/var/tmp")];
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        candidates.push(parent.to_path_buf());
+    }
+    for candidate in candidates {
+        let Ok(base) = std::fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if base.starts_with("/tmp") {
+            continue;
+        }
+        if let Ok(dir) = tempfile::tempdir_in(&base) {
+            return dir;
+        }
+    }
+    panic!("no writable temp base outside /tmp (tried /var/tmp, cwd, test executable dir)");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1305,12 +1331,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     impl Fixture {
         fn new() -> Self {
-            let base = Path::new("/var/tmp");
-            let root_dir = if base.is_dir() {
-                tempfile::tempdir_in(base).unwrap_or_else(|_| tempfile::tempdir().unwrap())
-            } else {
-                tempfile::tempdir().unwrap()
-            };
+            let root_dir = tempdir_outside_tmp();
             let root = std::fs::canonicalize(root_dir.path()).unwrap();
 
             let cwd = root.join("worktree");
@@ -1545,11 +1566,13 @@ mod tests {
         if let Some(process_home) = std::env::var_os("HOME").map(PathBuf::from)
             && !process_home.as_os_str().is_empty()
         {
+            // The fixture itself can live under process HOME when /var/tmp is
+            // unavailable (outer sandbox), but no other home path may leak in.
             assert!(
                 !policy
                     .read_write
                     .iter()
-                    .any(|p| p.starts_with(&process_home))
+                    .any(|p| p.starts_with(&process_home) && !p.starts_with(&fixture.root))
             );
             // PATH entries under the process home may be read-only, but
             // provider/cache dirs must not be created or allowed from it.
