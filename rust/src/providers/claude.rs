@@ -679,8 +679,7 @@ impl ClaudeAgent {
             "--include-partial-messages".into(),
             "--max-turns".into(),
             self.max_turns.to_string(),
-            "--permission-mode".into(),
-            "bypassPermissions".into(),
+            "--dangerously-skip-permissions".into(),
             "--append-system-prompt".into(),
             system_instructions.into(),
             "--agents".into(),
@@ -1939,7 +1938,11 @@ mod tests {
         );
         assert!(!cmd.iter().any(|arg| arg == "-v"));
         assert!(cmd.iter().any(|arg| arg == "--include-partial-messages"));
-        assert!(cmd.iter().any(|arg| arg == "--permission-mode"));
+        assert!(
+            cmd.iter()
+                .any(|arg| arg == "--dangerously-skip-permissions")
+        );
+        assert!(!cmd.iter().any(|arg| arg == "--permission-mode"));
         let agents_pos = cmd.iter().position(|arg| arg == "--agents").unwrap();
         let spec: Value = serde_json::from_str(&cmd[agents_pos + 1]).unwrap();
         let keys: Vec<&String> = spec.as_object().unwrap().keys().collect();
