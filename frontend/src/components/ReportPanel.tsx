@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getReport, queryKeys, refreshPrLinks, submitAccess, submitReport } from "../api";
 import type {
@@ -15,6 +15,8 @@ import { ImageLightbox } from "./ImageLightbox";
 import type { ImageLightboxTarget } from "./ImageLightbox";
 import { attachmentThumbUrl, isImageAttachment, isModEnter, safeUrl } from "../utils";
 import { olderPrLinks, primaryPrLink } from "../prSummary";
+import { extractOpenUiBlocks } from "../openui/extract";
+import { OpenUiBlock } from "../openui/OpenUiBlock";
 
 interface Props {
   cardId: string;
@@ -346,6 +348,10 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
   const done = report?.status === "DONE";
   const badgeLabel = done ? "Ready for Review" : "Needs Your Input";
   const agentModel = [report?.agent_name, report?.model].filter(Boolean).join(" · ");
+  const openUi = useMemo(
+    () => extractOpenUiBlocks(report?.body_html ?? ""),
+    [report?.body_html],
+  );
   const standalone = safeUrl(response?.url);
   const glance = report?.reader_first ? report.glance ?? null : null;
   const glanceOutcome = glance?.outcome?.trim() ?? "";
@@ -440,7 +446,16 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                   </dl>
                 </section>
               ) : null}
-              <SafeHtml html={report.body_html} />
+              {openUi.blocks.length === 0 ? (
+                <SafeHtml html={report.body_html} />
+              ) : (
+                <>
+                  {openUi.html.trim() ? <SafeHtml html={openUi.html} /> : null}
+                  {openUi.blocks.map((source, index) => (
+                    <OpenUiBlock key={index} source={source} />
+                  ))}
+                </>
+              )}
               {(report.attachments ?? []).length > 0 ? (
                 <section className="kb-report-attachments">
                   <h3>Attachments &amp; Visuals</h3>

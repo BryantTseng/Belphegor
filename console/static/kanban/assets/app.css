@@ -4429,6 +4429,208 @@ button.kb-run-legend-item:focus-visible {
   font-size: 0.76rem;
 }
 
+/* OpenUI report blocks (```openui fence rendered client-side) ------------ */
+.kb-report-openui {
+  margin-top: 14px;
+  min-width: 0;
+  color: var(--text);
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+.kb-openui-report {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.kb-openui-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.kb-openui-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.kb-openui-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--input);
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.kb-openui-sections {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.kb-openui-summary {
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 9px;
+  background: var(--input);
+  overflow-wrap: anywhere;
+}
+.kb-openui-tone-info {
+  border-left-color: var(--accent);
+}
+.kb-openui-tone-ok {
+  border-left-color: var(--green);
+  background: color-mix(in srgb, var(--green) 8%, var(--input));
+}
+.kb-openui-tone-warn {
+  border-left-color: var(--yellow);
+  background: color-mix(in srgb, var(--yellow) 10%, var(--input));
+}
+.kb-openui-tone-error {
+  border-left-color: var(--md-error, var(--red));
+  background: color-mix(in srgb, var(--md-error, var(--red)) 9%, var(--input));
+}
+.kb-openui-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+.kb-openui-metric {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--input);
+}
+.kb-openui-metric-label {
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.kb-openui-metric-value {
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.kb-openui-metric-hint {
+  color: var(--muted);
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+.kb-openui-checklist,
+.kb-openui-links {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+.kb-openui-check {
+  display: grid;
+  grid-template-columns: 1.2em minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: start;
+  min-width: 0;
+}
+.kb-openui-check-icon {
+  color: var(--muted);
+  font-weight: 700;
+}
+.kb-openui-check-done .kb-openui-check-icon {
+  color: var(--green);
+}
+.kb-openui-check-body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.kb-openui-check-label {
+  overflow-wrap: anywhere;
+}
+.kb-openui-check-done .kb-openui-check-label {
+  color: var(--muted);
+}
+.kb-openui-check-detail {
+  color: var(--muted);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+.kb-openui-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.kb-openui-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+.kb-openui-table th,
+.kb-openui-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.kb-openui-table tr:last-child td {
+  border-bottom: 0;
+}
+.kb-openui-table th {
+  background: var(--input);
+  color: var(--muted);
+  font-weight: 600;
+}
+.kb-openui-link-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.kb-openui-link-item a {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+.kb-openui-link-label {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.kb-openui-link-note {
+  color: var(--muted);
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+.kb-openui-loading {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.kb-report-openui .kb-openui-raw {
+  margin: 0;
+  max-height: 420px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--input);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  white-space: pre;
+}
+
 @media (max-width: 1000px) {
   .kb-report-panel {
     width: 100vw;
