@@ -4,6 +4,7 @@
 let formDirty = false;
 let orModels = [];
 let opencodeModels = [];
+let claudeModels = [];
 let currentSettings = {};
 let catalogMeta = {};
 let catalogFetchedAt = 0;
@@ -29,14 +30,6 @@ const STATIC_CATALOGS = {
   opencode: [
     "opencode-go/deepseek-v4.1-flash",
     "opencode/deepseek-v4.1-flash",
-  ],
-  claude: [
-    "claude-sonnet-4-6",
-    "claude-opus-4-6",
-    "claude-haiku-4-5",
-    "sonnet",
-    "opus",
-    "haiku",
   ],
 };
 
@@ -88,8 +81,8 @@ function buildOptionsForField(field, selectedValues) {
       addOpt(m.openrouter_id, `${m.openrouter_id} ($${m.input_per_m}/M in · $${m.output_per_m}/M out)`);
     }
     for (const v of STATIC_CATALOGS.opencode) addOpt(v, v);
-  } else {
-    for (const v of (STATIC_CATALOGS[prov] || [])) addOpt(v, v);
+  } else if (prov === "claude") {
+    for (const m of claudeModels) addOpt(m.id, m.label || m.id);
   }
   return opts;
 }
@@ -133,9 +126,11 @@ function renderComboOptions(input, opts, truncated) {
 function catalogIsPending(prov) {
   const meta = catalogMeta[prov];
   if (!meta) return false;
-  // A default catalog is only "warming up" when the provider binary exists.
-  // With no binary, the static defaults are final and must not trigger polling.
-  return !!meta.refreshing || (meta.source === "default" && meta.available === true);
+  // Only opencode's default catalog "warms up" when its binary exists.
+  // Claude's catalog comes from the Anthropic API and a cold/failed fetch is
+  // final for the free-text combobox, so it must not trigger 90s polling.
+  return !!meta.refreshing ||
+    (prov === "opencode" && meta.source === "default" && meta.available === true);
 }
 
 function renderCatalogHint(input, prov, matchCount) {
@@ -189,12 +184,14 @@ function maybeRemoteComboSearch(input, field, query, seq) {
   const q = String(query || "").trim().replace(/^openrouter\//, "");
   if (q.length < 2) return;
   const prov = getFieldProvider(field);
-  // Claude's catalog is small and fully cached client-side.
+  // Remote search only queries opencode's catalog; Claude is served from the
+  // cached Anthropic list and stays free-text when unavailable.
   if (prov !== "opencode") return;
   input._comboRemoteTimer = setTimeout(function () {
     Console.fetchJSON("/api/models?q=" + encodeURIComponent(q) + "&limit=50").then(function (data) {
       if (input._comboSeq !== seq || !input.isConnected) return; // stale response
       if (data.opencode_models) opencodeModels = data.opencode_models;
+      if (data.claude_models) claudeModels = data.claude_models;
       if (data.catalogs) catalogMeta = data.catalogs;
       catalogFetchedAt = Date.now();
       refreshOpenCombos(); // a freshly loaded catalog may replace stale seed rows
@@ -475,6 +472,7 @@ async function loadSettings() {
 function updateModelCaches(data) {
   orModels = data.models || [];
   opencodeModels = data.opencode_models || [];
+  claudeModels = data.claude_models || [];
   catalogMeta = data.catalogs || {};
   catalogFetchedAt = Date.now();
   refreshOpenCombos(); // update a currently open picker without waiting for a blur

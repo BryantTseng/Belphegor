@@ -1118,7 +1118,14 @@ async fn models(
         .and_then(py_int)
         .map(|value| value.clamp(1, 2000) as usize)
         .unwrap_or(2000);
-    let response = catalog::models_response(&state.catalog, &state.config, &q, limit).await;
+    let env = {
+        let guard = state
+            .env
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.clone()
+    };
+    let response = catalog::models_response(&state.catalog, &state.config, &env, &q, limit).await;
     JsonBody(StatusCode::OK, response).into_response()
 }
 
