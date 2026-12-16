@@ -12,6 +12,7 @@ import {
   pickableLabels,
   selectableLabels,
   selectedLabelPayload,
+  unrepresentedLabels,
 } from "../src/labels.ts";
 import type { CardLabel } from "../src/types.ts";
 
@@ -219,4 +220,30 @@ test("pickableLabels does not mutate or reorder the board snapshot", () => {
   pickableLabels(board);
 
   assert.deepEqual(board.map((item) => item.id), ["z", "a", "b"]);
+});
+
+test("unrepresentedLabels hides labels already shown in the picker, keeping bridge-owned ones", () => {
+  const card = [
+    label("ai", "ai", "berry-red"),
+    label("ses", "session:abc"),
+    label("aud", "audited"),
+    label("alpha", "Alpha"),
+  ];
+  const editable = [
+    label("board-ai", "AI"),
+    label("alpha", "alpha"),
+    label("beta", "Beta"),
+  ];
+
+  assert.deepEqual(
+    unrepresentedLabels(card, editable).map((item) => item.title),
+    ["session:abc", "audited"],
+  );
+  assert.deepEqual(unrepresentedLabels([], editable), []);
+  assert.deepEqual(unrepresentedLabels(card, []).map((item) => item.id), [
+    "ai",
+    "ses",
+    "aud",
+    "alpha",
+  ]);
 });
