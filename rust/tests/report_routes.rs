@@ -101,25 +101,6 @@ async fn get_report_api(app: Router, task: &str, comment: &str) -> (StatusCode, 
     (status, value)
 }
 
-async fn detail_for_report(payload: Value) -> Value {
-    let dir = tempfile::tempdir().unwrap();
-    let (app, config) = app_for(dir.path());
-    insert_comment(dir.path(), "c1", "Report ready.", "2026-01-01T00:00:01Z");
-    let mut report = payload;
-    if let Some(map) = report.as_object_mut() {
-        map.entry("task_id").or_insert_with(|| json!("t1"));
-        map.entry("comment_id").or_insert_with(|| json!("c1"));
-        map.entry("title").or_insert_with(|| json!("Card"));
-        map.entry("report_format").or_insert_with(|| json!(2));
-        map.entry("raw_markdown")
-            .or_insert_with(|| json!("## TL;DR\nDone."));
-    }
-    save_report(&belphegord::reports::reports_dir(&config), &report).unwrap();
-    let (status, body) = get_report_api(app, "t1", "c1").await;
-    assert_eq!(status, StatusCode::OK);
-    body["report"].clone()
-}
-
 fn insert_comment(root: &std::path::Path, id: &str, body: &str, created_at: &str) {
     let conn = Connection::open(root.join("board.sqlite3")).unwrap();
     conn.execute(
@@ -207,14 +188,14 @@ async fn historical_report_keeps_legacy_detail_and_body() {
     assert_eq!(status, StatusCode::OK);
     let report = &body["report"];
     assert_eq!(report["reader_first"], false);
-    assert!(report["glance"].is_null());
+    assert!(report.get("glance").is_none());
     let html = report["body_html"].as_str().unwrap();
     assert_eq!(html, belphegord::markdown::markdown_to_html(raw));
     assert!(!html.contains("kb-report-details"));
 }
 
 #[tokio::test]
-async fn reader_first_report_exposes_glance_and_collapses_details() {
+async fn reader_first_report_renders_tldr_once_and_collapses_details() {
     let dir = tempfile::tempdir().unwrap();
     let (app, config) = app_for(dir.path());
     insert_comment(dir.path(), "c1", "Report ready.", "2026-01-01T00:00:01Z");
@@ -236,18 +217,10 @@ async fn reader_first_report_exposes_glance_and_collapses_details() {
     assert_eq!(status, StatusCode::OK);
     let report = &body["report"];
     assert_eq!(report["reader_first"], true);
-    assert_eq!(
-        report["glance"]["outcome"],
-        "Shipped the fix. All checks pass."
-    );
-    assert_eq!(report["glance"]["next_action"], "Merge PR #12");
-    assert!(
-        !report["glance"]["outcome"]
-            .as_str()
-            .unwrap()
-            .contains("Next:")
-    );
+    assert!(report.get("glance").is_none());
     let html = report["body_html"].as_str().unwrap();
+    assert_eq!(html.matches("<h2>TL;DR</h2>").count(), 1);
+    assert!(html.contains("<strong>Shipped the fix.</strong> All checks pass."));
     assert!(html.contains("<h2>Details</h2>"));
     assert!(html.contains("<details class=\"kb-report-details\"><summary>Show details</summary>"));
     let details_pos = html.find("kb-report-details").unwrap();
@@ -258,55 +231,7 @@ async fn reader_first_report_exposes_glance_and_collapses_details() {
 }
 
 #[tokio::test]
-async fn reader_first_report_derives_next_action_without_explicit_next() {
-    let access = detail_for_report(json!({
-        "status": "NEEDS_INPUT",
-        "raw_markdown": "## TL;DR\nNeed access.",
-        "questions": [],
-        "requested_access": ["gh", "repo"],
-        "access_reason": "Need tools."
-    }))
-    .await;
-    assert_eq!(access["reader_first"], true);
-    assert_eq!(access["glance"]["next_action"], "Approve access: gh, repo");
-
-    let questions = detail_for_report(json!({
-        "status": "NEEDS_INPUT",
-        "raw_markdown": "## TL;DR\nTwo decisions.",
-        "questions": [
-            {"id": "q1", "prompt": "One", "options": [], "multi": false},
-            {"id": "q2", "prompt": "Two", "options": [], "multi": false}
-        ]
-    }))
-    .await;
-    assert_eq!(questions["glance"]["next_action"], "Answer 2 questions");
-
-    let followup = detail_for_report(json!({
-        "status": "DONE",
-        "raw_markdown": "## TL;DR\nShipped.",
-        "followups": ["Merge PR #4", "Rotate the key"]
-    }))
-    .await;
-    assert_eq!(followup["glance"]["next_action"], "Merge PR #4 (+1 more)");
-
-    let no_action = detail_for_report(json!({
-        "status": "DONE",
-        "raw_markdown": "## TL;DR\nShipped.",
-        "followups": []
-    }))
-    .await;
-    assert_eq!(no_action["glance"]["next_action"], "No action needed");
-
-    let other = detail_for_report(json!({
-        "status": "BLOCKED",
-        "raw_markdown": "## TL;DR\nWaiting."
-    }))
-    .await;
-    assert_eq!(other["glance"]["next_action"], "Review the report");
-}
-
-#[tokio::test]
-async fn standalone_report_shows_glance_only_for_reader_first_reports() {
+async fn standalone_report_never_shows_glance_and_strips_openui_blocks() {
     let dir = tempfile::tempdir().unwrap();
     let (app, config) = app_for(dir.path());
     insert_comment(dir.path(), "c1", "Legacy report.", "2026-01-01T00:00:01Z");
@@ -323,6 +248,7 @@ async fn standalone_report_shows_glance_only_for_reader_first_reports() {
         }),
     )
     .unwrap();
+    let openui_raw = "```openui\nroot = Report(\"Done\", \"DONE\", [summary])\nsummary = Summary(\"Hidden DSL.\", \"ok\")\n```\n\n## TL;DR\n**Use <b>bold</b> & \"quotes\".**\nNext: Approve & continue\n\n## Details\nInternal detail.\n\n## Notes\nSupporting markdown.";
     save_report(
         &reports_dir,
         &json!({
@@ -331,7 +257,7 @@ async fn standalone_report_shows_glance_only_for_reader_first_reports() {
             "title": "New",
             "status": "NEEDS_INPUT",
             "report_format": 2,
-            "raw_markdown": "## TL;DR\n**Use <b>bold</b> & \"quotes\".**\nNext: Approve & continue\n\n## Details\nInternal detail."
+            "raw_markdown": openui_raw
         }),
     )
     .unwrap();
@@ -339,29 +265,52 @@ async fn standalone_report_shows_glance_only_for_reader_first_reports() {
     let (status, legacy) = get_report(app.clone(), "t1", "c1").await;
     assert_eq!(status, StatusCode::OK);
     assert!(!legacy.contains("class=\"glance\""));
+    assert!(!legacy.contains("At a glance"));
     assert!(!legacy.contains("<details class=\"kb-report-details\""));
-    assert!(!legacy.contains("Next action"));
     assert!(legacy.contains("<h2>Details</h2>"));
     assert!(legacy.contains("Legacy detail."));
 
-    let (status, new_page) = get_report(app, "t1", "c2").await;
+    let (status, new_page) = get_report(app.clone(), "t1", "c2").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(new_page.contains("class=\"glance\""));
-    assert!(new_page.contains(">Outcome<"));
-    assert!(new_page.contains(">Next action<"));
-    assert!(new_page.contains("Use bold &amp; &quot;quotes&quot;."));
+    assert!(!new_page.contains("class=\"glance\""));
+    assert!(!new_page.contains("At a glance"));
+    assert!(!new_page.contains("root = Report"));
+    assert!(!new_page.contains("Hidden DSL."));
+    assert!(!new_page.contains("lang-openui"));
+    assert!(new_page.contains("Use"));
+    assert!(new_page.contains("quotes"));
     assert!(new_page.contains("Approve &amp; continue"));
-    assert!(
-        new_page.contains("<div class=\"glance-value\">Use bold &amp; &quot;quotes&quot;.</div>")
-    );
-    assert!(new_page.contains("<div class=\"glance-value\">Approve &amp; continue</div>"));
-    assert!(!new_page.contains("<b>bold</b>"));
+    assert!(new_page.contains("Supporting markdown."));
     assert!(
         new_page.contains("<details class=\"kb-report-details\"><summary>Show details</summary>")
     );
-    let glance_pos = new_page.find("class=\"glance\"").unwrap();
     let details_pos = new_page
         .find("<details class=\"kb-report-details\">")
         .unwrap();
-    assert!(glance_pos < details_pos);
+    let notes_pos = new_page.find("<h2>Notes</h2>").unwrap();
+    assert!(new_page.find("Internal detail.").unwrap() > details_pos);
+    assert!(details_pos < notes_pos);
+
+    let (status, api) = get_report_api(app, "t1", "c2").await;
+    assert_eq!(status, StatusCode::OK);
+    let html = api["report"]["body_html"].as_str().unwrap();
+    assert!(html.contains("<code class=\"lang-openui\">"));
+    assert!(html.contains("root = Report("));
+    assert!(html.contains("Hidden DSL."));
+}
+
+#[tokio::test]
+async fn standalone_report_strips_openui_without_breaking_surrounding_markdown() {
+    let report = json!({
+        "task_id": "t1",
+        "title": "Card",
+        "status": "DONE",
+        "raw_markdown": "```openui\nroot = Report(\"Done\", \"DONE\", [])\n```\n\n## TL;DR\nDone."
+    });
+    let page =
+        belphegord::report_page::render_report_page(&report, "http://localhost/cards/t1", true, "");
+    assert!(!page.contains("root = Report"));
+    assert!(!page.contains("lang-openui"));
+    assert!(page.contains("<h2>TL;DR</h2>"));
+    assert!(page.contains("Done."));
 }

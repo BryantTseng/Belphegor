@@ -4009,46 +4009,6 @@ button.kb-run-legend-item:focus-visible {
 .kb-report-main .kb-markdown {
   font-size: 0.86rem;
 }
-/* Reader-first "at a glance" summary (new reports only; historical reports omit it). */
-.kb-report-glance {
-  margin-bottom: 14px;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
-  border-left: 3px solid var(--accent);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 6%, var(--input));
-}
-.kb-report-glance-title {
-  margin: 0 0 6px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.kb-report-glance-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
-  gap: 8px 16px;
-  margin: 0;
-}
-.kb-report-glance-item {
-  min-width: 0;
-  display: grid;
-  gap: 2px;
-}
-.kb-report-glance-item dt {
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--muted);
-}
-.kb-report-glance-item dd {
-  margin: 0;
-  font-size: 0.86rem;
-  line-height: 1.4;
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
 .kb-report-main .kb-markdown details.kb-report-details {
   margin: 0.75rem 0;
   padding: 8px 10px;
@@ -4431,7 +4391,7 @@ button.kb-run-legend-item:focus-visible {
 
 /* OpenUI report blocks (```openui fence rendered client-side) ------------ */
 .kb-report-openui {
-  margin-top: 14px;
+  margin: 0 0 14px;
   min-width: 0;
   color: var(--text);
   font-size: 0.86rem;
@@ -4617,18 +4577,6 @@ button.kb-run-legend-item:focus-visible {
 .kb-openui-loading {
   color: var(--muted);
   font-size: 0.8rem;
-}
-.kb-report-openui .kb-openui-raw {
-  margin: 0;
-  max-height: 420px;
-  overflow: auto;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--input);
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  white-space: pre;
 }
 
 @media (max-width: 1000px) {

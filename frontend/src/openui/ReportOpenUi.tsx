@@ -23,12 +23,10 @@ export default function ReportOpenUi({ source }: { source: string }) {
     },
     [],
   );
-  if (!valid || failed) {
-    return (
-      <pre className="kb-openui-raw">
-        <code>{source}</code>
-      </pre>
-    );
-  }
-  return <Renderer response={source} library={reportLibrary} onError={onError} />;
+  if (!valid || failed) return null;
+  return (
+    <section className="kb-report-openui" aria-label="OpenUI report block">
+      <Renderer response={source} library={reportLibrary} onError={onError} />
+    </section>
+  );
 }

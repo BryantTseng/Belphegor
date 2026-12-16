@@ -8548,6 +8548,12 @@ async fn prompt_report_contract_is_universal_and_content_conditional() {
         "never `mermaid`/`diagram-design`",
         "`QUESTIONS:` block, never numbered prose questions",
         "also `ACCESS_REQUEST:`",
+        "MUST include exactly one concise fenced ```openui block at the top of the report",
+        "Markdown is the concise supporting record",
+        "include only non-empty sections",
+        "put long content under `## Details` (collapsed)",
+        "do not repeat OpenUI content in markdown prose",
+        "falls back to markdown alone",
     ] {
         assert!(
             system.contains(expected),

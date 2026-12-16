@@ -353,9 +353,6 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
     [report?.body_html],
   );
   const standalone = safeUrl(response?.url);
-  const glance = report?.reader_first ? report.glance ?? null : null;
-  const glanceOutcome = glance?.outcome?.trim() ?? "";
-  const glanceNext = glance?.next_action?.trim() ?? "";
 
   return (
     <aside
@@ -425,37 +422,12 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
         ) : (
           <div className="kb-report-grid">
             <div className="kb-report-main">
-              {glanceOutcome || glanceNext ? (
-                <section className="kb-report-glance" aria-labelledby="kb-report-glance-title">
-                  <h3 id="kb-report-glance-title" className="kb-report-glance-title">
-                    At a glance
-                  </h3>
-                  <dl className="kb-report-glance-list">
-                    {glanceOutcome ? (
-                      <div className="kb-report-glance-item">
-                        <dt>Outcome</dt>
-                        <dd>{glanceOutcome}</dd>
-                      </div>
-                    ) : null}
-                    {glanceNext ? (
-                      <div className="kb-report-glance-item">
-                        <dt>Next action</dt>
-                        <dd>{glanceNext}</dd>
-                      </div>
-                    ) : null}
-                  </dl>
-                </section>
+              {openUi.blocks.map((source, index) => (
+                <OpenUiBlock key={index} source={source} />
+              ))}
+              {openUi.blocks.length === 0 || openUi.html.trim() ? (
+                <SafeHtml html={openUi.html} />
               ) : null}
-              {openUi.blocks.length === 0 ? (
-                <SafeHtml html={report.body_html} />
-              ) : (
-                <>
-                  {openUi.html.trim() ? <SafeHtml html={openUi.html} /> : null}
-                  {openUi.blocks.map((source, index) => (
-                    <OpenUiBlock key={index} source={source} />
-                  ))}
-                </>
-              )}
               {(report.attachments ?? []).length > 0 ? (
                 <section className="kb-report-attachments">
                   <h3>Attachments &amp; Visuals</h3>

@@ -11,15 +11,10 @@ use crate::markdown::{
 };
 use crate::page_theme::{BODY_FONT, FONT_FACE_CSS, THEME_COLOR_LIGHT, theme_css_all};
 use crate::reports::{
-    collapse_details_section, is_reader_first, report_attachments, report_glance,
-    strip_skills_footer,
+    collapse_details_section, is_reader_first, report_attachments, strip_skills_footer,
 };
 
 const READER_FIRST_CSS: &str = concat!(
-    "  .glance { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-bottom: 14px; }\n",
-    "  .glance-item { background: var(--input); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }\n",
-    "  .glance-label { font-size: .72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: .25rem; }\n",
-    "  .glance-value { font-size: .9rem; line-height: 1.45; overflow-wrap: anywhere; }\n",
     "  .report-body details.kb-report-details { margin: .5rem 0 .75rem; }\n",
     "  .report-body details.kb-report-details > summary { cursor: pointer; color: var(--accent); font-weight: 600; }\n",
 );
@@ -178,7 +173,7 @@ const TEMPLATE: &str = r####"<!doctype html>
   </header>
   @@FLASH_HTML@@
   <div class="grid">
-    <section class="report-body">@@GLANCE_HTML@@@@BODY_HTML@@@@PR_HTML@@@@FOLLOWUP_HTML@@@@ATT_HTML@@</section>
+    <section class="report-body">@@BODY_HTML@@@@PR_HTML@@@@FOLLOWUP_HTML@@@@ATT_HTML@@</section>
     <aside>@@PANEL_HTML@@</aside>
   </div>
 </div>
@@ -544,6 +539,48 @@ fn is_attachment_image_name(name: &str) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
+fn fence_open_line(stripped: &str) -> Option<(char, usize, &str)> {
+    let ch = stripped.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let count = stripped.chars().take_while(|c| *c == ch).count();
+    if count < 3 {
+        return None;
+    }
+    Some((ch, count, stripped[count..].trim()))
+}
+
+/// Standalone pages have no OpenUI renderer, so drop fenced ```openui blocks
+/// instead of showing their DSL as a code block.
+fn strip_openui_blocks(markdown: &str) -> String {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let Some((ch, count, info)) = fence_open_line(lines[i].trim()) else {
+            kept.push(lines[i]);
+            i += 1;
+            continue;
+        };
+        let start = i;
+        i += 1;
+        while i < lines.len() {
+            let stripped = lines[i].trim();
+            let run = stripped.chars().take_while(|c| *c == ch).count();
+            if run >= count && stripped[run..].trim().is_empty() {
+                i += 1;
+                break;
+            }
+            i += 1;
+        }
+        if !info.eq_ignore_ascii_case("openui") {
+            kept.extend_from_slice(&lines[start..i]);
+        }
+    }
+    kept.join("\n")
+}
+
 fn render_template(values: &[(&str, String)]) -> String {
     let mut out = String::with_capacity(TEMPLATE.len() + 2048);
     let mut rest = TEMPLATE;
@@ -706,7 +743,7 @@ pub fn render_report_page_with_context(
     let agent_name = str_truthy(report.get("agent_name"), "Agent");
     let model = str_truthy(report.get("model"), "");
     let git_footer = str_truthy(report.get("git_footer"), "");
-    let raw_md = str_truthy(report.get("raw_markdown"), "");
+    let raw_md = strip_openui_blocks(&str_truthy(report.get("raw_markdown"), ""));
     let questions = report
         .get("questions")
         .filter(|value| py_truthy(value))
@@ -769,23 +806,6 @@ pub fn render_report_page_with_context(
     } else {
         raw_body_html
     };
-    let glance_html = if reader_first {
-        let (items, open) = match pending_access(report, still_open) {
-            Some((items, _)) => (items, true),
-            None => (Vec::new(), false),
-        };
-        match report_glance(report, &items, open) {
-            Some(glance) => format!(
-                "<div class=\"glance\" aria-label=\"Report at a glance\"><div class=\"glance-item\"><div class=\"glance-label\">Outcome</div><div class=\"glance-value\">{}</div></div><div class=\"glance-item\"><div class=\"glance-label\">Next action</div><div class=\"glance-value\">{}</div></div></div>",
-                html_escape(&str_truthy(glance.get("outcome"), "")),
-                html_escape(&str_truthy(glance.get("next_action"), ""))
-            ),
-            None => String::new(),
-        }
-    } else {
-        String::new()
-    };
-
     let mut visible_prs: Vec<Value> = merged_pr_links(report, reports_dir)
         .into_iter()
         .filter(|link| {
@@ -1037,7 +1057,6 @@ pub fn render_report_page_with_context(
                 String::new()
             },
         ),
-        ("@@GLANCE_HTML@@", glance_html),
         ("@@BODY_HTML@@", body_html),
         ("@@PR_HTML@@", pr_html),
         ("@@FOLLOWUP_HTML@@", followup_html),
@@ -1255,5 +1274,25 @@ mod tests {
         );
         assert!(page.contains("TL;DR"));
         assert!(!page.contains("Skills used"));
+    }
+
+    #[test]
+    fn strips_openui_blocks_and_never_renders_glance() {
+        let report = json!({
+            "task_id": "t1",
+            "title": "Card 1",
+            "status": "DONE",
+            "report_format": 2,
+            "raw_markdown": "```openui\nroot = Report(\"Done\", \"DONE\", [summary])\nsummary = Summary(\"All good.\", \"ok\")\n```\n\n## TL;DR\nShort summary.\n\n## Details\nMore detail.\n\n```text\n```openui nested stays\n```"
+        });
+        let page = render_report_page(&report, "http://localhost/cards/t1", true, "");
+        assert!(!page.contains("root = Report"));
+        assert!(!page.contains("class=\"lang-openui\""));
+        assert!(!page.contains("At a glance"));
+        assert!(!page.contains("class=\"glance\""));
+        assert!(page.contains("Short summary."));
+        assert!(page.contains("More detail."));
+        assert!(page.contains("<details class=\"kb-report-details\">"));
+        assert!(page.contains("```openui nested stays"));
     }
 }
