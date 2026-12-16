@@ -2766,6 +2766,13 @@ fn apply_cargo_target_env(
         .or_insert_with(|| repo_path.join("target").to_string_lossy().into_owned());
 }
 
+fn orchestrator_model_override(env: &HashMap<String, String>) -> Option<&str> {
+    env.get("BELPHEGOR_ORCHESTRATOR_MODEL")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
 fn call_provider(
     rt: &Runtime,
     params: &TurnParams,
@@ -2890,7 +2897,7 @@ fn call_provider(
         env_extra: Some(env_extra),
         log_dir: &rt.config.logs_dir(),
         timeout: Duration::from_secs(rt.config.run_timeout.max(0) as u64),
-        model_override: None,
+        model_override: orchestrator_model_override(&rt.env),
         phase: Some(phase),
         procs: Some(Arc::clone(&rt.procs)),
         live_store: Some(Arc::clone(&rt.live)),
@@ -2970,6 +2977,19 @@ mod tests {
         assert!(is_interim_turn("working on it"));
         assert!(!is_interim_turn("done\nSTATUS: DONE"));
         assert!(is_interim_turn("Sending the diff to the reviewer now."));
+    }
+
+    #[test]
+    fn orchestrator_model_override_trims_and_ignores_empty() {
+        let mut env = HashMap::new();
+        assert_eq!(orchestrator_model_override(&env), None);
+        env.insert("BELPHEGOR_ORCHESTRATOR_MODEL".to_string(), "  ".to_string());
+        assert_eq!(orchestrator_model_override(&env), None);
+        env.insert(
+            "BELPHEGOR_ORCHESTRATOR_MODEL".to_string(),
+            " model-a, model-b ".to_string(),
+        );
+        assert_eq!(orchestrator_model_override(&env), Some("model-a, model-b"));
     }
 
     #[test]

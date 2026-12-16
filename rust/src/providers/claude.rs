@@ -543,6 +543,7 @@ pub struct ClaudeAgent {
     pub model: Option<String>,
     pub auditor_models: Vec<String>,
     pub auditor_model: Option<String>,
+    pub worker_model: Option<String>,
     pub reviewer_model: Option<String>,
     pub base_env: HashMap<String, String>,
     pub config_env: HashMap<String, String>,
@@ -560,6 +561,7 @@ impl ClaudeAgent {
             model: None,
             auditor_models: Vec::new(),
             auditor_model: None,
+            worker_model: None,
             reviewer_model: None,
             base_env,
             config_env,
@@ -589,16 +591,21 @@ impl ClaudeAgent {
             }
         };
         let auditor_model = auditor_models.first().cloned();
+        let worker_model = parse_model_list(env.get("BELPHEGOR_WORKER_MODEL").map(String::as_str))
+            .into_iter()
+            .next();
         let reviewer_model =
             parse_model_list(env.get("BELPHEGOR_REVIEWER_MODEL").map(String::as_str))
                 .into_iter()
-                .next();
+                .next()
+                .or_else(|| worker_model.clone());
         let mut agent = Self::new(claude_bin, env.clone());
         agent.state_root = state_root;
         agent.models = models;
         agent.model = model;
         agent.auditor_models = auditor_models;
         agent.auditor_model = auditor_model;
+        agent.worker_model = worker_model;
         agent.reviewer_model = reviewer_model;
         agent.config_env = env.clone();
         agent
@@ -621,6 +628,32 @@ impl ClaudeAgent {
         }
         let mut agents = Map::new();
         agents.insert("reviewer".into(), Value::Object(spec));
+        if let Some(worker) = &self.worker_model {
+            let model = split_model_variant(worker).0;
+            let mut general = Map::new();
+            general.insert(
+                "description".into(),
+                json!("Worker subagent for implementation and exploration tasks"),
+            );
+            general.insert(
+                "prompt".into(),
+                json!("Complete the assigned task using all available tools."),
+            );
+            general.insert("model".into(), json!(model));
+            agents.insert("general-purpose".into(), Value::Object(general));
+            let mut explore = Map::new();
+            explore.insert(
+                "description".into(),
+                json!("Read-only explorer for locating and summarizing code"),
+            );
+            explore.insert(
+                "prompt".into(),
+                json!("Explore the codebase using only read-only tools and report findings."),
+            );
+            explore.insert("model".into(), json!(model));
+            explore.insert("tools".into(), json!(["Read", "Grep", "Glob"]));
+            agents.insert("Explore".into(), Value::Object(explore));
+        }
         serde_json::to_string(&Value::Object(agents)).unwrap_or_else(|_| "{}".to_string())
     }
 
@@ -876,6 +909,12 @@ impl ClaudeAgent {
                 env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
                 if let Some(extra) = req.env_extra {
                     env.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
+                }
+                if let Some(worker) = &self.worker_model {
+                    env.insert(
+                        "CLAUDE_CODE_SUBAGENT_MODEL".into(),
+                        split_model_variant(worker).0.into(),
+                    );
                 }
                 let stream_req = ClaudeStreamRequest {
                     cmd,
@@ -2195,6 +2234,89 @@ mod tests {
             agent.last_context_tokens("sess-big", Some(log_dir), None),
             Some(130)
         );
+    }
+
+    #[test]
+    fn from_env_reads_worker_and_reviewer_fallback() {
+        let env = HashMap::from([
+            ("CLAUDE_BIN".to_string(), "claude".to_string()),
+            (
+                "BELPHEGOR_WORKER_MODEL".to_string(),
+                "sonnet#high".to_string(),
+            ),
+        ]);
+        let agent = ClaudeAgent::from_env(&env);
+        assert_eq!(agent.worker_model.as_deref(), Some("sonnet#high"));
+        assert_eq!(agent.reviewer_model.as_deref(), Some("sonnet#high"));
+
+        let mut with_reviewer = env.clone();
+        with_reviewer.insert(
+            "BELPHEGOR_REVIEWER_MODEL".to_string(),
+            "opus#low".to_string(),
+        );
+        let agent = ClaudeAgent::from_env(&with_reviewer);
+        assert_eq!(agent.reviewer_model.as_deref(), Some("opus#low"));
+        assert_eq!(agent.worker_model.as_deref(), Some("sonnet#high"));
+
+        let agent = ClaudeAgent::from_env(&HashMap::new());
+        assert!(agent.worker_model.is_none());
+        assert!(agent.reviewer_model.is_none());
+    }
+
+    #[test]
+    fn agents_json_pins_worker_agents_and_strips_variant() {
+        let mut agent = ClaudeAgent::new("claude", HashMap::new());
+        agent.worker_model = Some("sonnet#high".into());
+        agent.reviewer_model = Some("sonnet#high".into());
+        let spec: Value = serde_json::from_str(&agent.agents_json()).unwrap();
+        assert_eq!(spec["reviewer"]["model"], "sonnet");
+        assert_eq!(spec["general-purpose"]["model"], "sonnet");
+        assert_eq!(spec["Explore"]["model"], "sonnet");
+        assert_eq!(spec["Explore"]["tools"], json!(["Read", "Grep", "Glob"]));
+        assert!(spec["general-purpose"].get("tools").is_none());
+        assert!(spec["general-purpose"]["prompt"].is_string());
+        assert!(spec["Explore"]["prompt"].is_string());
+
+        agent.worker_model = None;
+        agent.reviewer_model = None;
+        let spec: Value = serde_json::from_str(&agent.agents_json()).unwrap();
+        let keys: Vec<&String> = spec.as_object().unwrap().keys().collect();
+        assert_eq!(keys, vec!["reviewer"]);
+    }
+
+    #[test]
+    fn run_task_env_sets_subagent_model_from_worker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = temp_script(
+            tmp.path(),
+            "fake-claude",
+            "#!/bin/sh\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"'\"$CLAUDE_CODE_SUBAGENT_MODEL\"'\"}'\n",
+        );
+        let mut agent = ClaudeAgent::new(script.display().to_string(), HashMap::new());
+        agent.worker_model = Some("haiku#medium".into());
+        let req = RunTaskRequest::new(
+            "42",
+            "prompt",
+            "system",
+            tmp.path(),
+            tmp.path(),
+            Duration::from_secs(30),
+        );
+        let res = agent.run_task(req).unwrap();
+        assert!(!res.is_error);
+        assert_eq!(res.text, "haiku");
+
+        agent.worker_model = None;
+        let req = RunTaskRequest::new(
+            "43",
+            "prompt",
+            "system",
+            tmp.path(),
+            tmp.path(),
+            Duration::from_secs(30),
+        );
+        let res = agent.run_task(req).unwrap();
+        assert!(!res.text.contains("haiku"));
     }
 
     #[test]

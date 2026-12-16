@@ -45,7 +45,7 @@ trigger_label = "ai"            # label that starts a run
 default_board_name = "General"
 [models]
 opencode = ["openrouter/anthropic/claude-haiku-5.5"]  # provider fallback list, tried in order
-worker = "openrouter/mistralai/devstral-2512"
+worker = ""                     # blank uses the provider default
 reviewer = ""                   # blank falls back to the worker/parent model
 orchestrator = []
 auditor = []
@@ -104,7 +104,7 @@ Comments render newest first. The composer supports **Attach**, paste, and drag-
 | `opencode` *(default)* | Host `opencode` | `[models] opencode` fallback list, `opencode_agent`, `opencode_bin`, `opencode_config`. |
 | `claude` | Host `claude` | `[models] claude` fallback list; blank `claude_bin` auto-detects `claude` on PATH or `~/.local/bin/claude`. |
 
-Select one with `[runtime] agent_provider` and restart. Upgrading from a config that still sets `agent_provider = "agy"`: change it to `opencode` or `claude`, because the bridge refuses to start with the removed provider. Stale `agy_*` / `[models] agy*` keys are ignored. Provider model lists are tried in order. `[models] worker` is the model for built-in `general`/`explore` subagents; `[models] reviewer` is the read-only reviewer (blank falls back to the worker/parent model); `[models] orchestrator` and `[models] auditor` override those roles.
+Select one with `[runtime] agent_provider` and restart. Upgrading from a config that still sets `agent_provider = "agy"`: change it to `opencode` or `claude`, because the bridge refuses to start with the removed provider. Stale `agy_*` / `[models] agy*` keys are ignored. Provider model lists are tried in order. `[models] worker` pins built-in `general`/`explore` subagents on `opencode` and `Explore`/`general-purpose` subagents on `claude` (blank uses each provider's default); `[models] reviewer` is the read-only reviewer (blank falls back to the worker/parent model); `[models] orchestrator` and `[models] auditor` override those roles on both providers.
 
 Claude model suggestions on the Settings page come from the Anthropic Models API at runtime; no Claude model IDs are hardcoded. Authenticate with the first present of `ANTHROPIC_AUTH_TOKEN` (Bearer), `ANTHROPIC_API_KEY` (`x-api-key`), `CLAUDE_CODE_OAUTH_TOKEN`, or `CLAUDE_OAUTH_TOKEN` (Bearer), optionally overriding the base URL with `ANTHROPIC_BASE_URL`. These variables are read from the daemon's process environment, so the `belphegor` service must receive them via its environment, a systemd drop-in, or an `EnvironmentFile` — credentials stored only in Claude Code's own login store are not read. Without them the Claude suggestion list is empty and the model field stays free-text; the model still runs as configured.
 

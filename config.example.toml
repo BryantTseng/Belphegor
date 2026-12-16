@@ -44,8 +44,9 @@ opencode = ["openrouter/anthropic/claude-haiku-5.5"]
 opencode_agent = ""
 # Path or command name for the opencode binary.
 opencode_bin = "opencode"
-# Model used by built-in general/explore subagents.
-worker = "openrouter/mistralai/devstral-2512"
+# Worker subagent model (opencode general/explore, claude Explore/general-purpose);
+# blank uses the provider default.
+worker = ""
 # Read-only reviewer subagent; blank falls back to the worker/parent model.
 reviewer = ""
 # Orchestrator model(s); blank uses the provider default.
