@@ -785,8 +785,6 @@ export function CardDrawer({
                   editPending={editPending}
                   onUpload={onUpload}
                   uploadPending={uploadPending}
-                  onAudit={onAudit}
-                  auditPending={auditPending}
                   notify={notify}
                 />
               ) : null}
@@ -898,23 +896,20 @@ export function CardDrawer({
 /**
  * On-demand audit trigger.
  *
- * Audits are no longer a column: the same button lives in the drawer header
- * and on the Details tab, and re-auditing is always allowed. It is disabled
- * only while the request is in flight or an audit run is already active on
- * the card.
+ * Audits are no longer a column: the button lives in the drawer header, and
+ * re-auditing is always allowed. It is disabled only while the request is in
+ * flight or an audit run is already active on the card.
  */
 function AuditButton({
   cardId,
   status,
   onAudit,
   auditPending,
-  className = "kb-btn kb-btn-sm kb-audit-btn",
 }: {
   cardId: string;
   status: CardStatus;
   onAudit: (cardId: string) => Promise<unknown>;
   auditPending: boolean;
-  className?: string;
 }) {
   const running = status.kind === "audit";
   const disabled = auditPending || running;
@@ -926,7 +921,7 @@ function AuditButton({
   return (
     <button
       type="button"
-      className={className}
+      className="kb-btn kb-btn-sm kb-audit-btn"
       onClick={() => void onAudit(cardId)}
       disabled={disabled}
       aria-label={title}
@@ -1083,8 +1078,6 @@ function DetailsTab({
   editPending,
   onUpload,
   uploadPending,
-  onAudit,
-  auditPending,
   notify,
 }: {
   card: CardDetail;
@@ -1110,8 +1103,6 @@ function DetailsTab({
   editPending: boolean;
   onUpload: (cardId: string, file: File) => Promise<UploadResponse>;
   uploadPending: boolean;
-  onAudit: (cardId: string) => Promise<unknown>;
-  auditPending: boolean;
   notify: (text: string, error?: boolean) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -1222,14 +1213,6 @@ function DetailsTab({
 
   return (
     <div className="kb-details">
-      <div className="kb-details-actions" role="group" aria-label="Card actions">
-        <AuditButton
-          cardId={card.id}
-          status={status}
-          onAudit={onAudit}
-          auditPending={auditPending}
-        />
-      </div>
       <section className="kb-description-section">
         <div className="kb-description-head">
           <h3>Description</h3>
