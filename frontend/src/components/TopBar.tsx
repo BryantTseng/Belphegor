@@ -1,6 +1,5 @@
 import type { BoardViewMode } from "../types";
 import { labelColorHex } from "../utils";
-import { Spinner } from "./Shared";
 import { SelectMenu } from "./SelectMenu";
 
 interface Props {
@@ -153,7 +152,7 @@ export function TopBar({
   const hasFilters = search.trim().length > 0 || labelFilter !== "all";
 
   return (
-    <div className="kb-topbar">
+    <div className={`kb-topbar${live ? " kb-topbar-running" : ""}`}>
       <div className="kb-topbar-main">
         <div className="kb-topbar-title">
           <button
@@ -178,8 +177,8 @@ export function TopBar({
                 </span>
               ) : null}
               {live ? (
-                <span className="kb-live-pill" title="Board has active runs, audits, or plans">
-                  <Spinner label="Board has active runs, audits, or plans" />
+                <span className="kb-sr-only" role="status">
+                  Board has active runs, audits, or plans
                 </span>
               ) : null}
             </div>
