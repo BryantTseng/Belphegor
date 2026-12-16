@@ -127,7 +127,7 @@ body[data-page="kanban"] .pill.warn {
   background: var(--md-secondary-container);
   color: var(--md-on-secondary-container);
 }
-.kb-board .kb-board-row-active::before {
+.kb-board .kb-board-row-active:not(.kb-board-row-running)::before {
   display: none;
 }
 .kb-board .kb-board-row-active .kb-board-name {

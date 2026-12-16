@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import type { BoardSummary } from "../types";
 import { useEscape } from "../hooks";
-import { Spinner } from "./Shared";
 
 interface Props {
   boards: BoardSummary[];
@@ -92,15 +91,13 @@ export function Sidebar({
                   <button
                     key={board.id}
                     type="button"
-                    className={`kb-board-row${active ? " kb-board-row-active" : ""}`}
+                    className={`kb-board-row${active ? " kb-board-row-active" : ""}${live ? " kb-board-row-running" : ""}`}
                     onClick={() => selectBoard(board.id)}
                     aria-current={active ? "page" : undefined}
                     title={title}
                   >
                     <span className="kb-board-state">
-                      {live ? (
-                        <Spinner label={`${board.name} has active cards`} />
-                      ) : needs > 0 ? (
+                      {needs > 0 ? (
                         <span className="kb-board-dot kb-board-dot-needs" aria-hidden="true" />
                       ) : (
                         <span className="kb-board-dot" aria-hidden="true" />
@@ -129,6 +126,7 @@ export function Sidebar({
                         {openCount} open {openCount === 1 ? "card" : "cards"}
                       </span>
                     ) : null}
+                    {live ? <span className="kb-sr-only">{board.name} has active cards</span> : null}
                   </button>
                 );
               })
