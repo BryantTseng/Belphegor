@@ -45,7 +45,7 @@ export function isSelectableLabel(label: CardLabel): boolean {
  * but never renamed, recolored or deleted from the board.
  */
 export const IMMUTABLE_LABEL_RE =
-  /^(?:(?:model|session|access|audit):|audited$|audit-request$|repo:)/i;
+  /^(?:(?:model|session|access|audit):|audited$|audit-request$)/i;
 
 /** True when a label must not offer an edit/delete affordance. */
 export function isImmutableLabel(title: string, triggerLabel?: string | null): boolean {

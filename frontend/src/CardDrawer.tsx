@@ -979,13 +979,6 @@ function CardProperties({
         </span>
       </span>
 
-      {(card.labels ?? []).slice(0, 4).map((label) => (
-        <LabelChip key={label.id} label={label} />
-      ))}
-      {(card.labels ?? []).length > 4 ? (
-        <span className="kb-prop kb-muted">+{(card.labels ?? []).length - 4} labels</span>
-      ) : null}
-
       <span className="kb-prop">
         <span className="kb-prop-label">Session</span>
         <span className="kb-prop-mono kb-mono" title={session ?? "No session attached"}>

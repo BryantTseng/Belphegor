@@ -10,12 +10,11 @@ use std::time::Duration;
 
 use rusqlite::OptionalExtension;
 
-use crate::config::{Config, python_resolve_path};
+use crate::config::Config;
 use crate::db;
 
 const WORKTREE_MODE: &str = "worktree";
 const SCRATCH_MODE: &str = "scratch";
-const REPO_LABEL_PREFIX: &str = "repo:";
 const GIT_BRANCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -451,63 +450,14 @@ pub(crate) fn workspace_mode_of(config: &Config, task: &TaskRow) -> Result<Optio
 
 pub(crate) type ResolvedWorkdir = Option<(String, Vec<(String, PathBuf)>)>;
 
-/// `workspace.resolve_workdir` (`belphegor/workspace.py:111-144`).
+/// `workspace.resolve_workdir`: a card's board decides its workdir/repos.
 pub(crate) fn resolve_workdir(config: &Config, task: &TaskRow) -> Result<ResolvedWorkdir, String> {
-    let stripped: Vec<String> = task
-        .labels
-        .iter()
-        .map(|label| db::py_strip(label).to_string())
-        .collect();
-    let lower: Vec<String> = stripped.iter().map(|label| label.to_lowercase()).collect();
     let workdirs = discover_workdirs(config)?;
     let board_key = db::py_strip(&task.board_name).to_lowercase();
-    if !board_key.is_empty() {
-        if let Some(repo_list) = workdirs.get(&board_key) {
-            return Ok(Some((board_key, repo_list.clone())));
-        }
-        return Ok(None);
-    }
-    let repos = discover_repos(config)?;
-    for (raw, low) in stripped.iter().zip(lower.iter()) {
-        if !low.starts_with(REPO_LABEL_PREFIX) {
-            continue;
-        }
-        let after_prefix: String = raw
-            .chars()
-            .skip(REPO_LABEL_PREFIX.chars().count())
-            .collect();
-        let val = db::py_strip(&after_prefix);
-        let key = val.to_lowercase();
-        if let Some(repo_list) = workdirs.get(&key) {
-            return Ok(Some((key, repo_list.clone())));
-        }
-        if let Some(path) = repos.get(&key) {
-            return Ok(Some((key.clone(), vec![(key, path.clone())])));
-        }
-        let path = python_resolve_path(val);
-        if path.is_dir() && path.join(".git").exists() {
-            let name = path
-                .file_name()
-                .map(|part| part.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            return Ok(Some((name.clone(), vec![(name, path)])));
-        }
-        let mut available: Vec<&String> = workdirs.keys().collect();
-        available.sort();
-        let available_text = if available.is_empty() {
-            "none".to_string()
-        } else {
-            available
-                .iter()
-                .map(|name| name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        return Err(format!(
-            "Card requests `repo:{val}`, which was not found under {} or BELPHEGOR_REPOS (available: {}).",
-            config.repos_root.display(),
-            available_text
-        ));
+    if !board_key.is_empty()
+        && let Some(repo_list) = workdirs.get(&board_key)
+    {
+        return Ok(Some((board_key, repo_list.clone())));
     }
     Ok(None)
 }
@@ -943,20 +893,20 @@ mod tests {
     }
 
     #[test]
-    fn missing_repo_label_falls_back_with_warning() {
+    fn repo_labels_never_select_a_workspace() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = config_for(dir.path());
+        fake_repo(&cfg.repos_root.join("clerk"));
+        for board in ["", "General"] {
+            let preview = preview_workspace(&cfg, &task("555", board, &["repo:clerk"]));
+            assert!(preview.warning.is_none(), "{board}");
+            assert!(preview.repo_ctx.is_none(), "{board}");
+            assert!(preview.cwd.ends_with("task-555-fix-thing"), "{board}");
+        }
         let preview = preview_workspace(&cfg, &task("555", "", &["repo:missing"]));
-        assert_eq!(preview.cwd, cfg.tasks_root.join("preview"));
-        let ctx = preview.repo_ctx.unwrap();
-        assert_eq!(ctx.name, "repo");
-        assert_eq!(ctx.branch, "preview");
-        assert_eq!(ctx.base_ref, "origin/main");
-        assert_eq!(ctx.mode, "worktree");
-        let warning = preview.warning.unwrap();
-        assert!(warning.starts_with("Could not derive workspace (Card requests `repo:missing`"));
-        assert!(warning.ends_with("); using preview defaults."));
-        assert!(!preview.cwd.exists());
+        assert!(preview.warning.is_none());
+        assert!(preview.repo_ctx.is_none());
+        assert!(preview.cwd.ends_with("task-555-fix-thing"));
     }
 
     #[test]

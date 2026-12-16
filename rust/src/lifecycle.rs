@@ -323,15 +323,17 @@ pub fn ensure_setup(rt: &Runtime) -> Result<(), String> {
             )?;
         }
 
-        // Convergent purge of legacy `model:*` labels; never the trigger label.
+        // Convergent purge of legacy `model:*` and `repo:*` labels; never the trigger label.
         conn.execute(
             "DELETE FROM card_labels WHERE label_id IN \
-             (SELECT id FROM labels WHERE lower(trim(title)) LIKE 'model:%' \
+             (SELECT id FROM labels \
+              WHERE (lower(trim(title)) LIKE 'model:%' OR lower(trim(title)) LIKE 'repo:%') \
               AND lower(trim(title)) != ?1)",
             rusqlite::params![trigger_low],
         )?;
         conn.execute(
-            "DELETE FROM labels WHERE lower(trim(title)) LIKE 'model:%' \
+            "DELETE FROM labels \
+             WHERE (lower(trim(title)) LIKE 'model:%' OR lower(trim(title)) LIKE 'repo:%') \
              AND lower(trim(title)) != ?1",
             rusqlite::params![trigger_low],
         )?;

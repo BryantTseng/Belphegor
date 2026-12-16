@@ -29,7 +29,7 @@ The `kb-investigation` / `kb-verification` / `kb-diagram` skills are not shipped
 ## Critical Safety Rules
 
 1. **Always ask before creating/triggering cards:** Whenever the user asks you to create a kanban card (and didn't already specify these), explicitly ask:
-   - **Target:** which repo (`repo:<name>` label, e.g. `repo:clerk` / `repo:dotfiles`) or board? The label only tags the repo; the board decides the workspace — a repo/workdir board gets an isolated worktree *(safe for parallel cards)*, a general board gets a standalone scratch folder.
+   - **Target:** which board? Boards are the repo/workspace target — a repo/workdir board gets an isolated worktree of its repo(s) *(safe for parallel cards)*, a general board gets a standalone scratch folder. `repo:*` labels are retired and never select a workspace.
    - **Start now?** Attach the configured trigger label immediately, or leave the card unstarted in Backlog/To-Do?
    Every card runs **plan-first + orchestrated** automatically — no `plan-first`/`orchestrator` labels are attached, and explicit approval unlocks implementation. Workspace mode is strictly board-bound (shown next to the board name in the TopBar and on `GET /api/kanban/board`); the card drawer has no Mode chip.
 2. **Trigger label starts real runs:** Adding the configured trigger label (`BELPHEGOR_TRIGGER_LABEL`, e.g. `ai` or `claude`) to any open card outside **Backlog** starts the bridge flow (cards in **Backlog** stay parked/ignored until moved out). Every card runs plan-first + orchestrated automatically (no labels) and takes its workspace from the board; the bridge only posts a zero-token `⚙️ Configure this run` prompt (`/setup?...`) and waits in **Need Action** when the workspace truly cannot be inferred. Never attach the trigger label (via `POST /api/kanban/cards`, `/api/kanban/labels`, or the UI) unless explicitly instructed by the user.
@@ -91,14 +91,14 @@ curl -sf "$BASE/api/kanban/card?card_id=$CARD_ID"
 curl -sf -X POST "$BASE/api/kanban/cards" -H 'Content-Type: application/json' \
   -d "{\"board_id\":\"$BOARD_ID\",\"list_id\":\"$LIST_ID\",\"title\":\"Task title\",\"description\":\"Details...\",\"labels\":[]}"
 
-# Create a repo-backed card (isolated worktree of clerk on a repo board;
-# plan-first + orchestrated automatically). Note: "repo:clerk" is a label.
+# Create a card on a repo/workdir board (the board selects the worktree;
+# plan-first + orchestrated automatically). Resolve $BOARD_ID/$LIST_ID for that board.
 curl -sf -X POST "$BASE/api/kanban/cards" -H 'Content-Type: application/json' \
-  -d "{\"board_id\":\"$BOARD_ID\",\"list_id\":\"$LIST_ID\",\"title\":\"Backtest feature\",\"description\":\"Details...\",\"labels\":[\"repo:clerk\"]}"
+  -d "{\"board_id\":\"$BOARD_ID\",\"list_id\":\"$LIST_ID\",\"title\":\"Backtest feature\",\"description\":\"Details...\",\"labels\":[]}"
 
 # Create AND immediately start an agent run (ONLY when the user explicitly asks)
 curl -sf -X POST "$BASE/api/kanban/cards" -H 'Content-Type: application/json' \
-  -d "{\"board_id\":\"$BOARD_ID\",\"list_id\":\"$LIST_ID\",\"title\":\"Task title\",\"description\":\"Details...\",\"labels\":[\"repo:clerk\",\"$TRIGGER_LABEL\"]}"
+  -d "{\"board_id\":\"$BOARD_ID\",\"list_id\":\"$LIST_ID\",\"title\":\"Task title\",\"description\":\"Details...\",\"labels\":[\"$TRIGGER_LABEL\"]}"
 
 # Move a card between columns (list_id resolved from the board snapshot; optional
 # position is a finite non-negative number). Moving into an action column may
@@ -118,9 +118,9 @@ curl -sf -X POST "$BASE/api/kanban/comments" -H 'Content-Type: application/json'
 # Add/remove non-access labels (never bridge-managed labels; never the trigger
 # label unless the user explicitly asked to start the card)
 curl -sf -X POST "$BASE/api/kanban/labels" -H 'Content-Type: application/json' \
-  -d "{\"action\":\"add\",\"card_id\":\"$CARD_ID\",\"title\":\"repo:clerk\",\"color\":\"4f7cff\"}"
+  -d "{\"action\":\"add\",\"card_id\":\"$CARD_ID\",\"title\":\"needs-review\",\"color\":\"4f7cff\"}"
 curl -sf -X POST "$BASE/api/kanban/labels" -H 'Content-Type: application/json' \
-  -d "{\"action\":\"remove\",\"card_id\":\"$CARD_ID\",\"title\":\"repo:clerk\"}"
+  -d "{\"action\":\"remove\",\"card_id\":\"$CARD_ID\",\"title\":\"needs-review\"}"
 
 # Permanently delete a card with the same guard and full purge as the drawer's
 # Delete: row, workspace/worktree, run journal, reports, verification receipt,
@@ -168,7 +168,7 @@ Cards never move to **Done** automatically — close one with the drawer's green
 - **Task repos & worktrees:**
   - Dedicated bridge repos dir: `~/workspace/belphegor/repos/<name>` (auto-discovered via `BELPHEGOR_REPOS_ROOT`; keeps the user's personal `~/workspace` untouched).
   - Scratch cards: `~/workspace/kanban-tasks/task-<id>-<slug>/`
-  - Repo-backed cards (`repo:<name>`; worktree chosen by the board): isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-wip-<8hex>/` starting on a placeholder `wip-<8hex>` branch derived from the card id (the directory name keeps the placeholder) with shared `CARGO_TARGET_DIR`. On the plan turn the agent emits one `BRANCH: <kebab-slug>` line; the bridge renames the branch before publish (never once pushed or linked to a PR) without moving paths. Workspace mode is strictly board-bound; legacy labels (`plan-first`, `orchestrator`, `worktree`, `scratch`, `in-place`, `just-do-it`, `direct`) are retired (purged from every board and ignored for routing), so old cards follow their board mode. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. Multi-repo workdirs plan with no worktrees and provision only plan-selected repos. Clean up after PR merge with `git -C ~/workspace/belphegor/repos/<repo> worktree remove <path>`.
+  - Repo/workdir board cards (the board is the workspace target): isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-wip-<8hex>/` starting on a placeholder `wip-<8hex>` branch derived from the card id (the directory name keeps the placeholder) with shared `CARGO_TARGET_DIR`. On the plan turn the agent emits one `BRANCH: <kebab-slug>` line; the bridge renames the branch before publish (never once pushed or linked to a PR) without moving paths. Workspace mode is strictly board-bound; legacy labels (`plan-first`, `orchestrator`, `worktree`, `scratch`, `in-place`, `just-do-it`, `direct`) and legacy `model:*`/`repo:*` labels are retired (purged from every board and ignored for routing; `repo:*` labels never select a workspace), so old cards follow their board mode. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. Multi-repo workdirs plan with no worktrees and provision only plan-selected repos. Clean up after PR merge with `git -C ~/workspace/belphegor/repos/<repo> worktree remove <path>`.
 - **Plan-first workflow:** Every card runs **plan-first + orchestrated** automatically (no labels attached); the **bridge** enforces both before each run and the agent never chooses plan vs implement. The agent explores the codebase and writes the spec/Q&A without touching production code; only an explicit approval command (`do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`) unlocks implementation. Approval is recorded in the run journal and does **not** change the mode. Bare `ok` / `yes` / `approved` are Q&A answers, not approval, and the gate reads only the latest genuine user comment. Legacy per-card mode labels are retired and no longer affect routing or orchestration. The orchestrator never edits code itself and reports the task blocked (`NEEDS_INPUT`) if subagents fail.
 - **Live Checklists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands, and `Agent`/`Task`/`TodoWrite` calls automatically stream live into a native `Subagents & Tasks` checklist on the card and check off when finished; on `opencode`/`claude`, subagent items appear as `[subagent] <role> · <description>` (role = agent type, e.g. `general` / `explore` / `reviewer`).
 - **Two-Way Card Attachments:** Card attachments are copied into `<task-dir>/.kanban-attachments/` (git-excluded) before each run so agents can inspect images/PDFs/files; agents can emit `ATTACH: <path>` to upload generated images/files directly onto the card.
