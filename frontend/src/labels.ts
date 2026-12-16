@@ -75,6 +75,18 @@ export function pickableLabels(labels: readonly CardLabel[]): CardLabel[] {
   return labels.filter(isPickableLabel);
 }
 
+/**
+ * Card labels that are not already represented in the editable label picker
+ * (matched by normalized title), preserving card order.
+ */
+export function unrepresentedLabels(
+  cardLabels: readonly CardLabel[],
+  editableLabels: readonly CardLabel[],
+): CardLabel[] {
+  const titles = new Set(editableLabels.map((item) => item.title.trim().toLowerCase()));
+  return cardLabels.filter((item) => !titles.has(item.title.trim().toLowerCase()));
+}
+
 /** Shape POST /api/kanban/cards accepts for the `labels` field. */
 export interface SelectedLabelPayload {
   title: string;
