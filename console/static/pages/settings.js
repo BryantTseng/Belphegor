@@ -42,7 +42,7 @@ const STATIC_CATALOGS = {
 
 function getFieldProvider(field) {
   if (field === "BELPHEGOR_CLAUDE_MODEL") return "claude";
-  if (field === "BELPHEGOR_OPENCODE_MODEL" || field === "BELPHEGOR_WORKER_MODEL") return "opencode";
+  if (field === "BELPHEGOR_OPENCODE_MODEL") return "opencode";
   return document.getElementById("BELPHEGOR_AGENT_PROVIDER").value || "opencode";
 }
 
@@ -396,6 +396,7 @@ function updateProviderVisibility() {
 function onProviderChange() {
   formDirty = true;
   updateProviderVisibility();
+  renderModelField("BELPHEGOR_WORKER_MODEL", readModelFieldValues("BELPHEGOR_WORKER_MODEL"));
   renderModelField("BELPHEGOR_ORCHESTRATOR_MODEL", readModelFieldValues("BELPHEGOR_ORCHESTRATOR_MODEL"));
   renderModelField("BELPHEGOR_REVIEWER_MODEL", readModelFieldValues("BELPHEGOR_REVIEWER_MODEL"));
   renderModelField("BELPHEGOR_AUDITOR_MODEL", readModelFieldValues("BELPHEGOR_AUDITOR_MODEL"));

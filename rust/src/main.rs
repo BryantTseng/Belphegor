@@ -24,8 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // One read of env + config.toml at startup: the settings routes keep this
     // snapshot (POST /api/settings refreshes it after a write).
-    let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
-    config::merge_secret_env(&mut env, &cfg.config_file);
+    let env = config::load_config_env(&std::env::vars().collect());
     let settings = Settings::load(&env);
 
     // Shared live-run bookkeeping: the runner owns the same map `/api/status`

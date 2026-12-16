@@ -474,6 +474,35 @@ fn home_dir() -> PathBuf {
         .unwrap_or_default()
 }
 
+/// Startup runtime env (`config.load_config_env`): when `config.toml` exists,
+/// flattened TOML values (settings, secrets, `[extra]`) override process env;
+/// otherwise the legacy env file fills first and process env overlays it.
+/// `BELPHEGOR_CONFIG_FILE` / `BELPHEGOR_ENV_FILE` always carry resolved paths.
+pub fn load_config_env(process_env: &HashMap<String, String>) -> HashMap<String, String> {
+    let config_file = crate::settings::config_path(process_env);
+    let env_file = crate::settings::env_path(process_env);
+    let mut env = if config_file.is_file() {
+        let mut env = process_env.clone();
+        env.extend(crate::settings::read_config_values(&config_file));
+        env
+    } else {
+        let mut env: HashMap<String, String> = crate::settings_write::load_env_file(&env_file)
+            .into_iter()
+            .collect();
+        env.extend(process_env.clone());
+        env
+    };
+    env.insert(
+        "BELPHEGOR_CONFIG_FILE".to_string(),
+        config_file.to_string_lossy().into_owned(),
+    );
+    env.insert(
+        "BELPHEGOR_ENV_FILE".to_string(),
+        env_file.to_string_lossy().into_owned(),
+    );
+    env
+}
+
 /// Merge `[secrets]` (and secret `[extra]` keys) from `config_file` into the
 /// runtime env map. A non-empty process env value wins; config fills missing
 /// or empty keys; empty values are never inserted.
@@ -914,5 +943,87 @@ mod tests {
         let mut env = HashMap::new();
         merge_secret_env(&mut env, &empty);
         assert!(env.is_empty());
+    }
+
+    #[test]
+    fn load_config_env_precedence_and_derived_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let config_file = dir.path().join("config.toml");
+        let env_file = home.join("legacy.env");
+        std::fs::write(
+            &config_file,
+            "[models]\norchestrator = \"toml-model\"\nworker = \"toml-worker\"\n\n[extra]\nCUSTOM_KEY = \"from-toml\"\n",
+        )
+        .unwrap();
+        let process_env = HashMap::from([
+            ("HOME".to_string(), home.display().to_string()),
+            (
+                "BELPHEGOR_CONFIG_FILE".to_string(),
+                format!(" {}", config_file.display()),
+            ),
+            (
+                "BELPHEGOR_ENV_FILE".to_string(),
+                env_file.display().to_string(),
+            ),
+            (
+                "BELPHEGOR_ORCHESTRATOR_MODEL".to_string(),
+                "env-model".to_string(),
+            ),
+            ("CUSTOM_KEY".to_string(), "from-env".to_string()),
+            ("ENV_ONLY_KEY".to_string(), "kept".to_string()),
+        ]);
+        let env = load_config_env(&process_env);
+        assert_eq!(
+            env.get("BELPHEGOR_ORCHESTRATOR_MODEL").map(String::as_str),
+            Some("toml-model")
+        );
+        assert_eq!(
+            env.get("BELPHEGOR_WORKER_MODEL").map(String::as_str),
+            Some("toml-worker")
+        );
+        assert_eq!(env.get("CUSTOM_KEY").map(String::as_str), Some("from-toml"));
+        assert_eq!(env.get("ENV_ONLY_KEY").map(String::as_str), Some("kept"));
+        assert_eq!(
+            env.get("BELPHEGOR_CONFIG_FILE").map(String::as_str),
+            Some(config_file.display().to_string().as_str())
+        );
+        assert_eq!(
+            env.get("BELPHEGOR_ENV_FILE").map(String::as_str),
+            Some(env_file.display().to_string().as_str())
+        );
+
+        // Absent config.toml: legacy env file fills first, process env overlays.
+        std::fs::remove_file(&config_file).unwrap();
+        std::fs::write(
+            &env_file,
+            "BELPHEGOR_ORCHESTRATOR_MODEL=legacy-model\nLEGACY_ONLY=legacy\nOVERLAY=legacy\n",
+        )
+        .unwrap();
+        let process_env = HashMap::from([
+            ("HOME".to_string(), home.display().to_string()),
+            (
+                "BELPHEGOR_CONFIG_FILE".to_string(),
+                config_file.display().to_string(),
+            ),
+            ("BELPHEGOR_ENV_FILE".to_string(), "~/legacy.env".to_string()),
+            ("OVERLAY".to_string(), "process".to_string()),
+        ]);
+        let env = load_config_env(&process_env);
+        assert_eq!(
+            env.get("BELPHEGOR_ORCHESTRATOR_MODEL").map(String::as_str),
+            Some("legacy-model")
+        );
+        assert_eq!(env.get("LEGACY_ONLY").map(String::as_str), Some("legacy"));
+        assert_eq!(env.get("OVERLAY").map(String::as_str), Some("process"));
+        assert_eq!(
+            env.get("BELPHEGOR_CONFIG_FILE").map(String::as_str),
+            Some(config_file.display().to_string().as_str())
+        );
+        assert_eq!(
+            env.get("BELPHEGOR_ENV_FILE").map(String::as_str),
+            Some(home.join("legacy.env").to_string_lossy().as_ref())
+        );
     }
 }
