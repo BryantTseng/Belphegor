@@ -46,6 +46,11 @@ VERIFICATION_DIR = STATE_ROOT / "verification"
 
 RUN_TIMEOUT = int(ENV.get("BELPHEGOR_RUN_TIMEOUT", "3600"))
 MAX_CONCURRENT = int(ENV.get("BELPHEGOR_MAX_CONCURRENT", "2"))
+try:
+    _context_rotate = int(ENV.get("BELPHEGOR_CONTEXT_ROTATE_TOKENS", "150000"))
+except (TypeError, ValueError):
+    _context_rotate = 150000
+CONTEXT_ROTATE_TOKENS = _context_rotate if _context_rotate >= 0 else 150000
 
 TRIGGER_LABEL = ENV.get("BELPHEGOR_TRIGGER_LABEL", "ai")
 # Execution mode and orchestration are implicit for every card (no label is

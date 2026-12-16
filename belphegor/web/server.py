@@ -1118,6 +1118,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/kanban/comments",
             "/api/kanban/interrupt",
             "/api/kanban/stop",
+            "/api/kanban/reset-session",
         ):
             if self._cross_origin_write():
                 return self._send_json(403, {"error": "cross-origin writes are not allowed"})
@@ -1172,6 +1173,18 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("card_id is required")
                     try:
                         result = kanban.delete_card(card_id)
+                    except kanban.CardBusy as exc:
+                        return self._send_json(409, {"error": str(exc)})
+                    except KeyError:
+                        return self._send_json(
+                            404, {"error": f"card {card_id} not found"}
+                        )
+                elif path == "/api/kanban/reset-session":
+                    card_id = str(data.get("card_id") or "").strip()
+                    if not card_id:
+                        raise ValueError("card_id is required")
+                    try:
+                        result = kanban.reset_session(card_id)
                     except kanban.CardBusy as exc:
                         return self._send_json(409, {"error": str(exc)})
                     except KeyError:

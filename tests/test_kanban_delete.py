@@ -320,6 +320,13 @@ class TestKanbanDeleteService(unittest.TestCase):
             sibling_journal = state / "runs" / "c2"
             sibling_journal.mkdir(parents=True)
 
+            handoffs = state / "handoffs"
+            handoffs.mkdir()
+            handoff = handoffs / f"{cid}.json"
+            sibling_handoff = handoffs / "c2.json"
+            for path in (handoff, sibling_handoff):
+                path.write_text("{}", encoding="utf-8")
+
             owned_dirs = [
                 tasks / f"task-{cid}-slug",
                 tasks / f"repo-task-{cid}-wt",
@@ -359,6 +366,8 @@ class TestKanbanDeleteService(unittest.TestCase):
             self.assertTrue(lookalike_receipt.exists())
             self.assertFalse((state / "runs" / cid).exists())
             self.assertTrue(sibling_journal.is_dir())
+            self.assertFalse(handoff.exists())
+            self.assertTrue(sibling_handoff.exists())
             for directory in owned_dirs:
                 self.assertFalse(directory.exists(), directory.name)
             for directory in kept_dirs:

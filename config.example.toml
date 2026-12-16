@@ -20,6 +20,8 @@ agent_provider = "opencode"
 max_concurrent = 2
 # Per-run wall-clock timeout (30-86400 seconds).
 run_timeout = 3600
+# Rotate the agent session at this context-token threshold (0 disables).
+context_rotate_tokens = 150000
 # Park cards in Need Action when a run's workspace cannot be inferred.
 require_intake = true
 # 'auto' uses notify-send when available; 'off' disables desktop popups.

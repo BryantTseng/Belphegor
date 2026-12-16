@@ -299,6 +299,12 @@ class BoardProvider(ABC):
     ) -> None:
         """Persist the session/conversation ID on the card."""
 
+    def clear_session_label(
+        self, task_id: str, provider: str | None = None
+    ) -> None:
+        """Clear the persisted session footer from the card (optionally only for `provider`)."""
+        raise NotImplementedError(f"{self.name} does not support clearing session labels")
+
     @abstractmethod
     def remove_labels(self, task: Task, predicate: Callable[[str], bool]) -> None:
         """Remove all labels on `task` whose title matches `predicate`."""
@@ -465,6 +471,12 @@ class AgentProvider(ABC):
     ) -> UsageSummary:
         """Return token counts and reported/estimated USD cost across parent + subagents."""
         return UsageSummary()
+
+    def last_context_tokens(
+        self, session_id: str, log_dir: Path | None = None, task_id: str | None = None
+    ) -> int | None:
+        """Return context tokens used by the session's last request, or None if unavailable."""
+        return None
 
     def force_cleanup(self) -> None:
         """Optional cleanup of leftover agent processes/containers on startup or forced stop."""

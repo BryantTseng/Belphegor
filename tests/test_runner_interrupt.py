@@ -25,7 +25,7 @@ os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
 
 from providers import AgentResult, Comment, Label, Task  # noqa: E402
 
-from belphegor import prompt_build, routing, runner, runtime  # noqa: E402
+from belphegor import prompt_build, routing, runner, runtime, session_rotation  # noqa: E402
 from belphegor.agent_output import StatusQuality  # noqa: E402
 
 STEER_REPLY = "⏹ Interrupted by user. Continuing with your message."
@@ -136,6 +136,8 @@ class FakeBoard:
         self.bot_comments = list(bot_comments)
         self.bot_comment_ids = {c.id for c in self.bot_comments}
         self.labels: list[str] = []
+        self.session_attachments: list[tuple[str, str, str]] = []
+        self.cleared_sessions: list[tuple[str, str | None]] = []
 
     def get_comments(self, task_id: str) -> list[Comment]:
         return list(self.bot_comments)
@@ -161,8 +163,13 @@ class FakeBoard:
     def add_label(self, task_id: str, title: str, color: str = "") -> None:
         self.labels.append(title)
 
-    def attach_session_label(self, *args, **kwargs) -> None:
-        return None
+    def attach_session_label(
+        self, task_id, session_id, prefix, color, provider="opencode"
+    ) -> None:
+        self.session_attachments.append((task_id, session_id, provider))
+
+    def clear_session_label(self, task_id, provider=None) -> None:
+        self.cleared_sessions.append((task_id, provider))
 
     def edit_comment(self, *args, **kwargs) -> None:
         return None
@@ -187,15 +194,22 @@ class FakeAgent:
         is_error: bool = False,
         raises: Exception | None = None,
         on_run=None,
+        context_tokens: int | None = None,
     ):
         self.text = text
         self.is_error = is_error
         self.raises = raises
         self.on_run = on_run
+        self.context_tokens = context_tokens
+        self.context_queries: list[tuple[str, object, object]] = []
         self.prompts: list[str] = []
 
     def agent_workdir(self, cwd: Path) -> Path:
         return cwd
+
+    def last_context_tokens(self, session_id, log_dir=None, task_id=None) -> int | None:
+        self.context_queries.append((session_id, log_dir, task_id))
+        return self.context_tokens
 
     def run_task(self, **kwargs) -> AgentResult:
         self.prompts.append(kwargs.get("prompt", ""))
@@ -224,6 +238,12 @@ class RunTaskHarness:
         cancel_before: str = "",
         cancel_after_routing: str = "",
         consume_steer: list[dict] | None = None,
+        new_session: bool = False,
+        session_id: str | None = "sess-1",
+        resume: bool | None = None,
+        context_tokens: int | None = None,
+        rotate_tokens: int = 0,
+        state_root: Path | None = None,
     ) -> None:
         self.text = text
         self.is_error = is_error
@@ -231,13 +251,22 @@ class RunTaskHarness:
         self.cancel_reason = cancel_reason
         self.cancel_before = cancel_before
         self.consume_steer = consume_steer
+        self.new_session = new_session
+        self.session_id = session_id
+        self.resume = (not new_session) if resume is None else resume
+        self.rotate_tokens = rotate_tokens
+        self.state_root = state_root
         self.board = FakeBoard()
         # A cancel "landing mid-run" only becomes visible once the provider has
         # been entered; `cancel_before` models one that is already pending when
         # the turn starts.
         self.cancel_state: dict[str, str] = {"reason": cancel_before} if cancel_before else {}
         self.agent = FakeAgent(
-            text, is_error=is_error, raises=raises, on_run=self._cancel_mid_run
+            text,
+            is_error=is_error,
+            raises=raises,
+            on_run=self._cancel_mid_run,
+            context_tokens=context_tokens,
         )
         self.cancel_after_routing = cancel_after_routing
         self.move = mock.Mock(return_value=True)
@@ -275,6 +304,22 @@ class RunTaskHarness:
             workspace_dir.mkdir()
             stack.enter_context(mock.patch.object(runtime, "BOARD", self.board))
             stack.enter_context(mock.patch.object(runtime, "AGENT", self.agent))
+            stack.enter_context(
+                mock.patch.object(
+                    runtime,
+                    "STATE_ROOT",
+                    self.state_root or (Path(tmp) / "state"),
+                    create=True,
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    runtime,
+                    "CONTEXT_ROTATE_TOKENS",
+                    self.rotate_tokens,
+                    create=True,
+                )
+            )
             stack.enter_context(
                 mock.patch.object(runtime, "RUN_SLOTS", SimpleNamespace(release=mock.Mock()))
             )
@@ -332,10 +377,10 @@ class RunTaskHarness:
             runner.run_task(
                 task,
                 "t1",
-                "sess-1",
-                False,
+                self.session_id,
+                self.new_session,
                 "test prompt",
-                True,
+                self.resume,
                 [],
                 Comment(id="c1", body_text=""),
                 run_kind="follow-up",
@@ -472,6 +517,117 @@ class RunTaskInterruptTests(unittest.TestCase):
         # for the next turn instead of being dropped.
         result.take_steer.assert_not_called()
         self.assertIn("Bridge error", result.published)
+
+
+class SessionRotationTests(unittest.TestCase):
+    """Automatic rotation after a completed turn exceeds the context budget."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _load(self, task_id: str = "t1"):
+        with mock.patch.object(runtime, "STATE_ROOT", self.root, create=True):
+            return session_rotation.load_handoff(task_id)
+
+    def _record(self, **kwargs) -> None:
+        with mock.patch.object(runtime, "STATE_ROOT", self.root, create=True):
+            session_rotation.record_handoff("t1", **kwargs)
+
+    def test_over_threshold_records_handoff_and_clears_session_label(self):
+        result = RunTaskHarness(
+            rotate_tokens=100,
+            context_tokens=150,
+            state_root=self.root,
+        ).run()
+
+        handoff = self._load()
+        self.assertIsInstance(handoff, dict)
+        self.assertEqual(handoff["old_session_id"], "sess-1")
+        self.assertEqual(handoff["context_tokens"], 150)
+        self.assertEqual(handoff["provider"], "test-agent")
+        self.assertEqual(result.board.cleared_sessions, [("t1", "test-agent")])
+        self.assertIn(
+            (
+                "session.rotated",
+                {
+                    "old_session_id": "sess-1",
+                    "context_tokens": 150,
+                    "provider": "test-agent",
+                },
+            ),
+            result.journal_events,
+        )
+        self.assertEqual(result.finished_status, "DONE")
+
+    def test_zero_rotation_threshold_disables_rotation(self):
+        result = RunTaskHarness(
+            rotate_tokens=0,
+            context_tokens=999999,
+            state_root=self.root,
+        ).run()
+
+        self.assertIsNone(self._load())
+        self.assertEqual(result.board.cleared_sessions, [])
+        self.assertEqual(result.agent.context_queries, [])
+        self.assertFalse(any(t == "session.rotated" for t, _ in result.journal_events))
+
+    def test_below_threshold_does_not_rotate(self):
+        result = RunTaskHarness(
+            rotate_tokens=100,
+            context_tokens=50,
+            state_root=self.root,
+        ).run()
+
+        self.assertIsNone(self._load())
+        self.assertEqual(result.board.cleared_sessions, [])
+        self.assertEqual(len(result.agent.context_queries), 1)
+        self.assertFalse(any(t == "session.rotated" for t, _ in result.journal_events))
+
+    def test_unavailable_context_size_does_not_rotate(self):
+        result = RunTaskHarness(
+            rotate_tokens=100,
+            context_tokens=None,
+            state_root=self.root,
+        ).run()
+
+        self.assertIsNone(self._load())
+        self.assertEqual(result.board.cleared_sessions, [])
+        self.assertFalse(any(t == "session.rotated" for t, _ in result.journal_events))
+
+    def test_handoff_is_cleared_after_new_session_is_attached(self):
+        self._record(
+            provider="test-agent", old_session_id="old-sess", context_tokens=200
+        )
+        result = RunTaskHarness(
+            new_session=True, session_id=None, state_root=self.root
+        ).run()
+
+        self.assertIsNone(self._load())
+        self.assertEqual(
+            result.board.session_attachments, [("t1", "sess-1", "test-agent")]
+        )
+
+    def test_failed_new_session_start_preserves_the_handoff(self):
+        self._record(
+            provider="test-agent", old_session_id="old-sess", context_tokens=200
+        )
+        with self.assertLogs("bridge", level="ERROR"):
+            result = RunTaskHarness(
+                new_session=True,
+                session_id=None,
+                raises=RuntimeError("provider died"),
+                state_root=self.root,
+            ).run()
+
+        handoff = self._load()
+        self.assertIsInstance(handoff, dict)
+        self.assertEqual(handoff["old_session_id"], "old-sess")
+        self.assertEqual(result.board.session_attachments, [])
+        self.assertEqual(result.board.cleared_sessions, [])
 
 
 class FakeHandleBoard:

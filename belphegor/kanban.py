@@ -630,6 +630,13 @@ def _purge_card_artifacts(cid: str) -> None:
         log.warning("card %s: run journal cleanup failed", cid, exc_info=True)
 
     try:
+        from belphegor import session_rotation
+
+        session_rotation.clear_handoff(cid)
+    except Exception:  # noqa: BLE001
+        log.warning("card %s: session handoff cleanup failed", cid, exc_info=True)
+
+    try:
         from ui_backend import tasks as task_dirs
 
         root = Path(runtime.TASKS_ROOT)
@@ -689,6 +696,60 @@ def delete_card(card_id: str) -> dict[str, Any]:
     _purge_card_artifacts(cid)
     invalidate()
     return {"card_id": cid, "deleted": True}
+
+
+def reset_session(card_id: str) -> dict[str, Any]:
+    """Clear the card's stored session so the next turn starts fresh.
+
+    Refuses while a turn or audit is live or claimed (:class:`CardBusy`). A
+    queued entry and any pending steering are drained, but no run is enqueued
+    and the card keeps its column; the next user comment starts a new session.
+    """
+    cid = str(card_id or "").strip()
+    if not _ID_RE.fullmatch(cid):
+        raise ValueError("invalid card_id")
+
+    kind = liveness.active_kind(cid)
+    if kind == "audit":
+        raise CardBusy("an audit is running; wait for it to finish")
+    if kind is not None or jobs.has_claimed(cid) or runtime.has_procs(cid):
+        raise CardBusy("stop the running turn before resetting the session")
+
+    try:
+        detail = _require("card_detail")(cid)
+    except ValueError as exc:
+        if "not found" in str(exc).lower():
+            raise KeyError(f"card {cid} not found") from None
+        raise
+    if not isinstance(detail, dict) or not isinstance(detail.get("card"), dict):
+        raise KeyError(f"card {cid} not found")
+    card_row = detail["card"]
+    session_id = detail.get("session_id") or card_row.get("session_id")
+    if not session_id:
+        return {"ok": True, "card_id": cid}
+
+    jobs.cancel_queued(cid)
+    if (
+        liveness.active_kind(cid) is not None
+        or jobs.has_claimed(cid)
+        or runtime.has_procs(cid)
+    ):
+        raise CardBusy("stop the running turn before resetting the session")
+    runtime.take_steer(cid)
+    runtime.clear_cancel(cid)
+
+    provider = getattr(runtime.AGENT, "name", None)
+    from belphegor import session_rotation
+
+    session_rotation.record_handoff(
+        cid,
+        provider=provider,
+        old_session_id=str(session_id),
+        context_tokens=None,
+    )
+    _require("clear_session_label")(cid, provider=provider)
+    invalidate()
+    return {"ok": True, "card_id": cid}
 
 
 # Labels the bridge owns (run metadata and audit state). They must never be
@@ -1268,5 +1329,6 @@ __all__ = [
     "move_card",
     "move_to",
     "request_audit",
+    "reset_session",
     "upload_attachment",
 ]

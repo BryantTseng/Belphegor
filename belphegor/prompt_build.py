@@ -13,7 +13,7 @@ import prompts
 from providers import Task
 from tools import load_access_tools
 
-from belphegor import run_events, runtime, task_model, workspace
+from belphegor import pr_links, run_events, runtime, session_rotation, task_model, workspace
 from belphegor.agent_output import ATTACHMENTS_DIR_NAME
 
 
@@ -58,6 +58,97 @@ def steer_block(steer: list[str] | None) -> str:
     return "\n".join([STEER_HEADER, *lines, STEER_FOOTER])
 
 
+def handoff_block(task: Task) -> str:
+    """Concise new-session handoff after a context-budget rotation (or ``""``)."""
+    try:
+        handoff = session_rotation.load_handoff(task.id)
+    except Exception:  # noqa: BLE001 - handoff must never break prompt assembly
+        return ""
+    if not isinstance(handoff, dict) or not handoff:
+        return ""
+    old_sid = str(handoff.get("old_session_id") or "").strip()
+    provider = str(
+        handoff.get("provider")
+        or getattr(runtime.AGENT, "name", None)
+        or getattr(runtime, "AGENT_NAME", "")
+        or ""
+    ).strip()
+    tokens = handoff.get("context_tokens")
+    tokens_text = str(tokens) if tokens is not None else "unknown"
+
+    lines: list[str] = []
+    repo_labels = [
+        title[len(runtime.REPO_LABEL_PREFIX):]
+        for title in task.label_titles
+        if title.startswith(runtime.REPO_LABEL_PREFIX)
+    ]
+    if repo_labels:
+        lines.append("- Repository: " + ", ".join(repo_labels))
+    try:
+        runs = run_events.list_runs(task.id)[:2]
+    except Exception:  # noqa: BLE001 - state facts are best effort
+        runs = []
+    for index, run in enumerate(runs):
+        if not isinstance(run, dict):
+            continue
+        status = str(run.get("status") or "unknown").strip()
+        kind = str(run.get("kind") or "").strip()
+        summary = run_events.clean_run_label(
+            run.get("summary") or run.get("label") or "", 120
+        )
+        footer = str(run.get("git_footer") or "").strip()[:200]
+        bits = [f"- {'Last' if index == 0 else 'Earlier'} run: status `{status}`"]
+        if kind:
+            bits.append(f"kind `{kind}`")
+        if summary:
+            bits.append(summary)
+        if footer:
+            bits.append(footer)
+        lines.append(" · ".join(bits))
+    try:
+        prs = pr_links.load_pr_links(task.id)
+    except Exception:  # noqa: BLE001 - state facts are best effort
+        prs = []
+    pr_texts: list[str] = []
+    for link in (prs or [])[:3]:
+        if not isinstance(link, dict):
+            continue
+        url = str(link.get("url") or "").strip()
+        if not url:
+            continue
+        state = str(link.get("state") or "").strip()
+        pr_texts.append(url + (f" ({state})" if state else ""))
+    if pr_texts:
+        lines.append("- Pull requests: " + "; ".join(pr_texts))
+
+    state_text = "\n".join(lines)
+    if state_text:
+        state_text += "\n"
+    try:
+        transcript = (
+            str(Path(runtime.LOGS_DIR) / f"{old_sid}.jsonl") if old_sid else "(unknown)"
+        )
+    except Exception:  # noqa: BLE001 - pointer is optional
+        transcript = "(unknown)"
+    try:
+        block = prompts.render(
+            "task.handoff",
+            {
+                "old_session_id": old_sid or "(unknown)",
+                "provider": provider or "unknown",
+                "context_tokens": tokens_text,
+                "state_lines": state_text,
+                "transcript_path": transcript,
+            },
+            env=runtime.ENV,
+        ).strip()
+    except Exception:  # noqa: BLE001 - handoff must never break prompt assembly
+        return ""
+    if len(block) > 2000:
+        block = block[:1997].rstrip() + "..."
+    return block
+
+
 def build_task_prompt(
     task: Task,
     pending: list[str],
@@ -81,9 +172,10 @@ def build_task_prompt(
         # interrupted turn goes first so it outranks whatever came before.
         parts = [part for part in (steering, comments) if part]
         return "\n\n".join(parts)
+    handoff = handoff_block(task)
     # New-session safety net: a steer can (rarely) arrive before any session
     # exists, so it must still reach the agent ahead of the pending comments.
-    parts = [part for part in (header, steering, comments) if part]
+    parts = [part for part in (header, handoff, steering, comments) if part]
     return "\n\n".join(parts)
 
 

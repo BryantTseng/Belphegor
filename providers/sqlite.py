@@ -1321,6 +1321,46 @@ class BuiltinBoard(BoardProvider):
                 (new_desc, _now(), tid),
             )
 
+    def clear_session_label(
+        self, task_id: str, provider: str | None = None
+    ) -> None:
+        """Remove the session footer from the card description (all providers when None)."""
+        tid = str(task_id or "").strip()
+        if not tid:
+            return None
+        marker: str | None = None
+        if provider is not None:
+            raw_marker = str(provider or "").strip()
+            marker = (
+                raw_marker
+                if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", raw_marker)
+                else "kanban"
+            )
+        tag_re = re.compile(
+            r"(?:\n{2,})?<!--\s*([A-Za-z][A-Za-z0-9_-]{0,31})-session:[A-Za-z0-9._-]+\s*-->"
+        )
+        with self._write() as conn:
+            row = conn.execute(
+                "SELECT description FROM cards WHERE id = ?", (tid,)
+            ).fetchone()
+            if row is None:
+                return None
+            raw = row["description"] or ""
+
+            def _drop(match: re.Match[str]) -> str:
+                if marker is not None and match.group(1) != marker:
+                    return match.group(0)
+                return ""
+
+            new_desc = tag_re.sub(_drop, raw).strip("\n")
+            if new_desc == raw:
+                return None
+            conn.execute(
+                "UPDATE cards SET description = ?, updated_at = ? WHERE id = ?",
+                (new_desc, _now(), tid),
+            )
+        return None
+
     def remove_labels(
         self, task: Task, predicate: Callable[[str], bool]
     ) -> None:

@@ -1045,3 +1045,67 @@ class ClaudeAgent(AgentProvider):
             estimated_cost_usd=est_total,
             cost_note="(estimated via OpenRouter pricing)" if est_total is not None else "",
         )
+
+    @staticmethod
+    def _line_context_tokens(raw: bytes) -> int | None:
+        try:
+            ev = json.loads(raw.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(ev, dict) or ev.get("type") != "assistant":
+            return None
+        if ev.get("parent_tool_use_id"):
+            return None
+        msg = ev.get("message")
+        if not isinstance(msg, dict):
+            return None
+        usage = msg.get("usage")
+        if not isinstance(usage, dict):
+            return None
+
+        def _tok(value) -> int:
+            try:
+                return int(value or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        return (
+            _tok(usage.get("input_tokens"))
+            + _tok(usage.get("cache_read_input_tokens"))
+            + _tok(usage.get("cache_creation_input_tokens"))
+        )
+
+    def last_context_tokens(
+        self, session_id: str, log_dir: Path | None = None, task_id: str | None = None
+    ) -> int | None:
+        primary = log_dir / f"{session_id}.jsonl" if log_dir is not None else None
+        files = (
+            [primary]
+            if primary is not None and primary.is_file()
+            else self._transcript_files(session_id, log_dir or Path("."), task_id=task_id)
+        )
+        for path in files:
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if size <= 0:
+                continue
+            try:
+                with path.open("rb") as fh:
+                    pos = size
+                    partial = b""
+                    while pos > 0:
+                        step = min(256 * 1024, pos)
+                        pos -= step
+                        fh.seek(pos)
+                        block = fh.read(step) + partial
+                        lines = block.split(b"\n")
+                        partial = lines.pop(0) if pos > 0 else b""
+                        for raw in reversed(lines):
+                            tokens = self._line_context_tokens(raw)
+                            if tokens is not None:
+                                return tokens
+            except OSError:
+                continue
+        return None

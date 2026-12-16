@@ -42,6 +42,7 @@ from belphegor import (
     routing,
     run_events,
     runtime,
+    session_rotation,
     task_model,
     verification,
     workspace,
@@ -356,6 +357,74 @@ def _interrupt_reply(reason: str) -> str:
     return "⏹ Interrupted by user." + (
         " Continuing with your message." if reason == "steer" else ""
     )
+
+
+def _maybe_rotate_session(task_id: str, sid: str, journal_run_id: str | None) -> None:
+    """Record a handoff and clear the card session once context exceeds budget.
+
+    Runs only after a turn returns with a session id; never mid-turn. A failed
+    provider attempt without a session id leaves any pending handoff intact.
+    """
+    if not sid:
+        return
+    try:
+        threshold = int(getattr(runtime, "CONTEXT_ROTATE_TOKENS", 0) or 0)
+    except (TypeError, ValueError):
+        threshold = 0
+    if threshold <= 0:
+        return
+    try:
+        getter = getattr(runtime.AGENT, "last_context_tokens", None)
+        if not callable(getter):
+            return
+        ctx = getter(sid, runtime.LOGS_DIR, task_id=task_id)
+        if ctx is None:
+            return
+        ctx = int(ctx)
+    except Exception:  # noqa: BLE001 - rotation must never break a run
+        log.warning(
+            "task %s: reading session context tokens failed", task_id, exc_info=True
+        )
+        return
+    if ctx < threshold:
+        return
+    provider = getattr(runtime.AGENT, "name", None) or getattr(runtime, "AGENT_NAME", None)
+    try:
+        session_rotation.record_handoff(
+            task_id,
+            provider=provider,
+            old_session_id=sid,
+            context_tokens=ctx,
+        )
+    except Exception:  # noqa: BLE001 - rotation must never break a run
+        log.warning("task %s: recording session handoff failed", task_id, exc_info=True)
+    try:
+        clear = getattr(runtime.BOARD, "clear_session_label", None)
+        if callable(clear):
+            clear(task_id, provider=provider)
+        else:
+            log.warning(
+                "task %s: board cannot clear the session label for %s", task_id, sid
+            )
+    except Exception:  # noqa: BLE001 - board hiccups must never break a run
+        log.warning(
+            "task %s: clearing the session label failed", task_id, exc_info=True
+        )
+    if journal_run_id:
+        try:
+            run_events.append(
+                journal_run_id,
+                "session.rotated",
+                old_session_id=sid,
+                context_tokens=ctx,
+                provider=provider,
+            )
+        except Exception:  # noqa: BLE001 - telemetry must never break a run
+            log.warning(
+                "task %s: appending the rotation to the run journal failed",
+                task_id,
+                exc_info=True,
+            )
 
 
 def _session_of(task: Task) -> str | None:
@@ -781,6 +850,9 @@ def _run_turn(
                 attached_session_id = cid
                 log.info("task %s: attached session label %s (%s)", task_id, cid, runtime.AGENT.name)
                 _journal_start(cid)
+                # The new session accepted the handoff prompt: consume it so a
+                # later resumed turn never re-injects the block.
+                session_rotation.clear_handoff(task_id)
 
         subtask_q: queue.Queue[tuple[str, str, bool] | None] = queue.Queue()
 
@@ -952,6 +1024,8 @@ def _run_turn(
                     used = []
             if used:
                 reply += skills_footer(used)
+            if sid:
+                _maybe_rotate_session(task_id, sid, journal_run_id)
             if plan_only and status != "DONE":
                 status = "NEEDS_INPUT"
             if result.is_error:

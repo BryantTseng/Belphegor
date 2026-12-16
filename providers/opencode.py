@@ -1127,3 +1127,44 @@ class OpenCodeAgent(AgentProvider):
             estimated_cost_usd=estimated,
             cost_note="reported by OpenCode" if has_reported_cost else "estimated via OpenRouter pricing",
         )
+
+    def last_context_tokens(
+        self, session_id: str, log_dir: Path | None = None, task_id: str | None = None
+    ) -> int | None:
+        if log_dir is None:
+            return None
+        path = log_dir / f"{session_id}.jsonl"
+        try:
+            if not path.is_file():
+                return None
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+
+        last: int | None = None
+        for raw in text.splitlines():
+            try:
+                ev = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict) or str(ev.get("type") or "").lower() != "step_finish":
+                continue
+            part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+            tokens = part.get("tokens") if isinstance(part.get("tokens"), dict) else ev.get("tokens")
+            if not isinstance(tokens, dict):
+                last = None
+                continue
+            cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
+
+            def _tok(value) -> int:
+                try:
+                    return int(value or 0)
+                except (TypeError, ValueError):
+                    return 0
+
+            last = (
+                _tok(tokens.get("input") or tokens.get("prompt"))
+                + _tok(cache.get("read") or tokens.get("cache_read"))
+                + _tok(cache.get("write") or tokens.get("cache_write"))
+            )
+        return last

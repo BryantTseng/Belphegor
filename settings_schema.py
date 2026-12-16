@@ -69,6 +69,11 @@ SETTINGS: tuple[Setting, ...] = (
         help="Per-run wall-clock timeout (30-86400 seconds).",
     ),
     Setting(
+        "BELPHEGOR_CONTEXT_ROTATE_TOKENS", "Context Rotation Threshold (tokens)", "runtime", "int",
+        default="150000", minimum=0, maximum=50000000,
+        help="Rotate the agent session when the last request's context reaches this many tokens (0 disables).",
+    ),
+    Setting(
         "BELPHEGOR_REQUIRE_INTAKE", "Require Intake Setup", "runtime", "bool",
         default="1",
         help="Park cards in Need Action when a run's workspace cannot be inferred.",

@@ -437,6 +437,25 @@ _UNITS: tuple[PromptUnit, ...] = (
         placeholders=("comments",),
     ),
     PromptUnit(
+        id="task.handoff",
+        group="task",
+        title="Session handoff",
+        description="Context-budget handoff block injected at the start of a new agent session after automatic rotation.",
+        default=(
+            "## Handoff from previous session\n"
+            "The previous session (`{{old_session_id}}`, provider `{{provider}}`) was rotated after "
+            "reaching the context budget at {{context_tokens}} tokens. This is a fresh session on the "
+            "same card and workspace.\n"
+            "{{state_lines}}"
+            "- Old transcript log (reference only; search it selectively, do not dump): `{{transcript_path}}`\n"
+            "- The card header and comments below contain the human conversation; saved reports are "
+            "available on the card.\n"
+            "- Re-check the workspace, branch, and PR state from disk/git before continuing; do not redo "
+            "finished work."
+        ),
+        placeholders=("old_session_id", "provider", "context_tokens", "state_lines", "transcript_path"),
+    ),
+    PromptUnit(
         id="task.attachments_intro",
         group="task",
         title="Inbound attachments intro",
