@@ -5,6 +5,7 @@ import {
   AUDITED_LABEL_RE,
   SYNTHETIC_LABEL_RE,
   isAuditLabel,
+  isImmutableLabel,
   isPickableLabel,
   isSelectableLabel,
   isSyntheticLabel,
@@ -181,6 +182,14 @@ test("pickableLabels keeps ordinary labels but drops audit status", () => {
   for (const title of ["audited", "audit:security"]) {
     assert.equal(isPickableLabel(label("x", title)), false, `${title} should not be pickable`);
   }
+});
+
+test("repo-prefixed labels are ordinary editable labels, not bridge-immutable", () => {
+  assert.equal(isImmutableLabel("repo:kb-agent"), false);
+  assert.equal(isImmutableLabel("audited"), true);
+  assert.equal(isImmutableLabel("model:gpt-5"), true);
+  assert.equal(isImmutableLabel("claude", "claude"), true);
+  assert.equal(isImmutableLabel("Repo:Other"), false);
 });
 
 test("audit labels stay selectable for filtering but are not pickable", () => {

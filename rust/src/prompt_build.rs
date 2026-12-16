@@ -116,13 +116,13 @@ pub(crate) fn handoff_block(config: &Config, task: &TaskRow) -> String {
     };
 
     let mut lines: Vec<String> = Vec::new();
-    let repo_labels: Vec<String> = task
-        .labels
-        .iter()
-        .filter_map(|title| title.strip_prefix("repo:").map(str::to_string))
-        .collect();
-    if !repo_labels.is_empty() {
-        lines.push(format!("- Repository: {}", repo_labels.join(", ")));
+    let repos: Vec<String> = crate::preview_support::resolve_workdir(config, task)
+        .ok()
+        .flatten()
+        .map(|(_, repos)| repos.into_iter().map(|(name, _)| name).collect())
+        .unwrap_or_default();
+    if !repos.is_empty() {
+        lines.push(format!("- Repository: {}", repos.join(", ")));
     }
     let journal = Journal::new(config.state_root.clone(), config.run_timeout as f64);
     for (index, run) in journal.list_runs(&task.id).iter().take(2).enumerate() {
@@ -720,6 +720,14 @@ mod tests {
                 .display()
                 .to_string(),
         );
+        env.insert(
+            "BELPHEGOR_REPOS_ROOT".to_string(),
+            root.join("repos").display().to_string(),
+        );
+        env.insert(
+            "BELPHEGOR_TASKS_ROOT".to_string(),
+            root.join("tasks").display().to_string(),
+        );
         Config::resolve(&env, &root.join("absent.toml"))
     }
 
@@ -782,7 +790,7 @@ mod tests {
         assert!(prompt.contains("search it selectively"));
         assert!(prompt.contains("Finished previous work"));
         assert!(prompt.contains("branch `feat-x`"));
-        assert!(prompt.contains("Repository: demo"));
+        assert!(!prompt.contains("Repository: demo"));
         assert!(prompt.contains("hello from user"));
         assert!(
             prompt.find("## Handoff from previous session").unwrap()
@@ -800,6 +808,38 @@ mod tests {
                 .unwrap()
                 .contains("## Handoff")
         );
+    }
+
+    #[test]
+    fn handoff_repository_comes_from_board_metadata_not_repo_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = handoff_test_config(dir.path());
+        std::fs::create_dir_all(config.repos_root.join("clerk/.git")).unwrap();
+        let task = TaskRow {
+            id: "t1".to_string(),
+            title: "Test card".to_string(),
+            description: String::new(),
+            board_name: "clerk".to_string(),
+            labels: vec!["repo:other".to_string()],
+        };
+        session_rotation::record_handoff(
+            &config.state_root,
+            "t1",
+            Some("opencode"),
+            Some("ses_old"),
+            Some(150000),
+        );
+        let block = handoff_block(&config, &task);
+        assert!(block.contains("- Repository: clerk"), "{block}");
+        assert!(!block.contains("other"), "{block}");
+
+        let scratch = TaskRow {
+            board_name: "General".to_string(),
+            labels: vec!["repo:clerk".to_string()],
+            ..task
+        };
+        let block = handoff_block(&config, &scratch);
+        assert!(!block.contains("- Repository:"), "{block}");
     }
 
     #[test]

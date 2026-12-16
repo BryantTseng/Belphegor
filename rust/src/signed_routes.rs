@@ -4,8 +4,8 @@
 //! `belphegor/web/server.py` (`do_GET`/`do_POST` and the JSON helpers) and
 //! `page_theme.py` for the standalone pages.
 
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::Path;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -22,8 +22,6 @@ use crate::page_theme::{BODY_FONT, FONT_FACE_CSS, THEME_COLOR_LIGHT, theme_css_a
 use crate::report_store::hmac_sha256_hex;
 
 const INTAKE_HEAD: &str = "⚙️ Configure this run";
-const REPO_LABEL_PREFIX: &str = "repo:";
-const SCRATCH_LABEL: &str = "scratch";
 const JSON_BODY_LIMIT: usize = 1024 * 1024;
 
 // ---------------------------------------------------------------------------
@@ -547,10 +545,6 @@ fn pr_link_url(body: &str) -> Option<&str> {
     Some(rest)
 }
 
-fn is_word_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
-}
-
 fn is_pr_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
@@ -958,52 +952,6 @@ fn handle_proceed_click(
 // `/setup`
 // ---------------------------------------------------------------------------
 
-fn file_name_string(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-fn read_dir_sorted(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut out = Vec::new();
-    let entries = std::fs::read_dir(path).map_err(|err| err.to_string())?;
-    for entry in entries {
-        let entry = entry.map_err(|err| err.to_string())?;
-        out.push(entry.path());
-    }
-    out.sort();
-    Ok(out)
-}
-
-fn insert_ordered(out: &mut Vec<(String, PathBuf)>, key: String, value: PathBuf) {
-    if let Some(existing) = out.iter_mut().find(|(name, _)| *name == key) {
-        existing.1 = value;
-    } else {
-        out.push((key, value));
-    }
-}
-
-/// `workspace.discover_repos`, preserving Python dict insertion order.
-fn discover_repos_ordered(config: &Config) -> Result<Vec<(String, PathBuf)>, String> {
-    let mut out: Vec<(String, PathBuf)> = Vec::new();
-    if config.repos_root.is_dir() {
-        for child in read_dir_sorted(&config.repos_root)? {
-            let name = file_name_string(&child);
-            if name.starts_with('.') {
-                continue;
-            }
-            if child.is_dir() && child.join(".git").exists() {
-                let resolved = std::fs::canonicalize(&child).unwrap_or(child);
-                insert_ordered(&mut out, name.to_lowercase(), resolved);
-            }
-        }
-    }
-    for (name, path) in &config.extra_repos {
-        insert_ordered(&mut out, name.clone(), path.clone());
-    }
-    Ok(out)
-}
-
 fn setup_task_row(task: &Task) -> crate::preview_support::TaskRow {
     crate::preview_support::TaskRow {
         id: task.id.clone(),
@@ -1018,148 +966,27 @@ fn setup_task_row(task: &Task) -> crate::preview_support::TaskRow {
     }
 }
 
-fn resolve_repo_name(
-    task: &Task,
-    repos: &[(String, PathBuf)],
-    config: &Config,
-) -> Result<Option<String>, String> {
-    let keys: HashMap<&str, &PathBuf> = repos
-        .iter()
-        .map(|(key, path)| (key.as_str(), path))
-        .collect();
-    let stripped: Vec<String> = task
-        .labels
-        .iter()
-        .map(|label| crate::db::py_strip(&label.title).to_string())
-        .collect();
-    let lower: Vec<String> = stripped.iter().map(|label| label.to_lowercase()).collect();
-    for (raw, low) in stripped.iter().zip(lower.iter()) {
-        if !low.starts_with(REPO_LABEL_PREFIX) {
-            continue;
-        }
-        let val = crate::db::py_strip(&raw[REPO_LABEL_PREFIX.len()..]);
-        let key = val.to_lowercase();
-        if keys.contains_key(key.as_str()) {
-            return Ok(Some(key));
-        }
-        let path = crate::config::python_resolve_path(val);
-        if path.is_dir() && path.join(".git").exists() {
-            return Ok(Some(file_name_string(&path).to_lowercase()));
-        }
-        let mut available: Vec<&str> = keys.keys().copied().collect();
-        available.sort();
-        let available_text = if available.is_empty() {
-            "none".to_string()
-        } else {
-            available.join(", ")
-        };
-        return Err(format!(
-            "Card requests `repo:{val}`, which was not found under {} or BELPHEGOR_REPOS (available: {}).",
-            config.repos_root.display(),
-            available_text
-        ));
+/// Concise workspace target derived from the card's board.
+fn board_target_summary(config: &Config, task: &Task) -> Result<String, String> {
+    let board_name = crate::db::py_strip(&task.board_name).to_string();
+    if board_name.is_empty() {
+        return Ok("board default target".to_string());
     }
-    let board_key = crate::db::py_strip(&task.board_name).to_lowercase();
-    if !board_key.is_empty() && keys.contains_key(board_key.as_str()) {
-        return Ok(Some(board_key));
-    }
-    Ok(None)
-}
-
-fn word_bounded_find(text: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return false;
-    }
-    let first = needle.chars().next().unwrap_or('\0');
-    let last = needle.chars().last().unwrap_or('\0');
-    let mut offset = 0usize;
-    while offset <= text.len() {
-        let Some(found) = text[offset..].find(needle) else {
-            return false;
-        };
-        let start = offset + found;
-        let end = start + needle.len();
-        let before_word = text[..start].chars().next_back().is_some_and(is_word_char);
-        let after_word = text[end..].chars().next().is_some_and(is_word_char);
-        if before_word != is_word_char(first) && after_word != is_word_char(last) {
-            return true;
+    let row = setup_task_row(task);
+    if crate::preview_support::workspace_mode_of(config, &row)?.as_deref() == Some("worktree")
+        && let Some((workdir, repos)) = crate::preview_support::resolve_workdir(config, &row)?
+    {
+        if repos.len() == 1 {
+            return Ok(format!("repo `{}`", repos[0].0));
         }
-        let Some(next_char) = text[start..].chars().next() else {
-            return false;
-        };
-        offset = start + next_char.len_utf8();
-    }
-    false
-}
-
-fn guess_repo_from_text(task: &Task, repos: &[(String, PathBuf)]) -> Option<String> {
-    let haystack = format!("{}\n{}", task.title, task.description).to_lowercase();
-    let mut names: Vec<&String> = repos.iter().map(|(name, _)| name).collect();
-    names.sort();
-    for name in names {
-        if word_bounded_find(&haystack, name) {
-            return Some(name.clone());
-        }
-    }
-    None
-}
-
-#[derive(Debug)]
-enum SelectionError {
-    Value(String),
-    Other(String),
-}
-
-fn apply_intake_selection(
-    board: &Board,
-    task: &Task,
-    config: &Config,
-    repo_choice: &str,
-    custom_path: &str,
-) -> Result<String, SelectionError> {
-    let repos = discover_repos_ordered(config).map_err(SelectionError::Other)?;
-    let keys: HashSet<&str> = repos.iter().map(|(key, _)| key.as_str()).collect();
-    board
-        .remove_labels(task, |title| {
-            crate::db::py_strip(title)
-                .to_lowercase()
-                .starts_with(REPO_LABEL_PREFIX)
-        })
-        .map_err(SelectionError::Other)?;
-
-    let custom_path = crate::db::py_strip(custom_path).to_string();
-    let repo_choice = crate::db::py_strip(repo_choice).to_lowercase();
-
-    if !custom_path.is_empty() {
-        let path = crate::config::python_resolve_path(&custom_path);
-        if !(path.is_dir() && path.join(".git").exists()) {
-            return Err(SelectionError::Value(format!(
-                "Custom path is not a git repository: {custom_path}"
-            )));
-        }
-        let matched = repos
+        let names = repos
             .iter()
-            .find(|(_, candidate)| *candidate == path)
-            .map(|(key, _)| key.clone());
-        let label_val = matched.unwrap_or_else(|| path.display().to_string());
-        board
-            .add_label(&task.id, &format!("repo:{label_val}"), "1e88e5")
-            .map_err(SelectionError::Other)?;
-        Ok(format!("custom repository `{label_val}`"))
-    } else if repo_choice.is_empty() || repo_choice == SCRATCH_LABEL {
-        Ok("board default target".to_string())
-    } else {
-        if !keys.contains(repo_choice.as_str()) {
-            return Err(SelectionError::Value(format!(
-                "Unknown repository: {}",
-                crate::db::py_repr_str(&repo_choice)
-            )));
-        }
-        board
-            .add_label(&task.id, &format!("repo:{repo_choice}"), "1e88e5")
-            .map_err(SelectionError::Other)?;
-        Ok(format!("repo `{repo_choice}`"))
+            .map(|(name, _)| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Ok(format!("workdir `{workdir}` ({names})"));
     }
+    Ok(format!("scratch workspace on board `{board_name}`"))
 }
 
 pub async fn setup_route(State(state): State<AppState>, req: Request) -> Response {
@@ -1192,7 +1019,7 @@ fn handle_setup_click(
     state: &AppState,
     method: &Method,
     query: &str,
-    post_body: &[u8],
+    _post_body: &[u8],
 ) -> Result<(u16, String), String> {
     let q = parse_qs_first(query);
     let task_id = q.get("t").cloned().unwrap_or_default();
@@ -1229,57 +1056,19 @@ fn handle_setup_click(
     }
 
     if method == Method::GET {
-        let repos = discover_repos_ordered(&state.config)?;
-        let cur_repo = resolve_repo_name(&task, &repos, &state.config)?;
-        let row = setup_task_row(&task);
-        let cur_ws = crate::preview_support::workspace_mode_of(&state.config, &row)?;
-        let default_repo = if cur_ws.as_deref() == Some(SCRATCH_LABEL) {
-            String::new()
-        } else if let Some(repo) = cur_repo {
-            repo
-        } else {
-            guess_repo_from_text(&task, &repos).unwrap_or_default()
-        };
-
-        let mut options = vec![format!(
-            "<option value=\"\"{}>None — board default target</option>",
-            if default_repo.is_empty() {
-                " selected"
-            } else {
-                ""
-            }
-        )];
-        let mut sorted_repos = repos.clone();
-        sorted_repos.sort_by(|a, b| a.0.cmp(&b.0));
-        for (name, path) in sorted_repos {
-            let selected = if name == default_repo {
-                " selected"
-            } else {
-                ""
-            };
-            options.push(format!(
-                "<option value=\"{}\"{}>{} ({})</option>",
-                html_escape(&name),
-                selected,
-                html_escape(&name),
-                html_escape(&path.display().to_string())
-            ));
-        }
+        let target = board_target_summary(&state.config, &task)?;
         let agent = py_capitalize(&state.config.agent);
         let body = format!(
             "<p><strong>{}</strong></p>\
-<form method=\"post\"><fieldset><legend>Repository</legend>\
-<select id=\"repo\" name=\"repo\" class=\"access-select\">{}</select>\
-<input id=\"custom_path\" name=\"custom_path\" class=\"access-input\" \
-placeholder=\"Or custom git repo path (optional)\">\
-</fieldset>\
+<p>Workspace target: {}</p>\
+<form method=\"post\">\
 <p class=\"access-note\">Every card always runs plan-first + orchestrated. \
 The board decides the workspace: repo/workdir boards use an isolated worktree, \
 the general board runs standalone scratch. \
 There is no direct/just-do-it opt-out; comment to approve the plan and unlock implementation.</p>\
 <button type=\"submit\">Save &amp; Start {}</button></form>{}",
             html_escape(&task.title),
-            options.join(""),
+            html_escape(&target),
             html_escape(&agent),
             back
         );
@@ -1303,29 +1092,7 @@ There is no direct/just-do-it opt-out; comment to approve the plan and unlock im
         ));
     }
 
-    let text = String::from_utf8_lossy(post_body);
-    let form = parse_qs_first(&text);
-    let summary = match apply_intake_selection(
-        board,
-        &task,
-        &state.config,
-        form.get("repo").map(String::as_str).unwrap_or(""),
-        form.get("custom_path").map(String::as_str).unwrap_or(""),
-    ) {
-        Ok(summary) => summary,
-        Err(SelectionError::Value(message)) => {
-            return Ok((
-                400,
-                access_page(
-                    "Invalid selection",
-                    &format!("<p>{}</p>{back}", html_escape(&message)),
-                    None,
-                    None,
-                ),
-            ));
-        }
-        Err(SelectionError::Other(message)) => return Err(message),
-    };
+    let summary = board_target_summary(&state.config, &task)?;
 
     let comments = board.get_comments(&task_id)?;
     if let Some(intake) = comments

@@ -817,28 +817,19 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
 
     if new_session {
         if intake::needs_intake(rt, &task) {
-            if !pending.is_empty() {
-                pending = intake::apply_intake_reply(rt, &task, &pending);
-                task = match rt.board.load_task(task_id) {
-                    Ok(fresh) => fresh,
-                    Err(_) => return,
-                };
+            if intake::should_post_intake_prompt(rt, &task, &comments) {
+                let _ = rt
+                    .board
+                    .post_comment(task_id, &intake::intake_comment_text(rt, &task));
+                let _ = rt.board.move_to(&task, "need action");
+                notifications::notify(
+                    &rt.env,
+                    &task,
+                    "⚙️ Configure new card",
+                    "Click Configure & Start when ready; the board decides the workspace.",
+                );
             }
-            if intake::needs_intake(rt, &task) {
-                if intake::should_post_intake_prompt(rt, &task, &comments) {
-                    let _ = rt
-                        .board
-                        .post_comment(task_id, &intake::intake_comment_text(rt, &task));
-                    let _ = rt.board.move_to(&task, "need action");
-                    notifications::notify(
-                        &rt.env,
-                        &task,
-                        "⚙️ Configure new card",
-                        "Pick a target repo or leave the board default before starting.",
-                    );
-                }
-                return;
-            }
+            return;
         }
         if let Ok(fresh) = rt.board.load_task(task_id) {
             task = fresh;

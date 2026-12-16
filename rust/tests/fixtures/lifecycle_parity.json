@@ -7,18 +7,18 @@
   "intake_reply_cases": [
     {
       "labels": [
-        "ai",
-        "repo:clerk"
+        "ai"
       ],
       "pending": [
         "`clerk`"
       ],
-      "remaining": []
+      "remaining": [
+        "`clerk`"
+      ]
     },
     {
       "labels": [
-        "ai",
-        "repo:beta"
+        "ai"
       ],
       "pending": [
         "direct beta worktree"
@@ -73,7 +73,7 @@
       "labels": [
         "repo:clerk"
       ],
-      "needs_intake": false
+      "needs_intake": true
     },
     {
       "board": "",

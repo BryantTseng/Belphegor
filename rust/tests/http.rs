@@ -2959,16 +2959,8 @@ async fn labels_edit_and_delete_refuse_bridge_managed_labels() {
             r#"{"action":"delete","label_id":"1797000000000000014"}"#,
         ),
         (
-            "1797000000000000015",
-            r#"{"action":"delete","label_id":"1797000000000000015"}"#,
-        ),
-        (
             "1797000000000000011",
             r#"{"action":"edit","label_id":"1797000000000000011","title":"audited"}"#,
-        ),
-        (
-            "1797000000000000011",
-            r#"{"action":"edit","label_id":"1797000000000000011","title":"repo:x"}"#,
         ),
         (
             "1797000000000000011",
@@ -2986,7 +2978,41 @@ async fn labels_edit_and_delete_refuse_bridge_managed_labels() {
     }
     assert_eq!(board_label_rows(&db, "b1").len(), 6);
 
-    // The same guard rejects attaching or detaching them.
+    // `repo:*` labels are ordinary user labels: rename into one and delete one.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        r#"{"action":"edit","label_id":"1797000000000000011","title":"repo:x"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["label"]["title"],
+        "repo:x"
+    );
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/kanban/labels",
+        r#"{"action":"delete","label_id":"1797000000000000015"}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+
+    // The same guard rejects attaching or detaching bridge-managed labels.
     let first = "1797000000000000001";
     for title in [
         "audited",
@@ -3003,6 +3029,19 @@ async fn labels_edit_and_delete_refuse_bridge_managed_labels() {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
             assert_eq!(String::from_utf8(bytes).unwrap(), bridge, "{body}");
         }
+    }
+    assert!(card_label_ids(&db, first).is_empty());
+
+    // Ordinary `repo:*` titles still attach and detach through the generic API.
+    for action in ["add", "remove"] {
+        let body = format!(r#"{{"action":"{action}","card_id":"{first}","title":"repo:legacy"}}"#);
+        let (status, _, bytes) = post_json(&app, "/api/kanban/labels", &body, None, None).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{body}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
     }
     assert!(card_label_ids(&db, first).is_empty());
 }
@@ -9110,4 +9149,120 @@ async fn audit_route_gates_and_enqueues_without_moving() {
     runner.jobs().finish_job(holder);
     runner.jobs().release_slot();
     runner.shutdown();
+}
+
+#[tokio::test]
+async fn setup_route_shows_board_target_and_starts_without_repo_selector() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let card = "1797000000000000001";
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(&format!(
+            r#"
+INSERT INTO labels(id, board_id, title, color, position, created_at, updated_at)
+    VALUES ('1797000000000000015', 'b1', 'repo:stale', '1e88e5', 2, '{NOW}', '{NOW}');
+INSERT INTO card_labels(card_id, label_id, created_at)
+    VALUES ('{card}', '1797000000000000015', '{NOW}');
+INSERT INTO comments(id, card_id, body_text, body_raw, author_kind, author_username, created_at, updated_at)
+    VALUES ('1797000000000000021', '{card}', '### ⚙️ Configure this run
+
+Pick a target', '', 'bot', '', '{NOW}', '{NOW}');
+"#
+        ))
+        .unwrap();
+    }
+    let config = base_config(&db);
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.path().display().to_string()),
+        (
+            "BELPHEGOR_CONFIG_FILE".to_string(),
+            dir.path().join("config.toml").display().to_string(),
+        ),
+    ]);
+    let settings = Settings::load(&env);
+    let active_jobs = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&seen);
+    runner
+        .runtime()
+        .jobs
+        .configure(move |task_id| sink.lock().unwrap().push(task_id.to_string()));
+    let state = AppState {
+        config: Arc::new(config),
+        settings: Arc::new(std::sync::RwLock::new(settings)),
+        env: Arc::new(std::sync::Mutex::new(env)),
+        active_jobs,
+        runner,
+        version: Arc::from(VERSION.trim()),
+        build_id: Arc::from("testbuild"),
+        static_dir: belphegord::routes::static_dir(),
+        catalog: Arc::new(belphegord::catalog::CatalogState::new()),
+    };
+    let app = router(state);
+    let signature = belphegord::approvals_format::sign_setup("", card);
+    let uri = format!("/setup?t={card}&s={signature}");
+
+    let (status, page) = get(&app, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page.contains("Workspace target: scratch workspace on board `General`"));
+    assert!(!page.contains("<select"));
+    assert!(!page.contains("name=\"repo\""));
+    assert!(!page.contains("custom_path"));
+
+    // Stale legacy form fields are ignored instead of rejecting the setup click.
+    let (status, _, bytes) = post_raw(
+        &app,
+        &uri,
+        b"repo=missing&custom_path=/not/a/repo",
+        Some("application/x-www-form-urlencoded"),
+        None,
+        None,
+    )
+    .await;
+    let page = String::from_utf8_lossy(&bytes);
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page.contains("Configured: scratch workspace on board `General`"));
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if seen.lock().unwrap().iter().any(|id| id == card) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "setup did not enqueue {card}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let conn = Connection::open(&db).unwrap();
+    let comment: String = conn
+        .query_row(
+            "SELECT body_text FROM comments WHERE id = '1797000000000000021'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(comment.contains("⚙️ _Configured:"), "{comment}");
+    assert!(
+        comment.contains("scratch workspace on board `General`"),
+        "{comment}"
+    );
+    assert!(comment.contains("starting run"), "{comment}");
+    // Legacy repo labels are left alone by setup (lifecycle purge owns removal).
+    let label: String = conn
+        .query_row(
+            "SELECT title FROM labels WHERE id = '1797000000000000015'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(label, "repo:stale");
+    let linked: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM card_labels WHERE card_id = ?1 AND label_id = '1797000000000000015'",
+            [card],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(linked, 1);
 }

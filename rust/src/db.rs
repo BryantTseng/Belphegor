@@ -1236,15 +1236,12 @@ fn guard_bridge_label(title: &str) -> Result<(), DbError> {
     Ok(())
 }
 
-/// `_guard_label_title` (`kanban.py:782-791`): renaming or deleting a board
-/// label may not touch a bridge-managed name, a `repo:` label, or the trigger.
+/// `_guard_label_title`: renaming or deleting a board label may not touch a
+/// bridge-managed name or the trigger.
 fn guard_label_title(title: &str, trigger_label: &str) -> Result<(), DbError> {
     let current = py_strip(title);
     let lowered = current.to_lowercase();
-    if is_bridge_label(current)
-        || lowered.starts_with("repo:")
-        || lowered == py_strip(trigger_label).to_lowercase()
-    {
+    if is_bridge_label(current) || lowered == py_strip(trigger_label).to_lowercase() {
         return Err(DbError::Value(BRIDGE_LABEL_ERROR.to_string()));
     }
     Ok(())

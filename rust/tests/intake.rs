@@ -125,7 +125,7 @@ fn needs_intake_distinguishes_inferred_and_unknown_workspaces() {
         &rt,
         &task("c1", "T", "General", &["ai"])
     ));
-    // Boardless tasks have no board mode; card mode labels never supply one.
+    // Boardless tasks have no board mode; `repo:*` labels never supply one.
     assert!(intake::needs_intake(
         &rt,
         &task("c1", "T", "", &["repo:clerk"])
@@ -155,21 +155,22 @@ fn needs_intake_distinguishes_inferred_and_unknown_workspaces() {
 }
 
 #[test]
-fn intake_comment_renders_hints_repo_list_override_and_setup_link() {
+fn intake_comment_renders_board_target_override_and_setup_link() {
     let dir = tempfile::tempdir().unwrap();
     fake_repos(dir.path());
     let rt = runtime_for(dir.path(), &[]);
     let text = intake::intake_comment_text(&rt, &task("c1", "New", "clerk", &["ai"]));
     assert!(text.starts_with("### ⚙️ Configure this run\n\n"));
     assert!(text.contains("- **Board Target:** `clerk` → repo `clerk` (`worktree`)"));
-    assert!(text.contains("available repos: `beta`, `clerk`"));
     assert!(text.contains("http://example.test/setup?t=c1&s="));
+    assert!(!text.contains("repo keyword"));
+    assert!(!text.contains("repo label"));
 
     let suite = intake::intake_comment_text(&rt, &task("c1", "New", "suite", &["ai"]));
     assert!(suite.contains("workdir `suite` (`api`, `web`, `worktree`)"));
 
     let unknown = intake::intake_comment_text(&rt, &task("c1", "New", "", &["ai"]));
-    assert!(unknown.contains("available repos: `beta`, `clerk`"));
+    assert!(unknown.contains("Workspace follows the board"));
     assert!(!unknown.contains("Board Target"));
 
     belphegord::prompts::save_override(
@@ -185,46 +186,19 @@ fn intake_comment_renders_hints_repo_list_override_and_setup_link() {
 }
 
 #[test]
-fn apply_intake_reply_parses_repo_tokens_and_attaches_only_repo_label() {
+fn apply_intake_reply_passes_text_through_without_writing_repo_labels() {
     let dir = tempfile::tempdir().unwrap();
     fake_repos(dir.path());
     let rt = runtime_for(dir.path(), &[]);
     let t = task("c1", "New", "", &["ai"]);
-
-    // Entire line is a repo token -> consumed.
-    let remaining = intake::apply_intake_reply(&rt, &t, &["`clerk`".to_string()]);
-    assert!(remaining.is_empty());
+    let pending = vec![
+        "`clerk`".to_string(),
+        "direct beta worktree".to_string(),
+        "please implement".to_string(),
+    ];
+    assert_eq!(intake::apply_intake_reply(&rt, &t, &pending), pending);
     let loaded = rt.board.load_task("c1").unwrap();
-    let titles: Vec<&str> = loaded.labels.iter().map(|l| l.title.as_str()).collect();
-    assert!(titles.contains(&"repo:clerk"));
-    assert!(!titles.contains(&"worktree"));
-    assert!(!titles.contains(&"direct"));
-
-    // Prose with a repo token keeps the text and still attaches the label.
-    let fresh = rt.board.load_task("c1").unwrap();
-    let remaining = intake::apply_intake_reply(&rt, &fresh, &["direct beta worktree".to_string()]);
-    assert_eq!(remaining, vec!["direct beta worktree".to_string()]);
-    let loaded = rt.board.load_task("c1").unwrap();
-    let titles: Vec<&str> = loaded.labels.iter().map(|l| l.title.as_str()).collect();
-    assert!(titles.contains(&"repo:beta"));
-    assert!(!titles.contains(&"repo:clerk"));
-    assert!(!titles.contains(&"worktree"));
-
-    // Non-repo comments pass through untouched.
-    let fresh = rt.board.load_task("c1").unwrap();
-    let remaining = intake::apply_intake_reply(&rt, &fresh, &["please implement".to_string()]);
-    assert_eq!(remaining, vec!["please implement".to_string()]);
-
-    // `_guess_repo_from_text`: sorted, word-bounded, case-insensitive.
-    let mut guess = task("c1", "Fix CLERK bug", "", &["ai"]);
-    guess.description = "touches suite too".to_string();
-    assert_eq!(
-        intake::guess_repo_from_text_for(&rt, &guess).as_deref(),
-        Some("clerk")
-    );
-    guess.title = "clerkish".to_string();
-    guess.description.clear();
-    assert_eq!(intake::guess_repo_from_text_for(&rt, &guess), None);
+    assert!(loaded.labels.is_empty());
 }
 
 #[test]

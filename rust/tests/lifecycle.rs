@@ -185,7 +185,7 @@ fn ensure_setup_seeds_converges_and_is_idempotent() {
 }
 
 #[test]
-fn ensure_setup_purges_legacy_model_labels() {
+fn ensure_setup_purges_legacy_model_and_repo_labels() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime_for(dir.path(), &[]);
     lifecycle::ensure_setup(&rt).unwrap();
@@ -193,18 +193,25 @@ fn ensure_setup_purges_legacy_model_labels() {
         &rt,
         "c-model",
         "To-Do",
-        &["ai", "model:claude-sonnet-4-6", "keep"],
+        &[
+            "ai",
+            "model:claude-sonnet-4-6",
+            "repo:clerk",
+            "Repo:Team",
+            "keep",
+        ],
     );
     lifecycle::ensure_setup(&rt).unwrap();
     let conn = Connection::open(&rt.board.db_path).unwrap();
-    let model_rows: i64 = conn
+    let retired_rows: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM labels WHERE lower(trim(title)) LIKE 'model:%'",
+            "SELECT COUNT(*) FROM labels \
+             WHERE lower(trim(title)) LIKE 'model:%' OR lower(trim(title)) LIKE 'repo:%'",
             [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(model_rows, 0);
+    assert_eq!(retired_rows, 0);
     let mut stmt = conn
         .prepare(
             "SELECT l.title FROM card_labels cl \
@@ -220,6 +227,18 @@ fn ensure_setup_purges_legacy_model_labels() {
     let mut titles: Vec<String> = titles.into_iter().flatten().collect();
     titles.sort();
     assert_eq!(titles, vec!["ai", "keep"]);
+}
+
+#[test]
+fn ensure_setup_keeps_trigger_label_named_like_retired_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime_for(dir.path(), &[("BELPHEGOR_TRIGGER_LABEL", "repo:keep")]);
+    lifecycle::ensure_setup(&rt).unwrap();
+    insert_card(&rt, "c-keep", "To-Do", &["repo:keep", "repo:old"]);
+    lifecycle::ensure_setup(&rt).unwrap();
+    let task = rt.board.load_task("c-keep").unwrap();
+    let titles: Vec<&str> = task.labels.iter().map(|l| l.title.as_str()).collect();
+    assert_eq!(titles, vec!["repo:keep"]);
 }
 
 #[test]
