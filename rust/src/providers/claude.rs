@@ -495,6 +495,8 @@ fn read_claude_event(
 pub struct ClaudeStreamRequest {
     pub cmd: Vec<String>,
     pub cwd: PathBuf,
+    pub source_roots: Vec<PathBuf>,
+    pub readonly_roots: Vec<PathBuf>,
     pub env: HashMap<String, String>,
     pub timeout: Duration,
     pub procs: Option<Arc<ProcRegistry>>,
@@ -518,6 +520,8 @@ impl ClaudeStreamRequest {
         Self {
             cmd,
             cwd: cwd.into(),
+            source_roots: Vec::new(),
+            readonly_roots: Vec::new(),
             env,
             timeout,
             procs: None,
@@ -531,6 +535,17 @@ impl ClaudeStreamRequest {
             live_store: None,
         }
     }
+}
+
+fn sandbox_enabled(env: &HashMap<String, String>) -> bool {
+    env.get("BELPHEGOR_SANDBOX_ENABLED")
+        .map(|value| {
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        })
+        .unwrap_or(true)
 }
 
 /// Host-mode Claude Code provider.
@@ -740,6 +755,8 @@ impl ClaudeAgent {
             card_id: req.card_id.clone(),
             container: None,
             stdin_text: req.stdin_text.clone(),
+            source_roots: req.source_roots.clone(),
+            readonly_roots: req.readonly_roots.clone(),
         };
         let mut sp =
             spawn_stream(spec, req.procs.clone()).map_err(|e| AgentError::Other(e.to_string()))?;
@@ -915,9 +932,14 @@ impl ClaudeAgent {
                         split_model_variant(worker).0.into(),
                     );
                 }
+                if sandbox_enabled(&env) {
+                    env.insert("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".into(), "0".into());
+                }
                 let stream_req = ClaudeStreamRequest {
                     cmd,
                     cwd: req.cwd.to_path_buf(),
+                    source_roots: req.source_roots.to_vec(),
+                    readonly_roots: req.readonly_roots.to_vec(),
                     env,
                     timeout: req.timeout,
                     procs: req.procs.clone(),
@@ -955,6 +977,51 @@ impl ClaudeAgent {
         timeout: Duration,
         procs: Option<Arc<ProcRegistry>>,
     ) -> Result<String, AgentError> {
+        self.run_audit_with_source_roots(
+            task_id,
+            auditor_prompt,
+            dossier,
+            cwd,
+            timeout,
+            procs,
+            &[],
+            &[],
+        )
+    }
+
+    pub fn run_audit_with_roots(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: Duration,
+        procs: Option<Arc<ProcRegistry>>,
+        repo_roots: &[PathBuf],
+    ) -> Result<String, AgentError> {
+        self.run_audit_with_source_roots(
+            task_id,
+            auditor_prompt,
+            dossier,
+            cwd,
+            timeout,
+            procs,
+            repo_roots,
+            &[],
+        )
+    }
+
+    pub fn run_audit_with_source_roots(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: Duration,
+        procs: Option<Arc<ProcRegistry>>,
+        repo_roots: &[PathBuf],
+        readonly_roots: &[PathBuf],
+    ) -> Result<String, AgentError> {
         let base_cmd = vec![
             self.claude_bin.clone(),
             "-p".to_string(),
@@ -979,9 +1046,14 @@ impl ClaudeAgent {
             }
             let mut env = self.base_env.clone();
             env.insert("GIT_TERMINAL_PROMPT".to_string(), "0".to_string());
+            if sandbox_enabled(&env) {
+                env.insert("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".into(), "0".into());
+            }
             let res = self.run_streaming(ClaudeStreamRequest {
                 cmd,
                 cwd: cwd.to_path_buf(),
+                source_roots: repo_roots.to_vec(),
+                readonly_roots: readonly_roots.to_vec(),
                 env,
                 timeout,
                 procs: procs.clone(),
@@ -1764,6 +1836,52 @@ impl AuditProvider for ClaudeAgent {
         ClaudeAgent::run_audit(self, task_id, auditor_prompt, dossier, cwd, timeout, procs)
     }
 
+    fn run_audit_with_roots(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: Duration,
+        procs: Option<Arc<ProcRegistry>>,
+        repo_roots: &[PathBuf],
+    ) -> Result<String, AgentError> {
+        ClaudeAgent::run_audit_with_roots(
+            self,
+            task_id,
+            auditor_prompt,
+            dossier,
+            cwd,
+            timeout,
+            procs,
+            repo_roots,
+        )
+    }
+
+    fn run_audit_with_source_roots(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: Duration,
+        procs: Option<Arc<ProcRegistry>>,
+        repo_roots: &[PathBuf],
+        readonly_roots: &[PathBuf],
+    ) -> Result<String, AgentError> {
+        ClaudeAgent::run_audit_with_source_roots(
+            self,
+            task_id,
+            auditor_prompt,
+            dossier,
+            cwd,
+            timeout,
+            procs,
+            repo_roots,
+            readonly_roots,
+        )
+    }
+
     fn extract_tool_calls(&self, session_id: &str, log_dir: &Path) -> Vec<String> {
         ClaudeAgent::extract_tool_calls(self, session_id, log_dir)
     }
@@ -2320,6 +2438,108 @@ mod tests {
         );
         let res = agent.run_task(req).unwrap();
         assert!(!res.text.contains("haiku"));
+    }
+
+    #[test]
+    fn run_task_sets_subprocess_env_scrub_when_sandbox_enabled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = temp_script(
+            tmp.path(),
+            "fake-claude-env",
+            "#!/bin/sh\nprintf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"%s\"}\\n' \"$CLAUDE_CODE_SUBPROCESS_ENV_SCRUB\"\n",
+        );
+        let agent = ClaudeAgent::new(script.display().to_string(), HashMap::new());
+        let req = RunTaskRequest::new(
+            "42",
+            "prompt",
+            "system",
+            tmp.path(),
+            tmp.path(),
+            Duration::from_secs(30),
+        );
+        let res = agent.run_task(req).unwrap();
+        assert!(!res.is_error);
+        assert_eq!(res.text, "0");
+
+        let mut env = HashMap::new();
+        env.insert("BELPHEGOR_SANDBOX_ENABLED".to_string(), "0".to_string());
+        let agent = ClaudeAgent::new(script.display().to_string(), env);
+        let req = RunTaskRequest::new(
+            "43",
+            "prompt",
+            "system",
+            tmp.path(),
+            tmp.path(),
+            Duration::from_secs(30),
+        );
+        let res = agent.run_task(req).unwrap();
+        assert!(!res.is_error);
+        assert_eq!(res.text, "(no output)");
+    }
+
+    #[test]
+    fn run_task_sandboxes_agent_process_and_honors_disable_switch() {
+        let tmp = tempfile::tempdir_in("/var/tmp").unwrap_or_else(|_| tempfile::tempdir().unwrap());
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let secret = tmp.path().join("secret.txt");
+        fs::write(&secret, "top-secret\n").unwrap();
+        let body = format!(
+            "#!/bin/sh\nif /bin/cat '{}' >/dev/null 2>&1; then result=leaked; else result=denied; fi\nprintf '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"%s\"}}\\n' \"$result\"\n",
+            secret.display()
+        );
+        let script = temp_script(tmp.path(), "fake-claude-sandbox", &body);
+
+        let agent = ClaudeAgent::new(script.display().to_string(), HashMap::new());
+        let req = RunTaskRequest::new(
+            "42",
+            "prompt",
+            "system",
+            &work,
+            tmp.path(),
+            Duration::from_secs(30),
+        );
+        let res = agent.run_task(req).unwrap();
+        assert!(!res.is_error);
+        assert_eq!(res.text, "denied");
+
+        let env = HashMap::from([("BELPHEGOR_SANDBOX_ENABLED".to_string(), "0".to_string())]);
+        let agent = ClaudeAgent::new(script.display().to_string(), env);
+        let req = RunTaskRequest::new(
+            "42",
+            "prompt",
+            "system",
+            &work,
+            tmp.path(),
+            Duration::from_secs(30),
+        );
+        let res = agent.run_task(req).unwrap();
+        assert!(!res.is_error);
+        assert_eq!(res.text, "leaked");
+    }
+
+    #[test]
+    fn audit_keeps_allowed_tools_and_scrubs_env_when_sandbox_enabled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = temp_script(
+            tmp.path(),
+            "fake-claude-audit",
+            "#!/bin/sh\n/bin/cat >/dev/null\nprintf '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"%s|%s\"}\\n' \"$*\" \"$CLAUDE_CODE_SUBPROCESS_ENV_SCRUB\"\n",
+        );
+        let agent = ClaudeAgent::new(script.display().to_string(), HashMap::new());
+        let text = agent
+            .run_audit(
+                "42",
+                "Audit instructions",
+                "dossier",
+                tmp.path(),
+                Duration::from_secs(30),
+                None,
+            )
+            .unwrap();
+        assert!(text.contains("--allowedTools Read,Grep,Glob"));
+        assert!(!text.contains("--dangerously-skip-permissions"));
+        assert!(text.ends_with("|0"), "text={text}");
     }
 
     #[test]

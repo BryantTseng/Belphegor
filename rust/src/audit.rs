@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -560,13 +560,15 @@ pub fn maybe_audit(rt: &Runtime, task: &Task, session_id: &str) {
                 return;
             }
         };
-    audit_task(
+    audit_task_with_source_roots(
         rt,
         task,
         session_id,
         &prepared.cwd,
         &placeholder,
         prepared.repo_ctx.as_ref(),
+        &prepared.repo_roots,
+        &prepared.readonly_roots,
     );
     rt.jobs.finish_job(&task.id);
 }
@@ -580,8 +582,45 @@ pub fn audit_task(
     placeholder: &Comment,
     repo_ctx: Option<&RepoCtx>,
 ) {
+    audit_task_with_source_roots(rt, task, session_id, cwd, placeholder, repo_ctx, &[], &[]);
+}
+
+/// `audit_task` with trusted source repo roots for the sandbox.
+pub fn audit_task_with_roots(
+    rt: &Runtime,
+    task: &Task,
+    session_id: &str,
+    cwd: &Path,
+    placeholder: &Comment,
+    repo_ctx: Option<&RepoCtx>,
+    repo_roots: &[PathBuf],
+) {
+    audit_task_with_source_roots(
+        rt,
+        task,
+        session_id,
+        cwd,
+        placeholder,
+        repo_ctx,
+        repo_roots,
+        &[],
+    );
+}
+
+/// `audit_task` with trusted owning and read-only candidate source repo roots.
+#[allow(clippy::too_many_arguments)]
+pub fn audit_task_with_source_roots(
+    rt: &Runtime,
+    task: &Task,
+    session_id: &str,
+    cwd: &Path,
+    placeholder: &Comment,
+    repo_ctx: Option<&RepoCtx>,
+    repo_roots: &[PathBuf],
+    readonly_roots: &[PathBuf],
+) {
     let provider = open_provider(rt);
-    audit_task_with_provider(
+    audit_task_with_provider_source_roots(
         rt,
         provider.as_ref(),
         task,
@@ -589,6 +628,8 @@ pub fn audit_task(
         cwd,
         placeholder,
         repo_ctx,
+        repo_roots,
+        readonly_roots,
     );
 }
 
@@ -602,6 +643,57 @@ pub fn audit_task_with_provider<P: AuditProvider + ?Sized>(
     cwd: &Path,
     placeholder: &Comment,
     repo_ctx: Option<&RepoCtx>,
+) {
+    audit_task_with_provider_source_roots(
+        rt,
+        provider,
+        task,
+        session_id,
+        cwd,
+        placeholder,
+        repo_ctx,
+        &[],
+        &[],
+    );
+}
+
+/// `audit_task_with_provider` with trusted source repo roots for the sandbox.
+#[allow(clippy::too_many_arguments)]
+pub fn audit_task_with_provider_roots<P: AuditProvider + ?Sized>(
+    rt: &Runtime,
+    provider: &P,
+    task: &Task,
+    session_id: &str,
+    cwd: &Path,
+    placeholder: &Comment,
+    repo_ctx: Option<&RepoCtx>,
+    repo_roots: &[PathBuf],
+) {
+    audit_task_with_provider_source_roots(
+        rt,
+        provider,
+        task,
+        session_id,
+        cwd,
+        placeholder,
+        repo_ctx,
+        repo_roots,
+        &[],
+    );
+}
+
+/// `audit_task_with_provider` with owning and candidate source roots.
+#[allow(clippy::too_many_arguments)]
+pub fn audit_task_with_provider_source_roots<P: AuditProvider + ?Sized>(
+    rt: &Runtime,
+    provider: &P,
+    task: &Task,
+    session_id: &str,
+    cwd: &Path,
+    placeholder: &Comment,
+    repo_ctx: Option<&RepoCtx>,
+    repo_roots: &[PathBuf],
+    readonly_roots: &[PathBuf],
 ) {
     tracing::info!(task = task.id, "auditing");
     let slot = SlotGuard { rt };
@@ -622,13 +714,15 @@ pub fn audit_task_with_provider<P: AuditProvider + ?Sized>(
         .map_err(AgentError::Other)?;
         let dossier =
             build_dossier_with_provider(rt, provider, task, session_id, cwd, repo_ctx, &usage_md);
-        provider.run_audit(
+        provider.run_audit_with_source_roots(
             &task.id,
             &auditor_prompt,
             &dossier,
             cwd,
             Duration::from_secs(rt.config.run_timeout.max(0) as u64),
             Some(std::sync::Arc::clone(&rt.procs)),
+            repo_roots,
+            readonly_roots,
         )
     })();
     let body = match outcome {

@@ -221,6 +221,8 @@ pub fn status_line_matches(text: &str) -> bool {
 pub struct OpenCodeStreamRequest {
     pub cmd: Vec<String>,
     pub cwd: PathBuf,
+    pub source_roots: Vec<PathBuf>,
+    pub readonly_roots: Vec<PathBuf>,
     pub env: HashMap<String, String>,
     pub timeout: Duration,
     pub procs: Option<Arc<ProcRegistry>>,
@@ -243,6 +245,8 @@ impl OpenCodeStreamRequest {
         Self {
             cmd,
             cwd: cwd.into(),
+            source_roots: Vec::new(),
+            readonly_roots: Vec::new(),
             env,
             timeout,
             procs: None,
@@ -291,13 +295,31 @@ impl OpenCodeAgent {
     }
 
     pub fn from_env(env: &HashMap<String, String>) -> Self {
-        let process_env: HashMap<String, String> = std::env::vars().collect();
-        let mut base = filter_secret_keys(&process_env, OPENCODE_SECRET_KEYS);
-        for key in ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"] {
+        let mut base: HashMap<String, String> = std::env::vars().collect();
+        // Runtime env carries TOML-derived sandbox settings plus test HOME/temp
+        // overrides; keep this list narrow so config secrets stay out of the CLI.
+        for key in [
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_CONTENT",
+            "BELPHEGOR_SANDBOX_ENABLED",
+            "BELPHEGOR_SANDBOX_EXTRA_PATHS",
+            "BELPHEGOR_REPOS_ROOT",
+            "HOME",
+            "PATH",
+            "TMPDIR",
+            "TMP",
+            "TEMP",
+            "CARGO_HOME",
+            "CARGO_TARGET_DIR",
+            "NPM_CONFIG_CACHE",
+            "UV_CACHE_DIR",
+            "XDG_CACHE_HOME",
+        ] {
             if let Some(value) = env.get(key).filter(|value| !value.is_empty()) {
                 base.insert(key.to_string(), value.clone());
             }
         }
+        let base = filter_secret_keys(&base, OPENCODE_SECRET_KEYS);
         let opencode_bin = env
             .get("BELPHEGOR_OPENCODE_BIN")
             .filter(|value| !value.is_empty())
@@ -481,6 +503,8 @@ impl OpenCodeAgent {
             card_id: req.card_id.clone(),
             container: None,
             stdin_text: None,
+            source_roots: req.source_roots.clone(),
+            readonly_roots: req.readonly_roots.clone(),
         };
         let mut sp =
             spawn_stream(spec, req.procs.clone()).map_err(|e| AgentError::Other(e.to_string()))?;
@@ -782,7 +806,9 @@ impl OpenCodeAgent {
                 req.cwd.to_path_buf(),
                 env.clone(),
                 Some(req.log_dir.to_path_buf()),
-            );
+            )
+            .with_source_roots(req.source_roots.to_vec())
+            .with_readonly_roots(req.readonly_roots.to_vec());
             if !server.start() {
                 return None;
             }
@@ -838,6 +864,8 @@ impl OpenCodeAgent {
                 let stream_req = OpenCodeStreamRequest {
                     cmd,
                     cwd: req.cwd.to_path_buf(),
+                    source_roots: req.source_roots.to_vec(),
+                    readonly_roots: req.readonly_roots.to_vec(),
                     env: run_env.clone(),
                     timeout: req.timeout,
                     procs: req.procs.clone(),
@@ -901,6 +929,53 @@ impl OpenCodeAgent {
         timeout: Duration,
         procs: Option<Arc<ProcRegistry>>,
     ) -> Result<String, AgentError> {
+        self.run_audit_with_source_roots(
+            task_id,
+            auditor_prompt,
+            dossier,
+            cwd,
+            timeout,
+            procs,
+            &[],
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_audit_with_roots(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: Duration,
+        procs: Option<Arc<ProcRegistry>>,
+        repo_roots: &[PathBuf],
+    ) -> Result<String, AgentError> {
+        self.run_audit_with_source_roots(
+            task_id,
+            auditor_prompt,
+            dossier,
+            cwd,
+            timeout,
+            procs,
+            repo_roots,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_audit_with_source_roots(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: Duration,
+        procs: Option<Arc<ProcRegistry>>,
+        repo_roots: &[PathBuf],
+        readonly_roots: &[PathBuf],
+    ) -> Result<String, AgentError> {
         let full_prompt = format!(
             "<auditor_instructions>\n{auditor_prompt}\n</auditor_instructions>\n\n{dossier}"
         );
@@ -928,6 +1003,8 @@ impl OpenCodeAgent {
             let req = OpenCodeStreamRequest {
                 cmd,
                 cwd: cwd.to_path_buf(),
+                source_roots: repo_roots.to_vec(),
+                readonly_roots: readonly_roots.to_vec(),
                 env: env.clone(),
                 timeout,
                 procs: procs.clone(),
@@ -1280,6 +1357,53 @@ impl AuditProvider for OpenCodeAgent {
         procs: Option<Arc<ProcRegistry>>,
     ) -> Result<String, AgentError> {
         OpenCodeAgent::run_audit(self, task_id, auditor_prompt, dossier, cwd, timeout, procs)
+    }
+
+    fn run_audit_with_roots(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: Duration,
+        procs: Option<Arc<ProcRegistry>>,
+        repo_roots: &[PathBuf],
+    ) -> Result<String, AgentError> {
+        OpenCodeAgent::run_audit_with_roots(
+            self,
+            task_id,
+            auditor_prompt,
+            dossier,
+            cwd,
+            timeout,
+            procs,
+            repo_roots,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_audit_with_source_roots(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: Duration,
+        procs: Option<Arc<ProcRegistry>>,
+        repo_roots: &[PathBuf],
+        readonly_roots: &[PathBuf],
+    ) -> Result<String, AgentError> {
+        OpenCodeAgent::run_audit_with_source_roots(
+            self,
+            task_id,
+            auditor_prompt,
+            dossier,
+            cwd,
+            timeout,
+            procs,
+            repo_roots,
+            readonly_roots,
+        )
     }
 
     fn extract_tool_calls(&self, session_id: &str, log_dir: &Path) -> Vec<String> {
@@ -1658,6 +1782,55 @@ exit 0
     }
 
     #[test]
+    fn run_task_sandboxes_cli_process_and_honors_disable_switch() {
+        let tmp = tempfile::tempdir_in("/var/tmp").unwrap_or_else(|_| tempfile::tempdir().unwrap());
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let secret = tmp.path().join("secret.txt");
+        fs::write(&secret, "top-secret\n").unwrap();
+        let code = r#"#!/bin/sh
+if [ "$1" = "serve" ]; then
+  exit 1
+fi
+if [ "$1" = "run" ]; then
+  if /bin/cat 'SECRET_PATH' >/dev/null 2>&1; then msg=leaked; else msg=denied; fi
+  printf '%s\n' '{"type":"text","sessionID":"ses_sb","part":{"type":"text","text":"'"$msg"'\nSTATUS: DONE"}}'
+  exit 0
+fi
+exit 1
+"#
+        .replace("SECRET_PATH", &secret.display().to_string());
+        let script = temp_script(tmp.path(), "fake-opencode-sandbox", &code);
+
+        let agent = OpenCodeAgent::new(script.display().to_string(), HashMap::new());
+        let req = RunTaskRequest::new(
+            "card-sb",
+            "hi",
+            "sys",
+            &work,
+            tmp.path(),
+            Duration::from_secs(30),
+        );
+        let res = agent.run_task(req).unwrap();
+        assert!(!res.is_error);
+        assert!(res.text.contains("denied"), "text={}", res.text);
+
+        let env = HashMap::from([("BELPHEGOR_SANDBOX_ENABLED".to_string(), "0".to_string())]);
+        let agent = OpenCodeAgent::new(script.display().to_string(), env);
+        let req = RunTaskRequest::new(
+            "card-sb",
+            "hi",
+            "sys",
+            &work,
+            tmp.path(),
+            Duration::from_secs(30),
+        );
+        let res = agent.run_task(req).unwrap();
+        assert!(!res.is_error);
+        assert!(res.text.contains("leaked"), "text={}", res.text);
+    }
+
+    #[test]
     fn last_context_tokens_reads_the_last_step_finish_event() {
         let tmp = tempfile::tempdir().unwrap();
         let log_dir = tmp.path();
@@ -1709,6 +1882,8 @@ exit 0
         env.insert("OPENROUTER_API_KEY".into(), "secret".into());
         env.insert("PLANKA_DB_PASSWORD".into(), "secret".into());
         env.insert("OPENCODE_CONFIG_CONTENT".into(), "{}".into());
+        env.insert("BELPHEGOR_SANDBOX_ENABLED".into(), "0".into());
+        env.insert("HOME".into(), "/fake/opencode-home".into());
         let agent = OpenCodeAgent::from_env(&env);
         assert_eq!(agent.opencode_bin, "/usr/local/bin/opencode");
         assert_eq!(
@@ -1730,6 +1905,17 @@ exit 0
                 .get("OPENROUTER_API_KEY")
                 .map(String::as_str),
             Some("secret")
+        );
+        assert_eq!(
+            agent
+                .base_env
+                .get("BELPHEGOR_SANDBOX_ENABLED")
+                .map(String::as_str),
+            Some("0")
+        );
+        assert_eq!(
+            agent.base_env.get("HOME").map(String::as_str),
+            Some("/fake/opencode-home")
         );
     }
 }

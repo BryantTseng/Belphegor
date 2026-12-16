@@ -90,6 +90,10 @@ pub struct Config {
     /// `runtime.SHARE_CARGO_TARGET`: `[paths] share_cargo_target` /
     /// `BELPHEGOR_SHARE_CARGO_TARGET`; true only for the string `"1"`.
     pub share_cargo_target: bool,
+    /// `[sandbox] enabled` / `BELPHEGOR_SANDBOX_ENABLED`; default true.
+    pub sandbox_enabled: bool,
+    /// `[sandbox] extra_paths`: extra writable paths inside the OS sandbox.
+    pub sandbox_extra_paths: Vec<PathBuf>,
 }
 
 impl Config {
@@ -262,6 +266,16 @@ impl Config {
             .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
         let ssl_cert_file = setting(&table, env, "runtime", "ssl_cert_file", "SSL_CERT_FILE")
             .map(|raw| expand_home(&raw).to_string_lossy().into_owned());
+        let sandbox_table = table.as_ref().and_then(|t| t.get("sandbox"));
+        let sandbox_enabled = match sandbox_table.and_then(|s| s.get("enabled")) {
+            Some(value) => parse_sandbox_enabled(value),
+            None => env
+                .get("BELPHEGOR_SANDBOX_ENABLED")
+                .map(|raw| parse_sandbox_enabled(&toml::Value::String(raw.clone())))
+                .unwrap_or(true),
+        };
+        let sandbox_extra_paths =
+            parse_sandbox_extra_paths(sandbox_table.and_then(|s| s.get("extra_paths")));
 
         Self {
             bind,
@@ -289,6 +303,8 @@ impl Config {
             max_concurrent,
             extra_repos,
             share_cargo_target,
+            sandbox_enabled,
+            sandbox_extra_paths,
         }
     }
 
@@ -315,6 +331,23 @@ impl Config {
         if let Some(bin) = &self.opencode_bin {
             env.insert("BELPHEGOR_OPENCODE_BIN".to_string(), bin.clone());
         }
+        env.insert(
+            "BELPHEGOR_SANDBOX_ENABLED".to_string(),
+            if self.sandbox_enabled { "1" } else { "0" }.to_string(),
+        );
+        let extra_paths: Vec<String> = self
+            .sandbox_extra_paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        env.insert(
+            "BELPHEGOR_SANDBOX_EXTRA_PATHS".to_string(),
+            serde_json::to_string(&extra_paths).unwrap_or_else(|_| "[]".to_string()),
+        );
+        env.insert(
+            "BELPHEGOR_REPOS_ROOT".to_string(),
+            self.repos_root.to_string_lossy().into_owned(),
+        );
         match &self.ssl_cert_file {
             Some(value) => {
                 env.insert("SSL_CERT_FILE".to_string(), value.clone());
@@ -359,6 +392,33 @@ fn setting(
         });
     let raw = from_toml.or_else(|| env.get(env_key).map(|value| value.trim().to_string()))?;
     if raw.is_empty() { None } else { Some(raw) }
+}
+
+fn parse_sandbox_enabled(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::Boolean(flag) => *flag,
+        toml::Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "no" | "off" => false,
+            "1" | "true" | "yes" | "on" => true,
+            _ => true,
+        },
+        toml::Value::Integer(number) => *number != 0,
+        _ => true,
+    }
+}
+
+fn parse_sandbox_extra_paths(value: Option<&toml::Value>) -> Vec<PathBuf> {
+    match value {
+        Some(toml::Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                toml::Value::String(text) if !text.trim().is_empty() => Some(expand_home(text)),
+                _ => None,
+            })
+            .collect(),
+        Some(toml::Value::String(text)) if !text.trim().is_empty() => vec![expand_home(text)],
+        _ => Vec::new(),
+    }
 }
 
 /// `[paths] extra_repos` is a list setting: TOML arrays join their `str()`
@@ -895,6 +955,82 @@ mod tests {
         assert_eq!(
             Config::resolve(&env, &config_file).context_rotate_tokens,
             75_000
+        );
+    }
+
+    #[test]
+    fn sandbox_settings_parse_and_mirror_to_runtime_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_file = dir.path().join("config.toml");
+        let absent = dir.path().join("absent.toml");
+
+        // Defaults: enabled, no extra paths.
+        let cfg = Config::resolve(&HashMap::new(), &absent);
+        assert!(cfg.sandbox_enabled);
+        assert!(cfg.sandbox_extra_paths.is_empty());
+
+        // Disabled plus tilde-expanded extra paths; non-strings are ignored.
+        std::fs::write(
+            &config_file,
+            "[sandbox]\nenabled = false\nextra_paths = [\"~/extra-one\", 42, \"  \"]\n",
+        )
+        .unwrap();
+        let cfg = Config::resolve(&HashMap::new(), &config_file);
+        assert!(!cfg.sandbox_enabled);
+        assert_eq!(cfg.sandbox_extra_paths.len(), 1);
+        assert!(cfg.sandbox_extra_paths[0].ends_with("extra-one"));
+        assert!(cfg.sandbox_extra_paths[0].is_absolute());
+
+        // String booleans and a single string path.
+        std::fs::write(
+            &config_file,
+            "[sandbox]\nenabled = \"off\"\nextra_paths = \"/srv/extra\"\n",
+        )
+        .unwrap();
+        let cfg = Config::resolve(&HashMap::new(), &config_file);
+        assert!(!cfg.sandbox_enabled);
+        assert_eq!(cfg.sandbox_extra_paths, vec![PathBuf::from("/srv/extra")]);
+
+        std::fs::write(
+            &config_file,
+            "[sandbox]\nenabled = \"yes\"\nextra_paths = [\"/srv/a\", \"/srv/b\"]\n",
+        )
+        .unwrap();
+        let cfg = Config::resolve(&HashMap::new(), &config_file);
+        assert!(cfg.sandbox_enabled);
+        assert_eq!(
+            cfg.sandbox_extra_paths,
+            vec![PathBuf::from("/srv/a"), PathBuf::from("/srv/b")]
+        );
+
+        // Invalid enabled falls back to true; env override fills when TOML omits it.
+        std::fs::write(&config_file, "[sandbox]\nenabled = \"maybe\"\n").unwrap();
+        assert!(Config::resolve(&HashMap::new(), &config_file).sandbox_enabled);
+        let env = HashMap::from([("BELPHEGOR_SANDBOX_ENABLED".to_string(), "0".to_string())]);
+        assert!(!Config::resolve(&env, &absent).sandbox_enabled);
+
+        // apply_runtime_env mirrors sandbox settings and repos root.
+        let mut env = HashMap::new();
+        cfg.apply_runtime_env(&mut env);
+        assert_eq!(
+            env.get("BELPHEGOR_SANDBOX_ENABLED").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            env.get("BELPHEGOR_SANDBOX_EXTRA_PATHS").map(String::as_str),
+            Some(r#"["/srv/a","/srv/b"]"#)
+        );
+        assert_eq!(
+            env.get("BELPHEGOR_REPOS_ROOT").map(String::as_str),
+            Some(cfg.repos_root.to_string_lossy().as_ref())
+        );
+        let mut disabled = cfg.clone();
+        disabled.sandbox_enabled = false;
+        let mut env = HashMap::new();
+        disabled.apply_runtime_env(&mut env);
+        assert_eq!(
+            env.get("BELPHEGOR_SANDBOX_ENABLED").map(String::as_str),
+            Some("0")
         );
     }
 

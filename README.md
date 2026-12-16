@@ -123,7 +123,7 @@ The table name is the item agents request, and `[tools.aws-dev]` with `env = { A
 
 ## Claude Code setup
 
-Claude Code and OpenCode both run **on the host**, using the host's own toolchains (`git`, `gh`, node, language runtimes, and so on). There is no container and no sandbox: a run executes as your user in the card's task directory, so the tools it needs must be installed on this machine.
+Claude Code and OpenCode both run **on the host**, using the host's own toolchains (`git`, `gh`, node, language runtimes, and so on). There is no container, but the daemon applies an OS-level sandbox to every agent CLI: Landlock on Linux and Seatbelt on macOS. A run can write its card worktree, the owning repo's `.git`, temp directories, provider state, and build caches; extra paths can be allowed with `[sandbox] extra_paths` (tilde-expanded). Confinement can be disabled with `[sandbox] enabled = false` (not recommended), and the sandbox fails closed when it is unavailable. A run executes as your user in the card's task directory, so the tools it needs must be installed on this machine.
 
 The agent prompt tells the agent not to install packages, not to use `sudo`, and not to write outside its task directory; when a tool it needs is missing it reports that on the card instead of installing it. Install anything you want it to use yourself.
 

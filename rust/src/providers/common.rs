@@ -68,6 +68,46 @@ pub trait AuditProvider: Send + Sync {
         timeout: std::time::Duration,
         procs: Option<Arc<ProcRegistry>>,
     ) -> Result<String, AgentError>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_audit_with_roots(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: std::time::Duration,
+        procs: Option<Arc<ProcRegistry>>,
+        repo_roots: &[PathBuf],
+    ) -> Result<String, AgentError> {
+        let _ = repo_roots;
+        self.run_audit(task_id, auditor_prompt, dossier, cwd, timeout, procs)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_audit_with_source_roots(
+        &self,
+        task_id: &str,
+        auditor_prompt: &str,
+        dossier: &str,
+        cwd: &Path,
+        timeout: std::time::Duration,
+        procs: Option<Arc<ProcRegistry>>,
+        repo_roots: &[PathBuf],
+        readonly_roots: &[PathBuf],
+    ) -> Result<String, AgentError> {
+        let _ = readonly_roots;
+        self.run_audit_with_roots(
+            task_id,
+            auditor_prompt,
+            dossier,
+            cwd,
+            timeout,
+            procs,
+            repo_roots,
+        )
+    }
+
     fn extract_tool_calls(&self, session_id: &str, log_dir: &Path) -> Vec<String>;
     fn extract_subagent_audits(
         &self,
@@ -269,6 +309,8 @@ pub struct RunTaskRequest<'a> {
     pub system_instructions: &'a str,
     pub resume: bool,
     pub cwd: &'a Path,
+    pub source_roots: &'a [PathBuf],
+    pub readonly_roots: &'a [PathBuf],
     pub env_extra: Option<&'a HashMap<String, String>>,
     pub log_dir: &'a Path,
     pub timeout: Duration,
@@ -295,6 +337,8 @@ impl<'a> RunTaskRequest<'a> {
             system_instructions,
             resume: false,
             cwd,
+            source_roots: &[],
+            readonly_roots: &[],
             env_extra: None,
             log_dir,
             timeout,
