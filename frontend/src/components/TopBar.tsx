@@ -152,7 +152,7 @@ export function TopBar({
   const hasFilters = search.trim().length > 0 || labelFilter !== "all";
 
   return (
-    <div className={`kb-topbar${live ? " kb-topbar-running" : ""}`}>
+    <div className="kb-topbar">
       <div className="kb-topbar-main">
         <div className="kb-topbar-title">
           <button
