@@ -1426,8 +1426,7 @@ mod tests {
     #[test]
     fn live_server_spawns_with_password_and_stops() {
         let tmp = tempfile::tempdir().unwrap();
-        let outside =
-            tempfile::tempdir_in("/var/tmp").unwrap_or_else(|_| tempfile::tempdir().unwrap());
+        let outside = crate::sandbox::tempdir_outside_tmp();
         let secret = outside.path().join("secret.txt");
         fs::write(&secret, "top-secret\n").unwrap();
         let quoted_secret = secret.display().to_string().replace('\'', "'\\''");
