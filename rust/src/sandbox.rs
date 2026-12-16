@@ -65,6 +65,110 @@ struct SandboxPolicy {
     read_write: Vec<PathBuf>,
     read_only: Vec<PathBuf>,
     read_dir_only: Vec<PathBuf>,
+    /// Non-canonical symlink hops on the way to allowed paths (e.g. `/var`,
+    /// `/tmp`, `~/.local/bin/claude`). Seatbelt checks each hop as written,
+    /// so they get a literal metadata-only rule; Landlock ignores them.
+    symlinks: Vec<PathBuf>,
+}
+
+/// Record every symlink met while resolving `path` (following chains, bounded),
+/// as the literal non-canonical link path Seatbelt sees during lookup.
+fn collect_symlink_hops(path: &Path, out: &mut Vec<PathBuf>) {
+    fn walk(path: &Path, out: &mut Vec<PathBuf>, depth: u8) {
+        if depth == 0 || !path.is_absolute() {
+            return;
+        }
+        let components: Vec<_> = path.components().collect();
+        let mut prefix = PathBuf::new();
+        for (index, component) in components.iter().enumerate() {
+            match component {
+                std::path::Component::ParentDir => {
+                    prefix.pop();
+                    continue;
+                }
+                std::path::Component::CurDir => continue,
+                other => prefix.push(other.as_os_str()),
+            }
+            let is_link = std::fs::symlink_metadata(&prefix)
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(false);
+            if !is_link {
+                continue;
+            }
+            if !out.contains(&prefix) {
+                out.push(prefix.clone());
+            }
+            let Ok(target) = std::fs::read_link(&prefix) else {
+                return;
+            };
+            let mut next = if target.is_absolute() {
+                target
+            } else {
+                prefix.parent().unwrap_or(Path::new("/")).join(target)
+            };
+            for rest in &components[index + 1..] {
+                next.push(rest.as_os_str());
+            }
+            walk(&next, out, depth - 1);
+            return;
+        }
+    }
+    walk(path, out, 40);
+}
+
+/// Env vars naming CA bundle *files* (corporate TLS-inspecting proxies put a
+/// custom bundle in `$HOME`); without them every HTTPS client fails.
+const CA_FILE_VARS: &[&str] = &[
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "AWS_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "GIT_SSL_CAINFO",
+    "PIP_CERT",
+];
+
+/// Env vars naming CA certificate *directories*.
+const CA_DIR_VARS: &[&str] = &["SSL_CERT_DIR", "GIT_SSL_CAPATH"];
+
+/// Allow the CA bundles named by the run env, read-only. Files only for the
+/// bundle vars; a directory var is ignored when it is `/`, `HOME`, or an
+/// ancestor of `HOME`, so a misconfigured var can never open up the home tree.
+fn add_ca_bundle_paths(
+    env: &HashMap<String, String>,
+    read_only: &mut Vec<PathBuf>,
+    symlinks: &mut Vec<PathBuf>,
+) {
+    let home = env_home(env).and_then(|home| std::fs::canonicalize(home).ok());
+    for key in CA_FILE_VARS {
+        let Some(raw) = env.get(*key).filter(|raw| !raw.trim().is_empty()) else {
+            continue;
+        };
+        let path = expand_tilde(raw.trim(), env);
+        if path.is_file() {
+            push_existing(read_only, &path);
+            collect_symlink_hops(&path, symlinks);
+        }
+    }
+    for key in CA_DIR_VARS {
+        let Some(raw) = env.get(*key).filter(|raw| !raw.trim().is_empty()) else {
+            continue;
+        };
+        for part in raw.split(':').filter(|part| !part.trim().is_empty()) {
+            let path = expand_tilde(part.trim(), env);
+            let Ok(canonical) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            let too_broad = canonical == Path::new("/")
+                || home
+                    .as_ref()
+                    .is_some_and(|home| home.starts_with(&canonical));
+            if canonical.is_dir() && !too_broad {
+                push_existing(read_only, &canonical);
+                collect_symlink_hops(&path, symlinks);
+            }
+        }
+    }
 }
 
 /// Build a `Command` configured for the sandbox. On Linux this installs
@@ -274,8 +378,13 @@ fn add_repos_root_policy(repos_root: &Path, read_only: &mut Vec<PathBuf>) {
 
 /// Allow a resolved PATH executable (following symlinks) and, when it is
 /// npm's CLI script, its own npm package directory for runtime requires.
-fn add_resolved_executable(candidate: &Path, read_only: &mut Vec<PathBuf>) {
+fn add_resolved_executable(
+    candidate: &Path,
+    read_only: &mut Vec<PathBuf>,
+    symlinks: &mut Vec<PathBuf>,
+) {
     push_existing(read_only, candidate);
+    collect_symlink_hops(candidate, symlinks);
     let Ok(canonical) = std::fs::canonicalize(candidate) else {
         return;
     };
@@ -292,10 +401,16 @@ fn add_resolved_executable(candidate: &Path, read_only: &mut Vec<PathBuf>) {
     }
 }
 
-fn add_path_dirs_and_executable(spec: &SandboxSpec<'_>, cwd: &Path, read_only: &mut Vec<PathBuf>) {
+fn add_path_dirs_and_executable(
+    spec: &SandboxSpec<'_>,
+    cwd: &Path,
+    read_only: &mut Vec<PathBuf>,
+    symlinks: &mut Vec<PathBuf>,
+) {
     if let Some(path_env) = spec.env.get("PATH") {
         for dir in path_env.split(':').filter(|dir| !dir.is_empty()) {
             push_existing(read_only, Path::new(dir));
+            collect_symlink_hops(Path::new(dir), symlinks);
         }
     }
     if let Some(path_env) = spec.env.get("PATH") {
@@ -305,7 +420,7 @@ fn add_path_dirs_and_executable(spec: &SandboxSpec<'_>, cwd: &Path, read_only: &
             for dir in path_env.split(':').filter(|dir| !dir.is_empty()) {
                 let candidate = Path::new(dir).join(tool);
                 if candidate.is_file() {
-                    add_resolved_executable(&candidate, read_only);
+                    add_resolved_executable(&candidate, read_only, symlinks);
                     break;
                 }
             }
@@ -322,11 +437,12 @@ fn add_path_dirs_and_executable(spec: &SandboxSpec<'_>, cwd: &Path, read_only: &
             cwd.join(path)
         };
         push_existing(read_only, &candidate);
+        collect_symlink_hops(&candidate, symlinks);
     } else if let Some(path_env) = spec.env.get("PATH") {
         for dir in path_env.split(':').filter(|dir| !dir.is_empty()) {
             let candidate = Path::new(dir).join(program);
             if candidate.is_file() {
-                add_resolved_executable(&candidate, read_only);
+                add_resolved_executable(&candidate, read_only, symlinks);
                 break;
             }
         }
@@ -350,6 +466,8 @@ const READ_ONLY_SYSTEM_DIRS: &[&str] = &[
     "/System",
     "/Library",
     "/private/var/db",
+    // macOS `/bin/sh` reads `/private/var/select/sh` to pick its shell.
+    "/private/var/select",
 ];
 
 // Runtime config files often symlinked out of `/etc` (e.g. systemd-resolved,
@@ -373,6 +491,7 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
     let mut read_write = Vec::new();
     let mut read_only = Vec::new();
     let mut read_dir_only = Vec::new();
+    let mut symlinks = Vec::new();
 
     let cwd = std::fs::canonicalize(spec.cwd).map_err(|err| {
         io::Error::new(
@@ -390,6 +509,9 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
     push_existing(&mut read_write, &temp_dir);
     push_existing(&mut read_write, Path::new("/tmp"));
     push_existing(&mut read_write, Path::new("/dev"));
+    for raw in [spec.cwd, temp_dir.as_path(), Path::new("/tmp")] {
+        collect_symlink_hops(raw, &mut symlinks);
+    }
 
     if let Some(home) = env_home(spec.env) {
         for rel in [
@@ -417,6 +539,14 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
             push_created_dir(&mut read_write, &dir.join("opencode"));
         }
 
+        // macOS: Claude Code keeps its OAuth login in the login keychain
+        // ("Claude Code-credentials") and rewrites it on token refresh. The
+        // Security framework opens the keychain db in-process, so without
+        // this every sandboxed run reports "Not logged in". Items stay
+        // encrypted and ACL-gated by securityd.
+        #[cfg(target_os = "macos")]
+        push_existing(&mut read_write, &home.join("Library/Keychains"));
+
         // Read-only git config so commits work from HOME without repo-local identity.
         push_existing(&mut read_only, &home.join(".gitconfig"));
         push_existing(&mut read_only, &home.join(".config/git"));
@@ -428,11 +558,26 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
         let cargo_home = env_path(spec.env, "CARGO_HOME").unwrap_or_else(|| home.join(".cargo"));
         push_created_dir(&mut read_write, &cargo_home);
 
+        // rustup proxies (`cargo`, `rustc`) need their toolchains; read-only
+        // so agents can build but never install or switch toolchains.
+        let rustup_home = env_path(spec.env, "RUSTUP_HOME").unwrap_or_else(|| home.join(".rustup"));
+        push_existing(&mut read_only, &rustup_home);
+
         let npm_cache = env_path(spec.env, "NPM_CONFIG_CACHE").unwrap_or_else(|| home.join(".npm"));
         push_created_dir(&mut read_write, &npm_cache);
 
         let uv_cache = env_path(spec.env, "UV_CACHE_DIR").unwrap_or_else(|| home.join(".cache/uv"));
         push_created_dir(&mut read_write, &uv_cache);
+
+        // uv-managed interpreters and tools (`uv run python`, `uv tool` shims
+        // in `~/.local/bin`) live in uv's data dir; read-only so agents can
+        // run them but never install or alter them.
+        push_existing(&mut read_only, &xdg_data.join("uv"));
+        for key in ["UV_PYTHON_INSTALL_DIR", "UV_TOOL_DIR"] {
+            if let Some(path) = env_path(spec.env, key) {
+                push_existing(&mut read_only, &path);
+            }
+        }
 
         if let Some(target_dir) = env_path(spec.env, "CARGO_TARGET_DIR") {
             push_created_dir(&mut read_write, &target_dir);
@@ -459,6 +604,8 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
         }
     }
 
+    add_ca_bundle_paths(spec.env, &mut read_only, &mut symlinks);
+
     for extra in extra_paths {
         let raw = extra.to_string_lossy();
         let expanded = expand_tilde(&raw, spec.env);
@@ -476,7 +623,13 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
         push_existing(&mut read_only, Path::new(system_dir));
     }
     add_existing_read_only(&mut read_only, READ_ONLY_SYSTEM_FILES);
-    add_path_dirs_and_executable(spec, &cwd, &mut read_only);
+    for system_path in READ_ONLY_SYSTEM_DIRS.iter().chain(READ_ONLY_SYSTEM_FILES) {
+        collect_symlink_hops(Path::new(system_path), &mut symlinks);
+    }
+    if let Some(home) = env_home(spec.env) {
+        collect_symlink_hops(&home, &mut symlinks);
+    }
+    add_path_dirs_and_executable(spec, &cwd, &mut read_only, &mut symlinks);
 
     read_write.sort();
     read_write.dedup();
@@ -488,10 +641,13 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
     // so Landlock never sees conflicting duplicate rules for the same object.
     read_only.retain(|path| !read_write.contains(path));
     read_dir_only.retain(|path| !read_write.contains(path) && !read_only.contains(path));
+    symlinks.sort();
+    symlinks.dedup();
     Ok(SandboxPolicy {
         read_write,
         read_only,
         read_dir_only,
+        symlinks,
     })
 }
 
@@ -526,6 +682,10 @@ fn seatbelt_profile(policy: &SandboxPolicy) -> String {
     let mut profile = String::from(
         "(version 1)\n(deny default)\n(allow process*)\n(allow network*)\n(allow sysctl-read)\n(allow mach-lookup)\n",
     );
+    // dyld reads the root directory itself while locating the shared cache;
+    // without it every exec aborts with SIGABRT (seen on macOS 26). A literal
+    // rule grants `/` only, not anything beneath it.
+    profile.push_str("(allow file-read* (literal \"/\"))\n");
     for path in &policy.read_only {
         profile.push_str(&seatbelt_rule("file-read*", path));
         profile.push('\n');
@@ -537,6 +697,34 @@ fn seatbelt_profile(policy: &SandboxPolicy) -> String {
     for path in &policy.read_dir_only {
         profile.push_str(&format!(
             "(allow file-read* (literal {}))\n",
+            seatbelt_quote(path)
+        ));
+    }
+    // `realpath`/`canonicalize` stat every ancestor of a path, so each allowed
+    // path's parent dirs need metadata (attributes only: no listing, no reads).
+    let mut ancestors: Vec<&Path> = Vec::new();
+    for path in policy
+        .read_only
+        .iter()
+        .chain(&policy.read_write)
+        .chain(&policy.read_dir_only)
+    {
+        for ancestor in path.ancestors().skip(1) {
+            if ancestor != Path::new("/") && !ancestors.contains(&ancestor) {
+                ancestors.push(ancestor);
+            }
+        }
+    }
+    ancestors.sort();
+    for path in ancestors {
+        profile.push_str(&format!(
+            "(allow file-read-metadata (literal {}))\n",
+            seatbelt_quote(path)
+        ));
+    }
+    for path in &policy.symlinks {
+        profile.push_str(&format!(
+            "(allow file-read-metadata (literal {}))\n",
             seatbelt_quote(path)
         ));
     }
@@ -876,6 +1064,7 @@ mod tests {
             read_write: vec![PathBuf::from("/tmp/bad\"path\\x")],
             read_only: vec![PathBuf::from("/usr")],
             read_dir_only: vec![PathBuf::from("/repos/suite")],
+            symlinks: vec![PathBuf::from("/var")],
         };
         let profile = seatbelt_profile(&policy);
         assert!(profile.starts_with("(version 1)\n(deny default)\n"));
@@ -885,6 +1074,201 @@ mod tests {
         assert!(profile.contains(r#"(literal "/tmp/bad\"path\\x")"#));
         assert!(profile.contains("file-read* file-write*"));
         assert!(profile.contains("(allow file-read* (literal \"/repos/suite\"))"));
+        assert!(profile.contains("(allow file-read* (literal \"/\"))"));
+        assert!(!profile.contains("(subpath \"/\")"));
+        assert!(profile.contains("(allow file-read-metadata (literal \"/var\"))"));
+        // Ancestors of allowed paths get metadata only, never reads.
+        assert!(profile.contains("(allow file-read-metadata (literal \"/repos\"))"));
+        assert!(!profile.contains("(allow file-read* (literal \"/repos\"))"));
+        assert!(!profile.contains("(allow file-read-metadata (literal \"/\"))"));
+        assert!(!profile.contains("(allow file-read* (literal \"/var\"))"));
+    }
+
+    #[test]
+    fn ca_bundle_env_vars_allow_named_files_read_only_but_never_broad_dirs() {
+        let root_dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root_dir.path()).unwrap();
+        let cwd = root.join("task");
+        let home = root.join("home");
+        let certs = home.join("certs");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&certs).unwrap();
+        let bundle = home.join("corp-ca.pem");
+        std::fs::write(&bundle, "-----BEGIN CERTIFICATE-----\n").unwrap();
+        let env = HashMap::from([
+            ("HOME".to_string(), home.display().to_string()),
+            ("SSL_CERT_FILE".to_string(), "~/corp-ca.pem".to_string()),
+            (
+                "NODE_EXTRA_CA_CERTS".to_string(),
+                bundle.display().to_string(),
+            ),
+            // A bundle var naming a directory is ignored.
+            ("REQUESTS_CA_BUNDLE".to_string(), home.display().to_string()),
+            // Directory vars: HOME and its ancestors are refused.
+            (
+                "SSL_CERT_DIR".to_string(),
+                format!("{}:{}:/", home.display(), certs.display()),
+            ),
+        ]);
+        let cmd = vec!["/bin/sh".to_string()];
+        let spec = SandboxSpec {
+            cmd: &cmd,
+            cwd: &cwd,
+            env: &env,
+            source_roots: &[],
+            readonly_roots: &[],
+        };
+        let policy = build_policy(&spec, &[]).unwrap();
+        assert!(policy.read_only.contains(&bundle));
+        assert!(policy.read_only.contains(&certs));
+        assert!(!policy.read_write.contains(&bundle));
+        for broad in [home.as_path(), root.as_path(), Path::new("/")] {
+            assert!(!policy.read_only.contains(&broad.to_path_buf()));
+            assert!(!policy.read_write.contains(&broad.to_path_buf()));
+        }
+    }
+
+    /// Claude Code's macOS login lives in the login keychain; the sandbox must
+    /// allow it or every run reports "Not logged in".
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_policy_allows_login_keychain_under_home() {
+        let root_dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root_dir.path()).unwrap();
+        let cwd = root.join("task");
+        let home = root.join("home");
+        let keychains = home.join("Library/Keychains");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&keychains).unwrap();
+        let env = HashMap::from([("HOME".to_string(), home.display().to_string())]);
+        let cmd = vec!["/bin/sh".to_string()];
+        let spec = SandboxSpec {
+            cmd: &cmd,
+            cwd: &cwd,
+            env: &env,
+            source_roots: &[],
+            readonly_roots: &[],
+        };
+        let policy = build_policy(&spec, &[]).unwrap();
+        assert!(policy.read_write.contains(&keychains));
+        assert!(!policy.read_write.contains(&home.join("Library")));
+        assert!(!policy.read_only.contains(&home.join("Library")));
+    }
+
+    /// Real Seatbelt enforcement: a sandboxed binary must start (dyld must
+    /// find its shared cache), write its cwd, and be denied outside it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sandbox_execs_binaries_and_confines_writes() {
+        let root_dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root_dir.path()).unwrap();
+        let cwd = root.join("task");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut env = HashMap::new();
+        env.insert("HOME".to_string(), home.display().to_string());
+        env.insert("TMPDIR".to_string(), cwd.display().to_string());
+        env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+        let config = SandboxConfig {
+            enabled: true,
+            extra_paths: Vec::new(),
+        };
+        let run = |script: &str| {
+            let cmd = vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()];
+            let spec = SandboxSpec {
+                cmd: &cmd,
+                cwd: &cwd,
+                env: &env,
+                source_roots: &[],
+                readonly_roots: &[],
+            };
+            build_macos_command(&spec, &config)
+                .unwrap()
+                .current_dir(&cwd)
+                .env_clear()
+                .envs(&env)
+                .output()
+                .unwrap()
+        };
+
+        let ok = run("echo hi > inside.txt && cat inside.txt");
+        assert!(
+            ok.status.success(),
+            "sandboxed exec failed: {:?} {}",
+            ok.status,
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), "hi");
+
+        let denied = run(&format!("echo no > '{}/x.txt'", outside.display()));
+        assert!(!denied.status.success());
+        assert!(!outside.join("x.txt").exists());
+
+        let denied_ls = run("ls /Users");
+        assert!(!denied_ls.status.success());
+
+        // realpath stats every ancestor (uv, node and cargo all canonicalize);
+        // ancestors get metadata only, so listing them stays denied.
+        let resolved = run(&format!(
+            "/bin/realpath '{}'",
+            cwd.join("inside.txt").display()
+        ));
+        assert!(
+            resolved.status.success(),
+            "realpath failed: {}",
+            String::from_utf8_lossy(&resolved.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&resolved.stdout).trim(),
+            cwd.join("inside.txt").display().to_string()
+        );
+        let denied_parent = run(&format!("ls '{}'", root.display()));
+        assert!(!denied_parent.status.success());
+
+        // Launch like the daemon launches `claude`: through a PATH symlink to
+        // the real binary, from a non-canonical cwd (`/var` -> `/private/var`).
+        let real_dir = root.join("versions");
+        let bin_dir = home.join("bin");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let real = real_dir.join("tool-1.0");
+        std::fs::write(&real, "#!/bin/sh\necho linked-ok\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::os::unix::fs::symlink(&real, bin_dir.join("tool")).unwrap();
+        let raw_cwd = root_dir.path().join("task");
+        let mut path_env = env.clone();
+        path_env.insert(
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", bin_dir.display()),
+        );
+        let cmd = vec![bin_dir.join("tool").display().to_string()];
+        let spec = SandboxSpec {
+            cmd: &cmd,
+            cwd: &raw_cwd,
+            env: &path_env,
+            source_roots: &[],
+            readonly_roots: &[],
+        };
+        let linked = build_macos_command(&spec, &config)
+            .unwrap()
+            .current_dir(&raw_cwd)
+            .env_clear()
+            .envs(&path_env)
+            .output()
+            .unwrap();
+        assert!(
+            linked.status.success(),
+            "symlinked exec failed: {:?} {}",
+            linked.status,
+            String::from_utf8_lossy(&linked.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&linked.stdout).trim(), "linked-ok");
     }
 
     #[cfg(target_os = "linux")]
@@ -1731,7 +2115,7 @@ mod tests {
             readonly_roots: &[],
         };
         let mut read_only = Vec::new();
-        add_path_dirs_and_executable(&spec, &root, &mut read_only);
+        add_path_dirs_and_executable(&spec, &root, &mut read_only, &mut Vec::new());
 
         assert!(read_only.contains(&cli));
         assert!(read_only.contains(&npm_pkg));

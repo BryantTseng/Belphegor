@@ -694,7 +694,13 @@ impl ClaudeAgent {
             "--include-partial-messages".into(),
             "--max-turns".into(),
             self.max_turns.to_string(),
-            "--dangerously-skip-permissions".into(),
+            // Headless runs have no one to answer prompts. Claude Code no
+            // longer honors `--dangerously-skip-permissions` (runs silently
+            // fall back to `default` and every Bash call is refused), so use
+            // auto mode: its classifier approves routine actions while the
+            // daemon's OS sandbox stays the confinement boundary.
+            "--permission-mode".into(),
+            "auto".into(),
             "--append-system-prompt".into(),
             system_instructions.into(),
             "--agents".into(),
@@ -2056,11 +2062,15 @@ mod tests {
         );
         assert!(!cmd.iter().any(|arg| arg == "-v"));
         assert!(cmd.iter().any(|arg| arg == "--include-partial-messages"));
+        let mode_pos = cmd
+            .iter()
+            .position(|arg| arg == "--permission-mode")
+            .unwrap();
+        assert_eq!(cmd[mode_pos + 1], "auto");
         assert!(
-            cmd.iter()
+            !cmd.iter()
                 .any(|arg| arg == "--dangerously-skip-permissions")
         );
-        assert!(!cmd.iter().any(|arg| arg == "--permission-mode"));
         let agents_pos = cmd.iter().position(|arg| arg == "--agents").unwrap();
         let spec: Value = serde_json::from_str(&cmd[agents_pos + 1]).unwrap();
         let keys: Vec<&String> = spec.as_object().unwrap().keys().collect();
