@@ -1449,6 +1449,33 @@ fn claude_build(
     (nodes, available)
 }
 
+fn claude_owning_root(
+    node_id: &str,
+    candidates: &[String],
+    task_id: Option<&str>,
+    state_root: &Path,
+    logs_dir: &Path,
+) -> Option<String> {
+    if candidates.iter().any(|session| session == node_id) {
+        return Some(node_id.to_string());
+    }
+    for session in candidates {
+        let main_match = claude_main_files(session, task_id, state_root, logs_dir)
+            .iter()
+            .any(|path| path.file_stem().and_then(|value| value.to_str()) == Some(node_id));
+        if main_match {
+            return Some(session.clone());
+        }
+        let sub_match = claude_subagent_files(session, task_id, state_root)
+            .iter()
+            .any(|path| path.file_stem().and_then(|value| value.to_str()) == Some(node_id));
+        if sub_match {
+            return Some(session.clone());
+        }
+    }
+    None
+}
+
 fn glob_subagent_by_node(root: &Path, node_file: &str) -> Option<PathBuf> {
     let Ok(projects) = fs::read_dir(root) else {
         return None;
@@ -2009,6 +2036,56 @@ fn latest_run_session(task_id: Option<&str>, card_id: &str, state_root: &Path) -
     None
 }
 
+fn candidate_sessions(effective_session: Option<&str>, runs: &[Value]) -> Vec<String> {
+    let mut sessions: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut add = |raw: Option<&str>| {
+        if let Some(session) = raw.map(str::trim).filter(|value| !value.is_empty())
+            && seen.insert(session.to_string())
+        {
+            sessions.push(session.to_string());
+        }
+    };
+    add(effective_session);
+    for run in runs {
+        let session = run
+            .get("session_id")
+            .map(|value| python_str_or_empty(Some(value)))
+            .unwrap_or_default();
+        add(Some(session.as_str()));
+    }
+    sessions
+}
+
+fn build_all_sessions(
+    sessions: &[String],
+    effective_session: Option<&str>,
+    active: bool,
+    mut build: impl FnMut(&str, bool) -> (Vec<Value>, bool),
+) -> (Vec<Value>, bool) {
+    let mut nodes: Vec<Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut available = false;
+    for session in sessions {
+        let session_active = active && Some(session.as_str()) == effective_session;
+        let (tree_nodes, tree_available) = build(session, session_active);
+        available = available || tree_available;
+        for node in tree_nodes {
+            if nodes.len() >= MAX_NODES {
+                break;
+            }
+            let id = node
+                .get("id")
+                .map(|value| python_str_or_empty(Some(value)))
+                .unwrap_or_default();
+            if seen.insert(id) {
+                nodes.push(node);
+            }
+        }
+    }
+    (nodes, available)
+}
+
 fn build_activity_inner(
     card_id: &str,
     session_id: Option<&str>,
@@ -2030,14 +2107,27 @@ fn build_activity_inner(
         .map(str::to_string)
         .or_else(|| latest_run_session(task_id, card_id, state_root));
     let effective_session = effective_session.as_deref();
+    let sessions = candidate_sessions(effective_session, &runs);
     let (mut nodes, available) = match agent.as_str() {
         "opencode" => {
             let db_path = oc_db_override
                 .map(Path::to_path_buf)
                 .unwrap_or_else(opencode_db_path);
-            oc_build_at(&db_path, effective_session, active)
+            build_all_sessions(
+                &sessions,
+                effective_session,
+                active,
+                |sid, session_active| oc_build_at(&db_path, Some(sid), session_active),
+            )
         }
-        "claude" => claude_build(effective_session, active, state_root, logs_dir, task_id),
+        "claude" => build_all_sessions(
+            &sessions,
+            effective_session,
+            active,
+            |sid, session_active| {
+                claude_build(Some(sid), session_active, state_root, logs_dir, task_id)
+            },
+        ),
         _ => (Vec::new(), false),
     };
     attribute_runs(&mut nodes, &runs);
@@ -2061,6 +2151,19 @@ fn build_activity_inner(
             "nodes": vec![root],
             "available": false,
         });
+    }
+
+    if active
+        && let Some(session) = effective_session
+        && !nodes
+            .iter()
+            .any(|node| node.get("id").and_then(Value::as_str) == Some(session))
+    {
+        let mut root = empty_root(card_id, Some(session), agent_name, false, "running");
+        if let Some(map) = root.as_object_mut() {
+            map.insert("has_transcript".into(), Value::Bool(true));
+        }
+        nodes.insert(0, root);
     }
 
     if let Some(latest) = runs.first_mut() {
@@ -2087,11 +2190,13 @@ fn build_activity_inner(
         && let Some(root) = nodes.first_mut()
         && let Some(map) = root.as_object_mut()
     {
+        let is_effective = effective_session
+            .is_none_or(|session| map.get("id").and_then(Value::as_str) == Some(session));
         let terminal = matches!(
             map.get("state").and_then(Value::as_str),
             Some("completed") | Some("failed") | Some("cancelled")
         );
-        if !terminal {
+        if is_effective && !terminal {
             map.insert("state".into(), Value::String("running".to_string()));
         }
     }
@@ -2678,17 +2783,25 @@ fn read_transcript_inner(
                 updated_after,
             )
         }
-        "claude" => claude_transcript(
-            &node,
-            root_session.as_deref(),
-            task_id,
-            after,
-            page_limit,
-            tail,
-            active,
-            state_root,
-            logs_dir,
-        ),
+        "claude" => {
+            let run_key = task_id.filter(|value| !value.is_empty()).unwrap_or(card_id);
+            let runs = Journal::new(state_root, DEFAULT_RUN_TIMEOUT).list_runs(run_key);
+            let candidates = candidate_sessions(root_session.as_deref(), &runs);
+            let owning_root = claude_owning_root(&node, &candidates, task_id, state_root, logs_dir)
+                .or_else(|| root_session.clone());
+            let node_active = active && owning_root.as_deref() == root_session.as_deref();
+            claude_transcript(
+                &node,
+                owning_root.as_deref(),
+                task_id,
+                after,
+                page_limit,
+                tail,
+                node_active,
+                state_root,
+                logs_dir,
+            )
+        }
         _ => empty_transcript(&node, after),
     };
     with_live(&mut page, &node, Some(agent.as_str()), live);
@@ -2905,6 +3018,81 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    fn insert_oc_session(
+        conn: &Connection,
+        id: &str,
+        parent_id: Option<&str>,
+        title: &str,
+        agent: Option<&str>,
+        created_ms: i64,
+        busy_ms: i64,
+        idle_ms: i64,
+        outcome: &str,
+    ) {
+        conn.execute(
+            "INSERT INTO session_v2 (id, project_id, parent_id, title, agent, model, cost, \
+             tokens_input, tokens_output, tokens_cache_read, tokens_cache_write, \
+             time_created, time_updated, time_busy, time_idle, idle_outcome) \
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                id,
+                "proj",
+                parent_id,
+                title,
+                agent,
+                r#"{"id":"deepseek-v4.1-flash","providerID":"opencode-go"}"#,
+                0.0,
+                10,
+                5,
+                0,
+                0,
+                created_ms,
+                idle_ms,
+                busy_ms,
+                idle_ms,
+                outcome
+            ],
+        )
+        .unwrap();
+    }
+
+    fn write_run_journal(
+        state: &Path,
+        task_id: &str,
+        session_id: &str,
+        run_id: &str,
+        started_ts: f64,
+        ended_ts: Option<f64>,
+    ) {
+        let dir = state.join("runs").join(task_id).join(session_id);
+        fs::create_dir_all(&dir).unwrap();
+        let mut lines = vec![json!({
+            "seq": 1,
+            "ts": started_ts,
+            "run_id": run_id,
+            "type": "run.started",
+            "task_id": task_id,
+            "session_id": session_id,
+            "agent": "opencode",
+        })];
+        if let Some(ended_ts) = ended_ts {
+            lines.push(json!({
+                "seq": 2,
+                "ts": ended_ts,
+                "run_id": run_id,
+                "type": "run.finished",
+                "status": "DONE",
+            }));
+        }
+        let text = lines
+            .iter()
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(dir.join("events.jsonl"), text).unwrap();
     }
 
     struct FakeLive {
@@ -3384,6 +3572,177 @@ mod tests {
         assert_eq!(root["has_transcript"], false);
     }
 
+    #[test]
+    fn activity_includes_rotated_journal_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let base_sec: f64 = 1_700_000_000.0;
+        let base_ms: i64 = 1_700_000_000_000;
+        let conn = Connection::open(&db).unwrap();
+        insert_oc_session(
+            &conn,
+            "ses_old",
+            None,
+            "Old task",
+            Some("build"),
+            base_ms,
+            base_ms,
+            base_ms + 50_000,
+            "succeeded",
+        );
+        insert_oc_session(
+            &conn,
+            "ses_old_child",
+            Some("ses_old"),
+            "Old explore",
+            Some("explore"),
+            base_ms + 1_000,
+            base_ms + 1_000,
+            base_ms + 40_000,
+            "succeeded",
+        );
+        insert_oc_session(
+            &conn,
+            "ses_new",
+            None,
+            "New task",
+            Some("build"),
+            base_ms + 100_000,
+            base_ms + 100_000,
+            base_ms + 150_000,
+            "succeeded",
+        );
+        insert_oc_session(
+            &conn,
+            "ses_new_child",
+            Some("ses_new"),
+            "New explore",
+            Some("explore"),
+            base_ms + 110_000,
+            base_ms + 110_000,
+            base_ms + 140_000,
+            "succeeded",
+        );
+        drop(conn);
+        let (state, logs) = base_paths(dir.path());
+        write_run_journal(
+            &state,
+            "card-rot",
+            "ses_old",
+            "card-rot/ses_old/r-old",
+            base_sec,
+            Some(base_sec + 50.0),
+        );
+        write_run_journal(
+            &state,
+            "card-rot",
+            "ses_new",
+            "card-rot/ses_new/r-new",
+            base_sec + 100.0,
+            Some(base_sec + 150.0),
+        );
+        let result = build_activity_inner(
+            "card-rot",
+            None,
+            "opencode",
+            &state,
+            &logs,
+            true,
+            Some("card-rot"),
+            Some(&db),
+        );
+        assert_eq!(result["available"], true);
+        let nodes = result["nodes"].as_array().unwrap();
+        let by_id = |id: &str| nodes.iter().find(|node| node["id"] == id).unwrap();
+        let old_root = by_id("ses_old");
+        let old_child = by_id("ses_old_child");
+        let new_child = by_id("ses_new_child");
+        assert_eq!(old_root["kind"], "main");
+        assert_eq!(old_child["kind"], "subagent");
+        assert_eq!(old_child["parent_id"], "ses_old");
+        assert_eq!(new_child["parent_id"], "ses_new");
+        assert_eq!(old_child["run_id"], "card-rot/ses_old/r-old");
+        assert_eq!(new_child["run_id"], "card-rot/ses_new/r-new");
+        assert_ne!(old_root["state"], "running");
+        assert_ne!(old_child["state"], "running");
+        let new_pos = nodes
+            .iter()
+            .position(|node| node["id"] == "ses_new")
+            .unwrap();
+        let old_pos = nodes
+            .iter()
+            .position(|node| node["id"] == "ses_old")
+            .unwrap();
+        assert!(new_pos < old_pos);
+    }
+
+    #[test]
+    fn build_activity_includes_live_effective_root_when_old_sessions_remain() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("opencode.db");
+        make_opencode_db(&db);
+        let base_sec: f64 = 1_700_000_000.0;
+        let base_ms: i64 = 1_700_000_000_000;
+        let conn = Connection::open(&db).unwrap();
+        insert_oc_session(
+            &conn,
+            "ses_old",
+            None,
+            "Old task",
+            Some("build"),
+            base_ms,
+            base_ms,
+            base_ms + 50_000,
+            "succeeded",
+        );
+        insert_oc_session(
+            &conn,
+            "ses_old_child",
+            Some("ses_old"),
+            "Old explore",
+            Some("explore"),
+            base_ms + 1_000,
+            base_ms + 1_000,
+            base_ms + 40_000,
+            "succeeded",
+        );
+        drop(conn);
+        let (state, logs) = base_paths(dir.path());
+        write_run_journal(
+            &state,
+            "card-live-root",
+            "ses_old",
+            "card-live-root/ses_old/r-old",
+            base_sec,
+            Some(base_sec + 50.0),
+        );
+        let result = build_activity_inner(
+            "card-live-root",
+            Some("ses_rotated"),
+            "opencode",
+            &state,
+            &logs,
+            true,
+            Some("card-live-root"),
+            Some(&db),
+        );
+        assert_eq!(result["available"], true);
+        let nodes = result["nodes"].as_array().unwrap();
+        let root = &nodes[0];
+        assert_eq!(root["id"], "ses_rotated");
+        assert_eq!(root["state"], "running");
+        assert_eq!(root["has_transcript"], true);
+        let old_root = nodes.iter().find(|node| node["id"] == "ses_old").unwrap();
+        let old_child = nodes
+            .iter()
+            .find(|node| node["id"] == "ses_old_child")
+            .unwrap();
+        assert_eq!(old_root["state"], "completed");
+        assert_eq!(old_child["state"], "completed");
+        assert_eq!(old_child["parent_id"], "ses_old");
+    }
+
     fn read_oc(
         db: &Path,
         node: &str,
@@ -3573,6 +3932,98 @@ mod tests {
         assert_eq!(claude_page["node_id"], "ses_claude");
         assert_eq!(claude_page["available"], true);
         assert_eq!(claude_page["entries"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn transcript_resolves_old_claude_session_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, logs) = base_paths(dir.path());
+        fs::create_dir_all(&logs).unwrap();
+        let base_sec: f64 = 1_700_000_000.0;
+        write_run_journal(
+            &state,
+            "card-oldrot",
+            "ses_old",
+            "card-oldrot/ses_old/r-old",
+            base_sec,
+            Some(base_sec + 50.0),
+        );
+        write_run_journal(
+            &state,
+            "card-oldrot",
+            "ses_new",
+            "card-oldrot/ses_new/r-new",
+            base_sec + 100.0,
+            Some(base_sec + 150.0),
+        );
+        let project = dir.path().join("state/task-card-oldrot/projects/proj");
+        fs::create_dir_all(project.join("ses_old/subagents")).unwrap();
+        fs::write(
+            project.join("ses_old.jsonl"),
+            json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:00:01Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "old main"}]
+                }
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("ses_old/subagents/agent-old.jsonl"),
+            json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:00:02Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "old sub"}]
+                }
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        let root_page = read_transcript_inner(
+            "card-oldrot",
+            "ses_old",
+            "claude",
+            &state,
+            &logs,
+            true,
+            0,
+            200,
+            Some("card-oldrot"),
+            Some("ses_new"),
+            false,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(root_page["available"], true);
+        assert_eq!(root_page["entries"][0]["text"], "old main");
+        assert_eq!(root_page["done"], true);
+        let sub_page = read_transcript_inner(
+            "card-oldrot",
+            "agent-old",
+            "claude",
+            &state,
+            &logs,
+            true,
+            0,
+            200,
+            Some("card-oldrot"),
+            Some("ses_new"),
+            false,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(sub_page["available"], true);
+        assert_eq!(sub_page["entries"][0]["text"], "old sub");
+        assert_eq!(sub_page["done"], true);
     }
 
     #[test]
