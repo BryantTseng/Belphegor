@@ -2062,6 +2062,7 @@ fn save_report_for(
         }
     }
     payload.insert("status".into(), serde_json::json!(status));
+    payload.insert("report_format".into(), serde_json::json!(2));
     payload.insert("mode".into(), serde_json::json!("plan-first"));
     payload.insert("phase".into(), serde_json::json!(phase));
     payload.insert("agent_name".into(), serde_json::json!(rt.config.agent));

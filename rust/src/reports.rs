@@ -976,6 +976,640 @@ pub(crate) fn strip_skills_footer(markdown: &str) -> &str {
     trimmed[..line_start].trim_end()
 }
 
+// ---------- reader-first glance + progressive disclosure ----------
+
+const GLANCE_OUTCOME_LIMIT: usize = 600;
+const GLANCE_FALLBACK_OUTCOME: &str = "See the full report for details.";
+
+/// Stored reports stamped with `report_format >= 2` opt into the reader-first
+/// display layer; historical reports keep their legacy shape untouched.
+pub(crate) fn is_reader_first(report: &Value) -> bool {
+    report
+        .get("report_format")
+        .and_then(Value::as_f64)
+        .is_some_and(|format| format >= 2.0)
+}
+
+fn fence_marker(line: &str) -> Option<&'static str> {
+    let stripped = line.trim_start();
+    if stripped.starts_with("```") {
+        Some("```")
+    } else if stripped.starts_with("~~~") {
+        Some("~~~")
+    } else {
+        None
+    }
+}
+
+fn toggle_fence(current: Option<&'static str>, marker: &'static str) -> Option<&'static str> {
+    match current {
+        None => Some(marker),
+        Some(open) if open == marker => None,
+        other => other,
+    }
+}
+
+fn is_heading_line(stripped: &str) -> bool {
+    let hashes = stripped.chars().take_while(|ch| *ch == '#').count();
+    if !(1..=6).contains(&hashes) {
+        return false;
+    }
+    match stripped[hashes..].chars().next() {
+        None => true,
+        Some(next) => next.is_whitespace(),
+    }
+}
+
+fn is_rule_line(stripped: &str) -> bool {
+    ["---", "***", "___"].iter().any(|marker| {
+        stripped
+            .strip_prefix(marker)
+            .is_some_and(|rest| rest.trim().is_empty())
+    })
+}
+
+fn is_table_sep_line(stripped: &str) -> bool {
+    if !stripped.contains('|') {
+        return false;
+    }
+    let trimmed = stripped.trim_matches('|');
+    let cells: Vec<&str> = trimmed.split('|').map(str::trim).collect();
+    !cells.is_empty()
+        && cells.iter().all(|cell| {
+            let cell = cell.strip_prefix(':').unwrap_or(cell);
+            let cell = cell.strip_suffix(':').unwrap_or(cell);
+            cell.len() >= 2 && cell.chars().all(|ch| ch == '-')
+        })
+}
+
+fn is_table_line(stripped: &str) -> bool {
+    if !stripped.contains('|') {
+        return false;
+    }
+    stripped.starts_with('|')
+        || stripped.ends_with('|')
+        || stripped.matches('|').count() >= 2
+        || is_table_sep_line(stripped)
+}
+
+fn collapse_plain_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn truncate_at_word(text: &str, limit: usize) -> String {
+    let trimmed = text.trim();
+    if limit == 0 || trimmed.chars().count() <= limit {
+        return trimmed.to_string();
+    }
+    let budget = limit.saturating_sub(1).max(1);
+    let head: String = trimmed.chars().take(budget).collect();
+    let cut = match head.rfind(|ch: char| ch.is_whitespace()) {
+        Some(idx) if idx > 0 => &head[..idx],
+        _ => head.as_str(),
+    };
+    format!("{}…", cut.trim_end())
+}
+
+fn strip_html_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find('<') {
+        let after = &rest[pos..];
+        if let Some(close) = after.find('>') {
+            let starts_tag = after[1..]
+                .chars()
+                .next()
+                .is_some_and(|ch| matches!(ch, '!' | '?' | '/' | 'a'..='z' | 'A'..='Z'));
+            if starts_tag {
+                out.push_str(&rest[..pos]);
+                rest = &after[close + 1..];
+                continue;
+            }
+        }
+        out.push_str(&rest[..pos]);
+        out.push('<');
+        rest = &after[1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn remove_markdown_images(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("![") {
+        let after = &rest[start + 2..];
+        let Some(close) = after.find(']') else {
+            break;
+        };
+        let tail = &after[close + 1..];
+        let Some(tail) = tail.strip_prefix('(') else {
+            out.push_str(&rest[..start + 2]);
+            rest = after;
+            continue;
+        };
+        let Some(end) = tail.find(')') else {
+            out.push_str(&rest[..start + 2]);
+            rest = after;
+            continue;
+        };
+        out.push_str(&rest[..start]);
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn replace_markdown_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('[') {
+        let after = &rest[start + 1..];
+        let Some(close) = after.find(']') else {
+            out.push_str(rest);
+            return out;
+        };
+        let tail = &after[close + 1..];
+        let Some(tail) = tail.strip_prefix('(') else {
+            out.push_str(&rest[..start + 1]);
+            rest = after;
+            continue;
+        };
+        let Some(end) = tail.find(')') else {
+            out.push_str(&rest[..start + 1]);
+            rest = after;
+            continue;
+        };
+        if tail[..end].trim().is_empty() {
+            out.push_str(&rest[..start + 1]);
+            rest = after;
+            continue;
+        }
+        out.push_str(&rest[..start]);
+        out.push_str(&after[..close]);
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_emphasis_markers(text: &str) -> String {
+    let text = text.replace("**", "").replace("__", "").replace("~~", "");
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    for (idx, ch) in chars.iter().enumerate() {
+        if *ch == '*' || *ch == '_' {
+            let prev = idx.checked_sub(1).map(|i| chars[i]);
+            let next = chars.get(idx + 1).copied();
+            let inside_word = prev.is_some_and(|c| c.is_alphanumeric())
+                && next.is_some_and(|c| c.is_alphanumeric());
+            if inside_word {
+                out.push(*ch);
+            }
+            continue;
+        }
+        out.push(*ch);
+    }
+    out
+}
+
+fn plain_inline_markdown(text: &str) -> String {
+    let text = remove_markdown_images(text);
+    let text = replace_markdown_links(&text);
+    let text = text.replace('`', "");
+    let text = strip_html_tags(&text);
+    let text = strip_emphasis_markers(&text);
+    collapse_plain_whitespace(&text)
+}
+
+fn strip_block_markers(line: &str) -> &str {
+    let mut text = line.trim();
+    while let Some(rest) = text.strip_prefix('>') {
+        text = rest.trim_start();
+    }
+    let hashes = text.chars().take_while(|ch| *ch == '#').count();
+    if (1..=6).contains(&hashes) {
+        let rest = &text[hashes..];
+        if rest.is_empty() || rest.chars().next().is_some_and(char::is_whitespace) {
+            text = rest.trim_start();
+        }
+    }
+    if let Some(rest) = text
+        .strip_prefix("- ")
+        .or_else(|| text.strip_prefix("* "))
+        .or_else(|| text.strip_prefix("+ "))
+    {
+        return rest.trim_start();
+    }
+    let digits = text.chars().take_while(|ch| ch.is_ascii_digit()).count();
+    if digits > 0 {
+        let rest = &text[digits..];
+        if let Some(rest) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+            return rest.trim_start();
+        }
+    }
+    text
+}
+
+/// Returns the TL;DR line's inline content and whether the marker was an ATX heading.
+fn tldr_line(line: &str) -> Option<(String, bool)> {
+    let mut text = line.trim();
+    while let Some(rest) = text.strip_prefix('>') {
+        text = rest.trim_start();
+    }
+    let hashes = text.chars().take_while(|ch| *ch == '#').count();
+    let mut is_heading = false;
+    if (1..=6).contains(&hashes) {
+        let rest = &text[hashes..];
+        if rest.is_empty() || rest.chars().next().is_some_and(char::is_whitespace) {
+            text = rest.trim_start();
+            is_heading = true;
+        }
+    }
+    for marker in ["**", "__"] {
+        if let Some(rest) = text.strip_prefix(marker) {
+            text = rest.trim_start();
+            break;
+        }
+    }
+    let head = text.get(..5)?;
+    if !head.eq_ignore_ascii_case("TL;DR") {
+        return None;
+    }
+    let mut rest = &text[5..];
+    if rest
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    rest = rest.trim_start();
+    if let Some(stripped) = rest.strip_prefix(':') {
+        rest = stripped.trim_start();
+    }
+    for marker in ["**", "__"] {
+        if let Some(stripped) = rest.strip_prefix(marker) {
+            rest = stripped.trim_start();
+            break;
+        }
+    }
+    if let Some(stripped) = rest.strip_prefix(':') {
+        rest = stripped.trim_start();
+    }
+    Some((rest.trim().to_string(), is_heading))
+}
+
+fn plain_text_from_lines(lines: &[String]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || fence_marker(trimmed).is_some()
+            || is_rule_line(trimmed)
+            || is_table_sep_line(trimmed)
+        {
+            continue;
+        }
+        let plain = plain_inline_markdown(strip_block_markers(line));
+        if !plain.is_empty() {
+            parts.push(plain);
+        }
+    }
+    parts.join(" ")
+}
+
+fn tldr_section_text(markdown: &str) -> Option<String> {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut fence: Option<&'static str> = None;
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let line = lines[idx];
+        if let Some(marker) = fence_marker(line) {
+            fence = toggle_fence(fence, marker);
+            idx += 1;
+            continue;
+        }
+        if fence.is_some() {
+            idx += 1;
+            continue;
+        }
+        let Some((inline, is_heading)) = tldr_line(line) else {
+            idx += 1;
+            continue;
+        };
+        let mut collected: Vec<String> = Vec::new();
+        if !inline.is_empty() {
+            collected.push(inline);
+        }
+        let mut inner_fence: Option<&'static str> = None;
+        let mut j = idx + 1;
+        while j < lines.len() {
+            let next = lines[j];
+            if let Some(marker) = fence_marker(next) {
+                inner_fence = toggle_fence(inner_fence, marker);
+                j += 1;
+                continue;
+            }
+            if inner_fence.is_some() {
+                j += 1;
+                continue;
+            }
+            let trimmed = next.trim();
+            if is_heading_line(trimmed) || is_rule_line(trimmed) {
+                break;
+            }
+            if trimmed.is_empty() && !is_heading && !collected.is_empty() {
+                break;
+            }
+            collected.push(next.to_string());
+            j += 1;
+        }
+        return Some(plain_text_from_lines(&collected));
+    }
+    None
+}
+
+fn first_prose_plain(markdown: &str) -> String {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut paragraph: Vec<String> = Vec::new();
+    let mut fence: Option<&'static str> = None;
+    for line in lines {
+        let trimmed = line.trim();
+        if let Some(marker) = fence_marker(trimmed) {
+            fence = toggle_fence(fence, marker);
+            if !paragraph.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if fence.is_some() {
+            continue;
+        }
+        if trimmed.is_empty() {
+            if !paragraph.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if is_heading_line(trimmed)
+            || is_rule_line(trimmed)
+            || is_table_sep_line(trimmed)
+            || is_table_line(trimmed)
+        {
+            if !paragraph.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if tldr_line(line).is_some() {
+            if !paragraph.is_empty() {
+                break;
+            }
+            continue;
+        }
+        let plain = plain_inline_markdown(strip_block_markers(line));
+        if plain.is_empty()
+            || is_url_only_plain(&plain)
+            || starts_next_clause_lower(&plain.to_ascii_lowercase())
+        {
+            if !paragraph.is_empty() {
+                break;
+            }
+            continue;
+        }
+        paragraph.push(plain);
+    }
+    collapse_plain_whitespace(&paragraph.join(" "))
+}
+
+fn is_url_only_plain(text: &str) -> bool {
+    let candidate = text.strip_prefix('<').unwrap_or(text);
+    let Some(rest) = candidate
+        .strip_prefix("https://")
+        .or_else(|| candidate.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    !rest.is_empty() && !candidate.chars().any(char::is_whitespace)
+}
+
+fn find_ascii_ci(haystack: &str, needle: &str, from: usize) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(from.min(haystack.len()));
+    }
+    let start = from.min(haystack.len());
+    for (rel, _) in haystack[start..].char_indices() {
+        let idx = start + rel;
+        if let Some(candidate) = haystack.get(idx..idx + needle.len())
+            && candidate.eq_ignore_ascii_case(needle)
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn starts_next_clause_lower(lower: &str) -> bool {
+    lower.starts_with("next:") || lower.starts_with("next action:")
+}
+
+fn split_next_clause(text: &str) -> (String, Option<String>) {
+    let mut earliest: Option<(usize, usize)> = None;
+    for marker in ["next action:", "next:"] {
+        let mut search = 0usize;
+        while let Some(idx) = find_ascii_ci(text, marker, search) {
+            let boundary_ok = text[..idx]
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+            if boundary_ok {
+                if earliest.is_none_or(|(best, _)| idx < best) {
+                    earliest = Some((idx, marker.len()));
+                }
+                break;
+            }
+            search = idx + 1;
+        }
+    }
+    let Some((idx, len)) = earliest else {
+        return (text.to_string(), None);
+    };
+    let outcome = text[..idx]
+        .trim_end()
+        .trim_end_matches([' ', '-', '–', '—', ':', ';', ',', '|'])
+        .trim_end()
+        .to_string();
+    let next = text[idx + len..].trim();
+    let next = if next.is_empty() {
+        None
+    } else {
+        Some(normalize_explicit_next(next))
+    };
+    (outcome, next)
+}
+
+fn normalize_explicit_next(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let core = trimmed.trim_end_matches('.').trim().to_ascii_lowercase();
+    if matches!(core.as_str(), "none" | "n/a" | "no action") {
+        "No action needed".to_string()
+    } else {
+        truncate_at_word(trimmed, GLANCE_OUTCOME_LIMIT)
+    }
+}
+
+fn derive_next_action(report: &Value, access_items: &[String], access_still_open: bool) -> String {
+    let status = py_str_or(report.get("status"), "NEEDS_INPUT");
+    let status = status.trim();
+    if status.eq_ignore_ascii_case("NEEDS_INPUT") {
+        if access_still_open && !access_items.is_empty() {
+            return format!("Approve access: {}", access_items.join(", "));
+        }
+        let count = report_questions(report.get("questions")).len();
+        return match count {
+            0 => "Review and respond".to_string(),
+            1 => "Answer 1 question".to_string(),
+            n => format!("Answer {n} questions"),
+        };
+    }
+    if status.eq_ignore_ascii_case("DONE") {
+        let followups = normalize_followups(report.get("followups").unwrap_or(&Value::Null));
+        if let Some((first, rest)) = followups.split_first() {
+            return if rest.is_empty() {
+                first.clone()
+            } else {
+                format!("{first} (+{} more)", rest.len())
+            };
+        }
+        return "No action needed".to_string();
+    }
+    "Review the report".to_string()
+}
+
+/// Shared glance block for reader-first reports (None for historical reports).
+pub(crate) fn report_glance(
+    report: &Value,
+    access_items: &[String],
+    access_still_open: bool,
+) -> Option<Value> {
+    if !is_reader_first(report) {
+        return None;
+    }
+    let raw = py_str_truthy(report.get("raw_markdown"));
+    let markdown = strip_skills_footer(&raw);
+    let mut outcome_raw = String::new();
+    let mut next_action: Option<String> = None;
+    if let Some(tldr) = tldr_section_text(markdown) {
+        let (outcome, explicit_next) = split_next_clause(&tldr);
+        outcome_raw = outcome;
+        if let Some(explicit) = explicit_next.filter(|value| !value.is_empty()) {
+            next_action = Some(explicit);
+        }
+    }
+    if outcome_raw.is_empty() {
+        outcome_raw = first_prose_plain(markdown);
+    }
+    let outcome = if outcome_raw.is_empty() {
+        GLANCE_FALLBACK_OUTCOME.to_string()
+    } else {
+        truncate_at_word(&outcome_raw, GLANCE_OUTCOME_LIMIT)
+    };
+    let next_action =
+        next_action.unwrap_or_else(|| derive_next_action(report, access_items, access_still_open));
+    let mut glance = Map::new();
+    glance.insert("outcome".into(), Value::String(outcome));
+    glance.insert("next_action".into(), Value::String(next_action));
+    Some(Value::Object(glance))
+}
+
+fn find_h2_open(html: &str, from: usize) -> Option<(usize, usize)> {
+    let bytes = html.as_bytes();
+    let mut pos = from;
+    while let Some(rel) = html[pos..].find('<') {
+        let start = pos + rel;
+        let mut idx = start + 1;
+        if bytes.get(idx) != Some(&b'/') {
+            let name_start = idx;
+            while idx < bytes.len() && bytes[idx].is_ascii_alphanumeric() {
+                idx += 1;
+            }
+            if html[name_start..idx].eq_ignore_ascii_case("h2")
+                && bytes
+                    .get(idx)
+                    .is_some_and(|byte| matches!(*byte, b'>' | b'/') || byte.is_ascii_whitespace())
+                && let Some(gt) = html[idx..].find('>')
+            {
+                return Some((start, idx + gt + 1));
+            }
+        }
+        pos = start + 1;
+    }
+    None
+}
+
+fn find_h2_close(html: &str, from: usize) -> Option<(usize, usize)> {
+    let bytes = html.as_bytes();
+    let mut pos = from;
+    while let Some(rel) = html[pos..].find('<') {
+        let start = pos + rel;
+        if bytes.get(start + 1) == Some(&b'/') {
+            let mut idx = start + 2;
+            let name_start = idx;
+            while idx < bytes.len() && bytes[idx].is_ascii_alphanumeric() {
+                idx += 1;
+            }
+            if html[name_start..idx].eq_ignore_ascii_case("h2")
+                && bytes
+                    .get(idx)
+                    .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace())
+                && let Some(gt) = html[idx..].find('>')
+            {
+                return Some((start, idx + gt + 1));
+            }
+        }
+        pos = start + 1;
+    }
+    None
+}
+
+/// Wrap everything after `<h2>Details</h2>` up to the next `<h2>` in a
+/// collapsed `<details>` block. Leaves malformed/non-matching HTML unchanged.
+pub(crate) fn collapse_details_section(html: &str) -> String {
+    let mut search = 0usize;
+    loop {
+        let Some((open_start, open_end)) = find_h2_open(html, search) else {
+            return html.to_string();
+        };
+        let Some((close_start, close_end)) = find_h2_close(html, open_end) else {
+            return html.to_string();
+        };
+        let inner = &html[open_end..close_start];
+        if strip_html_tags(inner)
+            .trim()
+            .eq_ignore_ascii_case("details")
+        {
+            let content_start = close_end;
+            let content_end = find_h2_open(html, content_start)
+                .map(|(start, _)| start)
+                .unwrap_or(html.len());
+            let content = &html[content_start..content_end];
+            if content.trim().is_empty() {
+                return html.to_string();
+            }
+            let mut out = String::with_capacity(html.len() + 96);
+            out.push_str(&html[..content_start]);
+            out.push_str("<details class=\"kb-report-details\"><summary>Show details</summary>");
+            out.push_str(content);
+            out.push_str("</details>");
+            out.push_str(&html[content_end..]);
+            return out;
+        }
+        let _ = open_start;
+        search = close_end;
+    }
+}
+
 pub fn report_detail(
     config: &Config,
     task_id: &str,
@@ -990,6 +1624,7 @@ pub fn report_detail(
     if !py_truthy(&report) {
         return Err(ReportError::Lookup("report not found".into()));
     }
+    let reader_first = is_reader_first(&report);
     let stored_comment_id = py_str_or(report.get("comment_id"), &comment_id);
     let board = Board::new(config);
     let comments = board.get_comments(&task_id).map_err(ReportError::Other)?;
@@ -1022,6 +1657,30 @@ pub fn report_detail(
         pr_sync = Value::Object(sync_map);
     }
     let access = report_access(&report, &comments, &stored_comment_id, still_open);
+    let access_items: Vec<String> = access
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let access_open = access
+        .get("still_open")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let glance = report_glance(&report, &access_items, access_open).unwrap_or(Value::Null);
+    let raw_markdown = py_str_truthy(report.get("raw_markdown"));
+    let body_markdown = strip_skills_footer(&raw_markdown);
+    let body_html = markdown_to_html(body_markdown);
+    let body_html = if reader_first {
+        collapse_details_section(&body_html)
+    } else {
+        body_html
+    };
     let mut out = Map::new();
     out.insert(
         "task_id".into(),
@@ -1060,12 +1719,7 @@ pub fn report_detail(
         "saved_at".into(),
         Value::String(py_str_truthy(report.get("saved_at"))),
     );
-    out.insert(
-        "body_html".into(),
-        Value::String(markdown_to_html(strip_skills_footer(&py_str_truthy(
-            report.get("raw_markdown"),
-        )))),
-    );
+    out.insert("body_html".into(), Value::String(body_html));
     out.insert(
         "attachments".into(),
         Value::Array(report_attachments(config, report.get("attachments"))),
@@ -1087,6 +1741,8 @@ pub fn report_detail(
     );
     out.insert("still_open".into(), Value::Bool(still_open));
     out.insert("access".into(), access);
+    out.insert("reader_first".into(), Value::Bool(reader_first));
+    out.insert("glance".into(), glance);
     Ok(Value::Object(out))
 }
 
@@ -1453,5 +2109,190 @@ mod tests {
         assert_eq!(links.len(), 1);
         assert_eq!(links[0]["url"], "https://github.com/o/r/pull/55");
         assert_eq!(pr_link_label(&links[0]), "o/r #55");
+    }
+
+    #[test]
+    fn reader_first_flag_and_historical_glance_is_none() {
+        assert!(!is_reader_first(&json!({"status": "DONE"})));
+        assert!(!is_reader_first(&json!({"report_format": 1})));
+        assert!(!is_reader_first(&json!({"report_format": "2"})));
+        assert!(is_reader_first(&json!({"report_format": 2})));
+        assert!(is_reader_first(&json!({"report_format": 2.0})));
+        assert!(is_reader_first(&json!({"report_format": 3})));
+        assert!(report_glance(&json!({"raw_markdown": "## TL;DR\nHi"}), &[], false).is_none());
+    }
+
+    #[test]
+    fn glance_extracts_tldr_plain_text_and_explicit_next() {
+        let report = json!({
+            "report_format": 2,
+            "status": "DONE",
+            "raw_markdown": "## TL;DR\n**Shipped** the `fix` with [notes](https://x.test) and <b>HTML</b>.\nNext: Merge PR #12\n\n## Details\nBody."
+        });
+        let glance = report_glance(&report, &[], false).unwrap();
+        assert_eq!(glance["outcome"], "Shipped the fix with notes and HTML.");
+        assert_eq!(glance["next_action"], "Merge PR #12");
+
+        let mapped = json!({
+            "report_format": 2,
+            "raw_markdown": "TL;DR: Done. Next action: N/A."
+        });
+        let glance = report_glance(&mapped, &[], false).unwrap();
+        assert_eq!(glance["outcome"], "Done.");
+        assert_eq!(glance["next_action"], "No action needed");
+
+        let none = json!({
+            "report_format": 2,
+            "raw_markdown": "## TL;DR\nAll set.\nNext: none"
+        });
+        assert_eq!(
+            report_glance(&none, &[], false).unwrap()["next_action"],
+            "No action needed"
+        );
+
+        let fallback = json!({
+            "report_format": 2,
+            "status": "NEEDS_INPUT",
+            "raw_markdown": "First **prose** line.\n\nMore prose."
+        });
+        let glance = report_glance(&fallback, &[], false).unwrap();
+        assert_eq!(glance["outcome"], "First prose line.");
+        assert_eq!(glance["next_action"], "Review and respond");
+    }
+
+    #[test]
+    fn glance_derives_next_action_from_structured_fields() {
+        let access = json!({
+            "report_format": 2,
+            "status": "NEEDS_INPUT",
+            "raw_markdown": "## TL;DR\nNeed access.",
+            "questions": []
+        });
+        let items = vec!["gh".to_string(), "repo".to_string()];
+        assert_eq!(
+            report_glance(&access, &items, true).unwrap()["next_action"],
+            "Approve access: gh, repo"
+        );
+        assert_eq!(
+            report_glance(&access, &items, false).unwrap()["next_action"],
+            "Review and respond"
+        );
+
+        let one = json!({
+            "report_format": 2,
+            "status": "NEEDS_INPUT",
+            "raw_markdown": "## TL;DR\nPick one.",
+            "questions": [{"id": "q1", "prompt": "Pick"}]
+        });
+        assert_eq!(
+            report_glance(&one, &[], false).unwrap()["next_action"],
+            "Answer 1 question"
+        );
+        let two = json!({
+            "report_format": 2,
+            "status": "NEEDS_INPUT",
+            "raw_markdown": "## TL;DR\nPick two.",
+            "questions": [
+                {"id": "q1", "prompt": "One"},
+                {"id": "q2", "prompt": "Two"}
+            ]
+        });
+        assert_eq!(
+            report_glance(&two, &[], false).unwrap()["next_action"],
+            "Answer 2 questions"
+        );
+
+        let done_one = json!({
+            "report_format": 2,
+            "status": "DONE",
+            "raw_markdown": "## TL;DR\nShipped.",
+            "followups": ["Merge PR #7"]
+        });
+        assert_eq!(
+            report_glance(&done_one, &[], false).unwrap()["next_action"],
+            "Merge PR #7"
+        );
+        let done_many = json!({
+            "report_format": 2,
+            "status": "DONE",
+            "raw_markdown": "## TL;DR\nShipped.",
+            "followups": ["Merge PR #7", "Rotate key"]
+        });
+        assert_eq!(
+            report_glance(&done_many, &[], false).unwrap()["next_action"],
+            "Merge PR #7 (+1 more)"
+        );
+        let done_none = json!({
+            "report_format": 2,
+            "status": "DONE",
+            "raw_markdown": "## TL;DR\nShipped.",
+            "followups": []
+        });
+        assert_eq!(
+            report_glance(&done_none, &[], false).unwrap()["next_action"],
+            "No action needed"
+        );
+
+        let other = json!({
+            "report_format": 2,
+            "status": "BLOCKED",
+            "raw_markdown": "## TL;DR\nWaiting."
+        });
+        assert_eq!(
+            report_glance(&other, &[], false).unwrap()["next_action"],
+            "Review the report"
+        );
+    }
+
+    #[test]
+    fn glance_outcome_caps_without_splitting_words() {
+        let long = vec!["alpha"; 200].join(" ");
+        let report = json!({
+            "report_format": 2,
+            "status": "DONE",
+            "raw_markdown": format!("## TL;DR\n{long}")
+        });
+        let glance = report_glance(&report, &[], false).unwrap();
+        let outcome = glance["outcome"].as_str().unwrap();
+        assert!(outcome.chars().count() <= 600);
+        assert!(outcome.ends_with('…'));
+        assert!(outcome.trim_end_matches('…').ends_with("alpha"));
+    }
+
+    #[test]
+    fn collapse_details_section_only_wraps_details_content() {
+        let html = "<h2>TL;DR</h2>\n<p>Summary</p>\n<h2>Details</h2>\n<p>Body one</p>\n<ul><li>x</li></ul>\n<h2>Appendix</h2>\n<p>Tail</p>";
+        let collapsed = collapse_details_section(html);
+        assert!(collapsed.starts_with(
+            "<h2>TL;DR</h2>\n<p>Summary</p>\n<h2>Details</h2><details class=\"kb-report-details\">"
+        ));
+        assert!(collapsed.contains(
+            "<details class=\"kb-report-details\"><summary>Show details</summary>\n<p>Body one</p>\n<ul><li>x</li></ul>\n</details><h2>Appendix</h2>"
+        ));
+        assert!(collapsed.contains("<h2>Appendix</h2>\n<p>Tail</p>"));
+
+        let spaced = collapse_details_section("<h2>  details </h2><p>x</p>");
+        assert!(spaced.contains("<details class=\"kb-report-details\">"));
+        assert!(spaced.ends_with("</details>"));
+
+        let no_heading = "<h2>Summary</h2><p>x</p>";
+        assert_eq!(collapse_details_section(no_heading), no_heading);
+        let no_content = "<h2>Details</h2>  ";
+        assert_eq!(collapse_details_section(no_content), no_content);
+        let malformed = "<h2>Details<p>x</p>";
+        assert_eq!(collapse_details_section(malformed), malformed);
+    }
+
+    #[test]
+    fn collapse_details_section_keeps_escaped_content_safe() {
+        let html = markdown_to_html(
+            "## TL;DR\nShort\n\n## Details\n</details><script>alert(1)</script>\n\n<p>bad</p>",
+        );
+        let collapsed = collapse_details_section(&html);
+        assert!(collapsed.contains("<details class=\"kb-report-details\">"));
+        assert!(collapsed.contains("&lt;/details&gt;&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!collapsed.contains("<script>"));
+        assert_eq!(collapsed.matches("</details>").count(), 1);
+        assert_eq!(collapsed.matches("<details").count(), 1);
     }
 }
