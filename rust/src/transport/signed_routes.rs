@@ -16,10 +16,10 @@ use serde_json::Value;
 
 use crate::api::AppState;
 use crate::approvals_format::ACCESS_REQUEST_HEAD;
-use crate::board_ops::{Board, Comment, Task};
 use crate::config::Config;
 use crate::page_theme::{BODY_FONT, FONT_FACE_CSS, THEME_COLOR_LIGHT, theme_css_all};
-use crate::report_store::hmac_sha256_hex;
+use crate::repository::board_ops::{Board, Comment, Task};
+use crate::repository::report_store::hmac_sha256_hex;
 
 const INTAKE_HEAD: &str = "⚙️ Configure this run";
 const JSON_BODY_LIMIT: usize = 1024 * 1024;
@@ -317,7 +317,7 @@ fn task_url(state: &AppState, task_id: &str) -> String {
     if let Some(stripped) = base.strip_suffix("/kanban") {
         base = stripped.to_string();
     }
-    let id = crate::db::py_strip(task_id);
+    let id = crate::repository::db::py_strip(task_id);
     if base.is_empty() {
         format!("/kanban#card={id}")
     } else {
@@ -650,7 +650,7 @@ fn decide_access(
     action: &str,
     items: Option<&[String]>,
 ) -> Result<(u16, String), String> {
-    let action = crate::db::py_strip(action).to_lowercase();
+    let action = crate::repository::db::py_strip(action).to_lowercase();
     if action != "approve" && action != "deny" {
         return Ok((400, "Unknown access action.".to_string()));
     }
@@ -661,7 +661,7 @@ fn decide_access(
         Some(list) => {
             let mut selected = Vec::new();
             for raw in list {
-                let stripped = crate::db::py_strip(raw);
+                let stripped = crate::repository::db::py_strip(raw);
                 if !stripped.is_empty() {
                     selected.push(stripped.trim_matches('`').to_lowercase());
                 }
@@ -968,7 +968,7 @@ fn setup_task_row(task: &Task) -> crate::preview_support::TaskRow {
 
 /// Concise workspace target derived from the card's board.
 fn board_target_summary(config: &Config, task: &Task) -> Result<String, String> {
-    let board_name = crate::db::py_strip(&task.board_name).to_string();
+    let board_name = crate::repository::db::py_strip(&task.board_name).to_string();
     if board_name.is_empty() {
         return Ok("board default target".to_string());
     }
@@ -1245,7 +1245,7 @@ fn py_json_repr(value: &Value) -> String {
         Value::Bool(true) => "True".to_string(),
         Value::Bool(false) => "False".to_string(),
         Value::Number(number) => number.to_string(),
-        Value::String(text) => crate::db::py_repr_str(text),
+        Value::String(text) => crate::repository::db::py_repr_str(text),
         Value::Array(items) => format!(
             "[{}]",
             items
@@ -1259,7 +1259,7 @@ fn py_json_repr(value: &Value) -> String {
             map.iter()
                 .map(|(key, value)| format!(
                     "{}: {}",
-                    crate::db::py_repr_str(key),
+                    crate::repository::db::py_repr_str(key),
                     py_json_repr(value)
                 ))
                 .collect::<Vec<_>>()
@@ -1273,7 +1273,7 @@ fn py_text(value: Option<&Value>) -> String {
     match value {
         None => String::new(),
         Some(value) if py_falsy(value) => String::new(),
-        Some(value) => crate::db::py_strip(&py_json_str(value)).to_string(),
+        Some(value) => crate::repository::db::py_strip(&py_json_str(value)).to_string(),
     }
 }
 
@@ -1528,7 +1528,8 @@ mod tests {
     #[test]
     fn signatures_are_32_char_lowercase_hex_and_verified() {
         let items = vec!["gh".to_string(), "deploy".to_string()];
-        let expected = crate::report_store::hmac_sha256_hex("s", "t1|c1|approve|gh,deploy");
+        let expected =
+            crate::repository::report_store::hmac_sha256_hex("s", "t1|c1|approve|gh,deploy");
         assert_eq!(
             sign_access_value("s", "t1", "c1", "approve", &items),
             expected[..32]

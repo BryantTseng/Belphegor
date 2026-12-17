@@ -10,8 +10,6 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::agent_output;
-use crate::board_ops::{self, Board, Comment, Task};
-use crate::db;
 use crate::jobs::AcquireError;
 use crate::notifications;
 use crate::preview_support::{RepoCtx, TaskRow};
@@ -19,6 +17,8 @@ use crate::prompts;
 pub use crate::providers::common::AuditProvider;
 use crate::providers::common::{AgentError, SubagentAudit, UsageSummary, format_usage_summary};
 use crate::providers::{agy, claude, opencode};
+use crate::repository::board_ops::{self, Board, Comment, Task};
+use crate::repository::db;
 use crate::runtime::Runtime;
 use crate::workspace_ops;
 

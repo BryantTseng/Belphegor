@@ -254,7 +254,7 @@ fn write_prompt_store(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Python `str.strip()` whitespace using the shared helper.
 fn strip(text: &str) -> &str {
-    crate::db::py_strip(text)
+    crate::repository::db::py_strip(text)
 }
 
 /// Python `repr(str)` for `KeyError`'s textual form (common cases exact).

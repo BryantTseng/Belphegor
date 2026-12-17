@@ -6,10 +6,10 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::config::Config;
-use crate::journal::{self, Journal};
 use crate::pr_links;
 use crate::preview_support::{self, CommentRow, RepoCtx, TaskRow, WorkspacePreview};
 use crate::prompts;
+use crate::repository::journal::{self, Journal};
 use crate::session_rotation;
 use crate::tools;
 
@@ -613,7 +613,10 @@ pub fn preview_prompts(config: &Config, card_id: Option<&str>) -> Result<Preview
     let approved_plan = if plan_only {
         None
     } else {
-        crate::report_store::load_latest_plan_report(&config.state_root.join("reports"), &task.id)
+        crate::repository::report_store::load_latest_plan_report(
+            &config.state_root.join("reports"),
+            &task.id,
+        )
     };
     let task_prompt = build_task_prompt(
         config,
@@ -904,7 +907,7 @@ mod tests {
             Some(150000),
         );
         let journal = Journal::new(config.state_root.clone(), 3600.0);
-        let run_id = journal.start_run(&crate::journal::RunStart {
+        let run_id = journal.start_run(&crate::repository::journal::RunStart {
             task_id: "t1",
             agent: "opencode",
             session_id: Some("ses_old"),
@@ -1056,7 +1059,7 @@ mod tests {
             Some(150000),
         );
         let journal = Journal::new(config.state_root.clone(), 3600.0);
-        let run_id = journal.start_run(&crate::journal::RunStart {
+        let run_id = journal.start_run(&crate::repository::journal::RunStart {
             task_id: "t1",
             agent: "opencode",
             session_id: Some("ses_old"),

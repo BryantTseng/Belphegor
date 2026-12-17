@@ -17,8 +17,8 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter};
 use serde_json::{Map, Value, json};
 
-use crate::journal::Journal;
 use crate::live_transcript::LiveTranscriptStore;
+use crate::repository::journal::Journal;
 
 /// `activity.MAX_NODES`
 pub const MAX_NODES: usize = 200;
@@ -4548,7 +4548,7 @@ mod tests {
         make_opencode_db(&db);
         let (state, logs) = base_paths(dir.path());
         let journal = Journal::new(&state, DEFAULT_RUN_TIMEOUT);
-        journal.start_run(&crate::journal::RunStart {
+        journal.start_run(&crate::repository::journal::RunStart {
             task_id: "card-j",
             agent: "opencode",
             session_id: Some("ses_root"),
@@ -4574,7 +4574,7 @@ mod tests {
         let (state, logs) = base_paths(dir.path());
         let missing = dir.path().join("missing.db");
         let journal = Journal::new(&state, DEFAULT_RUN_TIMEOUT);
-        journal.start_run(&crate::journal::RunStart {
+        journal.start_run(&crate::repository::journal::RunStart {
             task_id: "card-live",
             agent: "opencode",
             session_id: Some("ses_live"),
@@ -4896,7 +4896,7 @@ mod tests {
         make_opencode_db(&db);
         let (state, logs) = base_paths(dir.path());
         let journal = Journal::new(&state, DEFAULT_RUN_TIMEOUT);
-        journal.start_run(&crate::journal::RunStart {
+        journal.start_run(&crate::repository::journal::RunStart {
             task_id: "card-1",
             agent: "opencode",
             session_id: Some("ses_root"),

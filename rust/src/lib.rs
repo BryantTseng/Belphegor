@@ -2,16 +2,15 @@
 
 pub mod approvals_format;
 pub mod attachment;
-pub mod board_ops;
 pub mod boards;
 pub mod bootstrap;
 pub mod catalog;
 pub mod config;
-pub mod db;
 pub mod markdown;
 pub mod preview_support;
 pub mod process;
 pub mod providers;
+pub mod repository;
 pub mod sandbox;
 pub mod service;
 pub mod settings;
@@ -28,7 +27,6 @@ pub use service::audit;
 pub use service::git_gates;
 pub use service::intake;
 pub use service::jobs;
-pub use service::journal;
 pub use service::lifecycle;
 pub use service::live_transcript;
 pub use service::liveness;
@@ -39,7 +37,6 @@ pub use service::prompt_build;
 pub use service::prompts;
 pub use service::purge;
 pub use service::questions;
-pub use service::report_store;
 pub use service::report_summary;
 pub use service::reports;
 pub use service::routing;
@@ -60,3 +57,6 @@ pub use transport::routes;
 pub use transport::signed_routes;
 pub use transport::ui_backend;
 pub use transport::webhook;
+
+// Root compatibility aliases for modules grouped into repository.
+pub use repository::{board_ops, db, journal, report_store};

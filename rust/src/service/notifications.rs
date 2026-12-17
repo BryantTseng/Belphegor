@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 
-use crate::board_ops::Task;
 use crate::providers::common::which;
+use crate::repository::board_ops::Task;
 
 /// `notifications_enabled`: `BELPHEGOR_NOTIFY` defaults to `auto`; only the
 /// standard false-ish spellings disable notifications.
@@ -73,7 +73,7 @@ pub fn notify(env: &HashMap<String, String>, task: &Task, headline: &str, detail
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board_ops::Task;
+    use crate::repository::board_ops::Task;
 
     fn task() -> Task {
         Task {

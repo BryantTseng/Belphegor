@@ -11,10 +11,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::db;
 use crate::preview_support::{
     RepoCtx, RepoEntry, TaskRow, preview_workspace, resolve_workdir, workspace_mode_of,
 };
+use crate::repository::db;
 
 const RESERVED_BRANCH_NAMES: [&str; 5] = ["main", "master", "trunk", "head", "detached"];
 const BRANCH_SLUG_MAX: usize = 48;

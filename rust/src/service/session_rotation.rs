@@ -19,7 +19,7 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// `_slug` (`session_rotation.py:35-37`): safe chars kept, unsafe runs -> `_`.
 pub fn handoff_slug(task_id: &str) -> String {
-    let raw = crate::db::py_strip(task_id);
+    let raw = crate::repository::db::py_strip(task_id);
     let mut cleaned = String::new();
     let mut in_unsafe = false;
     for ch in raw.chars() {
@@ -59,7 +59,7 @@ fn record_inner(
     old_session_id: Option<&str>,
     context_tokens: Option<i64>,
 ) -> std::io::Result<()> {
-    let raw = crate::db::py_strip(task_id);
+    let raw = crate::repository::db::py_strip(task_id);
     if raw.is_empty() {
         return Ok(());
     }
@@ -141,7 +141,7 @@ pub fn record_handoff(
 
 /// Return the card's handoff record, or `None` when absent/unreadable.
 pub fn load_handoff(state_root: &Path, task_id: &str) -> Option<Value> {
-    let raw = crate::db::py_strip(task_id);
+    let raw = crate::repository::db::py_strip(task_id);
     if raw.is_empty() {
         return None;
     }
@@ -167,7 +167,7 @@ pub fn load_handoff(state_root: &Path, task_id: &str) -> Option<Value> {
 
 /// Remove the card's handoff record; safe when absent; never panics.
 pub fn clear_handoff(state_root: &Path, task_id: &str) {
-    let raw = crate::db::py_strip(task_id);
+    let raw = crate::repository::db::py_strip(task_id);
     if raw.is_empty() {
         return;
     }

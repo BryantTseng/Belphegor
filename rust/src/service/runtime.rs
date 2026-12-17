@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::board_ops::Board;
 use crate::config::Config;
 use crate::jobs::JobManager;
-use crate::journal::Journal;
 use crate::live_transcript::LiveTranscriptStore;
 use crate::liveness::Liveness;
 use crate::process::ProcRegistry;
+use crate::repository::board_ops::Board;
+use crate::repository::journal::Journal;
 
 /// One queued steering comment from an Interrupt & send.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,7 +272,7 @@ impl Runtime {
             }
             other => Err(format!(
                 "Unsupported service action: {}",
-                crate::db::py_repr_str(other)
+                crate::repository::db::py_repr_str(other)
             )),
         }
     }

@@ -249,7 +249,7 @@ pub fn set_env(path: &Path, updates: &[(String, Option<String>)]) -> Result<(), 
 }
 
 fn unquote(raw: &str) -> String {
-    let text = crate::db::py_strip(raw);
+    let text = crate::repository::db::py_strip(raw);
     let chars: Vec<char> = text.chars().collect();
     if chars.len() >= 2 {
         let first = chars[0];
