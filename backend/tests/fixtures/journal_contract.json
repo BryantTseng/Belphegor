@@ -1,0 +1,520 @@
+{
+  "description": "Journal contract. Timestamps and run ids are masked; seq and key order are exact. run2 is closed by finish_orphan_runs after the before/after snapshots are taken.",
+  "task_id": "card-journal",
+  "masked_keys": [
+    "created_at",
+    "ended_at",
+    "ended_ts",
+    "run_id",
+    "started_at",
+    "started_ts",
+    "ts",
+    "updated_at"
+  ],
+  "event_types": [
+    "branch.renamed",
+    "report_warning",
+    "run.finished",
+    "run.interrupt",
+    "run.started"
+  ],
+  "scenario": {
+    "run1": {
+      "session_id": "sess-journal-1",
+      "start": {
+        "agent": "opencode",
+        "model": "parity/model",
+        "cwd": "/work/project",
+        "label": "Plan: **journal parity**",
+        "kind": "implement",
+        "trigger": "label",
+        "comment_id": "comment-42"
+      },
+      "appends": [
+        {
+          "type": "run.interrupt",
+          "fields": {
+            "reason": "steer"
+          }
+        },
+        {
+          "type": "branch.renamed",
+          "fields": {
+            "old": "wip-1a2b3c4d",
+            "new": "journal-parity",
+            "repos": [
+              "repo-alpha"
+            ]
+          }
+        },
+        {
+          "type": "report_warning",
+          "fields": {
+            "message": "Report has 1 unresolved question"
+          }
+        }
+      ],
+      "finish": {
+        "status": "DONE",
+        "model": "parity/model-final",
+        "git_footer": "commit abc1234",
+        "summary": "Journal parity fixture finished."
+      }
+    },
+    "run2": {
+      "session_id": "sess-journal-2",
+      "start": {
+        "agent": "opencode",
+        "model": "parity/model",
+        "cwd": "/work/project",
+        "label": "Orphan run",
+        "kind": "plan",
+        "trigger": "comment"
+      },
+      "left_unfinished": true
+    }
+  },
+  "runs": {
+    "run1": {
+      "events_jsonl": [
+        "{\"seq\": 1, \"ts\": \"<ts>\", \"run_id\": \"<run_id>\", \"type\": \"run.started\", \"task_id\": \"card-journal\", \"session_id\": \"sess-journal-1\", \"agent\": \"opencode\", \"model\": \"parity/model\", \"cwd\": \"/work/project\", \"label\": \"Plan: **journal parity**\", \"kind\": \"implement\", \"trigger\": \"label\", \"comment_id\": \"comment-42\"}\n",
+        "{\"seq\": 2, \"ts\": \"<ts>\", \"run_id\": \"<run_id>\", \"type\": \"run.interrupt\", \"reason\": \"steer\"}\n",
+        "{\"seq\": 3, \"ts\": \"<ts>\", \"run_id\": \"<run_id>\", \"type\": \"branch.renamed\", \"old\": \"wip-1a2b3c4d\", \"new\": \"journal-parity\", \"repos\": [\"repo-alpha\"]}\n",
+        "{\"seq\": 4, \"ts\": \"<ts>\", \"run_id\": \"<run_id>\", \"type\": \"report_warning\", \"message\": \"Report has 1 unresolved question\"}\n",
+        "{\"seq\": 5, \"ts\": \"<ts>\", \"run_id\": \"<run_id>\", \"type\": \"run.finished\", \"status\": \"DONE\", \"model\": \"parity/model-final\", \"git_footer\": \"commit abc1234\", \"summary\": \"Journal parity fixture finished.\", \"ended_at\": \"<ts>\"}\n"
+      ],
+      "event_key_order": [
+        [
+          "seq",
+          "ts",
+          "run_id",
+          "type",
+          "task_id",
+          "session_id",
+          "agent",
+          "model",
+          "cwd",
+          "label",
+          "kind",
+          "trigger",
+          "comment_id"
+        ],
+        [
+          "seq",
+          "ts",
+          "run_id",
+          "type",
+          "reason"
+        ],
+        [
+          "seq",
+          "ts",
+          "run_id",
+          "type",
+          "old",
+          "new",
+          "repos"
+        ],
+        [
+          "seq",
+          "ts",
+          "run_id",
+          "type",
+          "message"
+        ],
+        [
+          "seq",
+          "ts",
+          "run_id",
+          "type",
+          "status",
+          "model",
+          "git_footer",
+          "summary",
+          "ended_at"
+        ]
+      ],
+      "event_types": [
+        "run.started",
+        "run.interrupt",
+        "branch.renamed",
+        "report_warning",
+        "run.finished"
+      ],
+      "meta_json": {
+        "created_at": "<ts>",
+        "runs": [
+          {
+            "agent": "opencode",
+            "comment_id": "comment-42",
+            "cwd": "/work/project",
+            "ended_at": "<ts>",
+            "ended_ts": "<ts>",
+            "git_footer": "commit abc1234",
+            "kind": "implement",
+            "label": "Plan: **journal parity**",
+            "model": "parity/model-final",
+            "run_id": "<run_id>",
+            "session_id": "sess-journal-1",
+            "started_at": "<ts>",
+            "started_ts": "<ts>",
+            "status": "DONE",
+            "summary": "Journal parity fixture finished.",
+            "task_id": "card-journal",
+            "trigger": "label"
+          }
+        ],
+        "session_id": "sess-journal-1",
+        "task_id": "card-journal",
+        "updated_at": "<ts>"
+      },
+      "read_events_after_0": [
+        {
+          "seq": 1,
+          "ts": "<ts>",
+          "run_id": "<run_id>",
+          "type": "run.started",
+          "task_id": "card-journal",
+          "session_id": "sess-journal-1",
+          "agent": "opencode",
+          "model": "parity/model",
+          "cwd": "/work/project",
+          "label": "Plan: **journal parity**",
+          "kind": "implement",
+          "trigger": "label",
+          "comment_id": "comment-42"
+        },
+        {
+          "seq": 2,
+          "ts": "<ts>",
+          "run_id": "<run_id>",
+          "type": "run.interrupt",
+          "reason": "steer"
+        },
+        {
+          "seq": 3,
+          "ts": "<ts>",
+          "run_id": "<run_id>",
+          "type": "branch.renamed",
+          "old": "wip-1a2b3c4d",
+          "new": "journal-parity",
+          "repos": [
+            "repo-alpha"
+          ]
+        },
+        {
+          "seq": 4,
+          "ts": "<ts>",
+          "run_id": "<run_id>",
+          "type": "report_warning",
+          "message": "Report has 1 unresolved question"
+        },
+        {
+          "seq": 5,
+          "ts": "<ts>",
+          "run_id": "<run_id>",
+          "type": "run.finished",
+          "status": "DONE",
+          "model": "parity/model-final",
+          "git_footer": "commit abc1234",
+          "summary": "Journal parity fixture finished.",
+          "ended_at": "<ts>"
+        }
+      ],
+      "file_modes": {
+        "events": "0600",
+        "meta": "0600",
+        "session_dir": "0700"
+      }
+    },
+    "run2_before_orphan": {
+      "events_jsonl": [
+        "{\"seq\": 1, \"ts\": \"<ts>\", \"run_id\": \"<run_id>\", \"type\": \"run.started\", \"task_id\": \"card-journal\", \"session_id\": \"sess-journal-2\", \"agent\": \"opencode\", \"model\": \"parity/model\", \"cwd\": \"/work/project\", \"label\": \"Orphan run\", \"kind\": \"plan\", \"trigger\": \"comment\", \"comment_id\": null}\n"
+      ],
+      "event_key_order": [
+        [
+          "seq",
+          "ts",
+          "run_id",
+          "type",
+          "task_id",
+          "session_id",
+          "agent",
+          "model",
+          "cwd",
+          "label",
+          "kind",
+          "trigger",
+          "comment_id"
+        ]
+      ],
+      "event_types": [
+        "run.started"
+      ],
+      "meta_json": {
+        "created_at": "<ts>",
+        "runs": [
+          {
+            "agent": "opencode",
+            "comment_id": null,
+            "cwd": "/work/project",
+            "ended_at": "<ts>",
+            "ended_ts": "<ts>",
+            "git_footer": null,
+            "kind": "plan",
+            "label": "Orphan run",
+            "model": "parity/model",
+            "run_id": "<run_id>",
+            "session_id": "sess-journal-2",
+            "started_at": "<ts>",
+            "started_ts": "<ts>",
+            "status": "running",
+            "summary": null,
+            "task_id": "card-journal",
+            "trigger": "comment"
+          }
+        ],
+        "session_id": "sess-journal-2",
+        "task_id": "card-journal",
+        "updated_at": "<ts>"
+      },
+      "read_events_after_0": [
+        {
+          "seq": 1,
+          "ts": "<ts>",
+          "run_id": "<run_id>",
+          "type": "run.started",
+          "task_id": "card-journal",
+          "session_id": "sess-journal-2",
+          "agent": "opencode",
+          "model": "parity/model",
+          "cwd": "/work/project",
+          "label": "Orphan run",
+          "kind": "plan",
+          "trigger": "comment",
+          "comment_id": null
+        }
+      ],
+      "file_modes": {
+        "events": "0600",
+        "meta": "0600",
+        "session_dir": "0700"
+      }
+    },
+    "run2_after_orphan": {
+      "events_jsonl": [
+        "{\"seq\": 1, \"ts\": \"<ts>\", \"run_id\": \"<run_id>\", \"type\": \"run.started\", \"task_id\": \"card-journal\", \"session_id\": \"sess-journal-2\", \"agent\": \"opencode\", \"model\": \"parity/model\", \"cwd\": \"/work/project\", \"label\": \"Orphan run\", \"kind\": \"plan\", \"trigger\": \"comment\", \"comment_id\": null}\n",
+        "{\"seq\": 2, \"ts\": \"<ts>\", \"run_id\": \"<run_id>\", \"type\": \"run.finished\", \"status\": \"interrupted\", \"model\": null, \"git_footer\": null, \"summary\": \"Bridge restarted before this run finished.\", \"ended_at\": \"<ts>\"}\n"
+      ],
+      "event_key_order": [
+        [
+          "seq",
+          "ts",
+          "run_id",
+          "type",
+          "task_id",
+          "session_id",
+          "agent",
+          "model",
+          "cwd",
+          "label",
+          "kind",
+          "trigger",
+          "comment_id"
+        ],
+        [
+          "seq",
+          "ts",
+          "run_id",
+          "type",
+          "status",
+          "model",
+          "git_footer",
+          "summary",
+          "ended_at"
+        ]
+      ],
+      "event_types": [
+        "run.started",
+        "run.finished"
+      ],
+      "meta_json": {
+        "created_at": "<ts>",
+        "runs": [
+          {
+            "agent": "opencode",
+            "comment_id": null,
+            "cwd": "/work/project",
+            "ended_at": "<ts>",
+            "ended_ts": "<ts>",
+            "git_footer": null,
+            "kind": "plan",
+            "label": "Orphan run",
+            "model": "parity/model",
+            "run_id": "<run_id>",
+            "session_id": "sess-journal-2",
+            "started_at": "<ts>",
+            "started_ts": "<ts>",
+            "status": "interrupted",
+            "summary": "Bridge restarted before this run finished.",
+            "task_id": "card-journal",
+            "trigger": "comment"
+          }
+        ],
+        "session_id": "sess-journal-2",
+        "task_id": "card-journal",
+        "updated_at": "<ts>"
+      },
+      "read_events_after_0": [
+        {
+          "seq": 1,
+          "ts": "<ts>",
+          "run_id": "<run_id>",
+          "type": "run.started",
+          "task_id": "card-journal",
+          "session_id": "sess-journal-2",
+          "agent": "opencode",
+          "model": "parity/model",
+          "cwd": "/work/project",
+          "label": "Orphan run",
+          "kind": "plan",
+          "trigger": "comment",
+          "comment_id": null
+        },
+        {
+          "seq": 2,
+          "ts": "<ts>",
+          "run_id": "<run_id>",
+          "type": "run.finished",
+          "status": "interrupted",
+          "model": null,
+          "git_footer": null,
+          "summary": "Bridge restarted before this run finished.",
+          "ended_at": "<ts>"
+        }
+      ],
+      "file_modes": {
+        "events": "0600",
+        "meta": "0600",
+        "session_dir": "0700"
+      }
+    }
+  },
+  "unfinished_runs_before_orphan": [
+    {
+      "run_id": "<run_id>",
+      "task_id": "card-journal",
+      "session_id": "sess-journal-2",
+      "kind": "plan",
+      "started_ts": "<ts>",
+      "status": "running"
+    }
+  ],
+  "list_runs_before_orphan": [
+    {
+      "run_id": "<run_id>",
+      "task_id": "card-journal",
+      "session_id": "sess-journal-2",
+      "agent": "opencode",
+      "model": "parity/model",
+      "status": "running",
+      "started_at": "<ts>",
+      "started_ts": "<ts>",
+      "ended_at": "<ts>",
+      "ended_ts": "<ts>",
+      "cwd": "/work/project",
+      "git_footer": null,
+      "label": "Orphan run",
+      "kind": "plan",
+      "trigger": "comment",
+      "comment_id": null,
+      "summary": null,
+      "interrupted": false,
+      "interrupt_reason": null,
+      "stalled": false,
+      "event_count": 1,
+      "index": 2,
+      "total": 2
+    },
+    {
+      "run_id": "<run_id>",
+      "task_id": "card-journal",
+      "session_id": "sess-journal-1",
+      "agent": "opencode",
+      "model": "parity/model-final",
+      "status": "DONE",
+      "started_at": "<ts>",
+      "started_ts": "<ts>",
+      "ended_at": "<ts>",
+      "ended_ts": "<ts>",
+      "cwd": "/work/project",
+      "git_footer": "commit abc1234",
+      "label": "Plan: **journal parity**",
+      "kind": "implement",
+      "trigger": "label",
+      "comment_id": "comment-42",
+      "summary": "Journal parity fixture finished.",
+      "interrupted": true,
+      "interrupt_reason": "steer",
+      "stalled": false,
+      "event_count": 5,
+      "index": 1,
+      "total": 2
+    }
+  ],
+  "finish_orphan_runs_count": 1,
+  "finish_orphan_runs_count_second_sweep": 0,
+  "unfinished_runs_after_orphan": [],
+  "list_runs_after_orphan": [
+    {
+      "run_id": "<run_id>",
+      "task_id": "card-journal",
+      "session_id": "sess-journal-2",
+      "agent": "opencode",
+      "model": "parity/model",
+      "status": "interrupted",
+      "started_at": "<ts>",
+      "started_ts": "<ts>",
+      "ended_at": "<ts>",
+      "ended_ts": "<ts>",
+      "cwd": "/work/project",
+      "git_footer": null,
+      "label": "Orphan run",
+      "kind": "plan",
+      "trigger": "comment",
+      "comment_id": null,
+      "summary": "Bridge restarted before this run finished.",
+      "interrupted": false,
+      "interrupt_reason": null,
+      "stalled": false,
+      "event_count": 2,
+      "index": 2,
+      "total": 2
+    },
+    {
+      "run_id": "<run_id>",
+      "task_id": "card-journal",
+      "session_id": "sess-journal-1",
+      "agent": "opencode",
+      "model": "parity/model-final",
+      "status": "DONE",
+      "started_at": "<ts>",
+      "started_ts": "<ts>",
+      "ended_at": "<ts>",
+      "ended_ts": "<ts>",
+      "cwd": "/work/project",
+      "git_footer": "commit abc1234",
+      "label": "Plan: **journal parity**",
+      "kind": "implement",
+      "trigger": "label",
+      "comment_id": "comment-42",
+      "summary": "Journal parity fixture finished.",
+      "interrupted": true,
+      "interrupt_reason": "steer",
+      "stalled": false,
+      "event_count": 5,
+      "index": 1,
+      "total": 2
+    }
+  ]
+}

@@ -17,7 +17,7 @@ WORKSPACE_LINK="${HOME}/workspace/belphegor"
 BIN_DIR="${HOME}/.local/bin"
 BIN_PATH="$BIN_DIR/belphegord"
 
-for f in rust/Cargo.toml rust/Cargo.lock config.example.toml belphegor.service; do
+for f in backend/Cargo.toml backend/Cargo.lock config.example.toml belphegor.service; do
   [ -f "$SRC_DIR/$f" ] || { echo "missing $SRC_DIR/$f; run this script from the Belphegor repo root." >&2; exit 1; }
 done
 
@@ -31,8 +31,8 @@ chmod 700 "$CFG_DIR"
 chmod 755 "$BIN_DIR"
 
 # 1. Build the Rust daemon and install the release binary.
-(cd "$SRC_DIR/rust" && cargo build --release --locked)
-BUILT_BIN="$SRC_DIR/rust/target/release/belphegord"
+(cd "$SRC_DIR/backend" && cargo build --release --locked)
+BUILT_BIN="$SRC_DIR/backend/target/release/belphegord"
 [ -x "$BUILT_BIN" ] || { echo "cargo build did not produce $BUILT_BIN" >&2; exit 1; }
 TMP_BIN="$(mktemp "$BIN_DIR/.belphegord.XXXXXX")"
 if ! cp "$BUILT_BIN" "$TMP_BIN" || ! chmod 755 "$TMP_BIN" || ! mv -f "$TMP_BIN" "$BIN_PATH"; then
