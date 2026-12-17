@@ -95,9 +95,9 @@ pub struct PreviewResponse {
 /// `prompt_build.subagent_tool_hint` (`prompt_build.py:20-33`).
 pub fn subagent_tool_hint(agent_name: &str) -> String {
     match agent_name.trim().to_lowercase().as_str() {
-        "claude" => "the `Agent` tool (issue independent `Agent` calls together to run children in parallel; use the read-only `reviewer` subagent for review)".to_string(),
-        "opencode" => "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use the read-only `reviewer` subagent for review; `general` / `explore` for implementation and research; `subagent` calls return immediately while children run in the background — keep the turn alive with one blocking shell `sleep` call per wait round (e.g. `sleep 15`), not repeated `date`/status polling, and resume as soon as `<background-result>` arrives)".to_string(),
-        "agy" => "the `invoke_subagent` tool (issue independent `invoke_subagent` calls together to run children in parallel; use `define_subagent` to define a read-only `reviewer` subagent if needed, and `research` / `self` for exploration and implementation)".to_string(),
+        "claude" => "the `Agent` tool (issue independent `Agent` calls together to run children in parallel; use `researcher` for read-only exploration, `worker` for scoped implementation, `integrator` for combining changes and committing, and `reviewer` for review)".to_string(),
+        "opencode" => "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use `researcher` for read-only exploration, `worker` for scoped implementation, `integrator` for combining changes and committing, and `reviewer` for review; `subagent` calls return immediately while children run in the background — keep the turn alive with one blocking shell `sleep` call per wait round (e.g. `sleep 15`), not repeated `date`/status polling, and resume as soon as `<background-result>` arrives)".to_string(),
+        "agy" => "the `invoke_subagent` tool (issue independent `invoke_subagent` calls together to run children in parallel; use `define_subagent` to define a read-only `reviewer` subagent if needed, and `research` / `self` for exploration and implementation; give each child a role title containing Researcher, Worker, Integrator, or Reviewer)".to_string(),
         _ => "your provider's subagent/task tool".to_string(),
     }
 }
@@ -677,15 +677,15 @@ mod tests {
     fn subagent_hint_matches_provider_strings() {
         assert_eq!(
             subagent_tool_hint("claude"),
-            "the `Agent` tool (issue independent `Agent` calls together to run children in parallel; use the read-only `reviewer` subagent for review)"
+            "the `Agent` tool (issue independent `Agent` calls together to run children in parallel; use `researcher` for read-only exploration, `worker` for scoped implementation, `integrator` for combining changes and committing, and `reviewer` for review)"
         );
         assert_eq!(
             subagent_tool_hint("  OpenCode "),
-            "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use the read-only `reviewer` subagent for review; `general` / `explore` for implementation and research; `subagent` calls return immediately while children run in the background — keep the turn alive with one blocking shell `sleep` call per wait round (e.g. `sleep 15`), not repeated `date`/status polling, and resume as soon as `<background-result>` arrives)"
+            "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use `researcher` for read-only exploration, `worker` for scoped implementation, `integrator` for combining changes and committing, and `reviewer` for review; `subagent` calls return immediately while children run in the background — keep the turn alive with one blocking shell `sleep` call per wait round (e.g. `sleep 15`), not repeated `date`/status polling, and resume as soon as `<background-result>` arrives)"
         );
         assert_eq!(
             subagent_tool_hint("agy"),
-            "the `invoke_subagent` tool (issue independent `invoke_subagent` calls together to run children in parallel; use `define_subagent` to define a read-only `reviewer` subagent if needed, and `research` / `self` for exploration and implementation)"
+            "the `invoke_subagent` tool (issue independent `invoke_subagent` calls together to run children in parallel; use `define_subagent` to define a read-only `reviewer` subagent if needed, and `research` / `self` for exploration and implementation; give each child a role title containing Researcher, Worker, Integrator, or Reviewer)"
         );
         assert_eq!(
             subagent_tool_hint("unknown"),

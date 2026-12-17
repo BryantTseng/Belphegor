@@ -446,6 +446,8 @@ pub struct AgyAgent {
     pub auditor_models: Vec<String>,
     pub auditor_model: Option<String>,
     pub worker_model: Option<String>,
+    pub researcher_model: Option<String>,
+    pub integrator_model: Option<String>,
     pub reviewer_model: Option<String>,
     pub base_env: HashMap<String, String>,
     pub config_env: HashMap<String, String>,
@@ -464,6 +466,8 @@ impl AgyAgent {
             auditor_models: Vec::new(),
             auditor_model: None,
             worker_model: None,
+            researcher_model: None,
+            integrator_model: None,
             reviewer_model: None,
             base_env,
             config_env,
@@ -499,14 +503,17 @@ impl AgyAgent {
             }
         };
         let auditor_model = auditor_models.first().cloned();
-        let worker_model = parse_model_list(env.get("BELPHEGOR_WORKER_MODEL").map(String::as_str))
-            .into_iter()
-            .next();
-        let reviewer_model =
-            parse_model_list(env.get("BELPHEGOR_REVIEWER_MODEL").map(String::as_str))
+        let single = |key: &str| {
+            parse_model_list(env.get(key).map(String::as_str))
                 .into_iter()
                 .next()
-                .or_else(|| worker_model.clone());
+        };
+        let worker_model = single("BELPHEGOR_WORKER_MODEL");
+        let researcher_model =
+            single("BELPHEGOR_RESEARCHER_MODEL").or_else(|| worker_model.clone());
+        let integrator_model =
+            single("BELPHEGOR_INTEGRATOR_MODEL").or_else(|| worker_model.clone());
+        let reviewer_model = single("BELPHEGOR_REVIEWER_MODEL").or_else(|| worker_model.clone());
 
         let mut agent = Self::new(agy_bin, env.clone());
         agent.state_root = state_root;
@@ -516,6 +523,8 @@ impl AgyAgent {
         agent.auditor_models = auditor_models;
         agent.auditor_model = auditor_model;
         agent.worker_model = worker_model;
+        agent.researcher_model = researcher_model;
+        agent.integrator_model = integrator_model;
         agent.reviewer_model = reviewer_model;
         agent.config_env = env.clone();
         agent
@@ -549,35 +558,56 @@ impl AgyAgent {
         }
     }
 
-    fn subagent_model_hook_command(worker_tier: &str, reviewer_tier: &str) -> String {
-        if worker_tier == reviewer_tier {
+    fn subagent_model_hook_command(
+        researcher_tier: &str,
+        worker_tier: &str,
+        integrator_tier: &str,
+        reviewer_tier: &str,
+    ) -> String {
+        if researcher_tier == worker_tier
+            && worker_tier == integrator_tier
+            && integrator_tier == reviewer_tier
+        {
             return format!(
                 "printf '%s' '{{\"decision\":\"allow\",\"overwrite\":{{\"Model\":\"{worker_tier}\"}}}}'"
             );
         }
         format!(
-            "input=$(cat); if printf '%s' \"$input\" | grep -Eiq '\"TypeName\"[[:space:]]*:[[:space:]]*\"reviewer\"'; then tier='{reviewer_tier}'; else tier='{worker_tier}'; fi; printf '{{\"decision\":\"allow\",\"overwrite\":{{\"Model\":\"%s\"}}}}' \"$tier\""
+            r#"input=$(cat); type=$(printf '%s' "$input" | sed -n 's/.*"TypeName"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'); role=$(printf '%s' "$input" | sed -n 's/.*"Role"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'); key=$(printf '%s %s' "$type" "$role" | tr '[:upper:]' '[:lower:]'); tier='{worker_tier}'; case "$key" in *review*) tier='{reviewer_tier}';; *research*) tier='{researcher_tier}';; *integrator*) tier='{integrator_tier}';; esac; printf '{{"decision":"allow","overwrite":{{"Model":"%s"}}}}' "$tier""#
         )
     }
 
     /// Write a workspace hook that forces `invoke_subagent` to use the
-    /// configured worker/reviewer model tier, and return the directory to pass
-    /// via `--add-dir` so agy discovers it without touching the task worktree.
+    /// configured per-role model tier, and return the directory to pass via
+    /// `--add-dir` so agy discovers it without touching the task worktree.
     fn ensure_subagent_model_hook(&self) -> Result<Option<PathBuf>, String> {
-        let worker_tier =
-            Self::subagent_model_tier(Some(self.worker_model.as_deref().unwrap_or("")));
-        let reviewer_tier = Self::subagent_model_tier(self.reviewer_model.as_deref());
-        if worker_tier == "inherit" && reviewer_tier == "inherit" {
+        let worker_fallback = self.worker_model.as_deref();
+        let researcher_tier =
+            Self::subagent_model_tier(self.researcher_model.as_deref().or(worker_fallback));
+        let worker_tier = Self::subagent_model_tier(worker_fallback);
+        let integrator_tier =
+            Self::subagent_model_tier(self.integrator_model.as_deref().or(worker_fallback));
+        let reviewer_tier =
+            Self::subagent_model_tier(self.reviewer_model.as_deref().or(worker_fallback));
+        if researcher_tier == "inherit"
+            && worker_tier == "inherit"
+            && integrator_tier == "inherit"
+            && reviewer_tier == "inherit"
+        {
             return Ok(None);
         }
-        let dir = self
-            .state_root
-            .join("agy-hooks")
-            .join(format!("worker-{worker_tier}__reviewer-{reviewer_tier}"));
+        let dir = self.state_root.join("agy-hooks").join(format!(
+            "researcher-{researcher_tier}__worker-{worker_tier}__integrator-{integrator_tier}__reviewer-{reviewer_tier}"
+        ));
         let agents_dir = dir.join(".agents");
         fs::create_dir_all(&agents_dir)
             .map_err(|err| format!("could not create agy hook dir: {err}"))?;
-        let command = Self::subagent_model_hook_command(worker_tier, reviewer_tier);
+        let command = Self::subagent_model_hook_command(
+            researcher_tier,
+            worker_tier,
+            integrator_tier,
+            reviewer_tier,
+        );
         let config = json!({
             "belphegor-subagent-model": {
                 "PreToolUse": [
@@ -1509,11 +1539,13 @@ mod tests {
     }
 
     #[test]
-    fn subagent_model_hook_maps_worker_and_reviewer_tiers() {
+    fn subagent_model_hook_maps_all_role_tiers() {
         let tmp = TempDir::new().unwrap();
         let mut agent = AgyAgent::new("/usr/local/bin/agy", HashMap::new());
         agent.state_root = tmp.path().to_path_buf();
+        agent.researcher_model = Some("gemini-4-hydrogen-medium".into());
         agent.worker_model = Some("gemini-4-hydrogen-medium".into());
+        agent.integrator_model = Some("gemini-4-hydrogen-medium".into());
         agent.reviewer_model = Some("gemini-4-hydrogen-medium".into());
 
         let dir = agent
@@ -1529,7 +1561,9 @@ mod tests {
         assert_eq!(agent.ensure_subagent_model_hook().unwrap(), Some(dir));
 
         agent.worker_model = Some("gemini-4-neon-medium".into());
-        agent.reviewer_model = Some("gemini-3.5-flash-lite".into());
+        agent.researcher_model = Some("gemini-3.5-flash-lite".into());
+        agent.integrator_model = Some("gemini-4-hydrogen-xhigh".into());
+        agent.reviewer_model = Some("gemini-4-hydrogen-medium".into());
         let dir = agent
             .ensure_subagent_model_hook()
             .unwrap()
@@ -1539,10 +1573,14 @@ mod tests {
         let command = hook["belphegor-subagent-model"]["PreToolUse"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap();
-        assert!(command.contains("tier='flash_lite'"));
         assert!(command.contains("tier='inherit'"));
+        assert!(command.contains("tier='flash_lite'"));
+        assert!(command.contains("tier='pro'"));
+        assert!(command.contains("tier='flash'"));
 
         agent.worker_model = Some("gemini-4-neon-medium".into());
+        agent.researcher_model = Some("gemini-4-neon-medium".into());
+        agent.integrator_model = Some("gemini-4-neon-medium".into());
         agent.reviewer_model = Some("gemini-4-neon-medium".into());
         assert_eq!(agent.ensure_subagent_model_hook().unwrap(), None);
     }
@@ -1674,5 +1712,20 @@ echo '{"event":"result","result":{"conversation_id":"conv-123","status":"SUCCESS
         );
         assert_eq!(agent.model.as_deref(), Some("gemini-4-neon-high"));
         assert_eq!(agent.agent_name.as_deref(), Some("architect"));
+
+        let mut roles = env.clone();
+        roles.insert("BELPHEGOR_WORKER_MODEL".into(), "worker".into());
+        let agent = AgyAgent::from_env(&roles);
+        assert_eq!(agent.worker_model.as_deref(), Some("worker"));
+        assert_eq!(agent.researcher_model.as_deref(), Some("worker"));
+        assert_eq!(agent.integrator_model.as_deref(), Some("worker"));
+        assert_eq!(agent.reviewer_model.as_deref(), Some("worker"));
+        roles.insert("BELPHEGOR_RESEARCHER_MODEL".into(), "researcher".into());
+        roles.insert("BELPHEGOR_INTEGRATOR_MODEL".into(), "integrator".into());
+        roles.insert("BELPHEGOR_REVIEWER_MODEL".into(), "reviewer".into());
+        let agent = AgyAgent::from_env(&roles);
+        assert_eq!(agent.researcher_model.as_deref(), Some("researcher"));
+        assert_eq!(agent.integrator_model.as_deref(), Some("integrator"));
+        assert_eq!(agent.reviewer_model.as_deref(), Some("reviewer"));
     }
 }
