@@ -942,6 +942,22 @@ pub fn card_list_name(conn: &Connection, card_id: &str) -> Result<Option<String>
     Ok(name)
 }
 
+/// Whether a card currently sits in a Done/closed list, matching `Task.done`.
+pub fn card_list_done(conn: &Connection, card_id: &str) -> Result<bool, DbError> {
+    let row: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT l.name, l.type FROM cards c \
+             JOIN lists l ON l.id = c.list_id WHERE c.id = ?1",
+            [card_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.is_some_and(|(name, list_type)| {
+        py_strip(&name.unwrap_or_default()).to_lowercase() == "done"
+            || list_type.as_deref() == Some("closed")
+    }))
+}
+
 fn update_move(
     conn: &Connection,
     card_id: &str,

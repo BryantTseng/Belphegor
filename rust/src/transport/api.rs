@@ -1796,19 +1796,28 @@ pub(crate) async fn move_card(State(state): State<AppState>, request: Request) -
     let moved = with_write_db(state.config.db_path.clone(), move |conn| {
         let moved =
             db::move_card(conn, &lookup_id, &list_id, position).map_err(ApiError::from_db)?;
-        let list_name = if moved {
-            db::card_list_name(conn, &lookup_id).map_err(ApiError::from_db)?
+        let (list_name, list_done) = if moved {
+            (
+                db::card_list_name(conn, &lookup_id).map_err(ApiError::from_db)?,
+                db::card_list_done(conn, &lookup_id).map_err(ApiError::from_db)?,
+            )
         } else {
-            None
+            (None, false)
         };
-        Ok((moved, list_name))
+        Ok((moved, list_name, list_done))
     })
     .await;
     match moved {
-        Ok((result, list_name)) => {
+        Ok((result, list_name, list_done)) => {
             if result {
                 let target = list_name.unwrap_or_default().trim().to_lowercase();
-                if matches!(
+                if list_done {
+                    let runner = state.runner.clone();
+                    let cleanup_id = card_id.clone();
+                    drop(tokio::task::spawn_blocking(move || {
+                        lifecycle::cleanup_done_workspace(runner.runtime(), &cleanup_id);
+                    }));
+                } else if matches!(
                     target.as_str(),
                     "planning" | "doing" | "need action" | "to-do" | "todo"
                 ) {
