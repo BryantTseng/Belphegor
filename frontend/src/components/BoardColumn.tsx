@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { isCardCollapsed, isDoneColumn, type CollapseOverrides } from "../cardCollapse";
+import { isUnseenNeedsAction } from "../needActionSeen";
 import { stageKey } from "../stageTone";
 import type { BoardColumn as BoardColumnType, Card } from "../types";
 import { CardTile, CardTileView, ChevronIcon } from "./CardTile";
@@ -15,6 +16,8 @@ interface Props {
   onAddCard: (listId: string) => void;
   /** Per-card collapse overrides keyed by card id (done columns default collapsed). */
   overrides: CollapseOverrides;
+  /** Card ids already opened while in a needs-action column. */
+  needsSeen: ReadonlySet<string>;
   /** Toggle one card; the Done flag selects the default state being overridden. */
   onToggleCard: (cardId: string, doneColumn: boolean) => void;
   /** Collapse/expand every card currently in the column. */
@@ -38,6 +41,7 @@ export function BoardColumn({
   onOpenCard,
   onAddCard,
   overrides,
+  needsSeen,
   onToggleCard,
   onSetColumn,
   isDropTarget,
@@ -160,6 +164,7 @@ export function BoardColumn({
               card={card}
               onOpen={onOpenCard}
               collapsed={isCardCollapsed(card.id, isDone, overrides)}
+              needsAction={isUnseenNeedsAction(card.id, column.name, needsSeen)}
               onToggleCollapse={() => onToggleCard(card.id, isDone)}
               dragging={activeCardId === card.id}
               previewShift={

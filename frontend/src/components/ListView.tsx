@@ -6,6 +6,7 @@ import {
   isActiveHighLevel,
   isQueued,
 } from "../utils";
+import { isUnseenNeedsAction } from "../needActionSeen";
 import { stageKey } from "../stageTone";
 import { SelectMenu } from "./SelectMenu";
 import { SelectCheckbox, visibleLabels } from "./CardTile";
@@ -17,6 +18,7 @@ interface Props {
   movePending: boolean;
   onOpenCard: (cardId: string) => void;
   onMove: (cardId: string, listId: string) => void;
+  needsSeen: ReadonlySet<string>;
   selectedIds: ReadonlySet<string>;
   onToggleSelect: (cardId: string) => void;
   onModifierSelect: (cardId: string, mode: "toggle" | "range") => void;
@@ -28,6 +30,7 @@ export function ListView({
   movePending,
   onOpenCard,
   onMove,
+  needsSeen,
   selectedIds,
   onToggleSelect,
   onModifierSelect,
@@ -63,6 +66,7 @@ export function ListView({
                 const checklistDone = card.checklist_done ?? null;
                 const commentCount = card.comment_count ?? 0;
                 const selected = selectedIds.has(card.id);
+                const needsAction = isUnseenNeedsAction(card.id, column.name, needsSeen);
                 // The active rail already marks a live run, so the row drops the
                 // pill: the status text moves to the accessible name and the
                 // hover tooltip instead.
@@ -72,7 +76,9 @@ export function ListView({
                     data-stage={stage}
                     className={`kb-list-row${active ? " kb-list-row-active" : ""}${
                       queued ? " kb-list-row-queued" : ""
-                    }${selected ? " kb-list-row-selected" : ""}`}
+                    }${needsAction ? " kb-list-row-needs" : ""}${
+                      selected ? " kb-list-row-selected" : ""
+                    }`}
                     aria-label={`Card #${cardRef(card)}: ${card.title}${
                       active ? ` · ${activeFlag.title}` : ""
                     }`}

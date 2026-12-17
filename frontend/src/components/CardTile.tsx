@@ -33,6 +33,8 @@ interface CardTileViewProps {
   onOpen: (cardId: string) => void;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  /** Unseen card in a needs-action column: blink the amber border ring. */
+  needsAction?: boolean;
   overlay?: boolean;
   dragging?: boolean;
   nodeRef?: (element: HTMLElement | null) => void;
@@ -135,6 +137,7 @@ export function CardTileView({
   onOpen,
   collapsed: collapsedProp,
   onToggleCollapse,
+  needsAction,
   overlay,
   dragging,
   nodeRef,
@@ -239,9 +242,9 @@ export function CardTileView({
       style={style}
       className={`kb-card${collapsed ? " kb-card-collapsed" : ""}${active ? " kb-card-active" : ""}${
         queued ? " kb-card-queued" : ""
-      }${overlay ? " kb-card-overlay" : ""}${dragging ? " kb-card-dragging" : ""}${
-        selected ? " kb-card-selected" : ""
-      }`}
+      }${needsAction ? " kb-card-needs" : ""}${overlay ? " kb-card-overlay" : ""}${
+        dragging ? " kb-card-dragging" : ""
+      }${selected ? " kb-card-selected" : ""}`}
       role={overlay ? undefined : "button"}
       tabIndex={overlay ? undefined : 0}
       aria-roledescription={overlay ? undefined : "draggable card"}
@@ -388,6 +391,7 @@ interface Props {
   onOpen: (cardId: string) => void;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  needsAction?: boolean;
   dragging?: boolean;
   overlay?: boolean;
   /** Extra downward offset (px) from the cross-column insertion preview. */
@@ -403,6 +407,7 @@ export function CardTile({
   onOpen,
   collapsed,
   onToggleCollapse,
+  needsAction,
   dragging,
   overlay,
   previewShift,
@@ -443,6 +448,7 @@ export function CardTile({
       onOpen={onOpen}
       collapsed={collapsed}
       onToggleCollapse={onToggleCollapse}
+      needsAction={needsAction}
       nodeRef={overlay ? undefined : sortable.setNodeRef}
       dragHandleRef={overlay ? undefined : sortable.setActivatorNodeRef}
       dragHandleProps={overlay ? undefined : dragHandleProps}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 import {
   DndContext,
@@ -72,6 +72,12 @@ import type { DropPreview } from "./dragMove";
 import { boardCollisionDetection } from "./dragCollision";
 import { isSyntheticLabel, selectableLabels } from "./labels";
 import type { SelectedLabelPayload } from "./labels";
+import {
+  markSeen,
+  readSeen,
+  reconcileSeen,
+  writeSeen,
+} from "./needActionSeen";
 import { useBoardPan, useColorScheme, useHashCardId, useNeedActionAlert } from "./hooks";
 import { playNeedActionChime } from "./sound";
 import {
@@ -184,6 +190,15 @@ export function BoardPage() {
   const [collapseOverrides, setCollapseOverrides] = useState<CollapseOverrides>(() =>
     boardId ? readOverrides(boardId) : {},
   );
+  // Per-card "seen in needs-action" ids, namespaced by board id in
+  // localStorage. Unseen cards in needs-action columns blink until opened.
+  const [seenState, setSeenState] = useState<{
+    boardId: string | null;
+    seen: ReadonlySet<string>;
+  }>(() => ({
+    boardId: boardId ?? null,
+    seen: boardId ? readSeen(boardId) : new Set(),
+  }));
   // Build identity: the first id this tab sees is the bundle it loaded. A newer
   // incoming id flags the tab stale and is kept until a reload (never re-adopt).
   const seenBuildRef = useRef<string>("");
@@ -232,6 +247,28 @@ export function BoardPage() {
     if (!effectiveBoardId) return;
     setCollapseOverrides(readOverrides(effectiveBoardId));
   }, [effectiveBoardId]);
+
+  // Seen ids are per board, so re-read them whenever the active board changes.
+  useEffect(() => {
+    if (!effectiveBoardId) return;
+    setSeenState((prev) =>
+      prev.boardId === effectiveBoardId
+        ? prev
+        : { boardId: effectiveBoardId, seen: readSeen(effectiveBoardId) },
+    );
+  }, [effectiveBoardId]);
+
+  const needsSeen = useMemo(() => {
+    if (!effectiveBoardId) return new Set<string>();
+    if (seenState.boardId === effectiveBoardId) return seenState.seen;
+    return readSeen(effectiveBoardId);
+  }, [effectiveBoardId, seenState]);
+
+  // Persist seen ids on every change (including reconciliation) for their board.
+  useEffect(() => {
+    if (!seenState.boardId) return;
+    writeSeen(seenState.boardId, seenState.seen);
+  }, [seenState]);
 
   const boardQuery = useQuery({
     queryKey: queryKeys.board(effectiveBoardId ?? ""),
@@ -313,6 +350,37 @@ export function BoardPage() {
   });
 
   const board = boardQuery.data;
+
+  const markCardSeen = useCallback(
+    (cardId: string) => {
+      if (!effectiveBoardId) return;
+      setSeenState((prev) => {
+        const current = prev.boardId === effectiveBoardId ? prev.seen : readSeen(effectiveBoardId);
+        if (prev.boardId === effectiveBoardId && current.has(cardId)) return prev;
+        return { boardId: effectiveBoardId, seen: markSeen(current, cardId) };
+      });
+    },
+    [effectiveBoardId],
+  );
+
+  // Reconcile seen entries with current needs-action membership: cards that
+  // left every needs-action column (or were deleted) drop out and re-arm.
+  useEffect(() => {
+    if (!effectiveBoardId || !board || board.id !== effectiveBoardId) return;
+    if (seenState.boardId !== effectiveBoardId) return;
+    const next = reconcileSeen(seenState.seen, board.cards);
+    if (next.size === seenState.seen.size) return;
+    setSeenState({ boardId: effectiveBoardId, seen: next });
+  }, [effectiveBoardId, board, seenState]);
+
+  // Opening a card (tile, list, palette or deep link) — or having its drawer
+  // already open when it lands in a needs-action column — marks it seen.
+  useEffect(() => {
+    if (!hashCardId || !board) return;
+    const openCard = board.cards.find((card) => card.id === hashCardId);
+    if (!openCard || !isNeedsActionColumn(openCard.list_name)) return;
+    markCardSeen(hashCardId);
+  }, [hashCardId, board, markCardSeen]);
 
   /**
    * Apply a collapse update: drop overrides for cards the board no longer has
@@ -1261,6 +1329,7 @@ export function BoardPage() {
                   previewIndex={dropPreview?.listId === column.id ? previewIndex : null}
                   previewCard={activeDragCard}
                   overrides={collapseOverrides}
+                  needsSeen={needsSeen}
                   onToggleCard={(cardId, doneColumn) =>
                     commitCollapse(toggleCardOverride(collapseOverrides, cardId, doneColumn))
                   }
@@ -1292,6 +1361,7 @@ export function BoardPage() {
               if (isNeedsActionColumn(name)) suppress(cardId);
               moveMutation.mutate({ cardId, listId });
             }}
+            needsSeen={needsSeen}
             selectedIds={selectedIds}
             onToggleSelect={handleToggleSelect}
             onModifierSelect={handleModifierSelect}
