@@ -66,6 +66,10 @@ pub struct Config {
     pub opencode_bin: Option<String>,
     /// `[models] agy_bin` / `BELPHEGOR_AGY_BIN`; empty is `None`.
     pub agy_bin: Option<String>,
+    /// `[models] worker` / `BELPHEGOR_WORKER_MODEL` (first comma-separated id).
+    pub worker_model: Option<String>,
+    /// `[models] reviewer` / `BELPHEGOR_REVIEWER_MODEL` (falls back to worker).
+    pub reviewer_model: Option<String>,
     /// The `PATH` used for binary lookups (`shutil.which`).
     pub path_env: String,
     /// `[runtime] ssl_cert_file` / `SSL_CERT_FILE`: optional CA bundle path
@@ -242,6 +246,30 @@ impl Config {
             "BELPHEGOR_OPENCODE_BIN",
         );
         let agy_bin = setting(&table, env, "models", "agy_bin", "BELPHEGOR_AGY_BIN");
+        let first_model = |raw: Option<String>| {
+            raw.and_then(|value| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .find(|part| !part.is_empty())
+                    .map(str::to_string)
+            })
+        };
+        let worker_model = first_model(setting(
+            &table,
+            env,
+            "models",
+            "worker",
+            "BELPHEGOR_WORKER_MODEL",
+        ));
+        let reviewer_model = first_model(setting(
+            &table,
+            env,
+            "models",
+            "reviewer",
+            "BELPHEGOR_REVIEWER_MODEL",
+        ))
+        .or_else(|| worker_model.clone());
         let path_env = env
             .get("PATH")
             .cloned()
@@ -277,6 +305,8 @@ impl Config {
             catalog_timeout,
             opencode_bin,
             agy_bin,
+            worker_model,
+            reviewer_model,
             path_env,
             ssl_cert_file,
             run_timeout,
