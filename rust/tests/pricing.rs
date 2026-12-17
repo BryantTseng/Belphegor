@@ -133,13 +133,20 @@ fn live_fetch_writes_atomic_cache_and_reuses_memory_cache() {
     assert!(parsed["models"].get("openai/skip:batch").is_none());
     assert!(parsed["models"].get("negative/model").is_none());
     assert!(parsed["models"].get("bad/float").is_none());
-    assert_eq!(
-        bytes,
-        format!(
-            r#"{{"fetched_at": {}, "models": {{"openai/gpt-5": [1.25e-06, 1e-05, 1.25e-07, 0.0], "gpt-5": [1.25e-06, 1e-05, 1.25e-07, 0.0], "bare-model": [3e-06, 1.5e-05, 0.0, 0.0]}}}}"#,
-            parsed["fetched_at"].as_f64().unwrap()
-        )
+    // serde_json without `float_roundtrip` can reparse a long f64 1 ULP off, so
+    // comparing reparsed Display output against production Debug output is flaky.
+    assert!(
+        bytes.starts_with(r#"{"fetched_at": "#),
+        "unexpected cache prefix: {bytes}"
     );
+    assert!(
+        bytes.ends_with(
+            r#", "models": {"openai/gpt-5": [1.25e-06, 1e-05, 1.25e-07, 0.0], "gpt-5": [1.25e-06, 1e-05, 1.25e-07, 0.0], "bare-model": [3e-06, 1.5e-05, 0.0, 0.0]}}"#
+        ),
+        "unexpected cache suffix: {bytes}"
+    );
+    let fetched_at = parsed["fetched_at"].as_f64().unwrap();
+    assert!(fetched_at.is_finite() && fetched_at > 1_700_000_000.0);
     assert_eq!(
         std::fs::metadata(&cache_file).unwrap().permissions().mode() & 0o777,
         0o644
