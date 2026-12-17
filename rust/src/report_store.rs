@@ -180,6 +180,63 @@ pub fn load_report(reports_dir: &Path, task_id: &str, comment_id: &str) -> Optio
         .and_then(|text| serde_json::from_str(&text).ok())
 }
 
+/// Load the newest saved plan-phase report's raw markdown for `task_id`.
+/// Checks `_latest.json` first, then scans `{task_id}_*.json` by mtime.
+pub fn load_latest_plan_report(reports_dir: &Path, task_id: &str) -> Option<String> {
+    let plan_text = |report: &Value| -> Option<String> {
+        if report.get("phase").and_then(Value::as_str) != Some("plan") {
+            return None;
+        }
+        report
+            .get("raw_markdown")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(report) = load_report(reports_dir, task_id, "")
+        && let Some(text) = plan_text(&report)
+    {
+        return Some(text);
+    }
+    let prefix = format!("{task_id}_");
+    let mut best: Option<(SystemTime, String, String)> = None;
+    for entry in fs::read_dir(reports_dir).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(&prefix)
+            || !name.ends_with(".json")
+            || name.ends_with("_latest.json")
+            || name[prefix.len()..].starts_with('.')
+        {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(report) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let Some(markdown) = plan_text(&report) else {
+            continue;
+        };
+        let modified = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(UNIX_EPOCH);
+        let newer = match &best {
+            None => true,
+            Some((best_time, best_name, _)) => {
+                modified > *best_time || (modified == *best_time && name > *best_name)
+            }
+        };
+        if newer {
+            best = Some((modified, name, markdown));
+        }
+    }
+    best.map(|(_, _, markdown)| markdown)
+}
+
 fn now_iso() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -253,6 +310,40 @@ mod tests {
         );
         assert_eq!(load_report(&dir, "t1", "c1").unwrap()["title"], "é😀");
         assert!(load_report(&dir, "t1", "missing").is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_latest_plan_report_prefers_plan_phase_and_skips_latest_implement() {
+        let dir =
+            std::env::temp_dir().join(format!("belphegor-plan-report-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let plan = serde_json::json!({
+            "task_id": "t1",
+            "comment_id": "c1",
+            "phase": "plan",
+            "raw_markdown": "## TL;DR\nApproved plan body.\n```openui\nroot = Report(\"x\", \"DONE\", [])\n```",
+        });
+        save_report(&dir, &plan).unwrap();
+        assert!(
+            load_latest_plan_report(&dir, "t1")
+                .unwrap()
+                .contains("Approved plan body.")
+        );
+        let implement = serde_json::json!({
+            "task_id": "t1",
+            "comment_id": "c2",
+            "phase": "implement",
+            "raw_markdown": "implemented",
+        });
+        save_report(&dir, &implement).unwrap();
+        // `_latest` is now implement; fall back to the saved plan report.
+        assert!(
+            load_latest_plan_report(&dir, "t1")
+                .unwrap()
+                .contains("Approved plan body.")
+        );
+        assert!(load_latest_plan_report(&dir, "missing").is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

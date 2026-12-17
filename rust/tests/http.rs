@@ -8314,7 +8314,7 @@ async fn prompts_preview_errors_and_get_only_gate() {
     assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
 }
 
-const MAX_SYSTEM_PROMPT_CHARS: usize = 13_800;
+const MAX_SYSTEM_PROMPT_CHARS: usize = 16_000;
 
 #[tokio::test]
 async fn prompt_contract_keeps_status_last_and_both_phases_under_the_ceiling() {

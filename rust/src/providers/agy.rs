@@ -1256,27 +1256,33 @@ impl AgyAgent {
         if !log_path.is_file() {
             return None;
         }
-        let mut last: Option<i64> = None;
+        let mut last_step: Option<i64> = None;
+        let mut last_result: Option<i64> = None;
         for ev in iter_jsonl(&log_path) {
-            let usage = ev
+            let usage = |v: &Value| {
+                let ctx = json_int(v.get("input_tokens"))
+                    + json_int(v.get("cache_read_tokens"))
+                    + json_int(v.get("cache_write_tokens"));
+                (ctx > 0).then_some(ctx)
+            };
+            if let Some(usage) = ev
                 .get("step_update")
                 .and_then(|u| u.get("usage"))
-                .and_then(Value::as_object)
-                .or_else(|| {
-                    ev.get("result")
-                        .and_then(|r| r.get("usage"))
-                        .and_then(Value::as_object)
-                });
-            if let Some(usage) = usage {
-                let ctx = json_int(usage.get("input_tokens"))
-                    + json_int(usage.get("cache_read_tokens"))
-                    + json_int(usage.get("cache_write_tokens"));
-                if ctx > 0 {
-                    last = Some(ctx);
-                }
+                .and_then(usage)
+            {
+                last_step = Some(usage);
+            }
+            if let Some(usage) = ev
+                .get("result")
+                .and_then(|r| r.get("usage"))
+                .and_then(usage)
+            {
+                last_result = Some(usage);
             }
         }
-        last
+        // `result.usage` is cumulative across the turn; only fall back to it
+        // when no per-step context exists.
+        last_step.or(last_result)
     }
 }
 
@@ -1478,6 +1484,39 @@ echo '{"event":"result","result":{"conversation_id":"conv-123","status":"SUCCESS
         assert_eq!(
             agent.last_context_tokens("conv-123", Some(&logs)),
             Some(1200)
+        );
+    }
+
+    #[test]
+    fn last_context_tokens_uses_last_step_not_cumulative_result() {
+        let tmp = TempDir::new().unwrap();
+        let logs = tmp.path().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("conv-cum.jsonl"),
+            concat!(
+                r#"{"event":"step_update","step_update":{"usage":{"input_tokens":1000,"cache_read_tokens":0}}}"#,
+                "\n",
+                r#"{"event":"step_update","step_update":{"usage":{"input_tokens":100,"cache_read_tokens":900,"cache_write_tokens":50}}}"#,
+                "\n",
+                r#"{"event":"result","result":{"usage":{"input_tokens":5000,"output_tokens":200,"cache_read_tokens":4000}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            logs.join("conv-result.jsonl"),
+            r#"{"event":"result","result":{"usage":{"input_tokens":400,"cache_read_tokens":100}}}"#,
+        )
+        .unwrap();
+        let agent = AgyAgent::new("/usr/local/bin/agy", HashMap::new());
+        assert_eq!(
+            agent.last_context_tokens("conv-cum", Some(&logs)),
+            Some(1050)
+        );
+        assert_eq!(
+            agent.last_context_tokens("conv-result", Some(&logs)),
+            Some(500)
         );
     }
 

@@ -40,7 +40,9 @@ const STOPPED_RUN_NOTE: &str =
 const SESSION_COLOR: &str = "9e9e9e";
 const INTERIM_NUDGE: &str = "Your previous message was an interim update and was **not** posted: it ended without a final report. Finish any work still in flight, run the read-only reviewer on the combined diff and the verification receipt, wait for its verdict, then post the final report ending with exactly one `STATUS:` line. Do not send a progress note or a promise.";
 const INTERIM_WARNING: &str = "⚠️ The agent ended its turn before a final report.";
-const REPLY_CONTRACT_RECAP: &str = "Reply contract recap: end with `STATUS: DONE` or `STATUS: NEEDS_INPUT`; a `QUESTIONS:` block goes before the status line; keep `CHECKLIST:` item text byte-identical; `ACCESS_REQUEST: <items>` on its own line, reason on the next; in the plan turn, `BRANCH: <kebab-slug>` on its own line names the card's branch, and an optional `TITLE: <card-title>` on its own line proposes a new card title (applied only after plan approval).";
+const REPLY_CONTRACT_RECAP: &str = "Reply contract recap: end with `STATUS: DONE` or `STATUS: NEEDS_INPUT`; a `QUESTIONS:` block goes before the status line; keep `CHECKLIST:` item text byte-identical; `ACCESS_REQUEST: <items>` on its own line, reason on the next;";
+const REPLY_CONTRACT_PLAN: &str = " in the plan turn, `BRANCH: <kebab-slug>` on its own line names the card's branch, and an optional `TITLE: <card-title>` on its own line proposes a new card title (applied only after plan approval).";
+const PUBLISH_ONLY_PROMPT: &str = "## Publish-only turn\nAccess for publishing was just approved. The branch is already committed, clean, and covered by a valid verification receipt for this exact tree. Overrides the normal implementation workflow for this turn: do NOT implement changes, re-run tests or verification, or re-run the reviewer. Use the newly granted access to push the branch and open the pull request, then report the PR and end with `STATUS: DONE`. If pushing or opening the PR fails, report the error and end with `STATUS: NEEDS_INPUT`.";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct InterruptResult {
@@ -868,12 +870,20 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
         );
         tracing::info!(task = task_id, "run unlocked by plan approval");
     }
+    let publish_access_approved = access_only_pending(&intent_pending)
+        && approvals_format::pr_access_tool(&rt.config.config_file)
+            .is_some_and(|kind| decisions.granted.iter().any(|item| item == &kind));
 
     let row = task_row(&task);
     let steer_opt: Option<Vec<String>> = if steer_texts.is_empty() {
         None
     } else {
         Some(steer_texts.clone())
+    };
+    let approved_plan = if new_session && (plan_approved || !plan_only) {
+        crate::report_store::load_latest_plan_report(&rt.config.state_root.join("reports"), task_id)
+    } else {
+        None
     };
     let (mut prompt, resume) = if new_session {
         match prompt_build::build_task_prompt(
@@ -882,6 +892,8 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
             &pending,
             false,
             steer_opt.as_deref(),
+            approved_plan.as_deref(),
+            plan_approved,
         ) {
             Ok(prompt) => (prompt, false),
             Err(err) => {
@@ -896,6 +908,8 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
             &pending,
             true,
             steer_opt.as_deref(),
+            None,
+            plan_approved,
         ) {
             Ok(prompt) => (prompt, true),
             Err(err) => {
@@ -997,6 +1011,7 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
         placeholder_id,
         plan_only,
         plan_approved,
+        publish_access_approved,
         run_kind: Some(run_kind),
         run_label: Some(run_label),
         run_trigger,
@@ -1021,6 +1036,7 @@ struct TurnParams {
     placeholder_id: String,
     plan_only: bool,
     plan_approved: bool,
+    publish_access_approved: bool,
     run_kind: Option<String>,
     run_label: Option<String>,
     run_trigger: Option<String>,
@@ -1752,6 +1768,24 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
         }
     }
 
+    // Defer rotation while an access request is pending so the approval turn
+    // can resume with the session and verification receipt intact.
+    if !state.access_requested
+        && let Some(result) = state.result.as_ref()
+        && !state.provider_error
+        && !state.timed_out
+        && !rt.force()
+        && !rt.is_cancelled(&params.task_id)
+    {
+        let sid = result
+            .session_id
+            .as_deref()
+            .or(state.attached_session_id.as_deref());
+        if let Some(sid) = sid {
+            maybe_rotate_session(rt, &params.task_id, sid, state.journal_run_id.as_deref());
+        }
+    }
+
     let mut unpushed_commits: Option<i64> = None;
     if let (Some(ctx), Some(cwd)) = (&state.repo_ctx, &state.cwd)
         && !params.plan_only
@@ -2297,7 +2331,24 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
     if !block.is_empty() {
         run_prompt = format!("{run_prompt}\n\n{block}");
     }
+    // Publish-only fast path: approval of the PR tool on an already clean,
+    // committed, verified tree just needs push + PR, not another full cycle.
+    let publish_only = params.publish_access_approved
+        && !params.plan_only
+        && receipt.as_ref().is_some_and(|receipt| receipt.clean)
+        && prepared
+            .repo_ctx
+            .as_ref()
+            .is_some_and(|ctx| compute_commits_total(&prepared.cwd, ctx).unwrap_or(0) > 0)
+        && pr_links::load_pr_links(&rt.config.state_root.join("reports"), &params.task_id)
+            .is_empty();
+    if publish_only {
+        run_prompt = format!("{run_prompt}\n\n{PUBLISH_ONLY_PROMPT}");
+    }
     run_prompt = format!("{run_prompt}\n\n{REPLY_CONTRACT_RECAP}");
+    if params.plan_only {
+        run_prompt.push_str(REPLY_CONTRACT_PLAN);
+    }
     let _ = rt
         .board
         .remove_labels(&params.task, |title| title == audit::AUDITED_LABEL);
@@ -2484,21 +2535,6 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
             .to_string();
     }
 
-    if let Some(result) = state.result.as_ref()
-        && !state.provider_error
-        && !state.timed_out
-        && !rt.force()
-        && !rt.is_cancelled(&params.task_id)
-    {
-        let sid = result
-            .session_id
-            .as_deref()
-            .or(state.attached_session_id.as_deref());
-        if let Some(sid) = sid {
-            maybe_rotate_session(rt, &params.task_id, sid, state.journal_run_id.as_deref());
-        }
-    }
-
     if params.plan_only && !state.provider_error && !state.timed_out && !rt.force() {
         let (stripped, title) = agent_output::extract_title_directive(&state.reply);
         state.reply = stripped;
@@ -2511,7 +2547,6 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
         && !state.provider_error
         && !state.timed_out
         && !rt.force()
-        && state.status == "DONE"
     {
         let secret = approvals_format::webhook_secret_for(&rt.env);
         if let Some(receipt) = crate::verification::capture(&state.reply, &cwd)

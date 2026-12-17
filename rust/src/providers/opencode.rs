@@ -765,19 +765,21 @@ impl OpenCodeAgent {
         ))
     }
 
-    pub fn run_task(&self, request: RunTaskRequest<'_>) -> Result<AgentResult, AgentError> {
-        let req = &request;
-        let full_prompt = if req.resume {
-            format!(
-                "<bridge_context>\n{}\n</bridge_context>\n\n{}",
-                req.system_instructions, req.prompt
-            )
+    /// OpenCode task prompt framing: static instructions only on a fresh
+    /// session; resumed sessions already hold them in history.
+    fn framed_task_prompt(resume: bool, system_instructions: &str, prompt: &str) -> String {
+        if resume {
+            prompt.to_string()
         } else {
             format!(
-                "<bridge_instructions>\n{}\n</bridge_instructions>\n\n{}",
-                req.system_instructions, req.prompt
+                "<bridge_instructions>\n{system_instructions}\n</bridge_instructions>\n\n{prompt}"
             )
-        };
+        }
+    }
+
+    pub fn run_task(&self, request: RunTaskRequest<'_>) -> Result<AgentResult, AgentError> {
+        let req = &request;
+        let full_prompt = Self::framed_task_prompt(req.resume, req.system_instructions, req.prompt);
         let mut env = self.base_env.clone();
         env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
         if let Some(extra) = req.env_extra {
@@ -1526,6 +1528,18 @@ mod tests {
         let deny_all = json!({"permission":{"*":"deny"}}).to_string();
         let cfg: Value = serde_json::from_str(&agent.task_config_content(Some(&deny_all))).unwrap();
         assert_eq!(cfg["permission"], json!({"*":"deny"}));
+    }
+
+    #[test]
+    fn framed_task_prompt_omits_static_instructions_on_resume() {
+        assert_eq!(
+            OpenCodeAgent::framed_task_prompt(false, "SYSTEM", "task"),
+            "<bridge_instructions>\nSYSTEM\n</bridge_instructions>\n\ntask"
+        );
+        assert_eq!(
+            OpenCodeAgent::framed_task_prompt(true, "SYSTEM", "follow up"),
+            "follow up"
+        );
     }
 
     #[test]

@@ -18,6 +18,46 @@ const NEW_SESSION_WARNING: &str = "Preview shows a new-session prompt; resume ru
 const ATTACHMENTS_DIR_NAME: &str = ".kanban-attachments";
 pub(crate) const STEER_HEADER: &str = "⏹ The user interrupted the previous turn to say:";
 pub(crate) const STEER_FOOTER: &str = "Treat this as the current instruction and re-validate your last step if it was cut off mid-tool-call.";
+const APPROVED_PLAN_LIMIT: usize = 8000;
+const PLAN_APPROVED_TRANSITION: &str = "## Phase transition: plan approved\nPLAN-FIRST / SPEC-ONLY mode is no longer active. The user approved the plan/spec; execute it directly: implement, verify, and report per the implement-mode contract. Do not re-research the codebase or restart planning; do targeted read-only lookups only if a file changed or a concrete detail is missing.";
+
+fn strip_openui_fences(text: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut in_openui = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if in_openui {
+            if trimmed.starts_with("```") {
+                in_openui = false;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```openui") {
+            in_openui = true;
+            continue;
+        }
+        out.push(line);
+    }
+    out.join("\n").trim().to_string()
+}
+
+/// Capped approved-plan markdown block, omitting ````openui`` fences.
+pub(crate) fn approved_plan_block(plan: &str) -> String {
+    let cleaned = strip_openui_fences(plan);
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    let truncated = cleaned.chars().count() > APPROVED_PLAN_LIMIT;
+    let body: String = cleaned.chars().take(APPROVED_PLAN_LIMIT).collect();
+    let suffix = if truncated {
+        "\n\n_(plan truncated)_"
+    } else {
+        ""
+    };
+    format!(
+        "## Approved plan (implementation spec)\nThe user approved this plan. Execute it directly as the implementation spec instead of re-researching the codebase from scratch; do targeted lookups only when a concrete file changed or a detail is missing.\n\n{body}{suffix}"
+    )
+}
 
 /// Render queued interrupt-with-message text as a prompt preamble.
 pub(crate) fn steer_block(steer: &[String]) -> String {
@@ -250,6 +290,8 @@ pub(crate) fn build_task_prompt(
     pending: &[String],
     resume: bool,
     steer: Option<&[String]>,
+    approved_plan: Option<&str>,
+    plan_approved: bool,
 ) -> Result<String, String> {
     let prompts_file = config.prompts_file.as_path();
     let header = if resume {
@@ -282,8 +324,18 @@ pub(crate) fn build_task_prompt(
     } else {
         handoff_block(config, task)
     };
+    let plan = if resume {
+        String::new()
+    } else {
+        approved_plan.map(approved_plan_block).unwrap_or_default()
+    };
+    let transition = if resume && plan_approved {
+        PLAN_APPROVED_TRANSITION.to_string()
+    } else {
+        String::new()
+    };
     let parts: Vec<&str> = if resume {
-        [steering.as_str(), comments.as_str()]
+        [transition.as_str(), steering.as_str(), comments.as_str()]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect()
@@ -291,6 +343,7 @@ pub(crate) fn build_task_prompt(
         [
             header.as_str(),
             handoff.as_str(),
+            plan.as_str(),
             steering.as_str(),
             comments.as_str(),
         ]
@@ -420,12 +473,18 @@ pub(crate) fn system_prompt(
     } else {
         ""
     };
+    let phase_limits = if plan_only {
+        "Plan investigation is time-boxed: stop once you can name the entry point, the affected files, and the verification commands — do not spend a whole run gathering context. "
+    } else {
+        ""
+    };
     parts.push(prompts::render_unit(
         prompts_file,
         "system.limits",
         &[
             ("timeout_minutes", timeout_text.as_str()),
             ("turns_note", turns_note),
+            ("phase_limits", phase_limits),
         ],
     )?);
 
@@ -445,10 +504,18 @@ pub(crate) fn system_prompt(
     }
 
     let hint = subagent_tool_hint(&config.agent);
+    let phase_guidance = if plan_only {
+        "Plan-first is always active: use read-only research subagents to explore and draft the spec/Q&A. Keep delegation shallow; avoid nested subagents."
+    } else {
+        "The plan is approved: execute it directly; delegate implementation per the partition, and only do targeted read-only lookups if a file changed or a concrete detail is missing — do not re-research the codebase or restart planning. Keep delegation shallow; avoid nested subagents."
+    };
     parts.push(prompts::render_unit(
         prompts_file,
         "system.orchestrator",
-        &[("subagent_hint", hint.as_str())],
+        &[
+            ("subagent_hint", hint.as_str()),
+            ("phase_guidance", phase_guidance),
+        ],
     )?);
 
     parts.push(prompts::render_unit(prompts_file, "system.skills", &[])?);
@@ -543,7 +610,20 @@ pub fn preview_prompts(config: &Config, card_id: Option<&str>) -> Result<Preview
         }
     };
 
-    let task_prompt = build_task_prompt(config, &task, &pending, false, None)?;
+    let approved_plan = if plan_only {
+        None
+    } else {
+        crate::report_store::load_latest_plan_report(&config.state_root.join("reports"), &task.id)
+    };
+    let task_prompt = build_task_prompt(
+        config,
+        &task,
+        &pending,
+        false,
+        None,
+        approved_plan.as_deref(),
+        false,
+    )?;
     let workspace = preview_support::preview_workspace(config, &task);
     if let Some(warning) = workspace.warning.as_deref().filter(|w| !w.is_empty()) {
         notes.push(warning.to_string());
@@ -648,6 +728,71 @@ mod tests {
             "[claude --append-system-prompt]\nS\n\n[claude -p prompt]\nT"
         );
         assert_eq!(wrap_prompt("other", "S", "T"), "S\n\nT");
+    }
+
+    #[test]
+    fn approved_plan_block_strips_openui_and_caps_length() {
+        let plan = format!(
+            "## TL;DR\nBody\n```openui\nroot = Report(\"x\", \"DONE\", [])\n```\n{}",
+            "x".repeat(9000)
+        );
+        let block = approved_plan_block(&plan);
+        assert!(block.starts_with("## Approved plan"));
+        assert!(block.contains("Body"));
+        assert!(!block.contains("openui"));
+        assert!(!block.contains("root = Report"));
+        assert!(block.ends_with("_(plan truncated)_"));
+        assert!(block.chars().count() < 8500);
+    }
+
+    #[test]
+    fn task_prompt_injects_approved_plan_or_resume_transition() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = handoff_test_config(dir.path());
+        let task = TaskRow {
+            id: "t1".to_string(),
+            title: "Test card".to_string(),
+            description: "Do the work".to_string(),
+            board_name: String::new(),
+            labels: Vec::new(),
+        };
+        let fresh = build_task_prompt(
+            &config,
+            &task,
+            &["do it".to_string()],
+            false,
+            None,
+            Some("## Plan\nFix the widget."),
+            true,
+        )
+        .unwrap();
+        assert!(fresh.contains("## Approved plan (implementation spec)"));
+        assert!(fresh.contains("Fix the widget."));
+        assert!(!fresh.contains("## Phase transition"));
+
+        let resumed = build_task_prompt(
+            &config,
+            &task,
+            &["do it".to_string()],
+            true,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(resumed.starts_with("## Phase transition: plan approved"));
+        assert!(resumed.contains("no longer active"));
+        let followup = build_task_prompt(
+            &config,
+            &task,
+            &["more".to_string()],
+            true,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(!followup.contains("## Phase transition"));
     }
 
     #[test]
@@ -780,6 +925,8 @@ mod tests {
             &["hello from user".to_string()],
             false,
             None,
+            None,
+            false,
         )
         .unwrap();
         assert!(prompt.contains("## Handoff from previous session"));
@@ -806,16 +953,32 @@ mod tests {
                 < prompt.find("Comments from the user").unwrap()
         );
 
-        let resumed =
-            build_task_prompt(&config, &task, &["new comment".to_string()], true, None).unwrap();
+        let resumed = build_task_prompt(
+            &config,
+            &task,
+            &["new comment".to_string()],
+            true,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
         assert!(!resumed.contains("## Handoff from previous session"));
         assert!(!resumed.contains("ses_old"));
         assert!(resumed.contains("new comment"));
         session_rotation::clear_handoff(&config.state_root, "t1");
         assert!(
-            !build_task_prompt(&config, &task, &["hello".to_string()], false, None)
-                .unwrap()
-                .contains("## Handoff")
+            !build_task_prompt(
+                &config,
+                &task,
+                &["hello".to_string()],
+                false,
+                None,
+                None,
+                false
+            )
+            .unwrap()
+            .contains("## Handoff")
         );
     }
 
