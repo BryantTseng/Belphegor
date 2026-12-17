@@ -15,9 +15,7 @@ use belphegord::settings::Settings;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .init();
+    belphegord::utils::logger::init();
 
     let mut cfg = Config::from_process();
     apply_cli_overrides(&mut cfg)?;

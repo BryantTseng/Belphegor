@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod agent_output;
 pub mod audit;
+pub mod boards;
 pub mod git_gates;
 pub mod intake;
 pub mod jobs;

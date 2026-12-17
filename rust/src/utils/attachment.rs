@@ -11,7 +11,7 @@ pub const SANDBOX_CSP: &str = "sandbox allow-scripts allow-popups";
 pub const MAX_PREVIEW_CHARS: usize = 200_000;
 
 /// Inline stylesheet, identical to Python's `_page_css()`.
-const PAGE_CSS: &str = include_str!("../assets/attachment_preview.css");
+const PAGE_CSS: &str = include_str!("../../assets/attachment_preview.css");
 
 // `page_theme.THEME_COLOR["light"]`; the page has no JS to swap schemes.
 const THEME_COLOR_LIGHT: &str = "#D8D1C3";
@@ -28,7 +28,7 @@ const TEXT_PREVIEW_TYPES: &[&str] = &[
     "text/markdown",
 ];
 
-include!("../assets/nfkd_latin.rs");
+include!("../../assets/nfkd_latin.rs");
 
 /// True when *mime* should get a `<pre>`-based preview page.
 pub fn is_text_preview_type(mime: &str) -> bool {

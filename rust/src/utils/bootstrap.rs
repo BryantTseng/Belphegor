@@ -21,7 +21,7 @@ pub const DEFAULT_PUBLIC_URL: &str = "http://localhost:8787";
 
 /// Embedded `config.example.toml` used when the build-tree template is absent
 /// (e.g. a binary installed outside the checkout).
-const EMBEDDED_TEMPLATE: &str = include_str!("../../config.example.toml");
+const EMBEDDED_TEMPLATE: &str = include_str!("../../../config.example.toml");
 
 /// Result of [`ensure_config`] / [`init`].
 #[derive(Debug, Clone)]
