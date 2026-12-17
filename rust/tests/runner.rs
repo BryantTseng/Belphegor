@@ -950,6 +950,194 @@ sleep 5
 }
 
 #[test]
+fn access_request_over_threshold_saves_receipt_and_defers_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    enable_trigger(&db);
+    seed_session_and_comment(&db, "ses_existing");
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[tools.gh]\ndescription = \"GitHub CLI\"\nopens_pr = true\n",
+    )
+    .unwrap();
+    let script = fake_script(
+        dir.path(),
+        "fake-opencode-access",
+        r#"#!/bin/sh
+printf '%s\n' '{"type":"text","sessionID":"ses_existing","part":{"type":"text","text":"Fixed.\n\nVERIFICATION: [[\"cargo test\",\"12 passed\"]]\nACCESS_REQUEST: gh\nNeed to push.\nSTATUS: NEEDS_INPUT"}}'
+printf '%s\n' '{"type":"step_finish","sessionID":"ses_existing","part":{"tokens":{"input":200000,"output":10}}}'
+exit 0
+"#,
+    );
+    let config = test_config(&db);
+    let state_root = config.state_root.clone();
+    let env = HashMap::from([
+        (
+            "BELPHEGOR_OPENCODE_BIN".to_string(),
+            script.display().to_string(),
+        ),
+        ("HOME".to_string(), dir.path().display().to_string()),
+        ("WEBHOOK_SECRET".to_string(), "test-secret".to_string()),
+    ]);
+    let runner = Runner::new(config, env, Arc::new(Mutex::new(HashMap::new())));
+    runner.handle("c1");
+
+    assert!(
+        belphegord::session_rotation::load_handoff(&state_root, "c1").is_none(),
+        "access-request turn must not record a rotation handoff"
+    );
+    let task = runner.board().load_task("c1").unwrap();
+    assert_eq!(task.session_id.as_deref(), Some("ses_existing"));
+    let events = journal_event_types(&runner, "c1");
+    assert!(
+        !events.iter().any(|kind| kind == "session.rotated"),
+        "access-request turn must not rotate: {events:?}"
+    );
+    let receipt_path = state_root
+        .join("verification")
+        .join(belphegord::verification::receipt_filename("c1"));
+    assert!(
+        receipt_path.is_file(),
+        "verification receipt should persist on NEEDS_INPUT"
+    );
+    let stored = std::fs::read_to_string(&receipt_path).unwrap();
+    assert!(stored.contains("12 passed"), "{stored}");
+    runner.shutdown();
+}
+
+#[test]
+fn approve_pr_access_on_verified_committed_tree_uses_publish_only_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    let repo = dir.path().join("incident");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |cwd: &Path, args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@e.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(cwd)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git(&repo, &["add", "README.md"]);
+    git(&repo, &["commit", "-qm", "init"]);
+
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(&format!(
+            "UPDATE boards SET name='incident';
+             INSERT INTO labels VALUES ('lbl-ai','b1','ai','',10,'{NOW}','{NOW}');
+             INSERT INTO card_labels VALUES ('c1','lbl-ai','{NOW}');
+             UPDATE cards SET description='Body\n\n<!-- opencode-session:ses_existing -->' WHERE id='c1';"
+        ))
+        .unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO comments(id, card_id, body_text, body_raw, author_kind, author_username, created_at, updated_at) VALUES
+             ('b1','c1','Fixed.\n\n---\n### 🔐 Access requested: gh\n','', 'bot','bridge','{NOW}','{NOW}'),
+             ('b2','c1','approve gh','', 'human','tester','2026-01-01T00:00:01Z','2026-01-01T00:00:01Z');"
+        ))
+        .unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[tools.gh]\ndescription = \"GitHub CLI\"\nopens_pr = true\n",
+    )
+    .unwrap();
+
+    let mut config = test_config(&db);
+    config.extra_repos = vec![("incident".to_string(), repo.clone())];
+    let journal = belphegord::journal::Journal::new(config.state_root.clone(), 3600.0);
+    let prior_run = journal.start_run(&belphegord::journal::RunStart {
+        task_id: "c1",
+        agent: "opencode",
+        session_id: Some("ses_existing"),
+        kind: Some("implement"),
+        ..Default::default()
+    });
+    journal.finish_run(
+        &prior_run,
+        "NEEDS_INPUT",
+        None,
+        None,
+        Some("Waiting for access"),
+    );
+    let row = belphegord::preview_support::TaskRow {
+        id: "c1".to_string(),
+        title: "First".to_string(),
+        description: "Body".to_string(),
+        board_name: "incident".to_string(),
+        labels: vec!["ai".to_string(), "session:ses_existing".to_string()],
+    };
+    let prepared = belphegord::workspace_ops::prepare_workspace(&config, &row, false);
+    let cwd = prepared.cwd.clone();
+    std::fs::write(cwd.join("fix.txt"), "fixed\n").unwrap();
+    git(&cwd, &["add", "fix.txt"]);
+    git(&cwd, &["commit", "-qm", "fix"]);
+    let receipt = belphegord::verification::Receipt {
+        tree: belphegord::verification::tree_hash(&cwd).unwrap(),
+        checks: vec![("cargo test".to_string(), "1 passed".to_string())],
+        at: "2026-01-01T00:00:00+00:00".to_string(),
+        clean: true,
+    };
+    belphegord::verification::save(
+        &config.state_root.join("verification"),
+        "c1",
+        &receipt,
+        Some("test-secret"),
+    )
+    .unwrap();
+
+    let prompt_file = dir.path().join("prompt.txt");
+    let script = fake_script(
+        dir.path(),
+        "fake-opencode-publish",
+        &format!(
+            r#"#!/bin/sh
+for last; do :; done
+printf '%s' "$last" > '{}'
+printf '%s\n' '{{"type":"text","sessionID":"ses_existing","part":{{"type":"text","text":"Pushed and opened PR.\n\nPR_URL: https://example.test/pr/1\nSTATUS: DONE"}}}}'
+exit 0
+"#,
+            prompt_file.display()
+        ),
+    );
+    let env = HashMap::from([
+        (
+            "BELPHEGOR_OPENCODE_BIN".to_string(),
+            script.display().to_string(),
+        ),
+        ("HOME".to_string(), dir.path().display().to_string()),
+        ("WEBHOOK_SECRET".to_string(), "test-secret".to_string()),
+    ]);
+    let runner = Runner::new(config, env, Arc::new(Mutex::new(HashMap::new())));
+    runner.handle("c1");
+    let prompt = std::fs::read_to_string(&prompt_file).unwrap();
+    assert!(prompt.contains("## Publish-only turn"), "{prompt}");
+    assert!(
+        prompt.contains("do NOT implement changes, re-run tests or verification"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("`BRANCH: <kebab-slug>`"),
+        "implement turn prompt must not carry plan-turn directives: {prompt}"
+    );
+    runner.shutdown();
+}
+
+#[test]
 fn failed_new_session_start_preserves_handoff_until_success() {
     let dir = tempfile::tempdir().unwrap();
     let db = seed(dir.path());
