@@ -99,8 +99,6 @@ state_root = "~/.local/share/belphegor"
 repos_root = "~/workspace/belphegor/repos"
 # Extra repositories as "name=path" entries.
 extra_repos = []
-# Share CARGO_TARGET_DIR across worktrees to speed up Rust builds.
-share_cargo_target = true
 # Where console prompt overrides are stored.
 prompts_file = "~/.local/share/belphegor/prompt-overrides.json"
 # SQLite database used by the built-in board.
