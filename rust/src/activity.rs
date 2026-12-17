@@ -254,6 +254,20 @@ fn first_line(text: &str, limit: usize) -> String {
     String::new()
 }
 
+fn tool_result_summary(text: &str, max_len: usize) -> String {
+    for line in split_lines(text) {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("Created At:")
+            || trimmed.starts_with("Completed At:")
+        {
+            continue;
+        }
+        return first_line(line, max_len);
+    }
+    first_line(text, max_len)
+}
+
 fn civil_from_days(z: i128) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
@@ -2371,7 +2385,7 @@ fn agy_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value) ->
             if let Some(out) = output.as_deref().filter(|s| !s.trim().is_empty()) {
                 seq += 1;
                 if seq > cursor {
-                    let summary = first_line(out, MAX_ENTRY_SUMMARY);
+                    let summary = tool_result_summary(out, MAX_ENTRY_SUMMARY);
                     let entry = make_entry(
                         seq,
                         &Value::Null,
@@ -2414,6 +2428,7 @@ fn agy_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value) ->
 
 fn agy_brain_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value) -> bool) {
     let mut seq: i64 = 0;
+    let mut pending_tools: VecDeque<String> = VecDeque::new();
     for line in text.lines() {
         let Some(ev) = crate::providers::parse_json_line(line) else {
             continue;
@@ -2456,6 +2471,7 @@ fn agy_brain_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Val
                             .and_then(Value::as_str)
                             .unwrap_or("tool")
                             .to_string();
+                        pending_tools.push_back(name.clone());
                         let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
                         seq += 1;
                         if seq > cursor {
@@ -2505,6 +2521,10 @@ fn agy_brain_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Val
                 }
             }
             "GENERIC" => {
+                let tool_label = pending_tools
+                    .pop_front()
+                    .map(|name| format!("{name} result"))
+                    .unwrap_or_else(|| "result".to_string());
                 let body = ev
                     .get("error")
                     .and_then(Value::as_str)
@@ -2522,14 +2542,14 @@ fn agy_brain_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Val
                     };
                     seq += 1;
                     if seq > cursor {
-                        let summary = first_line(out, MAX_ENTRY_SUMMARY);
+                        let summary = tool_result_summary(out, MAX_ENTRY_SUMMARY);
                         let entry = make_entry(
                             seq,
                             &ts,
                             "tool",
                             "tool_result",
                             &Value::String(out.to_string()),
-                            None,
+                            Some(tool_label),
                             Some(result_status.to_string()),
                             Some(summary),
                             Some(format!("agy:brain:result:{step_index}")),
@@ -6235,7 +6255,82 @@ mod tests {
         assert_eq!(entries[2]["kind"], "tool");
         assert_eq!(entries[2]["tool"], "read_file");
         assert_eq!(entries[3]["kind"], "tool_result");
+        assert_eq!(entries[3]["tool"], "read_file result");
+        assert_eq!(entries[3]["summary"], "border-radius: 12px");
         assert_eq!(entries[4]["kind"], "text");
         assert_eq!(entries[4]["text"], "Found root cause");
+    }
+
+    #[test]
+    fn agy_brain_tool_result_pairing_and_summary_headers() {
+        let log = concat!(
+            "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-17T11:18:47Z\",\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"a.rs\"}},{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"true\"}},{\"name\":\"edit_file\",\"args\":{\"Path\":\"a.rs\"}}]}\n",
+            "{\"step_index\":2,\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-12-17T11:18:48Z\",\"content\":\"\\nCreated At: 2026-12-17T11:18:47Z\\nCompleted At: 2026-12-17T11:18:48Z\\n\\nfn main() {}\\n\"}\n",
+            "{\"step_index\":3,\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-12-17T11:18:49Z\",\"content\":\"   \"}\n",
+            "{\"step_index\":4,\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-12-17T11:18:50Z\",\"content\":\"Created At: 2026-12-17T11:18:49Z\\nCompleted At: 2026-12-17T11:18:50Z\\n\"}\n",
+            "{\"step_index\":5,\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-12-17T11:18:51Z\",\"content\":\"unmatched output\"}\n"
+        );
+        let mut entries = Vec::new();
+        agy_brain_entries_from_text(log, 0, |entry| {
+            entries.push(entry);
+            true
+        });
+
+        let results: Vec<&Value> = entries
+            .iter()
+            .filter(|entry| entry["kind"] == "tool_result")
+            .collect();
+        assert_eq!(results.len(), 3);
+
+        // First GENERIC pairs with read_file; headers skipped in summary, preserved in text.
+        assert_eq!(results[0]["tool"], "read_file result");
+        assert_eq!(results[0]["summary"], "fn main() {}");
+        assert_eq!(
+            results[0]["text"],
+            "\nCreated At: 2026-12-17T11:18:47Z\nCompleted At: 2026-12-17T11:18:48Z\n\nfn main() {}\n"
+        );
+
+        // Empty GENERIC (step 3) popped run_command, so step 4 pairs with edit_file.
+        // Header-only output falls back gracefully to first_line.
+        assert_eq!(results[1]["tool"], "edit_file result");
+        assert_eq!(results[1]["summary"], "Created At: 2026-12-17T11:18:49Z");
+        assert_eq!(
+            results[1]["text"],
+            "Created At: 2026-12-17T11:18:49Z\nCompleted At: 2026-12-17T11:18:50Z\n"
+        );
+
+        // Unmatched GENERIC falls back to "result".
+        assert_eq!(results[2]["tool"], "result");
+        assert_eq!(results[2]["summary"], "unmatched output");
+    }
+
+    #[test]
+    fn agy_entries_tool_result_strips_timestamp_headers_in_summary() {
+        let raw_output = "Created At: 2026-12-17T11:18:47Z\nCompleted At: 2026-12-17T11:18:48Z\n\nCommand exited with code 0\n";
+        let ev = json!({
+            "event": "step_update",
+            "step_update": {
+                "step_index": 1,
+                "step_type": "tool",
+                "tool_name": "run_command",
+                "state": "DONE",
+                "tool_info": {
+                    "parameters": {"CommandLine": "cargo test"},
+                    "output": raw_output,
+                }
+            }
+        });
+        let text = format!("{ev}\n");
+        let mut entries = Vec::new();
+        agy_entries_from_text(&text, 0, |entry| {
+            entries.push(entry);
+            true
+        });
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1]["kind"], "tool_result");
+        assert_eq!(entries[1]["tool"], "run_command result");
+        assert_eq!(entries[1]["summary"], "Command exited with code 0");
+        assert_eq!(entries[1]["text"], raw_output);
     }
 }
