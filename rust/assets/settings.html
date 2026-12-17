@@ -1,7 +1,9 @@
   <div class="card">
     <h2>Settings</h2>
     <div class="settings-note">
-      <p><strong>Editable</strong> fields are written to config.toml by the buttons below.
+      <p><strong>Editable</strong> fields are saved by the buttons below (live provider/model launch
+      settings are stored in the board database and apply on the next run; other changes
+      require a bridge restart).
       <strong>Read-only</strong> values (lockout-risk, board/label names, derived values)
       are listed at the bottom of their card with their effective value and config.toml key;
       edit the file above and restart.</p>
@@ -14,7 +16,7 @@
         <div class="settings-note">Core bridge behaviour, ports, notifications, and limits.</div>
         <div class="form-grid">
         <div data-providers="all" data-setting-key="BELPHEGOR_AGENT_PROVIDER">
-          <label for="BELPHEGOR_AGENT_PROVIDER">Agent Provider <span class="restart-badge">restart required</span></label>
+          <label for="BELPHEGOR_AGENT_PROVIDER">Agent Provider</label>
           <select id="BELPHEGOR_AGENT_PROVIDER" name="BELPHEGOR_AGENT_PROVIDER" data-default="opencode" onchange="formDirty=true"><option value="opencode">opencode</option><option value="claude">claude</option><option value="agy">agy</option></select>
           <div class="field-help">Headless agent runtime used to run cards.</div>
         </div>
@@ -88,7 +90,7 @@
         <div class="settings-note">Agent providers and model fallback stacks.</div>
         <div class="form-grid">
         <div data-providers="opencode" data-setting-key="BELPHEGOR_OPENCODE_MODEL">
-          <label>OpenCode Primary Model(s) <span class="restart-badge">restart required</span></label>
+          <label>OpenCode Primary Model(s)</label>
           <div class="model-stack" id="stack-BELPHEGOR_OPENCODE_MODEL" data-default=""></div>
           <div class="row-actions" style="margin-top:6px;">
             <button type="button" class="mini" onclick="addFallback('BELPHEGOR_OPENCODE_MODEL')">+ Add fallback</button>
@@ -96,29 +98,29 @@
           <div class="field-help">Comma-separated fallback list, tried in order.</div>
         </div>
         <div data-providers="opencode" data-setting-key="BELPHEGOR_OPENCODE_AGENT">
-          <label for="BELPHEGOR_OPENCODE_AGENT">OpenCode Agent Name <span class="restart-badge">restart required</span></label>
+          <label for="BELPHEGOR_OPENCODE_AGENT">OpenCode Agent Name</label>
           <input id="BELPHEGOR_OPENCODE_AGENT" name="BELPHEGOR_OPENCODE_AGENT" type="text" autocomplete="off" spellcheck="false" data-default="" placeholder="build" oninput="formDirty=true">
           <div class="field-help">Optional --agent name passed to opencode.</div>
         </div>
         <div data-providers="opencode" data-setting-key="BELPHEGOR_OPENCODE_BIN">
           <details class="advanced">
-            <summary>OpenCode Binary <span class="restart-badge">restart required</span></summary>
+            <summary>OpenCode Binary</summary>
             <input id="BELPHEGOR_OPENCODE_BIN" name="BELPHEGOR_OPENCODE_BIN" type="text" autocomplete="off" spellcheck="false" data-default="opencode" oninput="formDirty=true">
             <div class="field-help">Path or command name for the opencode binary.</div>
           </details>
         </div>
         <div data-providers="all" data-setting-key="BELPHEGOR_WORKER_MODEL">
-          <label>Worker Subagent Model <span class="restart-badge">restart required</span></label>
+          <label>Worker Subagent Model</label>
           <div class="model-stack" id="stack-BELPHEGOR_WORKER_MODEL" data-default=""></div>
           <div class="field-help">Model used by built-in general/explore subagents (opencode) and Explore/general-purpose subagents (claude); blank uses the provider default.</div>
         </div>
         <div data-providers="all" data-setting-key="BELPHEGOR_REVIEWER_MODEL">
-          <label>Reviewer Subagent Model (read-only) <span class="restart-badge">restart required</span></label>
+          <label>Reviewer Subagent Model (read-only)</label>
           <div class="model-stack" id="stack-BELPHEGOR_REVIEWER_MODEL" data-default=""></div>
           <div class="field-help">Read-only reviewer subagent; falls back to the worker/parent model.</div>
         </div>
         <div data-providers="all" data-setting-key="BELPHEGOR_ORCHESTRATOR_MODEL">
-          <label>Orchestrator Model(s) <span class="restart-badge">restart required</span></label>
+          <label>Orchestrator Model(s)</label>
           <div class="model-stack" id="stack-BELPHEGOR_ORCHESTRATOR_MODEL" data-default=""></div>
           <div class="row-actions" style="margin-top:6px;">
             <button type="button" class="mini" onclick="addFallback('BELPHEGOR_ORCHESTRATOR_MODEL')">+ Add fallback</button>
@@ -126,7 +128,7 @@
           <div class="field-help">Model used by the orchestrator/coordinator; blank uses the provider default.</div>
         </div>
         <div data-providers="all" data-setting-key="BELPHEGOR_AUDITOR_MODEL">
-          <label>Auditor Model(s) <span class="restart-badge">restart required</span></label>
+          <label>Auditor Model(s)</label>
           <div class="model-stack" id="stack-BELPHEGOR_AUDITOR_MODEL" data-default=""></div>
           <div class="row-actions" style="margin-top:6px;">
             <button type="button" class="mini" onclick="addFallback('BELPHEGOR_AUDITOR_MODEL')">+ Add fallback</button>
@@ -134,7 +136,7 @@
           <div class="field-help">Model used by the read-only auditor; comma-separated fallbacks.</div>
         </div>
         <div data-providers="claude" data-setting-key="BELPHEGOR_CLAUDE_MODEL">
-          <label>Claude Model(s) <span class="restart-badge">restart required</span></label>
+          <label>Claude Model(s)</label>
           <div class="model-stack" id="stack-BELPHEGOR_CLAUDE_MODEL" data-default=""></div>
           <div class="row-actions" style="margin-top:6px;">
             <button type="button" class="mini" onclick="addFallback('BELPHEGOR_CLAUDE_MODEL')">+ Add fallback</button>
@@ -143,13 +145,13 @@
         </div>
         <div data-providers="claude" data-setting-key="CLAUDE_BIN">
           <details class="advanced">
-            <summary>Claude Binary <span class="restart-badge">restart required</span></summary>
+            <summary>Claude Binary</summary>
             <input id="CLAUDE_BIN" name="CLAUDE_BIN" type="text" autocomplete="off" spellcheck="false" data-default="" placeholder="~/.local/bin/claude" oninput="formDirty=true">
             <div class="field-help">Blank auto-detects claude on PATH or ~/.local/bin/claude.</div>
           </details>
         </div>
         <div data-providers="agy" data-setting-key="BELPHEGOR_AGY_MODEL">
-          <label>Antigravity (agy) Model(s) <span class="restart-badge">restart required</span></label>
+          <label>Antigravity (agy) Model(s)</label>
           <div class="model-stack" id="stack-BELPHEGOR_AGY_MODEL" data-default=""></div>
           <div class="row-actions" style="margin-top:6px;">
             <button type="button" class="mini" onclick="addFallback('BELPHEGOR_AGY_MODEL')">+ Add fallback</button>
@@ -157,20 +159,20 @@
           <div class="field-help">Comma-separated fallback list for Antigravity (agy) runs.</div>
         </div>
         <div data-providers="agy" data-setting-key="BELPHEGOR_AGY_AGENT">
-          <label for="BELPHEGOR_AGY_AGENT">Antigravity Agent Name <span class="restart-badge">restart required</span></label>
+          <label for="BELPHEGOR_AGY_AGENT">Antigravity Agent Name</label>
           <input id="BELPHEGOR_AGY_AGENT" name="BELPHEGOR_AGY_AGENT" type="text" autocomplete="off" spellcheck="false" data-default="" oninput="formDirty=true">
           <div class="field-help">Optional --agent name passed to agy.</div>
         </div>
         <div data-providers="agy" data-setting-key="BELPHEGOR_AGY_BIN">
           <details class="advanced">
-            <summary>Antigravity Binary <span class="restart-badge">restart required</span></summary>
+            <summary>Antigravity Binary</summary>
             <input id="BELPHEGOR_AGY_BIN" name="BELPHEGOR_AGY_BIN" type="text" autocomplete="off" spellcheck="false" data-default="" placeholder="~/.local/bin/agy" oninput="formDirty=true">
             <div class="field-help">Blank auto-detects agy on PATH or ~/.local/bin/agy.</div>
           </details>
         </div>
         <div data-providers="opencode" data-setting-key="OPENCODE_CONFIG">
           <details class="advanced">
-            <summary>OpenCode Config Path <span class="restart-badge">restart required</span></summary>
+            <summary>OpenCode Config Path</summary>
             <input id="OPENCODE_CONFIG" name="OPENCODE_CONFIG" type="text" autocomplete="off" spellcheck="false" data-default="" oninput="formDirty=true">
             <div class="field-help">Optional opencode.json config file path.</div>
           </details>

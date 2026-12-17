@@ -7,3 +7,4 @@ pub mod board_ops;
 pub mod db;
 pub mod journal;
 pub mod report_store;
+pub mod runtime_settings;

@@ -23,7 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // One read of env + config.toml at startup: the settings routes keep this
     // snapshot (POST /api/settings refreshes it after a write).
     let env = config::load_config_env(&std::env::vars().collect());
-    let settings = Settings::load(&env);
+    let settings = Settings::load_with_db(&env, &cfg.db_path);
 
     // Shared live-run bookkeeping: the runner owns the same map `/api/status`
     // reads (`runtime.active_jobs()`), so both stay in sync.

@@ -140,7 +140,7 @@ pub async fn models_response(
     config: &Config,
     env: &HashMap<String, String>,
 ) -> ModelsResponse {
-    let opencode_models = list_opencode_models(state, config).await;
+    let opencode_models = list_opencode_models_for_env(state, config, Some(env)).await;
     let claude_models = list_claude_models(state, config, env).await;
     let agy_models = list_agy_models_for_env(state, config, Some(env)).await;
     let catalogs = model_catalog_info_for_env(state, config, env);
@@ -164,9 +164,17 @@ pub fn default_opencode_models() -> Vec<OpenCodeModel> {
 
 /// `list_opencode_models` (`ui_backend/catalog.py:97-132`).
 pub async fn list_opencode_models(state: &CatalogState, config: &Config) -> Vec<OpenCodeModel> {
+    list_opencode_models_for_env(state, config, None).await
+}
+
+async fn list_opencode_models_for_env(
+    state: &CatalogState,
+    config: &Config,
+    env: Option<&HashMap<String, String>>,
+) -> Vec<OpenCodeModel> {
     list_binary_models(
         &state.opencode,
-        resolve_opencode_bin(config),
+        resolve_opencode_bin_with_env(config, env),
         Duration::from_secs_f64(config.catalog_timeout),
         parse_opencode_models,
         default_opencode_models,
@@ -263,7 +271,17 @@ async fn list_binary_models(
     }
 }
 
-fn resolve_opencode_bin(config: &Config) -> Option<String> {
+fn resolve_opencode_bin_with_env(
+    config: &Config,
+    env: Option<&HashMap<String, String>>,
+) -> Option<String> {
+    if let Some(bin) = env
+        .and_then(|map| map.get("BELPHEGOR_OPENCODE_BIN"))
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
+        return Some(bin.to_string());
+    }
     if let Some(bin) = config.opencode_bin.as_ref() {
         let trimmed = bin.trim();
         if !trimmed.is_empty() {
@@ -282,6 +300,13 @@ fn resolve_agy_bin_with_env(
     config: &Config,
     env: Option<&HashMap<String, String>>,
 ) -> Option<String> {
+    if let Some(bin) = env
+        .and_then(|map| map.get("BELPHEGOR_AGY_BIN"))
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
+        return Some(bin.to_string());
+    }
     if let Some(bin) = config.agy_bin.as_ref() {
         let trimmed = bin.trim();
         if !trimmed.is_empty() {
@@ -679,7 +704,7 @@ pub fn model_catalog_info_for_env(
     env: &HashMap<String, String>,
 ) -> CatalogsInfo {
     let now = now_secs();
-    let available = resolve_opencode_bin(config).is_some();
+    let available = resolve_opencode_bin_with_env(config, Some(env)).is_some();
     let opencode = {
         let guard = lock(&state.opencode);
         catalog_entry(guard.cache.as_ref(), available, guard.refreshing, now)

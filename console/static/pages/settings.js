@@ -507,28 +507,42 @@ async function saveSettings(andRestart) {
   for (const f of MODEL_FIELDS) {
     payload.settings[f] = readModelFieldValues(f).join(", ");
   }
+  let result;
   try {
-    const result = await Console.fetchJSON("/api/settings", {
+    result = await Console.fetchJSON("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    formDirty = false;
-    const restartKeys = (result && result.restart_keys) || [];
-    if (andRestart) {
-      Console.setToast("Settings saved. Restarting bridge...", false);
-    } else if (result && result.restart_required) {
-      Console.setToast(
-        "Settings saved. Restart bridge to apply: " + restartKeys.join(", "),
-        false
-      );
-    } else {
-      Console.setToast("Settings saved to config.toml.", false);
-    }
-    if (!andRestart) await loadSettings();
   } catch (e) {
     Console.setToast(e.message, true);
+    return false;
   }
+  formDirty = false;
+  const restartKeys = (result && result.restart_keys) || [];
+  if (andRestart) {
+    try {
+      await Console.fetchJSON("/api/service", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "restart" }),
+      });
+      Console.setToast("Settings saved. Restarting bridge...", false);
+    } catch (e) {
+      Console.setToast(
+        "Settings saved, but the restart request failed: " + e.message,
+        true
+      );
+    }
+  } else if (result && result.restart_required) {
+    Console.setToast(
+      "Settings saved. Restart bridge to apply: " + restartKeys.join(", "),
+      false
+    );
+  } else {
+    Console.setToast("Settings saved.", false);
+  }
+  if (!andRestart) await loadSettings();
   return false;
 }
 

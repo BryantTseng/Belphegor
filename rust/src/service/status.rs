@@ -90,7 +90,7 @@ pub async fn status_route(State(state): State<AppState>, method: Method) -> Resp
         StatusResponse {
             ok: true,
             board: "builtin",
-            agent: config.agent.clone(),
+            agent: state.runner.runtime().live_agent(),
             version: state.version.to_string(),
             trigger_label: config.trigger_label.clone(),
             max_concurrent: config.max_concurrent,

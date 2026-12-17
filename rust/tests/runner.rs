@@ -1203,3 +1203,145 @@ exit 0
     );
     ok.shutdown();
 }
+
+#[test]
+fn live_provider_model_snapshot_switches_next_run_and_keeps_inflight_old() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    enable_trigger(&db);
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO comments(id, card_id, body_text, body_raw, author_kind, author_username, created_at, updated_at)
+             VALUES ('m1', 'c1', 'start', '', 'human', 'tester', '2026-01-01T00:00:01Z', '2026-01-01T00:00:01Z')",
+            [],
+        )
+        .unwrap();
+    let log = dir.path().join("launch.log");
+    let started = dir.path().join("started");
+    let release = dir.path().join("release");
+    let opencode = fake_script(
+        dir.path(),
+        "fake-opencode-snapshot",
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" != "run" ]; then exit 1; fi
+model=
+prev=
+for arg in "$@"; do
+  if [ "$prev" = "--model" ]; then model="$arg"; fi
+  prev="$arg"
+done
+printf 'opencode:%s\n' "$model" >> '{}'
+if [ ! -f '{}' ]; then
+  touch '{}'
+  while [ ! -f '{}' ]; do sleep 0.05; done
+fi
+printf '%s\n' '{{"type":"text","sessionID":"ses_open","part":{{"type":"text","text":"Done.\n\nSTATUS: DONE"}}}}'
+exit 0
+"#,
+            log.display(),
+            started.display(),
+            started.display(),
+            release.display()
+        ),
+    );
+    let claude_script = fake_script(
+        dir.path(),
+        "fake-claude-snapshot",
+        &format!(
+            r#"#!/bin/sh
+model=
+prev=
+for arg in "$@"; do
+  if [ "$prev" = "--model" ]; then model="$arg"; fi
+  prev="$arg"
+done
+printf 'claude:%s\n' "$model" >> '{}'
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"Done.\n\nSTATUS: DONE"}}'
+exit 0
+"#,
+            log.display()
+        ),
+    );
+    let env = HashMap::from([
+        (
+            "BELPHEGOR_OPENCODE_BIN".to_string(),
+            opencode.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_OPENCODE_MODEL".to_string(),
+            "old/model".to_string(),
+        ),
+        (
+            "CLAUDE_BIN".to_string(),
+            claude_script.display().to_string(),
+        ),
+        ("HOME".to_string(), dir.path().display().to_string()),
+    ]);
+    let config = test_config(&db);
+    let runner = Runner::new(config, env, Arc::new(Mutex::new(HashMap::new())));
+
+    let worker = Arc::clone(&runner);
+    let handle = std::thread::spawn(move || worker.handle("c1"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !started.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "first fake opencode never started"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let defaults = HashMap::from([
+        (
+            "BELPHEGOR_AGENT_PROVIDER".to_string(),
+            "opencode".to_string(),
+        ),
+        ("BELPHEGOR_CLAUDE_MODEL".to_string(), String::new()),
+    ]);
+    belphegord::repository::runtime_settings::apply_overrides(
+        &db,
+        &[
+            ("BELPHEGOR_AGENT_PROVIDER".to_string(), "claude".to_string()),
+            (
+                "BELPHEGOR_CLAUDE_MODEL".to_string(),
+                "new-claude".to_string(),
+            ),
+        ],
+        &defaults,
+    )
+    .unwrap();
+    runner.runtime().refresh_live_settings();
+    let live = runner.runtime().live_snapshot();
+    assert_eq!(live.agent, "claude");
+    assert_eq!(
+        live.env.get("BELPHEGOR_CLAUDE_MODEL").map(String::as_str),
+        Some("new-claude")
+    );
+
+    std::fs::write(&release, "go").unwrap();
+    handle.join().unwrap();
+    let launches = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        launches.lines().collect::<Vec<_>>(),
+        vec!["opencode:old/model"]
+    );
+
+    // The next turn resolves the updated provider/model snapshot.
+    Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO comments(id, card_id, body_text, body_raw, author_kind, author_username, created_at, updated_at)
+             VALUES ('m2', 'c1', 'continue', '', 'human', 'tester', '2026-01-01T00:00:02Z', '2026-01-01T00:00:02Z')",
+            [],
+        )
+        .unwrap();
+    runner.handle("c1");
+    let launches = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        launches.lines().collect::<Vec<_>>(),
+        vec!["opencode:old/model", "claude:new-claude"]
+    );
+    runner.shutdown();
+}

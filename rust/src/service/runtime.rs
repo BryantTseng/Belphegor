@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::config::Config;
 use crate::jobs::JobManager;
@@ -25,10 +25,32 @@ fn card_key(card_id: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// Effective provider/model settings for one run, turn or audit. Captured at
+/// start so a settings save cannot change an in-flight run mid-turn.
+#[derive(Clone, Debug)]
+pub struct LiveSnapshot {
+    pub env: HashMap<String, String>,
+    pub agent: String,
+}
+
+impl LiveSnapshot {
+    /// A config clone with the snapshot's provider selected for prompt/helper
+    /// code that still reads `Config::agent`.
+    pub fn config(&self, base: &Config) -> Config {
+        let mut config = base.clone();
+        config.agent = self.agent.clone();
+        config
+    }
+}
+
 /// Shared mutable state owned by the runner and read by the API layer.
 pub struct Runtime {
     pub config: Config,
+    /// Base env/default state: `apply_runtime_env` plus process/config env, with
+    /// no live SQLite overrides merged in.
     pub env: HashMap<String, String>,
+    /// Shared live snapshot: base env/TOML defaults plus SQLite overrides.
+    live_state: RwLock<LiveSnapshot>,
     pub board: Board,
     pub journal: Journal,
     pub liveness: Liveness,
@@ -49,7 +71,10 @@ impl Runtime {
         mut env: HashMap<String, String>,
         active_jobs: Arc<Mutex<HashMap<String, String>>>,
     ) -> Arc<Self> {
+        // Keep the base env free of live overrides; only the shared snapshot
+        // merges them so deleting an override restores the TOML/env default.
         config.apply_runtime_env(&mut env);
+        let live_state = live_snapshot_for(&config, &env);
         let timeout = config.run_timeout as f64;
         let journal = Journal::new(config.state_root.clone(), timeout);
         let liveness = Liveness::new(config.state_root.clone(), timeout);
@@ -66,6 +91,7 @@ impl Runtime {
         Arc::new(Self {
             config,
             env,
+            live_state: RwLock::new(live_state),
             board,
             journal,
             liveness,
@@ -79,6 +105,29 @@ impl Runtime {
             force,
             shutdown_reason: Mutex::new("stop".to_string()),
         })
+    }
+
+    // ---- live provider/model snapshot -----------------------------------
+
+    pub fn live_snapshot(&self) -> LiveSnapshot {
+        self.live_state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn live_agent(&self) -> String {
+        self.live_snapshot().agent
+    }
+
+    /// Reload SQLite overrides after a settings save and publish a new shared
+    /// snapshot; runs already holding their own clone keep their old values.
+    pub fn refresh_live_settings(&self) {
+        let snapshot = live_snapshot_for(&self.config, &self.env);
+        *self
+            .live_state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = snapshot;
     }
 
     // ---- steering / cancellation ----------------------------------------
@@ -306,6 +355,27 @@ impl Runtime {
     pub fn set_force(&self, value: bool) {
         self.force.store(value, Ordering::SeqCst);
     }
+}
+
+fn live_snapshot_for(config: &Config, base_env: &HashMap<String, String>) -> LiveSnapshot {
+    let mut env = base_env.clone();
+    // Config TOML is the default layer even when a caller built Runtime from a
+    // bare env map; live overrides win over both.
+    for (key, value) in crate::settings::read_config_values(&config.config_file) {
+        if crate::repository::runtime_settings::is_live_key(&key) {
+            env.insert(key, value);
+        }
+    }
+    for (key, value) in crate::repository::runtime_settings::load_overrides(&config.db_path) {
+        env.insert(key, value);
+    }
+    let agent = env
+        .get("BELPHEGOR_AGENT_PROVIDER")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| config.agent.trim().to_string());
+    LiveSnapshot { env, agent }
 }
 
 #[cfg(test)]

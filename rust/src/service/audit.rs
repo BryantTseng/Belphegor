@@ -19,7 +19,7 @@ use crate::providers::common::{AgentError, SubagentAudit, UsageSummary, format_u
 use crate::providers::{agy, claude, opencode};
 use crate::repository::board_ops::{self, Board, Comment, Task};
 use crate::repository::db;
-use crate::runtime::Runtime;
+use crate::runtime::{LiveSnapshot, Runtime};
 use crate::workspace_ops;
 
 pub const AUDITED_LABEL: &str = "audited";
@@ -447,13 +447,13 @@ pub fn build_dossier_with_provider<P: AuditProvider + ?Sized>(
     text
 }
 
-fn open_provider(rt: &Runtime) -> Box<dyn AuditProvider> {
-    if rt.config.agent.trim().eq_ignore_ascii_case("claude") {
-        Box::new(claude::from_env(&rt.env))
-    } else if rt.config.agent.trim().eq_ignore_ascii_case("agy") {
-        Box::new(agy::from_env(&rt.env))
+fn open_provider(snapshot: &LiveSnapshot) -> Box<dyn AuditProvider> {
+    if snapshot.agent.trim().eq_ignore_ascii_case("claude") {
+        Box::new(claude::from_env(&snapshot.env))
+    } else if snapshot.agent.trim().eq_ignore_ascii_case("agy") {
+        Box::new(agy::from_env(&snapshot.env))
     } else {
-        Box::new(opencode::from_env(&rt.env))
+        Box::new(opencode::from_env(&snapshot.env))
     }
 }
 
@@ -466,7 +466,8 @@ pub fn build_dossier(
     repo_ctx: Option<&RepoCtx>,
     usage_md: &str,
 ) -> String {
-    let provider = open_provider(rt);
+    let snapshot = rt.live_snapshot();
+    let provider = open_provider(&snapshot);
     build_dossier_with_provider(
         rt,
         provider.as_ref(),
@@ -535,6 +536,7 @@ impl Drop for SlotGuard<'_> {
 /// `maybe_audit`: acquire a slot with the audit placeholder (never moving the
 /// card), run the auditor, then clear the active-job entry.
 pub fn maybe_audit(rt: &Runtime, task: &Task, session_id: &str) {
+    let snapshot = rt.live_snapshot();
     let row = TaskRow {
         id: task.id.clone(),
         title: task.title.clone(),
@@ -546,7 +548,7 @@ pub fn maybe_audit(rt: &Runtime, task: &Task, session_id: &str) {
             .map(|label| label.title.clone())
             .collect(),
     };
-    let prepared = workspace_ops::prepare_workspace(&rt.config, &row, false);
+    let prepared = workspace_ops::prepare_workspace(&snapshot.config(&rt.config), &row, false);
     let placeholder =
         match rt
             .jobs
@@ -562,8 +564,9 @@ pub fn maybe_audit(rt: &Runtime, task: &Task, session_id: &str) {
                 return;
             }
         };
-    audit_task_with_source_roots(
+    audit_task_with_source_roots_snapshot(
         rt,
+        &snapshot,
         task,
         session_id,
         &prepared.cwd,
@@ -621,10 +624,37 @@ pub fn audit_task_with_source_roots(
     repo_roots: &[PathBuf],
     readonly_roots: &[PathBuf],
 ) {
-    let provider = open_provider(rt);
-    audit_task_with_provider_source_roots(
+    let snapshot = rt.live_snapshot();
+    audit_task_with_source_roots_snapshot(
+        rt,
+        &snapshot,
+        task,
+        session_id,
+        cwd,
+        placeholder,
+        repo_ctx,
+        repo_roots,
+        readonly_roots,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn audit_task_with_source_roots_snapshot(
+    rt: &Runtime,
+    snapshot: &LiveSnapshot,
+    task: &Task,
+    session_id: &str,
+    cwd: &Path,
+    placeholder: &Comment,
+    repo_ctx: Option<&RepoCtx>,
+    repo_roots: &[PathBuf],
+    readonly_roots: &[PathBuf],
+) {
+    let provider = open_provider(snapshot);
+    audit_task_with_provider_snapshot(
         rt,
         provider.as_ref(),
+        snapshot,
         task,
         session_id,
         cwd,
@@ -697,6 +727,34 @@ pub fn audit_task_with_provider_source_roots<P: AuditProvider + ?Sized>(
     repo_roots: &[PathBuf],
     readonly_roots: &[PathBuf],
 ) {
+    let snapshot = rt.live_snapshot();
+    audit_task_with_provider_snapshot(
+        rt,
+        provider,
+        &snapshot,
+        task,
+        session_id,
+        cwd,
+        placeholder,
+        repo_ctx,
+        repo_roots,
+        readonly_roots,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn audit_task_with_provider_snapshot<P: AuditProvider + ?Sized>(
+    rt: &Runtime,
+    provider: &P,
+    snapshot: &LiveSnapshot,
+    task: &Task,
+    session_id: &str,
+    cwd: &Path,
+    placeholder: &Comment,
+    repo_ctx: Option<&RepoCtx>,
+    repo_roots: &[PathBuf],
+    readonly_roots: &[PathBuf],
+) {
     tracing::info!(task = task.id, "auditing");
     let slot = SlotGuard { rt };
     let mut verdict = "FLAGGED".to_string();
@@ -704,7 +762,7 @@ pub fn audit_task_with_provider_source_roots<P: AuditProvider + ?Sized>(
     let logs_dir = rt.config.logs_dir();
     let usage_summary: UsageSummary =
         provider.extract_usage_summary(session_id, &logs_dir, Some(&task.id));
-    let usage_md = format_usage_summary(&usage_summary, &rt.env);
+    let usage_md = format_usage_summary(&usage_summary, &snapshot.env);
     let flags_joined = FLAGS.join(", ");
 
     let outcome = (|| -> Result<String, AgentError> {
