@@ -1,6 +1,7 @@
-//! Agent providers (`claude` / `opencode`) and shared provider plumbing,
+//! Agent providers (`claude` / `opencode` / `agy`) and shared provider plumbing,
 //! mirroring `providers/__init__.py`.
 
+pub mod agy;
 pub mod claude;
 pub mod common;
 pub mod opencode;

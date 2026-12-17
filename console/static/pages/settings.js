@@ -5,6 +5,7 @@ let formDirty = false;
 let orModels = [];
 let opencodeModels = [];
 let claudeModels = [];
+let agyModels = [];
 let currentSettings = {};
 let catalogMeta = {};
 let catalogFetchedAt = 0;
@@ -23,19 +24,14 @@ const MODEL_FIELDS = [
   "BELPHEGOR_ORCHESTRATOR_MODEL",
   "BELPHEGOR_AUDITOR_MODEL",
   "BELPHEGOR_CLAUDE_MODEL",
+  "BELPHEGOR_AGY_MODEL",
 ];
 const SINGLE_MODEL_FIELDS = new Set(["BELPHEGOR_WORKER_MODEL", "BELPHEGOR_REVIEWER_MODEL"]);
-
-const STATIC_CATALOGS = {
-  opencode: [
-    "opencode-go/deepseek-v4.1-flash",
-    "opencode/deepseek-v4.1-flash",
-  ],
-};
 
 function getFieldProvider(field) {
   if (field === "BELPHEGOR_CLAUDE_MODEL") return "claude";
   if (field === "BELPHEGOR_OPENCODE_MODEL") return "opencode";
+  if (field === "BELPHEGOR_AGY_MODEL") return "agy";
   return document.getElementById("BELPHEGOR_AGENT_PROVIDER").value || "opencode";
 }
 
@@ -56,6 +52,7 @@ function buildOptionsForField(field, selectedValues) {
     const baseLabel = label || val;
     opts.push({ val, label: baseLabel });
     if (val.includes("#")) return;
+    if (prov === "agy" && /-(low|medium|high|xhigh)$/.test(val)) return;
     const suffix = baseLabel.startsWith(val) ? baseLabel.slice(val.length) : "";
     for (const level of ["low", "medium", "high"]) {
       const variant = `${val}#${level}`;
@@ -80,9 +77,10 @@ function buildOptionsForField(field, selectedValues) {
     for (const m of orModels) {
       addOpt(m.openrouter_id, `${m.openrouter_id} ($${m.input_per_m}/M in · $${m.output_per_m}/M out)`);
     }
-    for (const v of STATIC_CATALOGS.opencode) addOpt(v, v);
   } else if (prov === "claude") {
     for (const m of claudeModels) addOpt(m.id, m.label || m.id);
+  } else if (prov === "agy") {
+    for (const m of agyModels) addOpt(m.id, m.label || m.id);
   }
   return opts;
 }
@@ -126,11 +124,11 @@ function renderComboOptions(input, opts, truncated) {
 function catalogIsPending(prov) {
   const meta = catalogMeta[prov];
   if (!meta) return false;
-  // Only opencode's default catalog "warms up" when its binary exists.
+  // Only opencode/agy default catalogs "warm up" when their binary exists.
   // Claude's catalog comes from the Anthropic API and a cold/failed fetch is
   // final for the free-text combobox, so it must not trigger 90s polling.
   return !!meta.refreshing ||
-    (prov === "opencode" && meta.source === "default" && meta.available === true);
+    ((prov === "opencode" || prov === "agy") && meta.source === "default" && meta.available === true);
 }
 
 function renderCatalogHint(input, prov, matchCount) {
@@ -192,6 +190,7 @@ function maybeRemoteComboSearch(input, field, query, seq) {
       if (input._comboSeq !== seq || !input.isConnected) return; // stale response
       if (data.opencode_models) opencodeModels = data.opencode_models;
       if (data.claude_models) claudeModels = data.claude_models;
+      if (data.agy_models) agyModels = data.agy_models;
       if (data.catalogs) catalogMeta = data.catalogs;
       catalogFetchedAt = Date.now();
       refreshOpenCombos(); // a freshly loaded catalog may replace stale seed rows
@@ -473,6 +472,7 @@ function updateModelCaches(data) {
   orModels = data.models || [];
   opencodeModels = data.opencode_models || [];
   claudeModels = data.claude_models || [];
+  agyModels = data.agy_models || [];
   catalogMeta = data.catalogs || {};
   catalogFetchedAt = Date.now();
   refreshOpenCombos(); // update a currently open picker without waiting for a blur

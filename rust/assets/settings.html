@@ -15,7 +15,7 @@
         <div class="form-grid">
         <div data-providers="all" data-setting-key="BELPHEGOR_AGENT_PROVIDER">
           <label for="BELPHEGOR_AGENT_PROVIDER">Agent Provider <span class="restart-badge">restart required</span></label>
-          <select id="BELPHEGOR_AGENT_PROVIDER" name="BELPHEGOR_AGENT_PROVIDER" data-default="opencode" onchange="formDirty=true"><option value="opencode">opencode</option><option value="claude">claude</option></select>
+          <select id="BELPHEGOR_AGENT_PROVIDER" name="BELPHEGOR_AGENT_PROVIDER" data-default="opencode" onchange="formDirty=true"><option value="opencode">opencode</option><option value="claude">claude</option><option value="agy">agy</option></select>
           <div class="field-help">Headless agent runtime used to run cards.</div>
         </div>
         <div data-providers="all" data-setting-key="BELPHEGOR_MAX_CONCURRENT">
@@ -89,7 +89,7 @@
         <div class="form-grid">
         <div data-providers="opencode" data-setting-key="BELPHEGOR_OPENCODE_MODEL">
           <label>OpenCode Primary Model(s) <span class="restart-badge">restart required</span></label>
-          <div class="model-stack" id="stack-BELPHEGOR_OPENCODE_MODEL" data-default="openrouter/anthropic/claude-haiku-5.5"></div>
+          <div class="model-stack" id="stack-BELPHEGOR_OPENCODE_MODEL" data-default=""></div>
           <div class="row-actions" style="margin-top:6px;">
             <button type="button" class="mini" onclick="addFallback('BELPHEGOR_OPENCODE_MODEL')">+ Add fallback</button>
           </div>
@@ -152,6 +152,27 @@
             <summary>Claude Binary <span class="restart-badge">restart required</span></summary>
             <input id="CLAUDE_BIN" name="CLAUDE_BIN" type="text" autocomplete="off" spellcheck="false" data-default="" placeholder="~/.local/bin/claude" oninput="formDirty=true">
             <div class="field-help">Blank auto-detects claude on PATH or ~/.local/bin/claude.</div>
+          </details>
+        </div>
+        <div data-providers="agy" data-setting-key="BELPHEGOR_AGY_MODEL">
+          <label>Antigravity (agy) Model(s) <span class="restart-badge">restart required</span></label>
+          <div class="model-stack" id="stack-BELPHEGOR_AGY_MODEL" data-default=""></div>
+          <div class="row-actions" style="margin-top:6px;">
+            <button type="button" class="mini" onclick="addFallback('BELPHEGOR_AGY_MODEL')">+ Add fallback</button>
+          </div>
+          <div class="prices" id="prices-BELPHEGOR_AGY_MODEL"></div>
+          <div class="field-help">Comma-separated fallback list for Antigravity (agy) runs.</div>
+        </div>
+        <div data-providers="agy" data-setting-key="BELPHEGOR_AGY_AGENT">
+          <label for="BELPHEGOR_AGY_AGENT">Antigravity Agent Name <span class="restart-badge">restart required</span></label>
+          <input id="BELPHEGOR_AGY_AGENT" name="BELPHEGOR_AGY_AGENT" type="text" autocomplete="off" spellcheck="false" data-default="" oninput="formDirty=true">
+          <div class="field-help">Optional --agent name passed to agy.</div>
+        </div>
+        <div data-providers="agy" data-setting-key="BELPHEGOR_AGY_BIN">
+          <details class="advanced">
+            <summary>Antigravity Binary <span class="restart-badge">restart required</span></summary>
+            <input id="BELPHEGOR_AGY_BIN" name="BELPHEGOR_AGY_BIN" type="text" autocomplete="off" spellcheck="false" data-default="" placeholder="~/.local/bin/agy" oninput="formDirty=true">
+            <div class="field-help">Blank auto-detects agy on PATH or ~/.local/bin/agy.</div>
           </details>
         </div>
         <div data-providers="opencode" data-setting-key="OPENCODE_CONFIG">

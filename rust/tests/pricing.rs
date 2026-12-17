@@ -434,7 +434,7 @@ async fn cold_catalog_failure_reports_refreshing_and_retries_in_background() {
     let config = config_for(dir.path(), &env);
     let state = CatalogState::new();
     let first = list_opencode_models(&state, &config).await;
-    assert_eq!(first[0].id, "opencode-go/deepseek-v4.1-flash");
+    assert!(first.is_empty());
     // The cold failure keeps the refreshing flag set while the bg retry runs.
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -542,7 +542,7 @@ async fn status_and_models_routes_share_fetched_pricing_fields() {
     assert_eq!(catalog["available"], false);
     assert_eq!(catalog["refreshing"], false);
     assert_eq!(catalog["fetched_at"], Value::Null);
-    assert_eq!(catalog["count"], 2);
+    assert_eq!(catalog["count"], 0);
     // Status and /api/models share the in-process pricing memory cache.
     assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
 }

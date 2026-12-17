@@ -214,6 +214,7 @@ fn base_config(db: &Path) -> Config {
         pricing_cache_ttl: 21_600,
         catalog_timeout: 10.0,
         opencode_bin: None,
+        agy_bin: None,
         path_env: String::new(),
         ssl_cert_file: None,
         run_timeout: 3600,
@@ -630,7 +631,8 @@ async fn status_route_matches_python_contract() {
             "BELPHEGOR_REVIEWER_MODEL",
             "BELPHEGOR_ORCHESTRATOR_MODEL",
             "BELPHEGOR_AUDITOR_MODEL",
-            "BELPHEGOR_CLAUDE_MODEL"
+            "BELPHEGOR_CLAUDE_MODEL",
+            "BELPHEGOR_AGY_MODEL"
         ]
     );
     let opencode = configured["BELPHEGOR_OPENCODE_MODEL"].as_array().unwrap();
@@ -6076,7 +6078,7 @@ async fn tasks_and_logs_are_get_only_json_with_python_headers() {
 
 // ------------------------------------------------------------------ settings
 
-const EDITABLE_KEYS: [&str; 31] = [
+const EDITABLE_KEYS: [&str; 34] = [
     "BELPHEGOR_AGENT_PROVIDER",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_RUN_TIMEOUT",
@@ -6095,6 +6097,9 @@ const EDITABLE_KEYS: [&str; 31] = [
     "BELPHEGOR_AUDITOR_MODEL",
     "BELPHEGOR_CLAUDE_MODEL",
     "CLAUDE_BIN",
+    "BELPHEGOR_AGY_MODEL",
+    "BELPHEGOR_AGY_AGENT",
+    "BELPHEGOR_AGY_BIN",
     "OPENCODE_CONFIG",
     "BELPHEGOR_TASKS_ROOT",
     "BELPHEGOR_STATE_ROOT",
@@ -6110,7 +6115,7 @@ const EDITABLE_KEYS: [&str; 31] = [
     "BELPHEGOR_MODEL_PRICING",
 ];
 
-const VALUES_KEYS: [&str; 43] = [
+const VALUES_KEYS: [&str; 46] = [
     "BELPHEGOR_AGENT_PROVIDER",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_RUN_TIMEOUT",
@@ -6132,6 +6137,9 @@ const VALUES_KEYS: [&str; 43] = [
     "BELPHEGOR_AUDITOR_MODEL",
     "BELPHEGOR_CLAUDE_MODEL",
     "CLAUDE_BIN",
+    "BELPHEGOR_AGY_MODEL",
+    "BELPHEGOR_AGY_AGENT",
+    "BELPHEGOR_AGY_BIN",
     "OPENCODE_CONFIG",
     "BELPHEGOR_TRIGGER_LABEL",
     "BOT_USERNAME",
@@ -6156,8 +6164,11 @@ const VALUES_KEYS: [&str; 43] = [
     "BELPHEGOR_ENV_FILE",
 ];
 
-const RESTART_KEYS: [&str; 27] = [
+const RESTART_KEYS: [&str; 30] = [
     "BELPHEGOR_AGENT_PROVIDER",
+    "BELPHEGOR_AGY_AGENT",
+    "BELPHEGOR_AGY_BIN",
+    "BELPHEGOR_AGY_MODEL",
     "BELPHEGOR_AUDITOR_MODEL",
     "BELPHEGOR_BOARD_ATTACHMENTS",
     "BELPHEGOR_BOARD_DB",
@@ -7740,18 +7751,22 @@ async fn models_route_with_empty_cache_uses_defaults() {
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         keys_in_order(&body),
-        ["models", "opencode_models", "claude_models", "catalogs"]
+        [
+            "models",
+            "opencode_models",
+            "claude_models",
+            "agy_models",
+            "catalogs"
+        ]
     );
     assert_eq!(body["models"], serde_json::json!([]));
-    assert_eq!(
-        body["opencode_models"],
-        serde_json::json!([
-            {"id": "opencode-go/deepseek-v4.1-flash", "label": "opencode-go/deepseek-v4.1-flash"},
-            {"id": "opencode/deepseek-v4.1-flash", "label": "opencode/deepseek-v4.1-flash"}
-        ])
-    );
+    assert_eq!(body["opencode_models"], serde_json::json!([]));
     assert_eq!(body["claude_models"], serde_json::json!([]));
-    assert_eq!(keys_in_order(&body["catalogs"]), ["opencode", "claude"]);
+    assert_eq!(body["agy_models"], serde_json::json!([]));
+    assert_eq!(
+        keys_in_order(&body["catalogs"]),
+        ["opencode", "claude", "agy"]
+    );
     assert_eq!(
         keys_in_order(&body["catalogs"]["opencode"]),
         ["source", "refreshing", "available", "fetched_at", "count"]
@@ -7763,7 +7778,7 @@ async fn models_route_with_empty_cache_uses_defaults() {
             "refreshing": false,
             "available": false,
             "fetched_at": null,
-            "count": 2
+            "count": 0
         })
     );
     assert_eq!(
@@ -7965,17 +7980,11 @@ async fn models_route_catalog_timeout_bounds_background_child() {
         elapsed < Duration::from_secs(3),
         "catalog timeout took {elapsed:?}"
     );
-    assert_eq!(
-        body["opencode_models"],
-        serde_json::json!([
-            {"id": "opencode-go/deepseek-v4.1-flash", "label": "opencode-go/deepseek-v4.1-flash"},
-            {"id": "opencode/deepseek-v4.1-flash", "label": "opencode/deepseek-v4.1-flash"}
-        ])
-    );
+    assert_eq!(body["opencode_models"], serde_json::json!([]));
     let catalog = &body["catalogs"]["opencode"];
     assert_eq!(catalog["source"], "default");
     assert_eq!(catalog["available"], true);
-    assert_eq!(catalog["count"], 2);
+    assert_eq!(catalog["count"], 0);
 }
 
 #[tokio::test]
@@ -8108,7 +8117,13 @@ async fn models_route_discovers_and_caches_claude_models() {
         assert_eq!(status, StatusCode::OK, "attempt {attempt}");
         assert_eq!(
             keys_in_order(&body),
-            ["models", "opencode_models", "claude_models", "catalogs"],
+            [
+                "models",
+                "opencode_models",
+                "claude_models",
+                "agy_models",
+                "catalogs"
+            ],
             "attempt {attempt}"
         );
         assert_eq!(
@@ -8122,7 +8137,7 @@ async fn models_route_discovers_and_caches_claude_models() {
         );
         assert_eq!(
             keys_in_order(&body["catalogs"]),
-            ["opencode", "claude"],
+            ["opencode", "claude", "agy"],
             "attempt {attempt}"
         );
         let catalog = &body["catalogs"]["claude"];

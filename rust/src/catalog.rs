@@ -4,7 +4,7 @@
 //! `providers/pricing.py:38-160` (cache plus live OpenRouter refresh via `curl`),
 //! and `ui_backend/catalog.py:30-174`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -51,6 +51,9 @@ pub struct OpenCodeModel {
 /// One Anthropic Models API entry in `claude_models`.
 pub type ClaudeModel = OpenCodeModel;
 
+/// One `agy models` entry in `agy_models`.
+pub type AgyModel = OpenCodeModel;
+
 /// `_catalog_info` (`ui_backend/catalog.py:135-156`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CatalogInfo {
@@ -66,6 +69,7 @@ pub struct CatalogInfo {
 pub struct CatalogsInfo {
     pub opencode: CatalogInfo,
     pub claude: CatalogInfo,
+    pub agy: CatalogInfo,
 }
 
 /// `GET /api/models` body (`belphegor/web/server.py:551-558`).
@@ -74,6 +78,7 @@ pub struct ModelsResponse {
     pub models: Vec<PricingModel>,
     pub opencode_models: Vec<OpenCodeModel>,
     pub claude_models: Vec<ClaudeModel>,
+    pub agy_models: Vec<AgyModel>,
     pub catalogs: CatalogsInfo,
 }
 
@@ -82,6 +87,7 @@ pub struct CatalogState {
     pricing: Mutex<Option<PricingCache>>,
     opencode: Arc<Mutex<OpenCodeState>>,
     claude: Mutex<ClaudeState>,
+    agy: Arc<Mutex<AgyState>>,
 }
 
 impl CatalogState {
@@ -97,6 +103,11 @@ impl CatalogState {
                 cache: None,
                 retry_after: 0.0,
             }),
+            agy: Arc::new(Mutex::new(AgyState {
+                cache: None,
+                refreshing: false,
+                retry_after: 0.0,
+            })),
         }
     }
 }
@@ -113,11 +124,14 @@ struct PricingCache {
     models: HashMap<String, [f64; 4]>,
 }
 
-struct OpenCodeState {
+struct BinaryCatalogState {
     cache: Option<(f64, Vec<OpenCodeModel>)>,
     refreshing: bool,
     retry_after: f64,
 }
+
+type OpenCodeState = BinaryCatalogState;
+type AgyState = BinaryCatalogState;
 
 struct ClaudeState {
     cache: Option<(f64, Vec<ClaudeModel>)>,
@@ -159,11 +173,13 @@ pub async fn models_response(
     let models = list_pricing_models(state, config, query, limit);
     let opencode_models = list_opencode_models(state, config).await;
     let claude_models = list_claude_models(state, config, env).await;
+    let agy_models = list_agy_models_for_env(state, config, Some(env)).await;
     let catalogs = model_catalog_info_for_env(state, config, env);
     ModelsResponse {
         models,
         opencode_models,
         claude_models,
+        agy_models,
         catalogs,
     }
 }
@@ -599,49 +615,77 @@ fn py_float(value: &Value) -> Result<f64, String> {
     }
 }
 
-/// `DEFAULT_OPENCODE_MODELS` (`ui_backend/catalog.py:63-66`).
+/// Empty fallback list when opencode model discovery has not populated the cache.
 pub fn default_opencode_models() -> Vec<OpenCodeModel> {
-    vec![
-        OpenCodeModel {
-            id: "opencode-go/deepseek-v4.1-flash".to_string(),
-            label: "opencode-go/deepseek-v4.1-flash".to_string(),
-        },
-        OpenCodeModel {
-            id: "opencode/deepseek-v4.1-flash".to_string(),
-            label: "opencode/deepseek-v4.1-flash".to_string(),
-        },
-    ]
+    Vec::new()
 }
 
 /// `list_opencode_models` (`ui_backend/catalog.py:97-132`).
 pub async fn list_opencode_models(state: &CatalogState, config: &Config) -> Vec<OpenCodeModel> {
+    list_binary_models(
+        &state.opencode,
+        resolve_opencode_bin(config),
+        Duration::from_secs_f64(config.catalog_timeout),
+        parse_opencode_models,
+        default_opencode_models,
+    )
+    .await
+}
+
+/// Discover `agy` models via `<agy_bin> models` with per-state caching and
+/// background refresh on cold failure.
+pub async fn list_agy_models(state: &CatalogState, config: &Config) -> Vec<AgyModel> {
+    list_agy_models_for_env(state, config, None).await
+}
+
+async fn list_agy_models_for_env(
+    state: &CatalogState,
+    config: &Config,
+    env: Option<&HashMap<String, String>>,
+) -> Vec<AgyModel> {
+    list_binary_models(
+        &state.agy,
+        resolve_agy_bin_with_env(config, env),
+        Duration::from_secs_f64(config.catalog_timeout),
+        parse_agy_models_output,
+        Vec::new,
+    )
+    .await
+}
+
+async fn list_binary_models(
+    shared: &Arc<Mutex<BinaryCatalogState>>,
+    resolved_bin: Option<String>,
+    timeout: Duration,
+    parse: fn(&str) -> Vec<OpenCodeModel>,
+    fallback: fn() -> Vec<OpenCodeModel>,
+) -> Vec<OpenCodeModel> {
     let now = now_secs();
     let bin = {
-        let mut guard = lock(&state.opencode);
+        let mut guard = lock(shared);
         if let Some((timestamp, models)) = guard.cache.as_ref()
             && (now - *timestamp) < MODEL_CATALOG_TTL
         {
             return models.clone();
         }
         let cached = guard.cache.as_ref().map(|(_, models)| models.clone());
-        let Some(bin) = resolve_opencode_bin(config) else {
-            return cached.clone().unwrap_or_else(default_opencode_models);
+        let Some(bin) = resolved_bin else {
+            return cached.unwrap_or_else(fallback);
         };
         if guard.refreshing || now < guard.retry_after {
-            return cached.clone().unwrap_or_else(default_opencode_models);
+            return cached.unwrap_or_else(fallback);
         }
         guard.refreshing = true;
         bin
     };
 
-    let timeout = Duration::from_secs_f64(config.catalog_timeout);
     let bg_bin = bin.clone();
-    let parsed = tokio::task::spawn_blocking(move || fetch_models_sync(&bin, timeout))
+    let parsed = tokio::task::spawn_blocking(move || fetch_models_sync_with(&bin, timeout, parse))
         .await
         .ok()
         .flatten();
 
-    let mut guard = lock(&state.opencode);
+    let mut guard = lock(shared);
     if let Some(parsed) = parsed {
         guard.cache = Some((now_secs(), parsed.clone()));
         guard.refreshing = false;
@@ -650,8 +694,8 @@ pub async fn list_opencode_models(state: &CatalogState, config: &Config) -> Vec<
     }
 
     // Refresh failed: keep the last-known-good catalog; only fall back to the
-    // hardcoded defaults when nothing has ever loaded successfully. On a cold
-    // failure keep `refreshing` set and retry in the background like Python.
+    // defaults when nothing has ever loaded successfully. On a cold failure keep
+    // `refreshing` set and retry in the background.
     let finished = now_secs();
     guard.retry_after = finished + MODEL_CATALOG_FAILURE_BACKOFF;
     if let Some((_, models)) = guard.cache.as_ref() {
@@ -660,16 +704,20 @@ pub async fn list_opencode_models(state: &CatalogState, config: &Config) -> Vec<
         return models;
     }
     drop(guard);
-    let shared = Arc::clone(&state.opencode);
+    let shared = Arc::clone(shared);
     std::thread::spawn(move || {
-        let parsed = fetch_models_sync(&bg_bin, Duration::from_secs(MODEL_CATALOG_BG_TIMEOUT));
+        let parsed = fetch_models_sync_with(
+            &bg_bin,
+            Duration::from_secs(MODEL_CATALOG_BG_TIMEOUT),
+            parse,
+        );
         let mut guard = lock(&shared);
         if let Some(parsed) = parsed {
             guard.cache = Some((now_secs(), parsed));
         }
         guard.refreshing = false;
     });
-    default_opencode_models()
+    fallback()
 }
 
 fn resolve_opencode_bin(config: &Config) -> Option<String> {
@@ -680,6 +728,34 @@ fn resolve_opencode_bin(config: &Config) -> Option<String> {
         }
     }
     which("opencode", &config.path_env)
+}
+
+#[cfg(test)]
+fn resolve_agy_bin(config: &Config) -> Option<String> {
+    resolve_agy_bin_with_env(config, None)
+}
+
+fn resolve_agy_bin_with_env(
+    config: &Config,
+    env: Option<&HashMap<String, String>>,
+) -> Option<String> {
+    if let Some(bin) = config.agy_bin.as_ref() {
+        let trimmed = bin.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(found) = which("agy", &config.path_env) {
+        return Some(found);
+    }
+    let local_bin = env
+        .and_then(|map| map.get("HOME"))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|home| !home.is_empty())
+        .map(|home| Path::new(home).join(".local/bin/agy"))
+        .unwrap_or_else(|| crate::providers::common::expand_tilde("~/.local/bin/agy"));
+    is_executable_file(&local_bin).then(|| local_bin.to_string_lossy().into_owned())
 }
 
 fn which(name: &str, path_env: &str) -> Option<String> {
@@ -739,9 +815,69 @@ fn clean_opencode_line(raw: &str) -> String {
     py_strip(&cleaned).to_string()
 }
 
+/// Parse `agy models` stdout into `{ id, label }` entries, stripping `\r` spinner
+/// frames and deduplicating by `id` while preserving order.
+pub fn parse_agy_models_output(raw: &str) -> Vec<AgyModel> {
+    let mut parsed = Vec::new();
+    let mut seen = HashSet::new();
+    for line in raw.split('\n') {
+        let Some(segment) = line.split('\r').rfind(|part| !part.is_empty()) else {
+            continue;
+        };
+        let trimmed = segment.trim();
+        if trimmed.is_empty()
+            || trimmed.contains("Fetching available models")
+            || trimmed.starts_with("ERROR:")
+            || trimmed.starts_with("Failed")
+            || trimmed.chars().next().is_some_and(is_spinner_char)
+        {
+            continue;
+        }
+        let (id, label) = match trimmed.find(char::is_whitespace) {
+            Some(idx) => {
+                let id = &trimmed[..idx];
+                let rest = trimmed[idx..].trim();
+                let label = if rest.is_empty() { id } else { rest };
+                (id, label)
+            }
+            None => (trimmed, trimmed),
+        };
+        if !is_valid_agy_model_id(id) {
+            continue;
+        }
+        if seen.insert(id.to_string()) {
+            parsed.push(AgyModel {
+                id: id.to_string(),
+                label: label.to_string(),
+            });
+        }
+    }
+    parsed
+}
+
+fn is_spinner_char(ch: char) -> bool {
+    ('\u{2800}'..='\u{28FF}').contains(&ch) || matches!(ch, '◐' | '◓' | '◑' | '◒')
+}
+
+fn is_valid_agy_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().all(|ch| {
+            ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_' | '.' | '/')
+        })
+}
+
 /// `_fetch_models_sync` (`ui_backend/catalog.py:40-60`): run `<bin> models`
 /// with a bounded timeout; return the parsed catalog or `None` on failure.
+#[cfg(test)]
 fn fetch_models_sync(bin: &str, timeout: Duration) -> Option<Vec<OpenCodeModel>> {
+    fetch_models_sync_with(bin, timeout, parse_opencode_models)
+}
+
+fn fetch_models_sync_with(
+    bin: &str,
+    timeout: Duration,
+    parse: fn(&str) -> Vec<OpenCodeModel>,
+) -> Option<Vec<OpenCodeModel>> {
     let mut command = Command::new(bin);
     command.arg("models");
     let (status, stdout) = run_with_timeout(command, timeout)?;
@@ -749,7 +885,7 @@ fn fetch_models_sync(bin: &str, timeout: Duration) -> Option<Vec<OpenCodeModel>>
         return None;
     }
     let text = String::from_utf8(stdout).ok()?;
-    let parsed = parse_opencode_models(&text);
+    let parsed = parse(&text);
     if parsed.is_empty() {
         None
     } else {
@@ -1006,7 +1142,22 @@ pub fn model_catalog_info_for_env(
         catalog_entry(guard.cache.as_ref(), available, guard.refreshing, now)
     };
     let claude = claude_catalog_info(state, env, now);
-    CatalogsInfo { opencode, claude }
+    let agy_available = resolve_agy_bin_with_env(config, Some(env)).is_some();
+    let agy = {
+        let guard = lock(&state.agy);
+        binary_catalog_info(
+            guard.cache.as_ref(),
+            0,
+            agy_available,
+            guard.refreshing,
+            now,
+        )
+    };
+    CatalogsInfo {
+        opencode,
+        claude,
+        agy,
+    }
 }
 
 fn claude_catalog_info(
@@ -1042,6 +1193,22 @@ fn catalog_entry(
     refreshing: bool,
     now: f64,
 ) -> CatalogInfo {
+    binary_catalog_info(
+        cache,
+        default_opencode_models().len(),
+        available,
+        refreshing,
+        now,
+    )
+}
+
+fn binary_catalog_info(
+    cache: Option<&(f64, Vec<OpenCodeModel>)>,
+    default_count: usize,
+    available: bool,
+    refreshing: bool,
+    now: f64,
+) -> CatalogInfo {
     let (source, count, fetched_at) = match cache {
         Some((timestamp, models)) => {
             let source = if (now - *timestamp) < MODEL_CATALOG_TTL {
@@ -1051,7 +1218,7 @@ fn catalog_entry(
             };
             (source, models.len(), Some(*timestamp as i64))
         }
-        None => ("default", default_opencode_models().len(), None),
+        None => ("default", default_count, None),
     };
     CatalogInfo {
         source,
@@ -1275,16 +1442,29 @@ mod tests {
         assert_eq!(clean_opencode_line("  a\rb/c  "), "a\rb/c");
     }
 
+    fn sample_opencode_models() -> Vec<OpenCodeModel> {
+        vec![
+            OpenCodeModel {
+                id: "provider/model-a".to_string(),
+                label: "provider/model-a".to_string(),
+            },
+            OpenCodeModel {
+                id: "provider/model-b".to_string(),
+                label: "provider/model-b".to_string(),
+            },
+        ]
+    }
+
     #[test]
     fn catalog_entry_sources_and_defaults() {
         let now = 1000.0;
-        let cached = (now - 10.0, default_opencode_models());
+        let cached = (now - 10.0, sample_opencode_models());
         let info = catalog_entry(Some(&cached), true, false, now);
         assert_eq!(info.source, "binary");
         assert_eq!(info.fetched_at, Some(990));
         assert_eq!(info.count, 2);
 
-        let stale = (now - MODEL_CATALOG_TTL, default_opencode_models());
+        let stale = (now - MODEL_CATALOG_TTL, sample_opencode_models());
         assert_eq!(
             catalog_entry(Some(&stale), true, false, now).source,
             "cache"
@@ -1293,7 +1473,7 @@ mod tests {
         let empty = catalog_entry(None, false, false, now);
         assert_eq!(empty.source, "default");
         assert_eq!(empty.fetched_at, None);
-        assert_eq!(empty.count, 2);
+        assert_eq!(empty.count, 0);
         assert!(!empty.available);
     }
 
@@ -1341,11 +1521,12 @@ mod tests {
         assert_eq!(cached[0].id, "provider/model-a");
 
         // Top-level response shape and field order.
-        let response = models_response(&state, &config, &HashMap::new(), "nope", 10).await;
+        let env = HashMap::from([("HOME".to_string(), dir.path().display().to_string())]);
+        let response = models_response(&state, &config, &env, "nope", 10).await;
         assert_eq!(
             serde_json::to_string(&response).unwrap(),
             format!(
-                r#"{{"models":[],"opencode_models":[{{"id":"provider/model-a","label":"provider/model-a"}},{{"id":"provider/model-b","label":"provider/model-b"}}],"claude_models":[],"catalogs":{{"opencode":{{"source":"binary","refreshing":false,"available":true,"fetched_at":{},"count":2}},"claude":{{"source":"default","refreshing":false,"available":false,"fetched_at":null,"count":0}}}}}}"#,
+                r#"{{"models":[],"opencode_models":[{{"id":"provider/model-a","label":"provider/model-a"}},{{"id":"provider/model-b","label":"provider/model-b"}}],"claude_models":[],"agy_models":[],"catalogs":{{"opencode":{{"source":"binary","refreshing":false,"available":true,"fetched_at":{},"count":2}},"claude":{{"source":"default","refreshing":false,"available":false,"fetched_at":null,"count":0}},"agy":{{"source":"default","refreshing":false,"available":false,"fetched_at":null,"count":0}}}}}}"#,
                 info.opencode.fetched_at.unwrap()
             )
         );
@@ -1358,9 +1539,10 @@ mod tests {
         );
         let fail_state = CatalogState::new();
         let fallback = list_opencode_models(&fail_state, &fail_config).await;
-        assert_eq!(fallback, default_opencode_models());
+        assert!(fallback.is_empty());
         let fail_info = model_catalog_info(&fail_state, &fail_config);
         assert_eq!(fail_info.opencode.source, "default");
+        assert_eq!(fail_info.opencode.count, 0);
         // The cold failure schedules a background retry (it may finish within
         // the assertion window, either way it must not permanently cache defaults).
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -1376,16 +1558,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = test_config(dir.path(), &[]);
         let state = CatalogState::new();
-        assert_eq!(
-            list_opencode_models(&state, &config).await,
-            default_opencode_models()
-        );
+        assert!(list_opencode_models(&state, &config).await.is_empty());
         let info = model_catalog_info(&state, &config);
         assert_eq!(info.opencode.source, "default");
         assert!(!info.opencode.available);
         assert!(!info.opencode.refreshing);
         assert_eq!(info.opencode.fetched_at, None);
-        assert_eq!(info.opencode.count, 2);
+        assert_eq!(info.opencode.count, 0);
     }
 
     #[test]
@@ -1727,5 +1906,177 @@ mod tests {
         );
         drop(handle);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn agy_parser_strips_spinners_parses_labels_and_deduplicates() {
+        let raw = "\
+\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high             Gemini 4 Neon (High)\n\
+gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)\r\n\
+\r⠹ Fetching available models...\r\n\
+ERROR: temporary warning\n\
+Failed to query endpoint\n\
+Available models:\n\
+gemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)\n\
+claude-opus-5-5-high           Claude Opus 5.5 (High)\n\
+gemini-4-neon-high             Duplicate Should Be Ignored\n\
+provider/model_1.0\n\
+InvalidUpperCase               Should Skip\n\
+";
+        let parsed = parse_agy_models_output(raw);
+        assert_eq!(
+            parsed,
+            vec![
+                AgyModel {
+                    id: "gemini-4-neon-high".into(),
+                    label: "Gemini 4 Neon (High)".into(),
+                },
+                AgyModel {
+                    id: "gemini-4-neon-xhigh".into(),
+                    label: "Gemini 4 Neon (XHigh)".into(),
+                },
+                AgyModel {
+                    id: "gemini-4-hydrogen-medium".into(),
+                    label: "Gemini 4 Hydrogen (Medium)".into(),
+                },
+                AgyModel {
+                    id: "claude-opus-5-5-high".into(),
+                    label: "Claude Opus 5.5 (High)".into(),
+                },
+                AgyModel {
+                    id: "provider/model_1.0".into(),
+                    label: "provider/model_1.0".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn agy_binary_resolution_prefers_config_then_path_then_local_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path_dir = dir.path().join("path-bin");
+        let home_dir = dir.path().join("home");
+        let local_bin_dir = home_dir.join(".local/bin");
+        std::fs::create_dir_all(&path_dir).unwrap();
+        std::fs::create_dir_all(&local_bin_dir).unwrap();
+
+        let local_agy = write_script(&local_bin_dir, "agy", "#!/bin/sh\nexit 0\n");
+        let path_agy = write_script(&path_dir, "agy", "#!/bin/sh\nexit 0\n");
+        let env = HashMap::from([("HOME".to_string(), home_dir.display().to_string())]);
+
+        let mut cfg_explicit = test_config(dir.path(), &[("PATH", path_dir.to_str().unwrap())]);
+        cfg_explicit.agy_bin = Some(" /custom/agy ".to_string());
+        assert_eq!(
+            resolve_agy_bin_with_env(&cfg_explicit, Some(&env)).as_deref(),
+            Some("/custom/agy")
+        );
+
+        let mut cfg_path = test_config(dir.path(), &[("PATH", path_dir.to_str().unwrap())]);
+        cfg_path.agy_bin = Some("   ".to_string());
+        assert_eq!(
+            resolve_agy_bin_with_env(&cfg_path, Some(&env)).as_deref(),
+            Some(path_agy.to_str().unwrap())
+        );
+
+        let cfg_local = test_config(dir.path(), &[]);
+        assert_eq!(
+            resolve_agy_bin_with_env(&cfg_local, Some(&env)).as_deref(),
+            Some(local_agy.to_str().unwrap())
+        );
+
+        // Non-executable ~/.local/bin/agy is ignored.
+        let mut perms = std::fs::metadata(&local_agy).unwrap().permissions();
+        perms.set_mode(0o644);
+        std::fs::set_permissions(&local_agy, perms).unwrap();
+        assert_eq!(resolve_agy_bin_with_env(&cfg_local, Some(&env)), None);
+        let _ = resolve_agy_bin(&cfg_local);
+    }
+
+    #[tokio::test]
+    async fn agy_models_use_binary_then_cache_and_fallback_empty_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_script(
+            dir.path(),
+            "agy-ok",
+            "#!/bin/sh\nprintf '\\r⠋ Fetching available models...\\rgemini-4-neon-high   Gemini 4 Neon (High)\\n'\n",
+        );
+        let mut config = test_config(dir.path(), &[]);
+        config.agy_bin = Some(script.to_string_lossy().into_owned());
+        let env = HashMap::from([("HOME".to_string(), dir.path().display().to_string())]);
+        let state = CatalogState::new();
+
+        let models = list_agy_models(&state, &config).await;
+        assert_eq!(
+            models,
+            vec![AgyModel {
+                id: "gemini-4-neon-high".into(),
+                label: "Gemini 4 Neon (High)".into(),
+            }]
+        );
+        let info = model_catalog_info_for_env(&state, &config, &env);
+        assert_eq!(info.agy.source, "binary");
+        assert!(info.agy.available);
+        assert!(!info.agy.refreshing);
+        assert!(info.agy.fetched_at.is_some());
+        assert_eq!(info.agy.count, 1);
+
+        // Fresh cache is reused without rerunning the binary.
+        write_script(
+            dir.path(),
+            "agy-ok",
+            "#!/bin/sh\nprintf 'gemini-4-neon-xhigh   Gemini 4 Neon (XHigh)\\n'\n",
+        );
+        let cached = list_agy_models(&state, &config).await;
+        assert_eq!(cached[0].id, "gemini-4-neon-high");
+
+        // Top-level models_response includes agy_models and catalogs.agy.
+        let response = models_response(&state, &config, &env, "nope", 10).await;
+        assert_eq!(response.agy_models, models);
+        assert_eq!(response.catalogs.agy.source, "binary");
+        assert_eq!(response.catalogs.agy.count, 1);
+
+        // Cold failure returns empty and schedules background retry.
+        let failing = write_script(dir.path(), "agy-fail", "#!/bin/sh\nexit 1\n");
+        let mut fail_config = test_config(dir.path(), &[]);
+        fail_config.agy_bin = Some(failing.to_string_lossy().into_owned());
+        let fail_state = CatalogState::new();
+        assert!(list_agy_models(&fail_state, &fail_config).await.is_empty());
+        let fail_info = model_catalog_info_for_env(&fail_state, &fail_config, &env);
+        assert_eq!(fail_info.agy.source, "default");
+        assert!(fail_info.agy.available);
+        assert_eq!(fail_info.agy.count, 0);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while lock(&fail_state.agy).refreshing && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!lock(&fail_state.agy).refreshing);
+        assert!(lock(&fail_state.agy).retry_after > now_secs());
+
+        // Stale cache is preserved on failed refresh.
+        lock(&fail_state.agy).cache = Some((1.0, models.clone()));
+        lock(&fail_state.agy).retry_after = 0.0;
+        assert_eq!(list_agy_models(&fail_state, &fail_config).await, models);
+        let stale_info = model_catalog_info_for_env(&fail_state, &fail_config, &env);
+        assert_eq!(stale_info.agy.source, "cache");
+        assert_eq!(stale_info.agy.count, 1);
+    }
+
+    #[tokio::test]
+    async fn missing_agy_binary_returns_empty_without_spawning() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path(), &[]);
+        let env = HashMap::from([("HOME".to_string(), dir.path().display().to_string())]);
+        let state = CatalogState::new();
+        assert!(
+            list_agy_models_for_env(&state, &config, Some(&env))
+                .await
+                .is_empty()
+        );
+        let info = model_catalog_info_for_env(&state, &config, &env);
+        assert_eq!(info.agy.source, "default");
+        assert!(!info.agy.available);
+        assert!(!info.agy.refreshing);
+        assert_eq!(info.agy.fetched_at, None);
+        assert_eq!(info.agy.count, 0);
     }
 }

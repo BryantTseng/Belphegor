@@ -1503,7 +1503,7 @@ mod tests {
         assert!(text.starts_with("config_version = 1\n\n[runtime]\n# Headless agent runtime"));
         assert!(text.contains("agent_provider = \"opencode\"\n"));
         assert!(text.contains("require_intake = true\n"));
-        assert!(text.contains("opencode = [\"openrouter/anthropic/claude-haiku-5.5\"]\n"));
+        assert!(text.contains("opencode = []\n"));
         assert!(text.contains("extra_repos = []\n"));
         assert!(text.contains("[pricing]\n# Catalog refresh timeout when the Settings page loads (1-60s).\ncatalog_timeout = 10.0\n"));
         assert!(text.contains(

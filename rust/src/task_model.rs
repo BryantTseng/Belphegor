@@ -12,7 +12,7 @@ pub const AUDIT_REQUEST_LABEL: &str = "audit-request";
 pub fn session_id_is_compatible(provider: &str, session_id: &str) -> bool {
     match provider.trim().to_lowercase().as_str() {
         "opencode" => session_id.starts_with("ses"),
-        "claude" => !session_id.starts_with("ses"),
+        "claude" | "agy" => !session_id.starts_with("ses"),
         _ => true,
     }
 }
@@ -270,6 +270,9 @@ mod tests {
         assert!(!session_id_is_compatible("opencode", "550e8400-e29b"));
         assert!(session_id_is_compatible("claude", "550e8400-e29b"));
         assert!(!session_id_is_compatible("claude", "ses_abc"));
+        assert!(session_id_is_compatible("agy", "550e8400-e29b"));
+        assert!(!session_id_is_compatible("agy", "ses_abc"));
+        assert!(session_id_is_compatible(" AGY ", "550e8400-e29b"));
         assert!(session_id_is_compatible("other", "anything"));
         assert!(session_id_is_compatible(" OpenCode ", "ses_abc"));
     }
@@ -283,8 +286,11 @@ mod tests {
         ];
         assert_eq!(session_of(&labels, "opencode"), Some("ses_good"));
         assert_eq!(session_of(&labels, "claude"), Some("550e8400-e29b"));
+        assert_eq!(session_of(&labels, "agy"), Some("550e8400-e29b"));
         let none = vec!["session:550e8400-e29b".to_string()];
         assert_eq!(session_of(&none, "opencode"), None);
+        let ses_only = vec!["session:ses_good".to_string()];
+        assert_eq!(session_of(&ses_only, "agy"), None);
     }
 
     #[test]

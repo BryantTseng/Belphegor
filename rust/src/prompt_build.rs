@@ -57,6 +57,7 @@ pub fn subagent_tool_hint(agent_name: &str) -> String {
     match agent_name.trim().to_lowercase().as_str() {
         "claude" => "the `Agent` tool (issue independent `Agent` calls together to run children in parallel; use the read-only `reviewer` subagent for review)".to_string(),
         "opencode" => "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use the read-only `reviewer` subagent for review; `general` / `explore` for implementation and research; `subagent` calls return immediately while children run in the background — keep the turn alive with one blocking shell `sleep` call per wait round (e.g. `sleep 15`), not repeated `date`/status polling, and resume as soon as `<background-result>` arrives)".to_string(),
+        "agy" => "the `invoke_subagent` tool (issue independent `invoke_subagent` calls together to run children in parallel; use `define_subagent` to define a read-only `reviewer` subagent if needed, and `research` / `self` for exploration and implementation)".to_string(),
         _ => "your provider's subagent/task tool".to_string(),
     }
 }
@@ -509,7 +510,7 @@ pub(crate) fn system_prompt(
 
 pub(crate) fn wrap_prompt(provider: &str, system: &str, task: &str) -> String {
     match provider {
-        "opencode" => {
+        "opencode" | "agy" => {
             format!("<bridge_instructions>\n{system}\n</bridge_instructions>\n\n{task}")
         }
         "claude" => {
@@ -603,6 +604,10 @@ mod tests {
             "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use the read-only `reviewer` subagent for review; `general` / `explore` for implementation and research; `subagent` calls return immediately while children run in the background — keep the turn alive with one blocking shell `sleep` call per wait round (e.g. `sleep 15`), not repeated `date`/status polling, and resume as soon as `<background-result>` arrives)"
         );
         assert_eq!(
+            subagent_tool_hint("agy"),
+            "the `invoke_subagent` tool (issue independent `invoke_subagent` calls together to run children in parallel; use `define_subagent` to define a read-only `reviewer` subagent if needed, and `research` / `self` for exploration and implementation)"
+        );
+        assert_eq!(
             subagent_tool_hint("unknown"),
             "your provider's subagent/task tool"
         );
@@ -632,6 +637,10 @@ mod tests {
     fn wrapping_matches_provider_framing() {
         assert_eq!(
             wrap_prompt("opencode", "S", "T"),
+            "<bridge_instructions>\nS\n</bridge_instructions>\n\nT"
+        );
+        assert_eq!(
+            wrap_prompt("agy", "S", "T"),
             "<bridge_instructions>\nS\n</bridge_instructions>\n\nT"
         );
         assert_eq!(

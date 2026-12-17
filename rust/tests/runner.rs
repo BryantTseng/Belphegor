@@ -475,6 +475,7 @@ fn test_config(db: &Path) -> Config {
         pricing_cache_ttl: 21_600,
         catalog_timeout: 10.0,
         opencode_bin: None,
+        agy_bin: None,
         path_env: String::new(),
         ssl_cert_file: None,
         run_timeout: 3600,

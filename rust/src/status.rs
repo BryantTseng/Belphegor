@@ -74,7 +74,7 @@ pub struct PricingOverview {
 }
 
 /// `ui_backend/pricing.py::get_pricing_overview`'s `configured` mapping: the
-/// six model fields in Python's `model_fields` order.
+/// model fields in `MODEL_FIELDS` order.
 #[derive(Debug, Serialize)]
 pub struct ConfiguredModels {
     #[serde(rename = "BELPHEGOR_OPENCODE_MODEL")]
@@ -89,6 +89,8 @@ pub struct ConfiguredModels {
     pub auditor_model: Vec<ConfiguredModel>,
     #[serde(rename = "BELPHEGOR_CLAUDE_MODEL")]
     pub claude_model: Vec<ConfiguredModel>,
+    #[serde(rename = "BELPHEGOR_AGY_MODEL")]
+    pub agy_model: Vec<ConfiguredModel>,
 }
 
 #[derive(Debug, Serialize)]
@@ -165,13 +167,14 @@ fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
-const MODEL_FIELDS: [&str; 6] = [
+const MODEL_FIELDS: [&str; 7] = [
     "BELPHEGOR_OPENCODE_MODEL",
     "BELPHEGOR_WORKER_MODEL",
     "BELPHEGOR_REVIEWER_MODEL",
     "BELPHEGOR_ORCHESTRATOR_MODEL",
     "BELPHEGOR_AUDITOR_MODEL",
     "BELPHEGOR_CLAUDE_MODEL",
+    "BELPHEGOR_AGY_MODEL",
 ];
 
 /// `get_pricing_overview(env, settings)` (`ui_backend/pricing.py:19-82`),
@@ -221,7 +224,7 @@ fn pricing_overview(
             .collect()
     };
 
-    debug_assert_eq!(MODEL_FIELDS.len(), 6);
+    debug_assert_eq!(MODEL_FIELDS.len(), 7);
     let configured = ConfiguredModels {
         opencode_model: items_for(MODEL_FIELDS[0]),
         worker_model: items_for(MODEL_FIELDS[1]),
@@ -229,6 +232,7 @@ fn pricing_overview(
         orchestrator_model: items_for(MODEL_FIELDS[3]),
         auditor_model: items_for(MODEL_FIELDS[4]),
         claude_model: items_for(MODEL_FIELDS[5]),
+        agy_model: items_for(MODEL_FIELDS[6]),
     };
 
     PricingOverview {
@@ -631,7 +635,8 @@ mod tests {
                 "BELPHEGOR_REVIEWER_MODEL",
                 "BELPHEGOR_ORCHESTRATOR_MODEL",
                 "BELPHEGOR_AUDITOR_MODEL",
-                "BELPHEGOR_CLAUDE_MODEL"
+                "BELPHEGOR_CLAUDE_MODEL",
+                "BELPHEGOR_AGY_MODEL"
             ]
         );
         let opencode = configured["BELPHEGOR_OPENCODE_MODEL"].as_array().unwrap();
@@ -669,6 +674,7 @@ mod tests {
             }])
         );
         assert_eq!(configured["BELPHEGOR_CLAUDE_MODEL"], serde_json::json!([]));
+        assert_eq!(configured["BELPHEGOR_AGY_MODEL"], serde_json::json!([]));
     }
 
     fn fake_repo(path: &Path) {

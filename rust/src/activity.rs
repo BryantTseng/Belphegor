@@ -1937,6 +1937,359 @@ fn claude_transcript(
 }
 
 // ---------------------------------------------------------------------------
+// Agy activity + transcript
+// ---------------------------------------------------------------------------
+
+fn agy_log_file(session_id: &str, logs_dir: &Path) -> Option<PathBuf> {
+    let candidate = logs_dir.join(format!("{session_id}.jsonl"));
+    candidate.is_file().then_some(candidate)
+}
+
+fn agy_build(session_id: Option<&str>, active: bool, logs_dir: &Path) -> (Vec<Value>, bool) {
+    let Some(sid) = session_id.filter(|value| !value.is_empty()) else {
+        return (Vec::new(), false);
+    };
+    let Some(path) = agy_log_file(sid, logs_dir) else {
+        return (Vec::new(), false);
+    };
+    let objects = jsonl_objects(&path);
+    if objects.is_empty() {
+        return (Vec::new(), false);
+    }
+
+    let mut model: Option<String> = None;
+    let mut input: i64 = 0;
+    let mut output: i64 = 0;
+    let mut cache_read: i64 = 0;
+    let mut cache_write: i64 = 0;
+    let mut saw_result = false;
+    let mut result_error = false;
+    let mut last_step_usage: Option<&Map<String, Value>> = None;
+
+    for obj in &objects {
+        match obj.get("event").and_then(Value::as_str).unwrap_or("") {
+            "init" => {
+                if let Some(m) = obj
+                    .get("init")
+                    .and_then(|i| i.get("model"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                {
+                    model = Some(m.to_string());
+                }
+            }
+            "step_update" => {
+                if let Some(usage) = obj
+                    .get("step_update")
+                    .and_then(|u| u.get("usage"))
+                    .and_then(Value::as_object)
+                {
+                    last_step_usage = Some(usage);
+                }
+            }
+            "result" => {
+                saw_result = true;
+                if let Some(r) = obj.get("result").and_then(Value::as_object) {
+                    if let Some(m) = r
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|m| !m.is_empty())
+                    {
+                        model = Some(m.to_string());
+                    }
+                    let status = r.get("status").and_then(Value::as_str).unwrap_or("SUCCESS");
+                    result_error = !status.eq_ignore_ascii_case("SUCCESS");
+                    if let Some(usage) = r.get("usage").and_then(Value::as_object) {
+                        input += py_int(usage.get("input_tokens"));
+                        output += py_int(usage.get("output_tokens"));
+                        cache_read += py_int(usage.get("cache_read_tokens"));
+                        cache_write += py_int(usage.get("cache_write_tokens"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !saw_result && let Some(usage) = last_step_usage {
+        input = py_int(usage.get("input_tokens"));
+        output = py_int(usage.get("output_tokens"));
+        cache_read = py_int(usage.get("cache_read_tokens"));
+        cache_write = py_int(usage.get("cache_write_tokens"));
+    }
+
+    let mtime_iso = fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(|modified| {
+            let secs = match modified.duration_since(UNIX_EPOCH) {
+                Ok(duration) => duration.as_secs_f64(),
+                Err(err) => -err.duration().as_secs_f64(),
+            };
+            iso_value(&json_number(secs))
+        })
+        .unwrap_or(Value::Null);
+
+    let state = if active {
+        "running"
+    } else if result_error {
+        "failed"
+    } else if saw_result {
+        "completed"
+    } else {
+        "unknown"
+    };
+
+    let main_node = json!({
+        "id": sid,
+        "parent_id": Value::Null,
+        "name": "Main agent",
+        "kind": "main",
+        "role": "main",
+        "state": state,
+        "model": model.map(Value::String).unwrap_or(Value::Null),
+        "started_at": iso_from_any(&mtime_iso),
+        "ended_at": iso_from_any(&mtime_iso),
+        "tokens": {
+            "input": input,
+            "output": output,
+            "cache_read": cache_read,
+            "cache_write": cache_write,
+        },
+        "cost_usd": Value::Null,
+        "has_transcript": true,
+        "available": true,
+        "skills_used": Vec::<String>::new(),
+    });
+    (vec![main_node], true)
+}
+
+fn agy_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value) -> bool) {
+    // Accumulate text_delta per step_index and emit completed/latest entries in step order.
+    let mut order: Vec<i64> = Vec::new();
+    let mut step_text: HashMap<i64, String> = HashMap::new();
+    let mut step_thinking: HashMap<i64, String> = HashMap::new();
+    let mut step_tool: HashMap<i64, (String, Value, String, Option<String>)> = HashMap::new();
+
+    for line in text.lines() {
+        let Some(ev) = crate::providers::parse_json_line(line) else {
+            continue;
+        };
+        if ev.get("event").and_then(Value::as_str) != Some("step_update") {
+            continue;
+        }
+        let Some(update) = ev.get("step_update").and_then(Value::as_object) else {
+            continue;
+        };
+        let step_index = update
+            .get("step_index")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1);
+        if step_index < 0 {
+            continue;
+        }
+        if !order.contains(&step_index) {
+            order.push(step_index);
+        }
+        if let Some(thinking) = update.get("thinking_delta").and_then(Value::as_str) {
+            step_thinking
+                .entry(step_index)
+                .or_default()
+                .push_str(thinking);
+        }
+        if let Some(delta) = update.get("text_delta").and_then(Value::as_str) {
+            step_text.entry(step_index).or_default().push_str(delta);
+        }
+        let is_tool = update.get("step_type").and_then(Value::as_str) == Some("tool")
+            || update.get("tool_name").and_then(Value::as_str).is_some();
+        if is_tool {
+            let name = update
+                .get("tool_name")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    update
+                        .get("tool_info")
+                        .and_then(|info| info.get("name"))
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or("tool")
+                .to_string();
+            let params = update
+                .get("tool_info")
+                .and_then(|info| info.get("parameters"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let status = match update.get("state").and_then(Value::as_str).unwrap_or("") {
+                "ERROR" | "FAILED" => "error",
+                "DONE" => "completed",
+                _ => "running",
+            }
+            .to_string();
+            let output = update
+                .get("tool_info")
+                .and_then(|info| info.get("output"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            step_tool.insert(step_index, (name, params, status, output));
+        }
+    }
+
+    let mut seq: i64 = 0;
+    for step_index in order {
+        if let Some(thinking) = step_thinking
+            .get(&step_index)
+            .filter(|s| !s.trim().is_empty())
+        {
+            seq += 1;
+            if seq > cursor {
+                let summary = first_line(thinking, MAX_ENTRY_SUMMARY);
+                let entry = make_entry(
+                    seq,
+                    &Value::Null,
+                    "assistant",
+                    "reasoning",
+                    &Value::String(thinking.clone()),
+                    None,
+                    None,
+                    Some(summary),
+                    Some(format!("agy:thinking:{step_index}")),
+                );
+                if !emit(entry) {
+                    return;
+                }
+            }
+        }
+        if let Some((name, params, status, output)) = step_tool.get(&step_index) {
+            seq += 1;
+            if seq > cursor {
+                let params_str = serde_json::to_string(params).unwrap_or_default();
+                let summary = first_line(&format!("{name}: {params_str}"), MAX_ENTRY_SUMMARY);
+                let entry = make_entry(
+                    seq,
+                    &Value::Null,
+                    "assistant",
+                    "tool",
+                    params,
+                    Some(name.clone()),
+                    Some(status.clone()),
+                    Some(summary),
+                    Some(format!("tool:{step_index}")),
+                );
+                if !emit(entry) {
+                    return;
+                }
+            }
+            if let Some(out) = output.as_deref().filter(|s| !s.trim().is_empty()) {
+                seq += 1;
+                if seq > cursor {
+                    let summary = first_line(out, MAX_ENTRY_SUMMARY);
+                    let entry = make_entry(
+                        seq,
+                        &Value::Null,
+                        "tool",
+                        "tool_result",
+                        &Value::String(out.to_string()),
+                        Some(format!("{name} result")),
+                        Some(status.clone()),
+                        Some(summary),
+                        Some(format!("tool_result:{step_index}")),
+                    );
+                    if !emit(entry) {
+                        return;
+                    }
+                }
+            }
+        }
+        if let Some(body) = step_text.get(&step_index).filter(|s| !s.trim().is_empty()) {
+            seq += 1;
+            if seq > cursor {
+                let summary = first_line(body, MAX_ENTRY_SUMMARY);
+                let entry = make_entry(
+                    seq,
+                    &Value::Null,
+                    "assistant",
+                    "text",
+                    &Value::String(body.clone()),
+                    None,
+                    None,
+                    Some(summary),
+                    Some(format!("agy:step:{step_index}")),
+                );
+                if !emit(entry) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn agy_transcript(
+    node_id: &str,
+    after: i64,
+    limit: i64,
+    tail: bool,
+    active: bool,
+    logs_dir: &Path,
+) -> Value {
+    let Some(path) = agy_log_file(node_id, logs_dir) else {
+        return empty_transcript(node_id, after);
+    };
+    let cursor = after.max(0);
+    let page_limit = limit.max(1) as usize;
+    let Ok(bytes) = fs::read(&path) else {
+        return empty_transcript(node_id, after);
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if tail {
+        let mut recent: VecDeque<Value> = VecDeque::with_capacity(page_limit);
+        agy_entries_from_text(&text, cursor, |entry| {
+            if recent.len() == page_limit {
+                recent.pop_front();
+            }
+            recent.push_back(entry);
+            true
+        });
+        let visible: Vec<Value> = recent.into_iter().collect();
+        let next_cursor = visible
+            .last()
+            .map(|entry| py_int(entry.get("seq")))
+            .unwrap_or(cursor);
+        return json!({
+            "node_id": node_id,
+            "entries": visible,
+            "next_cursor": next_cursor,
+            "next_updated_at": Value::Null,
+            "done": !active,
+            "available": true,
+        });
+    }
+    let mut entries: Vec<Value> = Vec::new();
+    let mut has_more = false;
+    agy_entries_from_text(&text, cursor, |entry| {
+        if entries.len() >= page_limit {
+            has_more = true;
+            return false;
+        }
+        entries.push(entry);
+        true
+    });
+    let next_cursor = entries
+        .last()
+        .map(|entry| py_int(entry.get("seq")))
+        .unwrap_or(cursor);
+    json!({
+        "node_id": node_id,
+        "entries": entries,
+        "next_cursor": next_cursor,
+        "next_updated_at": Value::Null,
+        "done": (!has_more) && !active,
+        "available": true,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Run attribution
 // ---------------------------------------------------------------------------
 
@@ -2379,6 +2732,12 @@ fn build_activity_inner(
             |sid, session_active| {
                 claude_build(Some(sid), session_active, state_root, logs_dir, task_id)
             },
+        ),
+        "agy" => build_all_sessions(
+            &sessions,
+            effective_session,
+            active,
+            |sid, session_active| agy_build(Some(sid), session_active, logs_dir),
         ),
         _ => (Vec::new(), false),
     };
@@ -3042,7 +3401,7 @@ fn read_transcript_inner(
     let raw_limit = if limit == 0 { DEFAULT_LIMIT } else { limit };
     let page_limit = raw_limit.clamp(1, MAX_LIMIT);
     let agent = normalize_agent(agent_name);
-    let provider = matches!(agent.as_str(), "opencode" | "claude");
+    let provider = matches!(agent.as_str(), "opencode" | "claude" | "agy");
     let root_session = if provider {
         session_id
             .filter(|value| !value.is_empty())
@@ -3091,6 +3450,7 @@ fn read_transcript_inner(
                 logs_dir,
             )
         }
+        "agy" => agy_transcript(&node, after, page_limit, tail, active, logs_dir),
         _ => empty_transcript(&node, after),
     };
     with_live(&mut page, &node, Some(agent.as_str()), live);
@@ -5350,5 +5710,68 @@ mod tests {
         assert_eq!(first_line("\n  a b  \nc", 240), "a b");
         // Silence unused import warning in builds where a test mutex is not used.
         let _guard: Mutex<()> = Mutex::new(());
+    }
+
+    #[test]
+    fn agy_activity_and_transcript_round_trip() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let logs = tmp.path().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let state = tmp.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        fs::write(
+            logs.join("conv-agy-1.jsonl"),
+            concat!(
+                "{\"event\":\"init\",\"conversation_id\":\"conv-agy-1\",\"init\":{\"model\":\"gemini-4-neon-medium\"}}\n",
+                "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"conv-agy-1\",\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\",\"parameters\":{\"CommandLine\":\"echo ok\"},\"output\":\"ok\"}}}\n",
+                "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"conv-agy-1\",\"step_index\":2,\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"All \"}}\n",
+                "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"conv-agy-1\",\"step_index\":2,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"done\"}}\n",
+                "{\"event\":\"result\",\"result\":{\"conversation_id\":\"conv-agy-1\",\"status\":\"SUCCESS\",\"response\":\"All done\",\"usage\":{\"input_tokens\":500,\"output_tokens\":25,\"cache_read_tokens\":100}}}\n"
+            ),
+        )
+        .unwrap();
+
+        let graph = build_activity(
+            "card-1",
+            Some("conv-agy-1"),
+            "agy",
+            &state,
+            &logs,
+            false,
+            Some("card-1"),
+            None,
+        );
+        assert_eq!(graph["available"], true);
+        let nodes = graph["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0]["id"], "conv-agy-1");
+        assert_eq!(nodes[0]["state"], "completed");
+        assert_eq!(nodes[0]["model"], "gemini-4-neon-medium");
+        assert_eq!(nodes[0]["tokens"]["input"], 500);
+        assert_eq!(nodes[0]["tokens"]["output"], 25);
+        assert_eq!(nodes[0]["tokens"]["cache_read"], 100);
+
+        let page = read_transcript(
+            "card-1",
+            "conv-agy-1",
+            "agy",
+            &state,
+            &logs,
+            false,
+            0,
+            50,
+            Some("conv-agy-1"),
+            Some("card-1"),
+            false,
+            None,
+            None,
+        );
+        assert_eq!(page["available"], true);
+        let entries = page["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0]["kind"], "tool");
+        assert_eq!(entries[1]["kind"], "tool_result");
+        assert_eq!(entries[2]["kind"], "text");
+        assert_eq!(entries[2]["text"], "All done");
     }
 }

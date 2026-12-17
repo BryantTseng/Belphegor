@@ -72,6 +72,8 @@ pub struct Config {
     pub catalog_timeout: f64,
     /// `[models] opencode_bin` / `BELPHEGOR_OPENCODE_BIN`; empty is `None`.
     pub opencode_bin: Option<String>,
+    /// `[models] agy_bin` / `BELPHEGOR_AGY_BIN`; empty is `None`.
+    pub agy_bin: Option<String>,
     /// The `PATH` used for binary lookups (`shutil.which`).
     pub path_env: String,
     /// `[runtime] ssl_cert_file` / `SSL_CERT_FILE`: optional CA bundle path
@@ -260,6 +262,7 @@ impl Config {
             "opencode_bin",
             "BELPHEGOR_OPENCODE_BIN",
         );
+        let agy_bin = setting(&table, env, "models", "agy_bin", "BELPHEGOR_AGY_BIN");
         let path_env = env
             .get("PATH")
             .cloned()
@@ -296,6 +299,7 @@ impl Config {
             pricing_cache_ttl,
             catalog_timeout,
             opencode_bin,
+            agy_bin,
             path_env,
             ssl_cert_file,
             run_timeout,
@@ -330,6 +334,9 @@ impl Config {
         );
         if let Some(bin) = &self.opencode_bin {
             env.insert("BELPHEGOR_OPENCODE_BIN".to_string(), bin.clone());
+        }
+        if let Some(bin) = &self.agy_bin {
+            env.insert("BELPHEGOR_AGY_BIN".to_string(), bin.clone());
         }
         env.insert(
             "BELPHEGOR_SANDBOX_ENABLED".to_string(),
