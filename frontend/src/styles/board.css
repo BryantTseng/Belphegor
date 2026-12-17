@@ -1155,6 +1155,24 @@ body[data-page="kanban"] #version-pill {
     0 0 10px color-mix(in srgb, var(--green) 16%, transparent);
   opacity: var(--kb-ring-alpha, 1);
 }
+/* Unseen card in a needs-action column: blink an amber ring on the border
+ * only (no wash or beam) until the user opens the card once. Running wins if
+ * both classes ever land on one card. Board-scoped specificity survives the
+ * material3/board-theme hover and stage skins that load after this file. */
+.kb-board .kb-column[data-stage] .kb-column-body .kb-card.kb-card-needs:not(.kb-card-active),
+.kb-board .kb-column[data-stage] .kb-column-body .kb-card.kb-card-needs:not(.kb-card-active):hover {
+  border-color: color-mix(in srgb, var(--kb-stage-needs, var(--yellow)) 70%, transparent);
+  animation: kb-card-blink 1.8s ease-in-out infinite;
+}
+.kb-board .kb-card.kb-card-needs:not(.kb-card-active)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--kb-stage-needs, var(--yellow)) 65%, transparent);
+  opacity: var(--kb-ring-alpha, 1);
+}
 /* A queued run is parked, not executing: amber reads as "waiting" and stays
  * visually distinct from the green active/running treatment. */
 .kb-card-queued {
@@ -1448,6 +1466,11 @@ body[data-page="kanban"] #version-pill {
 }
 .kb-list-row:hover {
   background: var(--hover);
+}
+/* Unseen needs-action row: amber left rail blinks until the card is opened. */
+.kb-list-row-needs:not(.kb-list-row-active) {
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--kb-stage-needs, var(--yellow)) 70%, transparent);
+  animation: kb-list-row-needs-blink 1.8s ease-in-out infinite;
 }
 .kb-list-row-active {
   box-shadow: inset 2px 0 0 var(--kb-live);
@@ -1761,6 +1784,15 @@ body[data-page="kanban"] #version-pill {
   }
   50% {
     box-shadow: inset 2px 0 0 color-mix(in srgb, var(--green) 100%, transparent);
+  }
+}
+@keyframes kb-list-row-needs-blink {
+  0%,
+  100% {
+    box-shadow: inset 2px 0 0 color-mix(in srgb, var(--kb-stage-needs, var(--yellow)) 55%, transparent);
+  }
+  50% {
+    box-shadow: inset 2px 0 0 var(--kb-stage-needs, var(--yellow));
   }
 }
 .kb-badge {
@@ -3779,6 +3811,12 @@ button.kb-run-legend-item:focus-visible {
   .kb-board .kb-list-row-active,
   .kb-board .kb-board-row-running {
     animation: none;
+  }
+  /* The board-scoped needs blink outranks the plain class selector, so stop it
+   * explicitly; the amber ring stays visible at its initial opacity. */
+  .kb-board .kb-card.kb-card-needs,
+  .kb-board .kb-list-row-needs {
+    animation: none !important;
   }
   /* Reduced motion keeps the plain static ring/glow; hide the beam arc so it
    * cannot freeze mid-revolution. */
