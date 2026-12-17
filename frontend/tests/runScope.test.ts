@@ -66,6 +66,25 @@ test("filterNodesForRun keeps the root and only the selected run's children", ()
   );
 });
 
+test("a scoped run pins only its own session root", () => {
+  const rootA = makeNode({ id: "ses-a", parent_id: null, kind: "main" });
+  const rootB = makeNode({ id: "ses-b", parent_id: null, kind: "main" });
+  const childB = makeNode({ id: "cb", parent_id: "ses-b", run_id: "run-b" });
+  const runs = [
+    makeRun("run-b", { session_id: "ses-b" }),
+    makeRun("run-a", { session_id: "ses-a" }),
+    makeRun("run-legacy", { session_id: "gone" }),
+  ];
+  const all = [rootB, childB, rootA];
+  assert.deepEqual(filterNodesForRun(all, "run-b", runs).map((n) => n.id), ["ses-b", "cb"]);
+  assert.deepEqual(filterNodesForRun(all, "run-a", runs).map((n) => n.id), ["ses-a"]);
+  // No root for the run's session: fall back to pinning every root.
+  assert.deepEqual(
+    filterNodesForRun(all, "run-legacy", runs).map((n) => n.id),
+    ["ses-b", "ses-a"],
+  );
+});
+
 test("ALL_RUNS returns every node untouched", () => {
   const filtered = filterNodesForRun(nodes, ALL_RUNS);
   assert.equal(filtered, nodes);

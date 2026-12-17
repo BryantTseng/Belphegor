@@ -58,3 +58,22 @@ test("isImageAttachment rejects non-images and SVG downloads", () => {
   assert.equal(isImageAttachment({ name: "README" }), false);
   assert.equal(isImageAttachment({ name: null }), false);
 });
+
+test("attachmentKind picks the inline preview from the served type, then the name", async () => {
+  const { attachmentKind, attachmentDownloadUrl } = await import("../src/utils.ts");
+  assert.equal(attachmentKind({ name: "x", mime: "application/pdf" }), "pdf");
+  assert.equal(attachmentKind({ name: "x", mime: "video/mp4" }), "video");
+  assert.equal(attachmentKind({ name: "x", mime: "audio/mpeg" }), "audio");
+  assert.equal(attachmentKind({ name: "x", mime: "text/html; charset=utf-8" }), "html");
+  assert.equal(attachmentKind({ name: "x", mime: "text/csv" }), "text");
+  assert.equal(attachmentKind({ name: "x", is_image: true }), "image");
+  // A generic stored type says nothing; the extension decides.
+  assert.equal(attachmentKind({ name: "r.pdf", mime: "application/octet-stream" }), "pdf");
+  assert.equal(attachmentKind({ name: "clip.webm" }), "video");
+  assert.equal(attachmentKind({ name: "Report (PDF)", mime: "application/octet-stream" }), "file");
+  assert.equal(
+    attachmentDownloadUrl("/api/kanban/attachment?id=1"),
+    "/api/kanban/attachment?id=1&download=1",
+  );
+  assert.equal(attachmentDownloadUrl("javascript:alert(1)"), null);
+});

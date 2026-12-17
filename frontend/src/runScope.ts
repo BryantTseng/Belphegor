@@ -44,18 +44,31 @@ export function countByRun(nodes: ActivityNode[]): Record<string, number> {
 }
 
 /**
- * Keep the root, the selected run's children, and every ancestor of a kept
+ * Keep the run's session root, the selected run's children, and every ancestor of a kept
  * node. Walking the parent chain matters because a run can spawn a subagent
  * under a parent from an earlier run; scoping to the child's run must not
  * orphan it. `ALL_RUNS` returns the input untouched, so unattributed nodes are
  * only visible there.
  */
-export function filterNodesForRun(nodes: ActivityNode[], scope: RunScope): ActivityNode[] {
+export function filterNodesForRun(
+  nodes: ActivityNode[],
+  scope: RunScope,
+  runs: Run[] = [],
+): ActivityNode[] {
   if (scope === ALL_RUNS) return nodes;
   const byId = new Map(nodes.map((node) => [node.id, node]));
+  // A card that rotated sessions has one root per session. When the scoped
+  // run's session root is present, pin only that one; other sessions' roots
+  // belong to other runs. Without a match (legacy runs), pin every root.
+  const session = runs.find((run) => run.run_id === scope)?.session_id?.trim() || null;
+  const pinOnly = session && byId.has(session) ? session : null;
   const keep = new Set<string>();
   for (const node of nodes) {
-    if (!isRootNode(node) && nodeRunId(node) !== scope) continue;
+    if (isRootNode(node)) {
+      if (pinOnly && node.id !== pinOnly) continue;
+    } else if (nodeRunId(node) !== scope) {
+      continue;
+    }
     keep.add(node.id);
     let parentId = node.parent_id ?? null;
     while (parentId && byId.has(parentId) && !keep.has(parentId)) {

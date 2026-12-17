@@ -221,7 +221,11 @@ function GraphSvg(props: {
                 cx={14}
                 cy={18}
                 r={4}
-                style={{ fill: DOT_FILL[tone] }}
+                style={
+                  tone === "ok"
+                    ? { fill: "none", stroke: DOT_FILL.ok, strokeWidth: 1.5 }
+                    : { fill: DOT_FILL[tone] }
+                }
                 aria-hidden="true"
               />
               <text className="kb-graph-node-title" x={26} y={20}>
@@ -287,7 +291,7 @@ function GraphLegend(props: {
         Live
       </span>
       <span className="kb-graph-legend-item">
-        <span className="kb-dot kb-dot-ok" aria-hidden="true" />
+        <span className="kb-dot kb-dot-ok kb-dot-ring" aria-hidden="true" />
         Done
       </span>
       <span className="kb-graph-legend-item">

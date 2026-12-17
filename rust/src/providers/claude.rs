@@ -375,9 +375,10 @@ fn read_claude_event(
                     && let Some(model) = message
                         .get("model")
                         .and_then(Value::as_str)
-                        .filter(|model| !model.is_empty())
+                        .map(str::trim)
+                        .filter(|model| !model.is_empty() && *model != "<synthetic>")
                 {
-                    *detected_model = Some(model.trim().to_string());
+                    *detected_model = Some(model.to_string());
                 }
                 let content: &[Value] = message
                     .get("content")

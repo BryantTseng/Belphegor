@@ -901,6 +901,19 @@ fn oc_skills_for_session(conn: &Connection, session_id: &str) -> Vec<String> {
     used
 }
 
+/// OpenCode titles task sessions `<description> (@<agent> subagent)`; the
+/// role is shown separately, so keep only the description (as Claude does).
+fn oc_plain_title(title: &str) -> String {
+    let trimmed = title.trim();
+    if let Some(head) = trimmed.strip_suffix(" subagent)")
+        && let Some(at) = head.rfind(" (@")
+        && !head[at + 3..].contains(char::is_whitespace)
+    {
+        return trimmed[..at].trim_end().to_string();
+    }
+    trimmed.to_string()
+}
+
 fn oc_node(row: &OcSessionRow, root_id: &str, active: bool, skills_used: Vec<String>) -> Value {
     let is_root = row.id == root_id;
     let state = oc_state(row, is_root, active);
@@ -912,7 +925,7 @@ fn oc_node(row: &OcSessionRow, root_id: &str, active: bool, skills_used: Vec<Str
         Value::Null
     };
     let name = if truthy(&row.title) {
-        python_str(&row.title)
+        oc_plain_title(&python_str(&row.title))
     } else if truthy(&row.agent) {
         python_str(&row.agent)
     } else {
@@ -1130,8 +1143,36 @@ fn jsonl_objects(path: &Path) -> Vec<Value> {
     out
 }
 
+/// Stream-json logs interleave every subagent's messages with the main
+/// session's, tagged with `parent_tool_use_id`. Those belong to the subagent's
+/// own node (its own JSONL file), never to the main node.
+fn is_subagent_event(object: &Value) -> bool {
+    object.get("parent_tool_use_id").is_some_and(truthy)
+}
+
+/// Non-empty, non-synthetic model id (`<synthetic>` marks CLI-made error turns).
+fn real_model(value: &Value) -> Option<String> {
+    let text = python_str(value);
+    let text = text.trim();
+    (truthy(value) && !text.is_empty() && text != "<synthetic>").then(|| text.to_string())
+}
+
+fn first_timestamp<'a>(mut objects: impl Iterator<Item = &'a Value>) -> Value {
+    objects
+        .find_map(|object| {
+            object
+                .get("timestamp")
+                .filter(|value| truthy(value))
+                .cloned()
+        })
+        .unwrap_or(Value::Null)
+}
+
 fn claude_child_name(path: &Path, objects: &[Value]) -> String {
     for object in objects {
+        if is_subagent_event(object) || object.get("type").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
         let Some(message) = object.get("message").and_then(Value::as_object) else {
             continue;
         };
@@ -1187,6 +1228,9 @@ fn claude_usage(objects: &[Value]) -> (i64, i64, i64, i64, Option<String>) {
     let mut cache_write = 0i64;
     let mut model: Option<String> = None;
     for object in objects {
+        if is_subagent_event(object) {
+            continue;
+        }
         let Some(message) = object.get("message").and_then(Value::as_object) else {
             continue;
         };
@@ -1196,10 +1240,8 @@ fn claude_usage(objects: &[Value]) -> (i64, i64, i64, i64, Option<String>) {
             cache_read += py_int(usage.get("cache_read_input_tokens"));
             cache_write += py_int(usage.get("cache_creation_input_tokens"));
         }
-        if let Some(value) = message.get("model")
-            && truthy(value)
-        {
-            model = Some(python_str(value));
+        if let Some(found) = message.get("model").and_then(real_model) {
+            model = Some(found);
         }
     }
     (input, output, cache_read, cache_write, model)
@@ -1232,19 +1274,104 @@ fn claude_state(objects: &[Value], active: bool) -> &'static str {
     "idle"
 }
 
+/// A subagent's lifecycle as the parent's stream-json log reports it.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct ClaudeTaskLife {
+    started_at: Option<String>,
+    ended_at: Option<String>,
+    status: Option<String>,
+}
+
+/// `system` `task_started` / `task_updated` / `task_notification` events by
+/// task id (the subagent file is `agent-<task id>.jsonl`). Subagent logs never
+/// record their own end, so these are the only reliable state signal.
+fn claude_task_lives(objects: &[Value]) -> HashMap<String, ClaudeTaskLife> {
+    let mut lives: HashMap<String, ClaudeTaskLife> = HashMap::new();
+    for object in objects {
+        if object.get("type").and_then(Value::as_str) != Some("system") {
+            continue;
+        }
+        let Some(task_id) = object.get("task_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let at = ["written_at", "timestamp"]
+            .iter()
+            .find_map(|key| object.get(*key).and_then(Value::as_str))
+            .map(str::to_string);
+        let status = match object.get("subtype").and_then(Value::as_str) {
+            Some("task_started") => {
+                let life = lives.entry(task_id.to_string()).or_default();
+                if life.started_at.is_none() {
+                    life.started_at = at;
+                }
+                continue;
+            }
+            Some("task_updated") => object.pointer("/patch/status"),
+            Some("task_notification") => object.get("status"),
+            _ => continue,
+        };
+        let Some(status) = status.and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if status.is_empty() || matches!(status, "running" | "pending" | "started") {
+            continue;
+        }
+        let life = lives.entry(task_id.to_string()).or_default();
+        if life.status.is_none() {
+            life.status = Some(status.to_lowercase());
+            life.ended_at = at;
+        }
+    }
+    lives
+}
+
+/// Apply the parent-reported lifecycle to a subagent node: real start/end
+/// times, and a state that is `running` only while the task is unfinished in
+/// a live session.
+fn apply_task_life(node: &mut Value, life: &ClaudeTaskLife, active: bool) {
+    let Some(map) = node.as_object_mut() else {
+        return;
+    };
+    if let Some(started) = &life.started_at {
+        map.insert("started_at".into(), Value::String(started.clone()));
+    }
+    let state = match life.status.as_deref() {
+        Some("completed") | Some("done") | Some("success") => "completed",
+        Some("failed") | Some("error") => "failed",
+        Some(_) => "cancelled",
+        None if active => "running",
+        None => "idle",
+    };
+    map.insert("state".into(), Value::String(state.to_string()));
+    match (&life.ended_at, state) {
+        (_, "running") => {
+            map.insert("ended_at".into(), Value::Null);
+        }
+        (Some(ended), _) => {
+            map.insert("ended_at".into(), Value::String(ended.clone()));
+        }
+        _ => {}
+    }
+}
+
+/// The CLI's `agent-<id>.meta.json` sidecar next to a subagent log.
+fn claude_subagent_meta(path: &Path) -> Option<Value> {
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    let bytes = fs::read(path.with_file_name(format!("{stem}.meta.json"))).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// The Task tool's short `description`, the same text OpenCode titles its
+/// child sessions with, so both providers name subagents alike.
+fn claude_subagent_description(path: &Path) -> Option<String> {
+    let meta = claude_subagent_meta(path)?;
+    let text = meta.get("description")?.as_str()?.trim();
+    (!text.is_empty()).then(|| clip_str(text, 80))
+}
+
 fn claude_subagent_role(path: &Path) -> String {
     let fallback = || "subagent".to_string();
-    let Some(stem) = path
-        .file_stem()
-        .map(|value| value.to_string_lossy().into_owned())
-    else {
-        return fallback();
-    };
-    let meta_path = path.with_file_name(format!("{stem}.meta.json"));
-    let Ok(bytes) = fs::read(&meta_path) else {
-        return fallback();
-    };
-    let Ok(meta) = serde_json::from_slice::<Value>(&bytes) else {
+    let Some(meta) = claude_subagent_meta(path) else {
         return fallback();
     };
     let role = meta
@@ -1341,16 +1468,21 @@ fn claude_node(
     };
     let (input, output, cache_read, cache_write, model) = claude_usage(objects);
     let skills_used = claude_skills(objects);
-    let mut started = objects
-        .first()
-        .and_then(|object| object.get("timestamp"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let mut ended = objects
-        .last()
-        .and_then(|object| object.get("timestamp"))
-        .cloned()
-        .unwrap_or(Value::Null);
+    // Stream-json logs open with system events and close with the `result`
+    // event, none of which carry a timestamp: use the first/last that do.
+    // Subagent logs open with `attachment` rows copied from the parent, all
+    // stamped with the parent's time: start at the first real message.
+    let is_message = |object: &&Value| {
+        matches!(
+            object.get("type").and_then(Value::as_str),
+            Some("user") | Some("assistant")
+        )
+    };
+    let mut started = match first_timestamp(objects.iter().filter(is_message)) {
+        Value::Null => first_timestamp(objects.iter()),
+        found => found,
+    };
+    let mut ended = first_timestamp(objects.iter().rev());
     if (!truthy(&started) || !truthy(&ended))
         && let Ok(metadata) = fs::metadata(path)
         && let Ok(modified) = metadata.modified()
@@ -1405,11 +1537,10 @@ fn claude_build(
         .first()
         .map(|path| jsonl_objects(path))
         .unwrap_or_default();
-    let name = if main_files.is_empty() {
-        "main session".to_string()
-    } else {
-        claude_child_name(&main_files[0], &main_objects)
-    };
+    // The main log carries no readable prompt (stream-json omits it, and the
+    // host transcript opens with the bridge preamble); `label_roots` names it
+    // after the run that opened the session.
+    let name = "Main session".to_string();
     let fallback_path = logs_dir.join(format!("{session_id}.jsonl"));
     let main_path = main_files.first().unwrap_or(&fallback_path);
     let mut main_node = claude_node(
@@ -1427,6 +1558,14 @@ fn claude_build(
         map.insert("has_transcript".into(), Value::Bool(false));
         map.insert("available".into(), Value::Bool(false));
     }
+    // Task lifecycle events live in the bridge's stream log; scan every main
+    // file in case the host transcript came first.
+    let mut lives = claude_task_lives(&main_objects);
+    for path in main_files.iter().skip(1) {
+        for (id, life) in claude_task_lives(&jsonl_objects(path)) {
+            lives.entry(id).or_insert(life);
+        }
+    }
     let mut nodes = vec![main_node];
     for path in claude_subagent_files(session_id, task_id, state_root) {
         let objects = jsonl_objects(&path);
@@ -1434,8 +1573,9 @@ fn claude_build(
             .file_stem()
             .map(|value| value.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let name = claude_child_name(&path, &objects);
-        nodes.push(claude_node(
+        let name = claude_subagent_description(&path)
+            .unwrap_or_else(|| claude_child_name(&path, &objects));
+        let mut node = claude_node(
             &stem,
             &objects,
             Some(session_id),
@@ -1443,7 +1583,11 @@ fn claude_build(
             "subagent",
             active,
             &path,
-        ));
+        );
+        if let Some(life) = stem.strip_prefix("agent-").and_then(|id| lives.get(id)) {
+            apply_task_life(&mut node, life, active);
+        }
+        nodes.push(node);
     }
     let available = !main_files.is_empty();
     (nodes, available)
@@ -1574,11 +1718,15 @@ fn claude_transcript_file(
 }
 
 fn claude_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value) -> bool) {
+    let mut tool_names: HashMap<String, String> = HashMap::new();
     for (line_index, raw) in split_lines(text).into_iter().enumerate() {
         let line_no = (line_index + 1) as i64;
         let Ok(object) = serde_json::from_str::<Value>(raw) else {
             continue;
         };
+        if is_subagent_event(&object) {
+            continue;
+        }
         let Some(object_map) = object.as_object() else {
             continue;
         };
@@ -1604,15 +1752,25 @@ fn claude_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value)
                 continue;
             };
             let seq = line_no * 1000 + idx as i64;
-            if seq <= cursor {
-                continue;
-            }
             let kind_value = block_map
                 .get("type")
                 .filter(|value| truthy(value))
                 .map(python_str)
                 .unwrap_or_default()
                 .to_lowercase();
+            // Remember tool names before the cursor check so a result on a
+            // later page still knows which tool produced it.
+            if kind_value == "tool_use"
+                && let (Some(id), Some(name)) = (
+                    block_map.get("id").and_then(Value::as_str),
+                    block_map.get("name").and_then(Value::as_str),
+                )
+            {
+                tool_names.insert(id.to_string(), name.to_string());
+            }
+            if seq <= cursor {
+                continue;
+            }
             let key = format!("claude:{seq}");
             match kind_value.as_str() {
                 "text" if block_map.get("text").is_some_and(truthy) => {
@@ -1638,7 +1796,7 @@ fn claude_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value)
                         "tool",
                         &input,
                         Some(tool),
-                        Some("running".to_string()),
+                        None,
                         Some(summary),
                         Some(key),
                     );
@@ -1653,17 +1811,32 @@ fn claude_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value)
                     } else {
                         "completed"
                     };
-                    let entry = make_entry(
-                        seq,
-                        &ts,
-                        "tool",
-                        "tool",
-                        &content,
-                        None,
-                        Some(status.to_string()),
-                        Some("tool result".to_string()),
-                        Some(key),
-                    );
+                    let tool = block_map
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| tool_names.get(id).cloned());
+                    let text = tool_result_text(&content);
+                    let preview = first_line(&text, MAX_ENTRY_SUMMARY);
+                    let summary = if preview.trim().is_empty() {
+                        "(no output)".to_string()
+                    } else {
+                        preview
+                    };
+                    let entry =
+                        make_entry(
+                            seq,
+                            &ts,
+                            "tool",
+                            "tool_result",
+                            &Value::String(text),
+                            Some(tool.map_or_else(
+                                || "result".to_string(),
+                                |name| format!("{name} result"),
+                            )),
+                            Some(status.to_string()),
+                            Some(summary),
+                            Some(key),
+                        );
                     if !emit(entry) {
                         return;
                     }
@@ -1671,6 +1844,27 @@ fn claude_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value)
                 _ => {}
             }
         }
+    }
+}
+
+/// Plain text of a `tool_result` content (string or text blocks).
+fn tool_result_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| {
+                let map = block.as_object()?;
+                match map.get("type").and_then(Value::as_str) {
+                    Some("text") => map.get("text").map(python_str),
+                    Some("image") => Some("[image]".to_string()),
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        other => python_str(other),
     }
 }
 
@@ -2009,6 +2203,64 @@ pub fn settle_nodes(nodes: &mut [Value], runs: &[Value]) -> Vec<Value> {
     runs.to_vec()
 }
 
+/// Name each session root after the run that opened it (runs are newest
+/// first, so the last match is the oldest), prefixed with the session's run
+/// range (`#1–#10 · `) so rotated sessions opened by the same request stay
+/// distinguishable, and fill a missing model from the session's runs.
+fn label_roots(nodes: &mut [Value], runs: &[Value]) {
+    for node in nodes.iter_mut() {
+        let Some(map) = node.as_object_mut() else {
+            continue;
+        };
+        if map.get("kind").and_then(Value::as_str) != Some("main") {
+            continue;
+        }
+        let Some(id) = map.get("id").and_then(Value::as_str).map(str::to_string) else {
+            continue;
+        };
+        let session_runs: Vec<&Value> = runs
+            .iter()
+            .filter(|run| run.get("session_id").and_then(Value::as_str) == Some(id.as_str()))
+            .collect();
+        let Some(oldest) = session_runs.last() else {
+            continue;
+        };
+        let label = ["label", "trigger"]
+            .iter()
+            .find_map(|key| {
+                oldest
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+            })
+            .map(|text| clip_str(text, 80));
+        let index_of = |run: &&Value| run.get("index").and_then(Value::as_i64).filter(|i| *i > 0);
+        let range = match (
+            session_runs.iter().filter_map(index_of).min(),
+            session_runs.iter().filter_map(index_of).max(),
+        ) {
+            (Some(lo), Some(hi)) if lo == hi => Some(format!("#{lo}")),
+            (Some(lo), Some(hi)) => Some(format!("#{lo}–#{hi}")),
+            _ => None,
+        };
+        let name = match (range, label) {
+            (Some(range), Some(label)) => Some(format!("{range} · {label}")),
+            (range, label) => label.or(range),
+        };
+        if let Some(name) = name {
+            map.insert("name".into(), Value::String(name));
+        }
+        if map.get("model").is_none_or(|value| !truthy(value))
+            && let Some(model) = session_runs
+                .iter()
+                .find_map(|run| run.get("model").and_then(real_model))
+        {
+            map.insert("model".into(), Value::String(model));
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Public activity API
 // ---------------------------------------------------------------------------
@@ -2132,6 +2384,7 @@ fn build_activity_inner(
     };
     attribute_runs(&mut nodes, &runs);
     settle_nodes(&mut nodes, &runs);
+    label_roots(&mut nodes, &runs);
 
     if nodes.is_empty() {
         let live = active && effective_session.is_some();
@@ -2206,6 +2459,42 @@ fn build_activity_inner(
         "nodes": nodes,
         "available": available,
     })
+}
+
+/// Fill `cost_usd` for nodes whose provider reports none (Claude logs carry
+/// tokens only) from the same pricing table the audit uses, so every
+/// provider's nodes show a cost.
+pub fn estimate_node_costs(activity: &mut Value, env: &HashMap<String, String>) {
+    let Some(nodes) = activity.get_mut("nodes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for node in nodes {
+        if node.get("cost_usd").is_some_and(|value| !value.is_null()) {
+            continue;
+        }
+        let Some(model) = node
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let tokens = &node["tokens"];
+        let count = |key: &str| tokens.get(key).and_then(Value::as_i64).unwrap_or(0);
+        let usage = crate::providers::common::ModelUsage {
+            model,
+            input_tokens: count("input"),
+            output_tokens: count("output"),
+            cache_read_tokens: count("cache_read"),
+            cache_write_tokens: count("cache_write"),
+            reported_cost_usd: None,
+        };
+        if let Some(cost) = crate::providers::common::estimate_model_cost_usd(&usage, env)
+            && let Some(map) = node.as_object_mut()
+        {
+            map.insert("cost_usd".into(), json_number(cost));
+        }
+    }
 }
 
 /// Return the run history and agent tree for one card (`build_activity`).
@@ -4294,6 +4583,226 @@ mod tests {
             "opencode",
         );
         assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn claude_task_lives_drive_subagent_state_and_times() {
+        let objects = vec![
+            json!({"type": "system", "subtype": "task_started", "task_id": "a1", "written_at": "T1"}),
+            json!({"type": "system", "subtype": "task_started", "task_id": "a2", "written_at": "T2"}),
+            json!({"type": "system", "subtype": "task_progress", "task_id": "a1", "written_at": "T3"}),
+            json!({"type": "system", "subtype": "task_updated", "task_id": "a1",
+                "patch": {"status": "completed"}, "written_at": "T4"}),
+            json!({"type": "system", "subtype": "task_notification", "task_id": "a1",
+                "status": "completed", "written_at": "T5"}),
+            json!({"type": "system", "subtype": "task_started", "task_id": "a3", "written_at": "T6"}),
+            json!({"type": "system", "subtype": "task_notification", "task_id": "a3",
+                "status": "failed", "written_at": "T7"}),
+        ];
+        let lives = claude_task_lives(&objects);
+        let stale = || json!({"state": "idle", "started_at": "T0", "ended_at": "T0"});
+
+        let mut done = stale();
+        apply_task_life(&mut done, &lives["a1"], true);
+        assert_eq!(done["state"], "completed");
+        assert_eq!(done["started_at"], "T1");
+        assert_eq!(done["ended_at"], "T4");
+
+        let mut live = stale();
+        apply_task_life(&mut live, &lives["a2"], true);
+        assert_eq!(live["state"], "running");
+        assert_eq!(live["started_at"], "T2");
+        assert!(live["ended_at"].is_null());
+
+        let mut orphan = stale();
+        apply_task_life(&mut orphan, &lives["a2"], false);
+        assert_eq!(orphan["state"], "idle");
+
+        let mut failed = stale();
+        apply_task_life(&mut failed, &lives["a3"], false);
+        assert_eq!(failed["state"], "failed");
+        assert_eq!(failed["ended_at"], "T7");
+    }
+
+    #[test]
+    fn oc_plain_title_drops_the_subagent_suffix() {
+        assert_eq!(
+            oc_plain_title("Redesign PDF (@general subagent)"),
+            "Redesign PDF"
+        );
+        assert_eq!(oc_plain_title("Plain title"), "Plain title");
+        assert_eq!(
+            oc_plain_title("Why (@ two words subagent)"),
+            "Why (@ two words subagent)"
+        );
+    }
+
+    #[test]
+    fn claude_subagent_is_named_by_its_task_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("agent-a1.jsonl");
+        fs::write(&log, "").unwrap();
+        fs::write(
+            dir.path().join("agent-a1.meta.json"),
+            json!({"agentType": "general-purpose", "description": "Redesign LB PDF"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            claude_subagent_description(&log).as_deref(),
+            Some("Redesign LB PDF")
+        );
+        assert_eq!(
+            claude_subagent_description(&dir.path().join("agent-none.jsonl")),
+            None
+        );
+    }
+
+    #[test]
+    fn estimate_node_costs_fills_only_missing_costs() {
+        let env = HashMap::from([(
+            "BELPHEGOR_MODEL_PRICING".to_string(),
+            json!({"test-model": [1_000_000.0, 2_000_000.0, 0.0, 0.0]}).to_string(),
+        )]);
+        let mut activity = json!({"nodes": [
+            {"model": "test-model", "cost_usd": null, "tokens": {"input": 3, "output": 4}},
+            {"model": "test-model", "cost_usd": 9.5, "tokens": {"input": 3}},
+            {"model": null, "cost_usd": null, "tokens": {}},
+        ]});
+        estimate_node_costs(&mut activity, &env);
+        assert_eq!(activity["nodes"][0]["cost_usd"], 11.0);
+        assert_eq!(activity["nodes"][1]["cost_usd"], 9.5);
+        assert!(activity["nodes"][2]["cost_usd"].is_null());
+    }
+
+    #[test]
+    fn label_roots_prefixes_each_session_with_its_run_range() {
+        let mut nodes = vec![
+            json!({"id": "s1", "kind": "main", "name": "```openui"}),
+            json!({"id": "s2", "kind": "main", "name": "API Error: 400"}),
+            json!({"id": "c1", "kind": "subagent", "parent_id": "s1", "name": "child"}),
+        ];
+        // Newest first, as the journal lists them.
+        let runs = vec![
+            json!({"session_id": "s2", "index": 3, "label": "Plan — retry"}),
+            json!({"session_id": "s1", "index": 2, "label": "Follow-up — more"}),
+            json!({"session_id": "s1", "index": 1, "label": "Plan — list ALBs"}),
+        ];
+        label_roots(&mut nodes, &runs);
+        assert_eq!(nodes[0]["name"], "#1–#2 · Plan — list ALBs");
+        assert_eq!(nodes[1]["name"], "#3 · Plan — retry");
+        assert_eq!(nodes[2]["name"], "child");
+    }
+
+    #[test]
+    fn claude_stream_log_main_node_ignores_interleaved_subagent_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, logs) = base_paths(dir.path());
+        fs::create_dir_all(&logs).unwrap();
+        let lines = [
+            json!({"type": "system", "subtype": "init"}),
+            json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:00:01Z",
+                "message": {"role": "assistant", "model": "claude-main",
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                    "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}
+            }),
+            json!({
+                "type": "user",
+                "timestamp": "2026-01-01T00:00:02Z",
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "a.txt\nb.txt"}]}
+            }),
+            json!({
+                "type": "user",
+                "parent_tool_use_id": "toolu_sub",
+                "timestamp": "2026-01-01T00:00:03Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "Goal: subagent prompt"}]}
+            }),
+            json!({
+                "type": "assistant",
+                "parent_tool_use_id": "toolu_sub",
+                "timestamp": "2026-01-01T00:00:04Z",
+                "message": {"role": "assistant", "model": "claude-sub",
+                    "usage": {"input_tokens": 1000, "output_tokens": 1000},
+                    "content": [{"type": "text", "text": "sub work"}]}
+            }),
+            json!({
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:00:05Z",
+                "message": {"role": "assistant", "model": "<synthetic>",
+                    "content": [{"type": "text", "text": "API Error: 400"}]}
+            }),
+            json!({"type": "result", "is_error": false}),
+        ];
+        fs::write(
+            logs.join("ses_stream.jsonl"),
+            lines
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        let run_dir = state.join("runs").join("card-s").join("ses_stream");
+        fs::create_dir_all(&run_dir).unwrap();
+        fs::write(
+            run_dir.join("events.jsonl"),
+            json!({"seq": 1, "ts": 1767225600.0, "run_id": "card-s/ses_stream/r1",
+                "type": "run.started", "task_id": "card-s", "session_id": "ses_stream",
+                "agent": "claude", "label": "Plan — List public ALBs"})
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        let result = build_activity_inner(
+            "card-s",
+            Some("ses_stream"),
+            "claude",
+            &state,
+            &logs,
+            false,
+            Some("card-s"),
+            None,
+        );
+        let main = result["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "ses_stream")
+            .unwrap()
+            .clone();
+        assert_eq!(main["name"], "#1 · Plan — List public ALBs");
+        assert_eq!(main["model"], "claude-main");
+        assert_eq!(main["tokens"]["input"], 10);
+        assert_eq!(main["tokens"]["output"], 5);
+        assert_eq!(main["started_at"], "2026-01-01T00:00:01Z");
+        assert_eq!(main["ended_at"], "2026-01-01T00:00:05Z");
+
+        let page = claude_transcript(
+            "ses_stream",
+            Some("ses_stream"),
+            Some("card-s"),
+            0,
+            100,
+            false,
+            false,
+            &state,
+            &logs,
+        );
+        let entries = page["entries"].as_array().unwrap();
+        assert!(entries.iter().all(|entry| entry["text"] != "sub work"));
+        let result_entry = entries
+            .iter()
+            .find(|entry| entry["kind"] == "tool_result")
+            .unwrap();
+        assert_eq!(result_entry["tool"], "Bash result");
+        assert_eq!(result_entry["summary"], "a.txt");
+        let call = entries
+            .iter()
+            .find(|entry| entry["tool"] == "Bash")
+            .unwrap();
+        assert!(call["status"].is_null());
     }
 
     #[test]

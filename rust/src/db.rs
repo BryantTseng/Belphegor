@@ -220,7 +220,8 @@ pub fn upload_attachment(
     // and the response carry the truncated name, the temp path keeps the full
     // one, so the suffix lookup still sees the whole extension.
     let display_name: String = name.chars().take(128).collect();
-    let mime_type = resolve_attachment_mime(&name, &display_name, &data[..data.len().min(32)]);
+    let mime_type =
+        resolve_attachment_mime(&name, &display_name, &data[..data.len().min(SNIFF_BYTES)]);
     let id = new_id();
     let parent = attachments_dir.join(&id[..2]);
     // `sqlite.py:382`: the provider secures the root at construction, which this
@@ -247,6 +248,7 @@ pub fn upload_attachment(
     Ok(Attachment {
         is_image: is_inline_image(&mime_type),
         url: format!("/api/kanban/attachment?id={id}"),
+        mime: mime_type,
         id,
         name: display_name,
         size_bytes: data.len() as i64,
@@ -356,10 +358,10 @@ pub fn attachment_bytes(
     let stored = py_strip(&stored);
     // `_resolve_attachment_mime(name, stored, head=...)` has no path on the read
     // side, so the magic bytes come before the display-name suffix.
-    let head = &data[..data.len().min(32)];
+    let head = &data[..data.len().min(SNIFF_BYTES)];
     let mime_type = if !is_generic_mime(stored) {
         stored.to_string()
-    } else if let Some(mime) = sniff_image_bytes(head) {
+    } else if let Some(mime) = sniff_content_bytes(head, &name) {
         mime.to_string()
     } else if let Some(mime) = guess_mime_from_name(&name) {
         mime.to_string()
@@ -503,7 +505,7 @@ fn resolve_attachment_mime(path_name: &str, display_name: &str, head: &[u8]) -> 
     if let Some(mime) = guess_mime_from_name(path_name) {
         return mime.to_string();
     }
-    if let Some(mime) = sniff_image_bytes(head) {
+    if let Some(mime) = sniff_content_bytes(head, display_name) {
         return mime.to_string();
     }
     if let Some(mime) = guess_mime_from_name(display_name) {
@@ -2072,9 +2074,11 @@ pub fn card(
             let name = row.get::<_, Option<String>>(1)?.unwrap_or_default();
             let stored = row.get::<_, Option<String>>(2)?.unwrap_or_default();
             let storage_path = row.get::<_, Option<String>>(4)?.unwrap_or_default();
+            let mime = effective_mime(&name, &stored, &storage_path, attachments_dir);
             Ok(Attachment {
-                is_image: attachment_is_image(&name, &stored, &storage_path, attachments_dir),
+                is_image: is_inline_image(&mime),
                 url: format!("/api/kanban/attachment?id={id}"),
+                mime,
                 id,
                 name,
                 size_bytes: row.get::<_, i64>(3)?,
@@ -2491,46 +2495,52 @@ pub(crate) fn attachment_is_image_by_id(
         return Ok(None);
     }
     let stored = py_strip(&stored);
-    let head = if is_generic_mime(stored) {
-        let path = attachment_path(&storage_path, attachments_dir);
-        let mut head = [0u8; 32];
-        match std::fs::File::open(&path).and_then(|mut file| file.read(&mut head)) {
-            Ok(read) => head[..read].to_vec(),
-            Err(_) => Vec::new(),
-        }
-    } else {
-        Vec::new()
-    };
-    let mime_type = if !is_generic_mime(stored) {
-        stored.to_string()
-    } else if let Some(mime) = sniff_image_bytes(&head) {
-        mime.to_string()
-    } else if let Some(mime) = guess_mime_from_name(&name) {
-        mime.to_string()
-    } else {
-        "application/octet-stream".to_string()
-    };
-    Ok(Some(is_inline_image(&mime_type)))
+    let mime = effective_mime(&name, stored, &storage_path, attachments_dir);
+    Ok(Some(is_inline_image(&mime)))
 }
 
-fn attachment_is_image(
-    name: &str,
-    stored: &str,
-    storage_path: &str,
+/// The resolved MIME type of a stored attachment id (`None` for an unknown id
+/// or a link). Reports saved an upload-time guess; this re-reads the truth.
+pub(crate) fn attachment_mime_by_id(
+    conn: &Connection,
+    attachment_id: &str,
     attachments_dir: &Path,
-) -> bool {
+) -> Option<String> {
+    let aid = py_strip(attachment_id);
+    if !crate::api::valid_card_id(aid) {
+        return None;
+    }
+    let (kind, name, stored, storage_path) = conn
+        .query_row(
+            "SELECT kind, name, mime_type, storage_path FROM attachments WHERE id = ?1",
+            [aid],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                ))
+            },
+        )
+        .optional()
+        .ok()??;
+    (kind == "file").then(|| effective_mime(&name, &stored, &storage_path, attachments_dir))
+}
+
+/// The MIME type an attachment is served as: a specific stored type wins,
+/// then the file's content, then the display name. A generic stored type
+/// (older agent uploads were all `application/octet-stream`) is re-sniffed.
+fn effective_mime(name: &str, stored: &str, storage_path: &str, attachments_dir: &Path) -> String {
     let stored = stored.trim();
     if !is_generic_mime(stored) {
-        return is_inline_image(stored);
+        return stored.to_string();
     }
-    let path = attachment_path(storage_path, attachments_dir);
-    if let Some(mime) = sniff_image_mime(&path) {
-        return is_inline_image(mime);
-    }
-    match guess_image_mime(name) {
-        Some(mime) => is_inline_image(mime),
-        None => false,
-    }
+    let head = read_head(&attachment_path(storage_path, attachments_dir));
+    sniff_content_bytes(&head, name)
+        .or_else(|| guess_mime_from_name(name))
+        .unwrap_or("application/octet-stream")
+        .to_string()
 }
 
 fn attachment_path(storage_path: &str, attachments_dir: &Path) -> PathBuf {
@@ -2542,11 +2552,97 @@ fn attachment_path(storage_path: &str, attachments_dir: &Path) -> PathBuf {
     }
 }
 
-fn sniff_image_mime(path: &Path) -> Option<&'static str> {
-    let mut head = [0u8; 32];
-    let mut file = std::fs::File::open(path).ok()?;
-    let read = file.read(&mut head).ok()?;
-    sniff_image_bytes(&head[..read])
+/// Bytes read from a file's start for content sniffing.
+const SNIFF_BYTES: usize = 1024;
+
+fn read_head(path: &Path) -> Vec<u8> {
+    let mut head = vec![0u8; SNIFF_BYTES];
+    match std::fs::File::open(path).and_then(|mut file| file.read(&mut head)) {
+        Ok(read) => {
+            head.truncate(read);
+            head
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Content sniffing beyond raster images, so an agent file named only by its
+/// caption (`Public ALBs (PDF)`) still opens as what it is: PDF, video,
+/// audio, HTML, SVG, then UTF-8 text (CSV/Markdown/JSON by the name's hint).
+fn sniff_content_bytes(data: &[u8], name: &str) -> Option<&'static str> {
+    if let Some(mime) = sniff_image_bytes(data) {
+        return Some(mime);
+    }
+    if data.starts_with(b"%PDF-") {
+        return Some("application/pdf");
+    }
+    if data.len() >= 12 && &data[4..8] == b"ftyp" {
+        return Some(match &data[8..12] {
+            b"qt  " => "video/quicktime",
+            b"M4A " => "audio/mp4",
+            _ => "video/mp4",
+        });
+    }
+    if data.starts_with(b"\x1a\x45\xdf\xa3") {
+        return Some("video/webm");
+    }
+    if data.starts_with(b"ID3") || data.starts_with(b"\xff\xfb") || data.starts_with(b"\xff\xf3") {
+        return Some("audio/mpeg");
+    }
+    if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    if data.starts_with(b"OggS") {
+        return Some("audio/ogg");
+    }
+    if !looks_like_text(data) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(data);
+    let lead = text
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .to_ascii_lowercase();
+    if lead.starts_with("<!doctype html") || lead.starts_with("<html") {
+        return Some("text/html");
+    }
+    if (lead.starts_with("<svg") || lead.starts_with("<?xml")) && lead.contains("<svg") {
+        return Some("image/svg+xml");
+    }
+    // A real extension on the name beats a generic text guess.
+    if let Some(mime) = guess_mime_from_name(name) {
+        return Some(mime);
+    }
+    let hint = name.to_ascii_lowercase();
+    let has = |word: &str| {
+        hint.split(|ch: char| !ch.is_ascii_alphanumeric())
+            .any(|part| part == word)
+    };
+    Some(if has("csv") {
+        "text/csv"
+    } else if has("markdown") || has("md") {
+        "text/markdown"
+    } else if has("json") {
+        "application/json"
+    } else {
+        "text/plain"
+    })
+}
+
+/// Valid UTF-8 (a multi-byte char cut at the sniff boundary is fine) with no
+/// NUL or other non-whitespace control bytes.
+fn looks_like_text(data: &[u8]) -> bool {
+    if data.is_empty() {
+        return false;
+    }
+    let valid = match std::str::from_utf8(data) {
+        Ok(_) => data.len(),
+        Err(err) if err.error_len().is_none() => err.valid_up_to(),
+        Err(_) => return false,
+    };
+    data[..valid]
+        .iter()
+        .all(|byte| *byte >= 0x20 || matches!(byte, b'\t' | b'\n' | b'\r' | 0x0c))
 }
 
 /// `sniff_image_mime` (`sqlite.py:131-154`): only the five inline-safe raster
@@ -2571,22 +2667,6 @@ fn sniff_image_bytes(data: &[u8]) -> Option<&'static str> {
         return Some("image/avif");
     }
     None
-}
-
-/// Only the inline-image suffixes matter for `is_image` (`sqlite.py:126-128`).
-fn guess_image_mime(name: &str) -> Option<&'static str> {
-    let extension = Path::new(name)
-        .extension()
-        .and_then(|value| value.to_str())?
-        .to_ascii_lowercase();
-    match extension.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "avif" => Some("image/avif"),
-        _ => None,
-    }
 }
 
 fn is_generic_mime(mime: &str) -> bool {
@@ -2784,6 +2864,10 @@ mod tests {
         );
         assert_eq!(
             resolve_attachment_mime("blob", "blob", b"nope"),
+            "text/plain"
+        );
+        assert_eq!(
+            resolve_attachment_mime("blob", "blob", b"\0\x01\x02"),
             "application/octet-stream"
         );
         assert_eq!(
@@ -2902,6 +2986,46 @@ mod tests {
                 "pic.png".to_string()
             ))
         );
+    }
+
+    #[test]
+    fn sniff_content_recognizes_documents_media_and_text() {
+        assert_eq!(
+            sniff_content_bytes(b"%PDF-1.7\n", "Report (PDF)"),
+            Some("application/pdf")
+        );
+        assert_eq!(
+            sniff_content_bytes(b"\0\0\0\x18ftypisom", "clip"),
+            Some("video/mp4")
+        );
+        assert_eq!(
+            sniff_content_bytes(b"\x1a\x45\xdf\xa3\x01", "clip"),
+            Some("video/webm")
+        );
+        assert_eq!(
+            sniff_content_bytes(b"<!DOCTYPE html><p>", "page"),
+            Some("text/html")
+        );
+        assert_eq!(
+            sniff_content_bytes(b"<svg xmlns=", "chart"),
+            Some("image/svg+xml")
+        );
+        assert_eq!(
+            sniff_content_bytes(b"a,b\n1,2\n", "ALB map (CSV)"),
+            Some("text/csv")
+        );
+        assert_eq!(
+            sniff_content_bytes(b"# Title\n", "LBs (Markdown)"),
+            Some("text/markdown")
+        );
+        assert_eq!(
+            sniff_content_bytes(b"plain words", "notes"),
+            Some("text/plain")
+        );
+        assert_eq!(sniff_content_bytes(b"\0\x01\x02binary", "blob"), None);
+        // A multi-byte char cut at the sniff boundary is still text.
+        let cut = "\u{3042}".as_bytes();
+        assert!(looks_like_text(&[b"ok ".as_slice(), &cut[..2]].concat()));
     }
 
     #[test]

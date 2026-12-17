@@ -415,6 +415,11 @@ fn name_looks_image(name: &str) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
+fn probe_attachment_mime(config: &Config, attachment_id: &str) -> Option<String> {
+    let conn = db::open(&config.db_path).ok()?;
+    db::attachment_mime_by_id(&conn, attachment_id, &config.attachments_dir)
+}
+
 fn probe_attachment_is_image(config: &Config, attachment_id: &str) -> Option<bool> {
     let conn = db::open(&config.db_path).ok()?;
     db::attachment_is_image_by_id(&conn, attachment_id, &config.attachments_dir).unwrap_or_default()
@@ -446,6 +451,16 @@ pub fn report_attachments(config: &Config, raw: Option<&Value>) -> Vec<Value> {
                 Some(value) if py_truthy(value) => py_str_value(value).trim().to_string(),
                 _ => String::new(),
             },
+        };
+        // Older reports saved `application/octet-stream` for every agent file;
+        // re-resolve it from the stored attachment so the UI can preview it.
+        let mime = if mime_base(&mime).is_empty()
+            && let Some(id) = attachment_id_from_url(&url)
+            && let Some(real) = probe_attachment_mime(config, &id)
+        {
+            real
+        } else {
+            mime
         };
         let base = mime_base(&mime);
         let mut is_image = if matches!(obj.get("is_image"), Some(Value::Bool(true))) {

@@ -6,14 +6,14 @@ import type {
   ReportAction,
   ReportActionInput,
   ReportAnswer,
-  ReportAttachment,
   ReportQuestion,
 } from "../types";
 import { useEscape, useColorScheme } from "../hooks";
 import { ErrorNotice, SafeHtml, Skeleton } from "./Shared";
 import { ImageLightbox } from "./ImageLightbox";
 import type { ImageLightboxTarget } from "./ImageLightbox";
-import { attachmentThumbUrl, isImageAttachment, isModEnter, safeUrl } from "../utils";
+import { isModEnter, safeUrl } from "../utils";
+import { AttachmentPreview } from "./AttachmentPreview";
 import { olderPrLinks, primaryPrLink } from "../prSummary";
 import { extractOpenUiBlocks } from "../openui/extract";
 import { OpenUiBlock } from "../openui/OpenUiBlock";
@@ -33,49 +33,7 @@ const MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.mi
 
 /** Visuals inside the report body that open the in-place lightbox. */
 const ZOOM_SELECTOR =
-  ".kb-markdown img, .kb-report-attachment img, .mermaid-wrap svg, .diagram-img";
-
-/**
- * One saved report attachment. Raster images render as thumbnails served with
- * `inline=1`; if the image fails to load, the card falls back to the paperclip
- * chip so the attachment stays reachable. Unsafe URLs render as plain text.
- */
-function ReportAttachmentCard({ attachment }: { attachment: ReportAttachment }) {
-  const [failed, setFailed] = useState(false);
-  const href = safeUrl(attachment.url);
-  const thumb = attachmentThumbUrl(attachment.url);
-  const name = attachment.name;
-
-  if (!href) {
-    return <span className="kb-report-attachment">{name}</span>;
-  }
-  if (isImageAttachment(attachment) && thumb && !failed) {
-    return (
-      <figure className="kb-report-attachment">
-        <a href={href} target="_blank" rel="noopener noreferrer">
-          <img
-            src={thumb}
-            alt={name}
-            loading="lazy"
-            decoding="async"
-            onError={() => setFailed(true)}
-          />
-        </a>
-        <figcaption>{name}</figcaption>
-      </figure>
-    );
-  }
-  return (
-    <a
-      className="kb-report-attachment kb-report-attachment-file"
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-    >
-      📎 {name}
-    </a>
-  );
-}
+  ".kb-markdown img, .kb-attachment-image img, .mermaid-wrap svg, .diagram-img";
 
 /** Display label for a saved PR link; falls back to repo/number, then the URL. */
 function prLinkLabel(link: PrLink): string {
@@ -228,12 +186,12 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
     };
   }, [report?.body_html]);
 
-  // Body markdown images are not natively focusable; make them keyboard
-  // operable. Attachment thumbnails stay as-is (their anchor is focusable).
+  // Body markdown images and attachment images are not natively focusable;
+  // make them keyboard operable.
   useEffect(() => {
     const host = bodyRef.current;
     if (!host) return;
-    for (const img of host.querySelectorAll<HTMLImageElement>(".kb-markdown img")) {
+    for (const img of host.querySelectorAll<HTMLImageElement>(".kb-markdown img, .kb-attachment-image img")) {
       img.tabIndex = 0;
       img.setAttribute("role", "button");
       const alt = img.alt.trim();
@@ -433,9 +391,9 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                   <h3>Attachments &amp; Visuals</h3>
                   <div className="kb-report-attachment-grid">
                     {(report.attachments ?? []).map((attachment) => (
-                      <ReportAttachmentCard
+                      <AttachmentPreview
                         key={`${attachment.name}-${attachment.url}`}
-                        attachment={attachment}
+                        file={attachment}
                       />
                     ))}
                   </div>
