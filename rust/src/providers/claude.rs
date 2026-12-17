@@ -327,6 +327,26 @@ fn split_model_variant(model: &str) -> (&str, Option<&str>) {
     }
 }
 
+fn insert_claude_agent(
+    agents: &mut Map<String, Value>,
+    name: &str,
+    description: &str,
+    prompt: &str,
+    tools: Option<&[&str]>,
+    model: Option<&str>,
+) {
+    let mut spec = Map::new();
+    spec.insert("description".into(), json!(description));
+    spec.insert("prompt".into(), json!(prompt));
+    if let Some(tools) = tools {
+        spec.insert("tools".into(), json!(tools));
+    }
+    if let Some(model) = model {
+        spec.insert("model".into(), json!(split_model_variant(model).0));
+    }
+    agents.insert(name.to_string(), Value::Object(spec));
+}
+
 fn push_model_args(cmd: &mut Vec<String>, model: &str) {
     let (base, effort) = split_model_variant(model);
     cmd.push("--model".into());
@@ -560,6 +580,8 @@ pub struct ClaudeAgent {
     pub auditor_models: Vec<String>,
     pub auditor_model: Option<String>,
     pub worker_model: Option<String>,
+    pub researcher_model: Option<String>,
+    pub integrator_model: Option<String>,
     pub reviewer_model: Option<String>,
     pub base_env: HashMap<String, String>,
     pub config_env: HashMap<String, String>,
@@ -578,6 +600,8 @@ impl ClaudeAgent {
             auditor_models: Vec::new(),
             auditor_model: None,
             worker_model: None,
+            researcher_model: None,
+            integrator_model: None,
             reviewer_model: None,
             base_env,
             config_env,
@@ -607,14 +631,17 @@ impl ClaudeAgent {
             }
         };
         let auditor_model = auditor_models.first().cloned();
-        let worker_model = parse_model_list(env.get("BELPHEGOR_WORKER_MODEL").map(String::as_str))
-            .into_iter()
-            .next();
-        let reviewer_model =
-            parse_model_list(env.get("BELPHEGOR_REVIEWER_MODEL").map(String::as_str))
+        let single = |key: &str| {
+            parse_model_list(env.get(key).map(String::as_str))
                 .into_iter()
                 .next()
-                .or_else(|| worker_model.clone());
+        };
+        let worker_model = single("BELPHEGOR_WORKER_MODEL");
+        let researcher_model =
+            single("BELPHEGOR_RESEARCHER_MODEL").or_else(|| worker_model.clone());
+        let integrator_model =
+            single("BELPHEGOR_INTEGRATOR_MODEL").or_else(|| worker_model.clone());
+        let reviewer_model = single("BELPHEGOR_REVIEWER_MODEL").or_else(|| worker_model.clone());
         let mut agent = Self::new(claude_bin, env.clone());
         agent.state_root = state_root;
         agent.models = models;
@@ -622,6 +649,8 @@ impl ClaudeAgent {
         agent.auditor_models = auditor_models;
         agent.auditor_model = auditor_model;
         agent.worker_model = worker_model;
+        agent.researcher_model = researcher_model;
+        agent.integrator_model = integrator_model;
         agent.reviewer_model = reviewer_model;
         agent.config_env = env.clone();
         agent
@@ -632,44 +661,67 @@ impl ClaudeAgent {
     }
 
     pub fn agents_json(&self) -> String {
-        let mut spec = Map::new();
-        spec.insert(
-            "description".into(),
-            json!("Independent read-only reviewer for diffs and test results"),
-        );
-        spec.insert("prompt".into(), json!(REVIEWER_INSTRUCTIONS.trim()));
-        spec.insert("tools".into(), json!(["Read", "Grep", "Glob"]));
-        if let Some(model) = &self.reviewer_model {
-            spec.insert("model".into(), json!(split_model_variant(model).0));
-        }
+        let researcher_model = self
+            .researcher_model
+            .as_deref()
+            .or(self.worker_model.as_deref());
+        let integrator_model = self
+            .integrator_model
+            .as_deref()
+            .or(self.worker_model.as_deref());
+        let reviewer_model = self
+            .reviewer_model
+            .as_deref()
+            .or(self.worker_model.as_deref());
         let mut agents = Map::new();
-        agents.insert("reviewer".into(), Value::Object(spec));
-        if let Some(worker) = &self.worker_model {
-            let model = split_model_variant(worker).0;
-            let mut general = Map::new();
-            general.insert(
-                "description".into(),
-                json!("Worker subagent for implementation and exploration tasks"),
-            );
-            general.insert(
-                "prompt".into(),
-                json!("Complete the assigned task using all available tools."),
-            );
-            general.insert("model".into(), json!(model));
-            agents.insert("general-purpose".into(), Value::Object(general));
-            let mut explore = Map::new();
-            explore.insert(
-                "description".into(),
-                json!("Read-only explorer for locating and summarizing code"),
-            );
-            explore.insert(
-                "prompt".into(),
-                json!("Explore the codebase using only read-only tools and report findings."),
-            );
-            explore.insert("model".into(), json!(model));
-            explore.insert("tools".into(), json!(["Read", "Grep", "Glob"]));
-            agents.insert("Explore".into(), Value::Object(explore));
-        }
+        insert_claude_agent(
+            &mut agents,
+            "researcher",
+            "Read-only codebase researcher for exploration and investigation",
+            "Explore the codebase using only read-only tools and report findings.",
+            Some(&["Read", "Grep", "Glob"]),
+            researcher_model,
+        );
+        insert_claude_agent(
+            &mut agents,
+            "worker",
+            "Worker subagent for scoped implementation tasks",
+            "Complete the assigned implementation task using all available tools. Do not commit or push.",
+            None,
+            self.worker_model.as_deref(),
+        );
+        insert_claude_agent(
+            &mut agents,
+            "integrator",
+            "Integrator subagent for applying combined changes and running final checks",
+            "Integrate the workstream results, resolve shared files, run the relevant checks, and make the single commit. Do not push.",
+            None,
+            integrator_model,
+        );
+        insert_claude_agent(
+            &mut agents,
+            "reviewer",
+            "Independent read-only reviewer for diffs and test results",
+            REVIEWER_INSTRUCTIONS.trim(),
+            Some(&["Read", "Grep", "Glob"]),
+            reviewer_model,
+        );
+        insert_claude_agent(
+            &mut agents,
+            "Explore",
+            "Read-only explorer for locating and summarizing code",
+            "Explore the codebase using only read-only tools and report findings.",
+            Some(&["Read", "Grep", "Glob"]),
+            researcher_model,
+        );
+        insert_claude_agent(
+            &mut agents,
+            "general-purpose",
+            "Worker subagent for implementation and exploration tasks",
+            "Complete the assigned task using all available tools.",
+            None,
+            self.worker_model.as_deref(),
+        );
         serde_json::to_string(&Value::Object(agents)).unwrap_or_else(|_| "{}".to_string())
     }
 
@@ -2074,8 +2126,9 @@ mod tests {
         );
         let agents_pos = cmd.iter().position(|arg| arg == "--agents").unwrap();
         let spec: Value = serde_json::from_str(&cmd[agents_pos + 1]).unwrap();
-        let keys: Vec<&String> = spec.as_object().unwrap().keys().collect();
-        assert_eq!(keys, vec!["reviewer"]);
+        for name in ["researcher", "worker", "integrator", "reviewer"] {
+            assert!(spec.get(name).is_some(), "missing agent {name}");
+        }
         assert_eq!(spec["reviewer"]["model"], "sonnet");
         assert_eq!(spec["reviewer"]["prompt"], REVIEWER_INSTRUCTIONS.trim());
         assert_eq!(spec["reviewer"]["tools"], json!(["Read", "Grep", "Glob"]));
@@ -2389,31 +2442,59 @@ mod tests {
         let agent = ClaudeAgent::from_env(&with_reviewer);
         assert_eq!(agent.reviewer_model.as_deref(), Some("opus#low"));
         assert_eq!(agent.worker_model.as_deref(), Some("sonnet#high"));
+        assert_eq!(agent.researcher_model.as_deref(), Some("sonnet#high"));
+        assert_eq!(agent.integrator_model.as_deref(), Some("sonnet#high"));
+
+        let mut with_roles = env.clone();
+        with_roles.insert(
+            "BELPHEGOR_RESEARCHER_MODEL".to_string(),
+            "haiku#low".to_string(),
+        );
+        with_roles.insert(
+            "BELPHEGOR_INTEGRATOR_MODEL".to_string(),
+            "opus#low".to_string(),
+        );
+        let agent = ClaudeAgent::from_env(&with_roles);
+        assert_eq!(agent.researcher_model.as_deref(), Some("haiku#low"));
+        assert_eq!(agent.worker_model.as_deref(), Some("sonnet#high"));
+        assert_eq!(agent.integrator_model.as_deref(), Some("opus#low"));
 
         let agent = ClaudeAgent::from_env(&HashMap::new());
         assert!(agent.worker_model.is_none());
+        assert!(agent.researcher_model.is_none());
+        assert!(agent.integrator_model.is_none());
         assert!(agent.reviewer_model.is_none());
     }
 
     #[test]
-    fn agents_json_pins_worker_agents_and_strips_variant() {
+    fn agents_json_pins_all_roles_and_strips_variant() {
         let mut agent = ClaudeAgent::new("claude", HashMap::new());
+        agent.researcher_model = Some("opus#low".into());
         agent.worker_model = Some("sonnet#high".into());
-        agent.reviewer_model = Some("sonnet#high".into());
+        agent.integrator_model = Some("haiku#medium".into());
+        agent.reviewer_model = Some("opus#high".into());
         let spec: Value = serde_json::from_str(&agent.agents_json()).unwrap();
-        assert_eq!(spec["reviewer"]["model"], "sonnet");
+        assert_eq!(spec["researcher"]["model"], "opus");
+        assert_eq!(spec["worker"]["model"], "sonnet");
+        assert_eq!(spec["integrator"]["model"], "haiku");
+        assert_eq!(spec["reviewer"]["model"], "opus");
+        assert_eq!(spec["Explore"]["model"], "opus");
         assert_eq!(spec["general-purpose"]["model"], "sonnet");
-        assert_eq!(spec["Explore"]["model"], "sonnet");
+        assert_eq!(spec["researcher"]["tools"], json!(["Read", "Grep", "Glob"]));
         assert_eq!(spec["Explore"]["tools"], json!(["Read", "Grep", "Glob"]));
+        assert!(spec["worker"].get("tools").is_none());
+        assert!(spec["integrator"].get("tools").is_none());
         assert!(spec["general-purpose"].get("tools").is_none());
-        assert!(spec["general-purpose"]["prompt"].is_string());
-        assert!(spec["Explore"]["prompt"].is_string());
 
+        agent.researcher_model = None;
         agent.worker_model = None;
+        agent.integrator_model = None;
         agent.reviewer_model = None;
         let spec: Value = serde_json::from_str(&agent.agents_json()).unwrap();
-        let keys: Vec<&String> = spec.as_object().unwrap().keys().collect();
-        assert_eq!(keys, vec!["reviewer"]);
+        for name in ["researcher", "worker", "integrator", "reviewer"] {
+            assert!(spec.get(name).is_some());
+            assert!(spec[name].get("model").is_none());
+        }
     }
 
     #[test]

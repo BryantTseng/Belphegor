@@ -1,7 +1,7 @@
 //! `GET /api/settings` and `GET /api/settings/meta` payloads.
 //!
 //! Mirrors `ui_backend/settings.py:27-84` (`read_editable_settings`,
-//! `read_settings_values`, `secret_status`, `get_settings_meta`), the 45-row
+//! `read_settings_values`, `secret_status`, `get_settings_meta`), the 47-row
 //! schema at `settings_schema.py:54-315`, the TOML/env mapping and value
 //! decoding at `settings_schema.py:324-470`, and `config.py:189-215`
 //! (`flatten_config` / `read_config_values`).
@@ -52,7 +52,7 @@ pub(crate) struct Setting {
 
 /// Every `settings_schema.SETTINGS` row in schema order (`settings_schema.py:54-298`).
 #[rustfmt::skip]
-pub(crate) const SETTINGS: [Setting; 45] = [
+pub(crate) const SETTINGS: [Setting; 47] = [
     Setting { key: "BELPHEGOR_AGENT_PROVIDER", section: Some("runtime"), toml_key: Some("agent_provider"), kind: Kind::Select, secret: false, read_only: false, restart: true, default: "opencode", choices: &["opencode", "claude", "agy"], minimum: None, maximum: None, help: "Headless agent runtime used to run cards." },
     Setting { key: "BELPHEGOR_MAX_CONCURRENT", section: Some("runtime"), toml_key: Some("max_concurrent"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "2", choices: &[], minimum: Some(1.0), maximum: Some(16.0), help: "Maximum number of task directories running at once (1-16)." },
     Setting { key: "BELPHEGOR_RUN_TIMEOUT", section: Some("runtime"), toml_key: Some("run_timeout"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "3600", choices: &[], minimum: Some(30.0), maximum: Some(86400.0), help: "Per-run wall-clock timeout (30-86400 seconds)." },
@@ -68,8 +68,10 @@ pub(crate) const SETTINGS: [Setting; 45] = [
     Setting { key: "BELPHEGOR_OPENCODE_MODEL", section: Some("models"), toml_key: Some("opencode"), kind: Kind::Models, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Comma-separated fallback list, tried in order." },
     Setting { key: "BELPHEGOR_OPENCODE_AGENT", section: Some("models"), toml_key: Some("opencode_agent"), kind: Kind::Text, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Optional --agent name passed to opencode." },
     Setting { key: "BELPHEGOR_OPENCODE_BIN", section: Some("models"), toml_key: Some("opencode_bin"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "opencode", choices: &[], minimum: None, maximum: None, help: "Path or command name for the opencode binary." },
-    Setting { key: "BELPHEGOR_WORKER_MODEL", section: Some("models"), toml_key: Some("worker"), kind: Kind::Model, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Pins built-in general/explore (opencode), Explore/general-purpose (claude), and agy worker subagents; blank uses the provider default." },
-    Setting { key: "BELPHEGOR_REVIEWER_MODEL", section: Some("models"), toml_key: Some("reviewer"), kind: Kind::Model, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Read-only reviewer subagent; falls back to the worker/parent model." },
+    Setting { key: "BELPHEGOR_RESEARCHER_MODEL", section: Some("models"), toml_key: Some("researcher"), kind: Kind::Model, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Model for read-only researcher subagents; falls back to worker when blank." },
+    Setting { key: "BELPHEGOR_WORKER_MODEL", section: Some("models"), toml_key: Some("worker"), kind: Kind::Model, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Model for scoped implementation worker subagents; also the fallback for researcher, integrator, and reviewer when unset." },
+    Setting { key: "BELPHEGOR_INTEGRATOR_MODEL", section: Some("models"), toml_key: Some("integrator"), kind: Kind::Model, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Model for integrator subagents that combine work and commit; falls back to worker when blank." },
+    Setting { key: "BELPHEGOR_REVIEWER_MODEL", section: Some("models"), toml_key: Some("reviewer"), kind: Kind::Model, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Model for read-only reviewer subagents; falls back to worker when blank." },
     Setting { key: "BELPHEGOR_ORCHESTRATOR_MODEL", section: Some("models"), toml_key: Some("orchestrator"), kind: Kind::Models, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Model used by the orchestrator/coordinator; blank uses the provider default." },
     Setting { key: "BELPHEGOR_AUDITOR_MODEL", section: Some("models"), toml_key: Some("auditor"), kind: Kind::Models, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Model used by the read-only auditor; comma-separated fallbacks." },
     Setting { key: "BELPHEGOR_CLAUDE_MODEL", section: Some("models"), toml_key: Some("claude"), kind: Kind::Models, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Comma-separated fallback list for Claude Code runs." },

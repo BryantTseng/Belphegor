@@ -271,6 +271,8 @@ pub struct OpenCodeAgent {
     pub auditor_models: Vec<String>,
     pub auditor_model: Option<String>,
     pub worker_model: Option<String>,
+    pub researcher_model: Option<String>,
+    pub integrator_model: Option<String>,
     pub reviewer_model: Option<String>,
     pub base_env: HashMap<String, String>,
     pub config_env: HashMap<String, String>,
@@ -288,6 +290,8 @@ impl OpenCodeAgent {
             auditor_models: Vec::new(),
             auditor_model: None,
             worker_model: None,
+            researcher_model: None,
+            integrator_model: None,
             reviewer_model: None,
             base_env,
             config_env,
@@ -337,14 +341,17 @@ impl OpenCodeAgent {
             }
         };
         let auditor_model = auditor_models.first().cloned();
-        let worker_model = parse_model_list(env.get("BELPHEGOR_WORKER_MODEL").map(String::as_str))
-            .into_iter()
-            .next();
-        let reviewer_model =
-            parse_model_list(env.get("BELPHEGOR_REVIEWER_MODEL").map(String::as_str))
+        let single = |key: &str| {
+            parse_model_list(env.get(key).map(String::as_str))
                 .into_iter()
                 .next()
-                .or_else(|| worker_model.clone());
+        };
+        let worker_model = single("BELPHEGOR_WORKER_MODEL");
+        let researcher_model =
+            single("BELPHEGOR_RESEARCHER_MODEL").or_else(|| worker_model.clone());
+        let integrator_model =
+            single("BELPHEGOR_INTEGRATOR_MODEL").or_else(|| worker_model.clone());
+        let reviewer_model = single("BELPHEGOR_REVIEWER_MODEL").or_else(|| worker_model.clone());
         let mut agent = Self::new(opencode_bin, base);
         agent.model = model;
         agent.models = models;
@@ -355,6 +362,8 @@ impl OpenCodeAgent {
         agent.auditor_models = auditor_models;
         agent.auditor_model = auditor_model;
         agent.worker_model = worker_model;
+        agent.researcher_model = researcher_model;
+        agent.integrator_model = integrator_model;
         agent.reviewer_model = reviewer_model;
         agent.config_env = env.clone();
         agent
@@ -364,7 +373,7 @@ impl OpenCodeAgent {
         vec![self.opencode_bin.clone()]
     }
 
-    /// Merge model pins and the read-only reviewer into a config object.
+    /// Merge model pins and the role subagents into a config object.
     pub fn config_content(&self, base: &Value) -> String {
         let mut cfg = base.as_object().cloned().unwrap_or_default();
         let mut agents = cfg
@@ -382,12 +391,50 @@ impl OpenCodeAgent {
                 merged.extend(updates);
                 agents.insert(name.to_string(), Value::Object(merged));
             };
-        if let Some(worker_model) = &self.worker_model {
-            for name in WORKER_AGENTS {
-                let mut updates = Map::new();
-                updates.insert("model".into(), json!(worker_model));
-                merge_agent(&mut agents, name, updates);
+        let researcher_model = self
+            .researcher_model
+            .as_ref()
+            .or(self.worker_model.as_ref());
+        let integrator_model = self
+            .integrator_model
+            .as_ref()
+            .or(self.worker_model.as_ref());
+        let reviewer_model = self.reviewer_model.as_ref().or(self.worker_model.as_ref());
+        let read_only_permission = Value::Object(reviewer_permission());
+        for (name, description, prompt, permission, model) in [
+            (
+                "researcher",
+                "Read-only codebase researcher for exploration and investigation",
+                "Explore the codebase using only read-only tools and report findings.",
+                Some(read_only_permission.clone()),
+                researcher_model,
+            ),
+            (
+                "worker",
+                "Worker subagent for scoped implementation tasks",
+                "Complete the assigned implementation task using all available tools. Do not commit or push.",
+                None,
+                self.worker_model.as_ref(),
+            ),
+            (
+                "integrator",
+                "Integrator subagent for applying combined changes and running final checks",
+                "Integrate the workstream results, resolve shared files, run the relevant checks, and make the single commit. Do not push.",
+                None,
+                integrator_model,
+            ),
+        ] {
+            let mut updates = Map::new();
+            updates.insert("description".into(), json!(description));
+            updates.insert("mode".into(), json!("subagent"));
+            updates.insert("prompt".into(), json!(prompt));
+            if let Some(permission) = permission {
+                updates.insert("permission".into(), permission);
             }
+            if let Some(model) = model {
+                updates.insert("model".into(), json!(model));
+            }
+            merge_agent(&mut agents, name, updates);
         }
         let mut reviewer = Map::new();
         reviewer.insert(
@@ -396,11 +443,21 @@ impl OpenCodeAgent {
         );
         reviewer.insert("mode".into(), json!("subagent"));
         reviewer.insert("prompt".into(), json!(REVIEWER_INSTRUCTIONS.trim()));
-        reviewer.insert("permission".into(), Value::Object(reviewer_permission()));
-        if let Some(reviewer_model) = &self.reviewer_model {
+        reviewer.insert("permission".into(), read_only_permission);
+        if let Some(reviewer_model) = reviewer_model {
             reviewer.insert("model".into(), json!(reviewer_model));
         }
         merge_agent(&mut agents, "reviewer", reviewer);
+        if let Some(worker_model) = self.worker_model.as_ref() {
+            let mut updates = Map::new();
+            updates.insert("model".into(), json!(worker_model));
+            merge_agent(&mut agents, "general", updates);
+        }
+        if let Some(researcher_model) = researcher_model {
+            let mut updates = Map::new();
+            updates.insert("model".into(), json!(researcher_model));
+            merge_agent(&mut agents, "explore", updates);
+        }
         cfg.insert("agents".into(), Value::Object(agents));
         serde_json::to_string(&Value::Object(cfg)).unwrap_or_else(|_| "{}".to_string())
     }
@@ -1482,6 +1539,32 @@ mod tests {
     }
 
     #[test]
+    fn config_content_pins_each_subagent_role_independently() {
+        let mut agent = OpenCodeAgent::new("opencode", HashMap::new());
+        agent.researcher_model = Some("openrouter/researcher".into());
+        agent.worker_model = Some("openrouter/worker".into());
+        agent.integrator_model = Some("openrouter/integrator".into());
+        agent.reviewer_model = Some("openrouter/reviewer".into());
+        let cfg: Value = serde_json::from_str(&agent.config_content(&json!({}))).unwrap();
+        assert_eq!(
+            cfg["agents"]["researcher"]["model"],
+            "openrouter/researcher"
+        );
+        assert_eq!(cfg["agents"]["worker"]["model"], "openrouter/worker");
+        assert_eq!(
+            cfg["agents"]["integrator"]["model"],
+            "openrouter/integrator"
+        );
+        assert_eq!(cfg["agents"]["reviewer"]["model"], "openrouter/reviewer");
+        assert_eq!(cfg["agents"]["explore"]["model"], "openrouter/researcher");
+        assert_eq!(cfg["agents"]["general"]["model"], "openrouter/worker");
+        assert_eq!(cfg["agents"]["researcher"]["mode"], "subagent");
+        assert_eq!(cfg["agents"]["researcher"]["permission"]["*"], "deny");
+        assert!(cfg["agents"]["worker"].get("permission").is_none());
+        assert!(cfg["agents"]["integrator"].get("permission").is_none());
+    }
+
+    #[test]
     fn config_content_merges_existing_agents_and_preserves_other_keys() {
         let mut agent = OpenCodeAgent::new("opencode", HashMap::new());
         agent.worker_model = Some("openrouter/worker".into());
@@ -1931,5 +2014,20 @@ exit 1
             agent.base_env.get("HOME").map(String::as_str),
             Some("/fake/opencode-home")
         );
+
+        let mut roles = env.clone();
+        roles.insert("BELPHEGOR_WORKER_MODEL".into(), "w".into());
+        let agent = OpenCodeAgent::from_env(&roles);
+        assert_eq!(agent.worker_model.as_deref(), Some("w"));
+        assert_eq!(agent.researcher_model.as_deref(), Some("w"));
+        assert_eq!(agent.integrator_model.as_deref(), Some("w"));
+        assert_eq!(agent.reviewer_model.as_deref(), Some("w"));
+        roles.insert("BELPHEGOR_RESEARCHER_MODEL".into(), "r".into());
+        roles.insert("BELPHEGOR_INTEGRATOR_MODEL".into(), "i".into());
+        roles.insert("BELPHEGOR_REVIEWER_MODEL".into(), "v".into());
+        let agent = OpenCodeAgent::from_env(&roles);
+        assert_eq!(agent.researcher_model.as_deref(), Some("r"));
+        assert_eq!(agent.integrator_model.as_deref(), Some("i"));
+        assert_eq!(agent.reviewer_model.as_deref(), Some("v"));
     }
 }
