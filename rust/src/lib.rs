@@ -56,7 +56,6 @@ pub use transport::report_routes;
 pub use transport::routes;
 pub use transport::signed_routes;
 pub use transport::ui_backend;
-pub use transport::webhook;
 
 // Root compatibility aliases for modules grouped into repository.
 pub use repository::{board_ops, db, journal, report_store};

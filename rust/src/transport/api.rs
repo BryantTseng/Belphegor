@@ -480,33 +480,24 @@ impl IntoResponse for ApiError {
 pub fn router(state: AppState) -> Router {
     crate::status::init_start_time();
     Router::new()
-        .route("/health", crate::webhook::get_only(health))
-        .route(
-            "/api/status",
-            crate::webhook::get_only(crate::status::status_route),
-        )
-        .route("/api/tasks", crate::webhook::get_only(tasks))
-        .route("/api/logs", crate::webhook::get_only(logs))
+        .route("/health", any(health))
+        .route("/api/status", any(crate::status::status_route))
+        .route("/api/tasks", any(tasks))
+        .route("/api/logs", any(logs))
         .route("/api/settings", any(settings_payload))
-        .route(
-            "/api/settings/meta",
-            crate::webhook::get_only(settings_meta),
-        )
+        .route("/api/settings/meta", any(settings_meta))
         .route("/api/prompts", any(prompts_route))
         .route("/api/prompts/reset", any(prompts_reset_route))
         .route("/api/prompts/card", any(prompts_card_route))
         .route("/api/boards", any(boards_route))
         .route("/api/service", any(service_route))
         .route("/api/tasks/delete", any(delete_tasks_route))
-        .route("/api/tools", crate::webhook::get_only(access_tools))
-        .route("/api/models", crate::webhook::get_only(models))
-        .route(
-            "/api/prompts/preview",
-            crate::webhook::get_only(prompts_preview),
-        )
-        .route("/api/kanban/boards", crate::webhook::get_only(boards))
-        .route("/api/kanban/board", crate::webhook::get_only(board))
-        .route("/api/kanban/card", crate::webhook::get_only(card))
+        .route("/api/tools", any(access_tools))
+        .route("/api/models", any(models))
+        .route("/api/prompts/preview", any(prompts_preview))
+        .route("/api/kanban/boards", any(kanban_boards))
+        .route("/api/kanban/board", any(kanban_board))
+        .route("/api/kanban/card", any(kanban_card))
         .route("/api/kanban/cards", any(create_card))
         .route("/api/kanban/edit", any(edit_card))
         .route("/api/kanban/delete", any(delete_card))
@@ -518,25 +509,16 @@ pub fn router(state: AppState) -> Router {
         .route("/api/kanban/stop", any(stop))
         .route("/api/kanban/reset-session", any(reset_session))
         .route("/mcp", any(crate::mcp::mcp_route))
-        .route(
-            "/api/kanban/activity",
-            crate::webhook::get_only(activity_route),
-        )
-        .route(
-            "/api/kanban/transcript",
-            crate::webhook::get_only(transcript_route),
-        )
+        .route("/api/kanban/activity", any(activity_route))
+        .route("/api/kanban/transcript", any(transcript_route))
         .route(
             "/api/kanban/transcript/stream",
-            crate::webhook::get_only(transcript_stream_route),
+            any(transcript_stream_route),
         )
         .route("/api/kanban/links", any(links))
         .route("/api/kanban/pr-sync", any(pr_sync_route))
         .route("/api/kanban/attachments", any(attachments))
-        .route(
-            "/api/kanban/attachment",
-            crate::webhook::get_only(attachment_get),
-        )
+        .route("/api/kanban/attachment", any(attachment_get))
         .route("/access", any(crate::signed_routes::access_route))
         .route("/proceed", any(crate::signed_routes::proceed_route))
         .route("/setup", any(crate::signed_routes::setup_route))
@@ -553,7 +535,10 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn health(State(state): State<AppState>) -> JsonBody<Health> {
+async fn health(State(state): State<AppState>, method: Method) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     JsonBody(
         StatusCode::OK,
         Health {
@@ -563,6 +548,37 @@ async fn health(State(state): State<AppState>) -> JsonBody<Health> {
             version: state.version.to_string(),
         },
     )
+    .into_response()
+}
+
+async fn kanban_boards(State(state): State<AppState>, method: Method) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match boards(State(state)).await {
+        Ok(body) => body.into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+async fn kanban_board(State(state): State<AppState>, method: Method, query: RawQuery) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match board(State(state), query).await {
+        Ok(body) => body.into_response(),
+        Err(err) => err.into_response(),
+    }
+}
+
+async fn kanban_card(State(state): State<AppState>, method: Method, query: RawQuery) -> Response {
+    if method != Method::GET {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match card(State(state), query).await {
+        Ok(body) => body.into_response(),
+        Err(err) => err.into_response(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -962,10 +978,8 @@ async fn activity_route(
 /// port walks every request and accepts the parameter without reading it.
 async fn tasks(State(state): State<AppState>, method: Method) -> Response {
     if method != Method::GET {
-        // Python's route table only lists GET, so `do_HEAD` and friends answer
-        // the bare 404 (`server.py:455-466`); Python's POST instead falls
-        // through to the webhook catch-all, which is not ported, so this port
-        // answers the same bare 404 there.
+        // Python's route table only lists GET, so every other method answers
+        // the bare 404 (`server.py:455-466`).
         return StatusCode::NOT_FOUND.into_response();
     }
     let root = state.config.tasks_root.clone();
@@ -983,8 +997,7 @@ async fn logs(
     RawQuery(query): RawQuery,
 ) -> Response {
     if method != Method::GET {
-        // Same as `/api/tasks`: bare 404 for every non-GET, while Python's POST
-        // falls through to the unported webhook (`server.py:455-466`).
+        // Same as `/api/tasks`: bare 404 for every non-GET (`server.py:455-466`).
         return StatusCode::NOT_FOUND.into_response();
     }
     let raw = query.as_deref().unwrap_or("");
@@ -2060,10 +2073,8 @@ const ACTIVE_CONTENT_TYPES: [&str; 3] = ["text/html", "application/xhtml+xml", "
 /// legacy `inline=1` is accepted and ignored, and `download=1` forces the
 /// attachment download.
 ///
-/// Python's route table lists only GET, so `do_HEAD` and friends answer the
-/// bare 404 (`server.py:453-466`). Python's POST instead falls through to the
-/// webhook catch-all, which is not ported, so this port answers the same bare
-/// 404 there (the same convention as every other route here).
+/// Python's route table lists only GET, so every other method answers the bare
+/// 404 (`server.py:453-466`, the same convention as every other route here).
 async fn attachment_get(
     State(state): State<AppState>,
     method: Method,

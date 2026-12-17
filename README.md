@@ -231,8 +231,8 @@ belphegor/
 ## Rust daemon (`belphegord`)
 
 `rust/` builds the single serving binary `belphegord` (axum + tokio + bundled SQLite). It implements
-the board, runner/providers, journal/activity/reports, signed links, audits, bootstrap, console and
-webhook routes; Python and `uv` are not required.
+the board, runner/providers, journal/activity/reports, signed links, audits, bootstrap and console
+routes; Python and `uv` are not required.
 `install.sh` builds it with `cargo build --release --locked` and installs it to
 `~/.local/bin/belphegord`; the systemd unit runs that binary.
 
