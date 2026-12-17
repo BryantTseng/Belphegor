@@ -97,7 +97,7 @@ pub fn subagent_tool_hint(agent_name: &str) -> String {
     match agent_name.trim().to_lowercase().as_str() {
         "claude" => "the `Agent` tool (issue independent `Agent` calls together to run children in parallel; use `researcher` for read-only exploration, `worker` for scoped implementation, `integrator` for combining changes and committing, and `reviewer` for review)".to_string(),
         "opencode" => "the `subagent` tool (issue multiple `subagent` calls in one message to run children in parallel; use `researcher` for read-only exploration, `worker` for scoped implementation, `integrator` for combining changes and committing, and `reviewer` for review; `subagent` calls return immediately while children run in the background — keep the turn alive with one blocking shell `sleep` call per wait round (e.g. `sleep 15`), not repeated `date`/status polling, and resume as soon as `<background-result>` arrives)".to_string(),
-        "agy" => "the `invoke_subagent` tool (issue independent `invoke_subagent` calls together to run children in parallel; use `define_subagent` to define a read-only `reviewer` subagent if needed, and `research` / `self` for exploration and implementation; give each child a role title containing Researcher, Worker, Integrator, or Reviewer)".to_string(),
+        "agy" => "the `invoke_subagent` tool (issue independent `invoke_subagent` calls together to run children in parallel; use `research` for read-only research, `self` with a Worker role for scoped implementation, `self` with an Integrator role for combining changes and committing, and a read-only `reviewer` defined via `define_subagent` for review; give every child a Role title containing Researcher, Worker, Integrator, or Reviewer so its configured role model applies)".to_string(),
         _ => "your provider's subagent/task tool".to_string(),
     }
 }
@@ -685,7 +685,7 @@ mod tests {
         );
         assert_eq!(
             subagent_tool_hint("agy"),
-            "the `invoke_subagent` tool (issue independent `invoke_subagent` calls together to run children in parallel; use `define_subagent` to define a read-only `reviewer` subagent if needed, and `research` / `self` for exploration and implementation; give each child a role title containing Researcher, Worker, Integrator, or Reviewer)"
+            "the `invoke_subagent` tool (issue independent `invoke_subagent` calls together to run children in parallel; use `research` for read-only research, `self` with a Worker role for scoped implementation, `self` with an Integrator role for combining changes and committing, and a read-only `reviewer` defined via `define_subagent` for review; give every child a Role title containing Researcher, Worker, Integrator, or Reviewer so its configured role model applies)"
         );
         assert_eq!(
             subagent_tool_hint("unknown"),
