@@ -636,7 +636,7 @@ pub fn recover_interrupted(rt: &Runtime, close_orphans: bool) {
             notifications::notify(
                 &rt.env,
                 &task,
-                &format!("⚠️ {} run was interrupted", rt.config.agent),
+                &format!("⚠️ {} run was interrupted", rt.live_agent()),
                 "The bridge restarted mid-run. Comment on the task to continue.",
             );
             tracing::info!(task = task.id, "marked interrupted run");
@@ -747,7 +747,7 @@ pub fn needs_work(rt: &Runtime, task: &Task) -> bool {
             return false;
         }
     }
-    let session_id = task_model::session_of(&labels, &rt.config.agent);
+    let session_id = task_model::session_of(&labels, &rt.live_agent());
     if session_id.is_none() {
         if task.done {
             return false;

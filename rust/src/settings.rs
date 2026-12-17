@@ -6,8 +6,8 @@
 //! decoding at `settings_schema.py:324-470`, and `config.py:189-215`
 //! (`flatten_config` / `read_config_values`).
 //!
-//! The snapshot is built once at startup and only read afterwards: there is no
-//! reload and no write path here.
+//! The snapshot merges the TOML/env defaults with validated live SQLite
+//! overrides; `POST /api/settings` refreshes it after a successful write.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -116,25 +116,49 @@ pub struct Settings {
 impl Settings {
     /// Rebuild the snapshot after a successful settings write: mirrors Python's
     /// `runtime.ENV.update(updated)` + fresh `read_editable_settings` reads.
-    /// Callers must also merge `updated` into their env map (see
-    /// `merge_updates_into_env`) before calling this.
+    /// Callers must also merge non-live `updated` values into their env map
+    /// (see `merge_updates_into_env`) before calling this.
     pub fn refresh(&mut self, env: &HashMap<String, String>) {
         *self = Settings::load(env);
     }
 
-    /// Resolve the paths, read `config.toml` once, and build both payloads.
+    /// [`Settings::refresh`] reading live overrides from the daemon's resolved
+    /// board SQLite path.
+    pub fn refresh_with_db(&mut self, env: &HashMap<String, String>, db_path: &Path) {
+        *self = Settings::load_with_db(env, db_path);
+    }
+
+    /// Resolve the board DB path from env/TOML and build both payloads.
     pub fn load(env: &HashMap<String, String>) -> Settings {
+        let config_file = config_path(env);
+        let toml = read_config_values(&config_file);
+        let db_path = board_db_path(env, &toml);
+        Settings::load_with_db_at(env, &db_path, &toml)
+    }
+
+    /// Build both payloads with the board SQLite path supplied explicitly.
+    pub fn load_with_db(env: &HashMap<String, String>, db_path: &Path) -> Settings {
+        let config_file = config_path(env);
+        let toml = read_config_values(&config_file);
+        Settings::load_with_db_at(env, db_path, &toml)
+    }
+
+    fn load_with_db_at(
+        env: &HashMap<String, String>,
+        db_path: &Path,
+        toml: &HashMap<String, String>,
+    ) -> Settings {
         let config_file = config_path(env);
         let env_file = env_path(env);
         // A missing, unreadable or undecodable file yields no overrides at all
         // (`ui_backend/settings.py:27-32`).
-        let toml = read_config_values(&config_file);
+        let overrides = crate::runtime_settings::load_overrides(db_path);
 
         let mut values = serde_json::Map::new();
         for setting in SETTINGS.iter().filter(|setting| !setting.secret) {
             values.insert(
                 setting.key.to_string(),
-                Value::String(resolve(setting, env, &toml)),
+                Value::String(resolve_effective(setting, env, toml, &overrides)),
             );
         }
         let config_text = config_file.display().to_string();
@@ -160,13 +184,13 @@ impl Settings {
         {
             editable.insert(
                 setting.key.to_string(),
-                Value::String(resolve(setting, env, &toml)),
+                Value::String(resolve_effective(setting, env, toml, &overrides)),
             );
         }
 
         let mut secrets = serde_json::Map::new();
         for setting in SETTINGS.iter().filter(|setting| setting.secret) {
-            let raw = resolve(setting, env, &toml);
+            let raw = resolve(setting, env, toml);
             secrets.insert(
                 setting.key.to_string(),
                 Value::Bool(!crate::db::py_strip(&raw).is_empty()),
@@ -175,7 +199,12 @@ impl Settings {
 
         let mut restart_keys: Vec<String> = SETTINGS
             .iter()
-            .filter(|setting| setting.restart && !setting.secret && !setting.read_only)
+            .filter(|setting| {
+                setting.restart
+                    && !setting.secret
+                    && !setting.read_only
+                    && !crate::runtime_settings::is_live_key(setting.key)
+            })
             .map(|setting| setting.key.to_string())
             .collect();
         restart_keys.sort();
@@ -201,12 +230,17 @@ pub(crate) fn setting_by_toml(section: &str, key: &str) -> Option<&'static Setti
         .find(|setting| setting.section == Some(section) && setting.toml_key == Some(key))
 }
 
-/// `runtime.ENV.update(updated)`: the POST body values are all strings.
+/// `runtime.ENV.update(updated)`: merge non-live POST values into the base env.
+/// Live keys belong in SQLite overrides so deleting one falls back to the
+/// TOML/env default instead of leaving a stale merged value behind.
 pub fn merge_updates_into_env(
     env: &mut HashMap<String, String>,
     updated: &serde_json::Map<String, Value>,
 ) {
     for (key, value) in updated {
+        if crate::runtime_settings::is_live_key(key) {
+            continue;
+        }
         if let Some(text) = value.as_str() {
             env.insert(key.clone(), text.to_string());
         }
@@ -224,6 +258,38 @@ fn resolve(
         Some(value) => value.clone(),
         None => from_env.to_string(),
     }
+}
+
+fn resolve_effective(
+    setting: &Setting,
+    env: &HashMap<String, String>,
+    toml: &HashMap<String, String>,
+    overrides: &HashMap<String, String>,
+) -> String {
+    if crate::runtime_settings::is_live_key(setting.key)
+        && let Some(value) = overrides.get(setting.key)
+    {
+        return value.clone();
+    }
+    resolve(setting, env, toml)
+}
+
+/// Resolved board SQLite path from env/TOML values, matching `Config::resolve`.
+pub(crate) fn board_db_path(
+    env: &HashMap<String, String>,
+    toml: &HashMap<String, String>,
+) -> std::path::PathBuf {
+    let raw = toml
+        .get("BELPHEGOR_BOARD_DB")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            env.get("BELPHEGOR_BOARD_DB")
+                .map(|value| crate::db::py_strip(value).to_string())
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or_else(|| "~/.local/share/belphegor/board/board.sqlite3".to_string());
+    expand_home(&raw, env)
 }
 
 /// `config.config_path` (`config.py:76-86`): `BELPHEGOR_CONFIG_FILE` else

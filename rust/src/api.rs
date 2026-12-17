@@ -559,7 +559,7 @@ async fn health(State(state): State<AppState>) -> JsonBody<Health> {
         Health {
             ok: true,
             board: "builtin",
-            agent: state.config.agent.clone(),
+            agent: state.runner.runtime().live_agent(),
             version: state.version.to_string(),
         },
     )
@@ -796,7 +796,7 @@ async fn card_session(state: &AppState, card_id: &str) -> Result<Option<String>,
 async fn transcript_page(state: &AppState, query: &TranscriptQuery) -> Result<Value, ApiError> {
     let session_id = card_session(state, &query.card_id).await?;
     let active = state.runner.active_kind(&query.card_id).is_some();
-    let config = state.config.clone();
+    let config = state.runner.runtime().live_snapshot().config(&state.config);
     let store = Arc::clone(state.runner.live());
     let card_id = query.card_id.clone();
     let node_id = query.node_id.clone();
@@ -930,8 +930,9 @@ async fn activity_route(
         Err(err) => return err.into_response(),
     };
     let active = state.runner.active_kind(&card_id).is_some();
-    let config = state.config.clone();
-    let env = state.env.lock().map(|env| env.clone()).unwrap_or_default();
+    let snapshot = state.runner.runtime().live_snapshot();
+    let config = snapshot.config(&state.config);
+    let env = snapshot.env.clone();
     let store = Arc::clone(state.runner.live());
     let run_card_id = card_id.clone();
     let built = tokio::task::spawn_blocking(move || {
@@ -1070,9 +1071,10 @@ async fn settings_payload(State(state): State<AppState>, request: Request) -> Re
             env.clone(),
         )
     };
-    let response = match settings_write::update_settings(
+    let response = match settings_write::update_settings_with_db(
         &config_path,
         &env_path,
+        &state.config.db_path,
         &env_snapshot,
         raw_settings,
         restart,
@@ -1090,8 +1092,9 @@ async fn settings_payload(State(state): State<AppState>, request: Request) -> Re
             .settings
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        snapshot.refresh(&env);
+        snapshot.refresh_with_db(&env, &state.config.db_path);
     }
+    state.runner.runtime().refresh_live_settings();
     JsonBody(StatusCode::OK, response).into_response()
 }
 
@@ -1111,14 +1114,9 @@ async fn models(State(state): State<AppState>, method: Method) -> Response {
     if method != Method::GET {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let env = {
-        let guard = state
-            .env
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.clone()
-    };
-    let response = catalog::models_response(&state.catalog, &state.config, &env).await;
+    let snapshot = state.runner.runtime().live_snapshot();
+    let config = snapshot.config(&state.config);
+    let response = catalog::models_response(&state.catalog, &config, &snapshot.env).await;
     JsonBody(StatusCode::OK, response).into_response()
 }
 
@@ -1137,7 +1135,8 @@ async fn prompts_preview(
     let card_id = query_value(raw, "card_id")
         .map(|raw| db::py_strip(&raw).to_string())
         .filter(|id| !id.is_empty());
-    match prompt_build::preview_prompts(&state.config, card_id.as_deref()) {
+    let live_config = state.runner.runtime().live_snapshot().config(&state.config);
+    match prompt_build::preview_prompts(&live_config, card_id.as_deref()) {
         Ok(response) => JsonBody(StatusCode::OK, response).into_response(),
         Err(message) => ApiError::bad_request(message).into_response(),
     }

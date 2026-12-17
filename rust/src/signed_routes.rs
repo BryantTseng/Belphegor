@@ -794,13 +794,14 @@ fn handle_access_click(
         .join(", ");
     if method == Method::GET {
         let verb = if action == "approve" { "Grant" } else { "Deny" };
+        let agent = state.runner.runtime().live_agent();
         return Ok((
             200,
             access_page(
                 &format!("{verb} access for task #{task_id}?"),
                 &format!(
                     "<p>{verb} {what} to {} for this task.</p>",
-                    html_escape(&state.config.agent)
+                    html_escape(&agent)
                 ),
                 Some(&format!("{verb} access")),
                 None,
@@ -922,13 +923,14 @@ fn handle_proceed_click(
         ));
     }
     if method == Method::GET {
+        let agent = state.runner.runtime().live_agent();
         return Ok((
             200,
             access_page(
                 &format!("Implement task #{task_id}?"),
                 &format!(
                     "<p>{} will exit plan-only mode and implement the spec.</p>",
-                    html_escape(&state.config.agent)
+                    html_escape(&agent)
                 ),
                 Some("Do it"),
                 None,
@@ -1040,10 +1042,12 @@ fn handle_setup_click(
 
     let url = task_url(state, &task_id);
     let back = back_link(&url, "Back to the card");
-    let board = &state.runner.runtime().board;
+    let runtime = state.runner.runtime();
+    let agent = runtime.live_agent();
+    let board = &runtime.board;
     let task = board.load_task(&task_id)?;
     let labels: Vec<String> = task.labels.iter().map(|l| l.title.clone()).collect();
-    if crate::task_model::session_of(&labels, &state.config.agent).is_some() {
+    if crate::task_model::session_of(&labels, &agent).is_some() {
         return Ok((
             409,
             access_page(
@@ -1057,7 +1061,7 @@ fn handle_setup_click(
 
     if method == Method::GET {
         let target = board_target_summary(&state.config, &task)?;
-        let agent = py_capitalize(&state.config.agent);
+        let agent = py_capitalize(&agent);
         let body = format!(
             "<p><strong>{}</strong></p>\
 <p>Workspace target: {}</p>\
@@ -1107,7 +1111,7 @@ There is no direct/just-do-it opt-out; comment to approve the plan and unlock im
         );
     }
     state.runner.enqueue(&task_id);
-    let agent = py_capitalize(&state.config.agent);
+    let agent = py_capitalize(&agent);
     Ok((
         200,
         access_page(

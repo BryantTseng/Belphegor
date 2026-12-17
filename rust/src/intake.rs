@@ -59,13 +59,13 @@ fn label_titles(task: &Task) -> Vec<String> {
         .collect()
 }
 
-/// `task_model.needs_intake` for a board task.
-pub fn needs_intake(rt: &Runtime, task: &Task) -> bool {
+/// `task_model.needs_intake` for a board task using an explicit provider.
+pub(crate) fn needs_intake_for_agent(rt: &Runtime, task: &Task, agent: &str) -> bool {
     if !require_intake(&rt.config, &rt.env) || task.done {
         return false;
     }
     let labels = label_titles(task);
-    if task_model::session_of(&labels, &rt.config.agent).is_some() {
+    if task_model::session_of(&labels, agent).is_some() {
         return false;
     }
     let row = task_row(task);
@@ -85,6 +85,11 @@ pub fn needs_intake(rt: &Runtime, task: &Task) -> bool {
     false
 }
 
+/// `task_model.needs_intake` for a board task.
+pub fn needs_intake(rt: &Runtime, task: &Task) -> bool {
+    needs_intake_for_agent(rt, task, &rt.live_agent())
+}
+
 /// `task_model.has_intake_comment`: newest bot comment carrying the sentinel.
 pub fn has_intake_comment(comments: &[Comment]) -> Option<&Comment> {
     comments
@@ -93,9 +98,18 @@ pub fn has_intake_comment(comments: &[Comment]) -> Option<&Comment> {
         .find(|comment| comment.is_bot && comment.body_text.contains(INTAKE_HEAD))
 }
 
+pub(crate) fn should_post_intake_prompt_for_agent(
+    rt: &Runtime,
+    task: &Task,
+    comments: &[Comment],
+    agent: &str,
+) -> bool {
+    needs_intake_for_agent(rt, task, agent) && has_intake_comment(comments).is_none()
+}
+
 /// True when the card still needs its intake prompt posted.
 pub fn should_post_intake_prompt(rt: &Runtime, task: &Task, comments: &[Comment]) -> bool {
-    needs_intake(rt, task) && has_intake_comment(comments).is_none()
+    should_post_intake_prompt_for_agent(rt, task, comments, &rt.live_agent())
 }
 
 fn approval_base(rt: &Runtime) -> String {
@@ -130,6 +144,10 @@ pub fn setup_link(rt: &Runtime, task_id: &str) -> String {
 
 /// `intake.intake_comment_text`: the visible prompt with `### INTAKE_HEAD`.
 pub fn intake_comment_text(rt: &Runtime, task: &Task) -> String {
+    intake_comment_text_for_agent(rt, task, &rt.live_agent())
+}
+
+pub(crate) fn intake_comment_text_for_agent(rt: &Runtime, task: &Task, agent: &str) -> String {
     let board_name = task.board_name.trim().to_string();
     let mut target_hint = String::new();
     if !board_name.is_empty() {
@@ -155,12 +173,11 @@ pub fn intake_comment_text(rt: &Runtime, task: &Task) -> String {
         }
     }
     let link = setup_link(rt, &task.id);
-    let agent = rt.config.agent.clone();
     let body = prompts::render_unit(
         &rt.config.prompts_file,
         "intake.body",
         &[
-            ("agent", &agent),
+            ("agent", agent),
             ("setup_link", &link),
             ("target_hint", &target_hint),
         ],

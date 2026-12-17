@@ -28,7 +28,7 @@ use crate::prompt_build;
 use crate::providers::{agy, claude, opencode};
 use crate::questions;
 use crate::routing::{self, StatusQuality as RoutingQuality};
-use crate::runtime::{Runtime, SteerItem};
+use crate::runtime::{LiveSnapshot, Runtime, SteerItem};
 use crate::task_model;
 use crate::workspace_ops;
 
@@ -395,7 +395,7 @@ impl Runner {
         }
         self.rt.take_steer(cid, None);
         self.rt.clear_cancel(cid);
-        let provider = self.rt.config.agent.clone();
+        let provider = self.rt.live_agent();
         crate::session_rotation::record_handoff(
             &self.rt.config.state_root,
             cid,
@@ -668,7 +668,13 @@ fn live_branch(cwd: &Path, repo_ctx: &crate::preview_support::RepoCtx) -> String
 
 /// Record a handoff and clear the card session once context exceeds budget.
 /// Runs only after a turn returns with a session id; never mid-turn.
-fn maybe_rotate_session(rt: &Runtime, task_id: &str, sid: &str, journal_run_id: Option<&str>) {
+fn maybe_rotate_session(
+    rt: &Runtime,
+    task_id: &str,
+    sid: &str,
+    journal_run_id: Option<&str>,
+    snapshot: &LiveSnapshot,
+) {
     if sid.is_empty() {
         return;
     }
@@ -677,12 +683,12 @@ fn maybe_rotate_session(rt: &Runtime, task_id: &str, sid: &str, journal_run_id: 
         return;
     }
     let log_dir = rt.config.logs_dir();
-    let context = if rt.config.agent.trim().eq_ignore_ascii_case("claude") {
-        claude::from_env(&rt.env).last_context_tokens(sid, Some(&log_dir), Some(task_id))
-    } else if rt.config.agent.trim().eq_ignore_ascii_case("agy") {
-        agy::from_env(&rt.env).last_context_tokens(sid, Some(&log_dir))
+    let context = if snapshot.agent.trim().eq_ignore_ascii_case("claude") {
+        claude::from_env(&snapshot.env).last_context_tokens(sid, Some(&log_dir), Some(task_id))
+    } else if snapshot.agent.trim().eq_ignore_ascii_case("agy") {
+        agy::from_env(&snapshot.env).last_context_tokens(sid, Some(&log_dir))
     } else {
-        opencode::from_env(&rt.env).last_context_tokens(sid, Some(&log_dir))
+        opencode::from_env(&snapshot.env).last_context_tokens(sid, Some(&log_dir))
     };
     let Some(ctx) = context else {
         return;
@@ -690,7 +696,7 @@ fn maybe_rotate_session(rt: &Runtime, task_id: &str, sid: &str, journal_run_id: 
     if ctx < threshold {
         return;
     }
-    let provider = rt.config.agent.clone();
+    let provider = snapshot.agent.clone();
     crate::session_rotation::record_handoff(
         &rt.config.state_root,
         task_id,
@@ -720,6 +726,8 @@ fn maybe_rotate_session(rt: &Runtime, task_id: &str, sid: &str, journal_run_id: 
 }
 
 fn handle_rt(rt: &Runtime, task_id: &str) {
+    let snapshot = rt.live_snapshot();
+    let run_config = snapshot.config(&rt.config);
     let mut task = match rt.board.load_task(task_id) {
         Ok(task) => task,
         Err(err) => {
@@ -736,7 +744,7 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
     }
 
     let mut labels = label_titles(&task);
-    let session_id = task_model::session_of(&labels, &rt.config.agent).map(str::to_string);
+    let session_id = task_model::session_of(&labels, &snapshot.agent).map(str::to_string);
     let comments = match rt.board.get_comments(task_id) {
         Ok(comments) => comments,
         Err(err) => {
@@ -834,11 +842,12 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
     }
 
     if new_session {
-        if intake::needs_intake(rt, &task) {
-            if intake::should_post_intake_prompt(rt, &task, &comments) {
-                let _ = rt
-                    .board
-                    .post_comment(task_id, &intake::intake_comment_text(rt, &task));
+        if intake::needs_intake_for_agent(rt, &task, &snapshot.agent) {
+            if intake::should_post_intake_prompt_for_agent(rt, &task, &comments, &snapshot.agent) {
+                let _ = rt.board.post_comment(
+                    task_id,
+                    &intake::intake_comment_text_for_agent(rt, &task, &snapshot.agent),
+                );
                 let _ = rt.board.move_to(&task, "need action");
                 notifications::notify(
                     &rt.env,
@@ -887,7 +896,7 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
     };
     let (mut prompt, resume) = if new_session {
         match prompt_build::build_task_prompt(
-            &rt.config,
+            &run_config,
             &row,
             &pending,
             false,
@@ -903,7 +912,7 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
         }
     } else if !pending.is_empty() || !steer_texts.is_empty() {
         match prompt_build::build_task_prompt(
-            &rt.config,
+            &run_config,
             &row,
             &pending,
             true,
@@ -1003,6 +1012,7 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
     let params = TurnParams {
         task,
         task_id: task_id.to_string(),
+        snapshot,
         session_id,
         new_session,
         prompt,
@@ -1028,6 +1038,7 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
 struct TurnParams {
     task: Task,
     task_id: String,
+    snapshot: LiveSnapshot,
     session_id: Option<String>,
     new_session: bool,
     prompt: String,
@@ -1130,7 +1141,7 @@ fn journal_start(rt: &Runtime, state: &mut TurnState, params: &TurnParams, sid: 
     }
     let spec = RunStart {
         task_id: &params.task_id,
-        agent: &rt.config.agent,
+        agent: &params.snapshot.agent,
         session_id: Some(sid.unwrap_or(&params.task_id)),
         model: None,
         cwd: state.cwd.as_ref().and_then(|p| p.to_str()),
@@ -1198,7 +1209,7 @@ fn handle_cancel(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> bo
         notifications::notify(
             &rt.env,
             &params.task,
-            &format!("⏹ {} run stopped by user", rt.config.agent),
+            &format!("⏹ {} run stopped by user", params.snapshot.agent),
             &state.reply,
         );
     }
@@ -1782,7 +1793,13 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
             .as_deref()
             .or(state.attached_session_id.as_deref());
         if let Some(sid) = sid {
-            maybe_rotate_session(rt, &params.task_id, sid, state.journal_run_id.as_deref());
+            maybe_rotate_session(
+                rt,
+                &params.task_id,
+                sid,
+                state.journal_run_id.as_deref(),
+                &params.snapshot,
+            );
         }
     }
 
@@ -1990,7 +2007,7 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
     if let Some(title) = state.effective_title.clone() {
         effective_task.title = title;
     }
-    let agent = &rt.config.agent;
+    let agent = &params.snapshot.agent;
     if decision.column == routing::COLUMN_PENDING {
         notifications::notify(
             &rt.env,
@@ -2109,7 +2126,10 @@ fn save_report_for(
     payload.insert("report_format".into(), serde_json::json!(2));
     payload.insert("mode".into(), serde_json::json!("plan-first"));
     payload.insert("phase".into(), serde_json::json!(phase));
-    payload.insert("agent_name".into(), serde_json::json!(rt.config.agent));
+    payload.insert(
+        "agent_name".into(),
+        serde_json::json!(params.snapshot.agent),
+    );
     payload.insert(
         "model".into(),
         serde_json::json!(
@@ -2280,7 +2300,8 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
     }
 
     let row = task_row(&params.task);
-    let prepared = workspace_ops::prepare_workspace(&rt.config, &row, params.plan_only);
+    let run_config = params.snapshot.config(&rt.config);
+    let prepared = workspace_ops::prepare_workspace(&run_config, &row, params.plan_only);
     if let Ok(exists) = std::fs::metadata(&prepared.cwd) {
         let _ = exists;
     } else {
@@ -2372,7 +2393,7 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
         warning: prepared.warning.clone(),
     };
     let system_instructions = prompt_build::system_prompt(
-        &rt.config,
+        &run_config,
         &row,
         &params.granted,
         &workspace,
@@ -2466,7 +2487,7 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
                     sid,
                     task_model::SESSION_PREFIX,
                     SESSION_COLOR,
-                    &rt.config.agent,
+                    &params.snapshot.agent,
                 );
                 state.attached_session_id = Some(sid.to_string());
                 journal_start(rt, state, params, Some(sid));
@@ -2830,7 +2851,7 @@ fn call_provider(
     let journal_slot = Arc::new(Mutex::new(state.journal_run_id.clone()));
     let board = rt.board.clone();
     let journal = rt.journal.clone();
-    let agent_name = rt.config.agent.clone();
+    let agent_name = params.snapshot.agent.clone();
     let task_id_cb = params.task_id.clone();
     let placeholder_id = params.placeholder_id.clone();
     let run_label = params.run_label.clone();
@@ -2937,20 +2958,20 @@ fn call_provider(
         env_extra: Some(env_extra),
         log_dir: &rt.config.logs_dir(),
         timeout: Duration::from_secs(rt.config.run_timeout.max(0) as u64),
-        model_override: orchestrator_model_override(&rt.env),
+        model_override: orchestrator_model_override(&params.snapshot.env),
         phase: Some(phase),
         procs: Some(Arc::clone(&rt.procs)),
         live_store: Some(Arc::clone(&rt.live)),
         hooks,
     };
     let outcome = if agent_name.trim().eq_ignore_ascii_case("claude") {
-        let agent = claude::from_env(&rt.env);
+        let agent = claude::from_env(&params.snapshot.env);
         agent.run_task(request)
     } else if agent_name.trim().eq_ignore_ascii_case("agy") {
-        let agent = agy::from_env(&rt.env);
+        let agent = agy::from_env(&params.snapshot.env);
         agent.run_task(request)
     } else {
-        let agent = opencode::from_env(&rt.env);
+        let agent = opencode::from_env(&params.snapshot.env);
         agent.run_task(request)
     };
 

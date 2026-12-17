@@ -9,10 +9,11 @@
 //! - The route parses the request JSON itself, checks `settings` is an object
 //!   (else error `Expected JSON object with 'settings'`), and turns the JSON
 //!   `restart` value's truthiness into the `restart` flag.
-//! - Call [`update_settings`] with the resolved config/env paths and the env map.
-//!   On success serialize [`SettingsUpdateResponse`] verbatim (field order
-//!   `ok`, `updated`, `restarting`, `restart_required`, `restart_keys`), merge
-//!   `updated` into the in-memory env map with
+//! - Call [`update_settings`] (or [`update_settings_with_db`]) with the resolved
+//!   config/env paths, board SQLite path and env map. On success serialize
+//!   [`SettingsUpdateResponse`] verbatim (field order `ok`, `updated`,
+//!   `restarting`, `restart_required`, `restart_keys`), merge non-live
+//!   `updated` values into the in-memory env map with
 //!   [`crate::settings::merge_updates_into_env`], and refresh the snapshot with
 //!   [`crate::settings::Settings::refresh`] (or `Settings::load(&env)`) so
 //!   subsequent `GET /api/settings` answers see the new values.
@@ -55,9 +56,25 @@ pub struct SettingsUpdateResponse {
 /// `config_path` and `env_path` are the already-resolved paths (or `~`-paths;
 /// they are expanded with `env`); `env` is the process/config env snapshot the
 /// GET route uses. Validation happens before any read/write, in JSON order.
+/// Live keys go to the board SQLite overrides; non-live keys go to config.toml.
 pub fn update_settings(
     config_path: &Path,
     env_path: &Path,
+    env: &HashMap<String, String>,
+    raw_settings: &serde_json::Map<String, Value>,
+    restart: bool,
+) -> Result<SettingsUpdateResponse, String> {
+    let config_file = expand_path(config_path, env);
+    let toml = settings::read_config_values(&config_file);
+    let db_path = settings::board_db_path(env, &toml);
+    update_settings_with_db(config_path, env_path, &db_path, env, raw_settings, restart)
+}
+
+/// [`update_settings`] with the resolved board SQLite path supplied explicitly.
+pub fn update_settings_with_db(
+    config_path: &Path,
+    env_path: &Path,
+    db_path: &Path,
     env: &HashMap<String, String>,
     raw_settings: &serde_json::Map<String, Value>,
     restart: bool,
@@ -69,10 +86,16 @@ pub fn update_settings(
     // over the env snapshot. While config.toml is absent Python's runtime ENV
     // also carries the legacy env-file fallback (`config.load_config_env`), so
     // mimic that when computing old values for the changed/restart diff.
-    let old_settings = if config_file.is_file() {
+    let config_exists = config_file.is_file();
+    let legacy: HashMap<String, String> = if config_exists {
+        HashMap::new()
+    } else {
+        load_env_file(&env_file).into_iter().collect()
+    };
+    let config_values = settings::read_config_values(&config_file);
+    let old_settings = if config_exists {
         read_editable_settings(&config_file, env)
     } else {
-        let legacy: HashMap<String, String> = load_env_file(&env_file).into_iter().collect();
         read_editable_settings_with_legacy(&config_file, env, &legacy)
     };
 
@@ -105,6 +128,8 @@ pub fn update_settings(
     // `config.py:585-589` (`_validate_update` + `encode_setting_value`): the
     // second pass encodes the already-normalized strings to TOML natives.
     let mut parsed: Vec<(&'static Setting, Native)> = Vec::with_capacity(updates.len());
+    let mut live_updates: Vec<(String, String)> = Vec::new();
+    let mut has_live = false;
     for (key, text) in &updates {
         let setting = settings::setting_by_key(key)
             .ok_or_else(|| format!("unknown setting {}", settings::py_quote(key)))?;
@@ -126,17 +151,43 @@ pub fn update_settings(
                 settings::py_quote(key)
             ));
         }
-        parsed.push((setting, encode_setting_value(setting, text)?));
+        if crate::runtime_settings::is_live_key(key) {
+            has_live = true;
+            live_updates.push((key.clone(), normalize_live_value(setting, text)));
+        } else {
+            parsed.push((setting, encode_setting_value(setting, text)?));
+        }
     }
 
-    apply_config_update(&config_file, &env_file, &parsed)?;
+    // A live-only save leaves config.toml untouched; mixed saves still update
+    // config.toml for their non-live keys and never write live keys into it.
+    if !(has_live && parsed.is_empty()) {
+        apply_config_update(&config_file, &env_file, &parsed)?;
+    }
+    if !live_updates.is_empty() {
+        let mut defaults = HashMap::new();
+        for (key, _) in &live_updates {
+            if let Some(setting) = settings::setting_by_key(key) {
+                defaults.insert(
+                    key.clone(),
+                    normalize_live_value(
+                        setting,
+                        &live_default_value(setting, env, &config_values, &legacy),
+                    ),
+                );
+            }
+        }
+        crate::runtime_settings::apply_overrides(db_path, &live_updates, &defaults)?;
+    }
 
     // `server.py:829-835`: changed keys compare the pre-write editable view to
-    // the validated `updated` map; restart keys are sorted schema keys.
+    // the validated `updated` map; restart keys are sorted schema keys. Live
+    // keys apply without a restart and are excluded.
     let mut restart_keys: Vec<String> = updates
         .iter()
         .filter(|(key, value)| {
-            old_settings.get(key).map_or("", String::as_str) != value.as_str()
+            !crate::runtime_settings::is_live_key(key)
+                && old_settings.get(key).map_or("", String::as_str) != value.as_str()
                 && settings::setting_by_key(key)
                     .is_some_and(|setting| setting.restart && !setting.secret && !setting.read_only)
         })
@@ -153,6 +204,44 @@ pub fn update_settings(
         restart_required,
         restart_keys,
     })
+}
+
+/// Live override comparison base: TOML value, then env, then legacy env file
+/// (when config.toml is absent), then the schema default.
+fn live_default_value(
+    setting: &Setting,
+    env: &HashMap<String, String>,
+    toml: &HashMap<String, String>,
+    legacy: &HashMap<String, String>,
+) -> String {
+    let nonempty = |value: &str| {
+        let stripped = crate::db::py_strip(value);
+        (!stripped.is_empty()).then(|| stripped.to_string())
+    };
+    if let Some(value) = toml.get(setting.key).and_then(|value| nonempty(value)) {
+        return value;
+    }
+    if let Some(value) = env.get(setting.key).and_then(|value| nonempty(value)) {
+        return value;
+    }
+    if let Some(value) = legacy.get(setting.key).and_then(|value| nonempty(value)) {
+        return value;
+    }
+    setting.default.to_string()
+}
+
+/// Canonical comparison/storage form for a live value: same validation as the
+/// write path, with comma lists normalized (trimmed, deduplicated, joined by
+/// `,`) so TOML defaults and UI-submitted lists compare equal.
+fn normalize_live_value(setting: &Setting, value: &str) -> String {
+    let stripped = crate::db::py_strip(value);
+    let normalized =
+        validate_setting_value(setting, stripped).unwrap_or_else(|_| stripped.to_string());
+    if matches!(setting.kind, Kind::Models) {
+        crate::providers::common::parse_model_list(Some(&normalized)).join(",")
+    } else {
+        normalized
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -217,7 +306,7 @@ fn python_str_number(number: &serde_json::Number) -> String {
     }
 }
 
-fn validate_setting_value(setting: &Setting, sval: &str) -> Result<String, String> {
+pub(crate) fn validate_setting_value(setting: &Setting, sval: &str) -> Result<String, String> {
     let key = setting.key;
 
     // Blank text/path/url restores a non-empty schema default.
@@ -1633,15 +1722,13 @@ mod tests {
         assert_eq!(response.updated["BELPHEGOR_OPENCODE_MODEL"], "a , b");
         let text = fs::read_to_string(&config).unwrap();
         assert!(text.starts_with("# top\n[models]\n"));
-        assert!(text.contains("opencode = [\"a\", \"b\"]   # keep me\n"));
+        // The live model key is not written into config.toml defaults.
+        assert!(text.contains("\"opencode\" = \"old\"   # keep me  \n"));
         assert!(text.contains("\n[extra]\nKEEP = \"yes\"\n\n[tools]\nfoo = 1\n"));
         assert!(text.ends_with("[runtime]\nrun_timeout = 120\n"));
         assert_eq!(
             response.restart_keys,
-            vec![
-                "BELPHEGOR_OPENCODE_MODEL".to_string(),
-                "BELPHEGOR_RUN_TIMEOUT".to_string(),
-            ]
+            vec!["BELPHEGOR_RUN_TIMEOUT".to_string()]
         );
     }
 

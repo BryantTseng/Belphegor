@@ -6086,38 +6086,22 @@ const VALUES_KEYS: [&str; 45] = [
     "BELPHEGOR_ENV_FILE",
 ];
 
-const RESTART_KEYS: [&str; 32] = [
-    "BELPHEGOR_AGENT_PROVIDER",
-    "BELPHEGOR_AGY_AGENT",
-    "BELPHEGOR_AGY_BIN",
-    "BELPHEGOR_AGY_MODEL",
-    "BELPHEGOR_AUDITOR_MODEL",
+const RESTART_KEYS: [&str; 16] = [
     "BELPHEGOR_BOARD_ATTACHMENTS",
     "BELPHEGOR_BOARD_DB",
-    "BELPHEGOR_CLAUDE_MODEL",
     "BELPHEGOR_CONTEXT_ROTATE_TOKENS",
-    "BELPHEGOR_INTEGRATOR_MODEL",
     "BELPHEGOR_MAX_ATTACHMENT_MB",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_NOTIFY",
-    "BELPHEGOR_OPENCODE_AGENT",
-    "BELPHEGOR_OPENCODE_BIN",
-    "BELPHEGOR_OPENCODE_MODEL",
-    "BELPHEGOR_ORCHESTRATOR_MODEL",
     "BELPHEGOR_PROMPTS_FILE",
     "BELPHEGOR_RECONCILE_EVERY",
     "BELPHEGOR_REPOS",
     "BELPHEGOR_REPOS_ROOT",
     "BELPHEGOR_REQUIRE_INTAKE",
-    "BELPHEGOR_RESEARCHER_MODEL",
-    "BELPHEGOR_REVIEWER_MODEL",
     "BELPHEGOR_RUN_TIMEOUT",
     "BELPHEGOR_SHARE_CARGO_TARGET",
     "BELPHEGOR_STATE_ROOT",
     "BELPHEGOR_TASKS_ROOT",
-    "BELPHEGOR_WORKER_MODEL",
-    "CLAUDE_BIN",
-    "OPENCODE_CONFIG",
     "SSL_CERT_FILE",
 ];
 
@@ -6130,7 +6114,7 @@ fn settings_env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 
 /// No config file and no setting in env: every editable key is `""` in schema
 /// order, `values` carries the 42 non-secret keys (derived three filled), both
-/// secrets are `false`, and the 26 restart keys are sorted.
+/// secrets are `false`, and the 16 non-live restart keys are sorted.
 #[tokio::test]
 async fn settings_defaults_are_empty_and_keep_schema_order() {
     let dir = tempfile::tempdir().unwrap();
@@ -6681,6 +6665,316 @@ async fn settings_post_is_uncapped_and_ignores_origin() {
     );
     assert_eq!(value["updated"], serde_json::json!({}));
     assert_eq!(value["restarting"], false);
+}
+
+#[tokio::test]
+async fn settings_live_overrides_persist_in_sqlite_and_reload_from_get() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(
+        &config_file,
+        "[runtime]\nagent_provider = \"opencode\"\n\n[models]\nopencode = [\"base/model\"]\n",
+    )
+    .unwrap();
+    let db = dir.path().join("board.sqlite3");
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE cards (id TEXT PRIMARY KEY);")
+        .unwrap();
+    let env = settings_env(&[
+        ("HOME", &dir.path().display().to_string()),
+        ("BELPHEGOR_CONFIG_FILE", &config_file.display().to_string()),
+        ("BELPHEGOR_BOARD_DB", &db.display().to_string()),
+    ]);
+    let app = settings_app_for(&config_file, env.clone());
+    let original_config = std::fs::read(&config_file).unwrap();
+
+    let (status, headers, bytes) = post_json(
+        &app,
+        "/api/settings",
+        r#"{"settings":{"BELPHEGOR_AGENT_PROVIDER":"claude","BELPHEGOR_OPENCODE_MODEL":"new/model","BELPHEGOR_CLAUDE_MODEL":"sonnet,haiku"}}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_json_headers(&headers);
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        keys_in_order(&value),
+        [
+            "ok",
+            "updated",
+            "restarting",
+            "restart_required",
+            "restart_keys"
+        ]
+    );
+    assert_eq!(value["updated"]["BELPHEGOR_AGENT_PROVIDER"], "claude");
+    assert_eq!(value["updated"]["BELPHEGOR_OPENCODE_MODEL"], "new/model");
+    assert_eq!(value["updated"]["BELPHEGOR_CLAUDE_MODEL"], "sonnet,haiku");
+    assert_eq!(value["restarting"], false);
+    assert_eq!(value["restart_required"], false);
+    assert_eq!(value["restart_keys"], serde_json::json!([]));
+    assert_eq!(
+        std::fs::read(&config_file).unwrap(),
+        original_config,
+        "live-only save must not rewrite config.toml"
+    );
+
+    let rows = |db: &Path| -> HashMap<String, String> {
+        let conn = Connection::open(db).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM runtime_settings")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let stored = rows(&db);
+    assert_eq!(stored["BELPHEGOR_AGENT_PROVIDER"], "claude");
+    assert_eq!(stored["BELPHEGOR_OPENCODE_MODEL"], "new/model");
+    assert_eq!(stored["BELPHEGOR_CLAUDE_MODEL"], "sonnet,haiku");
+
+    let (_, editable) = get_json(&app, "/api/settings").await;
+    assert_eq!(editable["BELPHEGOR_AGENT_PROVIDER"], "claude");
+    assert_eq!(editable["BELPHEGOR_OPENCODE_MODEL"], "new/model");
+    assert_eq!(editable["BELPHEGOR_CLAUDE_MODEL"], "sonnet,haiku");
+    let (_, meta) = get_json(&app, "/api/settings/meta").await;
+    assert_eq!(meta["values"]["BELPHEGOR_AGENT_PROVIDER"], "claude");
+    assert_eq!(meta["values"]["BELPHEGOR_OPENCODE_MODEL"], "new/model");
+
+    // A fresh app over the same DB/env sees the persisted overrides too.
+    let fresh = settings_app_for(&config_file, env.clone());
+    let (_, fresh_editable) = get_json(&fresh, "/api/settings").await;
+    assert_eq!(fresh_editable["BELPHEGOR_AGENT_PROVIDER"], "claude");
+    assert_eq!(fresh_editable["BELPHEGOR_OPENCODE_MODEL"], "new/model");
+
+    // Saving values equal to the resolved TOML defaults deletes the rows.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/settings",
+        r#"{"settings":{"BELPHEGOR_AGENT_PROVIDER":" opencode ","BELPHEGOR_OPENCODE_MODEL":"base/model"}}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let stored = rows(&db);
+    assert!(!stored.contains_key("BELPHEGOR_AGENT_PROVIDER"));
+    assert!(!stored.contains_key("BELPHEGOR_OPENCODE_MODEL"));
+    assert_eq!(stored["BELPHEGOR_CLAUDE_MODEL"], "sonnet,haiku");
+    let (_, editable) = get_json(&app, "/api/settings").await;
+    assert_eq!(editable["BELPHEGOR_AGENT_PROVIDER"], "opencode");
+    assert_eq!(editable["BELPHEGOR_OPENCODE_MODEL"], "base/model");
+    assert_eq!(std::fs::read(&config_file).unwrap(), original_config);
+}
+
+#[tokio::test]
+async fn settings_mixed_save_keeps_live_out_of_toml_and_rejections_atomic() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(
+        &config_file,
+        "[runtime]\nagent_provider = \"opencode\"\nmax_concurrent = 2\nrun_timeout = 3600\n",
+    )
+    .unwrap();
+    let db = dir.path().join("board.sqlite3");
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE cards (id TEXT PRIMARY KEY);")
+        .unwrap();
+    let env = settings_env(&[
+        ("HOME", &dir.path().display().to_string()),
+        ("BELPHEGOR_CONFIG_FILE", &config_file.display().to_string()),
+        ("BELPHEGOR_BOARD_DB", &db.display().to_string()),
+    ]);
+    let app = settings_app_for(&config_file, env);
+
+    // Mixed save: non-live key still writes config.toml, live key only SQLite.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/settings",
+        r#"{"settings":{"BELPHEGOR_AGENT_PROVIDER":"claude","BELPHEGOR_RUN_TIMEOUT":"120"}}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["restart_required"], true);
+    assert_eq!(
+        value["restart_keys"],
+        serde_json::json!(["BELPHEGOR_RUN_TIMEOUT"])
+    );
+    let text = std::fs::read_to_string(&config_file).unwrap();
+    assert!(text.contains("run_timeout = 120"), "{text}");
+    assert!(text.contains("agent_provider = \"opencode\""), "{text}");
+    let stored_count = || -> HashMap<String, String> {
+        let conn = Connection::open(&db).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM runtime_settings")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(stored_count()["BELPHEGOR_AGENT_PROVIDER"], "claude");
+
+    // A rejected mixed payload leaves both config.toml and SQLite untouched.
+    let before_config = std::fs::read(&config_file).unwrap();
+    let before_rows = stored_count();
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/settings",
+        r#"{"settings":{"BELPHEGOR_OPENCODE_MODEL":"new/model","BELPHEGOR_MAX_CONCURRENT":"0"}}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(std::fs::read(&config_file).unwrap(), before_config);
+    assert_eq!(stored_count(), before_rows);
+
+    // Non-live-only save still writes config.toml and never touches SQLite.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/settings",
+        r#"{"settings":{"BELPHEGOR_MAX_CONCURRENT":"7"}}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["restart_required"], true);
+    assert_eq!(
+        value["restart_keys"],
+        serde_json::json!(["BELPHEGOR_MAX_CONCURRENT"])
+    );
+    assert!(
+        std::fs::read_to_string(&config_file)
+            .unwrap()
+            .contains("max_concurrent = 7")
+    );
+    assert_eq!(stored_count(), before_rows);
+}
+
+#[tokio::test]
+async fn settings_live_multi_model_default_uses_canonical_list_comparison() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "[models]\nopencode = [\"a\", \"b\"]\n").unwrap();
+    let db = dir.path().join("board.sqlite3");
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE cards (id TEXT PRIMARY KEY);")
+        .unwrap();
+    let env = settings_env(&[
+        ("HOME", &dir.path().display().to_string()),
+        ("BELPHEGOR_CONFIG_FILE", &config_file.display().to_string()),
+        ("BELPHEGOR_BOARD_DB", &db.display().to_string()),
+    ]);
+    let app = settings_app_for(&config_file, env);
+    let original_config = std::fs::read(&config_file).unwrap();
+
+    let override_rows = |db: &Path| -> i64 {
+        Connection::open(db)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM runtime_settings", [], |row| {
+                row.get(0)
+            })
+            .unwrap_or(0)
+    };
+
+    // UI joins model stacks with ", ": saving the unchanged TOML default must
+    // not leave an override row behind.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/settings",
+        r#"{"settings":{"BELPHEGOR_OPENCODE_MODEL":"a, b"}}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["restart_required"], false);
+    assert_eq!(value["restart_keys"], serde_json::json!([]));
+    assert_eq!(override_rows(&db), 0);
+    let (_, editable) = get_json(&app, "/api/settings").await;
+    assert_eq!(editable["BELPHEGOR_OPENCODE_MODEL"], "a,b");
+    assert_eq!(std::fs::read(&config_file).unwrap(), original_config);
+
+    // A changed list stores an override; restoring the default deletes it.
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/settings",
+        r#"{"settings":{"BELPHEGOR_OPENCODE_MODEL":"c, d"}}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(override_rows(&db), 1);
+    let (_, editable) = get_json(&app, "/api/settings").await;
+    assert_eq!(editable["BELPHEGOR_OPENCODE_MODEL"], "c,d");
+
+    let (status, _, bytes) = post_json(
+        &app,
+        "/api/settings",
+        r#"{"settings":{"BELPHEGOR_OPENCODE_MODEL":"a, b"}}"#,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(override_rows(&db), 0);
+    let (_, editable) = get_json(&app, "/api/settings").await;
+    assert_eq!(editable["BELPHEGOR_OPENCODE_MODEL"], "a,b");
+    assert_eq!(std::fs::read(&config_file).unwrap(), original_config);
 }
 
 #[tokio::test]
@@ -7813,6 +8107,61 @@ async fn models_route_uses_and_caches_the_opencode_binary_catalog() {
 }
 
 #[tokio::test]
+async fn models_route_uses_live_sqlite_binary_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "# empty\n").unwrap();
+    let db = dir.path().join("board.sqlite3");
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE cards (id TEXT PRIMARY KEY);")
+        .unwrap();
+    let script = dir.path().join("live-opencode");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf 'live/model-a\\nlive/model-b\\n'\n",
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&script).unwrap().permissions();
+    use std::os::unix::fs::PermissionsExt;
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script, perms).unwrap();
+
+    let env = models_env(dir.path(), &[("BELPHEGOR_BOARD_DB", db.to_str().unwrap())]);
+    let app = models_app_for(&config_file, env);
+
+    let (status, body) = get_json(&app, "/api/models").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["catalogs"]["opencode"]["available"], false);
+
+    let payload = serde_json::json!({
+        "settings": {"BELPHEGOR_OPENCODE_BIN": script.to_str().unwrap()}
+    });
+    let (status, _, bytes) =
+        post_json(&app, "/api/settings", &payload.to_string(), None, None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+
+    let (status, body) = get_json(&app, "/api/models").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["opencode_models"],
+        serde_json::json!([
+            {"id": "live/model-a", "label": "live/model-a"},
+            {"id": "live/model-b", "label": "live/model-b"}
+        ])
+    );
+    let catalog = &body["catalogs"]["opencode"];
+    assert_eq!(catalog["source"], "binary");
+    assert_eq!(catalog["available"], true);
+    assert_eq!(catalog["count"], 2);
+}
+
+#[tokio::test]
 async fn models_route_discovers_and_caches_claude_models() {
     let dir = tempfile::tempdir().unwrap();
     let config_file = dir.path().join("config.toml");
@@ -8701,6 +9050,76 @@ async fn transcript_routes_validate_queries_and_stream_snapshot_then_done() {
     assert_eq!(body["card_id"], "1797000000000000001");
     assert!(body["runs"].is_array());
     assert!(body["nodes"].is_array());
+}
+
+#[tokio::test]
+async fn live_provider_switch_updates_setup_guard_and_activity() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let card = "1797000000000000001";
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(&format!(
+            r#"
+INSERT INTO labels(id, board_id, title, color, position, created_at, updated_at)
+    VALUES ('1797000000000000016', 'b1', 'session:ses_live', '1e88e5', 2, '{NOW}', '{NOW}');
+INSERT INTO card_labels(card_id, label_id, created_at)
+    VALUES ('{card}', '1797000000000000016', '{NOW}');
+"#
+        ))
+        .unwrap();
+    }
+    let config_file = dir.path().join("config.toml");
+    std::fs::write(&config_file, "[runtime]\nagent_provider = \"opencode\"\n").unwrap();
+    let env = HashMap::from([
+        ("HOME".to_string(), dir.path().display().to_string()),
+        (
+            "BELPHEGOR_CONFIG_FILE".to_string(),
+            config_file.display().to_string(),
+        ),
+        ("BELPHEGOR_BOARD_DB".to_string(), db.display().to_string()),
+        (
+            "BELPHEGOR_TASKS_ROOT".to_string(),
+            dir.path().join("tasks").display().to_string(),
+        ),
+        (
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            dir.path().join("state").display().to_string(),
+        ),
+        (
+            "BELPHEGOR_REPOS_ROOT".to_string(),
+            dir.path().join("repos").display().to_string(),
+        ),
+    ]);
+    let app = settings_app_for(&config_file, env);
+    let signature = belphegord::approvals_format::sign_setup("", card);
+    let uri = format!("/setup?t={card}&s={signature}");
+
+    // Startup provider is opencode, so the ses_ session is already started.
+    let (status, page) = get(&app, &uri).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{page}");
+    assert!(page.contains("already has an active session"), "{page}");
+    let (status, body) = get_json(&app, &format!("/api/kanban/activity?card_id={card}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["nodes"][0]["name"], "opencode main session");
+
+    // Switching live provider to claude makes the ses_ session incompatible
+    // with the active provider and updates the setup page + activity agent.
+    let (status, body) = post(
+        &app,
+        "/api/settings",
+        r#"{"settings":{"BELPHEGOR_AGENT_PROVIDER":"claude"}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["restart_required"], false);
+
+    let (status, page) = get(&app, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(page.contains("Start Claude"), "{page}");
+    let (status, body) = get_json(&app, &format!("/api/kanban/activity?card_id={card}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["nodes"][0]["name"], "claude main session");
 }
 
 #[tokio::test]

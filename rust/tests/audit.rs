@@ -872,3 +872,168 @@ fn audit_parser_helpers_and_dossier_truncation_limits() {
     assert!(dossier.contains("\n(diff truncated)\n```"));
     assert!(dossier.chars().count() <= audit::DOSSIER_LIMIT + 30);
 }
+
+#[test]
+fn live_provider_model_snapshot_switches_next_audit_and_keeps_inflight_old() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    seed_audit_board(root);
+    let config = config_for(root);
+    let db = config.db_path.clone();
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let env_git = git_env("Fixture", "fixture@example.test", NOW);
+    run_git(&cwd, &env_git, &["init", "-q", "-b", "main"]);
+    run_git(
+        &cwd,
+        &env_git,
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    );
+
+    let log = root.join("audit-launch.log");
+    let started = root.join("audit-started");
+    let release = root.join("audit-release");
+    let opencode = root.join("fake-opencode-audit");
+    std::fs::write(
+        &opencode,
+        format!(
+            r#"#!/bin/sh
+model=
+prev=
+for arg in "$@"; do
+  if [ "$prev" = "--model" ]; then model="$arg"; fi
+  prev="$arg"
+done
+printf 'opencode:%s\n' "$model" >> '{}'
+if [ ! -f '{}' ]; then
+  touch '{}'
+  while [ ! -f '{}' ]; do sleep 0.05; done
+fi
+printf '%s\n' '{{"type":"text","sessionID":"ses_audit","part":{{"type":"text","text":"Audit body\n\nVERDICT: OK\nFLAGS: "}}}}'
+exit 0
+"#,
+            log.display(),
+            started.display(),
+            started.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&opencode, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = root.join("fake-claude-audit");
+    std::fs::write(
+        &claude,
+        format!(
+            r#"#!/bin/sh
+model=
+prev=
+for arg in "$@"; do
+  if [ "$prev" = "--model" ]; then model="$arg"; fi
+  prev="$arg"
+done
+printf 'claude:%s\n' "$model" >> '{}'
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"Audit body\n\nVERDICT: OK\nFLAGS: "}}'
+exit 0
+"#,
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let env = HashMap::from([
+        (
+            "BELPHEGOR_OPENCODE_BIN".to_string(),
+            opencode.display().to_string(),
+        ),
+        (
+            "BELPHEGOR_OPENCODE_MODEL".to_string(),
+            "old/model".to_string(),
+        ),
+        ("CLAUDE_BIN".to_string(), claude.display().to_string()),
+        ("BELPHEGOR_NOTIFY".to_string(), "off".to_string()),
+        ("HOME".to_string(), root.display().to_string()),
+    ]);
+    let rt = Runtime::new(config, env, Arc::new(Mutex::new(HashMap::new())));
+    let task = rt.board.load_task("c1").unwrap();
+    let placeholder = Comment {
+        id: "ph1".to_string(),
+        body_text: "⏳ audit".to_string(),
+        is_bot: true,
+    };
+
+    let worker = Arc::clone(&rt);
+    let task_clone = task.clone();
+    let cwd_clone = cwd.clone();
+    let placeholder_clone = placeholder.clone();
+    let handle = std::thread::spawn(move || {
+        audit::audit_task(
+            &worker,
+            &task_clone,
+            "ses_audit",
+            &cwd_clone,
+            &placeholder_clone,
+            None,
+        );
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !started.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "first fake auditor never started"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let defaults = HashMap::from([
+        (
+            "BELPHEGOR_AGENT_PROVIDER".to_string(),
+            "opencode".to_string(),
+        ),
+        ("BELPHEGOR_CLAUDE_MODEL".to_string(), String::new()),
+    ]);
+    belphegord::runtime_settings::apply_overrides(
+        &db,
+        &[
+            ("BELPHEGOR_AGENT_PROVIDER".to_string(), "claude".to_string()),
+            (
+                "BELPHEGOR_CLAUDE_MODEL".to_string(),
+                "new-claude".to_string(),
+            ),
+        ],
+        &defaults,
+    )
+    .unwrap();
+    rt.refresh_live_settings();
+    assert_eq!(rt.live_snapshot().agent, "claude");
+    assert_eq!(
+        rt.live_snapshot()
+            .env
+            .get("BELPHEGOR_CLAUDE_MODEL")
+            .map(String::as_str),
+        Some("new-claude")
+    );
+
+    std::fs::write(&release, "go").unwrap();
+    handle.join().unwrap();
+    let launches = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        launches.lines().collect::<Vec<_>>(),
+        vec!["opencode:old/model"]
+    );
+
+    let ph2_id = rt.board.post_comment("c1", "⏳ audit").unwrap();
+    let placeholder2 = Comment {
+        id: ph2_id,
+        body_text: "⏳ audit".to_string(),
+        is_bot: true,
+    };
+    audit::audit_task(&rt, &task, "ses_audit", &cwd, &placeholder2, None);
+    let launches = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        launches.lines().collect::<Vec<_>>(),
+        vec!["opencode:old/model", "claude:new-claude"]
+    );
+}
