@@ -7,11 +7,14 @@ import type {
   ReportActionInput,
   ReportAnswer,
   ReportQuestion,
+  UploadResponse,
 } from "../types";
 import { useEscape, useColorScheme } from "../hooks";
+import { useAttachmentComposer } from "../useAttachmentComposer";
 import { ErrorNotice, SafeHtml, Skeleton } from "./Shared";
 import { ImageLightbox } from "./ImageLightbox";
 import type { ImageLightboxTarget } from "./ImageLightbox";
+import { UploadChips } from "./UploadChips";
 import { isModEnter, safeUrl } from "../utils";
 import { AttachmentPreview } from "./AttachmentPreview";
 import { olderPrLinks, primaryPrLink } from "../prSummary";
@@ -24,6 +27,8 @@ interface Props {
   onClose: () => void;
   /** Called after a successful action so the drawer/board can refresh. */
   onChanged: () => void;
+  onUpload: (cardId: string, file: File) => Promise<UploadResponse>;
+  uploadPending: boolean;
   notify: (text: string, error?: boolean) => void;
 }
 
@@ -59,7 +64,15 @@ function defaultSelection(question: ReportQuestion): string[] {
  * standalone /report page: renders the saved report HTML plus the same review
  * actions, and refreshes the card once an action is accepted.
  */
-export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: Props) {
+export function ReportPanel({
+  cardId,
+  commentId,
+  onClose,
+  onChanged,
+  onUpload,
+  uploadPending,
+  notify,
+}: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const initialisedRef = useRef<string | null>(null);
@@ -72,6 +85,28 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
   const [replyText, setReplyText] = useState("");
   const [flash, setFlash] = useState<string | null>(null);
   const [zoomTarget, setZoomTarget] = useState<ImageLightboxTarget | null>(null);
+
+  const {
+    textareaRef,
+    fileInputRef,
+    uploads,
+    dragging,
+    busy,
+    onSelect,
+    onPaste,
+    onDragOver,
+    onDragLeave,
+    onDrop,
+    openFilePicker,
+    onFileInputChange,
+  } = useAttachmentComposer({
+    cardId,
+    value: replyText,
+    setValue: setReplyText,
+    onUpload,
+    uploadPending,
+    notify,
+  });
 
   useEscape(true, onClose);
 
@@ -639,32 +674,57 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                   </div>
                 </div>
               ) : done ? (
-                <div className="kb-report-action-card">
+                <div
+                  className={`kb-report-action-card${dragging ? " kb-composer-dragging" : ""}`}
+                  onDragOver={onDragOver}
+                  onDragLeave={onDragLeave}
+                  onDrop={onDrop}
+                >
                   <h3>Review Actions</h3>
                   <textarea
+                    ref={textareaRef}
                     className="kb-report-textarea"
                     rows={3}
                     value={replyText}
                     placeholder="Optional feedback or follow-up instructions…"
                     disabled={mutation.isPending}
                     onChange={(event) => setReplyText(event.target.value)}
+                    onPaste={onPaste}
+                    onSelect={onSelect}
                     onKeyDown={(event) => {
-                      if (!isModEnter(event) || mutation.isPending) return;
+                      if (!isModEnter(event) || mutation.isPending || busy) return;
                       event.preventDefault();
                       runAction("free_reply", { reply_text: replyText.trim() });
                     }}
                   />
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    hidden
+                    onChange={onFileInputChange}
+                  />
+                  <UploadChips uploads={uploads} label="Attachments uploading" />
                   {mutation.isError ? <ErrorNotice error={mutation.error} /> : null}
                   <div className="kb-report-action-row">
                     <button
                       type="button"
                       className="kb-btn kb-btn-primary"
-                      disabled={mutation.isPending}
+                      disabled={mutation.isPending || busy}
                       onClick={() =>
                         runAction("free_reply", { reply_text: replyText.trim() })
                       }
                     >
                       Post Follow-up
+                    </button>
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-ghost kb-btn-sm"
+                      onClick={openFilePicker}
+                      disabled={mutation.isPending || busy}
+                      title="Attach files (paste or drop also works)"
+                    >
+                      Attach
                     </button>
                     <span className="kb-muted kb-small">Ctrl/Cmd+Enter to send</span>
                     <button
@@ -686,7 +746,12 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                   </div>
                 </div>
               ) : (
-                <div className="kb-report-action-card">
+                <div
+                  className={`kb-report-action-card${dragging ? " kb-composer-dragging" : ""}`}
+                  onDragOver={onDragOver}
+                  onDragLeave={onDragLeave}
+                  onDrop={onDrop}
+                >
                   <h3>Reply &amp; Resume</h3>
                   <p className="kb-muted">
                     No structured questions were found in this report, so reply below and the
@@ -700,34 +765,54 @@ export function ReportPanel({ cardId, commentId, onClose, onChanged, notify }: P
                         disabled={mutation.isPending}
                         onClick={() => runAction("proceed")}
                       >
-                        {mutation.isPending ? "Starting…" : "🚀 Approve &amp; Implement"}
+                        {mutation.isPending ? "Starting…" : "🚀 Approve & Implement"}
                       </button>
                     </div>
                   ) : null}
                   <textarea
+                    ref={textareaRef}
                     className="kb-report-textarea"
                     rows={4}
                     value={replyText}
                     placeholder="Type your reply (or leave blank to proceed)…"
                     disabled={mutation.isPending}
                     onChange={(event) => setReplyText(event.target.value)}
+                    onPaste={onPaste}
+                    onSelect={onSelect}
                     onKeyDown={(event) => {
-                      if (!isModEnter(event) || mutation.isPending) return;
+                      if (!isModEnter(event) || mutation.isPending || busy) return;
                       event.preventDefault();
                       runAction("free_reply", { reply_text: replyText.trim() });
                     }}
                   />
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    hidden
+                    onChange={onFileInputChange}
+                  />
+                  <UploadChips uploads={uploads} label="Attachments uploading" />
                   {mutation.isError ? <ErrorNotice error={mutation.error} /> : null}
                   <div className="kb-report-action-row">
                     <button
                       type="button"
                       className="kb-btn kb-btn-primary"
-                      disabled={mutation.isPending}
+                      disabled={mutation.isPending || busy}
                       onClick={() =>
                         runAction("free_reply", { reply_text: replyText.trim() })
                       }
                     >
                       {mutation.isPending ? "Sending…" : "Send Reply & Resume"}
+                    </button>
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-ghost kb-btn-sm"
+                      onClick={openFilePicker}
+                      disabled={mutation.isPending || busy}
+                      title="Attach files (paste or drop also works)"
+                    >
+                      Attach
                     </button>
                     <span className="kb-muted kb-small">Ctrl/Cmd+Enter to send</span>
                   </div>

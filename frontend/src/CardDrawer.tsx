@@ -889,6 +889,8 @@ export function CardDrawer({
           commentId={reportCommentId}
           onClose={() => setReportCommentId(null)}
           onChanged={handleReportChanged}
+          onUpload={onUpload}
+          uploadPending={uploadPending}
           notify={notify}
         />
       ) : null}

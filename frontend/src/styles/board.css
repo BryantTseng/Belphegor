@@ -4510,6 +4510,10 @@ button.kb-run-legend-item:focus-visible {
   gap: 10px;
   font-size: 0.84rem;
 }
+.kb-report-action-card.kb-composer-dragging {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--card));
+}
 .kb-report-action-card h3 {
   margin: 0;
   font-size: 1rem;
@@ -4588,6 +4592,7 @@ button.kb-run-legend-item:focus-visible {
 }
 .kb-report-action-row {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 2px;
