@@ -1,11 +1,8 @@
 //! Agent providers (`claude` / `opencode` / `agy`) and shared provider plumbing,
 //! mirroring `providers/__init__.py`.
 
-pub mod agy;
-pub mod claude;
-pub mod common;
-pub mod opencode;
-pub mod opencode_live;
+pub mod agent;
+pub use agent::{agy, claude, common, opencode, opencode_live};
 
 pub use crate::process::cwd_env;
 pub use common::{

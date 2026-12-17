@@ -16,7 +16,7 @@ use std::sync::{LazyLock, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-const UNITS_JSON: &str = include_str!("../assets/prompts.json");
+const UNITS_JSON: &str = include_str!("../../assets/prompts.json");
 const MAX_UNIT_BYTES: usize = 64 * 1024;
 const MAX_STORE_BYTES: usize = 512 * 1024;
 
