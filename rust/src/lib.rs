@@ -1,38 +1,32 @@
 //! Library surface for `belphegord`, shared by the binary and the tests.
 
-pub mod approvals_format;
-pub mod attachment;
-pub mod boards;
-pub mod bootstrap;
-pub mod catalog;
-pub mod config;
-pub mod markdown;
-pub mod preview_support;
-pub mod process;
 pub mod providers;
 pub mod repository;
-pub mod sandbox;
 pub mod service;
-pub mod settings;
-pub mod status;
-pub mod task_model;
-pub mod tools;
 pub mod transport;
-pub mod version_format;
+pub mod utils;
+
+// Root compatibility aliases for modules grouped into utils.
+pub use utils::{bootstrap, catalog, config, process, sandbox, settings, version_format};
 
 // Root compatibility aliases for modules grouped into transport/service.
 pub use service::activity;
 pub use service::agent_output;
+pub use service::approvals_format;
+pub use service::attachment;
 pub use service::audit;
+pub use service::boards;
 pub use service::git_gates;
 pub use service::intake;
 pub use service::jobs;
 pub use service::lifecycle;
 pub use service::live_transcript;
 pub use service::liveness;
+pub use service::markdown;
 pub use service::notifications;
 pub use service::overview;
 pub use service::pr_links;
+pub use service::preview_support;
 pub use service::prompt_build;
 pub use service::prompts;
 pub use service::purge;
@@ -44,6 +38,9 @@ pub use service::runner;
 pub use service::runtime;
 pub use service::session_rotation;
 pub use service::settings_write;
+pub use service::status;
+pub use service::task_model;
+pub use service::tools;
 pub use service::transcript_stream;
 pub use service::verification;
 pub use service::workspace_ops;

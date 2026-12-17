@@ -2,7 +2,7 @@
 //!
 //! Mirrors `version.py`: the repo `VERSION` file is the semver base, and git
 //! build metadata (`+build.<count>.<short-sha>[.dirty]`) is appended at build
-//! time. `build.rs` includes this file with `#[path]`, so it must stay free of
+//! time. `build.rs` includes `utils/version_format.rs` with `#[path]`, so it must stay free of
 //! dependencies and of `std::process` (the binary never spawns git).
 
 /// Value used when the `VERSION` file is missing, unreadable, or malformed.
