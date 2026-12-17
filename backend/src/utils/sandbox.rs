@@ -622,6 +622,18 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
     if let Some(repos_root) = env_path(spec.env, "BELPHEGOR_REPOS_ROOT") {
         add_repos_root_policy(&repos_root, &mut read_only);
     }
+    let agy_hooks_dir = spec
+        .env
+        .get("BELPHEGOR_STATE_ROOT")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|raw| expand_tilde(raw, spec.env).join("agy-hooks"))
+        .or_else(|| env_home(spec.env).map(|home| home.join(".local/share/belphegor/agy-hooks")));
+    if let Some(dir) = agy_hooks_dir {
+        // Bridge-generated agy PreToolUse hooks for per-role subagent model tiers.
+        push_existing(&mut read_only, &dir);
+    }
 
     for system_dir in READ_ONLY_SYSTEM_DIRS {
         push_existing(&mut read_only, Path::new(system_dir));
@@ -2205,5 +2217,45 @@ mod tests {
             readonly_roots: &[],
         };
         assert_denied(&write_spec);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sandbox_allows_agy_hooks_read_only_without_exposing_state_root() {
+        let fixture = Fixture::new();
+        let state_root = fixture.home.join(".local/share/belphegor");
+        let hooks_dir = state_root.join("agy-hooks/researcher-flash");
+        let board_dir = state_root.join("board");
+        std::fs::create_dir_all(hooks_dir.join(".agents")).unwrap();
+        std::fs::create_dir_all(&board_dir).unwrap();
+        std::fs::write(hooks_dir.join(".agents/hooks.json"), "{}\n").unwrap();
+        std::fs::write(board_dir.join("board.sqlite3"), "secret-db\n").unwrap();
+
+        let read_cmd = shell_script(&format!("cat '{}/.agents/hooks.json'", hooks_dir.display()));
+        assert_eq!(assert_ok(&fixture.spec(&read_cmd, &fixture.env)), "{}\n");
+
+        let write_cmd = shell_script(&format!("echo x > '{}/evil'", hooks_dir.display()));
+        assert_denied(&fixture.spec(&write_cmd, &fixture.env));
+
+        let board_cmd = shell_script(&format!("cat '{}/board.sqlite3'", board_dir.display()));
+        assert_denied(&fixture.spec(&board_cmd, &fixture.env));
+
+        let custom_state = fixture.root.join("custom-state");
+        let custom_hooks = custom_state.join("agy-hooks/custom");
+        std::fs::create_dir_all(custom_hooks.join(".agents")).unwrap();
+        std::fs::write(custom_hooks.join(".agents/hooks.json"), "{\"ok\":true}\n").unwrap();
+        let mut custom_env = fixture.env.clone();
+        custom_env.insert(
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            custom_state.display().to_string(),
+        );
+        let custom_cmd = shell_script(&format!(
+            "cat '{}/.agents/hooks.json'",
+            custom_hooks.display()
+        ));
+        assert_eq!(
+            assert_ok(&fixture.spec(&custom_cmd, &custom_env)),
+            "{\"ok\":true}\n"
+        );
     }
 }
