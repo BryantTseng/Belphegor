@@ -276,30 +276,44 @@ impl AgyStreamTracker {
     }
 }
 
+fn first_agy_subagent(update: &Map<String, Value>) -> Option<&Map<String, Value>> {
+    update
+        .get("subagent_info")
+        .and_then(|info| info.get("subagents"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_object)
+}
+
 fn agy_tool_summary_text(update: &Map<String, Value>) -> Option<String> {
     let params = update
         .get("tool_info")
         .and_then(|info| info.get("parameters"))
         .and_then(Value::as_object);
-    let detail = params.and_then(|map| {
-        first_truthy(
-            map,
-            &[
-                "CommandLine",
-                "Path",
-                "TargetFile",
-                "SearchPath",
-                "Query",
-                "Role",
-                "Prompt",
-                "command",
-                "file_path",
-                "description",
-                "pattern",
-                "url",
-            ],
-        )
-    });
+    let detail = params
+        .and_then(|map| {
+            first_truthy(
+                map,
+                &[
+                    "CommandLine",
+                    "Path",
+                    "TargetFile",
+                    "SearchPath",
+                    "Query",
+                    "Role",
+                    "Prompt",
+                    "command",
+                    "file_path",
+                    "description",
+                    "pattern",
+                    "url",
+                ],
+            )
+        })
+        .or_else(|| {
+            first_agy_subagent(update)
+                .and_then(|sub| first_truthy(sub, &["role", "type_name", "initial_prompt"]))
+        });
     detail.map(|text| truncate_chars(&text, 240))
 }
 
@@ -534,6 +548,10 @@ impl AgyAgent {
             "stream-json".into(),
             "--mode".into(),
             "auto".into(),
+            // Headless `agy -p` aborts the turn on any interactive permission
+            // prompt (including inside subagents), so bypass prompts just like
+            // Claude (`--permission-mode bypassPermissions`) and OpenCode.
+            "--dangerously-skip-permissions".into(),
         ];
         if let Some(agent_name) = self.agent_name.as_deref().filter(|s| !s.is_empty()) {
             cmd.push("--agent".into());
@@ -711,17 +729,26 @@ impl AgyAgent {
                                 })
                                 .unwrap_or("");
                             if matches!(tool_name, "invoke_subagent" | "Agent" | "Task") {
+                                let sub = first_agy_subagent(update);
                                 let params = update
                                     .get("tool_info")
                                     .and_then(|info| info.get("parameters"))
                                     .and_then(Value::as_object);
-                                let role = params
-                                    .and_then(|m| {
-                                        first_truthy(m, &["Role", "TypeName", "subagent_type"])
+                                let role = sub
+                                    .and_then(|m| first_truthy(m, &["role", "type_name"]))
+                                    .or_else(|| {
+                                        params.and_then(|m| {
+                                            first_truthy(m, &["Role", "TypeName", "subagent_type"])
+                                        })
                                     })
                                     .unwrap_or_else(|| "subagent".to_string());
-                                let desc = params
-                                    .and_then(|m| first_truthy(m, &["Prompt", "description"]))
+                                let desc = sub
+                                    .and_then(|m| first_truthy(m, &["initial_prompt"]))
+                                    .or_else(|| {
+                                        params.and_then(|m| {
+                                            first_truthy(m, &["Prompt", "description"])
+                                        })
+                                    })
                                     .unwrap_or_default();
                                 let label = subagent_by_step
                                     .entry(step_index)
@@ -1084,15 +1111,23 @@ impl AgyAgent {
                 .get("step_index")
                 .and_then(Value::as_i64)
                 .unwrap_or(order.len() as i64);
+            let sub = first_agy_subagent(update);
             let params = update
                 .get("tool_info")
                 .and_then(|info| info.get("parameters"))
                 .and_then(Value::as_object);
-            let role = params
-                .and_then(|m| first_truthy(m, &["Role", "TypeName", "subagent_type"]))
+            let sub_id = sub
+                .and_then(|m| first_truthy(m, &["conversation_id"]))
+                .unwrap_or_else(|| format!("step-{step_index}"));
+            let role = sub
+                .and_then(|m| first_truthy(m, &["role", "type_name"]))
+                .or_else(|| {
+                    params.and_then(|m| first_truthy(m, &["Role", "TypeName", "subagent_type"]))
+                })
                 .unwrap_or_else(|| "subagent".to_string());
-            let prompt = params
-                .and_then(|m| first_truthy(m, &["Prompt", "description"]))
+            let prompt = sub
+                .and_then(|m| first_truthy(m, &["initial_prompt"]))
+                .or_else(|| params.and_then(|m| first_truthy(m, &["Prompt", "description"])))
                 .unwrap_or_default();
             let output = update
                 .get("tool_info")
@@ -1105,7 +1140,7 @@ impl AgyAgent {
             by_step.insert(
                 step_index,
                 SubagentAudit {
-                    id: format!("step-{step_index}"),
+                    id: sub_id,
                     name: truncate_chars(role.trim(), 160),
                     prompt: truncate_chars(prompt.trim(), 2000),
                     tool_calls: Vec::new(),
@@ -1359,6 +1394,7 @@ mod tests {
                 .any(|w| w == ["--output-format", "stream-json"])
         );
         assert!(cmd.windows(2).any(|w| w == ["--mode", "auto"]));
+        assert!(cmd.iter().any(|a| a == "--dangerously-skip-permissions"));
         assert!(cmd.windows(2).any(|w| w == ["--agent", "coder"]));
         assert!(
             cmd.windows(2)
@@ -1443,6 +1479,25 @@ echo '{"event":"result","result":{"conversation_id":"conv-123","status":"SUCCESS
             agent.last_context_tokens("conv-123", Some(&logs)),
             Some(1200)
         );
+    }
+
+    #[test]
+    fn extract_subagent_audits_reads_subagent_info() {
+        let tmp = TempDir::new().unwrap();
+        let logs = tmp.path().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("conv-sub.jsonl"),
+            r#"{"event":"step_update","step_update":{"conversation_id":"conv-sub","step_index":4,"state":"DONE","step_type":"subagent","tool_name":"invoke_subagent","subagent_info":{"subagents":[{"type_name":"research","role":"Frontend CSS Researcher","initial_prompt":"Inspect border","conversation_id":"child-42"}]}}}
+"#,
+        )
+        .unwrap();
+        let agent = AgyAgent::new("/usr/local/bin/agy", HashMap::new());
+        let audits = agent.extract_subagent_audits("conv-sub", &logs, None);
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].id, "child-42");
+        assert_eq!(audits[0].name, "Frontend CSS Researcher");
+        assert_eq!(audits[0].prompt, "Inspect border");
     }
 
     #[test]

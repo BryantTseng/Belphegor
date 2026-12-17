@@ -1940,9 +1940,191 @@ fn claude_transcript(
 // Agy activity + transcript
 // ---------------------------------------------------------------------------
 
+struct AgySubagentRecord {
+    id: String,
+    role: String,
+    type_name: String,
+    log_path: Option<PathBuf>,
+}
+
+fn agy_subagent_records(objects: &[Value]) -> Vec<AgySubagentRecord> {
+    let mut records: Vec<AgySubagentRecord> = Vec::new();
+    let mut by_id: HashMap<String, usize> = HashMap::new();
+    for obj in objects {
+        if obj.get("event").and_then(Value::as_str) != Some("step_update") {
+            continue;
+        }
+        let Some(subagents) = obj
+            .get("step_update")
+            .and_then(|u| u.get("subagent_info"))
+            .and_then(|info| info.get("subagents"))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for sub in subagents {
+            let Some(cid) = sub
+                .get("conversation_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let type_name = sub
+                .get("type_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("subagent")
+                .to_string();
+            let role = sub
+                .get("role")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| type_name.clone());
+            let log_path = sub
+                .get("log_uri")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|uri| PathBuf::from(uri.strip_prefix("file://").unwrap_or(uri)));
+            if let Some(&idx) = by_id.get(cid) {
+                records[idx].role = role;
+                records[idx].type_name = type_name;
+                if log_path.is_some() {
+                    records[idx].log_path = log_path;
+                }
+            } else {
+                by_id.insert(cid.to_string(), records.len());
+                records.push(AgySubagentRecord {
+                    id: cid.to_string(),
+                    role,
+                    type_name,
+                    log_path,
+                });
+            }
+        }
+    }
+    records
+}
+
+fn agy_build_subagent_node(
+    parent_id: &str,
+    rec: &AgySubagentRecord,
+    parent_active: bool,
+    fallback_ts: &Value,
+) -> Value {
+    let existing_path = rec.log_path.as_deref().filter(|p| p.is_file());
+    let sub_objects = existing_path.map(jsonl_objects).unwrap_or_default();
+    let mut model: Option<String> = None;
+    let mut input: i64 = 0;
+    let mut output: i64 = 0;
+    let mut cache_read: i64 = 0;
+    let mut cache_write: i64 = 0;
+    let mut started = Value::Null;
+    let mut ended = Value::Null;
+
+    for obj in &sub_objects {
+        if let Some(m) = obj
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            model = Some(m.to_string());
+        }
+        input += py_int(obj.get("input_tokens"));
+        output += py_int(obj.get("output_tokens"));
+        cache_read += py_int(obj.get("cache_read_tokens"));
+        cache_write += py_int(obj.get("cache_write_tokens"));
+        if let Some(ts) = obj.get("created_at").filter(|v| truthy(v)) {
+            if !truthy(&started) {
+                started = ts.clone();
+            }
+            ended = ts.clone();
+        }
+    }
+    if !truthy(&started) {
+        started = fallback_ts.clone();
+    }
+    if !truthy(&ended) {
+        ended = fallback_ts.clone();
+    }
+
+    let last = sub_objects.last();
+    let last_status = last
+        .and_then(|o| o.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let last_is_final_reply = last
+        .map(|o| {
+            o.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE")
+                && o.get("tool_calls")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty)
+                && last_status == "DONE"
+        })
+        .unwrap_or(false);
+    let state = if matches!(last_status, "ERROR" | "FAILED" | "CANCELED") {
+        "failed"
+    } else if matches!(last_status, "RUNNING" | "ACTIVE") || (parent_active && !last_is_final_reply)
+    {
+        "running"
+    } else if !sub_objects.is_empty() {
+        "completed"
+    } else if parent_active {
+        "running"
+    } else {
+        "unknown"
+    };
+
+    json!({
+        "id": rec.id,
+        "parent_id": parent_id,
+        "name": rec.role,
+        "kind": "subagent",
+        "role": rec.type_name,
+        "state": state,
+        "model": model.map(Value::String).unwrap_or(Value::Null),
+        "started_at": iso_from_any(&started),
+        "ended_at": iso_from_any(&ended),
+        "tokens": {
+            "input": input,
+            "output": output,
+            "cache_read": cache_read,
+            "cache_write": cache_write,
+        },
+        "cost_usd": Value::Null,
+        "has_transcript": existing_path.is_some(),
+        "available": true,
+        "skills_used": Vec::<String>::new(),
+    })
+}
+
 fn agy_log_file(session_id: &str, logs_dir: &Path) -> Option<PathBuf> {
     let candidate = logs_dir.join(format!("{session_id}.jsonl"));
     candidate.is_file().then_some(candidate)
+}
+
+fn agy_find_subagent_log(node_id: &str, candidates: &[String], logs_dir: &Path) -> Option<PathBuf> {
+    for sid in candidates {
+        let Some(path) = agy_log_file(sid, logs_dir) else {
+            continue;
+        };
+        let objects = jsonl_objects(&path);
+        for rec in agy_subagent_records(&objects) {
+            if rec.id == node_id
+                && let Some(log_path) = rec.log_path
+                && log_path.is_file()
+            {
+                return Some(log_path);
+            }
+        }
+    }
+    None
 }
 
 fn agy_build(session_id: Option<&str>, active: bool, logs_dir: &Path) -> (Vec<Value>, bool) {
@@ -2063,7 +2245,11 @@ fn agy_build(session_id: Option<&str>, active: bool, logs_dir: &Path) -> (Vec<Va
         "available": true,
         "skills_used": Vec::<String>::new(),
     });
-    (vec![main_node], true)
+    let mut nodes = vec![main_node];
+    for rec in agy_subagent_records(&objects) {
+        nodes.push(agy_build_subagent_node(sid, &rec, active, &mtime_iso));
+    }
+    (nodes, true)
 }
 
 fn agy_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value) -> bool) {
@@ -2120,6 +2306,7 @@ fn agy_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value) ->
                 .get("tool_info")
                 .and_then(|info| info.get("parameters"))
                 .cloned()
+                .or_else(|| update.get("subagent_info").cloned())
                 .unwrap_or_else(|| json!({}));
             let status = match update.get("state").and_then(Value::as_str).unwrap_or("") {
                 "ERROR" | "FAILED" => "error",
@@ -2225,15 +2412,179 @@ fn agy_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value) ->
     }
 }
 
+fn agy_brain_entries_from_text(text: &str, cursor: i64, mut emit: impl FnMut(Value) -> bool) {
+    let mut seq: i64 = 0;
+    for line in text.lines() {
+        let Some(ev) = crate::providers::parse_json_line(line) else {
+            continue;
+        };
+        let step_index = ev.get("step_index").and_then(Value::as_i64).unwrap_or(seq);
+        let ts = ev.get("created_at").cloned().unwrap_or(Value::Null);
+        let step_type = ev.get("type").and_then(Value::as_str).unwrap_or("");
+        let status = ev.get("status").and_then(Value::as_str).unwrap_or("");
+
+        match step_type {
+            "PLANNER_RESPONSE" => {
+                if let Some(thinking) = ev
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    seq += 1;
+                    if seq > cursor {
+                        let summary = first_line(thinking, MAX_ENTRY_SUMMARY);
+                        let entry = make_entry(
+                            seq,
+                            &ts,
+                            "assistant",
+                            "reasoning",
+                            &Value::String(thinking.to_string()),
+                            None,
+                            None,
+                            Some(summary),
+                            Some(format!("agy:brain:thinking:{step_index}")),
+                        );
+                        if !emit(entry) {
+                            return;
+                        }
+                    }
+                }
+                if let Some(calls) = ev.get("tool_calls").and_then(Value::as_array) {
+                    for (idx, call) in calls.iter().enumerate() {
+                        let name = call
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool")
+                            .to_string();
+                        let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
+                        seq += 1;
+                        if seq > cursor {
+                            let args_str = serde_json::to_string(&args).unwrap_or_default();
+                            let summary =
+                                first_line(&format!("{name}: {args_str}"), MAX_ENTRY_SUMMARY);
+                            let entry = make_entry(
+                                seq,
+                                &ts,
+                                "assistant",
+                                "tool",
+                                &args,
+                                Some(name),
+                                Some("completed".to_string()),
+                                Some(summary),
+                                Some(format!("agy:brain:tool:{step_index}:{idx}")),
+                            );
+                            if !emit(entry) {
+                                return;
+                            }
+                        }
+                    }
+                }
+                if let Some(body) = ev
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    seq += 1;
+                    if seq > cursor {
+                        let summary = first_line(body, MAX_ENTRY_SUMMARY);
+                        let entry = make_entry(
+                            seq,
+                            &ts,
+                            "assistant",
+                            "text",
+                            &Value::String(body.to_string()),
+                            None,
+                            None,
+                            Some(summary),
+                            Some(format!("agy:brain:step:{step_index}")),
+                        );
+                        if !emit(entry) {
+                            return;
+                        }
+                    }
+                }
+            }
+            "GENERIC" => {
+                let body = ev
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        ev.get("content")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                    });
+                if let Some(out) = body {
+                    let result_status = if matches!(status, "ERROR" | "FAILED" | "CANCELED") {
+                        "error"
+                    } else {
+                        "completed"
+                    };
+                    seq += 1;
+                    if seq > cursor {
+                        let summary = first_line(out, MAX_ENTRY_SUMMARY);
+                        let entry = make_entry(
+                            seq,
+                            &ts,
+                            "tool",
+                            "tool_result",
+                            &Value::String(out.to_string()),
+                            None,
+                            Some(result_status.to_string()),
+                            Some(summary),
+                            Some(format!("agy:brain:result:{step_index}")),
+                        );
+                        if !emit(entry) {
+                            return;
+                        }
+                    }
+                }
+            }
+            "SYSTEM_MESSAGE" | "USER_INPUT" => {
+                if let Some(body) = ev
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    seq += 1;
+                    if seq > cursor {
+                        let summary = first_line(body, MAX_ENTRY_SUMMARY);
+                        let entry = make_entry(
+                            seq,
+                            &ts,
+                            "user",
+                            "text",
+                            &Value::String(body.to_string()),
+                            None,
+                            None,
+                            Some(summary),
+                            Some(format!("agy:brain:input:{step_index}")),
+                        );
+                        if !emit(entry) {
+                            return;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn agy_transcript(
     node_id: &str,
+    candidates: &[String],
     after: i64,
     limit: i64,
     tail: bool,
     active: bool,
     logs_dir: &Path,
 ) -> Value {
-    let Some(path) = agy_log_file(node_id, logs_dir) else {
+    let (path, is_brain) = if let Some(p) = agy_log_file(node_id, logs_dir) {
+        (p, false)
+    } else if let Some(p) = agy_find_subagent_log(node_id, candidates, logs_dir) {
+        (p, true)
+    } else {
         return empty_transcript(node_id, after);
     };
     let cursor = after.max(0);
@@ -2242,15 +2593,22 @@ fn agy_transcript(
         return empty_transcript(node_id, after);
     };
     let text = String::from_utf8_lossy(&bytes);
+    let emit_all = |mut sink: Box<dyn FnMut(Value) -> bool>| {
+        if is_brain {
+            agy_brain_entries_from_text(&text, cursor, &mut sink);
+        } else {
+            agy_entries_from_text(&text, cursor, &mut sink);
+        }
+    };
     if tail {
         let mut recent: VecDeque<Value> = VecDeque::with_capacity(page_limit);
-        agy_entries_from_text(&text, cursor, |entry| {
+        emit_all(Box::new(|entry| {
             if recent.len() == page_limit {
                 recent.pop_front();
             }
             recent.push_back(entry);
             true
-        });
+        }));
         let visible: Vec<Value> = recent.into_iter().collect();
         let next_cursor = visible
             .last()
@@ -2267,14 +2625,14 @@ fn agy_transcript(
     }
     let mut entries: Vec<Value> = Vec::new();
     let mut has_more = false;
-    agy_entries_from_text(&text, cursor, |entry| {
+    emit_all(Box::new(|entry| {
         if entries.len() >= page_limit {
             has_more = true;
             return false;
         }
         entries.push(entry);
         true
-    });
+    }));
     let next_cursor = entries
         .last()
         .map(|entry| py_int(entry.get("seq")))
@@ -3450,7 +3808,20 @@ fn read_transcript_inner(
                 logs_dir,
             )
         }
-        "agy" => agy_transcript(&node, after, page_limit, tail, active, logs_dir),
+        "agy" => {
+            let run_key = task_id.filter(|value| !value.is_empty()).unwrap_or(card_id);
+            let runs = Journal::new(state_root, DEFAULT_RUN_TIMEOUT).list_runs(run_key);
+            let candidates = candidate_sessions(root_session.as_deref(), &runs);
+            agy_transcript(
+                &node,
+                &candidates,
+                after,
+                page_limit,
+                tail,
+                active,
+                logs_dir,
+            )
+        }
         _ => empty_transcript(&node, after),
     };
     with_live(&mut page, &node, Some(agent.as_str()), live);
@@ -5770,5 +6141,101 @@ mod tests {
         assert_eq!(entries[1]["kind"], "tool_result");
         assert_eq!(entries[2]["kind"], "text");
         assert_eq!(entries[2]["text"], "All done");
+    }
+
+    #[test]
+    fn agy_subagent_nodes_and_brain_transcript() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let logs = tmp.path().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let state = tmp.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let sub_log = tmp.path().join("sub-transcript.jsonl");
+        fs::write(
+            &sub_log,
+            concat!(
+                "{\"step_index\":0,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"created_at\":\"2026-12-17T11:18:46Z\",\"content\":\"Investigate CSS\"}\n",
+                "{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-17T11:18:47Z\",\"model\":\"gemini-4-neon-medium\",\"input_tokens\":400,\"cache_read_tokens\":100,\"output_tokens\":50,\"thinking\":\"Checking files\",\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"board.css\"}}]}\n",
+                "{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"GENERIC\",\"status\":\"DONE\",\"created_at\":\"2026-12-17T11:18:48Z\",\"content\":\"border-radius: 12px\"}\n",
+                "{\"step_index\":3,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-17T11:18:49Z\",\"model\":\"gemini-4-neon-medium\",\"input_tokens\":100,\"cache_read_tokens\":400,\"output_tokens\":20,\"content\":\"Found root cause\"}\n"
+            ),
+        )
+        .unwrap();
+        let log_uri = format!("file://{}", sub_log.display());
+        let sub_ev = json!({
+            "event": "step_update",
+            "step_update": {
+                "conversation_id": "conv-main",
+                "step_index": 4,
+                "state": "DONE",
+                "step_type": "subagent",
+                "tool_name": "invoke_subagent",
+                "subagent_info": {
+                    "subagents": [{
+                        "type_name": "research",
+                        "role": "Frontend CSS Researcher",
+                        "initial_prompt": "Inspect border",
+                        "conversation_id": "conv-sub-1",
+                        "log_uri": log_uri,
+                    }]
+                }
+            }
+        });
+        fs::write(
+            logs.join("conv-main.jsonl"),
+            format!(
+                "{{\"event\":\"init\",\"conversation_id\":\"conv-main\",\"init\":{{\"model\":\"gemini-4-neon-medium\"}}}}\n{}\n{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"conv-main\",\"status\":\"SUCCESS\",\"response\":\"Done\"}}}}\n",
+                sub_ev
+            ),
+        )
+        .unwrap();
+
+        let graph = build_activity(
+            "card-sub",
+            Some("conv-main"),
+            "agy",
+            &state,
+            &logs,
+            false,
+            Some("card-sub"),
+            None,
+        );
+        let nodes = graph["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[1]["id"], "conv-sub-1");
+        assert_eq!(nodes[1]["parent_id"], "conv-main");
+        assert_eq!(nodes[1]["kind"], "subagent");
+        assert_eq!(nodes[1]["name"], "Frontend CSS Researcher");
+        assert_eq!(nodes[1]["role"], "research");
+        assert_eq!(nodes[1]["state"], "completed");
+        assert_eq!(nodes[1]["model"], "gemini-4-neon-medium");
+        assert_eq!(nodes[1]["tokens"]["input"], 500);
+        assert_eq!(nodes[1]["tokens"]["output"], 70);
+        assert_eq!(nodes[1]["has_transcript"], true);
+
+        let page = read_transcript(
+            "card-sub",
+            "conv-sub-1",
+            "agy",
+            &state,
+            &logs,
+            false,
+            0,
+            50,
+            Some("card-sub"),
+            Some("conv-main"),
+            false,
+            None,
+            None,
+        );
+        assert_eq!(page["available"], true);
+        let entries = page["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[1]["kind"], "reasoning");
+        assert_eq!(entries[2]["kind"], "tool");
+        assert_eq!(entries[2]["tool"], "read_file");
+        assert_eq!(entries[3]["kind"], "tool_result");
+        assert_eq!(entries[4]["kind"], "text");
+        assert_eq!(entries[4]["text"], "Found root cause");
     }
 }
