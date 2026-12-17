@@ -1109,21 +1109,29 @@ body[data-page="kanban"] #version-pill {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.kb-card-active,
 .kb-board-row-running {
   border-color: color-mix(in srgb, var(--green) 55%, transparent);
   animation: kb-card-blink 1.8s ease-in-out infinite, kb-card-run 3s linear infinite;
 }
-/* Full-card live ring: a 2px green outline plus a soft glow layered over the
- * card. The ::after layer draws no fill of its own and only pulses opacity
- * (never box-shadow), so the card's calm 3% green wash and text contrast stay
- * intact. It stays unmasked so its ring and glow paint in full.
+/* Deliberately louder live bloom: a thicker, brighter travelling conic beam
+ * and a layered green ring/halo make an executing card unmistakable. This
+ * respects the board-theme "no neon" guardrail by keeping the single green
+ * hue strictly on the rim and outer halo, never as a fill or wash over the
+ * card text; the calm 3% green background stays as is. */
+.kb-card-active {
+  border-color: color-mix(in srgb, var(--green) 65%, transparent);
+  animation: kb-card-live-pulse 2.2s ease-in-out infinite, kb-card-run 2.6s linear infinite;
+}
+/* Full-card live ring: a crisp green outline layered over tight and wide
+ * green glows. The ::after layer draws no fill of its own and only pulses
+ * opacity (never box-shadow), so text contrast stays intact. It stays
+ * unmasked so its ring and glow paint in full.
  *
  * The running beam lives on ::before, a conic gradient painted into the 2px
- * padding rim: the mask keeps only the padding box minus the content box, so
- * the gradient is clipped to the rounded border. Both the 0deg and 360deg
- * stops are fully transparent, which hides the seam when the registered
- * --kb-ring-angle completes a revolution. */
+ * (sidebar row) or 3px (live card) padding rim: the mask keeps only the
+ * padding box minus the content box, so the gradient is clipped to the rounded
+ * border. Both the 0deg and 360deg stops are fully transparent, which hides
+ * the seam when the registered --kb-ring-angle completes a revolution. */
 .kb-card-active::before,
 .kb-board-row-running::before {
   content: "";
@@ -1131,6 +1139,12 @@ body[data-page="kanban"] #version-pill {
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+.kb-board-row-running::before {
   padding: 2px;
   background: conic-gradient(
     from var(--kb-ring-angle),
@@ -1138,10 +1152,16 @@ body[data-page="kanban"] #version-pill {
     color-mix(in srgb, var(--green) 80%, transparent) 300deg,
     transparent 360deg
   );
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
+}
+.kb-card-active::before {
+  padding: 3px;
+  background: conic-gradient(
+    from var(--kb-ring-angle),
+    transparent 0deg 210deg,
+    color-mix(in srgb, var(--green) 55%, transparent) 250deg,
+    var(--green) 290deg,
+    transparent 360deg
+  );
 }
 .kb-card-active::after,
 .kb-board-row-running::after {
@@ -1150,19 +1170,59 @@ body[data-page="kanban"] #version-pill {
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
+  opacity: var(--kb-ring-alpha, 1);
+}
+.kb-board-row-running::after {
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--green) 65%, transparent),
     0 0 10px color-mix(in srgb, var(--green) 16%, transparent);
-  opacity: var(--kb-ring-alpha, 1);
 }
-/* Unseen card in a needs-action column: blink an amber ring on the border
- * only (no wash or beam) until the user opens the card once. Running wins if
- * both classes ever land on one card. Board-scoped specificity survives the
+.kb-card-active::after {
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--green) 92%, transparent),
+    0 0 12px 2px color-mix(in srgb, var(--green) 50%, transparent),
+    0 0 32px 8px color-mix(in srgb, var(--green) 28%, transparent);
+}
+/* Live tile header shares the card's rotating beam/glow language (same
+ * inherited --kb-ring-angle / --kb-ring-alpha) without touching the Material3
+ * stage kicker on .kb-card-head::before. The ::after rim is masked to the
+ * header edge and pointer-events: none, so title and stage text stay clean. */
+.kb-board .kb-card.kb-card-active:not(.kb-card-overlay) .kb-card-head {
+  position: relative;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--green) 42%, transparent),
+    inset 0 0 14px color-mix(in srgb, var(--green) 14%, transparent);
+}
+.kb-board .kb-card.kb-card-active:not(.kb-card-overlay) .kb-card-head::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  padding: 2px;
+  background: conic-gradient(
+    from var(--kb-ring-angle),
+    transparent 0deg 210deg,
+    color-mix(in srgb, var(--green) 55%, transparent) 250deg,
+    var(--green) 290deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: var(--kb-ring-alpha, 1);
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--green) 42%, transparent));
+}
+/* Unseen card in a needs-action column: a stronger amber border plus layered
+ * amber ring/halo, with its own pulse (no wash or beam, so running stays
+ * distinct) until the user opens the card once. Running wins if both classes
+ * ever land on one card. Board-scoped specificity survives the
  * material3/board-theme hover and stage skins that load after this file. */
 .kb-board .kb-column[data-stage] .kb-column-body .kb-card.kb-card-needs:not(.kb-card-active),
 .kb-board .kb-column[data-stage] .kb-column-body .kb-card.kb-card-needs:not(.kb-card-active):hover {
   border-color: color-mix(in srgb, var(--kb-stage-needs, var(--yellow)) 70%, transparent);
-  animation: kb-card-blink 1.8s ease-in-out infinite;
+  animation: kb-card-needs-pulse 2.2s ease-in-out infinite;
 }
 .kb-board .kb-card.kb-card-needs:not(.kb-card-active)::after {
   content: "";
@@ -1170,7 +1230,10 @@ body[data-page="kanban"] #version-pill {
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--kb-stage-needs, var(--yellow)) 65%, transparent);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--kb-stage-needs, var(--yellow)) 92%, transparent),
+    0 0 12px 2px color-mix(in srgb, var(--kb-stage-needs, var(--yellow)) 50%, transparent),
+    0 0 30px 8px color-mix(in srgb, var(--kb-stage-needs, var(--yellow)) 26%, transparent);
   opacity: var(--kb-ring-alpha, 1);
 }
 /* A queued run is parked, not executing: amber reads as "waiting" and stays
@@ -1761,7 +1824,9 @@ body[data-page="kanban"] #version-pill {
   initial-value: 0deg;
 }
 /* Pulse only the ring's opacity; a single status accent lives on the card,
- * so never animate box-shadow or border-color here. */
+ * so never animate box-shadow or border-color here. kb-card-blink stays the
+ * calm pulse for the sidebar running row; live cards and unseen needs-action
+ * cards get their own stronger, independent pulses. */
 @keyframes kb-card-blink {
   0%,
   100% {
@@ -1769,6 +1834,24 @@ body[data-page="kanban"] #version-pill {
   }
   50% {
     --kb-ring-alpha: 0.70;
+  }
+}
+@keyframes kb-card-live-pulse {
+  0%,
+  100% {
+    --kb-ring-alpha: 0.65;
+  }
+  50% {
+    --kb-ring-alpha: 1;
+  }
+}
+@keyframes kb-card-needs-pulse {
+  0%,
+  100% {
+    --kb-ring-alpha: 0.65;
+  }
+  50% {
+    --kb-ring-alpha: 1;
   }
 }
 /* One full revolution per cycle, linear so the beam never eases at the seam. */
@@ -1889,6 +1972,39 @@ body[data-page="kanban"] #version-pill {
   justify-content: space-between;
   padding: 16px 20px 12px;
   border-bottom: 1px solid var(--border);
+}
+/* Live drawer header mirrors the live card's green pillar: the same rotating
+ * conic rim and pulse (shared registered properties), plus a static green
+ * ring/inner glow so reduced motion still shows the live state without a
+ * moving beam. The ::after overlay is pointer-events: none and inset to the
+ * header edge, leaving title, meta and action buttons untouched. */
+.kb-drawer-head-live {
+  position: relative;
+  border-bottom-color: color-mix(in srgb, var(--green) 60%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--green) 42%, transparent),
+    inset 0 -16px 28px -22px color-mix(in srgb, var(--green) 40%, transparent);
+  animation: kb-card-live-pulse 2.2s ease-in-out infinite, kb-card-run 2.6s linear infinite;
+}
+.kb-drawer-head-live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  padding: 2px;
+  background: conic-gradient(
+    from var(--kb-ring-angle),
+    transparent 0deg 210deg,
+    color-mix(in srgb, var(--green) 55%, transparent) 250deg,
+    var(--green) 290deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: var(--kb-ring-alpha, 1);
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--green) 45%, transparent));
 }
 .kb-drawer-title {
   min-width: min(240px, 100%);
@@ -3757,14 +3873,18 @@ button.kb-run-legend-item:focus-visible {
   border-color: color-mix(in srgb, var(--border) 70%, var(--text) 30%);
   box-shadow: 0 2px 10px color-mix(in srgb, var(--md-shadow) 28%, transparent);
 }
-.kb-card-active,
 .kb-board-row-running {
   border-color: color-mix(in srgb, var(--green) 28%, transparent);
   background: color-mix(in srgb, var(--green) 3%, transparent);
   animation: kb-card-blink 2.4s ease-in-out infinite, kb-card-run 3s linear infinite;
 }
+.kb-card-active {
+  border-color: color-mix(in srgb, var(--green) 65%, transparent);
+  background: color-mix(in srgb, var(--green) 3%, transparent);
+  animation: kb-card-live-pulse 2.2s ease-in-out infinite, kb-card-run 2.6s linear infinite;
+}
 .kb-card-active:hover {
-  border-color: color-mix(in srgb, var(--green) 45%, transparent);
+  border-color: color-mix(in srgb, var(--green) 80%, transparent);
   background: color-mix(in srgb, var(--green) 3%, transparent);
 }
 .kb-card-queued {
@@ -3809,19 +3929,22 @@ button.kb-run-legend-item:focus-visible {
   }
   .kb-board .kb-card-active,
   .kb-board .kb-list-row-active,
-  .kb-board .kb-board-row-running {
+  .kb-board .kb-board-row-running,
+  .kb-drawer-head-live {
     animation: none;
   }
-  /* The board-scoped needs blink outranks the plain class selector, so stop it
-   * explicitly; the amber ring stays visible at its initial opacity. */
+  /* The board-scoped needs pulse outranks the plain class selector, so stop it
+   * explicitly; the amber ring/halo stays visible at its initial opacity. */
   .kb-board .kb-card.kb-card-needs,
   .kb-board .kb-list-row-needs {
     animation: none !important;
   }
-  /* Reduced motion keeps the plain static ring/glow; hide the beam arc so it
-   * cannot freeze mid-revolution. */
+  /* Reduced motion keeps the stronger static green/amber rings and halos at
+   * full opacity; hide the live beam arcs so they cannot freeze mid-revolution. */
   .kb-board .kb-card-active::before,
-  .kb-board .kb-board-row-running::before {
+  .kb-board .kb-board-row-running::before,
+  .kb-board .kb-card.kb-card-active .kb-card-head::after,
+  .kb-drawer-head-live::after {
     display: none;
   }
   .kb-card-overlay {

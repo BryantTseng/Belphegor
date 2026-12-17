@@ -611,20 +611,13 @@ export function CardDrawer({
           aria-modal="true"
           aria-label={card?.title ?? "Card"}
         >
-        <header className="kb-drawer-head">
+        <header
+          className={`kb-drawer-head${status.tone === "live" ? " kb-drawer-head-live" : ""}`}
+        >
           <div className="kb-drawer-title">
             <div className="kb-drawer-meta">
               <span className="kb-mono">#{card ? cardRef(card) : cardId}</span>
               {card ? <span>{card.list_name}</span> : null}
-              {status.kind === "queued" ? (
-                <span className="kb-live-pill kb-live-pill-queued" title={status.title}>
-                  <StatusDot tone="queued" /> queued
-                </span>
-              ) : status.tone === "live" ? (
-                <span className="kb-live-pill" title={status.title}>
-                  <Spinner label={status.title} />
-                </span>
-              ) : null}
             </div>
             <h2>{card?.title ?? "Loading card…"}</h2>
           </div>
