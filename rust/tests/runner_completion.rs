@@ -308,8 +308,6 @@ fn test_config(db: &Path) -> Config {
         max_attachment_bytes: 100 * 1024 * 1024,
         config_file: db.parent().unwrap().join("config.toml"),
         env_file: db.parent().unwrap().join("env"),
-        pricing_url: "off".to_string(),
-        pricing_cache_ttl: 21_600,
         catalog_timeout: 10.0,
         opencode_bin: None,
         agy_bin: None,

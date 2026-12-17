@@ -1106,23 +1106,11 @@ async fn access_tools(State(state): State<AppState>, method: Method) -> Response
     JsonBody(StatusCode::OK, tools).into_response()
 }
 
-/// `GET /api/models` (`server.py:546-558`): cached/refreshed pricing, the
-/// opencode model catalog, and catalog provenance.
-async fn models(
-    State(state): State<AppState>,
-    method: Method,
-    RawQuery(query): RawQuery,
-) -> Response {
+/// `GET /api/models`: provider model catalogs and catalog provenance.
+async fn models(State(state): State<AppState>, method: Method) -> Response {
     if method != Method::GET {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let raw = query.as_deref().unwrap_or("");
-    let q = query_value(raw, "q").unwrap_or_default();
-    let limit = query_value(raw, "limit")
-        .as_deref()
-        .and_then(py_int)
-        .map(|value| value.clamp(1, 2000) as usize)
-        .unwrap_or(2000);
     let env = {
         let guard = state
             .env
@@ -1130,7 +1118,7 @@ async fn models(
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.clone()
     };
-    let response = catalog::models_response(&state.catalog, &state.config, &env, &q, limit).await;
+    let response = catalog::models_response(&state.catalog, &state.config, &env).await;
     JsonBody(StatusCode::OK, response).into_response()
 }
 

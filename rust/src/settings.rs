@@ -52,7 +52,7 @@ pub(crate) struct Setting {
 
 /// Every `settings_schema.SETTINGS` row in schema order (`settings_schema.py:54-298`).
 #[rustfmt::skip]
-pub(crate) const SETTINGS: [Setting; 48] = [
+pub(crate) const SETTINGS: [Setting; 45] = [
     Setting { key: "BELPHEGOR_AGENT_PROVIDER", section: Some("runtime"), toml_key: Some("agent_provider"), kind: Kind::Select, secret: false, read_only: false, restart: true, default: "opencode", choices: &["opencode", "claude", "agy"], minimum: None, maximum: None, help: "Headless agent runtime used to run cards." },
     Setting { key: "BELPHEGOR_MAX_CONCURRENT", section: Some("runtime"), toml_key: Some("max_concurrent"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "2", choices: &[], minimum: Some(1.0), maximum: Some(16.0), help: "Maximum number of task directories running at once (1-16)." },
     Setting { key: "BELPHEGOR_RUN_TIMEOUT", section: Some("runtime"), toml_key: Some("run_timeout"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "3600", choices: &[], minimum: Some(30.0), maximum: Some(86400.0), help: "Per-run wall-clock timeout (30-86400 seconds)." },
@@ -93,9 +93,6 @@ pub(crate) const SETTINGS: [Setting; 48] = [
     Setting { key: "BELPHEGOR_BOARD_DB", section: Some("paths"), toml_key: Some("board_db"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/.local/share/belphegor/board/board.sqlite3", choices: &[], minimum: None, maximum: None, help: "SQLite database used by the built-in board." },
     Setting { key: "BELPHEGOR_BOARD_ATTACHMENTS", section: Some("paths"), toml_key: Some("board_attachments"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/.local/share/belphegor/board/attachments", choices: &[], minimum: None, maximum: None, help: "Directory for files attached to built-in board cards." },
     Setting { key: "BELPHEGOR_MODEL_CATALOG_TIMEOUT", section: Some("pricing"), toml_key: Some("catalog_timeout"), kind: Kind::Float, secret: false, read_only: false, restart: false, default: "10", choices: &[], minimum: Some(1.0), maximum: Some(60.0), help: "Catalog refresh timeout when the Settings page loads (1-60s)." },
-    Setting { key: "BELPHEGOR_PRICING_URL", section: Some("pricing"), toml_key: Some("url"), kind: Kind::Url, secret: false, read_only: false, restart: false, default: "https://openrouter.ai/api/v1/models", choices: &[], minimum: None, maximum: None, help: "Blank uses the OpenRouter catalog URL. Set to off in config.toml to disable pricing fetches." },
-    Setting { key: "BELPHEGOR_PRICING_CACHE_TTL", section: Some("pricing"), toml_key: Some("cache_ttl"), kind: Kind::Int, secret: false, read_only: false, restart: false, default: "21600", choices: &[], minimum: Some(0.0), maximum: Some(2592000.0), help: "How long cached pricing is considered fresh (0-2592000s)." },
-    Setting { key: "BELPHEGOR_MODEL_PRICING", section: Some("pricing"), toml_key: Some("model_pricing"), kind: Kind::Json, secret: false, read_only: false, restart: false, default: "", choices: &[], minimum: None, maximum: None, help: "JSON object: {\"model-name\": [input, output, cache_read, cache_write]}." },
     Setting { key: "WEBHOOK_SECRET", section: Some("secrets"), toml_key: Some("webhook_secret"), kind: Kind::Text, secret: true, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Signs report, approval, and setup links." },
     Setting { key: "OPENCODE_CONFIG_CONTENT", section: Some("secrets"), toml_key: Some("opencode_config_content"), kind: Kind::Json, secret: true, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Inline JSON merged into opencode's headless config; may contain provider API keys, so it is status-only here." },
     Setting { key: "BELPHEGOR_CONFIG_FILE", section: None, toml_key: None, kind: Kind::Path, secret: false, read_only: true, restart: true, default: "~/.config/belphegor/config.toml", choices: &[], minimum: None, maximum: None, help: "Active TOML configuration file." },
@@ -611,7 +608,7 @@ mod tests {
 
         // json/text keep the string verbatim; other TOML types use `str()`.
         assert_eq!(
-            decode("BELPHEGOR_MODEL_PRICING", "\"{\\\"x\\\": 1}\"").as_deref(),
+            decode("OPENCODE_CONFIG_CONTENT", "\"{\\\"x\\\": 1}\"").as_deref(),
             Some("{\"x\": 1}")
         );
         assert_eq!(

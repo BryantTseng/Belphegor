@@ -5018,18 +5018,15 @@ mod tests {
     }
 
     #[test]
-    fn estimate_node_costs_fills_only_missing_costs() {
-        let env = HashMap::from([(
-            "BELPHEGOR_MODEL_PRICING".to_string(),
-            json!({"test-model": [1_000_000.0, 2_000_000.0, 0.0, 0.0]}).to_string(),
-        )]);
+    fn estimate_node_costs_preserves_reported_costs() {
+        let env = HashMap::new();
         let mut activity = json!({"nodes": [
             {"model": "test-model", "cost_usd": null, "tokens": {"input": 3, "output": 4}},
             {"model": "test-model", "cost_usd": 9.5, "tokens": {"input": 3}},
             {"model": null, "cost_usd": null, "tokens": {}},
         ]});
         estimate_node_costs(&mut activity, &env);
-        assert_eq!(activity["nodes"][0]["cost_usd"], 11.0);
+        assert!(activity["nodes"][0]["cost_usd"].is_null());
         assert_eq!(activity["nodes"][1]["cost_usd"], 9.5);
         assert!(activity["nodes"][2]["cost_usd"].is_null());
     }

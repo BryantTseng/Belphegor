@@ -210,8 +210,6 @@ fn base_config(db: &Path) -> Config {
         max_attachment_bytes: 100 * 1024 * 1024,
         config_file: db.parent().unwrap().join("config.toml"),
         env_file: db.parent().unwrap().join("env"),
-        pricing_url: "off".to_string(),
-        pricing_cache_ttl: 21_600,
         catalog_timeout: 10.0,
         opencode_bin: None,
         agy_bin: None,
@@ -490,18 +488,7 @@ fn status_app(dir: &Path) -> (Router, std::path::PathBuf, std::path::PathBuf) {
     std::fs::write(
         &config_file,
         "[runtime]\nmax_concurrent = 4\nrun_timeout = 90\n\
-         [board]\ntrigger_label = \"triage\"\n\
-         [pricing]\ncache_ttl = 1000000000\nurl = \"off\"\n",
-    )
-    .unwrap();
-    std::fs::write(
-        state_root.join("openrouter-pricing-cache.json"),
-        r#"{"fetched_at": 1700000000, "models": {
-            "google/gemini-2.5-flash": [0.3e-6, 2.5e-6, 0.075e-6, 0.0],
-            "gemini-2.5-flash": [0.3e-6, 2.5e-6, 0.075e-6, 0.0],
-            "anthropic/claude-haiku-5.5": [0.1e-6, 0.5e-6, 0.0, 0.0],
-            "bare-unique": [1e-6, 2e-6, 3e-6, 0.0]
-        }}"#,
+         [board]\ntrigger_label = \"triage\"\n",
     )
     .unwrap();
     let env = HashMap::from([
@@ -581,8 +568,7 @@ async fn status_route_matches_python_contract() {
             "repos",
             "board_url",
             "config_path",
-            "env_path",
-            "pricing"
+            "env_path"
         ]
     );
     assert_eq!(body["ok"], true);
@@ -606,68 +592,6 @@ async fn status_route_matches_python_contract() {
     assert_eq!(body["board_url"], "/kanban");
     assert_eq!(body["config_path"], config_file.display().to_string());
     assert_eq!(body["env_path"], env_file.display().to_string());
-
-    let pricing = &body["pricing"];
-    assert_eq!(
-        keys_in_order(pricing),
-        [
-            "cached_models_count",
-            "cache_age_sec",
-            "cache_fetched_at",
-            "cache_stale",
-            "configured"
-        ]
-    );
-    assert_eq!(pricing["cached_models_count"], 3);
-    assert!(pricing["cache_age_sec"].as_i64().unwrap() >= 0);
-    assert_eq!(pricing["cache_fetched_at"], 1_700_000_000);
-    assert_eq!(pricing["cache_stale"], false);
-    let configured = &pricing["configured"];
-    assert_eq!(
-        keys_in_order(configured),
-        [
-            "BELPHEGOR_OPENCODE_MODEL",
-            "BELPHEGOR_WORKER_MODEL",
-            "BELPHEGOR_REVIEWER_MODEL",
-            "BELPHEGOR_ORCHESTRATOR_MODEL",
-            "BELPHEGOR_AUDITOR_MODEL",
-            "BELPHEGOR_CLAUDE_MODEL",
-            "BELPHEGOR_AGY_MODEL"
-        ]
-    );
-    let opencode = configured["BELPHEGOR_OPENCODE_MODEL"].as_array().unwrap();
-    assert_eq!(
-        opencode,
-        &[
-            serde_json::json!({
-                "model": "openrouter/google/gemini-2.5-flash",
-                "input_per_m": 0.3,
-                "output_per_m": 2.5,
-                "cache_read_per_m": 0.075
-            }),
-            serde_json::json!({
-                "model": "openrouter/missing",
-                "input_per_m": null,
-                "output_per_m": null,
-                "cache_read_per_m": null
-            })
-        ]
-    );
-    assert_eq!(
-        keys_in_order(&opencode[0]),
-        ["model", "input_per_m", "output_per_m", "cache_read_per_m"]
-    );
-    assert_eq!(
-        configured["BELPHEGOR_REVIEWER_MODEL"],
-        serde_json::json!([{
-            "model": "openrouter/anthropic/claude-haiku-5.5",
-            "input_per_m": 0.1,
-            "output_per_m": 0.5,
-            "cache_read_per_m": 0.0
-        }])
-    );
-    assert_eq!(configured["BELPHEGOR_WORKER_MODEL"], serde_json::json!([]));
-    assert_eq!(configured["BELPHEGOR_CLAUDE_MODEL"], serde_json::json!([]));
 }
 
 #[tokio::test]
@@ -6078,7 +6002,7 @@ async fn tasks_and_logs_are_get_only_json_with_python_headers() {
 
 // ------------------------------------------------------------------ settings
 
-const EDITABLE_KEYS: [&str; 34] = [
+const EDITABLE_KEYS: [&str; 31] = [
     "BELPHEGOR_AGENT_PROVIDER",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_RUN_TIMEOUT",
@@ -6110,12 +6034,9 @@ const EDITABLE_KEYS: [&str; 34] = [
     "BELPHEGOR_BOARD_DB",
     "BELPHEGOR_BOARD_ATTACHMENTS",
     "BELPHEGOR_MODEL_CATALOG_TIMEOUT",
-    "BELPHEGOR_PRICING_URL",
-    "BELPHEGOR_PRICING_CACHE_TTL",
-    "BELPHEGOR_MODEL_PRICING",
 ];
 
-const VALUES_KEYS: [&str; 46] = [
+const VALUES_KEYS: [&str; 43] = [
     "BELPHEGOR_AGENT_PROVIDER",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_RUN_TIMEOUT",
@@ -6156,9 +6077,6 @@ const VALUES_KEYS: [&str; 46] = [
     "BELPHEGOR_BOARD_DB",
     "BELPHEGOR_BOARD_ATTACHMENTS",
     "BELPHEGOR_MODEL_CATALOG_TIMEOUT",
-    "BELPHEGOR_PRICING_URL",
-    "BELPHEGOR_PRICING_CACHE_TTL",
-    "BELPHEGOR_MODEL_PRICING",
     "BELPHEGOR_CONFIG_FILE",
     "BELPHEGOR_VERSION",
     "BELPHEGOR_ENV_FILE",
@@ -7751,15 +7669,8 @@ async fn models_route_with_empty_cache_uses_defaults() {
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         keys_in_order(&body),
-        [
-            "models",
-            "opencode_models",
-            "claude_models",
-            "agy_models",
-            "catalogs"
-        ]
+        ["opencode_models", "claude_models", "agy_models", "catalogs"]
     );
-    assert_eq!(body["models"], serde_json::json!([]));
     assert_eq!(body["opencode_models"], serde_json::json!([]));
     assert_eq!(body["claude_models"], serde_json::json!([]));
     assert_eq!(body["agy_models"], serde_json::json!([]));
@@ -7794,148 +7705,6 @@ async fn models_route_with_empty_cache_uses_defaults() {
             "fetched_at": null,
             "count": 0
         })
-    );
-}
-
-#[tokio::test]
-async fn models_route_reads_cache_with_filter_and_limits() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_file = dir.path().join("config.toml");
-    std::fs::write(&config_file, "# empty\n").unwrap();
-    let env = models_env(dir.path(), &[]);
-    std::fs::write(
-        dir.path().join("state/openrouter-pricing-cache.json"),
-        r#"{"fetched_at": 1700000000, "models": {
-            "openai/gpt-5": [1.25e-6, 10.0e-6, 0.125e-6, 0.0],
-            "gemini-2.5-pro": [9.0e-6, 99.0e-6, 0.5e-6, 0.0],
-            "google/gemini-2.5-pro": [1.25e-6, 10.0e-6, 0.31e-6, 0.0],
-            "google/gemini-2.5-flash": [0.3e-6, 2.5e-6, 0.075e-6, 0.0],
-            "anthropic/claude-sonnet-4": [3.0e-6, 15.0e-6, 0.3e-6, 0.0],
-            "x/rounded": [0.000000123456, 0.000000123444, 0.0, 0.0]
-        }}"#,
-    )
-    .unwrap();
-    let app = models_app_for(&config_file, env);
-
-    let (status, body) = get_json(&app, "/api/models").await;
-    assert_eq!(status, StatusCode::OK);
-    let models = body["models"].as_array().unwrap();
-    assert_eq!(
-        body["models"],
-        serde_json::json!([
-            {"id": "anthropic/claude-sonnet-4", "openrouter_id": "openrouter/anthropic/claude-sonnet-4", "input_per_m": 3.0, "output_per_m": 15.0},
-            {"id": "google/gemini-2.5-flash", "openrouter_id": "openrouter/google/gemini-2.5-flash", "input_per_m": 0.3, "output_per_m": 2.5},
-            {"id": "google/gemini-2.5-pro", "openrouter_id": "openrouter/google/gemini-2.5-pro", "input_per_m": 1.25, "output_per_m": 10.0},
-            {"id": "openai/gpt-5", "openrouter_id": "openrouter/openai/gpt-5", "input_per_m": 1.25, "output_per_m": 10.0},
-            {"id": "x/rounded", "openrouter_id": "openrouter/x/rounded", "input_per_m": 0.1235, "output_per_m": 0.1234}
-        ])
-    );
-    assert_eq!(
-        keys_in_order(&models[0]),
-        ["id", "openrouter_id", "input_per_m", "output_per_m"]
-    );
-
-    for (query, expected_ids) in [
-        (
-            "?q=gemini",
-            vec!["google/gemini-2.5-flash", "google/gemini-2.5-pro"],
-        ),
-        (
-            "?q=%20GEMINI%20",
-            vec!["google/gemini-2.5-flash", "google/gemini-2.5-pro"],
-        ),
-        ("?q=missing", vec![]),
-        ("?limit=1", vec!["anthropic/claude-sonnet-4"]),
-        ("?limit=0", vec!["anthropic/claude-sonnet-4"]),
-        ("?limit=-5", vec!["anthropic/claude-sonnet-4"]),
-        (
-            "?limit=2001",
-            vec![
-                "anthropic/claude-sonnet-4",
-                "google/gemini-2.5-flash",
-                "google/gemini-2.5-pro",
-                "openai/gpt-5",
-                "x/rounded",
-            ],
-        ),
-        (
-            "?limit=abc",
-            vec![
-                "anthropic/claude-sonnet-4",
-                "google/gemini-2.5-flash",
-                "google/gemini-2.5-pro",
-                "openai/gpt-5",
-                "x/rounded",
-            ],
-        ),
-        (
-            "?limit=3.5",
-            vec![
-                "anthropic/claude-sonnet-4",
-                "google/gemini-2.5-flash",
-                "google/gemini-2.5-pro",
-                "openai/gpt-5",
-                "x/rounded",
-            ],
-        ),
-        (
-            "?q=gemini&q=claude",
-            vec!["google/gemini-2.5-flash", "google/gemini-2.5-pro"],
-        ),
-        ("?limit=1&limit=2", vec!["anthropic/claude-sonnet-4"]),
-        (
-            "?q=&q=gemini",
-            vec!["google/gemini-2.5-flash", "google/gemini-2.5-pro"],
-        ),
-        (
-            "?limit=&limit=2",
-            vec!["anthropic/claude-sonnet-4", "google/gemini-2.5-flash"],
-        ),
-        (
-            "?q=&limit=",
-            vec![
-                "anthropic/claude-sonnet-4",
-                "google/gemini-2.5-flash",
-                "google/gemini-2.5-pro",
-                "openai/gpt-5",
-                "x/rounded",
-            ],
-        ),
-    ] {
-        let (status, body) = get_json(&app, &format!("/api/models{query}")).await;
-        assert_eq!(status, StatusCode::OK, "{query}");
-        let ids: Vec<&str> = body["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids, expected_ids, "{query}");
-    }
-}
-
-#[tokio::test]
-async fn models_route_rounds_half_ties_like_python() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_file = dir.path().join("config.toml");
-    std::fs::write(&config_file, "# empty\n").unwrap();
-    let env = models_env(dir.path(), &[]);
-    std::fs::write(
-        dir.path().join("state/openrouter-pricing-cache.json"),
-        r#"{"fetched_at": 1700000000, "models": {
-            "x/tie": [1.66185e-6, 1.66185e-6, 0.0, 0.0]
-        }}"#,
-    )
-    .unwrap();
-    let app = models_app_for(&config_file, env);
-
-    let (status, body) = get_json(&app, "/api/models").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        body["models"],
-        serde_json::json!([
-            {"id": "x/tie", "openrouter_id": "openrouter/x/tie", "input_per_m": 1.6619, "output_per_m": 1.6619}
-        ])
     );
 }
 
@@ -7985,33 +7754,6 @@ async fn models_route_catalog_timeout_bounds_background_child() {
     assert_eq!(catalog["source"], "default");
     assert_eq!(catalog["available"], true);
     assert_eq!(catalog["count"], 0);
-}
-
-#[tokio::test]
-async fn models_route_serves_stale_cache_when_url_is_off() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_file = dir.path().join("config.toml");
-    std::fs::write(&config_file, "# empty\n").unwrap();
-    let env = models_env(
-        dir.path(),
-        &[
-            ("BELPHEGOR_PRICING_URL", "off"),
-            ("BELPHEGOR_PRICING_CACHE_TTL", "1"),
-        ],
-    );
-    std::fs::write(
-        dir.path().join("state/openrouter-pricing-cache.json"),
-        r#"{"fetched_at": 1, "models": {"stale/model": [0.000001, 0.000002, 0, 0]}}"#,
-    )
-    .unwrap();
-    let app = models_app_for(&config_file, env);
-
-    let (status, body) = get_json(&app, "/api/models").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["models"].as_array().unwrap().len(), 1);
-    assert_eq!(body["models"][0]["id"], "stale/model");
-    assert_eq!(body["models"][0]["input_per_m"], 1.0);
-    assert_eq!(body["models"][0]["output_per_m"], 2.0);
 }
 
 #[tokio::test]
@@ -8117,13 +7859,7 @@ async fn models_route_discovers_and_caches_claude_models() {
         assert_eq!(status, StatusCode::OK, "attempt {attempt}");
         assert_eq!(
             keys_in_order(&body),
-            [
-                "models",
-                "opencode_models",
-                "claude_models",
-                "agy_models",
-                "catalogs"
-            ],
+            ["opencode_models", "claude_models", "agy_models", "catalogs"],
             "attempt {attempt}"
         );
         assert_eq!(

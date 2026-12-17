@@ -117,12 +117,6 @@ extra_paths = []
 [pricing]
 # Catalog refresh timeout when the Settings page loads (1-60s).
 catalog_timeout = 10.0
-# OpenRouter-compatible catalog URL; set to "off" to disable pricing fetches.
-url = "https://openrouter.ai/api/v1/models"
-# How long cached pricing is considered fresh (0-2592000s).
-cache_ttl = 21600
-# JSON object: {"model-name": [input, output, cache_read, cache_write]}.
-model_pricing = ""
 
 [secrets]
 # Values here are private. Leave a value empty to disable it.

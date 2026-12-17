@@ -307,11 +307,6 @@ fn validate_setting_value(setting: &Setting, sval: &str) -> Result<String, Strin
             Ok(settings::py_float_str(number))
         }
         Kind::Url => {
-            if key == "BELPHEGOR_PRICING_URL"
-                && matches!(sval.to_lowercase().as_str(), "off" | "none" | "disabled")
-            {
-                return Ok("off".to_string());
-            }
             if sval.is_empty() {
                 return Ok(String::new());
             }
@@ -351,33 +346,8 @@ fn validate_setting_value(setting: &Setting, sval: &str) -> Result<String, Strin
             if sval.is_empty() {
                 return Ok(String::new());
             }
-            let parsed: Value =
+            let _: Value =
                 serde_json::from_str(sval).map_err(|_| format!("{key} must be valid JSON"))?;
-            if key == "BELPHEGOR_MODEL_PRICING" {
-                let Value::Object(object) = parsed else {
-                    return Err("BELPHEGOR_MODEL_PRICING must be a JSON object".to_string());
-                };
-                for rates in object.values() {
-                    let Value::Array(items) = rates else {
-                        return Err(
-                            "BELPHEGOR_MODEL_PRICING values must be lists of 2-4 numbers"
-                                .to_string(),
-                        );
-                    };
-                    if !(2..=4).contains(&items.len()) {
-                        return Err(
-                            "BELPHEGOR_MODEL_PRICING values must be lists of 2-4 numbers"
-                                .to_string(),
-                        );
-                    }
-                    if items.iter().any(|rate| !matches!(rate, Value::Number(_))) {
-                        return Err(
-                            "BELPHEGOR_MODEL_PRICING values must be lists of 2-4 numbers"
-                                .to_string(),
-                        );
-                    }
-                }
-            }
             Ok(sval.to_string())
         }
         Kind::Model => {
@@ -1567,9 +1537,7 @@ mod tests {
                 "BELPHEGOR_MAX_CONCURRENT": "4",
                 "BELPHEGOR_REQUIRE_INTAKE": "yes",
                 "BELPHEGOR_MODEL_CATALOG_TIMEOUT": "3.5",
-                "BELPHEGOR_PRICING_URL": "DISABLED",
                 "BELPHEGOR_REPOS": " a=/one , b=/two ",
-                "BELPHEGOR_MODEL_PRICING": "{\"m\":[1,2]}",
                 "BELPHEGOR_NOTIFY": "AUTO",
             })),
             true,
@@ -1580,9 +1548,7 @@ mod tests {
         assert_eq!(updated["BELPHEGOR_MAX_CONCURRENT"], "4");
         assert_eq!(updated["BELPHEGOR_REQUIRE_INTAKE"], "1");
         assert_eq!(updated["BELPHEGOR_MODEL_CATALOG_TIMEOUT"], "3.5");
-        assert_eq!(updated["BELPHEGOR_PRICING_URL"], "off");
         assert_eq!(updated["BELPHEGOR_REPOS"], "a=/one,b=/two");
-        assert_eq!(updated["BELPHEGOR_MODEL_PRICING"], "{\"m\":[1,2]}");
         assert_eq!(updated["BELPHEGOR_NOTIFY"], "auto");
         assert!(response.restarting);
         assert!(response.restart_required);
@@ -1634,20 +1600,8 @@ mod tests {
                 "BELPHEGOR_MODEL_CATALOG_TIMEOUT must be at least 1",
             ),
             (
-                json!({"BELPHEGOR_PRICING_URL": "ftp://x"}),
-                "BELPHEGOR_PRICING_URL must be an http:// or https:// URL",
-            ),
-            (
                 json!({"BELPHEGOR_REPOS": "bad"}),
                 "BELPHEGOR_REPOS entries must be name=path",
-            ),
-            (
-                json!({"BELPHEGOR_MODEL_PRICING": "[]"}),
-                "BELPHEGOR_MODEL_PRICING must be a JSON object",
-            ),
-            (
-                json!({"BELPHEGOR_MODEL_PRICING": "{\"m\":[1]}"}),
-                "BELPHEGOR_MODEL_PRICING values must be lists of 2-4 numbers",
             ),
             (
                 json!({"BELPHEGOR_REVIEWER_MODEL": "a,b"}),

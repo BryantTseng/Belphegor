@@ -18,10 +18,6 @@ pub const VERSION: &str = match option_env!("BELPHEGOR_VERSION") {
     None => include_str!("../../VERSION"),
 };
 
-/// `providers/pricing.py::OPENROUTER_MODELS_URL`.
-pub const DEFAULT_PRICING_URL: &str = "https://openrouter.ai/api/v1/models";
-/// `providers/pricing.py::PRICING_CACHE_TTL`.
-pub const DEFAULT_PRICING_CACHE_TTL: u64 = 21_600;
 /// `ui_backend/catalog.py::MODEL_CATALOG_TIMEOUT_DEFAULT`.
 pub const DEFAULT_MODEL_CATALOG_TIMEOUT: f64 = 10.0;
 pub const MODEL_CATALOG_TIMEOUT_MIN: f64 = 1.0;
@@ -64,10 +60,6 @@ pub struct Config {
     /// `runtime.ENV_FILE_PATH` (`config.legacy_env_path`): `BELPHEGOR_ENV_FILE`
     /// else `~/.config/belphegor/env`, home-expanded.
     pub env_file: PathBuf,
-    /// `[pricing] url` / `BELPHEGOR_PRICING_URL` (`providers/pricing.py:97-98`).
-    pub pricing_url: String,
-    /// `[pricing] cache_ttl` / `BELPHEGOR_PRICING_CACHE_TTL`, seconds.
-    pub pricing_cache_ttl: u64,
     /// `[pricing] catalog_timeout` / `BELPHEGOR_MODEL_CATALOG_TIMEOUT`, 1..60s.
     pub catalog_timeout: f64,
     /// `[models] opencode_bin` / `BELPHEGOR_OPENCODE_BIN`; empty is `None`.
@@ -231,19 +223,6 @@ impl Config {
             .unwrap_or(100)
             .saturating_mul(1024 * 1024);
 
-        let pricing_url = setting(&table, env, "pricing", "url", "BELPHEGOR_PRICING_URL")
-            .unwrap_or_else(|| DEFAULT_PRICING_URL.to_string());
-        let pricing_cache_ttl = setting(
-            &table,
-            env,
-            "pricing",
-            "cache_ttl",
-            "BELPHEGOR_PRICING_CACHE_TTL",
-        )
-        .and_then(|raw| raw.parse::<i64>().ok())
-        .filter(|ttl| *ttl >= 0)
-        .map(|ttl| ttl as u64)
-        .unwrap_or(DEFAULT_PRICING_CACHE_TTL);
         let catalog_timeout = setting(
             &table,
             env,
@@ -295,8 +274,6 @@ impl Config {
             max_attachment_bytes,
             config_file: config_file.to_path_buf(),
             env_file: crate::settings::env_path(env),
-            pricing_url,
-            pricing_cache_ttl,
             catalog_timeout,
             opencode_bin,
             agy_bin,
@@ -323,14 +300,6 @@ impl Config {
         env.insert(
             "BELPHEGOR_STATE_ROOT".to_string(),
             self.state_root.to_string_lossy().into_owned(),
-        );
-        env.insert(
-            "BELPHEGOR_PRICING_URL".to_string(),
-            self.pricing_url.clone(),
-        );
-        env.insert(
-            "BELPHEGOR_PRICING_CACHE_TTL".to_string(),
-            self.pricing_cache_ttl.to_string(),
         );
         if let Some(bin) = &self.opencode_bin {
             env.insert("BELPHEGOR_OPENCODE_BIN".to_string(), bin.clone());
@@ -733,12 +702,10 @@ mod tests {
         let config_file = dir.path().join("config.toml");
         std::fs::write(
             &config_file,
-            "[pricing]\nurl = \"https://pricing.test/models\"\ncache_ttl = 120\ncatalog_timeout = 2.5\n\n[models]\nopencode_bin = \"/opt/opencode\"\n",
+            "[pricing]\ncatalog_timeout = 2.5\n\n[models]\nopencode_bin = \"/opt/opencode\"\n",
         )
         .unwrap();
         let mut env = HashMap::new();
-        env.insert("BELPHEGOR_PRICING_URL".to_string(), "off".to_string());
-        env.insert("BELPHEGOR_PRICING_CACHE_TTL".to_string(), "9".to_string());
         env.insert(
             "BELPHEGOR_MODEL_CATALOG_TIMEOUT".to_string(),
             "9".to_string(),
@@ -755,8 +722,6 @@ mod tests {
 
         let cfg = Config::resolve(&env, &config_file);
         assert_eq!(cfg.config_file, config_file);
-        assert_eq!(cfg.pricing_url, "https://pricing.test/models");
-        assert_eq!(cfg.pricing_cache_ttl, 120);
         assert_eq!(cfg.catalog_timeout, 2.5);
         assert_eq!(cfg.opencode_bin.as_deref(), Some("/opt/opencode"));
         assert_eq!(cfg.path_env, "/bin:/usr/bin");
@@ -765,33 +730,24 @@ mod tests {
         // Missing file: env fills, empty falls to defaults.
         let absent = dir.path().join("absent.toml");
         let cfg = Config::resolve(&env, &absent);
-        assert_eq!(cfg.pricing_url, "off");
-        assert_eq!(cfg.pricing_cache_ttl, 9);
         assert_eq!(cfg.catalog_timeout, 9.0);
         assert_eq!(cfg.opencode_bin.as_deref(), Some("/usr/bin/opencode"));
 
         let empty_env = HashMap::from([
-            ("BELPHEGOR_PRICING_URL".to_string(), "  ".to_string()),
             ("BELPHEGOR_OPENCODE_BIN".to_string(), "  ".to_string()),
             ("PATH".to_string(), String::new()),
         ]);
         let cfg = Config::resolve(&empty_env, &absent);
-        assert_eq!(cfg.pricing_url, DEFAULT_PRICING_URL);
-        assert_eq!(cfg.pricing_cache_ttl, DEFAULT_PRICING_CACHE_TTL);
         assert_eq!(cfg.catalog_timeout, DEFAULT_MODEL_CATALOG_TIMEOUT);
         assert_eq!(cfg.opencode_bin, None);
         assert_eq!(cfg.path_env, "");
         assert_eq!(cfg.ssl_cert_file, None);
 
-        let bad_env = HashMap::from([
-            ("BELPHEGOR_PRICING_CACHE_TTL".to_string(), "-5".to_string()),
-            (
-                "BELPHEGOR_MODEL_CATALOG_TIMEOUT".to_string(),
-                "nope".to_string(),
-            ),
-        ]);
+        let bad_env = HashMap::from([(
+            "BELPHEGOR_MODEL_CATALOG_TIMEOUT".to_string(),
+            "nope".to_string(),
+        )]);
         let cfg = Config::resolve(&bad_env, &absent);
-        assert_eq!(cfg.pricing_cache_ttl, DEFAULT_PRICING_CACHE_TTL);
         assert_eq!(cfg.catalog_timeout, DEFAULT_MODEL_CATALOG_TIMEOUT);
 
         for (raw, expected) in [("0.5", 1.0), ("99", 60.0), ("3.5", 3.5)] {
@@ -801,8 +757,6 @@ mod tests {
             )]);
             assert_eq!(Config::resolve(&env, &absent).catalog_timeout, expected);
         }
-        let env = HashMap::from([("BELPHEGOR_PRICING_CACHE_TTL".to_string(), "0".to_string())]);
-        assert_eq!(Config::resolve(&env, &absent).pricing_cache_ttl, 0);
     }
 
     #[test]
