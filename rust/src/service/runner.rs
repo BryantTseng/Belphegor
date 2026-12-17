@@ -2422,7 +2422,6 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
         approvals_format::gh_fence_env(&params.granted, &tmp_path, &rt.config.config_file);
     let mut extra_env = fence_env;
     extra_env.extend(creds_env);
-    apply_cargo_target_env(&prepared, &mut extra_env);
     state.cred_errors = cred_errors;
     state.run_env = extra_env.clone();
     let workspace = crate::preview_support::WorkspacePreview {
@@ -2840,23 +2839,6 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
 
 /// Call the configured provider (`claude` / `opencode`) with the run hooks.
 #[allow(clippy::too_many_arguments)]
-/// `runner.py:858-859`: share `<repo_path>/target` across worktrees for Rust
-/// workspaces (`setdefault`).
-fn apply_cargo_target_env(
-    prepared: &workspace_ops::PreparedWorkspace,
-    extra_env: &mut HashMap<String, String>,
-) {
-    let Some(repo_path) = prepared.repo_path.as_ref() else {
-        return;
-    };
-    if !prepared.cwd.join("Cargo.toml").exists() {
-        return;
-    }
-    extra_env
-        .entry("CARGO_TARGET_DIR".to_string())
-        .or_insert_with(|| repo_path.join("target").to_string_lossy().into_owned());
-}
-
 fn orchestrator_model_override(env: &HashMap<String, String>) -> Option<&str> {
     env.get("BELPHEGOR_ORCHESTRATOR_MODEL")
         .map(String::as_str)
@@ -3109,42 +3091,5 @@ mod tests {
         assert!(!valid_card_id(""));
         assert!(!valid_card_id("has space"));
         assert!(!valid_card_id(&"a".repeat(129)));
-    }
-
-    #[test]
-    fn cargo_target_sharing_requires_cargo_toml_and_honors_override() {
-        let dir = tempfile::tempdir().unwrap();
-        let tasks = dir.path().join("tasks");
-        let repos = dir.path().join("repos");
-        std::fs::create_dir_all(&tasks).unwrap();
-        std::fs::create_dir_all(&repos).unwrap();
-        let cwd = tasks.join("task-1");
-        std::fs::create_dir_all(&cwd).unwrap();
-        std::fs::write(cwd.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
-        let source = repos.join("repo");
-        let prepared = workspace_ops::PreparedWorkspace {
-            cwd: cwd.clone(),
-            repo_ctx: None,
-            repo_path: Some(source.clone()),
-            repo_roots: vec![source.clone()],
-            readonly_roots: Vec::new(),
-            warning: None,
-        };
-
-        let mut env = HashMap::new();
-        apply_cargo_target_env(&prepared, &mut env);
-        assert_eq!(
-            env.get("CARGO_TARGET_DIR").map(String::as_str),
-            Some(source.join("target").to_string_lossy().as_ref())
-        );
-
-        let mut existing = HashMap::from([("CARGO_TARGET_DIR".to_string(), "/custom".to_string())]);
-        apply_cargo_target_env(&prepared, &mut existing);
-        assert_eq!(existing["CARGO_TARGET_DIR"], "/custom");
-
-        std::fs::remove_file(cwd.join("Cargo.toml")).unwrap();
-        let mut no_cargo = HashMap::new();
-        apply_cargo_target_env(&prepared, &mut no_cargo);
-        assert!(no_cargo.is_empty());
     }
 }
