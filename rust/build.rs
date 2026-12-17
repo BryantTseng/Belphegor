@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[allow(dead_code)] // the shared module also carries runtime-only helpers
-#[path = "src/version_format.rs"]
+#[path = "src/utils/version_format.rs"]
 mod version_format;
 
 fn main() {

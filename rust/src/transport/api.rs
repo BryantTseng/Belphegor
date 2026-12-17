@@ -1665,7 +1665,7 @@ pub(crate) async fn create_card(State(state): State<AppState>, request: Request)
                 .any(|label| label.title == trigger_label);
             let card_id = card.core.id.clone();
             if requested_trigger || present_trigger {
-                state.runner.enqueue_once(&card_id, false);
+                state.runner.enqueue_once(&card_id);
             }
             stamp_card(&state, &mut card);
             JsonBody(StatusCode::OK, CreateCardResponse { ok: true, card }).into_response()
@@ -1751,7 +1751,7 @@ pub(crate) async fn comments(State(state): State<AppState>, request: Request) ->
     .await;
     match written {
         Ok(()) => {
-            state.runner.enqueue_once(&card_id, true);
+            state.runner.enqueue_once(&card_id);
             JsonBody(StatusCode::OK, OkResponse { ok: true }).into_response()
         }
         Err(err) => err.into_response(),
@@ -1812,7 +1812,7 @@ pub(crate) async fn move_card(State(state): State<AppState>, request: Request) -
                     target.as_str(),
                     "planning" | "doing" | "need action" | "to-do" | "todo"
                 ) {
-                    state.runner.enqueue_once(&card_id, false);
+                    state.runner.enqueue_once(&card_id);
                 }
             }
             JsonBody(StatusCode::OK, MoveResponse { ok: true, result }).into_response()
@@ -2437,7 +2437,7 @@ pub(crate) async fn labels(State(state): State<AppState>, request: Request) -> R
         Ok(mut detail) => {
             stamp_detail(&state, &mut detail);
             if trigger_request {
-                state.runner.enqueue_once(&card_id, false);
+                state.runner.enqueue_once(&card_id);
             }
             JsonBody(StatusCode::OK, EditCardResponse { ok: true, detail }).into_response()
         }

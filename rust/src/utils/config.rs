@@ -15,7 +15,7 @@ use crate::version_format;
 /// The `VERSION` file is the fallback for tools that skip `build.rs`.
 pub const VERSION: &str = match option_env!("BELPHEGOR_VERSION") {
     Some(version) => version,
-    None => include_str!("../../VERSION"),
+    None => include_str!("../../../VERSION"),
 };
 
 /// `ui_backend/catalog.py::MODEL_CATALOG_TIMEOUT_DEFAULT`.

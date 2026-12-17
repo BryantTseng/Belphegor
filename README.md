@@ -257,7 +257,7 @@ The Rust suite is offline-safe: harnesses use temp directories and no network or
 
 ## Adding providers
 
-- **Board:** the bundled SQLite board in `rust/src/repository/db.rs` / `rust/src/boards.rs` is the only backend.
+- **Board:** the bundled SQLite board in `rust/src/repository/db.rs` / `rust/src/service/boards.rs` is the only backend.
 - **Agent:** add the provider in `rust/src/providers/`, register it in `rust/src/providers/mod.rs`, set `[runtime] agent_provider`, rebuild/reinstall, and restart.
 
 ## Troubleshooting
