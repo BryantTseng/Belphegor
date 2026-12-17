@@ -266,9 +266,6 @@ async fn declared_body(request: Request) -> Result<Vec<u8>, String> {
 pub async fn report_page_route(State(state): State<AppState>, req: Request) -> Response {
     let method = req.method().clone();
     if req.uri().query().is_none() {
-        if method == axum::http::Method::POST {
-            return crate::webhook::handle(state, req).await;
-        }
         return StatusCode::NOT_FOUND.into_response();
     }
     let method_str = method.as_str().to_string();
