@@ -3907,8 +3907,9 @@ async fn attachments_upload_stores_a_png_like_the_provider() {
     let attachment = &body["attachment"];
     assert_eq!(
         keys_in_order(attachment),
-        ["id", "name", "is_image", "size_bytes", "url"]
+        ["id", "name", "is_image", "size_bytes", "url", "mime"]
     );
+    assert_eq!(attachment["mime"], "image/png");
     let id = attachment["id"].as_str().unwrap().to_string();
     assert_eq!(id.len(), 19, "{id}");
     assert!(id.chars().all(|ch| ch.is_ascii_digit()), "{id}");
@@ -3922,7 +3923,7 @@ async fn attachments_upload_stores_a_png_like_the_provider() {
         format!(
             "{{\"ok\": true, \"attachment\": {{\"id\": \"{id}\", \"name\": \"pic.png\", \
              \"is_image\": true, \"size_bytes\": {}, \
-             \"url\": \"/api/kanban/attachment?id={id}\"}}}}",
+             \"url\": \"/api/kanban/attachment?id={id}\", \"mime\": \"image/png\"}}}}",
             png.len()
         )
     );
@@ -3967,6 +3968,7 @@ async fn attachments_upload_stores_a_png_like_the_provider() {
             "is_image": true,
             "size_bytes": png.len(),
             "url": format!("/api/kanban/attachment?id={id}"),
+            "mime": "image/png",
         })
     );
 }
@@ -4469,6 +4471,48 @@ async fn attachment_get_serves_pdf_and_text_inline() {
             .to_str()
             .unwrap()
             .starts_with("inline")
+    );
+}
+
+/// A `.wav` upload resolves to `audio/x-wav` and is still served inline.
+#[tokio::test]
+async fn attachment_get_serves_wav_inline() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+    let card = "1797000000000000001";
+    let wav = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+
+    let (status, _, bytes) = post_raw(
+        &app,
+        &format!("/api/kanban/attachments?card_id={card}&name=clip.wav"),
+        wav,
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let id = body["attachment"]["id"].as_str().unwrap();
+    assert_eq!(attachment_row(&db, id).4, "audio/x-wav");
+
+    let (status, headers, body) = send(
+        &app,
+        Method::GET,
+        &format!("/api/kanban/attachment?id={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, wav);
+    assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "audio/x-wav");
+    assert!(
+        headers
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("inline; filename=\"clip.wav\"")
     );
 }
 

@@ -541,6 +541,7 @@ function TranscriptRow({
   nodeLive: boolean;
 }) {
   const tool = entry.tool;
+  const isTool = Boolean(tool) || /tool/i.test(entry.kind ?? "");
   const reasoning = /reason/i.test(entry.kind ?? "");
   const text = entry.text ?? "";
   const summary = entry.summary ?? (text ? text.slice(0, 160) : "");
@@ -564,15 +565,19 @@ function TranscriptRow({
       data-kind={entry.kind ?? ""}
       data-live={streaming ? "true" : undefined}
     >
-      <div className="kb-entry-meta">
+      <div className="kb-entry-meta" title={`#${entry.seq}`}>
         <span className="kb-mono kb-small">{fmtTime(entry.ts)}</span>
-        {entry.role ? <span className={`kb-badge kb-role-${entry.role}`}>{entry.role}</span> : null}
-        {entry.kind && !tool ? <span className="kb-badge">{entry.kind}</span> : null}
+        {/* Tool rows name the tool below; a role/kind badge there is noise. */}
+        {entry.role && !isTool ? (
+          <span className={`kb-badge kb-role-${entry.role}`}>{entry.role}</span>
+        ) : null}
+        {entry.kind && !isTool && entry.kind !== "text" ? (
+          <span className="kb-badge">{entry.kind}</span>
+        ) : null}
         {status ? <span className={`kb-badge kb-status-${status.toLowerCase()}`}>{status}</span> : null}
-        <span className="kb-muted kb-small">#{entry.seq}</span>
       </div>
 
-      {tool || /tool/i.test(entry.kind ?? "") ? (
+      {isTool ? (
         <details className="kb-entry-tool">
           <summary>
             <span className="kb-tool-name">{tool ?? "tool"}</span>

@@ -1669,6 +1669,11 @@ body[data-page="kanban"] #version-pill {
 .kb-dot-error {
   background: var(--red);
 }
+/* Graph legend: Done is a ring, so it never reads as the solid live dot. */
+.kb-dot-ring {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--kb-done);
+}
 .kb-dot-idle {
   background: var(--kb-idle);
 }
@@ -2559,13 +2564,20 @@ body[data-page="kanban"] #version-pill {
 }
 .kb-files li {
   display: flex;
-  gap: 10px;
-  align-items: center;
+  flex-direction: column;
+  gap: 8px;
+  align-items: stretch;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 10px;
   font-size: 0.82rem;
+}
+.kb-file-line {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
 }
 .kb-file-name {
   flex: 1;
@@ -4145,8 +4157,71 @@ button.kb-run-legend-item:focus-visible {
 }
 .kb-report-attachment-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
   gap: 10px;
+}
+/* Inline attachment previews (AttachmentPreview.tsx). */
+.kb-attachment-preview {
+  margin: 0;
+  padding: 8px;
+  background: var(--input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.8rem;
+  min-width: 0;
+}
+.kb-attachment-preview img,
+.kb-attachment-preview video {
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  display: block;
+  border-radius: 6px;
+  background: #000;
+}
+.kb-attachment-preview img {
+  background: transparent;
+}
+.kb-attachment-preview audio {
+  width: 100%;
+}
+.kb-attachment-preview iframe {
+  width: 100%;
+  height: 420px;
+  border: 0;
+  border-radius: 6px;
+  background: #fff;
+  display: block;
+}
+.kb-attachment-text iframe {
+  background: var(--card);
+}
+.kb-attachment-preview figcaption {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+.kb-attachment-file figcaption {
+  margin-top: 0;
+}
+.kb-attachment-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.kb-attachment-preview figcaption a {
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.kb-attachment-preview figcaption a:hover {
+  text-decoration: underline;
 }
 .kb-report-attachment {
   margin: 0;

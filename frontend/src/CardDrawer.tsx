@@ -41,6 +41,7 @@ import {
   unrepresentedLabels,
 } from "./labels";
 import { useAttachmentComposer } from "./useAttachmentComposer";
+import { AttachmentPreview } from "./components/AttachmentPreview";
 import { Transcript } from "./Transcript";
 import { TranscriptPopover } from "./TranscriptPopover";
 import { PREVIEW_CLOSE_DELAY_MS, isPointerNearPreview } from "./hoverIntent";
@@ -76,6 +77,7 @@ import {
   StatusDot,
 } from "./components/Shared";
 import {
+  attachmentKind,
   attachmentThumbUrl,
   approvalLinkTarget,
   canInterrupt,
@@ -474,7 +476,10 @@ export function CardDrawer({
   );
   const runBadges = useMemo(() => buildRunBadges(runs, nodes), [runs, nodes]);
 
-  const visibleNodes = useMemo(() => filterNodesForRun(nodes, runScope), [nodes, runScope]);
+  const visibleNodes = useMemo(
+    () => filterNodesForRun(nodes, runScope, runs),
+    [nodes, runScope, runs],
+  );
   const previewNode = visibleNodes.find((node) => node.id === hovered?.nodeId) ?? null;
 
   // Keep the selected node valid across polls and scope changes.
@@ -1814,29 +1819,54 @@ function FilesTab({ attachments }: { attachments: import("./types").Attachment[]
   if (attachments.length === 0) return <EmptyState>No attachments.</EmptyState>;
   return (
     <ul className="kb-files">
-      {attachments.map((file) => {
-        const href = safeUrl(file.url);
-        const thumbUrl = isImageAttachment(file) ? attachmentThumbUrl(file.url) : null;
-        return (
-          <li key={file.id}>
-            {thumbUrl ? <AttachmentThumb name={file.name} src={thumbUrl} /> : null}
-            <span className="kb-file-name">
-              {href ? (
-                <a href={href} target="_blank" rel="noopener noreferrer">
-                  {file.name}
-                </a>
-              ) : (
-                file.name
-              )}
-            </span>
-            {file.is_image ? <span className="kb-badge">image</span> : null}
-            {(file.size_bytes ?? 0) > 0 ? (
-              <span className="kb-muted">{fmtBytes(file.size_bytes)}</span>
-            ) : null}
-          </li>
-        );
-      })}
+      {attachments.map((file) => (
+        <FileRow key={file.id} file={file} />
+      ))}
     </ul>
+  );
+}
+
+/**
+ * One Files-tab row. Images show a thumbnail; anything else the board can
+ * render (PDF, video, audio, HTML, text) gets a Preview toggle that opens it
+ * in place instead of sending you to a download page.
+ */
+function FileRow({ file }: { file: import("./types").Attachment }) {
+  const [open, setOpen] = useState(false);
+  const href = safeUrl(file.url);
+  const kind = attachmentKind(file);
+  const thumbUrl = kind === "image" && isImageAttachment(file) ? attachmentThumbUrl(file.url) : null;
+  const previewable = Boolean(href) && kind !== "file" && !thumbUrl;
+  return (
+    <li className="kb-file-row">
+      <div className="kb-file-line">
+        {thumbUrl ? <AttachmentThumb name={file.name} src={thumbUrl} /> : null}
+        <span className="kb-file-name">
+          {href ? (
+            <a href={href} target="_blank" rel="noopener noreferrer">
+              {file.name}
+            </a>
+          ) : (
+            file.name
+          )}
+        </span>
+        {kind !== "file" ? <span className="kb-badge">{kind}</span> : null}
+        {(file.size_bytes ?? 0) > 0 ? (
+          <span className="kb-muted">{fmtBytes(file.size_bytes)}</span>
+        ) : null}
+        {previewable ? (
+          <button
+            type="button"
+            className="kb-btn kb-btn-ghost kb-btn-sm"
+            aria-expanded={open}
+            onClick={() => setOpen((value) => !value)}
+          >
+            {open ? "Hide" : "Preview"}
+          </button>
+        ) : null}
+      </div>
+      {open && previewable ? <AttachmentPreview file={file} /> : null}
+    </li>
   );
 }
 

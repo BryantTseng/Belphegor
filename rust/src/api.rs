@@ -196,6 +196,8 @@ pub struct Attachment {
     pub is_image: bool,
     pub size_bytes: i64,
     pub url: String,
+    /// The type the attachment is served as, so the UI can preview it inline.
+    pub mime: String,
 }
 
 #[derive(Serialize)]
@@ -929,10 +931,11 @@ async fn activity_route(
     };
     let active = state.runner.active_kind(&card_id).is_some();
     let config = state.config.clone();
+    let env = state.env.lock().map(|env| env.clone()).unwrap_or_default();
     let store = Arc::clone(state.runner.live());
     let run_card_id = card_id.clone();
     let built = tokio::task::spawn_blocking(move || {
-        activity::build_activity(
+        let mut activity = activity::build_activity(
             &run_card_id,
             session_id.as_deref(),
             &config.agent,
@@ -941,7 +944,9 @@ async fn activity_route(
             active,
             Some(&run_card_id),
             Some(store.as_ref()),
-        )
+        );
+        activity::estimate_node_costs(&mut activity, &env);
+        activity
     })
     .await;
     match built {
@@ -2038,7 +2043,7 @@ async fn attachments(State(state): State<AppState>, request: Request) -> Respons
 }
 
 /// Types a browser renders inline without a sandbox (`server.py:48-62`).
-const NATIVE_INLINE_TYPES: [&str; 7] = [
+const NATIVE_INLINE_TYPES: [&str; 15] = [
     "image/png",
     "image/jpeg",
     "image/gif",
@@ -2046,6 +2051,14 @@ const NATIVE_INLINE_TYPES: [&str; 7] = [
     "image/avif",
     "application/pdf",
     "text/plain",
+    "video/mp4",
+    "video/webm",
+    "video/quicktime",
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/ogg",
+    "audio/wav",
+    "audio/x-wav",
 ];
 
 /// Active content (`server.py:60-62`): inline only under a sandbox CSP.

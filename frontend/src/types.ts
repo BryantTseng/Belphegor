@@ -119,6 +119,8 @@ export interface Attachment {
   /** null/0 means the size is unknown; the Files tab hides it instead of showing "0 B". */
   size_bytes?: number | null;
   url?: string | null;
+  /** The type the bridge serves the file as; drives the inline preview. */
+  mime?: string | null;
 }
 
 /** Response from POST /api/kanban/attachments (raw binary upload). */
@@ -319,6 +321,7 @@ export interface ReportAttachment {
   name: string;
   url: string;
   is_image?: boolean;
+  mime?: string | null;
 }
 
 /** One pull request announced during a run and saved with its report. */

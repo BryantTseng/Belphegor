@@ -810,7 +810,7 @@ impl Board {
                 .map(|part| part.to_string_lossy().into_owned())
                 .unwrap_or_default()
         } else {
-            base
+            with_source_extension(base, file_path)
         };
         let conn = db::open_rw(&self.db_path).map_err(|err| err.to_string())?;
         // `header_mime` is only used to suffix an extensionless name; the
@@ -1754,5 +1754,42 @@ mod tests {
         .unwrap();
         assert!(board.unfinished_blockers("c2"));
         assert!(!board.unfinished_blockers("missing"));
+    }
+}
+
+/// A caption used as the file name (`Public ALBs (PDF)`) keeps the source
+/// file's extension, so the stored type and the download name stay right.
+fn with_source_extension(name: String, source: &std::path::Path) -> String {
+    let Some(ext) = source.extension().and_then(|ext| ext.to_str()) else {
+        return name;
+    };
+    let has_ext = std::path::Path::new(&name)
+        .extension()
+        .and_then(|own| own.to_str())
+        .is_some_and(|own| own.eq_ignore_ascii_case(ext));
+    if has_ext || ext.is_empty() {
+        name
+    } else {
+        format!("{name}.{ext}")
+    }
+}
+
+#[cfg(test)]
+mod source_extension_tests {
+    use super::with_source_extension;
+    use std::path::Path;
+
+    #[test]
+    fn caption_names_keep_the_source_extension() {
+        let pdf = Path::new("/w/out/report.pdf");
+        assert_eq!(
+            with_source_extension("Public ALBs (PDF)".into(), pdf),
+            "Public ALBs (PDF).pdf"
+        );
+        assert_eq!(with_source_extension("final.PDF".into(), pdf), "final.PDF");
+        assert_eq!(
+            with_source_extension("notes".into(), Path::new("/w/notes")),
+            "notes"
+        );
     }
 }

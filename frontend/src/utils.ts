@@ -800,6 +800,47 @@ export function insertMarkdownAt(
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif)$/i;
 
+/** How an attachment can be shown inline in the board. */
+export type AttachmentKind = "image" | "video" | "audio" | "pdf" | "html" | "text" | "file";
+
+const KIND_BY_EXT: Array<[RegExp, AttachmentKind]> = [
+  [/\.(?:png|jpe?g|gif|webp|avif|svg)$/i, "image"],
+  [/\.(?:mp4|m4v|webm|mov)$/i, "video"],
+  [/\.(?:mp3|m4a|ogg|oga|wav)$/i, "audio"],
+  [/\.pdf$/i, "pdf"],
+  [/\.x?html?$/i, "html"],
+  [/\.(?:txt|md|markdown|csv|tsv|json|ya?ml|log|toml)$/i, "text"],
+];
+
+/**
+ * The inline preview an attachment gets: by its served MIME type, then its
+ * file extension. A generic `application/octet-stream` says nothing, so the
+ * name decides (or it stays a plain `file` link).
+ */
+export function attachmentKind(file: {
+  name?: string | null;
+  mime?: string | null;
+  is_image?: boolean | null;
+}): AttachmentKind {
+  const mime = (file.mime ?? "").split(";")[0].trim().toLowerCase();
+  if (file.is_image || mime.startsWith("image/")) return "image";
+  if (mime.startsWith("video/")) return "video";
+  if (mime.startsWith("audio/")) return "audio";
+  if (mime === "application/pdf") return "pdf";
+  if (mime === "text/html" || mime === "application/xhtml+xml") return "html";
+  if (mime.startsWith("text/") || mime === "application/json") return "text";
+  const name = (file.name ?? "").trim();
+  for (const [re, kind] of KIND_BY_EXT) if (re.test(name)) return kind;
+  return "file";
+}
+
+/** The forced-download URL for an attachment link (`download=1`). */
+export function attachmentDownloadUrl(raw: string | null | undefined): string | null {
+  const url = safeUrl(raw);
+  if (!url) return null;
+  return `${url}${url.includes("?") ? "&" : "?"}download=1`;
+}
+
 /**
  * Whether an attachment can be previewed as a raster image. SVG is excluded
  * on purpose: the backend serves it as a download, so it is not thumbnailable.

@@ -22,6 +22,27 @@ function clean(value: string | null | undefined): string {
   return (value ?? "").trim();
 }
 
+/** Bridge-authored comment markers (`[bridge:answers]`) shown as plain copy. */
+const BRIDGE_MARKERS: Record<string, string> = {
+  answers: "Answered questions",
+};
+
+/** A run label/trigger with bridge markers replaced by readable text. */
+function cleanLabel(value: string | null | undefined): string {
+  const text = clean(value);
+  const match = text.match(/^\[bridge:([a-z_-]+)\]\s*(.*)$/is);
+  if (!match) return text;
+  const marker = BRIDGE_MARKERS[match[1].toLowerCase()] ?? sentenceCase(match[1]);
+  const rest = match[2].trim();
+  return rest ? `${marker}: ${rest}` : marker;
+}
+
+/** The run's model, minus the CLI's `<synthetic>` placeholder for error turns. */
+function cleanModel(value: string | null | undefined): string {
+  const model = clean(value);
+  return model === "<synthetic>" ? "" : model;
+}
+
 function parseTs(value: string | null | undefined): number | null {
   const text = clean(value);
   if (!text) return null;
@@ -181,7 +202,7 @@ function mentionsKind(text: string, marker: string): boolean {
 
 /** The unmarked title for a run: its label, then trigger, then the kind. */
 export function runHeadline(run: Run): string {
-  return clean(run.label) || clean(run.trigger) || kindLabel(run.kind);
+  return cleanLabel(run.label) || cleanLabel(run.trigger) || kindLabel(run.kind);
 }
 
 /**
@@ -190,8 +211,8 @@ export function runHeadline(run: Run): string {
  * drawer`). Row chips already show the kind, so they use `runHeadline`.
  */
 export function runIntent(run: Run): string {
-  const label = clean(run.label);
-  const trigger = clean(run.trigger);
+  const label = cleanLabel(run.label);
+  const trigger = cleanLabel(run.trigger);
   const base = runHeadline(run);
   if (!label && !trigger) return base;
   const marker = kindMarker(run.kind);
@@ -263,7 +284,7 @@ export function runMetaLabel(run: Run, count: number, now?: number | null): stri
   const range = formatRunRange(run, now);
   const duration = runDuration(run, now);
   if (range) parts.push(duration ? `${range} (${duration})` : range);
-  const model = clean(run.model);
+  const model = cleanModel(run.model);
   if (model) parts.push(model);
   parts.push(subagentCountLabel(count));
   const head = shortCommit(run.git_footer);
@@ -279,8 +300,8 @@ export function runTitle(run: Run, count: number, now?: number | null): string {
   parts.push(runStatusLabel(run));
   parts.push(kindLabel(run.kind));
 
-  const label = clean(run.label);
-  const trigger = clean(run.trigger);
+  const label = cleanLabel(run.label);
+  const trigger = cleanLabel(run.trigger);
   const title = label || trigger || kindLabel(run.kind);
   parts.push(title);
   if (trigger && trigger !== title) parts.push(`trigger: ${trigger}`);
@@ -288,7 +309,7 @@ export function runTitle(run: Run, count: number, now?: number | null): string {
   const range = formatRunRange(run, now);
   const duration = runDuration(run, now);
   if (range) parts.push(duration ? `${range} (${duration})` : range);
-  const model = clean(run.model);
+  const model = cleanModel(run.model);
   if (model) parts.push(model);
   parts.push(subagentCountLabel(count));
   const head = shortCommit(run.git_footer);

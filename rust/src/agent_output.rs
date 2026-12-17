@@ -471,7 +471,33 @@ pub fn extract_attachments(text: &str) -> (String, Vec<(String, Option<String>)>
 }
 
 pub fn first_paragraph(md_text: &str) -> String {
-    let cleaned: String = md_text
+    // Fenced blocks (code, ```openui widgets, inline SVG) are never prose: a
+    // reply that opens with one must not summarize as its info string.
+    let mut prose = String::with_capacity(md_text.len());
+    let mut fence: Option<&str> = None;
+    for line in md_text.lines() {
+        let trimmed = line.trim_start();
+        let marker = if trimmed.starts_with("```") {
+            Some("```")
+        } else if trimmed.starts_with("~~~") {
+            Some("~~~")
+        } else {
+            None
+        };
+        match (fence, marker) {
+            (None, Some(open)) => fence = Some(open),
+            (Some(open), Some(close)) if open == close => {
+                fence = None;
+                prose.push('\n');
+            }
+            (None, None) => {
+                prose.push_str(line);
+                prose.push('\n');
+            }
+            _ => {}
+        }
+    }
+    let cleaned: String = prose
         .chars()
         .filter(|ch| !matches!(ch, '`' | '*' | '_' | '#' | '>'))
         .collect();
@@ -1440,6 +1466,10 @@ mod tests {
         assert_eq!(first_paragraph("## **Title** `x`\n\nSecond"), "Title x");
         let long = "a".repeat(500);
         assert_eq!(first_paragraph(&long).chars().count(), 400);
+        assert_eq!(
+            first_paragraph("```openui\n{\"a\": 1}\n```\n\nFound 3 public ALBs."),
+            "Found 3 public ALBs."
+        );
     }
 
     #[test]
