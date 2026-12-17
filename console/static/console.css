@@ -746,9 +746,13 @@ button.prompt-chip:hover {
   padding-left: 10px;
 }
 .field-help { line-height: 1.45; }
+[data-setting-key] {
+  border-left: 2px solid transparent;
+  padding-left: 10px;
+  transition: border-left-color 140ms ease;
+}
 .dirty {
-  border-radius: 4px;
-  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--yellow) 55%, transparent);
+  border-left-color: color-mix(in srgb, var(--yellow) 65%, transparent);
 }
 .secret-row { transition: border-color 140ms ease, background-color 140ms ease; }
 .secret-row:hover {

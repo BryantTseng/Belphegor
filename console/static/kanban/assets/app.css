@@ -3333,7 +3333,7 @@ button.kb-run-legend-item:focus-visible {
   border-top: 1px solid var(--border);
 }
 .kb-entry {
-  padding: 5px 2px 5px;
+  padding: 5px 2px 5px 12px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
   font-size: 0.8rem;
 }
@@ -3485,7 +3485,7 @@ button.kb-run-legend-item:focus-visible {
   padding: 4px 6px;
 }
 .kb-transcript-preview .kb-entry {
-  padding: 3px 2px;
+  padding: 3px 2px 3px 10px;
   font-size: 0.74rem;
 }
 .kb-transcript-preview .kb-entry-meta {
