@@ -82,9 +82,6 @@ pub struct Config {
     /// `BELPHEGOR_REPOS` / `[paths] extra_repos`: `name = resolved path` in
     /// declaration order (duplicates replace in place).
     pub extra_repos: Vec<(String, PathBuf)>,
-    /// `[paths] share_cargo_target` / `BELPHEGOR_SHARE_CARGO_TARGET`; true
-    /// only for the string `"1"`.
-    pub share_cargo_target: bool,
     /// `[sandbox] enabled` / `BELPHEGOR_SANDBOX_ENABLED`; default true.
     pub sandbox_enabled: bool,
     /// `[sandbox] extra_paths`: extra writable paths inside the OS sandbox.
@@ -163,15 +160,6 @@ impl Config {
         )
         .and_then(|raw| raw.parse::<i64>().ok())
         .unwrap_or(2);
-        let share_cargo_target = setting(
-            &table,
-            env,
-            "paths",
-            "share_cargo_target",
-            "BELPHEGOR_SHARE_CARGO_TARGET",
-        )
-        .map(|raw| raw == "1")
-        .unwrap_or(true);
 
         let db_path = expand_home(
             &setting(&table, env, "paths", "board_db", "BELPHEGOR_BOARD_DB")
@@ -283,7 +271,6 @@ impl Config {
             context_rotate_tokens,
             max_concurrent,
             extra_repos,
-            share_cargo_target,
             sandbox_enabled,
             sandbox_extra_paths,
         }

@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::api::{AppState, JsonBody};
 use crate::approvals_format::access_link_with;
+use crate::lifecycle;
 use crate::markdown::html_escape;
 use crate::report_page::{ReportAccessLinks, pending_access, render_report_page_with_context};
 use crate::reports::{
@@ -110,6 +111,25 @@ fn error_page(message: &str) -> String {
 }
 
 // ---------- /report ----------
+
+fn cleanup_report_done(
+    state: &AppState,
+    action: &str,
+    card_id: &str,
+    result: &Result<(u16, String), String>,
+) {
+    let moved = result
+        .as_ref()
+        .is_ok_and(|(_, message)| message == "Card moved to Done.");
+    if action != "mark_done" || !moved {
+        return;
+    }
+    let runner = state.runner.clone();
+    let id = card_id.to_string();
+    drop(tokio::task::spawn_blocking(move || {
+        lifecycle::cleanup_done_workspace(runner.runtime(), &id);
+    }));
+}
 
 async fn handle_report_click(
     state: &AppState,
@@ -230,6 +250,7 @@ async fn handle_report_click(
         Some(true),
         |task_id| runner.enqueue(task_id),
     );
+    cleanup_report_done(state, &action, task_id, &result);
     let flash = match result {
         Ok((_, message)) => message,
         Err(err) => {
@@ -551,6 +572,7 @@ async fn report_api_post(state: AppState, request: Request) -> Response {
         still_open,
         |task_id| runner.enqueue(task_id),
     );
+    cleanup_report_done(&state, &action, &card_id, &result);
     match result {
         Ok((409, message)) => json_error_body(StatusCode::CONFLICT, message),
         Ok((_, message)) => {

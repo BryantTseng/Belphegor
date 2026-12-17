@@ -1,6 +1,6 @@
 //! `GET /api/settings` and `GET /api/settings/meta` payloads.
 //!
-//! Defines the 47-row settings schema, the TOML/env mapping and value
+//! Defines the 46-row settings schema, the TOML/env mapping and value
 //! decoding, and the flattened config view.
 //!
 //! The snapshot merges the TOML/env defaults with validated live SQLite
@@ -48,7 +48,7 @@ pub(crate) struct Setting {
 
 /// Every schema row in schema order.
 #[rustfmt::skip]
-pub(crate) const SETTINGS: [Setting; 47] = [
+pub(crate) const SETTINGS: [Setting; 46] = [
     Setting { key: "BELPHEGOR_AGENT_PROVIDER", section: Some("runtime"), toml_key: Some("agent_provider"), kind: Kind::Select, secret: false, read_only: false, restart: true, default: "opencode", choices: &["opencode", "claude", "agy"], minimum: None, maximum: None, help: "Headless agent runtime used to run cards." },
     Setting { key: "BELPHEGOR_MAX_CONCURRENT", section: Some("runtime"), toml_key: Some("max_concurrent"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "2", choices: &[], minimum: Some(1.0), maximum: Some(16.0), help: "Maximum number of task directories running at once (1-16)." },
     Setting { key: "BELPHEGOR_RUN_TIMEOUT", section: Some("runtime"), toml_key: Some("run_timeout"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "3600", choices: &[], minimum: Some(30.0), maximum: Some(86400.0), help: "Per-run wall-clock timeout (30-86400 seconds)." },
@@ -86,7 +86,6 @@ pub(crate) const SETTINGS: [Setting; 47] = [
     Setting { key: "BELPHEGOR_STATE_ROOT", section: Some("paths"), toml_key: Some("state_root"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/.local/share/belphegor", choices: &[], minimum: None, maximum: None, help: "Directory for logs, reports, and runtime state." },
     Setting { key: "BELPHEGOR_REPOS_ROOT", section: Some("paths"), toml_key: Some("repos_root"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/workspace/belphegor/repos", choices: &[], minimum: None, maximum: None, help: "Directory scanned for repos (BELPHEGOR_REPOS_ROOT/*/.git)." },
     Setting { key: "BELPHEGOR_REPOS", section: Some("paths"), toml_key: Some("extra_repos"), kind: Kind::List, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Comma-separated name=path entries for extra repositories." },
-    Setting { key: "BELPHEGOR_SHARE_CARGO_TARGET", section: Some("paths"), toml_key: Some("share_cargo_target"), kind: Kind::Bool, secret: false, read_only: false, restart: true, default: "1", choices: &[], minimum: None, maximum: None, help: "Share CARGO_TARGET_DIR across worktrees to speed up Rust builds." },
     Setting { key: "BELPHEGOR_PROMPTS_FILE", section: Some("paths"), toml_key: Some("prompts_file"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/.local/share/belphegor/prompt-overrides.json", choices: &[], minimum: None, maximum: None, help: "Where console prompt overrides are stored." },
     Setting { key: "BELPHEGOR_BOARD_DB", section: Some("paths"), toml_key: Some("board_db"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/.local/share/belphegor/board/board.sqlite3", choices: &[], minimum: None, maximum: None, help: "SQLite database used by the built-in board." },
     Setting { key: "BELPHEGOR_BOARD_ATTACHMENTS", section: Some("paths"), toml_key: Some("board_attachments"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "~/.local/share/belphegor/board/attachments", choices: &[], minimum: None, maximum: None, help: "Directory for files attached to built-in board cards." },

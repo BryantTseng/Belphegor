@@ -1,5 +1,6 @@
-//! Best-effort filesystem purge after a card row is deleted. Each step is
-//! isolated so a leftover file never turns a completed delete into a failure.
+//! Best-effort filesystem purge for card deletion and Done-workspace cleanup.
+//! Each step is isolated so a leftover file never turns a completed action
+//! into a failure.
 
 use std::fs;
 use std::io;
@@ -22,6 +23,13 @@ pub fn purge_card_artifacts(config: &Config, card_id: &str) {
     }
     delete_card_journal(&config.state_root, cid);
     crate::session_rotation::clear_handoff(&config.state_root, cid);
+    purge_task_dirs(&config.tasks_root, cid);
+}
+
+/// Remove only the card's workspace directories, leaving comments, reports,
+/// journals, handoffs, receipts and session logs intact.
+pub fn purge_card_workspace(config: &Config, card_id: &str) {
+    let cid = crate::repository::db::trim_whitespace(card_id);
     purge_task_dirs(&config.tasks_root, cid);
 }
 
@@ -252,8 +260,34 @@ fn prune_git_worktree(mainrepo: &Path) {
     }
 }
 
-/// Capture the main repo before removing the task directory, then prune if
-/// this was a linked worktree.
+fn linked_worktree_mainrepos(target: &Path) -> Vec<PathBuf> {
+    let mut repos = Vec::new();
+    let candidates = fs::read_dir(target)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .file_type()
+                        .map(|file_type| file_type.is_dir())
+                        .unwrap_or(false)
+                })
+                .map(|entry| entry.path())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for path in std::iter::once(target.to_path_buf()).chain(candidates) {
+        if let Some(mainrepo) = git_worktree_mainrepo(&path)
+            && !repos.contains(&mainrepo)
+        {
+            repos.push(mainrepo);
+        }
+    }
+    repos
+}
+
+/// Capture linked main repos before removing the task directory, then prune
+/// every worktree registration that pointed into it.
 fn delete_task_dir(tasks_root: &Path, name: &str) -> io::Result<()> {
     let raw = crate::repository::db::trim_whitespace(name);
     if raw.is_empty() || raw == "." || raw == ".." || !valid_task_dir_name(raw) {
@@ -280,9 +314,9 @@ fn delete_task_dir(tasks_root: &Path, name: &str) -> io::Result<()> {
             format!("Task directory not found: {raw}"),
         ));
     }
-    let mainrepo = git_worktree_mainrepo(&target);
+    let mainrepos = linked_worktree_mainrepos(&target);
     fs::remove_dir_all(&target)?;
-    if let Some(mainrepo) = mainrepo {
+    for mainrepo in mainrepos {
         prune_git_worktree(&mainrepo);
     }
     Ok(())
@@ -316,6 +350,14 @@ mod tests {
         env.insert(
             "BELPHEGOR_TASKS_ROOT".to_string(),
             tasks_root.display().to_string(),
+        );
+        env.insert(
+            "BELPHEGOR_BOARD_DB".to_string(),
+            dir.join("board.sqlite3").display().to_string(),
+        );
+        env.insert(
+            "BELPHEGOR_BOARD_ATTACHMENTS".to_string(),
+            dir.join("attachments").display().to_string(),
         );
         Config::resolve(&env, &dir.join("absent.toml"))
     }
@@ -371,6 +413,55 @@ mod tests {
         );
         assert!(!handoffs.join("c1.json").exists());
         assert!(handoffs.join("c2.json").exists());
+    }
+
+    #[test]
+    fn workspace_cleanup_removes_only_task_dirs_and_keeps_artifacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(dir.path());
+        let workspace = cfg.tasks_root.join("repo-task-c9-wip");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("unchanged"), b"x").unwrap();
+
+        let reports = cfg.state_root.join("reports");
+        fs::create_dir_all(&reports).unwrap();
+        fs::write(reports.join("c9_a.json"), b"{}").unwrap();
+        let logs = cfg.state_root.join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(logs.join("c9.jsonl"), b"{}").unwrap();
+        let journal = cfg.state_root.join("runs").join(journal_slug("c9"));
+        fs::create_dir_all(journal.join("session")).unwrap();
+        fs::write(journal.join("session/events.jsonl"), b"{}").unwrap();
+        let handoffs = cfg.state_root.join("handoffs");
+        fs::create_dir_all(&handoffs).unwrap();
+        fs::write(handoffs.join("c9.json"), b"{}").unwrap();
+        let verification = cfg.state_root.join("verification");
+        fs::create_dir_all(&verification).unwrap();
+        fs::write(verification.join("c9.json"), b"{}").unwrap();
+        fs::write(
+            &cfg.prompts_file,
+            r#"{"version":1,"overrides":{},"cards":{"c9":"extra"}}"#,
+        )
+        .unwrap();
+        fs::write(&cfg.db_path, b"comments-db").unwrap();
+        fs::create_dir_all(cfg.attachments_dir.join("aa")).unwrap();
+        fs::write(cfg.attachments_dir.join("aa/attached"), b"file").unwrap();
+
+        purge_card_workspace(&cfg, "c9");
+
+        assert!(!workspace.exists());
+        assert!(reports.join("c9_a.json").exists());
+        assert!(logs.join("c9.jsonl").exists());
+        assert!(journal.join("session/events.jsonl").exists());
+        assert!(handoffs.join("c9.json").exists());
+        assert!(verification.join("c9.json").exists());
+        assert!(
+            fs::read_to_string(&cfg.prompts_file)
+                .unwrap()
+                .contains("\"c9\":\"extra\"")
+        );
+        assert_eq!(fs::read(&cfg.db_path).unwrap(), b"comments-db");
+        assert!(cfg.attachments_dir.join("aa/attached").exists());
     }
 
     #[test]
@@ -574,5 +665,74 @@ mod tests {
             .map(|entries| entries.count())
             .unwrap_or(0);
         assert_eq!(remaining, 0, "worktree registration pruned");
+    }
+
+    #[test]
+    fn workspace_cleanup_prunes_child_worktrees_of_a_multi_repo_umbrella() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = test_config(dir.path());
+        fs::create_dir_all(&cfg.tasks_root).unwrap();
+        let init_repo = |path: &Path| -> bool {
+            let status = Command::new("git").args(["init", "-q"]).arg(path).status();
+            if !status.is_ok_and(|status| status.success()) {
+                return false;
+            }
+            Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args([
+                    "-c",
+                    "user.name=T",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "init",
+                ])
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        if !init_repo(&first) || !init_repo(&second) {
+            return;
+        }
+        let umbrella = cfg.tasks_root.join("suite-task-c2-wip");
+        fs::create_dir_all(&umbrella).unwrap();
+        for (name, repo) in [("first", &first), ("second", &second)] {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(["worktree", "add", "-q", "-b", "wip-test"])
+                .arg(umbrella.join(name))
+                .status();
+            if !status.is_ok_and(|status| status.success()) {
+                return;
+            }
+        }
+        assert_eq!(
+            fs::read_dir(first.join(".git/worktrees")).unwrap().count(),
+            1
+        );
+        assert_eq!(
+            fs::read_dir(second.join(".git/worktrees")).unwrap().count(),
+            1
+        );
+
+        purge_card_workspace(&cfg, "c2");
+
+        assert!(!umbrella.exists());
+        for repo in [&first, &second] {
+            assert_eq!(
+                fs::read_dir(repo.join(".git/worktrees"))
+                    .map(|entries| entries.count())
+                    .unwrap_or(0),
+                0,
+                "{} worktree registration pruned",
+                repo.display()
+            );
+        }
     }
 }

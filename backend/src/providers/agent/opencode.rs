@@ -1,6 +1,6 @@
 //! Host-mode OpenCode CLI provider: command/config construction, JSONL task
-//! streaming, live SSE server with `--standalone` fallback, tool-call and
-//! usage extraction, and audits.
+//! streaming, complete-event live transcript, tool-call and usage
+//! extraction, and audits.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
-use crate::live_transcript::global_store;
+use crate::live_transcript::{LiveSession, LiveTranscriptStore, global_store};
 use crate::process::{ProcRegistry, StreamSpec, spawn_stream};
 use crate::providers::common::{
     AgentError, AgentResult, AuditProvider, ModelUsage, OPENCODE_SECRET_KEYS, ProgressCallback,
@@ -23,7 +23,6 @@ use crate::providers::common::{
     spawn_progress_ticker, subagent_label as common_subagent_label, tail_chars, truncate_chars,
     truthy_str, which,
 };
-use crate::providers::opencode_live::{OpenCodeLiveServer, OpenCodeLiveStream, end_live_sessions};
 
 pub const DEFAULT_TASK_PERMISSION_KEY: &str = "*";
 
@@ -131,6 +130,84 @@ fn describe_opencode_tool(tool_name: &str, state: &Map<String, Value>) -> String
     describe_tool(tool_name, Some(&detail))
 }
 
+/// Map complete `opencode run --format json` parts onto `LiveTranscriptStore`.
+struct OpenCodeStreamTracker {
+    store: Option<Arc<LiveTranscriptStore>>,
+    card_id: Option<String>,
+    session_id: Option<String>,
+    session: Option<Arc<LiveSession>>,
+    anon: usize,
+}
+
+impl OpenCodeStreamTracker {
+    fn new(store: Option<Arc<LiveTranscriptStore>>, card_id: Option<&str>) -> Self {
+        Self {
+            store,
+            card_id: card_id.map(str::to_string),
+            session_id: None,
+            session: None,
+            anon: 0,
+        }
+    }
+
+    fn begin(&mut self, session_id: &str) {
+        let sid = session_id.trim();
+        if sid.is_empty() || self.session_id.as_deref() == Some(sid) {
+            return;
+        }
+        self.session_id = Some(sid.to_string());
+        self.session = self
+            .store
+            .as_ref()
+            .map(|store| store.begin(sid, Some(sid), self.card_id.as_deref(), "opencode"));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append(
+        &mut self,
+        key_prefix: &str,
+        part: &Map<String, Value>,
+        id_keys: &[&str],
+        kind: &str,
+        text: &str,
+        summary: Option<&str>,
+        tool: Option<&str>,
+        status: &str,
+        done: bool,
+    ) {
+        let (Some(session), Some(session_id)) = (&self.session, &self.session_id) else {
+            return;
+        };
+        let mut id = String::new();
+        for key in id_keys {
+            id = map_string(part, key);
+            if !id.is_empty() {
+                break;
+            }
+        }
+        let key = if id.is_empty() {
+            self.anon += 1;
+            format!("{key_prefix}:anon:{}", self.anon)
+        } else {
+            format!("{key_prefix}:{id}")
+        };
+        session.append(
+            session_id,
+            &key,
+            kind,
+            "",
+            Some(text),
+            if kind == "tool" { "tool" } else { "assistant" },
+            summary,
+            tool,
+            Some(status),
+            None,
+            Some(done),
+            true,
+        );
+    }
+}
+
 fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
     let hay = haystack.as_bytes();
     let target = needle.as_bytes();
@@ -232,6 +309,7 @@ pub struct OpenCodeStreamRequest {
     pub known_session_id: Option<String>,
     pub default_model: Option<String>,
     pub card_id: Option<String>,
+    pub live_store: Option<Arc<LiveTranscriptStore>>,
 }
 
 impl OpenCodeStreamRequest {
@@ -256,6 +334,7 @@ impl OpenCodeStreamRequest {
             known_session_id: None,
             default_model: None,
             card_id: None,
+            live_store: None,
         }
     }
 }
@@ -502,15 +581,9 @@ impl OpenCodeAgent {
         resume: bool,
         model: Option<&str>,
         agent_name: Option<&str>,
-        server_url: Option<&str>,
     ) -> Vec<String> {
         let mut cmd = vec![self.opencode_bin.clone(), "run".into()];
-        if let Some(server_url) = server_url.filter(|url| !url.is_empty()) {
-            cmd.push("--server".into());
-            cmd.push(server_url.to_string());
-        } else {
-            cmd.push("--standalone".into());
-        }
+        cmd.push("--standalone".into());
         cmd.push("--format".into());
         cmd.push("json".into());
         if resume && let Some(session_id) = session_id.filter(|id| !id.is_empty()) {
@@ -550,6 +623,11 @@ impl OpenCodeAgent {
         let mut log_file = session_id
             .as_deref()
             .and_then(|sid| Self::open_log(req.log_dir.as_deref(), sid));
+        let mut tracker =
+            OpenCodeStreamTracker::new(req.live_store.clone(), req.card_id.as_deref());
+        if let Some(sid) = session_id.as_deref() {
+            tracker.begin(sid);
+        }
 
         let spec = StreamSpec {
             cmd: req.cmd.clone(),
@@ -612,6 +690,9 @@ impl OpenCodeAgent {
                     .or_else(|| ev.get("session_id").filter(|v| is_truthy(v)));
                 if let Some(sid_value) = sid_value {
                     let sid = json_str(sid_value);
+                    if !sid.is_empty() {
+                        tracker.begin(&sid);
+                    }
                     if !sid.is_empty() && session_id.is_none() {
                         session_id = Some(sid.clone());
                         if log_file.is_none() {
@@ -669,6 +750,17 @@ impl OpenCodeAgent {
                             if !text.trim().is_empty() {
                                 last_text_step = Some(step_idx);
                             }
+                            tracker.append(
+                                "text",
+                                part,
+                                &["id"],
+                                "text",
+                                text,
+                                None,
+                                None,
+                                "completed",
+                                true,
+                            );
                         }
                     }
                     "tool_use" => {
@@ -683,7 +775,7 @@ impl OpenCodeAgent {
                             .and_then(Value::as_object)
                             .unwrap_or(&empty_state);
                         let described = describe_opencode_tool(&tool_name, state);
-                        *last_step.lock().unwrap() = Some(described);
+                        *last_step.lock().unwrap() = Some(described.clone());
                         let status = map_string(state, "status").trim().to_lowercase();
                         let status = if status.is_empty() {
                             "completed".to_string()
@@ -691,6 +783,27 @@ impl OpenCodeAgent {
                             status
                         };
                         let done = status == "completed" || status == "done";
+                        let output_text = match state.get("output") {
+                            Some(Value::String(text)) => text.clone(),
+                            Some(Value::Null) | None => String::new(),
+                            Some(other) => serde_json::to_string(other).unwrap_or_default(),
+                        };
+                        let summary = if described.is_empty() {
+                            None
+                        } else {
+                            Some(format!("{tool_name}: {described}"))
+                        };
+                        tracker.append(
+                            "tool",
+                            part,
+                            &["callID", "id"],
+                            "tool",
+                            &output_text,
+                            summary.as_deref(),
+                            Some(&tool_name),
+                            &status,
+                            done,
+                        );
                         let empty_input = Map::new();
                         let inp = state
                             .get("input")
@@ -851,55 +964,9 @@ impl OpenCodeAgent {
             .map(str::to_string);
         let mut attempt_resume = req.resume;
         let live_store = req.live_store.clone().unwrap_or_else(global_store);
-
-        let mut live_server: Option<OpenCodeLiveServer> = None;
-        let mut live_stream: Option<OpenCodeLiveStream> = None;
-        let mut server_pid: Option<i32> = None;
         let mut touched_sessions: HashSet<String> = HashSet::new();
-        let mut run_env = env.clone();
-        let mut server_url: Option<String> = None;
-        let setup_server = || -> Option<(OpenCodeLiveServer, String, Option<i32>)> {
-            let mut server = OpenCodeLiveServer::new(
-                self.opencode_bin.clone(),
-                req.cwd.to_path_buf(),
-                env.clone(),
-                Some(req.log_dir.to_path_buf()),
-            )
-            .with_source_roots(req.source_roots.to_vec())
-            .with_readonly_roots(req.readonly_roots.to_vec());
-            if !server.start() {
-                return None;
-            }
-            let url = server.url.clone()?;
-            let mut pid = None;
-            if let Some(registry) = &req.procs
-                && let Some(child) = server.proc_handle()
-            {
-                pid = Some(child.lock().unwrap().id() as i32);
-                registry.add(child, Some(req.task_id.to_string()), None);
-            }
-            Some((server, url, pid))
-        };
-        if let Some((server, url, pid)) = setup_server() {
-            run_env = server.env.clone();
-            server_url = Some(url.clone());
-            let mut stream = OpenCodeLiveStream::new(
-                Some(&url),
-                server.password.as_deref(),
-                Some(req.task_id),
-                Some(Arc::clone(&live_store)),
-            );
-            stream.start();
-            live_stream = Some(stream);
-            live_server = Some(server);
-            server_pid = pid;
-        }
-
         if let Some(sid) = attempt_session_id.as_deref() {
             touched_sessions.insert(sid.to_string());
-            if let Some(stream) = &live_stream {
-                stream.track(Some(sid));
-            }
         }
 
         let outcome = (|| -> Result<AgentResult, AgentError> {
@@ -917,14 +984,13 @@ impl OpenCodeAgent {
                     attempt_resume,
                     effective_model.as_deref(),
                     self.agent_name.as_deref(),
-                    server_url.as_deref(),
                 );
                 let stream_req = OpenCodeStreamRequest {
                     cmd,
                     cwd: req.cwd.to_path_buf(),
                     source_roots: req.source_roots.to_vec(),
                     readonly_roots: req.readonly_roots.to_vec(),
-                    env: run_env.clone(),
+                    env: env.clone(),
                     timeout: req.timeout,
                     procs: req.procs.clone(),
                     on_progress: req.hooks.on_progress.clone(),
@@ -938,13 +1004,11 @@ impl OpenCodeAgent {
                     },
                     default_model: effective_model.clone(),
                     card_id: Some(req.task_id.to_string()),
+                    live_store: Some(Arc::clone(&live_store)),
                 };
                 let res = self.run_streaming(stream_req)?;
                 if let Some(sid) = res.session_id.as_deref().filter(|sid| !sid.is_empty()) {
                     touched_sessions.insert(sid.to_string());
-                    if let Some(stream) = &live_stream {
-                        stream.track(Some(sid));
-                    }
                 }
                 let should_fallback = res.is_error
                     && idx + 1 < candidates.len()
@@ -964,16 +1028,8 @@ impl OpenCodeAgent {
             Ok(last_res.unwrap())
         })();
 
-        if let Some(mut stream) = live_stream.take() {
-            stream.stop();
-            touched_sessions.extend(stream.sessions());
-        }
-        end_live_sessions(touched_sessions.iter(), Some(live_store.as_ref()), 30.0);
-        if let Some(mut server) = live_server.take() {
-            if let (Some(pid), Some(registry)) = (server_pid, &req.procs) {
-                registry.discard(pid);
-            }
-            server.stop();
+        for sid in &touched_sessions {
+            live_store.end(sid, 30.0);
         }
         outcome
     }
@@ -1050,14 +1106,7 @@ impl OpenCodeAgent {
         };
         let mut last: Option<AgentResult> = None;
         for (idx, audit_model) in candidates.iter().enumerate() {
-            let cmd = self.build_cmd(
-                &full_prompt,
-                None,
-                false,
-                audit_model.as_deref(),
-                None,
-                None,
-            );
+            let cmd = self.build_cmd(&full_prompt, None, false, audit_model.as_deref(), None);
             let req = OpenCodeStreamRequest {
                 cmd,
                 cwd: cwd.to_path_buf(),
@@ -1073,6 +1122,7 @@ impl OpenCodeAgent {
                 known_session_id: None,
                 default_model: audit_model.clone(),
                 card_id: None,
+                live_store: None,
             };
             let res = self.run_streaming(req)?;
             let fallback = res.is_error
@@ -1623,9 +1673,9 @@ mod tests {
     }
 
     #[test]
-    fn build_cmd_standalone_and_server_order() {
+    fn build_cmd_is_always_standalone() {
         let agent = OpenCodeAgent::new("opencode", HashMap::new());
-        let cmd = agent.build_cmd("prompt", None, false, None, None, None);
+        let cmd = agent.build_cmd("prompt", None, false, None, None);
         assert!(cmd.contains(&"--standalone".to_string()));
         assert!(!cmd.contains(&"--server".to_string()));
         let cmd = agent.build_cmd(
@@ -1634,7 +1684,6 @@ mod tests {
             true,
             Some("openrouter/google/gemini-2.5-pro"),
             Some("build"),
-            None,
         );
         assert_eq!(
             cmd,
@@ -1653,18 +1702,6 @@ mod tests {
                 "hello",
             ]
         );
-        let cmd = agent.build_cmd(
-            "prompt",
-            None,
-            false,
-            None,
-            None,
-            Some("http://127.0.0.1:1234"),
-        );
-        assert!(!cmd.contains(&"--standalone".to_string()));
-        let pos = cmd.iter().position(|arg| arg == "--server").unwrap();
-        assert_eq!(cmd[pos + 1], "http://127.0.0.1:1234");
-        assert_eq!(cmd.last().unwrap(), "prompt");
     }
 
     #[test]
@@ -1677,7 +1714,6 @@ mod tests {
             None,
             false,
             Some("openrouter/anthropic/claude-sonnet-4.6#high"),
-            None,
             None,
         );
         let pos = cmd.iter().position(|arg| arg == "--model").unwrap();
@@ -1845,14 +1881,17 @@ mod tests {
     }
 
     #[test]
-    fn run_task_falls_back_to_standalone_when_server_fails() {
+    fn run_task_streams_complete_events_to_live_store() {
         let tmp = tempfile::tempdir().unwrap();
         let code = r#"#!/bin/sh
 if [ "$1" = "serve" ]; then
   exit 1
 fi
 if [ "$1" = "run" ]; then
-  printf '%s\n' '{"type":"step_start","sessionID":"ses_fb","part":{"type":"step-start"}}' '{"type":"text","sessionID":"ses_fb","part":{"type":"text","text":"Fallback done.\nSTATUS: DONE"}}'
+  printf '%s\n' \
+    '{"type":"step_start","sessionID":"ses_fb","part":{"type":"step-start"}}' \
+    '{"type":"text","sessionID":"ses_fb","part":{"id":"prt_t1","type":"text","text":"Fallback done.\nSTATUS: DONE"}}' \
+    '{"type":"tool_use","sessionID":"ses_fb","part":{"id":"prt_u1","callID":"call_1","tool":"bash","state":{"status":"completed","title":"List files","input":{"command":"ls"},"output":"Cargo.toml"}}}'
   exit 0
 fi
 exit 0
@@ -1873,6 +1912,17 @@ exit 0
         assert!(!res.is_error);
         assert_eq!(res.session_id.as_deref(), Some("ses_fb"));
         assert_eq!(res.text, "Fallback done.\nSTATUS: DONE");
+        let entries = store.snapshot("ses_fb");
+        assert_eq!(entries.len(), 2, "entries={entries:?}");
+        assert_eq!(entries[0]["kind"], "text");
+        assert_eq!(entries[0]["text"], "Fallback done.\nSTATUS: DONE");
+        assert_eq!(entries[0]["done"], true);
+        assert_eq!(entries[1]["kind"], "tool");
+        assert_eq!(entries[1]["tool"], "bash");
+        assert_eq!(entries[1]["text"], "Cargo.toml");
+        assert_eq!(entries[1]["done"], true);
+        assert!(store.get("ses_fb").is_some());
+        assert!(!store.is_live("ses_fb"));
     }
 
     #[test]

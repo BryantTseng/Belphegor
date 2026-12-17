@@ -219,7 +219,6 @@ fn base_config(db: &Path) -> Config {
         context_rotate_tokens: 150000,
         max_concurrent: 2,
         extra_repos: Vec::new(),
-        share_cargo_target: true,
         sandbox_enabled: true,
         sandbox_extra_paths: Vec::new(),
     }
@@ -6010,7 +6009,7 @@ async fn tasks_and_logs_are_get_only_json_with_json_headers() {
 
 // ------------------------------------------------------------------ settings
 
-const EDITABLE_KEYS: [&str; 33] = [
+const EDITABLE_KEYS: [&str; 32] = [
     "BELPHEGOR_AGENT_PROVIDER",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_RUN_TIMEOUT",
@@ -6039,14 +6038,13 @@ const EDITABLE_KEYS: [&str; 33] = [
     "BELPHEGOR_STATE_ROOT",
     "BELPHEGOR_REPOS_ROOT",
     "BELPHEGOR_REPOS",
-    "BELPHEGOR_SHARE_CARGO_TARGET",
     "BELPHEGOR_PROMPTS_FILE",
     "BELPHEGOR_BOARD_DB",
     "BELPHEGOR_BOARD_ATTACHMENTS",
     "BELPHEGOR_MODEL_CATALOG_TIMEOUT",
 ];
 
-const VALUES_KEYS: [&str; 45] = [
+const VALUES_KEYS: [&str; 44] = [
     "BELPHEGOR_AGENT_PROVIDER",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_RUN_TIMEOUT",
@@ -6084,7 +6082,6 @@ const VALUES_KEYS: [&str; 45] = [
     "BELPHEGOR_STATE_ROOT",
     "BELPHEGOR_REPOS_ROOT",
     "BELPHEGOR_REPOS",
-    "BELPHEGOR_SHARE_CARGO_TARGET",
     "BELPHEGOR_PROMPTS_FILE",
     "BELPHEGOR_BOARD_DB",
     "BELPHEGOR_BOARD_ATTACHMENTS",
@@ -6094,7 +6091,7 @@ const VALUES_KEYS: [&str; 45] = [
     "BELPHEGOR_ENV_FILE",
 ];
 
-const RESTART_KEYS: [&str; 16] = [
+const RESTART_KEYS: [&str; 15] = [
     "BELPHEGOR_BOARD_ATTACHMENTS",
     "BELPHEGOR_BOARD_DB",
     "BELPHEGOR_CONTEXT_ROTATE_TOKENS",
@@ -6107,7 +6104,6 @@ const RESTART_KEYS: [&str; 16] = [
     "BELPHEGOR_REPOS_ROOT",
     "BELPHEGOR_REQUIRE_INTAKE",
     "BELPHEGOR_RUN_TIMEOUT",
-    "BELPHEGOR_SHARE_CARGO_TARGET",
     "BELPHEGOR_STATE_ROOT",
     "BELPHEGOR_TASKS_ROOT",
     "SSL_CERT_FILE",
@@ -6121,8 +6117,8 @@ fn settings_env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 }
 
 /// No config file and no setting in env: every editable key is `""` in schema
-/// order, `values` carries the 42 non-secret keys (derived three filled), both
-/// secrets are `false`, and the 16 non-live restart keys are sorted.
+/// order, `values` carries the 41 non-secret keys (derived three filled), both
+/// secrets are `false`, and the 15 non-live restart keys are sorted.
 #[tokio::test]
 async fn settings_defaults_are_empty_and_keep_schema_order() {
     let dir = tempfile::tempdir().unwrap();
@@ -6213,7 +6209,6 @@ trigger_label = "triage"
 
 [paths]
 tasks_root = "/srv/tasks"
-share_cargo_target = true
 
 [pricing]
 catalog_timeout = 2.5
@@ -6251,7 +6246,6 @@ CUSTOM_KEY = "custom"
         ("BELPHEGOR_NOTIFY", "off"),
         ("BELPHEGOR_OPENCODE_MODEL", "m1,m2"),
         ("BELPHEGOR_TASKS_ROOT", "/srv/tasks"),
-        ("BELPHEGOR_SHARE_CARGO_TARGET", "1"),
         ("BELPHEGOR_MODEL_CATALOG_TIMEOUT", "2.5"),
         ("BELPHEGOR_RUN_TIMEOUT", "120"),
         ("BELPHEGOR_AGENT_PROVIDER", "claude"),
