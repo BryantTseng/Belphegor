@@ -1,8 +1,8 @@
 //! `belphegord` — Rust board API server.
 //!
-//! Serves the ported `/api/*`, `/kanban` console, signed-link/report routes and
-//! webhook catch-all from the existing SQLite board file. `--init-config`
-//! bootstraps a config without Python.
+//! Serves the ported `/api/*`, `/kanban` console, and signed-link/report routes
+//! from the existing SQLite board file. `--init-config` bootstraps a config
+//! without Python.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
