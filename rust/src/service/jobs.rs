@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::board_ops::{self, Board, Comment};
+use crate::repository::board_ops::{self, Board, Comment};
 
 const IDLE_POLL: Duration = Duration::from_secs(5);
 

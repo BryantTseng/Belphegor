@@ -12,7 +12,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use crate::journal::Journal;
+use crate::repository::journal::Journal;
 
 /// `liveness.CACHE_TTL_SECONDS`.
 pub const CACHE_TTL_SECONDS: f64 = 2.0;
@@ -166,7 +166,7 @@ fn unix_now() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::journal::RunStart;
+    use crate::repository::journal::RunStart;
     use std::fs;
 
     fn setup() -> (tempfile::TempDir, Journal, Liveness) {

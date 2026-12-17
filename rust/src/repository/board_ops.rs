@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::config::Config;
-use crate::db;
+use crate::repository::db;
 
 /// `runtime.PH_WORKING` / `runtime.PH_AUDIT`.
 pub const PH_WORKING: &str = "⏳ _Working on it…_";

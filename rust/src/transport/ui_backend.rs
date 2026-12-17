@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::db::{py_repr_str, py_strip};
+use crate::repository::db::{py_repr_str, py_strip};
 
 /// `list_recent_logs(..., limit=30)` (`ui_backend/logs.py:12`).
 pub const RECENT_LOG_LIMIT: usize = 30;

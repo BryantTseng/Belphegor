@@ -152,7 +152,7 @@ impl Settings {
         let env_file = env_path(env);
         // A missing, unreadable or undecodable file yields no overrides at all
         // (`ui_backend/settings.py:27-32`).
-        let overrides = crate::runtime_settings::load_overrides(db_path);
+        let overrides = crate::repository::runtime_settings::load_overrides(db_path);
 
         let mut values = serde_json::Map::new();
         for setting in SETTINGS.iter().filter(|setting| !setting.secret) {
@@ -193,7 +193,7 @@ impl Settings {
             let raw = resolve(setting, env, toml);
             secrets.insert(
                 setting.key.to_string(),
-                Value::Bool(!crate::db::py_strip(&raw).is_empty()),
+                Value::Bool(!crate::repository::db::py_strip(&raw).is_empty()),
             );
         }
 
@@ -203,7 +203,7 @@ impl Settings {
                 setting.restart
                     && !setting.secret
                     && !setting.read_only
-                    && !crate::runtime_settings::is_live_key(setting.key)
+                    && !crate::repository::runtime_settings::is_live_key(setting.key)
             })
             .map(|setting| setting.key.to_string())
             .collect();
@@ -238,7 +238,7 @@ pub fn merge_updates_into_env(
     updated: &serde_json::Map<String, Value>,
 ) {
     for (key, value) in updated {
-        if crate::runtime_settings::is_live_key(key) {
+        if crate::repository::runtime_settings::is_live_key(key) {
             continue;
         }
         if let Some(text) = value.as_str() {
@@ -253,7 +253,7 @@ fn resolve(
     env: &HashMap<String, String>,
     toml: &HashMap<String, String>,
 ) -> String {
-    let from_env = crate::db::py_strip(env.get(setting.key).map_or("", String::as_str));
+    let from_env = crate::repository::db::py_strip(env.get(setting.key).map_or("", String::as_str));
     match toml.get(setting.key) {
         Some(value) => value.clone(),
         None => from_env.to_string(),
@@ -266,7 +266,7 @@ fn resolve_effective(
     toml: &HashMap<String, String>,
     overrides: &HashMap<String, String>,
 ) -> String {
-    if crate::runtime_settings::is_live_key(setting.key)
+    if crate::repository::runtime_settings::is_live_key(setting.key)
         && let Some(value) = overrides.get(setting.key)
     {
         return value.clone();
@@ -285,7 +285,7 @@ pub(crate) fn board_db_path(
         .filter(|value| !value.is_empty())
         .or_else(|| {
             env.get("BELPHEGOR_BOARD_DB")
-                .map(|value| crate::db::py_strip(value).to_string())
+                .map(|value| crate::repository::db::py_strip(value).to_string())
                 .filter(|value| !value.is_empty())
         })
         .unwrap_or_else(|| "~/.local/share/belphegor/board/board.sqlite3".to_string());
@@ -297,7 +297,7 @@ pub(crate) fn board_db_path(
 pub(crate) fn config_path(env: &HashMap<String, String>) -> std::path::PathBuf {
     match env
         .get("BELPHEGOR_CONFIG_FILE")
-        .map(|raw| crate::db::py_strip(raw))
+        .map(|raw| crate::repository::db::py_strip(raw))
     {
         Some(raw) if !raw.is_empty() => expand_home(raw, env),
         _ => expand_home("~/.config/belphegor/config.toml", env),
@@ -309,7 +309,7 @@ pub(crate) fn config_path(env: &HashMap<String, String>) -> std::path::PathBuf {
 pub(crate) fn env_path(env: &HashMap<String, String>) -> std::path::PathBuf {
     match env
         .get("BELPHEGOR_ENV_FILE")
-        .map(|raw| crate::db::py_strip(raw))
+        .map(|raw| crate::repository::db::py_strip(raw))
     {
         Some(raw) if !raw.is_empty() => expand_home(raw, env),
         _ => expand_home("~/.config/belphegor/env", env),
@@ -424,7 +424,7 @@ fn py_int_value(value: &toml::Value) -> Option<String> {
         }
         // shortcut: Python's `int(str)` also accepts `_` separators, non-ASCII
         // digits and any magnitude; this parses plain `i64` digits only.
-        toml::Value::String(text) => crate::db::py_strip(text)
+        toml::Value::String(text) => crate::repository::db::py_strip(text)
             .parse::<i64>()
             .ok()
             .map(|number| number.to_string()),
@@ -441,7 +441,7 @@ fn py_float_value(value: &toml::Value) -> Option<String> {
         toml::Value::Integer(number) => Some(py_float_str(*number as f64)),
         toml::Value::Float(number) => Some(py_float_str(*number)),
         // shortcut: Python's `float(str)` also accepts `_` separators.
-        toml::Value::String(text) => crate::db::py_strip(text)
+        toml::Value::String(text) => crate::repository::db::py_strip(text)
             .parse::<f64>()
             .ok()
             .map(py_float_str),
@@ -500,9 +500,11 @@ pub(crate) fn py_float_text(number: f64) -> String {
 /// `decode_setting_value`'s bool branch (`settings_schema.py:460-463`).
 fn py_bool_value(value: &toml::Value) -> String {
     let truthy = match value {
-        toml::Value::String(text) => {
-            TRUE_VALUES.contains(&crate::db::py_strip(text).to_lowercase().as_str())
-        }
+        toml::Value::String(text) => TRUE_VALUES.contains(
+            &crate::repository::db::py_strip(text)
+                .to_lowercase()
+                .as_str(),
+        ),
         toml::Value::Boolean(flag) => *flag,
         toml::Value::Integer(number) => *number != 0,
         toml::Value::Float(number) => *number != 0.0,

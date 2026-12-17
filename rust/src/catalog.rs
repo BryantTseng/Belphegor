@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::Config;
-use crate::db::py_strip;
+use crate::repository::db::py_strip;
 use crate::tools::run_with_timeout;
 
 /// `ui_backend/catalog.py::MODEL_CATALOG_TTL`.

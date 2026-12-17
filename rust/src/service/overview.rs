@@ -8,8 +8,8 @@ use serde::Serialize;
 
 use crate::boards::STANDARD_COLUMNS;
 use crate::config::Config;
-use crate::db::{self, DbError};
 use crate::preview_support::discover_workdirs;
+use crate::repository::db::{self, DbError};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BoardsOverview {

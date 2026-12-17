@@ -1300,7 +1300,7 @@ exit 0
         ),
         ("BELPHEGOR_CLAUDE_MODEL".to_string(), String::new()),
     ]);
-    belphegord::runtime_settings::apply_overrides(
+    belphegord::repository::runtime_settings::apply_overrides(
         &db,
         &[
             ("BELPHEGOR_AGENT_PROVIDER".to_string(), "claude".to_string()),

@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use crate::board_ops::Board;
 use crate::config::Config;
 use crate::jobs::JobManager;
-use crate::journal::Journal;
 use crate::live_transcript::LiveTranscriptStore;
 use crate::liveness::Liveness;
 use crate::process::ProcRegistry;
+use crate::repository::board_ops::Board;
+use crate::repository::journal::Journal;
 
 /// One queued steering comment from an Interrupt & send.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,7 +321,7 @@ impl Runtime {
             }
             other => Err(format!(
                 "Unsupported service action: {}",
-                crate::db::py_repr_str(other)
+                crate::repository::db::py_repr_str(other)
             )),
         }
     }
@@ -362,11 +362,11 @@ fn live_snapshot_for(config: &Config, base_env: &HashMap<String, String>) -> Liv
     // Config TOML is the default layer even when a caller built Runtime from a
     // bare env map; live overrides win over both.
     for (key, value) in crate::settings::read_config_values(&config.config_file) {
-        if crate::runtime_settings::is_live_key(&key) {
+        if crate::repository::runtime_settings::is_live_key(&key) {
             env.insert(key, value);
         }
     }
-    for (key, value) in crate::runtime_settings::load_overrides(&config.db_path) {
+    for (key, value) in crate::repository::runtime_settings::load_overrides(&config.db_path) {
         env.insert(key, value);
     }
     let agent = env

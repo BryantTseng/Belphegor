@@ -13,7 +13,7 @@ use crate::config::Config;
 /// Remove every bridge-side artifact stored for `card_id`. Never fails: each
 /// step logs and continues.
 pub fn purge_card_artifacts(config: &Config, card_id: &str) {
-    let cid = crate::db::py_strip(card_id);
+    let cid = crate::repository::db::py_strip(card_id);
     purge_reports(&config.state_root, cid);
     if let Err(err) = remove_verification_receipt(&config.state_root, cid) {
         tracing::warn!(card = cid, %err, "verification receipt cleanup failed");
@@ -94,7 +94,7 @@ fn remove_prompt_extra(path: &Path, card_id: &str) -> Result<(), String> {
 
 /// `run_events._slug(raw, "task")` (`run_events.py:141-143`).
 fn journal_slug(value: &str) -> String {
-    let raw = crate::db::py_strip(value);
+    let raw = crate::repository::db::py_strip(value);
     let mut cleaned = String::new();
     let mut in_unsafe = false;
     for ch in raw.chars() {
@@ -118,7 +118,7 @@ fn journal_slug(value: &str) -> String {
 /// `run_events.delete_card_journal` (`run_events.py:800-823`): best-effort
 /// recursive removal of `STATE_ROOT/runs/<slug(task_id)>`.
 fn delete_card_journal(state_root: &Path, card_id: &str) -> bool {
-    let raw = crate::db::py_strip(card_id);
+    let raw = crate::repository::db::py_strip(card_id);
     if raw.is_empty() {
         return false;
     }
@@ -171,7 +171,7 @@ fn task_dir_matches(name: &str, cid: &str) -> bool {
 
 /// `ui_backend.tasks.task_dir_names_for_card` (`tasks.py:187-213`).
 fn task_dir_names_for_card(tasks_root: &Path, card_id: &str) -> Vec<String> {
-    let cid = crate::db::py_strip(card_id);
+    let cid = crate::repository::db::py_strip(card_id);
     if !crate::api::valid_card_id(cid) {
         return Vec::new();
     }
@@ -256,7 +256,7 @@ fn prune_git_worktree(mainrepo: &Path) {
 /// `_remove_child_dir` (`tasks.py:131-139`): capture the main repo before
 /// rmtree, then prune if this was a linked worktree.
 fn delete_task_dir(tasks_root: &Path, name: &str) -> io::Result<()> {
-    let raw = crate::db::py_strip(name);
+    let raw = crate::repository::db::py_strip(name);
     if raw.is_empty() || raw == "." || raw == ".." || !valid_task_dir_name(raw) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

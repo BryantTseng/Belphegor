@@ -1,7 +1,7 @@
 //! Pure task/session classification helpers, ported from `belphegor/task_model.py`.
 
-use crate::journal::clean_run_label;
 use crate::preview_support::CommentRow;
+use crate::repository::journal::clean_run_label;
 
 pub const SESSION_PREFIX: &str = "session:";
 pub const ACCESS_PREFIX: &str = "access:";

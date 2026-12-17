@@ -36,7 +36,7 @@ pub fn load_overrides(db_path: &Path) -> HashMap<String, String> {
     if !db_path.is_file() {
         return HashMap::new();
     }
-    let Ok(conn) = crate::db::open(db_path) else {
+    let Ok(conn) = crate::repository::db::open(db_path) else {
         return HashMap::new();
     };
     let Ok(mut stmt) = conn.prepare("SELECT key, value FROM runtime_settings") else {
@@ -56,11 +56,12 @@ pub fn load_overrides(db_path: &Path) -> HashMap<String, String> {
         let Some(setting) = crate::settings::setting_by_key(&key) else {
             continue;
         };
-        let stripped = crate::db::py_strip(&value);
+        let stripped = crate::repository::db::py_strip(&value);
         if stripped.contains('\n') || stripped.contains('\r') {
             continue;
         }
-        if let Ok(normalized) = crate::settings_write::validate_setting_value(setting, stripped)
+        if let Ok(normalized) =
+            crate::service::settings_write::validate_setting_value(setting, stripped)
             && !normalized.contains('\n')
             && !normalized.contains('\r')
         {
@@ -80,7 +81,7 @@ pub fn apply_overrides(
     if updates.is_empty() || !db_path.is_file() {
         return Ok(());
     }
-    let conn = crate::db::open_rw(db_path).map_err(|err| err.to_string())?;
+    let conn = crate::repository::db::open_rw(db_path).map_err(|err| err.to_string())?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS runtime_settings ( \
              key TEXT PRIMARY KEY, \
@@ -92,7 +93,7 @@ pub fn apply_overrides(
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(|err| err.to_string())?;
     let result = (|| -> rusqlite::Result<()> {
-        let now = crate::live_transcript::now_iso();
+        let now = crate::service::live_transcript::now_iso();
         for (key, value) in updates {
             if !is_live_key(key) {
                 continue;
@@ -116,7 +117,7 @@ pub fn apply_overrides(
             conn.execute_batch("COMMIT")
                 .map_err(|err| err.to_string())?;
             drop(conn);
-            crate::db::secure_db_files(db_path);
+            crate::repository::db::secure_db_files(db_path);
             Ok(())
         }
         Err(err) => {
