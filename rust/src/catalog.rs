@@ -20,8 +20,6 @@ use crate::tools::run_with_timeout;
 const MODEL_CATALOG_TTL: f64 = 3600.0;
 /// `ui_backend/catalog.py::MODEL_CATALOG_FAILURE_BACKOFF`.
 const MODEL_CATALOG_FAILURE_BACKOFF: f64 = 30.0;
-/// `ui_backend/catalog.py::_refresh_opencode_models_bg` timeout.
-const MODEL_CATALOG_BG_TIMEOUT: u64 = 60;
 /// Anthropic Models API default base URL.
 const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 
@@ -107,6 +105,18 @@ struct BinaryCatalogState {
 
 type OpenCodeState = BinaryCatalogState;
 type AgyState = BinaryCatalogState;
+
+/// Clears the shared `refreshing` flag when a refresh task exits, including on
+/// panic, so a failed or cancelled caller can never wedge the catalog.
+struct RefreshFlagGuard {
+    shared: Arc<Mutex<BinaryCatalogState>>,
+}
+
+impl Drop for RefreshFlagGuard {
+    fn drop(&mut self) {
+        lock(&self.shared).refreshing = false;
+    }
+}
 
 struct ClaudeState {
     cache: Option<(f64, Vec<ClaudeModel>)>,
@@ -211,45 +221,46 @@ async fn list_binary_models(
         bin
     };
 
-    let bg_bin = bin.clone();
-    let parsed = tokio::task::spawn_blocking(move || fetch_models_sync_with(&bin, timeout, parse))
-        .await
-        .ok()
-        .flatten();
+    let task_shared = Arc::clone(shared);
+    let handle = tokio::spawn(async move {
+        let _refresh_guard = RefreshFlagGuard {
+            shared: Arc::clone(&task_shared),
+        };
+        let parsed =
+            tokio::task::spawn_blocking(move || fetch_models_sync_with(&bin, timeout, parse))
+                .await
+                .ok()
+                .flatten();
 
-    let mut guard = lock(shared);
-    if let Some(parsed) = parsed {
-        guard.cache = Some((now_secs(), parsed.clone()));
-        guard.refreshing = false;
-        guard.retry_after = 0.0;
-        return parsed;
-    }
-
-    // Refresh failed: keep the last-known-good catalog; only fall back to the
-    // defaults when nothing has ever loaded successfully. On a cold failure keep
-    // `refreshing` set and retry in the background.
-    let finished = now_secs();
-    guard.retry_after = finished + MODEL_CATALOG_FAILURE_BACKOFF;
-    if let Some((_, models)) = guard.cache.as_ref() {
-        let models = models.clone();
-        guard.refreshing = false;
-        return models;
-    }
-    drop(guard);
-    let shared = Arc::clone(shared);
-    std::thread::spawn(move || {
-        let parsed = fetch_models_sync_with(
-            &bg_bin,
-            Duration::from_secs(MODEL_CATALOG_BG_TIMEOUT),
-            parse,
-        );
-        let mut guard = lock(&shared);
+        let mut guard = lock(&task_shared);
         if let Some(parsed) = parsed {
-            guard.cache = Some((now_secs(), parsed));
+            guard.cache = Some((now_secs(), parsed.clone()));
+            guard.retry_after = 0.0;
+            return parsed;
         }
-        guard.refreshing = false;
+
+        // Refresh failed: keep the last-known-good catalog; only fall back to
+        // the defaults when nothing has ever loaded successfully.
+        let finished = now_secs();
+        guard.retry_after = finished + MODEL_CATALOG_FAILURE_BACKOFF;
+        if let Some((_, models)) = guard.cache.as_ref() {
+            return models.clone();
+        }
+        drop(guard);
+        fallback()
     });
-    fallback()
+
+    match handle.await {
+        Ok(models) => models,
+        Err(_) => {
+            let guard = lock(shared);
+            guard
+                .cache
+                .as_ref()
+                .map(|(_, models)| models.clone())
+                .unwrap_or_else(fallback)
+        }
+    }
 }
 
 fn resolve_opencode_bin(config: &Config) -> Option<String> {
@@ -941,8 +952,7 @@ mod tests {
         let fail_info = model_catalog_info(&fail_state, &fail_config);
         assert_eq!(fail_info.opencode.source, "default");
         assert_eq!(fail_info.opencode.count, 0);
-        // The cold failure schedules a background retry (it may finish within
-        // the assertion window, either way it must not permanently cache defaults).
+        // The cold failure clears `refreshing` and sets a retry backoff.
         let deadline = Instant::now() + Duration::from_secs(2);
         while lock(&fail_state.opencode).refreshing && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -963,6 +973,83 @@ mod tests {
         assert!(!info.opencode.refreshing);
         assert_eq!(info.opencode.fetched_at, None);
         assert_eq!(info.opencode.count, 0);
+    }
+
+    #[tokio::test]
+    async fn cancelled_in_flight_refresh_still_populates_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = dir.path().join("started");
+        let release = dir.path().join("release");
+        let script = write_script(
+            dir.path(),
+            "opencode-gated",
+            &format!(
+                "#!/bin/sh\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.01; done\nprintf 'provider/model-a\\n'\n",
+                started.display(),
+                release.display()
+            ),
+        );
+        let config = test_config(
+            dir.path(),
+            &[
+                ("BELPHEGOR_OPENCODE_BIN", script.to_str().unwrap()),
+                ("BELPHEGOR_MODEL_CATALOG_TIMEOUT", "5"),
+            ],
+        );
+        let state = CatalogState::new();
+
+        let timed = tokio::time::timeout(
+            Duration::from_millis(50),
+            list_opencode_models(&state, &config),
+        )
+        .await;
+        assert!(timed.is_err(), "gated fetch should still be in flight");
+        assert!(lock(&state.opencode).refreshing);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !started.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(started.exists(), "fake binary did not start");
+        assert!(lock(&state.opencode).refreshing);
+        std::fs::write(&release, "go").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lock(&state.opencode).refreshing && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!lock(&state.opencode).refreshing);
+        let info = model_catalog_info(&state, &config);
+        assert_eq!(info.opencode.source, "binary");
+        assert_eq!(info.opencode.count, 1);
+        let models = list_opencode_models(&state, &config).await;
+        assert_eq!(models[0].id, "provider/model-a");
+    }
+
+    #[tokio::test]
+    async fn panicking_parser_clears_refreshing_flag() {
+        fn panicking_parse(_: &str) -> Vec<OpenCodeModel> {
+            panic!("parser panic");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_script(
+            dir.path(),
+            "opencode-panic",
+            "#!/bin/sh\nprintf 'provider/model-a\\n'\n",
+        );
+        let state = CatalogState::new();
+        let models = list_binary_models(
+            &state.opencode,
+            Some(script.to_string_lossy().into_owned()),
+            Duration::from_secs(2),
+            panicking_parse,
+            default_opencode_models,
+        )
+        .await;
+        assert!(models.is_empty());
+        let guard = lock(&state.opencode);
+        assert!(!guard.refreshing);
+        assert!(guard.retry_after > now_secs());
     }
 
     #[test]
