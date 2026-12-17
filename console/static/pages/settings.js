@@ -2,9 +2,9 @@
 
 /* Settings: provider + model fallback configuration. */
 let formDirty = false;
-let orModels = [];
 let opencodeModels = [];
 let claudeModels = [];
+let agyModels = [];
 let currentSettings = {};
 let catalogMeta = {};
 let catalogFetchedAt = 0;
@@ -23,19 +23,14 @@ const MODEL_FIELDS = [
   "BELPHEGOR_ORCHESTRATOR_MODEL",
   "BELPHEGOR_AUDITOR_MODEL",
   "BELPHEGOR_CLAUDE_MODEL",
+  "BELPHEGOR_AGY_MODEL",
 ];
 const SINGLE_MODEL_FIELDS = new Set(["BELPHEGOR_WORKER_MODEL", "BELPHEGOR_REVIEWER_MODEL"]);
-
-const STATIC_CATALOGS = {
-  opencode: [
-    "opencode-go/deepseek-v4.1-flash",
-    "opencode/deepseek-v4.1-flash",
-  ],
-};
 
 function getFieldProvider(field) {
   if (field === "BELPHEGOR_CLAUDE_MODEL") return "claude";
   if (field === "BELPHEGOR_OPENCODE_MODEL") return "opencode";
+  if (field === "BELPHEGOR_AGY_MODEL") return "agy";
   return document.getElementById("BELPHEGOR_AGENT_PROVIDER").value || "opencode";
 }
 
@@ -56,6 +51,7 @@ function buildOptionsForField(field, selectedValues) {
     const baseLabel = label || val;
     opts.push({ val, label: baseLabel });
     if (val.includes("#")) return;
+    if (prov === "agy" && /-(low|medium|high|xhigh)$/.test(val)) return;
     const suffix = baseLabel.startsWith(val) ? baseLabel.slice(val.length) : "";
     for (const level of ["low", "medium", "high"]) {
       const variant = `${val}#${level}`;
@@ -69,20 +65,11 @@ function buildOptionsForField(field, selectedValues) {
     if (valueMatchesProvider(v, prov)) addOpt(v, v);
   }
   if (prov === "opencode") {
-    const priceByOpenrouterId = new Map(orModels.map(m => [m.openrouter_id, m]));
-    for (const m of opencodeModels) {
-      const priced = priceByOpenrouterId.get(m.id);
-      const label = priced
-        ? `${m.id} ($${priced.input_per_m}/M in · $${priced.output_per_m}/M out)`
-        : (m.label || m.id);
-      addOpt(m.id, label);
-    }
-    for (const m of orModels) {
-      addOpt(m.openrouter_id, `${m.openrouter_id} ($${m.input_per_m}/M in · $${m.output_per_m}/M out)`);
-    }
-    for (const v of STATIC_CATALOGS.opencode) addOpt(v, v);
+    for (const m of opencodeModels) addOpt(m.id, m.label || m.id);
   } else if (prov === "claude") {
     for (const m of claudeModels) addOpt(m.id, m.label || m.id);
+  } else if (prov === "agy") {
+    for (const m of agyModels) addOpt(m.id, m.label || m.id);
   }
   return opts;
 }
@@ -106,11 +93,7 @@ function comboMatches(field, query, currentValues) {
 }
 
 function comboOptionHtml(o, idx) {
-  const m = String(o.label).match(/^(.*) \(\$([^()]*)\)$/);
-  const inner = m
-    ? `${Console.escapeHtml(m[1])} <span class="combo-price">($${Console.escapeHtml(m[2])})</span>`
-    : Console.escapeHtml(o.label);
-  return `<div class="combo-option" role="option" data-index="${idx}" data-val="${Console.escapeHtml(o.val)}">${inner}</div>`;
+  return `<div class="combo-option" role="option" data-index="${idx}" data-val="${Console.escapeHtml(o.val)}">${Console.escapeHtml(o.label)}</div>`;
 }
 
 function renderComboOptions(input, opts, truncated) {
@@ -126,11 +109,11 @@ function renderComboOptions(input, opts, truncated) {
 function catalogIsPending(prov) {
   const meta = catalogMeta[prov];
   if (!meta) return false;
-  // Only opencode's default catalog "warms up" when its binary exists.
+  // Only opencode/agy default catalogs "warm up" when their binary exists.
   // Claude's catalog comes from the Anthropic API and a cold/failed fetch is
   // final for the free-text combobox, so it must not trigger 90s polling.
   return !!meta.refreshing ||
-    (prov === "opencode" && meta.source === "default" && meta.available === true);
+    ((prov === "opencode" || prov === "agy") && meta.source === "default" && meta.available === true);
 }
 
 function renderCatalogHint(input, prov, matchCount) {
@@ -179,8 +162,6 @@ function filterCatalogModels(models, query) {
 }
 
 function maybeRemoteComboSearch(input, field, query, seq) {
-  // list_pricing_models matches against the unprefixed id, so drop any
-  // "openrouter/" prefix before hitting the server.
   const q = String(query || "").trim().replace(/^openrouter\//, "");
   if (q.length < 2) return;
   const prov = getFieldProvider(field);
@@ -192,6 +173,7 @@ function maybeRemoteComboSearch(input, field, query, seq) {
       if (input._comboSeq !== seq || !input.isConnected) return; // stale response
       if (data.opencode_models) opencodeModels = data.opencode_models;
       if (data.claude_models) claudeModels = data.claude_models;
+      if (data.agy_models) agyModels = data.agy_models;
       if (data.catalogs) catalogMeta = data.catalogs;
       catalogFetchedAt = Date.now();
       refreshOpenCombos(); // a freshly loaded catalog may replace stale seed rows
@@ -201,11 +183,6 @@ function maybeRemoteComboSearch(input, field, query, seq) {
         if (seen.has(m.id)) continue;
         seen.add(m.id);
         opts.push({ val: m.id, label: m.label || m.id });
-      }
-      for (const m of (data.models || [])) {
-        if (seen.has(m.openrouter_id)) continue;
-        seen.add(m.openrouter_id);
-        opts.push({ val: m.openrouter_id, label: `${m.openrouter_id} ($${m.input_per_m}/M in · $${m.output_per_m}/M out)` });
       }
       if (opts.length) renderComboOptions(input, opts, false);
     }).catch(function () {});
@@ -236,7 +213,6 @@ function selectComboOption(input, val) {
   input.value = val == null ? "" : val;
   formDirty = true;
   closeCombo(input);
-  updateLivePrices(input.getAttribute("data-model-field"));
 }
 
 function renderModelField(field, values) {
@@ -265,7 +241,6 @@ function renderModelField(field, values) {
     stack.dataset.rendered = html;
     stack.innerHTML = html;
   }
-  updateLivePrices(field);
 }
 
 function readModelFieldValues(field, skipEl) {
@@ -292,7 +267,6 @@ function bindComboEvents() {
     formDirty = true;
     openCombo(input);
     renderComboList(input);
-    updateLivePrices(input.getAttribute("data-model-field"));
   });
   document.addEventListener("keydown", function (e) {
     const input = e.target.closest && e.target.closest(".combo-input");
@@ -364,22 +338,6 @@ function removeFallback(field, idx) {
   const vals = Array.from(stack.querySelectorAll(".combo-input")).map(s => s.value.trim());
   vals.splice(idx, 1);
   renderModelField(field, vals.filter((v, i) => v || i === 0));
-}
-
-function updateLivePrices(field) {
-  const box = document.getElementById("prices-" + field);
-  if (!box) return;
-  if (getFieldProvider(field) !== "opencode") {
-    box.innerHTML = "";
-    return;
-  }
-  const vals = readModelFieldValues(field);
-  const byId = new Map(orModels.map(m => [m.openrouter_id, m]));
-  box.innerHTML = vals.map(v => {
-    const info = byId.get(v.replace(/#[^#]*$/, ""));
-    const rate = info ? `$${info.input_per_m}/M in · $${info.output_per_m}/M out` : "no cached price";
-    return `<span class="price-tag"><strong>${Console.escapeHtml(v)}</strong>: ${rate}</span>`;
-  }).join("");
 }
 
 function updateProviderVisibility() {
@@ -470,9 +428,9 @@ async function loadSettings() {
 }
 
 function updateModelCaches(data) {
-  orModels = data.models || [];
   opencodeModels = data.opencode_models || [];
   claudeModels = data.claude_models || [];
+  agyModels = data.agy_models || [];
   catalogMeta = data.catalogs || {};
   catalogFetchedAt = Date.now();
   refreshOpenCombos(); // update a currently open picker without waiting for a blur

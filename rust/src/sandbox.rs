@@ -519,6 +519,7 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
             ".config/opencode",
             ".cache/opencode",
             ".local/share/opencode",
+            ".gemini/antigravity-cli",
         ] {
             push_created_dir(&mut read_write, &home.join(rel));
         }
@@ -551,6 +552,9 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
         push_existing(&mut read_only, &home.join(".gitconfig"));
         push_existing(&mut read_only, &home.join(".config/git"));
         push_existing(&mut read_only, &xdg_config.join("git"));
+
+        // Antigravity CLI plugins/skills/settings live under ~/.gemini/config.
+        push_existing(&mut read_only, &home.join(".gemini/config"));
 
         // Playwright launches browsers from its cache; read-only is enough.
         push_existing(&mut read_only, &xdg_cache.join("ms-playwright"));
@@ -1152,6 +1156,33 @@ mod tests {
             assert!(!policy.read_only.contains(&broad.to_path_buf()));
             assert!(!policy.read_write.contains(&broad.to_path_buf()));
         }
+    }
+
+    #[test]
+    fn agy_policy_allows_antigravity_cli_rw_and_gemini_config_ro() {
+        let root_dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root_dir.path()).unwrap();
+        let cwd = root.join("task");
+        let home = root.join("home");
+        let gemini_config = home.join(".gemini/config");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&gemini_config).unwrap();
+        let env = HashMap::from([("HOME".to_string(), home.display().to_string())]);
+        let cmd = vec!["/bin/sh".to_string()];
+        let spec = SandboxSpec {
+            cmd: &cmd,
+            cwd: &cwd,
+            env: &env,
+            source_roots: &[],
+            readonly_roots: &[],
+        };
+        let policy = build_policy(&spec, &[]).unwrap();
+        let cli_dir = home.join(".gemini/antigravity-cli");
+        assert!(policy.read_write.contains(&cli_dir));
+        assert!(policy.read_only.contains(&gemini_config));
+        assert!(!policy.read_write.contains(&gemini_config));
+        assert!(!policy.read_write.contains(&home.join(".gemini")));
+        assert!(!policy.read_only.contains(&home.join(".gemini")));
     }
 
     /// Claude Code's macOS login lives in the login keychain; the sandbox must

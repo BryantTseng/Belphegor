@@ -18,7 +18,7 @@ use crate::preview_support::{RepoCtx, TaskRow};
 use crate::prompts;
 pub use crate::providers::common::AuditProvider;
 use crate::providers::common::{AgentError, SubagentAudit, UsageSummary, format_usage_summary};
-use crate::providers::{claude, opencode};
+use crate::providers::{agy, claude, opencode};
 use crate::runtime::Runtime;
 use crate::workspace_ops;
 
@@ -450,6 +450,8 @@ pub fn build_dossier_with_provider<P: AuditProvider + ?Sized>(
 fn open_provider(rt: &Runtime) -> Box<dyn AuditProvider> {
     if rt.config.agent.trim().eq_ignore_ascii_case("claude") {
         Box::new(claude::from_env(&rt.env))
+    } else if rt.config.agent.trim().eq_ignore_ascii_case("agy") {
+        Box::new(agy::from_env(&rt.env))
     } else {
         Box::new(opencode::from_env(&rt.env))
     }

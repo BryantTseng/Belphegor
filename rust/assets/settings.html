@@ -15,7 +15,7 @@
         <div class="form-grid">
         <div data-providers="all" data-setting-key="BELPHEGOR_AGENT_PROVIDER">
           <label for="BELPHEGOR_AGENT_PROVIDER">Agent Provider <span class="restart-badge">restart required</span></label>
-          <select id="BELPHEGOR_AGENT_PROVIDER" name="BELPHEGOR_AGENT_PROVIDER" data-default="opencode" onchange="formDirty=true"><option value="opencode">opencode</option><option value="claude">claude</option></select>
+          <select id="BELPHEGOR_AGENT_PROVIDER" name="BELPHEGOR_AGENT_PROVIDER" data-default="opencode" onchange="formDirty=true"><option value="opencode">opencode</option><option value="claude">claude</option><option value="agy">agy</option></select>
           <div class="field-help">Headless agent runtime used to run cards.</div>
         </div>
         <div data-providers="all" data-setting-key="BELPHEGOR_MAX_CONCURRENT">
@@ -89,11 +89,10 @@
         <div class="form-grid">
         <div data-providers="opencode" data-setting-key="BELPHEGOR_OPENCODE_MODEL">
           <label>OpenCode Primary Model(s) <span class="restart-badge">restart required</span></label>
-          <div class="model-stack" id="stack-BELPHEGOR_OPENCODE_MODEL" data-default="openrouter/anthropic/claude-haiku-5.5"></div>
+          <div class="model-stack" id="stack-BELPHEGOR_OPENCODE_MODEL" data-default=""></div>
           <div class="row-actions" style="margin-top:6px;">
             <button type="button" class="mini" onclick="addFallback('BELPHEGOR_OPENCODE_MODEL')">+ Add fallback</button>
           </div>
-          <div class="prices" id="prices-BELPHEGOR_OPENCODE_MODEL"></div>
           <div class="field-help">Comma-separated fallback list, tried in order.</div>
         </div>
         <div data-providers="opencode" data-setting-key="BELPHEGOR_OPENCODE_AGENT">
@@ -111,13 +110,11 @@
         <div data-providers="all" data-setting-key="BELPHEGOR_WORKER_MODEL">
           <label>Worker Subagent Model <span class="restart-badge">restart required</span></label>
           <div class="model-stack" id="stack-BELPHEGOR_WORKER_MODEL" data-default=""></div>
-          <div class="prices" id="prices-BELPHEGOR_WORKER_MODEL"></div>
           <div class="field-help">Model used by built-in general/explore subagents (opencode) and Explore/general-purpose subagents (claude); blank uses the provider default.</div>
         </div>
         <div data-providers="all" data-setting-key="BELPHEGOR_REVIEWER_MODEL">
           <label>Reviewer Subagent Model (read-only) <span class="restart-badge">restart required</span></label>
           <div class="model-stack" id="stack-BELPHEGOR_REVIEWER_MODEL" data-default=""></div>
-          <div class="prices" id="prices-BELPHEGOR_REVIEWER_MODEL"></div>
           <div class="field-help">Read-only reviewer subagent; falls back to the worker/parent model.</div>
         </div>
         <div data-providers="all" data-setting-key="BELPHEGOR_ORCHESTRATOR_MODEL">
@@ -126,7 +123,6 @@
           <div class="row-actions" style="margin-top:6px;">
             <button type="button" class="mini" onclick="addFallback('BELPHEGOR_ORCHESTRATOR_MODEL')">+ Add fallback</button>
           </div>
-          <div class="prices" id="prices-BELPHEGOR_ORCHESTRATOR_MODEL"></div>
           <div class="field-help">Model used by the orchestrator/coordinator; blank uses the provider default.</div>
         </div>
         <div data-providers="all" data-setting-key="BELPHEGOR_AUDITOR_MODEL">
@@ -135,7 +131,6 @@
           <div class="row-actions" style="margin-top:6px;">
             <button type="button" class="mini" onclick="addFallback('BELPHEGOR_AUDITOR_MODEL')">+ Add fallback</button>
           </div>
-          <div class="prices" id="prices-BELPHEGOR_AUDITOR_MODEL"></div>
           <div class="field-help">Model used by the read-only auditor; comma-separated fallbacks.</div>
         </div>
         <div data-providers="claude" data-setting-key="BELPHEGOR_CLAUDE_MODEL">
@@ -144,7 +139,6 @@
           <div class="row-actions" style="margin-top:6px;">
             <button type="button" class="mini" onclick="addFallback('BELPHEGOR_CLAUDE_MODEL')">+ Add fallback</button>
           </div>
-          <div class="prices" id="prices-BELPHEGOR_CLAUDE_MODEL"></div>
           <div class="field-help">Comma-separated fallback list for Claude Code runs; suggestions come from the Anthropic Models API when credentials are configured.</div>
         </div>
         <div data-providers="claude" data-setting-key="CLAUDE_BIN">
@@ -152,6 +146,26 @@
             <summary>Claude Binary <span class="restart-badge">restart required</span></summary>
             <input id="CLAUDE_BIN" name="CLAUDE_BIN" type="text" autocomplete="off" spellcheck="false" data-default="" placeholder="~/.local/bin/claude" oninput="formDirty=true">
             <div class="field-help">Blank auto-detects claude on PATH or ~/.local/bin/claude.</div>
+          </details>
+        </div>
+        <div data-providers="agy" data-setting-key="BELPHEGOR_AGY_MODEL">
+          <label>Antigravity (agy) Model(s) <span class="restart-badge">restart required</span></label>
+          <div class="model-stack" id="stack-BELPHEGOR_AGY_MODEL" data-default=""></div>
+          <div class="row-actions" style="margin-top:6px;">
+            <button type="button" class="mini" onclick="addFallback('BELPHEGOR_AGY_MODEL')">+ Add fallback</button>
+          </div>
+          <div class="field-help">Comma-separated fallback list for Antigravity (agy) runs.</div>
+        </div>
+        <div data-providers="agy" data-setting-key="BELPHEGOR_AGY_AGENT">
+          <label for="BELPHEGOR_AGY_AGENT">Antigravity Agent Name <span class="restart-badge">restart required</span></label>
+          <input id="BELPHEGOR_AGY_AGENT" name="BELPHEGOR_AGY_AGENT" type="text" autocomplete="off" spellcheck="false" data-default="" oninput="formDirty=true">
+          <div class="field-help">Optional --agent name passed to agy.</div>
+        </div>
+        <div data-providers="agy" data-setting-key="BELPHEGOR_AGY_BIN">
+          <details class="advanced">
+            <summary>Antigravity Binary <span class="restart-badge">restart required</span></summary>
+            <input id="BELPHEGOR_AGY_BIN" name="BELPHEGOR_AGY_BIN" type="text" autocomplete="off" spellcheck="false" data-default="" placeholder="~/.local/bin/agy" oninput="formDirty=true">
+            <div class="field-help">Blank auto-detects agy on PATH or ~/.local/bin/agy.</div>
           </details>
         </div>
         <div data-providers="opencode" data-setting-key="OPENCODE_CONFIG">
@@ -252,28 +266,13 @@
         </div>
       </div>
       <div class="card" data-group="pricing">
-        <h2>Pricing &amp; Catalog</h2>
-        <div class="settings-note">Model catalog refresh and pricing overrides.</div>
+        <h2>Model Catalog</h2>
+        <div class="settings-note">Model catalog refresh settings.</div>
         <div class="form-grid">
         <div data-providers="all" data-setting-key="BELPHEGOR_MODEL_CATALOG_TIMEOUT">
           <label for="BELPHEGOR_MODEL_CATALOG_TIMEOUT">Model Catalog Timeout (seconds) </label>
           <input id="BELPHEGOR_MODEL_CATALOG_TIMEOUT" name="BELPHEGOR_MODEL_CATALOG_TIMEOUT" type="number" min="1" max="60" step="any" data-default="10" oninput="formDirty=true">
           <div class="field-help">Catalog refresh timeout when the Settings page loads (1-60s).</div>
-        </div>
-        <div data-providers="all" data-setting-key="BELPHEGOR_PRICING_URL">
-          <label for="BELPHEGOR_PRICING_URL">Pricing URL </label>
-          <input id="BELPHEGOR_PRICING_URL" name="BELPHEGOR_PRICING_URL" type="text" autocomplete="off" spellcheck="false" data-default="https://openrouter.ai/api/v1/models" oninput="formDirty=true">
-          <div class="field-help">Blank uses the OpenRouter catalog URL. Set to off in config.toml to disable pricing fetches.</div>
-        </div>
-        <div data-providers="all" data-setting-key="BELPHEGOR_PRICING_CACHE_TTL">
-          <label for="BELPHEGOR_PRICING_CACHE_TTL">Pricing Cache TTL (seconds) </label>
-          <input id="BELPHEGOR_PRICING_CACHE_TTL" name="BELPHEGOR_PRICING_CACHE_TTL" type="number" min="0" max="2.592e+06" step="1" data-default="21600" oninput="formDirty=true">
-          <div class="field-help">How long cached pricing is considered fresh (0-2592000s).</div>
-        </div>
-        <div data-providers="all" data-setting-key="BELPHEGOR_MODEL_PRICING">
-          <label for="BELPHEGOR_MODEL_PRICING">Model Pricing Overrides JSON </label>
-          <textarea id="BELPHEGOR_MODEL_PRICING" name="BELPHEGOR_MODEL_PRICING" rows="3" spellcheck="false" data-default="" placeholder="{}" oninput="formDirty=true"></textarea>
-          <div class="field-help">JSON object: {&quot;model-name&quot;: [input, output, cache_read, cache_write]}.</div>
         </div>
         </div>
       </div>

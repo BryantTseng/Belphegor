@@ -25,7 +25,7 @@ use crate::notifications;
 use crate::pr_links::{self, PrRepoCtx, PrRepoEntry};
 use crate::preview_support::{CommentRow, TaskRow};
 use crate::prompt_build;
-use crate::providers::{claude, opencode};
+use crate::providers::{agy, claude, opencode};
 use crate::questions;
 use crate::routing::{self, StatusQuality as RoutingQuality};
 use crate::runtime::{Runtime, SteerItem};
@@ -663,6 +663,8 @@ fn maybe_rotate_session(rt: &Runtime, task_id: &str, sid: &str, journal_run_id: 
     let log_dir = rt.config.logs_dir();
     let context = if rt.config.agent.trim().eq_ignore_ascii_case("claude") {
         claude::from_env(&rt.env).last_context_tokens(sid, Some(&log_dir), Some(task_id))
+    } else if rt.config.agent.trim().eq_ignore_ascii_case("agy") {
+        agy::from_env(&rt.env).last_context_tokens(sid, Some(&log_dir))
     } else {
         opencode::from_env(&rt.env).last_context_tokens(sid, Some(&log_dir))
     };
@@ -2891,6 +2893,9 @@ fn call_provider(
     };
     let outcome = if agent_name.trim().eq_ignore_ascii_case("claude") {
         let agent = claude::from_env(&rt.env);
+        agent.run_task(request)
+    } else if agent_name.trim().eq_ignore_ascii_case("agy") {
+        let agent = agy::from_env(&rt.env);
         agent.run_task(request)
     } else {
         let agent = opencode::from_env(&rt.env);
