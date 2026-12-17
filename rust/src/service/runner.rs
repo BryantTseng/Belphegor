@@ -726,6 +726,12 @@ fn maybe_rotate_session(
 }
 
 fn handle_rt(rt: &Runtime, task_id: &str) {
+    let lock = lifecycle::card_workspace_lock(task_id);
+    let _guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+    handle_rt_locked(rt, task_id);
+}
+
+fn handle_rt_locked(rt: &Runtime, task_id: &str) {
     let snapshot = rt.live_snapshot();
     let run_config = snapshot.config(&rt.config);
     let mut task = match rt.board.load_task(task_id) {

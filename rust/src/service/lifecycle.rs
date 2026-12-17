@@ -3,7 +3,7 @@
 //! of the built-in SQLite provider.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension};
@@ -438,6 +438,95 @@ pub fn list_triggered_tasks(board: &Board, trigger_label: &str) -> Result<Vec<Ta
     Ok(tasks)
 }
 
+/// Per-card lock shared by run dispatch and workspace cleanup so a delete can
+/// never overlap a turn that is starting or running.
+pub(crate) fn card_workspace_lock(card_id: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|err| err.into_inner());
+    Arc::clone(
+        guard
+            .entry(card_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
+fn workspace_busy(rt: &Runtime, card_id: &str) -> bool {
+    let active = rt
+        .active_jobs
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .contains_key(card_id);
+    active || rt.jobs.is_busy(card_id) || rt.jobs.has_claimed(card_id) || rt.has_procs(card_id)
+}
+
+fn card_is_done(board: &Board, card_id: &str) -> bool {
+    let Ok(conn) = db::open(&board.db_path) else {
+        return false;
+    };
+    let row: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT l.name, l.type FROM cards c \
+             JOIN lists l ON l.id = c.list_id WHERE c.id = ?1",
+            [card_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    row.is_some_and(|(name, list_type)| {
+        db::py_strip(&name.unwrap_or_default()).to_lowercase() == "done"
+            || list_type.as_deref() == Some("closed")
+    })
+}
+
+/// Remove a Done card's workspace once no run owns it. Returns false when
+/// cleanup was skipped because the card is busy, no longer Done, or a run
+/// acquired the card lock first.
+pub fn cleanup_done_workspace(rt: &Runtime, card_id: &str) -> bool {
+    if workspace_busy(rt, card_id) {
+        return false;
+    }
+    let lock = card_workspace_lock(card_id);
+    let Ok(_guard) = lock.try_lock() else {
+        return false;
+    };
+    if workspace_busy(rt, card_id) || !card_is_done(&rt.board, card_id) {
+        return false;
+    }
+    crate::purge::purge_card_workspace(&rt.config, card_id);
+    true
+}
+
+fn list_done_card_ids(board: &Board) -> Result<Vec<String>, String> {
+    let conn = db::open(&board.db_path).map_err(|err| err.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT c.id FROM cards c \
+             JOIN lists l ON l.id = c.list_id \
+             WHERE lower(l.name) = 'done' OR l.type = 'closed' \
+             ORDER BY c.id",
+        )
+        .map_err(|err| err.to_string())?;
+    stmt.query_map([], |row| row.get(0))
+        .map_err(|err| err.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())
+}
+
+fn cleanup_done_workspaces(rt: &Runtime) {
+    let ids = match list_done_card_ids(&rt.board) {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(%err, "reconcile: listing Done cards failed");
+            return;
+        }
+    };
+    for card_id in ids {
+        cleanup_done_workspace(rt, &card_id);
+    }
+}
+
 pub(crate) fn delete_comment(board: &Board, card_id: &str, comment_id: &str) -> Result<(), String> {
     let conn = db::open_rw(&board.db_path).map_err(|err| err.to_string())?;
     conn.execute_batch("BEGIN IMMEDIATE")
@@ -817,6 +906,7 @@ pub fn reconcile_once(rt: &Runtime) {
         tracing::error!(%err, "reconcile: ensure_setup failed");
         return;
     }
+    cleanup_done_workspaces(rt);
     let tasks = match list_triggered_tasks(&rt.board, &rt.config.trigger_label) {
         Ok(tasks) => tasks,
         Err(err) => {
@@ -871,5 +961,84 @@ pub fn force_stop(rt: &Runtime) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !rt.active_kinds().is_empty() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    fn test_runtime(dir: &Path) -> Arc<Runtime> {
+        let db_path = dir.join("board.sqlite3");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE boards (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE lists (
+                id TEXT PRIMARY KEY, board_id TEXT NOT NULL, name TEXT NOT NULL,
+                type TEXT NOT NULL DEFAULT 'active'
+             );
+             CREATE TABLE cards (
+                id TEXT PRIMARY KEY, board_id TEXT NOT NULL, list_id TEXT NOT NULL,
+                title TEXT NOT NULL
+             );
+             INSERT INTO boards VALUES ('b1', 'General');
+             INSERT INTO lists VALUES ('l_done', 'b1', 'Done', 'closed');
+             INSERT INTO lists VALUES ('l_todo', 'b1', 'To-Do', 'active');
+             INSERT INTO cards VALUES ('c_done', 'b1', 'l_done', 'Done card');
+             INSERT INTO cards VALUES ('c_todo', 'b1', 'l_todo', 'Active card');",
+        )
+        .unwrap();
+        drop(conn);
+        let mut env = HashMap::new();
+        env.insert(
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            dir.join("state").display().to_string(),
+        );
+        env.insert(
+            "BELPHEGOR_TASKS_ROOT".to_string(),
+            dir.join("tasks").display().to_string(),
+        );
+        env.insert(
+            "BELPHEGOR_BOARD_DB".to_string(),
+            db_path.display().to_string(),
+        );
+        env.insert(
+            "BELPHEGOR_BOARD_ATTACHMENTS".to_string(),
+            dir.join("attachments").display().to_string(),
+        );
+        let config = Config::resolve(&env, &dir.join("absent.toml"));
+        Runtime::new(config, env, Arc::new(Mutex::new(HashMap::new())))
+    }
+
+    #[test]
+    fn done_workspace_cleanup_skips_busy_and_removes_idle_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = test_runtime(dir.path());
+        let tasks_root = &rt.config.tasks_root;
+        let done_workspace = tasks_root.join("repo-task-c_done-wip");
+        let active_workspace = tasks_root.join("repo-task-c_todo-wip");
+        std::fs::create_dir_all(&done_workspace).unwrap();
+        std::fs::create_dir_all(&active_workspace).unwrap();
+
+        rt.active_jobs
+            .lock()
+            .unwrap()
+            .insert("c_done".to_string(), "run".to_string());
+        cleanup_done_workspaces(&rt);
+        assert!(
+            done_workspace.exists(),
+            "busy Done card keeps its workspace"
+        );
+        assert!(
+            active_workspace.exists(),
+            "non-Done card keeps its workspace"
+        );
+
+        rt.active_jobs.lock().unwrap().remove("c_done");
+        cleanup_done_workspaces(&rt);
+        assert!(!done_workspace.exists(), "idle Done card workspace removed");
+        assert!(active_workspace.exists(), "non-Done workspace untouched");
     }
 }
