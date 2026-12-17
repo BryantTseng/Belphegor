@@ -535,11 +535,17 @@ impl AgyAgent {
     }
 
     /// Agy `invoke_subagent` only accepts native tiers, not exact model slugs;
-    /// map configured worker/reviewer models to the closest tier.
-    fn subagent_model_tier(model: Option<&str>) -> &'static str {
-        let Some(model) = model else {
+    /// map configured worker/reviewer models to the closest tier, or `inherit`
+    /// when the role already matches the parent coordinator model.
+    fn subagent_model_tier(model: Option<&str>, parent_model: Option<&str>) -> &'static str {
+        let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
             return "inherit";
         };
+        if let Some(parent) = parent_model.map(str::trim).filter(|m| !m.is_empty())
+            && model.eq_ignore_ascii_case(parent)
+        {
+            return "inherit";
+        }
         let base = model
             .split('#')
             .next()
@@ -552,7 +558,7 @@ impl AgyAgent {
             "flash" => "flash",
             "pro" => "pro",
             _ if base.contains("neon") => "inherit",
-            _ if base.contains("lite") => "flash_lite",
+            _ if base.contains("lite") || base.contains("low") => "flash_lite",
             _ if base.contains("xhigh") || base.contains("max") || base.contains("pro") => "pro",
             _ => "flash",
         }
@@ -580,15 +586,24 @@ impl AgyAgent {
     /// Write a workspace hook that forces `invoke_subagent` to use the
     /// configured per-role model tier, and return the directory to pass via
     /// `--add-dir` so agy discovers it without touching the task worktree.
-    fn ensure_subagent_model_hook(&self) -> Result<Option<PathBuf>, String> {
+    fn ensure_subagent_model_hook(
+        &self,
+        parent_model: Option<&str>,
+    ) -> Result<Option<PathBuf>, String> {
         let worker_fallback = self.worker_model.as_deref();
-        let researcher_tier =
-            Self::subagent_model_tier(self.researcher_model.as_deref().or(worker_fallback));
-        let worker_tier = Self::subagent_model_tier(worker_fallback);
-        let integrator_tier =
-            Self::subagent_model_tier(self.integrator_model.as_deref().or(worker_fallback));
-        let reviewer_tier =
-            Self::subagent_model_tier(self.reviewer_model.as_deref().or(worker_fallback));
+        let researcher_tier = Self::subagent_model_tier(
+            self.researcher_model.as_deref().or(worker_fallback),
+            parent_model,
+        );
+        let worker_tier = Self::subagent_model_tier(worker_fallback, parent_model);
+        let integrator_tier = Self::subagent_model_tier(
+            self.integrator_model.as_deref().or(worker_fallback),
+            parent_model,
+        );
+        let reviewer_tier = Self::subagent_model_tier(
+            self.reviewer_model.as_deref().or(worker_fallback),
+            parent_model,
+        );
         if researcher_tier == "inherit"
             && worker_tier == "inherit"
             && integrator_tier == "inherit"
@@ -975,10 +990,6 @@ impl AgyAgent {
         let candidates = resolve_model_candidates(req.model_override, &self.models, false);
         let store = req.live_store.clone().unwrap_or_else(global_store);
         let ended_sid: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(initial_sid.clone()));
-        let subagent_hook_dir = self
-            .ensure_subagent_model_hook()
-            .map_err(AgentError::Other)?;
-
         let outcome = (|| -> Result<AgentResult, AgentError> {
             let mut last_res: Option<AgentResult> = None;
             for (idx, effective_model) in candidates.iter().enumerate() {
@@ -988,6 +999,10 @@ impl AgyAgent {
                 {
                     return Ok(last_res.unwrap());
                 }
+                let parent_model = effective_model.as_deref().or(self.model.as_deref());
+                let subagent_hook_dir = self
+                    .ensure_subagent_model_hook(parent_model)
+                    .map_err(AgentError::Other)?;
                 let mut cmd = self.build_host_cmd(
                     initial_sid.as_deref(),
                     req.prompt,
@@ -1549,7 +1564,7 @@ mod tests {
         agent.reviewer_model = Some("gemini-4-hydrogen-medium".into());
 
         let dir = agent
-            .ensure_subagent_model_hook()
+            .ensure_subagent_model_hook(Some("gemini-4-neon-medium"))
             .unwrap()
             .expect("hook dir");
         let hook_text = fs::read_to_string(dir.join(".agents/hooks.json")).unwrap();
@@ -1558,14 +1573,26 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(command.contains("\"Model\":\"flash\""));
-        assert_eq!(agent.ensure_subagent_model_hook().unwrap(), Some(dir));
+        assert_eq!(
+            agent
+                .ensure_subagent_model_hook(Some("gemini-4-neon-medium"))
+                .unwrap(),
+            Some(dir)
+        );
+        // Matching the parent coordinator model skips the hook so subagents inherit it directly.
+        assert_eq!(
+            agent
+                .ensure_subagent_model_hook(Some("gemini-4-hydrogen-medium"))
+                .unwrap(),
+            None
+        );
 
         agent.worker_model = Some("gemini-4-neon-medium".into());
-        agent.researcher_model = Some("gemini-3.5-flash-lite".into());
+        agent.researcher_model = Some("gemini-4-hydrogen-low".into());
         agent.integrator_model = Some("gemini-4-hydrogen-xhigh".into());
         agent.reviewer_model = Some("gemini-4-hydrogen-medium".into());
         let dir = agent
-            .ensure_subagent_model_hook()
+            .ensure_subagent_model_hook(Some("gemini-4-neon-medium"))
             .unwrap()
             .expect("hook dir");
         let hook_text = fs::read_to_string(dir.join(".agents/hooks.json")).unwrap();
@@ -1582,7 +1609,12 @@ mod tests {
         agent.researcher_model = Some("gemini-4-neon-medium".into());
         agent.integrator_model = Some("gemini-4-neon-medium".into());
         agent.reviewer_model = Some("gemini-4-neon-medium".into());
-        assert_eq!(agent.ensure_subagent_model_hook().unwrap(), None);
+        assert_eq!(
+            agent
+                .ensure_subagent_model_hook(Some("gemini-4-neon-medium"))
+                .unwrap(),
+            None
+        );
     }
 
     #[test]
