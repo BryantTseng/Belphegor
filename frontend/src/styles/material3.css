@@ -121,14 +121,14 @@ body[data-page="kanban"] .pill.warn {
   background: color-mix(in srgb, var(--md-on-surface) 8%, transparent);
 }
 .kb-board .kb-board-row-active:hover {
-  background: var(--md-secondary-container);
+  background: color-mix(in srgb, var(--md-primary) 24%, var(--md-secondary-container));
 }
 .kb-board .kb-board-row-active {
-  background: var(--md-secondary-container);
+  background: color-mix(in srgb, var(--md-primary) 16%, var(--md-secondary-container));
   color: var(--md-on-secondary-container);
 }
 .kb-board .kb-board-row-active:not(.kb-board-row-running)::before {
-  display: none;
+  background: var(--md-primary);
 }
 .kb-board .kb-board-row-active .kb-board-name {
   color: inherit;
