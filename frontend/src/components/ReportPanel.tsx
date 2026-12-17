@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getReport, queryKeys, refreshPrLinks, submitAccess, submitReport } from "../api";
 import type {
@@ -11,15 +11,14 @@ import type {
 } from "../types";
 import { useEscape, useColorScheme } from "../hooks";
 import { useAttachmentComposer } from "../useAttachmentComposer";
-import { ErrorNotice, SafeHtml, Skeleton } from "./Shared";
+import { ErrorNotice, Skeleton } from "./Shared";
 import { ImageLightbox } from "./ImageLightbox";
 import type { ImageLightboxTarget } from "./ImageLightbox";
 import { UploadChips } from "./UploadChips";
 import { isModEnter, safeUrl } from "../utils";
 import { AttachmentPreview } from "./AttachmentPreview";
 import { olderPrLinks, primaryPrLink } from "../prSummary";
-import { extractOpenUiBlocks } from "../openui/extract";
-import { OpenUiBlock } from "../openui/OpenUiBlock";
+import { OpenUiMarkdown } from "../openui/OpenUiMarkdown";
 
 interface Props {
   cardId: string;
@@ -341,10 +340,6 @@ export function ReportPanel({
   const done = report?.status === "DONE";
   const badgeLabel = done ? "Ready for Review" : "Needs Your Input";
   const agentModel = [report?.agent_name, report?.model].filter(Boolean).join(" · ");
-  const openUi = useMemo(
-    () => extractOpenUiBlocks(report?.body_html ?? ""),
-    [report?.body_html],
-  );
   const standalone = safeUrl(response?.url);
 
   return (
@@ -415,12 +410,7 @@ export function ReportPanel({
         ) : (
           <div className="kb-report-grid">
             <div className="kb-report-main">
-              {openUi.blocks.map((source, index) => (
-                <OpenUiBlock key={index} source={source} />
-              ))}
-              {openUi.blocks.length === 0 || openUi.html.trim() ? (
-                <SafeHtml html={openUi.html} />
-              ) : null}
+              <OpenUiMarkdown html={report.body_html} />
               {(report.attachments ?? []).length > 0 ? (
                 <section className="kb-report-attachments">
                   <h3>Attachments &amp; Visuals</h3>

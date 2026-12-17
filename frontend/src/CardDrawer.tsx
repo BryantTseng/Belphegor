@@ -30,6 +30,7 @@ import { AgentGraph } from "./AgentGraph";
 import { canDeleteCard } from "./cardDelete";
 import { doneDisabledReason, doneTargetFor } from "./cardDone";
 import { ReportPanel } from "./components/ReportPanel";
+import { OpenUiMarkdown } from "./openui/OpenUiMarkdown";
 import { LabelEditor } from "./components/LabelEditor";
 import { SelectMenu } from "./components/SelectMenu";
 import { UploadChips } from "./components/UploadChips";
@@ -1755,7 +1756,7 @@ function CommentsTab({
                     ) : null}
                   </div>
                   <div className="kb-comment-body" onClick={handleBodyClick}>
-                    <SafeHtml html={comment.body_html} text={comment.body_text} />
+                    <OpenUiMarkdown html={comment.body_html} text={comment.body_text} />
                   </div>
                 </div>
               </li>
