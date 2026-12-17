@@ -102,51 +102,6 @@ pub fn subagent_tool_hint(agent_name: &str) -> String {
     }
 }
 
-/// Agy's `invoke_subagent` Model field accepts native tiers (`inherit`, `flash_lite`, `flash`, `pro`),
-/// not exact model slugs; `flash` maps to Gemini 4 Hydrogen (high).
-// shortcut: emits agy's `flash` tier for non-Neon worker/reviewer models; switch to exact slugs once agy accepts them.
-fn agy_subagent_tier(model: &str) -> Option<&'static str> {
-    let base = model
-        .split('#')
-        .next()
-        .unwrap_or(model)
-        .trim()
-        .to_ascii_lowercase();
-    if base.is_empty() || base == "inherit" || base.contains("neon") {
-        return None;
-    }
-    if base.contains("lite") {
-        return Some("flash_lite");
-    }
-    Some("flash")
-}
-
-fn agy_subagent_model_hint(worker: Option<&str>, reviewer: Option<&str>) -> Option<String> {
-    let worker_tier = worker.and_then(agy_subagent_tier);
-    let reviewer_tier = reviewer.and_then(agy_subagent_tier);
-    match (worker_tier, reviewer_tier) {
-        (None, None) => None,
-        (Some(w), Some(r)) if w == r => Some(format!(
-            "**Subagent model:** pass `Model=\"{w}\"` on every `invoke_subagent` call so worker and reviewer subagents run on agy's `{w}` tier instead of inheriting the orchestrator model."
-        )),
-        (worker_tier, reviewer_tier) => {
-            let mut pieces = Vec::new();
-            if let Some(w) = worker_tier {
-                pieces.push(format!(
-                    "worker/research/self subagents use `Model=\"{w}\"`"
-                ));
-            }
-            if let Some(r) = reviewer_tier {
-                pieces.push(format!("the reviewer subagent uses `Model=\"{r}\"`"));
-            }
-            Some(format!(
-                "**Subagent model:** on `invoke_subagent` calls, {}.",
-                pieces.join("; ")
-            ))
-        }
-    }
-}
-
 /// `task_model.pending_user_comments` (`task_model.py:69-78`).
 fn pending_user_comments(comments: &[CommentRow]) -> Vec<String> {
     let mut pending = Vec::new();
@@ -554,24 +509,14 @@ pub(crate) fn system_prompt(
     } else {
         "The plan is approved: execute it directly or delegate based on scope and complexity; only do targeted read-only lookups if a file changed or a concrete detail is missing — do not re-research the codebase or restart planning. Keep delegation shallow; avoid nested subagents."
     };
-    let mut orchestrator = prompts::render_unit(
+    parts.push(prompts::render_unit(
         prompts_file,
         "system.orchestrator",
         &[
             ("subagent_hint", hint.as_str()),
             ("phase_guidance", phase_guidance),
         ],
-    )?;
-    if config.agent.trim().eq_ignore_ascii_case("agy")
-        && let Some(model_hint) = agy_subagent_model_hint(
-            config.worker_model.as_deref(),
-            config.reviewer_model.as_deref(),
-        )
-    {
-        orchestrator.push_str("\n\n");
-        orchestrator.push_str(&model_hint);
-    }
-    parts.push(orchestrator);
+    )?);
 
     parts.push(prompts::render_unit(prompts_file, "system.skills", &[])?);
 
@@ -746,70 +691,6 @@ mod tests {
             subagent_tool_hint("unknown"),
             "your provider's subagent/task tool"
         );
-    }
-
-    #[test]
-    fn agy_subagent_model_hint_maps_configured_models_to_native_tiers() {
-        assert_eq!(
-            agy_subagent_model_hint(
-                Some("gemini-4-hydrogen-medium"),
-                Some("gemini-4-hydrogen-medium")
-            )
-            .as_deref(),
-            Some(
-                "**Subagent model:** pass `Model=\"flash\"` on every `invoke_subagent` call so worker and reviewer subagents run on agy's `flash` tier instead of inheriting the orchestrator model."
-            )
-        );
-        let split = agy_subagent_model_hint(
-            Some("gemini-4-hydrogen-medium"),
-            Some("gemini-3.5-flash-lite"),
-        )
-        .unwrap();
-        assert!(split.contains("Model=\"flash\""));
-        assert!(split.contains("Model=\"flash_lite\""));
-        assert_eq!(
-            agy_subagent_model_hint(Some("gemini-4-neon-medium"), Some("gemini-4-neon-medium")),
-            None
-        );
-        assert_eq!(agy_subagent_model_hint(None, None), None);
-    }
-
-    #[test]
-    fn agy_system_prompt_appends_subagent_model_hint() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut env = std::collections::HashMap::new();
-        env.insert(
-            "BELPHEGOR_STATE_ROOT".to_string(),
-            dir.path().join("state").display().to_string(),
-        );
-        env.insert(
-            "BELPHEGOR_PROMPTS_FILE".to_string(),
-            dir.path().join("prompts.json").display().to_string(),
-        );
-        env.insert("BELPHEGOR_AGENT_PROVIDER".to_string(), "agy".to_string());
-        env.insert(
-            "BELPHEGOR_WORKER_MODEL".to_string(),
-            "gemini-4-hydrogen-medium".to_string(),
-        );
-        env.insert(
-            "BELPHEGOR_REVIEWER_MODEL".to_string(),
-            "gemini-4-hydrogen-medium".to_string(),
-        );
-        let config = Config::resolve(&env, &dir.path().join("absent.toml"));
-        let task = TaskRow {
-            id: "t1".to_string(),
-            title: "Test card".to_string(),
-            description: "Do the work".to_string(),
-            board_name: String::new(),
-            labels: Vec::new(),
-        };
-        let workspace = WorkspacePreview {
-            cwd: dir.path().to_path_buf(),
-            repo_ctx: None,
-            warning: None,
-        };
-        let prompt = system_prompt(&config, &task, &[], &workspace, true, false, None).unwrap();
-        assert!(prompt.contains("**Subagent model:** pass `Model=\"flash\"`"));
     }
 
     #[test]

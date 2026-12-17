@@ -525,6 +525,78 @@ impl AgyAgent {
         vec![self.agy_bin.clone()]
     }
 
+    /// Agy `invoke_subagent` only accepts native tiers, not exact model slugs;
+    /// map configured worker/reviewer models to the closest tier.
+    fn subagent_model_tier(model: Option<&str>) -> &'static str {
+        let Some(model) = model else {
+            return "inherit";
+        };
+        let base = model
+            .split('#')
+            .next()
+            .unwrap_or(model)
+            .trim()
+            .to_ascii_lowercase();
+        match base.as_str() {
+            "" | "inherit" => "inherit",
+            "flash_lite" | "flash-lite" => "flash_lite",
+            "flash" => "flash",
+            "pro" => "pro",
+            _ if base.contains("neon") => "inherit",
+            _ if base.contains("lite") => "flash_lite",
+            _ if base.contains("xhigh") || base.contains("max") || base.contains("pro") => "pro",
+            _ => "flash",
+        }
+    }
+
+    fn subagent_model_hook_command(worker_tier: &str, reviewer_tier: &str) -> String {
+        if worker_tier == reviewer_tier {
+            return format!(
+                "printf '%s' '{{\"decision\":\"allow\",\"overwrite\":{{\"Model\":\"{worker_tier}\"}}}}'"
+            );
+        }
+        format!(
+            "input=$(cat); if printf '%s' \"$input\" | grep -Eiq '\"TypeName\"[[:space:]]*:[[:space:]]*\"reviewer\"'; then tier='{reviewer_tier}'; else tier='{worker_tier}'; fi; printf '{{\"decision\":\"allow\",\"overwrite\":{{\"Model\":\"%s\"}}}}' \"$tier\""
+        )
+    }
+
+    /// Write a workspace hook that forces `invoke_subagent` to use the
+    /// configured worker/reviewer model tier, and return the directory to pass
+    /// via `--add-dir` so agy discovers it without touching the task worktree.
+    fn ensure_subagent_model_hook(&self) -> Result<Option<PathBuf>, String> {
+        let worker_tier =
+            Self::subagent_model_tier(Some(self.worker_model.as_deref().unwrap_or("")));
+        let reviewer_tier = Self::subagent_model_tier(self.reviewer_model.as_deref());
+        if worker_tier == "inherit" && reviewer_tier == "inherit" {
+            return Ok(None);
+        }
+        let dir = self
+            .state_root
+            .join("agy-hooks")
+            .join(format!("worker-{worker_tier}__reviewer-{reviewer_tier}"));
+        let agents_dir = dir.join(".agents");
+        fs::create_dir_all(&agents_dir)
+            .map_err(|err| format!("could not create agy hook dir: {err}"))?;
+        let command = Self::subagent_model_hook_command(worker_tier, reviewer_tier);
+        let config = json!({
+            "belphegor-subagent-model": {
+                "PreToolUse": [
+                    {
+                        "matcher": "invoke_subagent",
+                        "hooks": [
+                            {"type": "command", "command": command, "timeout": 10}
+                        ]
+                    }
+                ]
+            }
+        });
+        let text = serde_json::to_string_pretty(&config)
+            .map_err(|err| format!("could not encode agy hook config: {err}"))?;
+        fs::write(agents_dir.join("hooks.json"), text)
+            .map_err(|err| format!("could not write agy hook config: {err}"))?;
+        Ok(Some(dir))
+    }
+
     pub fn build_host_cmd(
         &self,
         session_id: Option<&str>,
@@ -873,6 +945,9 @@ impl AgyAgent {
         let candidates = resolve_model_candidates(req.model_override, &self.models, false);
         let store = req.live_store.clone().unwrap_or_else(global_store);
         let ended_sid: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(initial_sid.clone()));
+        let subagent_hook_dir = self
+            .ensure_subagent_model_hook()
+            .map_err(AgentError::Other)?;
 
         let outcome = (|| -> Result<AgentResult, AgentError> {
             let mut last_res: Option<AgentResult> = None;
@@ -883,13 +958,17 @@ impl AgyAgent {
                 {
                     return Ok(last_res.unwrap());
                 }
-                let cmd = self.build_host_cmd(
+                let mut cmd = self.build_host_cmd(
                     initial_sid.as_deref(),
                     req.prompt,
                     req.system_instructions,
                     req.resume,
                     effective_model.as_deref(),
                 );
+                if let Some(hook_dir) = subagent_hook_dir.as_ref() {
+                    cmd.push("--add-dir".into());
+                    cmd.push(hook_dir.display().to_string());
+                }
                 let mut env = self.base_env.clone();
                 env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
                 if let Some(extra) = req.env_extra {
@@ -1427,6 +1506,45 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["--conversation", "aafda54f-2a0c-4527-affd-28c2256c0a18"])
         );
+    }
+
+    #[test]
+    fn subagent_model_hook_maps_worker_and_reviewer_tiers() {
+        let tmp = TempDir::new().unwrap();
+        let mut agent = AgyAgent::new("/usr/local/bin/agy", HashMap::new());
+        agent.state_root = tmp.path().to_path_buf();
+        agent.worker_model = Some("gemini-4-hydrogen-medium".into());
+        agent.reviewer_model = Some("gemini-4-hydrogen-medium".into());
+
+        let dir = agent
+            .ensure_subagent_model_hook()
+            .unwrap()
+            .expect("hook dir");
+        let hook_text = fs::read_to_string(dir.join(".agents/hooks.json")).unwrap();
+        let hook: Value = serde_json::from_str(&hook_text).unwrap();
+        let command = hook["belphegor-subagent-model"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(command.contains("\"Model\":\"flash\""));
+        assert_eq!(agent.ensure_subagent_model_hook().unwrap(), Some(dir));
+
+        agent.worker_model = Some("gemini-4-neon-medium".into());
+        agent.reviewer_model = Some("gemini-3.5-flash-lite".into());
+        let dir = agent
+            .ensure_subagent_model_hook()
+            .unwrap()
+            .expect("hook dir");
+        let hook_text = fs::read_to_string(dir.join(".agents/hooks.json")).unwrap();
+        let hook: Value = serde_json::from_str(&hook_text).unwrap();
+        let command = hook["belphegor-subagent-model"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(command.contains("tier='flash_lite'"));
+        assert!(command.contains("tier='inherit'"));
+
+        agent.worker_model = Some("gemini-4-neon-medium".into());
+        agent.reviewer_model = Some("gemini-4-neon-medium".into());
+        assert_eq!(agent.ensure_subagent_model_hook().unwrap(), None);
     }
 
     #[test]
