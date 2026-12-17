@@ -1,4 +1,4 @@
-//! HTTP/API serving layer: route handlers, console/UI pages, and webhooks.
+//! HTTP/API serving layer: route handlers and console/UI pages.
 
 pub mod api;
 pub mod console;
@@ -9,4 +9,3 @@ pub mod report_routes;
 pub mod routes;
 pub mod signed_routes;
 pub mod ui_backend;
-pub mod webhook;

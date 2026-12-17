@@ -23,9 +23,8 @@ pub fn init_start_time() {
     let _ = START_TIME.get_or_init(Instant::now);
 }
 
-/// Marks the process as shutting down for `GET /api/status` and the webhook
-/// catch-all's `503`. `POST /api/service` and `main.rs::shutdown_signal` set it
-/// before draining.
+/// Marks the process as shutting down for `GET /api/status`. `POST /api/service`
+/// and `main.rs::shutdown_signal` set it before draining.
 pub fn set_shutting_down(value: bool) {
     SHUTTING_DOWN.store(value, Ordering::SeqCst);
 }
@@ -59,7 +58,7 @@ pub struct StatusResponse {
 }
 
 /// `GET /api/status`: GET only; every other method answers the bare 404 (the
-/// same webhook-fallthrough convention as `/api/tasks` and `/api/models`).
+/// same convention as `/api/tasks` and `/api/models`).
 pub async fn status_route(State(state): State<AppState>, method: Method) -> Response {
     if method != Method::GET {
         return StatusCode::NOT_FOUND.into_response();

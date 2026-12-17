@@ -304,7 +304,7 @@ impl Runtime {
     }
 
     /// `runtime.request_service_action` plus the graceful-drain flag and
-    /// `status.shutting_down` bit used by `/api/status` and the webhook 503.
+    /// `status.shutting_down` bit used by `/api/status`.
     pub fn request_service_action(&self, action: &str) -> Result<&'static str, String> {
         match action {
             "restart" => {

@@ -595,10 +595,11 @@ async fn status_route_matches_python_contract() {
 }
 
 #[tokio::test]
-async fn status_route_is_get_only_webhook_for_post() {
+async fn status_route_is_get_only() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _, _) = status_app(dir.path());
     for method in [
+        Method::POST,
         Method::PUT,
         Method::PATCH,
         Method::DELETE,
@@ -608,13 +609,6 @@ async fn status_route_is_get_only_webhook_for_post() {
         let (status, headers, body) = send(&app, method.clone(), "/api/status").await;
         assert_bare_404(status, &headers, &body, &format!("{method} /api/status"));
     }
-    let (status, headers, body) = send(&app, Method::POST, "/api/status").await;
-    assert_eq!(status, StatusCode::OK, "POST /api/status");
-    assert!(body.is_empty(), "POST /api/status body");
-    assert!(
-        headers.get(header::CONTENT_TYPE).is_none(),
-        "POST /api/status"
-    );
 }
 
 #[tokio::test]
@@ -4911,7 +4905,13 @@ async fn attachment_route_is_get_only() {
     let id = "1798000000000000101";
     seed_attachment(&db, id, "shot.png", "file", "image/png", 14, Some(b"png"));
 
-    for method in [Method::HEAD, Method::PUT, Method::DELETE, Method::OPTIONS] {
+    for method in [
+        Method::POST,
+        Method::HEAD,
+        Method::PUT,
+        Method::DELETE,
+        Method::OPTIONS,
+    ] {
         let (status, headers, body) = send(
             &app,
             method.clone(),
@@ -4922,18 +4922,6 @@ async fn attachment_route_is_get_only() {
         assert!(body.is_empty(), "{method} body");
         assert!(headers.get(header::CONTENT_TYPE).is_none(), "{method}");
     }
-    let (status, headers, body) = send(
-        &app,
-        Method::POST,
-        &format!("/api/kanban/attachment?id={id}"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "POST falls through to webhook");
-    assert!(body.is_empty(), "POST body");
-    assert!(
-        headers.get(header::CONTENT_TYPE).is_none(),
-        "POST content type"
-    );
 }
 
 fn post_raw_with_length<'a>(
@@ -5431,6 +5419,21 @@ async fn entry_and_legacy_board_paths_redirect_to_kanban() {
         );
         assert!(body.is_empty(), "{uri} must not send a body");
     }
+    for uri in ["/board", "/board/deep"] {
+        let (status, headers, body) = send(&app, Method::POST, uri).await;
+        assert_eq!(status, StatusCode::FOUND, "POST {uri}");
+        assert_eq!(
+            headers.get(header::LOCATION).unwrap(),
+            "/kanban",
+            "POST {uri}"
+        );
+        assert_eq!(
+            headers.get(header::CONTENT_LENGTH).unwrap(),
+            "0",
+            "POST {uri}"
+        );
+        assert!(body.is_empty(), "POST {uri} must not send a body");
+    }
 }
 
 #[tokio::test]
@@ -5537,6 +5540,7 @@ async fn non_get_methods_get_a_bare_404() {
         "/settings",
     ] {
         for method in [
+            Method::POST,
             Method::HEAD,
             Method::PUT,
             Method::PATCH,
@@ -5551,14 +5555,33 @@ async fn non_get_methods_get_a_bare_404() {
                 "{method} {uri} content type"
             );
         }
-        // POST falls through to the built-in webhook catch-all (200 empty).
-        let (status, headers, body) = send(&app, Method::POST, uri).await;
-        assert_eq!(status, StatusCode::OK, "POST {uri}");
-        assert!(body.is_empty(), "POST {uri} body");
-        assert!(
-            headers.get(header::CONTENT_TYPE).is_none(),
-            "POST {uri} content type"
-        );
+    }
+}
+
+#[tokio::test]
+async fn unmatched_posts_and_queryless_signed_routes_are_bare_404() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    for method in [Method::GET, Method::POST] {
+        for uri in [
+            "/webhook",
+            "/anything/else",
+            "/api/does-not-exist",
+            "/access",
+            "/proceed",
+            "/setup",
+            "/report",
+        ] {
+            let (status, headers, body) = send(&app, method.clone(), uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert!(body.is_empty(), "{method} {uri} body");
+            assert!(
+                headers.get(header::CONTENT_TYPE).is_none(),
+                "{method} {uri} content type"
+            );
+        }
     }
 }
 
@@ -5983,20 +6006,20 @@ async fn tasks_and_logs_are_get_only_json_with_python_headers() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, serde_json::json!({"recent_logs": []}));
 
-    // HEAD/PUT/PATCH/DELETE get a bare 404 here, as Python answers them
-    // (`server.py:455-466`); POST falls through to the webhook catch-all.
-    for method in [Method::PUT, Method::PATCH, Method::DELETE, Method::HEAD] {
+    // Every non-GET method gets a bare 404 here, as Python answers them
+    // (`server.py:455-466`).
+    for method in [
+        Method::POST,
+        Method::PUT,
+        Method::PATCH,
+        Method::DELETE,
+        Method::HEAD,
+    ] {
         for uri in ["/api/tasks", "/api/logs"] {
             let (status, _, body) = send(&app, method.clone(), uri).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
             assert!(body.is_empty(), "{method} {uri}");
         }
-    }
-    for uri in ["/api/tasks", "/api/logs"] {
-        let (status, headers, body) = send(&app, Method::POST, uri).await;
-        assert_eq!(status, StatusCode::OK, "POST {uri}");
-        assert!(body.is_empty(), "POST {uri}");
-        assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
     }
 }
 
@@ -6385,7 +6408,7 @@ async fn settings_meta_is_get_only_and_settings_takes_the_post() {
     let uri = "/api/settings/meta";
     let (status, _) = get_json(&app, uri).await;
     assert_eq!(status, StatusCode::OK, "GET {uri}");
-    for method in [Method::PUT, Method::DELETE, Method::HEAD] {
+    for method in [Method::POST, Method::PUT, Method::DELETE, Method::HEAD] {
         let (status, headers, body) = send(&app, method.clone(), uri).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
         assert!(body.is_empty(), "{method} {uri} body");
@@ -6394,10 +6417,6 @@ async fn settings_meta_is_get_only_and_settings_takes_the_post() {
             "{method} {uri}"
         );
     }
-    let (status, headers, body) = send(&app, Method::POST, uri).await;
-    assert_eq!(status, StatusCode::OK, "POST {uri} webhook");
-    assert!(body.is_empty(), "POST {uri} body");
-    assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
 }
 
 // ------------------------------------------------- settings POST / prompts
@@ -8269,6 +8288,7 @@ async fn tools_and_models_routes_are_get_only() {
         let (status, _) = get_json(&app, uri).await;
         assert_eq!(status, StatusCode::OK, "GET {uri}");
         for method in [
+            Method::POST,
             Method::PUT,
             Method::PATCH,
             Method::DELETE,
@@ -8283,10 +8303,6 @@ async fn tools_and_models_routes_are_get_only() {
                 "{method} {uri}"
             );
         }
-        let (status, headers, body) = send(&app, Method::POST, uri).await;
-        assert_eq!(status, StatusCode::OK, "POST {uri}");
-        assert!(body.is_empty(), "POST {uri} body");
-        assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
     }
 }
 
@@ -8649,6 +8665,7 @@ async fn prompts_preview_errors_and_get_only_gate() {
     let (status, _) = get_json(&app, uri).await;
     assert_eq!(status, StatusCode::OK, "GET {uri}");
     for method in [
+        Method::POST,
         Method::PUT,
         Method::PATCH,
         Method::DELETE,
@@ -8663,10 +8680,6 @@ async fn prompts_preview_errors_and_get_only_gate() {
             "{method} {uri}"
         );
     }
-    let (status, headers, body) = send(&app, Method::POST, uri).await;
-    assert_eq!(status, StatusCode::OK, "POST {uri}");
-    assert!(body.is_empty(), "POST {uri} body");
-    assert!(headers.get(header::CONTENT_TYPE).is_none(), "POST {uri}");
 }
 
 const MAX_SYSTEM_PROMPT_CHARS: usize = 16_000;

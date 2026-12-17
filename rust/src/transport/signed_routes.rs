@@ -717,9 +717,6 @@ fn decide_access(
 pub async fn access_route(State(state): State<AppState>, req: Request) -> Response {
     let method = req.method().clone();
     if req.uri().query().is_none() {
-        if method == Method::POST {
-            return crate::webhook::handle(state, req).await;
-        }
         return StatusCode::NOT_FOUND.into_response();
     }
     if method != Method::GET && method != Method::POST {
@@ -865,9 +862,6 @@ fn handle_access_click(
 pub async fn proceed_route(State(state): State<AppState>, req: Request) -> Response {
     let method = req.method().clone();
     if req.uri().query().is_none() {
-        if method == Method::POST {
-            return crate::webhook::handle(state, req).await;
-        }
         return StatusCode::NOT_FOUND.into_response();
     }
     if method != Method::GET && method != Method::POST {
@@ -994,9 +988,6 @@ fn board_target_summary(config: &Config, task: &Task) -> Result<String, String> 
 pub async fn setup_route(State(state): State<AppState>, req: Request) -> Response {
     let method = req.method().clone();
     if req.uri().query().is_none() {
-        if method == Method::POST {
-            return crate::webhook::handle(state, req).await;
-        }
         return StatusCode::NOT_FOUND.into_response();
     }
     if method != Method::GET && method != Method::POST {

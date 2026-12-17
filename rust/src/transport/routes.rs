@@ -3,8 +3,7 @@
 //! Mirrors `belphegor/web/server.py:427-503` (route order, method gates) and
 //! `console/assets.py:44-73` (`resolve_static`). Everything here is reached
 //! through the router fallback, so axum's implicit `HEAD`-serves-`GET` rule
-//! cannot apply; unmatched `POST`s go to [`crate::webhook`]. Page markup lives
-//! in [`crate::console`].
+//! cannot apply. Page markup lives in [`crate::console`].
 
 use std::path::{Path, PathBuf};
 
@@ -37,21 +36,17 @@ pub fn static_dir() -> PathBuf {
 
 /// Catch-all for paths no JSON route claims (`server.py:453-466`, `do_GET`).
 ///
-/// Python answers a bare 404 for every method except GET and POST; POST falls
-/// through to the webhook catch-all (`server.py:1314-1345`), after the legacy
-/// `/board*` redirect (`server.py:806-807`).
+/// The legacy `/board*` redirect (`server.py:806-807`) answers POST as well;
+/// every other non-GET request gets a bare 404.
 pub async fn fallback(State(state): State<AppState>, req: Request) -> Response {
     let method = req.method().clone();
-    if method == Method::POST {
-        if is_legacy_board_redirect(req.uri().path()) {
-            return redirect_to_kanban();
-        }
-        return crate::webhook::handle(state, req).await;
+    let path = req.uri().path();
+    if method == Method::POST && is_legacy_board_redirect(path) {
+        return redirect_to_kanban();
     }
     if method != Method::GET {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let path = req.uri().path();
     if is_redirect(path) {
         return redirect_to_kanban();
     }
