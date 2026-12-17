@@ -6,7 +6,7 @@
 #   - Ctrl-C twice                      -> running jobs interrupted (marked on cards), then stops
 #
 # Usage: ./run.sh [--release]
-#   default    cargo run --manifest-path rust/Cargo.toml -- (debug build)
+#   default    cargo run --manifest-path backend/Cargo.toml -- (debug build)
 #   --release  ~/.local/bin/belphegord if installed, else cargo run --release --
 
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
@@ -24,9 +24,9 @@ done
 if [ "$USE_RELEASE" = 1 ] && [ -x "$HOME/.local/bin/belphegord" ]; then
   CMD=("$HOME/.local/bin/belphegord")
 elif [ "$USE_RELEASE" = 1 ]; then
-  CMD=(cargo run --release --manifest-path "$ROOT/rust/Cargo.toml" --)
+  CMD=(cargo run --release --manifest-path "$ROOT/backend/Cargo.toml" --)
 else
-  CMD=(cargo run --manifest-path "$ROOT/rust/Cargo.toml" --)
+  CMD=(cargo run --manifest-path "$ROOT/backend/Cargo.toml" --)
 fi
 
 # The daemon handles Ctrl-C itself; this shell must survive it to read the exit code.

@@ -25,7 +25,7 @@ git clone https://github.com/BryantTseng/Belphegor.git ~/workspace/belphegor
 cd ~/workspace/belphegor && ./install.sh
 ```
 
-`install.sh` builds `rust/` with `cargo build --release --locked`, installs `~/.local/bin/belphegord` (`0755`), links `~/workspace/belphegor` to the checkout, and runs `belphegord --init-config` to create `~/.config/belphegor/config.toml` (`0600` inside a `0700` directory) with a generated signing secret and public URL. It installs and enables `belphegor.service` **without starting it**, and never creates, symlinks, copies, or cleans any provider skill directory. Re-running it is safe: an existing config is never overwritten.
+`install.sh` builds `backend/` with `cargo build --release --locked`, installs `~/.local/bin/belphegord` (`0755`), links `~/workspace/belphegor` to the checkout, and runs `belphegord --init-config` to create `~/.config/belphegor/config.toml` (`0600` inside a `0700` directory) with a generated signing secret and public URL. It installs and enables `belphegor.service` **without starting it**, and never creates, symlinks, copies, or cleans any provider skill directory. Re-running it is safe: an existing config is never overwritten.
 
 ## Configure
 
@@ -184,11 +184,7 @@ python3 bump_version.py --set 1.0.0      # pin an exact version
 python3 bump_version.py patch --dry-run  # print without writing
 ```
 
-Rebuild/reinstall (`./install.sh` or `./run.sh --release`) after bumping `VERSION` so the new build metadata is compiled in. `bump_version.py` is a self-contained optional dev-only script that requires `python3`; neither the daemon nor `install.sh` needs Python.
-
-## Python removal and rollback
-
-The Python production tree (`bridge.py`, `belphegor/`, `providers/`, `console/pages/`, `report/`, `ui_backend/`, and the old `tests/`/`tools/parity/` at the repo root) and its parity oracle archive were removed after the one-release cycle (backlog card `1797339465509551571`); neither was part of current checks or runtime. To roll back to the last Python release, check out the historical tag `python-oracle-final` (commit `19bc0f9`, the last Python-serving main merge before PR #181 moved serving to Rust) from git history, run that tag's old Python `install.sh`/`belphegor.service` (it uses `uv run bridge.py`), and reinstall; the daemon is Rust in this tree.
+Rebuild/reinstall (`./install.sh` or `./run.sh --release`) after bumping `VERSION` so the new build metadata is compiled in. `bump_version.py` is a self-contained optional dev-only script that requires `python3`; the daemon and `install.sh` do not use it.
 
 ## Operations and backups
 
@@ -218,7 +214,7 @@ belphegor/
 ├── README.md / AGENTS.md        # guide + agent guardrails (CLAUDE.md, GEMINI.md symlinks)
 ├── VERSION / bump_version.py    # optional self-contained Python dev version-bump helper (not needed to install/serve)
 ├── config.example.toml
-├── rust/                        # Rust daemon workspace: belphegord (axum + tokio + SQLite)
+├── backend/                     # Rust daemon workspace: belphegord (axum + tokio + SQLite)
 │   ├── src/                     # HTTP/API, board, runner, providers, console, config, bootstrap
 │   └── tests/                   # Rust integration suites (incl. install.rs installer smoke)
 ├── console/static/              # console.css, common.js, pages/*.js, icons, built kanban/ bundle
@@ -230,14 +226,14 @@ belphegor/
 
 ## Rust daemon (`belphegord`)
 
-`rust/` builds the single serving binary `belphegord` (axum + tokio + bundled SQLite). It implements
+`backend/` builds the single serving binary `belphegord` (axum + tokio + bundled SQLite). It implements
 the board, runner/providers, journal/activity/reports, signed links, audits, bootstrap and console
-routes; Python and `uv` are not required.
+routes.
 `install.sh` builds it with `cargo build --release --locked` and installs it to
 `~/.local/bin/belphegord`; the systemd unit runs that binary.
 
 ```bash
-cd rust
+cd backend
 cargo build --release --locked
 cargo test
 cargo clippy --all-targets -- -D warnings
@@ -247,18 +243,18 @@ cargo run -- --port 8788      # local run bound to 127.0.0.1
 ## Testing
 
 ```bash
-cd rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cd backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 bash -n install.sh run.sh
 cd frontend && npm ci && npm test && npm run build
 ./install.sh                              # real-HOME smoke; `cargo test --test install` uses a fake $HOME
 ```
 
-The Rust suite is offline-safe: harnesses use temp directories and no network or live board service. `cargo test --test install` runs `install.sh` in a fake `$HOME` with stub `cargo`/`systemctl` and failing `python3`/`uv` stubs. The checks require neither Python nor `uv`; frontend tests run with Node's built-in test runner.
+The Rust suite is offline-safe: harnesses use temp directories and no network or live board service. `cargo test --test install` runs `install.sh` in a fake `$HOME` with stub `cargo`/`systemctl` and failing `python3`/`uv` stubs; frontend tests run with Node's built-in test runner.
 
 ## Adding providers
 
-- **Board:** the bundled SQLite board in `rust/src/repository/db.rs` / `rust/src/service/boards.rs` is the only backend.
-- **Agent:** add the provider in `rust/src/providers/`, register it in `rust/src/providers/mod.rs`, set `[runtime] agent_provider`, rebuild/reinstall, and restart.
+- **Board:** the bundled SQLite board in `backend/src/repository/db.rs` / `backend/src/service/boards.rs` is the only backend.
+- **Agent:** add the provider in `backend/src/providers/`, register it in `backend/src/providers/mod.rs`, set `[runtime] agent_provider`, rebuild/reinstall, and restart.
 
 ## Troubleshooting
 

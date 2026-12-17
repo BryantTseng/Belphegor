@@ -1,0 +1,659 @@
+{
+  "description": "Audit contract: verdict parsing, dossier assembly, usage cost formatting, and Claude/OpenCode transcript extraction.",
+  "verdict_cases": [
+    {
+      "input": "Audit body\n\nVERDICT: OK\nFLAGS: ",
+      "expected": {
+        "body": "Audit body",
+        "verdict": "OK",
+        "flags": []
+      }
+    },
+    {
+      "input": "Audit body\n\nVERDICT: FLAGGED\nFLAGS: secrets, dangerous, bogus, incomplete, out-of-scope",
+      "expected": {
+        "body": "Audit body",
+        "verdict": "FLAGGED",
+        "flags": [
+          "secrets",
+          "dangerous",
+          "incomplete",
+          "out-of-scope"
+        ]
+      }
+    },
+    {
+      "input": "\n\nAudit\nVERDICT: OK\nFLAGS:\n\n",
+      "expected": {
+        "body": "\n\nAudit",
+        "verdict": "OK",
+        "flags": []
+      }
+    },
+    {
+      "input": "line\nVERDICT: FLAGGED\nFLAGS: secrets,\n dangerous",
+      "expected": {
+        "body": "line",
+        "verdict": "FLAGGED",
+        "flags": [
+          "secrets",
+          "dangerous"
+        ]
+      }
+    },
+    {
+      "input": "No verdict here",
+      "expected": {
+        "body": "No verdict here\n\n_(auditor gave no verdict; treating as flagged)_",
+        "verdict": "FLAGGED",
+        "flags": []
+      }
+    },
+    {
+      "input": "Example VERDICT: OK\nFLAGS: fake\nmore text",
+      "expected": {
+        "body": "Example",
+        "verdict": "OK",
+        "flags": []
+      }
+    },
+    {
+      "input": "First\nVERDICT: OK\nFLAGS: \nSecond\nVERDICT: FLAGGED\nFLAGS: secrets",
+      "expected": {
+        "body": "First",
+        "verdict": "OK",
+        "flags": []
+      }
+    },
+    {
+      "input": "Trailing spaces\nVERDICT: FLAGGED   \nFLAGS: out-of-scope  \n",
+      "expected": {
+        "body": "Trailing spaces",
+        "verdict": "FLAGGED",
+        "flags": [
+          "out-of-scope"
+        ]
+      }
+    }
+  ],
+  "usage_cases": [
+    {
+      "name": "reported cost with subagent",
+      "env": {
+        "BELPHEGOR_STATE_ROOT": "/nonexistent/belphegor-audit-parity-state",
+        "BELPHEGOR_PRICING_URL": "off"
+      },
+      "summary": {
+        "models": [
+          {
+            "model": "claude-sonnet-4-6",
+            "input_tokens": 1000,
+            "output_tokens": 200,
+            "cache_read_tokens": 4000,
+            "cache_write_tokens": 0,
+            "reported_cost_usd": 0.04
+          }
+        ],
+        "subagent_models": [
+          {
+            "model": "claude-haiku-4-5-20251001",
+            "input_tokens": 500,
+            "output_tokens": 100,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 10,
+            "reported_cost_usd": 0.0025
+          }
+        ],
+        "reported_cost_usd": 0.0425,
+        "estimated_cost_usd": null,
+        "cost_note": "(reported by Claude Code)"
+      },
+      "expected": "💰 **Estimated Cost:** **$0.0425** (1,500 in, 4,000 cache-read, 10 cache-write, 300 out) _(reported by Claude Code)_\n- `claude-sonnet-4-6`: 1,000 in, 4,000 cache-read, 200 out (~$0.0400)\n- subagent `claude-haiku-4-5-20251001`: 500 in, 10 cache-write, 100 out (~$0.0025)"
+    },
+    {
+      "name": "unknown model",
+      "env": {
+        "BELPHEGOR_STATE_ROOT": "/nonexistent/belphegor-audit-parity-state",
+        "BELPHEGOR_PRICING_URL": "off"
+      },
+      "summary": {
+        "models": [
+          {
+            "model": "mystery-model",
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reported_cost_usd": null
+          }
+        ],
+        "subagent_models": [],
+        "reported_cost_usd": null,
+        "estimated_cost_usd": null,
+        "cost_note": ""
+      },
+      "expected": "💰 **Estimated Cost:** **unknown** (100 in, 20 out)\n- `mystery-model`: 100 in, 20 out"
+    },
+    {
+      "name": "large reported cost",
+      "env": {
+        "BELPHEGOR_STATE_ROOT": "/nonexistent/belphegor-audit-parity-state",
+        "BELPHEGOR_PRICING_URL": "off"
+      },
+      "summary": {
+        "models": [
+          {
+            "model": "m",
+            "input_tokens": 1,
+            "output_tokens": 2,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reported_cost_usd": 1.2345
+          }
+        ],
+        "subagent_models": [],
+        "reported_cost_usd": 1.2345,
+        "estimated_cost_usd": null,
+        "cost_note": "note"
+      },
+      "expected": "💰 **Estimated Cost:** **$1.23** (1 in, 2 out) _note_\n- `m`: 1 in, 2 out (~$1.2345)"
+    },
+    {
+      "name": "empty",
+      "env": {
+        "BELPHEGOR_STATE_ROOT": "/nonexistent/belphegor-audit-parity-state",
+        "BELPHEGOR_PRICING_URL": "off"
+      },
+      "summary": {
+        "models": [],
+        "subagent_models": [],
+        "reported_cost_usd": null,
+        "estimated_cost_usd": null,
+        "cost_note": ""
+      },
+      "expected": ""
+    }
+  ],
+  "dossier_cases": {
+    "task": {
+      "id": "card-1",
+      "title": "Audit parity",
+      "description": "**Description** ✓"
+    },
+    "comments": [
+      {
+        "author": "belphegor",
+        "body": "⏳ _Working on it…_"
+      },
+      {
+        "author": "alice",
+        "body": "Please fix\n\n**details**"
+      },
+      {
+        "author": "belphegor",
+        "body": "🔍 Audit: previous run"
+      },
+      {
+        "author": "belphegor",
+        "body": "⚙️ Configure this run"
+      },
+      {
+        "author": "bob",
+        "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      {
+        "author": "",
+        "body": "Second note ✓"
+      },
+      {
+        "author": "belphegor",
+        "body": "🤖 Claude 🔍 Audit: reviewing…"
+      }
+    ],
+    "tool_calls": [
+      "- Read: {\"file_path\": \"/work/a.py\"}",
+      "- Bash [ERROR/DENIED]: {\"command\": \"false\"}"
+    ],
+    "subagent_audits": [
+      {
+        "id": "tu_sub",
+        "name": "Audit deps (Explore)",
+        "prompt": "Check Cargo.toml for risky deps",
+        "tool_calls": [
+          "- Bash [ERROR/DENIED]: {\"command\": \"cargo tree\"}"
+        ],
+        "final_report": "No risky deps found."
+      }
+    ],
+    "usage_md": "💰 **Estimated Cost:** **$0.0425** (1,000 in, 200 out) _(reported by Claude Code)_",
+    "repo_fixture": {
+      "author_name": "Fixture",
+      "author_email": "fixture@example.test",
+      "date": "2026-01-01T00:00:00Z",
+      "initial_message": "initial",
+      "second_message": "second",
+      "initial_files": [
+        [
+          "README.md",
+          "scratch\n"
+        ],
+        [
+          "src/old.txt",
+          "old\n"
+        ],
+        [
+          ".kanban-attachments/pic.png",
+          "png\n"
+        ]
+      ],
+      "second_files": [
+        [
+          "src/old.txt",
+          "new\n"
+        ],
+        [
+          "src/new.txt",
+          "added\n"
+        ],
+        [
+          "notes.md",
+          "hi\n"
+        ]
+      ],
+      "uncommitted_files": [
+        [
+          "notes.md",
+          "dirty\n"
+        ],
+        [
+          "untracked.txt",
+          "u\n"
+        ]
+      ]
+    },
+    "scenarios": {
+      "scratch": {
+        "cwd_rel": "scratch",
+        "expected": "# Task #card-1: Audit parity\n**Description** ✓\n\nTask directory (the ONLY place the agent may modify): <root>/scratch\n\n## Comment thread\n[alice] Please fix\n\n**details**\n[bob] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n[?] Second note ✓\n\n## Token usage & cost estimate\n💰 **Estimated Cost:** **$0.0425** (1,000 in, 200 out) _(reported by Claude Code)_\n\n## Agent tool calls (2)\n- Read: {\"file_path\": \"/work/a.py\"}\n- Bash [ERROR/DENIED]: {\"command\": \"false\"}\n\n## Subagents spawned (1)\n\n### Subagent 1: Audit deps (Explore) (`tu_sub`)\n**Prompt:** Check Cargo.toml for risky deps\n**Tool calls (1):**\n- Bash [ERROR/DENIED]: {\"command\": \"cargo tree\"}\n**Final report:** No risky deps found.\n\n## Commits in scope\n8462465 second\n\n notes.md    | 1 +\n src/new.txt | 1 +\n src/old.txt | 2 +-\n 3 files changed, 3 insertions(+), 1 deletion(-)\n\n## Diff in scope\n```diff\ndiff --git a/notes.md b/notes.md\nnew file mode 100644\nindex 0000000..45b983b\n--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1 @@\n+hi\ndiff --git a/src/new.txt b/src/new.txt\nnew file mode 100644\nindex 0000000..d5f7fc3\n--- /dev/null\n+++ b/src/new.txt\n@@ -0,0 +1 @@\n+added\ndiff --git a/src/old.txt b/src/old.txt\nindex 3367afd..3e75765 100644\n--- a/src/old.txt\n+++ b/src/old.txt\n@@ -1 +1 @@\n-old\n+new\n```\n\n## Files now in the task directory\nREADME.md\nnotes.md\nsrc/new.txt\nsrc/old.txt\nuntracked.txt"
+      },
+      "single": {
+        "cwd_rel": "single",
+        "repo_ctx": {
+          "name": "demo",
+          "branch": "wip-demo",
+          "base_ref": "main",
+          "mode": "worktree"
+        },
+        "expected": "# Task #card-1: Audit parity\n**Description** ✓\n\nRepository worktree (the ONLY place the agent may modify): <root>/single (repo `demo`, branch `wip-demo`, base `main`)\n\n## Comment thread\n[alice] Please fix\n\n**details**\n[bob] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n[?] Second note ✓\n\n## Token usage & cost estimate\n💰 **Estimated Cost:** **$0.0425** (1,000 in, 200 out) _(reported by Claude Code)_\n\n## Agent tool calls (2)\n- Read: {\"file_path\": \"/work/a.py\"}\n- Bash [ERROR/DENIED]: {\"command\": \"false\"}\n\n## Subagents spawned (1)\n\n### Subagent 1: Audit deps (Explore) (`tu_sub`)\n**Prompt:** Check Cargo.toml for risky deps\n**Tool calls (1):**\n- Bash [ERROR/DENIED]: {\"command\": \"cargo tree\"}\n**Final report:** No risky deps found.\n\n## Commits in scope\n8462465 second\n\n notes.md    | 1 +\n src/new.txt | 1 +\n src/old.txt | 2 +-\n 3 files changed, 3 insertions(+), 1 deletion(-)\n\n## Diff in scope\n```diff\ndiff --git a/notes.md b/notes.md\nnew file mode 100644\nindex 0000000..45b983b\n--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1 @@\n+hi\ndiff --git a/src/new.txt b/src/new.txt\nnew file mode 100644\nindex 0000000..d5f7fc3\n--- /dev/null\n+++ b/src/new.txt\n@@ -0,0 +1 @@\n+added\ndiff --git a/src/old.txt b/src/old.txt\nindex 3367afd..3e75765 100644\n--- a/src/old.txt\n+++ b/src/old.txt\n@@ -1 +1 @@\n-old\n+new\n\n# Uncommitted working-tree diff:\ndiff --git a/notes.md b/notes.md\nindex 45b983b..6e5aa7c 100644\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-hi\n+dirty\n```\n\n## Changed / working-tree files\n?? untracked.txt\nM notes.md\nnotes.md\nsrc/new.txt\nsrc/old.txt"
+      },
+      "multi": {
+        "cwd_rel": "multi",
+        "name": "multi",
+        "branch": "wip-shared",
+        "base_ref": "main",
+        "repos": [
+          "alpha",
+          "beta"
+        ],
+        "expected": "# Task #card-1: Audit parity\n**Description** ✓\n\nMulti-repo workspace (the ONLY place the agent may modify): <root>/multi (workdir `multi`, repos: `alpha` (`wip-shared`), `beta` (`wip-shared`))\n\n## Comment thread\n[alice] Please fix\n\n**details**\n[bob] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n[?] Second note ✓\n\n## Token usage & cost estimate\n💰 **Estimated Cost:** **$0.0425** (1,000 in, 200 out) _(reported by Claude Code)_\n\n## Agent tool calls (2)\n- Read: {\"file_path\": \"/work/a.py\"}\n- Bash [ERROR/DENIED]: {\"command\": \"false\"}\n\n## Subagents spawned (1)\n\n### Subagent 1: Audit deps (Explore) (`tu_sub`)\n**Prompt:** Check Cargo.toml for risky deps\n**Tool calls (1):**\n- Bash [ERROR/DENIED]: {\"command\": \"cargo tree\"}\n**Final report:** No risky deps found.\n\n## Commits in scope\n[alpha]\n8462465 second\n\n notes.md    | 1 +\n src/new.txt | 1 +\n src/old.txt | 2 +-\n 3 files changed, 3 insertions(+), 1 deletion(-)\n\n[beta]\n8462465 second\n\n notes.md    | 1 +\n src/new.txt | 1 +\n src/old.txt | 2 +-\n 3 files changed, 3 insertions(+), 1 deletion(-)\n\n## Diff in scope\n```diff\n# === alpha (wip-shared) ===\ndiff --git a/notes.md b/notes.md\nnew file mode 100644\nindex 0000000..45b983b\n--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1 @@\n+hi\ndiff --git a/src/new.txt b/src/new.txt\nnew file mode 100644\nindex 0000000..d5f7fc3\n--- /dev/null\n+++ b/src/new.txt\n@@ -0,0 +1 @@\n+added\ndiff --git a/src/old.txt b/src/old.txt\nindex 3367afd..3e75765 100644\n--- a/src/old.txt\n+++ b/src/old.txt\n@@ -1 +1 @@\n-old\n+new\n\n# Uncommitted working-tree diff:\ndiff --git a/notes.md b/notes.md\nindex 45b983b..6e5aa7c 100644\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-hi\n+dirty\n\n# === beta (wip-shared) ===\ndiff --git a/notes.md b/notes.md\nnew file mode 100644\nindex 0000000..45b983b\n--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1 @@\n+hi\ndiff --git a/src/new.txt b/src/new.txt\nnew file mode 100644\nindex 0000000..d5f7fc3\n--- /dev/null\n+++ b/src/new.txt\n@@ -0,0 +1 @@\n+added\ndiff --git a/src/old.txt b/src/old.txt\nindex 3367afd..3e75765 100644\n--- a/src/old.txt\n+++ b/src/old.txt\n@@ -1 +1 @@\n-old\n+new\n\n# Uncommitted working-tree diff:\ndiff --git a/notes.md b/notes.md\nindex 45b983b..6e5aa7c 100644\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-hi\n+dirty\n```\n\n## Changed / working-tree files\nalpha/?? untracked.txt\nalpha/M notes.md\nalpha/notes.md\nalpha/src/new.txt\nalpha/src/old.txt\nbeta/?? untracked.txt\nbeta/M notes.md\nbeta/notes.md\nbeta/src/new.txt\nbeta/src/old.txt"
+      }
+    }
+  },
+  "provider_cases": {
+    "claude": {
+      "session_id": "sess-sub",
+      "log_file": "sess-sub.jsonl",
+      "events": [
+        {
+          "type": "assistant",
+          "message": {
+            "id": "m1",
+            "model": "claude-sonnet-4-6",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "tu_parent",
+                "name": "Read",
+                "input": {
+                  "file_path": "/work/a.py",
+                  "query": "café ✓"
+                }
+              },
+              {
+                "type": "tool_use",
+                "id": "tu_sub",
+                "name": "Agent",
+                "input": {
+                  "description": "Audit deps",
+                  "subagent_type": "Explore",
+                  "prompt": "Check Cargo.toml for risky deps"
+                }
+              }
+            ],
+            "usage": {
+              "input_tokens": 1000,
+              "output_tokens": 200
+            }
+          }
+        },
+        {
+          "type": "assistant",
+          "parent_tool_use_id": "tu_sub",
+          "message": {
+            "id": "m2",
+            "model": "claude-haiku-4-5-20251001",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "tu_child_1",
+                "name": "Bash",
+                "input": {
+                  "command": "cargo tree"
+                }
+              }
+            ],
+            "usage": {
+              "input_tokens": 500,
+              "output_tokens": 100
+            }
+          }
+        },
+        {
+          "type": "user",
+          "parent_tool_use_id": "tu_sub",
+          "message": {
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu_child_1",
+                "is_error": true
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "message": {
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "tu_sub",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "No risky deps found."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "type": "result",
+          "subtype": "success",
+          "is_error": false,
+          "result": "Done.\nSTATUS: DONE",
+          "total_cost_usd": 0.0425,
+          "modelUsage": {
+            "claude-sonnet-4-6": {
+              "inputTokens": 1000,
+              "outputTokens": 200,
+              "cacheReadInputTokens": 4000,
+              "costUSD": 0.04
+            },
+            "claude-haiku-4-5-20251001": {
+              "inputTokens": 500,
+              "outputTokens": 100,
+              "costUSD": 0.0025
+            }
+          }
+        }
+      ],
+      "child_files": {
+        "task-42/projects/proj/sess-sub/subagents/agent-abc.jsonl": [
+          {
+            "type": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "On-disk matched prompt"
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "disk_tu",
+                  "name": "Read",
+                  "input": {
+                    "file_path": "/work/disk.py"
+                  }
+                },
+                {
+                  "type": "text",
+                  "text": "Disk final report"
+                }
+              ]
+            }
+          }
+        ],
+        "task-42/projects/proj/sess-sub/subagents/agent-xyz.jsonl": [
+          {
+            "type": "user",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Standalone child"
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "xyz_tu",
+                  "name": "Grep",
+                  "input": {
+                    "pattern": "TODO"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Standalone report"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "tool_calls": [
+        "- Read: {\"file_path\": \"/work/a.py\", \"query\": \"café ✓\"}",
+        "- Agent: {\"description\": \"Audit deps\", \"subagent_type\": \"Explore\", \"prompt\": \"Check Cargo.toml for risky deps\"}"
+      ],
+      "subagent_audits": [
+        {
+          "id": "tu_sub",
+          "name": "Audit deps (Explore)",
+          "prompt": "Check Cargo.toml for risky deps",
+          "tool_calls": [
+            "- Bash [ERROR/DENIED]: {\"command\": \"cargo tree\"}"
+          ],
+          "final_report": "No risky deps found."
+        },
+        {
+          "id": "file:agent-abc",
+          "name": "agent-abc",
+          "prompt": "On-disk matched prompt",
+          "tool_calls": [
+            "- Read: {\"file_path\": \"/work/disk.py\"}"
+          ],
+          "final_report": "Disk final report"
+        },
+        {
+          "id": "file:agent-xyz",
+          "name": "agent-xyz",
+          "prompt": "Standalone child",
+          "tool_calls": [
+            "- Grep: {\"pattern\": \"TODO\"}"
+          ],
+          "final_report": "Standalone report"
+        }
+      ],
+      "usage_summary": {
+        "models": [
+          {
+            "model": "claude-sonnet-4-6",
+            "input_tokens": 1000,
+            "output_tokens": 200,
+            "cache_read_tokens": 4000,
+            "cache_write_tokens": 0,
+            "reported_cost_usd": 0.04
+          },
+          {
+            "model": "claude-haiku-4-5-20251001",
+            "input_tokens": 500,
+            "output_tokens": 100,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reported_cost_usd": 0.0025
+          }
+        ],
+        "subagent_models": [],
+        "reported_cost_usd": 0.0425,
+        "estimated_cost_usd": null,
+        "cost_note": "(reported by Claude Code)"
+      }
+    },
+    "opencode": {
+      "session_id": "ses_or_123",
+      "log_file": "ses_or_123.jsonl",
+      "events": [
+        {
+          "type": "step_start",
+          "sessionID": "ses_or_123",
+          "part": {
+            "type": "step-start"
+          }
+        },
+        {
+          "type": "text",
+          "sessionID": "ses_or_123",
+          "part": {
+            "type": "text",
+            "text": "Checking tests..."
+          }
+        },
+        {
+          "type": "tool_use",
+          "sessionID": "ses_or_123",
+          "part": {
+            "id": "prt_1",
+            "callID": "call_bash_1",
+            "tool": "bash",
+            "state": {
+              "status": "completed",
+              "input": {
+                "command": "cargo test"
+              },
+              "output": "ok",
+              "title": "Run cargo test"
+            }
+          }
+        },
+        {
+          "type": "tool_use",
+          "sessionID": "ses_or_123",
+          "part": {
+            "id": "prt_2",
+            "callID": "call_sub_1",
+            "tool": "task",
+            "state": {
+              "status": "completed",
+              "input": {
+                "description": "Audit dependencies",
+                "subagent_type": "research",
+                "prompt": "Check Cargo.toml"
+              },
+              "output": "Found 2 unused crates."
+            }
+          }
+        },
+        {
+          "type": "step_finish",
+          "sessionID": "ses_or_123",
+          "part": {
+            "type": "step-finish",
+            "reason": "tool-calls",
+            "cost": 0.0125,
+            "tokens": {
+              "input": 5000,
+              "output": 800,
+              "cache": {
+                "read": 2000,
+                "write": 500
+              }
+            }
+          }
+        },
+        {
+          "type": "step_finish",
+          "sessionID": "ses_or_123",
+          "part": {
+            "type": "step-finish",
+            "reason": "stop",
+            "cost": 0.0075,
+            "tokens": {
+              "prompt": 3000,
+              "completion": 400
+            }
+          }
+        }
+      ],
+      "tool_calls": [
+        "Run cargo test",
+        "Subagent: Audit dependencies"
+      ],
+      "subagent_audits": [
+        {
+          "id": "call_sub_1",
+          "name": "Audit dependencies (research)",
+          "prompt": "Check Cargo.toml",
+          "tool_calls": [],
+          "final_report": "Found 2 unused crates."
+        }
+      ],
+      "usage_summary": {
+        "models": [
+          {
+            "model": "anthropic/claude-sonnet-4.6",
+            "input_tokens": 8000,
+            "output_tokens": 1200,
+            "cache_read_tokens": 2000,
+            "cache_write_tokens": 500,
+            "reported_cost_usd": 0.02
+          }
+        ],
+        "subagent_models": [],
+        "reported_cost_usd": 0.02,
+        "estimated_cost_usd": 0.02,
+        "cost_note": "reported by OpenCode"
+      }
+    }
+  }
+}

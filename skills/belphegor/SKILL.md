@@ -173,7 +173,7 @@ Cards never move to **Done** automatically — close one with the drawer's green
 - **Live Checklists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands, and `Agent`/`Task`/`TodoWrite` calls automatically stream live into a native `Subagents & Tasks` checklist on the card and check off when finished; on `opencode`/`claude`, subagent items appear as `[subagent] <role> · <description>` (role = agent type, e.g. `general` / `explore` / `reviewer`).
 - **Two-Way Card Attachments:** Card attachments are copied into `<task-dir>/.kanban-attachments/` (git-excluded) before each run so agents can inspect images/PDFs/files; agents can emit `ATTACH: <path>` to upload generated images/files directly onto the card.
 - **Host audit logs:** `~/.local/share/belphegor/logs/<conversation-id>.jsonl`
-- **Service commands** (the Rust daemon `belphegord` always runs on this machine; `install.sh` installs it to `~/.local/bin/belphegord`; Python and `uv` are not required):
+- **Service commands** (the Rust daemon `belphegord` always runs on this machine; `install.sh` installs it to `~/.local/bin/belphegord`):
   ```bash
   lsof -iTCP:8787 -sTCP:LISTEN
   curl -sf http://127.0.0.1:8787/health
