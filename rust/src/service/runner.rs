@@ -2422,7 +2422,7 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
         approvals_format::gh_fence_env(&params.granted, &tmp_path, &rt.config.config_file);
     let mut extra_env = fence_env;
     extra_env.extend(creds_env);
-    apply_cargo_target_env(&rt.config, &prepared, &mut extra_env);
+    apply_cargo_target_env(&prepared, &mut extra_env);
     state.cred_errors = cred_errors;
     state.run_env = extra_env.clone();
     let workspace = crate::preview_support::WorkspacePreview {
@@ -2841,15 +2841,11 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
 /// Call the configured provider (`claude` / `opencode`) with the run hooks.
 #[allow(clippy::too_many_arguments)]
 /// `runner.py:858-859`: share `<repo_path>/target` across worktrees for Rust
-/// workspaces when `BELPHEGOR_SHARE_CARGO_TARGET` is enabled (`setdefault`).
+/// workspaces (`setdefault`).
 fn apply_cargo_target_env(
-    config: &Config,
     prepared: &workspace_ops::PreparedWorkspace,
     extra_env: &mut HashMap<String, String>,
 ) {
-    if !config.share_cargo_target {
-        return;
-    }
     let Some(repo_path) = prepared.repo_path.as_ref() else {
         return;
     };
@@ -3122,7 +3118,6 @@ mod tests {
         let repos = dir.path().join("repos");
         std::fs::create_dir_all(&tasks).unwrap();
         std::fs::create_dir_all(&repos).unwrap();
-        let config = Config::resolve(&HashMap::new(), &dir.path().join("absent.toml"));
         let cwd = tasks.join("task-1");
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::write(cwd.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
@@ -3137,28 +3132,19 @@ mod tests {
         };
 
         let mut env = HashMap::new();
-        apply_cargo_target_env(&config, &prepared, &mut env);
+        apply_cargo_target_env(&prepared, &mut env);
         assert_eq!(
             env.get("CARGO_TARGET_DIR").map(String::as_str),
             Some(source.join("target").to_string_lossy().as_ref())
         );
 
         let mut existing = HashMap::from([("CARGO_TARGET_DIR".to_string(), "/custom".to_string())]);
-        apply_cargo_target_env(&config, &prepared, &mut existing);
+        apply_cargo_target_env(&prepared, &mut existing);
         assert_eq!(existing["CARGO_TARGET_DIR"], "/custom");
-
-        let disabled = Config::resolve(
-            &HashMap::from([("BELPHEGOR_SHARE_CARGO_TARGET".to_string(), "0".to_string())]),
-            &dir.path().join("absent.toml"),
-        );
-        assert!(!disabled.share_cargo_target);
-        let mut no_env = HashMap::new();
-        apply_cargo_target_env(&disabled, &prepared, &mut no_env);
-        assert!(no_env.is_empty());
 
         std::fs::remove_file(cwd.join("Cargo.toml")).unwrap();
         let mut no_cargo = HashMap::new();
-        apply_cargo_target_env(&config, &prepared, &mut no_cargo);
+        apply_cargo_target_env(&prepared, &mut no_cargo);
         assert!(no_cargo.is_empty());
     }
 }
