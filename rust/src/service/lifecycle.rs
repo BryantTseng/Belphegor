@@ -438,7 +438,7 @@ pub fn list_triggered_tasks(board: &Board, trigger_label: &str) -> Result<Vec<Ta
     Ok(tasks)
 }
 
-fn delete_comment(board: &Board, card_id: &str, comment_id: &str) -> Result<(), String> {
+pub(crate) fn delete_comment(board: &Board, card_id: &str, comment_id: &str) -> Result<(), String> {
     let conn = db::open_rw(&board.db_path).map_err(|err| err.to_string())?;
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(|err| err.to_string())?;
@@ -556,53 +556,62 @@ pub fn recover_interrupted(rt: &Runtime, close_orphans: bool) {
             }
         };
         let bucket = rt.board.current_bucket(&task).ok().flatten();
+        let is_blocked = blocked(rt, &task.id);
         if !queued_markers.is_empty()
             && !queue.is_empty()
             && bucket.as_deref() == Some(queue.as_str())
         {
-            let target = if queued_audit { NEEDS_ACTION } else { "to-do" };
-            let kind = if queued_audit { "audit" } else { "run/plan" };
-            let routed = match rt.board.move_to(&task, target) {
-                Ok(moved) => moved,
-                Err(err) => {
-                    tracing::warn!(
-                        task = task.id,
-                        %err,
-                        %target,
-                        "returning queued card failed"
-                    );
-                    false
-                }
-            };
-            if routed {
+            if is_blocked {
                 tracing::info!(
                     task = task.id,
-                    kind,
-                    target,
-                    "queued card returned after restart"
+                    "blocked queued card stays in Queue after restart"
                 );
                 delete_queued(&queued_markers);
             } else {
-                tracing::warn!(
-                    task = task.id,
-                    kind,
-                    target,
-                    "could not route queued card; retaining marker"
-                );
-                notifications::notify(
-                    &rt.env,
-                    &task,
-                    "⚠️ Queued card could not be routed",
-                    &format!(
-                        "This card was queued when the bridge restarted and could not be moved to \
+                let target = if queued_audit { NEEDS_ACTION } else { "to-do" };
+                let kind = if queued_audit { "audit" } else { "run/plan" };
+                let routed = match rt.board.move_to(&task, target) {
+                    Ok(moved) => moved,
+                    Err(err) => {
+                        tracing::warn!(
+                            task = task.id,
+                            %err,
+                            %target,
+                            "returning queued card failed"
+                        );
+                        false
+                    }
+                };
+                if routed {
+                    tracing::info!(
+                        task = task.id,
+                        kind,
+                        target,
+                        "queued card returned after restart"
+                    );
+                    delete_queued(&queued_markers);
+                } else {
+                    tracing::warn!(
+                        task = task.id,
+                        kind,
+                        target,
+                        "could not route queued card; retaining marker"
+                    );
+                    notifications::notify(
+                        &rt.env,
+                        &task,
+                        "⚠️ Queued card could not be routed",
+                        &format!(
+                            "This card was queued when the bridge restarted and could not be moved to \
                          {target}; it will be retried on the next restart."
-                    ),
-                );
+                        ),
+                    );
+                }
             }
         } else if !queued_markers.is_empty() {
             delete_queued(&queued_markers);
         } else if !queue.is_empty() && bucket.as_deref() == Some(queue.as_str()) {
-            if blocked(rt, &task.id) {
+            if is_blocked {
                 tracing::info!(
                     task = task.id,
                     "blocked unmarked queued card stays in Queue after restart"
@@ -651,21 +660,20 @@ pub fn recover_interrupted(rt: &Runtime, close_orphans: bool) {
             {
                 tracing::warn!(task = task.id, %err, "restoring audit-request label failed");
             }
-            if !rt.jobs.is_busy(&task.id) {
+            if !is_blocked && !rt.jobs.is_busy(&task.id) {
                 rt.jobs.enqueue(&task.id);
             }
         }
     }
 }
 
-fn blocked(rt: &Runtime, task_id: &str) -> bool {
+pub(crate) fn blocked(rt: &Runtime, task_id: &str) -> bool {
     rt.board.unfinished_blockers(task_id)
 }
 
 /// Park a blocked triggered card in the configured Queue bucket.
 pub fn park_blocked_in_queue(rt: &Runtime, task: &Task) -> bool {
     if task.done
-        || rt.jobs.is_busy(&task.id)
         || rt
             .active_jobs
             .lock()
@@ -738,15 +746,10 @@ pub fn needs_work(rt: &Runtime, task: &Task) -> bool {
     {
         return false;
     }
-    let labels = comment_titles(task);
     if blocked(rt, &task.id) {
-        let comments = rt.board.get_comments(&task.id).unwrap_or_default();
-        let rows = comment_rows(&comments);
-        if task_model::pending_user_comments(&rows).is_empty() && !task_model::wants_audit(&labels)
-        {
-            return false;
-        }
+        return false;
     }
+    let labels = comment_titles(task);
     let session_id = task_model::session_of(&labels, &rt.config.agent);
     if session_id.is_none() {
         if task.done {
