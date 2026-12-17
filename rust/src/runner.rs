@@ -493,6 +493,20 @@ fn matches_word_prefix(lower: &str, phrase: &str) -> bool {
     }
 }
 
+fn can_approve_plan<F>(
+    new_session: bool,
+    plan_only: bool,
+    intent_pending: &[String],
+    has_prior_session_fallback: F,
+) -> bool
+where
+    F: FnOnce() -> bool,
+{
+    plan_only
+        && plan_approval_pending(intent_pending)
+        && (!new_session || has_prior_session_fallback())
+}
+
 fn plan_approval_pending(pending: &[String]) -> bool {
     let notes: Vec<String> = pending
         .iter()
@@ -842,7 +856,10 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
     let mut plan_approved = false;
     let mut intent_pending = pending.clone();
     intent_pending.extend(steer_texts.iter().cloned());
-    if !new_session && plan_only && plan_approval_pending(&intent_pending) {
+    if can_approve_plan(new_session, plan_only, &intent_pending, || {
+        crate::session_rotation::load_handoff(&rt.config.state_root, task_id).is_some()
+            || !rt.journal.list_runs(task_id).is_empty()
+    }) {
         plan_only = false;
         plan_approved = true;
         pending.push(
@@ -2930,6 +2947,19 @@ fn call_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_approval_allows_rotated_or_prior_session() {
+        let approve = vec!["do it".to_string()];
+        // Brand-new card with no prior session cannot skip planning.
+        assert!(!can_approve_plan(true, true, &approve, || false));
+        // Normal existing session unlocks planning.
+        assert!(can_approve_plan(false, true, &approve, || false));
+        // Rotated/reset session (new_session = true, but handoff/prior runs exist) unlocks planning.
+        assert!(can_approve_plan(true, true, &approve, || true));
+        // Already approved (plan_only = false) does not re-trigger.
+        assert!(!can_approve_plan(false, false, &approve, || true));
+    }
 
     #[test]
     fn plan_approval_matches_python_phrases() {
