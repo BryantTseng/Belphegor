@@ -58,7 +58,7 @@ pub fn now_iso() -> String {
     iso_from_epoch_millis(unix_now_ms())
 }
 
-/// `opencode_live._iso_from_created`: milliseconds since epoch (seconds tolerated).
+/// Milliseconds since epoch (seconds tolerated).
 pub fn iso_from_created(created: Option<&Value>) -> Option<String> {
     let value = created?;
     let raw = match value {
