@@ -1951,17 +1951,20 @@ body[data-page="kanban"] #version-pill {
   align-items: flex-end;
 }
 .kb-drawer {
+  --kb-drawer-radius: 16px;
   width: min(78vw, 1400px);
   height: 100%;
   background: var(--bg);
   border: 1px solid var(--border);
   border-bottom: none;
-  border-radius: 16px 16px 0 0;
+  border-radius: var(--kb-drawer-radius) var(--kb-drawer-radius) 0 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
   box-shadow: 0 -18px 50px color-mix(in srgb, var(--md-shadow) 50%, transparent);
 }
+/* Override bare `header` rules from console.css (4-side border, radius, and
+ * surface background) so the header band sits flush inside `.kb-drawer`'s top curve. */
 .kb-drawer-head {
   display: flex;
   flex: 0 0 auto;
@@ -1971,7 +1974,10 @@ body[data-page="kanban"] #version-pill {
   align-items: flex-start;
   justify-content: space-between;
   padding: 16px 20px 12px;
+  background: transparent;
+  border: 0;
   border-bottom: 1px solid var(--border);
+  border-radius: calc(var(--kb-drawer-radius, 16px) - 1px) calc(var(--kb-drawer-radius, 16px) - 1px) 0 0;
 }
 /* Live drawer header mirrors the live card's green pillar: the same rotating
  * conic rim and pulse (shared registered properties), plus a static green
@@ -1990,6 +1996,7 @@ body[data-page="kanban"] #version-pill {
   content: "";
   position: absolute;
   inset: 0;
+  border-radius: inherit;
   pointer-events: none;
   padding: 2px;
   background: conic-gradient(
@@ -4960,8 +4967,8 @@ button.kb-run-legend-item:focus-visible {
 @media (max-width: 1000px) {
   .kb-drawer,
   .kb-drawer-wide {
+    --kb-drawer-radius: 12px;
     width: 100vw;
-    border-radius: 12px 12px 0 0;
   }
 }
 
