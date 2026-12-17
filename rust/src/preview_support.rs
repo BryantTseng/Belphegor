@@ -11,7 +11,7 @@ use std::time::Duration;
 use rusqlite::OptionalExtension;
 
 use crate::config::Config;
-use crate::db;
+use crate::repository::db;
 
 const WORKTREE_MODE: &str = "worktree";
 const SCRATCH_MODE: &str = "scratch";

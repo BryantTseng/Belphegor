@@ -1445,7 +1445,7 @@ port="$5"
 if /bin/cat '{quoted_secret}' >/dev/null 2>&1; then echo leaked > sandbox-probe; else echo denied > sandbox-probe; fi
 export {FAKE_SERVER_ENV}=1
 export {FAKE_SERVER_PORT_ENV}="$port"
-exec {quoted_exe} providers::opencode_live::tests::opencode_live_fake_server_helper --exact --nocapture
+exec {quoted_exe} providers::agent::opencode_live::tests::opencode_live_fake_server_helper --exact --nocapture
 "#
         );
         fs::write(&script, body).unwrap();

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::report_store::{constant_time_eq, hmac_sha256_hex_bytes};
+use crate::repository::report_store::{constant_time_eq, hmac_sha256_hex_bytes};
 
 pub const VERIFICATION_PREFIX: &str = "VERIFICATION:";
 pub const MAX_CHECKS: usize = 12;

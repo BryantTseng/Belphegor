@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::config::Config;
-use crate::db::py_strip;
+use crate::repository::db::py_strip;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const CREDENTIAL_TIMEOUT: Duration = Duration::from_secs(60);

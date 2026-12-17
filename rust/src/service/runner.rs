@@ -15,11 +15,9 @@ use crate::agent_output::{
 };
 use crate::approvals_format::{self, AutoPrAccessGate};
 use crate::audit;
-use crate::board_ops::{self, Board, Comment, Task};
 use crate::config::Config;
 use crate::git_gates;
 use crate::intake;
-use crate::journal::{RunStart, clean_run_label};
 use crate::lifecycle;
 use crate::notifications;
 use crate::pr_links::{self, PrRepoCtx, PrRepoEntry};
@@ -27,6 +25,8 @@ use crate::preview_support::{CommentRow, TaskRow};
 use crate::prompt_build;
 use crate::providers::{agy, claude, opencode};
 use crate::questions;
+use crate::repository::board_ops::{self, Board, Comment, Task};
+use crate::repository::journal::{RunStart, clean_run_label};
 use crate::routing::{self, StatusQuality as RoutingQuality};
 use crate::runtime::{Runtime, SteerItem};
 use crate::task_model;
@@ -231,7 +231,7 @@ impl Runner {
         self.rt.active_kinds()
     }
 
-    pub fn journal(&self) -> &crate::journal::Journal {
+    pub fn journal(&self) -> &crate::repository::journal::Journal {
         &self.rt.journal
     }
 
@@ -357,7 +357,7 @@ impl Runner {
     /// `kanban.reset_session`: clear the stored session so the next turn starts
     /// fresh; refusals while a turn/audit is live or claimed mirror `CardBusy`.
     pub fn reset_session(&self, card_id: &str) -> Result<String, ResetSessionError> {
-        let cid = crate::db::py_strip(card_id);
+        let cid = crate::repository::db::py_strip(card_id);
         if !valid_card_id(cid) {
             return Err(ResetSessionError::InvalidCardId);
         }
@@ -881,7 +881,10 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
         Some(steer_texts.clone())
     };
     let approved_plan = if new_session && (plan_approved || !plan_only) {
-        crate::report_store::load_latest_plan_report(&rt.config.state_root.join("reports"), task_id)
+        crate::repository::report_store::load_latest_plan_report(
+            &rt.config.state_root.join("reports"),
+            task_id,
+        )
     } else {
         None
     };
@@ -2094,12 +2097,13 @@ fn save_report_for(
     if phase == "plan" {
         let reports_dir = rt.config.state_root.join("reports");
         let proposed = state.proposed_title.clone().or_else(|| {
-            crate::report_store::load_report(&reports_dir, &params.task_id, "").and_then(|report| {
-                report
-                    .get("proposed_title")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string)
-            })
+            crate::repository::report_store::load_report(&reports_dir, &params.task_id, "")
+                .and_then(|report| {
+                    report
+                        .get("proposed_title")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string)
+                })
         });
         if let Some(proposed) = proposed.filter(|value| !value.trim().is_empty()) {
             payload.insert("proposed_title".into(), serde_json::json!(proposed));
@@ -2134,7 +2138,7 @@ fn save_report_for(
     }
     let payload = serde_json::Value::Object(payload);
     let reports_dir = rt.config.state_root.join("reports");
-    let saved = crate::report_store::save_report(&reports_dir, &payload).is_ok();
+    let saved = crate::repository::report_store::save_report(&reports_dir, &payload).is_ok();
     if !saved {
         return String::new();
     }
@@ -2149,7 +2153,12 @@ fn save_report_for(
         .cloned()
         .unwrap_or(base_url);
     let secret = rt.env.get("WEBHOOK_SECRET").cloned().unwrap_or_default();
-    crate::report_store::report_link(&base, &secret, &params.task_id, &params.placeholder_id)
+    crate::repository::report_store::report_link(
+        &base,
+        &secret,
+        &params.task_id,
+        &params.placeholder_id,
+    )
 }
 
 fn finish_journal(rt: &Runtime, params: &TurnParams, state: &mut TurnState) {
@@ -2244,14 +2253,15 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
 
     if params.plan_approved {
         let reports_dir = rt.config.state_root.join("reports");
-        let proposed = crate::report_store::load_report(&reports_dir, &params.task_id, "")
-            .and_then(|report| {
-                report
-                    .get("proposed_title")
-                    .and_then(|value| value.as_str())
-                    .map(|value| value.trim().to_string())
-            })
-            .filter(|value| !value.is_empty() && value.chars().count() <= 120);
+        let proposed =
+            crate::repository::report_store::load_report(&reports_dir, &params.task_id, "")
+                .and_then(|report| {
+                    report
+                        .get("proposed_title")
+                        .and_then(|value| value.as_str())
+                        .map(|value| value.trim().to_string())
+                })
+                .filter(|value| !value.is_empty() && value.chars().count() <= 120);
         if let Some(proposed) = proposed {
             match rt
                 .board

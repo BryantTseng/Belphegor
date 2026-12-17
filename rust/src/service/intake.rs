@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use crate::board_ops::{Comment, Task};
 use crate::config::Config;
 use crate::preview_support::{TaskRow, discover_workdirs, resolve_workdir, workspace_mode_of};
 use crate::prompts;
+use crate::repository::board_ops::{Comment, Task};
 use crate::runtime::Runtime;
 use crate::task_model;
 

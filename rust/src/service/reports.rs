@@ -9,11 +9,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-use crate::board_ops::{Board, Comment, Task};
 use crate::config::Config;
-use crate::db;
 use crate::markdown::{format_qa_reply, markdown_to_html, normalize_followups, normalize_pr_links};
-use crate::report_store::{load_report, quote_plus, report_link};
+use crate::repository::board_ops::{Board, Comment, Task};
+use crate::repository::db;
+use crate::repository::report_store::{load_report, quote_plus, report_link};
 
 const CLOSED_MESSAGE: &str = "This report has already been answered or superseded.";
 
@@ -1405,7 +1405,7 @@ where
 mod tests {
     use super::*;
     use crate::markdown::pr_link_label;
-    use crate::report_store::save_report;
+    use crate::repository::report_store::save_report;
     use serde_json::json;
 
     #[test]

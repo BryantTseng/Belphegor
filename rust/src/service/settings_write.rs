@@ -90,7 +90,7 @@ pub fn update_settings(
             }
         };
         let raw_text = python_str_value(value);
-        let stripped = crate::db::py_strip(&raw_text).to_string();
+        let stripped = crate::repository::db::py_strip(&raw_text).to_string();
         if stripped.contains('\n') || stripped.contains('\r') {
             return Err(format!(
                 "Setting {} must be single-line",
@@ -325,7 +325,7 @@ fn validate_setting_value(setting: &Setting, sval: &str) -> Result<String, Strin
             if key == "BELPHEGOR_REPOS" {
                 let entries: Vec<String> = sval
                     .split(',')
-                    .map(crate::db::py_strip)
+                    .map(crate::repository::db::py_strip)
                     .filter(|entry| !entry.is_empty())
                     .map(str::to_string)
                     .collect();
@@ -333,7 +333,8 @@ fn validate_setting_value(setting: &Setting, sval: &str) -> Result<String, Strin
                     let Some((name, path)) = entry.split_once('=') else {
                         return Err("BELPHEGOR_REPOS entries must be name=path".to_string());
                     };
-                    if crate::db::py_strip(name).is_empty() || crate::db::py_strip(path).is_empty()
+                    if crate::repository::db::py_strip(name).is_empty()
+                        || crate::repository::db::py_strip(path).is_empty()
                     {
                         return Err("BELPHEGOR_REPOS entries must be name=path".to_string());
                     }
@@ -451,7 +452,7 @@ fn parse_python_int(text: &str) -> Option<PyInt> {
 }
 
 fn parse_python_float(text: &str) -> Option<f64> {
-    let stripped = crate::db::py_strip(text);
+    let stripped = crate::repository::db::py_strip(text);
     if stripped.is_empty() {
         return None;
     }
@@ -561,7 +562,7 @@ enum Native {
 fn encode_setting_value(setting: &Setting, raw: &str) -> Result<Native, String> {
     match setting.kind {
         Kind::Int => {
-            let text = crate::db::py_strip(raw);
+            let text = crate::repository::db::py_strip(raw);
             let parsed = parse_python_int(text)
                 .ok_or_else(|| format!("{}: expected an integer", setting.key))?;
             match parsed {
@@ -570,13 +571,13 @@ fn encode_setting_value(setting: &Setting, raw: &str) -> Result<Native, String> 
             }
         }
         Kind::Float => {
-            let text = crate::db::py_strip(raw);
+            let text = crate::repository::db::py_strip(raw);
             let number = parse_python_float(text)
                 .ok_or_else(|| format!("{}: expected a number", setting.key))?;
             Ok(Native::Float(number))
         }
         Kind::Bool => {
-            let lowered = crate::db::py_strip(raw).to_lowercase();
+            let lowered = crate::repository::db::py_strip(raw).to_lowercase();
             if TRUE_VALUES.contains(&lowered.as_str()) {
                 Ok(Native::Bool(true))
             } else if FALSE_VALUES.contains(&lowered.as_str()) {
@@ -587,7 +588,7 @@ fn encode_setting_value(setting: &Setting, raw: &str) -> Result<Native, String> 
         }
         Kind::List | Kind::Models => Ok(Native::Array(
             raw.split(',')
-                .map(crate::db::py_strip)
+                .map(crate::repository::db::py_strip)
                 .filter(|part| !part.is_empty())
                 .map(str::to_string)
                 .collect(),
@@ -967,7 +968,7 @@ fn is_python_space(ch: char) -> bool {
 
 /// `config.py:107-134` (`_strip_env_value`).
 fn strip_env_value(value: &str) -> String {
-    let text = crate::db::py_strip(value);
+    let text = crate::repository::db::py_strip(value);
     if text.is_empty() {
         return String::new();
     }
@@ -1013,7 +1014,7 @@ fn strip_env_value(value: &str) -> String {
             run_start -= 1;
         }
         let before: String = chars[..run_start].iter().collect();
-        return crate::db::py_strip(&before).to_string();
+        return crate::repository::db::py_strip(&before).to_string();
     }
     text.to_string()
 }
@@ -1087,7 +1088,7 @@ pub(crate) fn load_env_file(path: &Path) -> Vec<(String, String)> {
     let mut values: Vec<(String, String)> = Vec::new();
     for raw_line in splitlines_keepends(&text) {
         let line = strip_line_ending(&raw_line);
-        let stripped = crate::db::py_strip(line);
+        let stripped = crate::repository::db::py_strip(line);
         if stripped.is_empty() || stripped.starts_with('#') {
             continue;
         }
@@ -1149,7 +1150,7 @@ fn section_span(lines: &[String], section: &str) -> Option<(usize, usize)> {
     let mut start = None;
     for (index, line) in lines.iter().enumerate() {
         if let Some(name) = section_name(line)
-            && crate::db::py_strip(&name) == section
+            && crate::repository::db::py_strip(&name) == section
         {
             start = Some(index);
             break;
@@ -1237,7 +1238,7 @@ fn update_toml_text(text: &str, section: &str, key: &str, value_text: &str) -> S
         }
         if lines
             .last()
-            .is_some_and(|line| !crate::db::py_strip(line).is_empty())
+            .is_some_and(|line| !crate::repository::db::py_strip(line).is_empty())
         {
             lines.push(newline.to_string());
         }
@@ -1268,7 +1269,8 @@ fn update_toml_text(text: &str, section: &str, key: &str, value_text: &str) -> S
     }
 
     let mut insert_at = end;
-    while insert_at > start + 1 && crate::db::py_strip(&lines[insert_at - 1]).is_empty() {
+    while insert_at > start + 1 && crate::repository::db::py_strip(&lines[insert_at - 1]).is_empty()
+    {
         insert_at -= 1;
     }
     if insert_at > 0
@@ -1437,7 +1439,7 @@ fn read_editable_settings_with_legacy(
         } else {
             legacy.get(setting.key).map_or("", String::as_str)
         };
-        out.insert(raw, crate::db::py_strip(from_env).to_string());
+        out.insert(raw, crate::repository::db::py_strip(from_env).to_string());
     }
     for (key, value) in settings::read_config_values(config_file) {
         if out.contains_key(&key) {

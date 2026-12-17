@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::preview_support::CommentRow;
-use crate::report_store::{constant_time_eq, form_urlencode, hmac_sha256_hex};
+use crate::repository::report_store::{constant_time_eq, form_urlencode, hmac_sha256_hex};
 
 pub const ACCESS_REQUEST_HEAD: &str = "🔐 Access requested:";
 pub const ACCESS_COLOR: &str = "7e57c2";

@@ -16,7 +16,7 @@ use std::sync::{LazyLock, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-const UNITS_JSON: &str = include_str!("../assets/prompts.json");
+const UNITS_JSON: &str = include_str!("../../assets/prompts.json");
 const MAX_UNIT_BYTES: usize = 64 * 1024;
 const MAX_STORE_BYTES: usize = 512 * 1024;
 
@@ -254,7 +254,7 @@ fn write_prompt_store(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Python `str.strip()` whitespace using the shared helper.
 fn strip(text: &str) -> &str {
-    crate::db::py_strip(text)
+    crate::repository::db::py_strip(text)
 }
 
 /// Python `repr(str)` for `KeyError`'s textual form (common cases exact).

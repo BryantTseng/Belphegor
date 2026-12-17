@@ -285,7 +285,7 @@ const TASKS_BODY: &str = r#"  <div class="card">
 /// its `\n  </main>`, so the trailing newline belongs to [`SHELL`]. Update the
 /// asset bytes together with the serving console markup when changing settings
 /// HTML; no Python regeneration step is part of current checks.
-const SETTINGS_BODY: &str = include_str!("../assets/settings.html");
+const SETTINGS_BODY: &str = include_str!("../../assets/settings.html");
 
 const PROMPTS_BODY: &str = r#"  <div class="card">
     <h2>Prompt Editor</h2>

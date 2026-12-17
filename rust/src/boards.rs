@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
-use crate::db::{self, DbError, py_repr_str, py_strip};
+use crate::repository::db::{self, DbError, py_repr_str, py_strip};
 
 /// `overview.STANDARD_COLUMNS` (`overview.py:15-23`).
 pub const STANDARD_COLUMNS: [&str; 7] = [

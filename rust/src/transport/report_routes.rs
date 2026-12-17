@@ -8,14 +8,14 @@ use serde_json::{Map, Value};
 
 use crate::api::{AppState, JsonBody};
 use crate::approvals_format::access_link_with;
-use crate::board_ops::Board;
 use crate::markdown::html_escape;
 use crate::report_page::{ReportAccessLinks, pending_access, render_report_page_with_context};
-use crate::report_store::{load_report, verify_report_sig};
 use crate::reports::{
     ReportError, apply_report_action_with, build_qa_form, link_still_open, parse_qs_first,
     parse_qs_keep_blank, py_truthy, report_detail, report_summary, report_url, reports_dir,
 };
+use crate::repository::board_ops::Board;
+use crate::repository::report_store::{load_report, verify_report_sig};
 
 const JSON_BODY_LIMIT: usize = 1024 * 1024;
 

@@ -8,12 +8,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::board_ops::{Board, Comment, Task};
 use crate::config::Config;
-use crate::db;
 use crate::intake;
 use crate::notifications;
 use crate::preview_support::CommentRow;
+use crate::repository::board_ops::{Board, Comment, Task};
+use crate::repository::db;
 use crate::runtime::Runtime;
 use crate::task_model;
 
