@@ -321,8 +321,8 @@ fn needs_work_covers_stopped_blocked_intake_and_audit_cases() {
     let audit = insert_card(&rt, "c-audit", "To-Do", &["ai", "audit-request"]);
     assert!(lifecycle::needs_work(&rt, &audit));
 
-    // Dependency gate: an unfinished blocker stops background pickup, but an
-    // explicit comment or audit request still runs it.
+    // Dependency gate: an unfinished blocker stops background pickup, even
+    // when a user comment or audit request is pending.
     let blocker = insert_card(&rt, "c-blocker", "To-Do", &["ai"]);
     let blocked = insert_card(&rt, "c-blocked", "To-Do", &["ai"]);
     Connection::open(&rt.board.db_path)
@@ -337,7 +337,12 @@ fn needs_work_covers_stopped_blocked_intake_and_audit_cases() {
         .post_user_comment("c-blocked", "please start")
         .unwrap();
     let blocked = rt.board.load_task("c-blocked").unwrap();
-    assert!(lifecycle::needs_work(&rt, &blocked));
+    assert!(!lifecycle::needs_work(&rt, &blocked));
+    rt.board
+        .add_label("c-blocked", "audit-request", "000000")
+        .unwrap();
+    let blocked = rt.board.load_task("c-blocked").unwrap();
+    assert!(!lifecycle::needs_work(&rt, &blocked));
     rt.board.move_to(&blocker, "Done").unwrap();
     let blocked = rt.board.load_task("c-blocked").unwrap();
     assert!(lifecycle::needs_work(&rt, &blocked));
@@ -400,7 +405,7 @@ fn reconcile_parks_blocked_cards_in_queue_and_enqueues_when_unblocked() {
 }
 
 #[test]
-fn reconcile_still_enqueues_blocked_card_with_pending_user_comment() {
+fn reconcile_parks_blocked_card_with_pending_comment_until_blocker_done() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime_for(dir.path(), &[]);
     lifecycle::ensure_setup(&rt).unwrap();
@@ -423,7 +428,14 @@ fn reconcile_still_enqueues_blocked_card_with_pending_user_comment() {
         let _ = tx.send(task_id.to_string());
     });
     lifecycle::reconcile_once(&rt);
-    assert_eq!(bucket(&rt, "c-blocked").as_deref(), Some("to-do"));
+    assert_eq!(bucket(&rt, "c-blocked").as_deref(), Some("queue"));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "blocked card with pending comment must not be enqueued"
+    );
+
+    rt.board.move_to(&blocker, "Done").unwrap();
+    lifecycle::reconcile_once(&rt);
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(2)).unwrap(),
         "c-blocked"
@@ -440,18 +452,40 @@ fn recover_interrupted_keeps_blocked_queue_cards_and_routes_unblocked_ones() {
     let blocker = insert_card(&rt, "c-blocker", "To-Do", &[]);
     let blocked = insert_card(&rt, "c-blocked-q", "Queue", &["ai"]);
     insert_card(&rt, "c-free-q", "Queue", &["ai"]);
-    Connection::open(&rt.board.db_path)
-        .unwrap()
-        .execute(
+    let queued_marker = insert_card(&rt, "c-blocked-marker", "Queue", &["ai"]);
+    let blocked_audit = insert_card(&rt, "c-blocked-audit", "Need Action", &["ai"]);
+    rt.board
+        .add_label("c-blocked-audit", "audit-request", "000000")
+        .unwrap();
+    let conn = Connection::open(&rt.board.db_path).unwrap();
+    for id in [&blocked.id, &queued_marker.id, &blocked_audit.id] {
+        conn.execute(
             "INSERT INTO card_links VALUES (?1, ?2, '2026-01-01T00:00:00Z')",
-            rusqlite::params![blocker.id, blocked.id],
+            rusqlite::params![blocker.id, id],
         )
         .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO comments(id, card_id, body_text, body_raw, author_kind, author_username, created_at, updated_at) \
+         VALUES ('q1', 'c-blocked-marker', '⏳ _Queued: waiting for a free slot (1 runs at a time)…_', '', 'bot', 'belphegor', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    rt.jobs.configure(move |task_id| {
+        let _ = tx.send(task_id.to_string());
+    });
 
     lifecycle::recover_interrupted(&rt, false);
     assert_eq!(bucket(&rt, "c-blocked-q").as_deref(), Some("queue"));
     assert!(comments(&rt, "c-blocked-q").is_empty());
+    assert_eq!(bucket(&rt, "c-blocked-marker").as_deref(), Some("queue"));
+    assert!(comments(&rt, "c-blocked-marker").is_empty());
     assert_eq!(bucket(&rt, "c-free-q").as_deref(), Some("need action"));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "blocked audit must not be enqueued on recovery"
+    );
     rt.shutdown();
 }
 
@@ -473,7 +507,7 @@ fn runner_enqueue_once_parks_blocked_card_without_enqueueing() {
 
     let runner =
         belphegord::runner::Runner::new(rt.config.clone(), rt.env.clone(), rt.active_jobs.clone());
-    runner.enqueue_once("c-blocked", false);
+    runner.enqueue_once("c-blocked");
     assert_eq!(bucket(&rt, "c-blocked").as_deref(), Some("queue"));
     assert!(!runner.jobs().is_busy("c-blocked"));
     assert!(!runner.jobs().has_pending("c-blocked"));
@@ -533,4 +567,43 @@ fn describe_jobs_and_force_stop_are_safe_when_idle() {
     let rt = runtime_for(dir.path(), &[]);
     lifecycle::force_stop(&rt);
     assert!(rt.force());
+}
+
+#[test]
+fn runner_handle_never_starts_blocked_card_even_with_pending_comment() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime_for(dir.path(), &[]);
+    lifecycle::ensure_setup(&rt).unwrap();
+
+    let blocker = insert_card(&rt, "c-blocker", "To-Do", &["ai"]);
+    let blocked = insert_card(&rt, "c-blocked", "To-Do", &["ai"]);
+    Connection::open(&rt.board.db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO card_links VALUES (?1, ?2, '2026-01-01T00:00:00Z')",
+            rusqlite::params![blocker.id, blocked.id],
+        )
+        .unwrap();
+    rt.board
+        .post_user_comment("c-blocked", "please start")
+        .unwrap();
+
+    let runner =
+        belphegord::runner::Runner::new(rt.config.clone(), rt.env.clone(), rt.active_jobs.clone());
+    runner.handle("c-blocked");
+    assert_eq!(bucket(&rt, "c-blocked").as_deref(), Some("queue"));
+    assert_eq!(comments(&rt, "c-blocked"), vec!["please start"]);
+    assert!(runner.runtime().active_kinds().is_empty());
+
+    // A direct enqueue (webhook/report/interrupt path) reaches the same gate.
+    runner.enqueue("c-blocked");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while runner.jobs().is_busy("c-blocked") && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(bucket(&rt, "c-blocked").as_deref(), Some("queue"));
+    assert_eq!(comments(&rt, "c-blocked"), vec!["please start"]);
+    assert!(runner.runtime().active_kinds().is_empty());
+    runner.runtime().shutdown();
+    rt.shutdown();
 }

@@ -175,13 +175,13 @@ impl Runner {
         self.rt.jobs.enqueue(card_id);
     }
 
-    pub fn enqueue_once(&self, card_id: &str, pierce: bool) {
+    pub fn enqueue_once(&self, card_id: &str) {
         let active = self.rt.active_jobs.lock().unwrap();
         if active.contains_key(card_id) || self.rt.jobs.is_busy(card_id) {
             return;
         }
         drop(active);
-        if !pierce && self.rt.board.unfinished_blockers(card_id) {
+        if self.rt.board.unfinished_blockers(card_id) {
             if let Ok(task) = self.rt.board.load_task(card_id) {
                 lifecycle::park_blocked_in_queue(&self.rt, &task);
             }
@@ -780,6 +780,12 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
         return;
     }
 
+    if lifecycle::blocked(rt, task_id) {
+        lifecycle::park_blocked_in_queue(rt, &task);
+        tracing::info!(task = task_id, "blocked card parked before run");
+        return;
+    }
+
     let known = approvals_format::available_access_kinds_for(&rt.config.config_file);
     let decisions = approvals_format::apply_access_decisions(&rows, &pending, &known);
     let mut labels_changed = false;
@@ -921,6 +927,10 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
             }
         }
     } else if task_model::wants_audit(&labels) {
+        if lifecycle::blocked(rt, task_id) {
+            lifecycle::park_blocked_in_queue(rt, &task);
+            return;
+        }
         audit::maybe_audit(rt, &task, session_id.as_deref().unwrap_or(""));
         return;
     } else {
@@ -952,6 +962,19 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
         }
     };
     let placeholder_id = placeholder.id.clone();
+    let abort_blocked = |rt: &Runtime| {
+        rt.jobs.release_slot();
+        rt.jobs.finish_job(task_id);
+        let _ = lifecycle::delete_comment(&rt.board, task_id, &placeholder_id);
+        if let Ok(fresh) = rt.board.load_task(task_id) {
+            lifecycle::park_blocked_in_queue(rt, &fresh);
+        }
+    };
+    if lifecycle::blocked(rt, task_id) {
+        abort_blocked(rt);
+        tracing::info!(task = task_id, "blocked card parked after slot wait");
+        return;
+    }
 
     // Absorb human comments posted between the initial read and placeholder.
     let fresh_steer = normalize_steer(rt.peek_steer(task_id));
@@ -1011,7 +1034,7 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
         prompt,
         resume,
         granted,
-        placeholder_id,
+        placeholder_id: placeholder_id.clone(),
         plan_only,
         plan_approved,
         publish_access_approved,
@@ -1024,6 +1047,11 @@ fn handle_rt(rt: &Runtime, task_id: &str) {
             Some(steer_items)
         },
     };
+    if lifecycle::blocked(rt, task_id) {
+        abort_blocked(rt);
+        tracing::info!(task = task_id, "blocked card parked before provider start");
+        return;
+    }
     let _ = run_task(rt, &params);
     rt.jobs.finish_job(task_id);
 }
