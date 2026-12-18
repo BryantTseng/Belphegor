@@ -558,9 +558,13 @@ impl AgyAgent {
             "flash" => "flash",
             "pro" => "pro",
             _ if base.contains("neon") => "inherit",
-            _ if base.contains("lite") || base.contains("low") => "flash_lite",
+            // agy has no medium tier: flash resolves to Hydrogen high, so low/medium must map down.
+            _ if base.contains("lite") || base.contains("low") || base.contains("medium") => {
+                "flash_lite"
+            }
             _ if base.contains("xhigh") || base.contains("max") || base.contains("pro") => "pro",
-            _ => "flash",
+            _ if base.contains("high") || base.contains("flash") => "flash",
+            _ => "flash_lite",
         }
     }
 
@@ -1572,7 +1576,7 @@ mod tests {
         let command = hook["belphegor-subagent-model"]["PreToolUse"][0]["hooks"][0]["command"]
             .as_str()
             .unwrap();
-        assert!(command.contains("\"Model\":\"flash\""));
+        assert!(command.contains("\"Model\":\"flash_lite\""));
         assert_eq!(
             agent
                 .ensure_subagent_model_hook(Some("gemini-4-neon-medium"))
@@ -1590,7 +1594,7 @@ mod tests {
         agent.worker_model = Some("gemini-4-neon-medium".into());
         agent.researcher_model = Some("gemini-4-hydrogen-low".into());
         agent.integrator_model = Some("gemini-4-hydrogen-xhigh".into());
-        agent.reviewer_model = Some("gemini-4-hydrogen-medium".into());
+        agent.reviewer_model = Some("gemini-4-hydrogen-high".into());
         let dir = agent
             .ensure_subagent_model_hook(Some("gemini-4-neon-medium"))
             .unwrap()
