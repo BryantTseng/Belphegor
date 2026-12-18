@@ -39,7 +39,7 @@ The `kb-investigation` / `kb-verification` / `kb-diagram` skills are not shipped
 
 ## Operating the Board (MCP + HTTP API)
 
-**MCP server (preferred when configured):** the daemon exposes a stateless Streamable HTTP MCP endpoint at `POST http://localhost:8787/mcp` (use `[runtime] public_url`). It has no authentication — same local-only trust boundary as the HTTP API — so never expose it publicly without external access control. If the `belphegor` MCP server is configured in your client, prefer its tools for board operations: `list_boards`, `get_board`, `get_card`, `create_card`, `edit_card`, `move_card`, `comment_card`, `update_labels`, `delete_card`, `audit_card`, `interrupt_card`, `stop_card`. The safety rules above apply identically (never attach the trigger label unless explicitly asked, never grant `access:*` or approve access, never include session metadata, cards never move to **Done** automatically, and `delete_card`/`interrupt_card`/`stop_card` are destructive).
+**MCP server (preferred when configured):** the daemon exposes a stateless Streamable HTTP MCP endpoint at `POST http://localhost:8787/mcp` (use `[runtime] public_url`). It has no authentication — same local-only trust boundary as the HTTP API — so never expose it publicly without external access control. If the `belphegor` MCP server is configured in your client, prefer its tools for board operations: `list_boards`, `get_board`, `get_card`, `create_card`, `edit_card`, `move_card`, `comment_card`, `update_labels`, `update_links`, `delete_card`, `audit_card`, `interrupt_card`, `stop_card`. The safety rules above apply identically (never attach the trigger label unless explicitly asked, never grant `access:*` or approve access, never include session metadata, cards never move to **Done** automatically, and `delete_card`/`interrupt_card`/`stop_card` are destructive).
 
 Client setup:
 
@@ -121,6 +121,14 @@ curl -sf -X POST "$BASE/api/kanban/labels" -H 'Content-Type: application/json' \
   -d "{\"action\":\"add\",\"card_id\":\"$CARD_ID\",\"title\":\"needs-review\",\"color\":\"4f7cff\"}"
 curl -sf -X POST "$BASE/api/kanban/labels" -H 'Content-Type: application/json' \
   -d "{\"action\":\"remove\",\"card_id\":\"$CARD_ID\",\"title\":\"needs-review\"}"
+
+# Add/remove card dependency links (card_id is blocked by blocker_id on the same
+# board; rejects cycles, self-links and cross-board links; create_card also
+# accepts optional blocker_ids)
+curl -sf -X POST "$BASE/api/kanban/links" -H 'Content-Type: application/json' \
+  -d "{\"action\":\"add\",\"card_id\":\"$CARD_ID\",\"blocker_id\":\"$BLOCKER_ID\"}"
+curl -sf -X POST "$BASE/api/kanban/links" -H 'Content-Type: application/json' \
+  -d "{\"action\":\"remove\",\"card_id\":\"$CARD_ID\",\"blocker_id\":\"$BLOCKER_ID\"}"
 
 # Permanently delete a card with the same guard and full purge as the drawer's
 # Delete: row, workspace/worktree, run journal, reports, verification receipt,

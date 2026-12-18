@@ -168,7 +168,7 @@ Generic (`.mcp.json`):
 {"mcpServers":{"belphegor":{"type":"http","url":"http://localhost:8787/mcp"}}}
 ```
 
-Tools (12): `list_boards`, `get_board`, `get_card`, `create_card`, `edit_card`, `move_card`, `comment_card`, `update_labels`, `delete_card`, `audit_card`, `interrupt_card`, `stop_card`.
+Tools (13): `list_boards`, `get_board`, `get_card`, `create_card`, `edit_card`, `move_card`, `comment_card`, `update_labels`, `update_links`, `delete_card`, `audit_card`, `interrupt_card`, `stop_card`.
 
 The same safety rules apply as with the HTTP API: never attach the trigger label unless the user explicitly asked, never grant `access:*` labels or approve access, never include session metadata, and know that cards never move to **Done** automatically while `delete_card` and the run controls (`interrupt_card`, `stop_card`) are destructive. `skills/belphegor/SKILL.md` remains the optional fallback and safety guide.
 

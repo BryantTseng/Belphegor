@@ -297,7 +297,7 @@ async fn initialize_ping_and_notifications() {
 }
 
 #[tokio::test]
-async fn tools_list_includes_all_twelve_with_schemas() {
+async fn tools_list_includes_all_thirteen_with_schemas() {
     let dir = tempfile::tempdir().unwrap();
     let db = seed_db(dir.path());
     let app = app_for(&db);
@@ -328,6 +328,7 @@ async fn tools_list_includes_all_twelve_with_schemas() {
             "move_card",
             "stop_card",
             "update_labels",
+            "update_links",
         ]
     );
     for tool in tools {
@@ -347,6 +348,354 @@ async fn tools_list_includes_all_twelve_with_schemas() {
         .find(|tool| tool["name"] == "delete_card")
         .unwrap();
     assert_eq!(delete_card["annotations"]["destructiveHint"], true);
+    let create_card = tools
+        .iter()
+        .find(|tool| tool["name"] == "create_card")
+        .unwrap();
+    assert!(create_card["inputSchema"]["properties"]["blocked_by"].is_object());
+}
+
+#[tokio::test]
+async fn card_dependencies_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    let app = app_for(&db);
+
+    // 1. create_card with blocked_by
+    let result = call_tool(
+        &app,
+        "create_card",
+        json!({
+            "board_id": "b1",
+            "list_id": "l1",
+            "title": "Blocker Card",
+        }),
+    )
+    .await;
+    assert!(result.get("isError").is_none(), "{result}");
+    let blocker_created: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    let blocker_id = blocker_created["card"]["id"].as_str().unwrap().to_string();
+
+    let result = call_tool(
+        &app,
+        "create_card",
+        json!({
+            "board_id": "b1",
+            "list_id": "l1",
+            "title": "Blocked Card",
+            "blocked_by": [blocker_id.clone()],
+        }),
+    )
+    .await;
+    assert!(result.get("isError").is_none(), "{result}");
+    let blocked_created: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    let blocked_id = blocked_created["card"]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        blocked_created["card"]["blocked_by"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(blocked_created["card"]["blocked_by"][0]["id"], blocker_id);
+
+    // verify get_card on blocked and blocker cards
+    let res_blocked = call_tool(&app, "get_card", json!({ "card_id": blocked_id })).await;
+    let detail_blocked: Value =
+        serde_json::from_str(res_blocked["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(detail_blocked["card"]["blocked_by"][0]["id"], blocker_id);
+
+    let res_blocker = call_tool(&app, "get_card", json!({ "card_id": blocker_id })).await;
+    let detail_blocker: Value =
+        serde_json::from_str(res_blocker["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(detail_blocker["card"]["blocks"][0]["id"], blocked_id);
+
+    // verify get_board reflects the link
+    let res_board = call_tool(&app, "get_board", json!({ "board_id": "b1" })).await;
+    let board_snapshot: Value =
+        serde_json::from_str(res_board["content"][0]["text"].as_str().unwrap()).unwrap();
+    let bc = board_snapshot["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == blocked_id)
+        .unwrap();
+    assert_eq!(bc["blocked_by"][0]["id"], blocker_id);
+
+    // 2. create_card with invalid blocked_by (non-array -> -32602)
+    let response = rpc(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "create_card",
+                "arguments": {
+                    "board_id": "b1",
+                    "list_id": "l1",
+                    "title": "Bad 1",
+                    "blocked_by": "not-an-array"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(response["error"]["code"], -32602);
+
+    // non-string item -> -32602
+    let response = rpc(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "create_card",
+                "arguments": {
+                    "board_id": "b1",
+                    "list_id": "l1",
+                    "title": "Bad 2",
+                    "blocked_by": [123]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(response["error"]["code"], -32602);
+
+    // blank string item -> -32602
+    let response = rpc(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "create_card",
+                "arguments": {
+                    "board_id": "b1",
+                    "list_id": "l1",
+                    "title": "Bad 3",
+                    "blocked_by": ["   "]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(response["error"]["code"], -32602);
+
+    // unknown blocker card ID -> MCP isError: true and no partial card created
+    let result = call_tool(
+        &app,
+        "create_card",
+        json!({
+            "board_id": "b1",
+            "list_id": "l1",
+            "title": "Unknown Blocker Test",
+            "blocked_by": ["9999999999999999999"]
+        }),
+    )
+    .await;
+    assert_eq!(result["isError"], true);
+
+    let res_board = call_tool(&app, "get_board", json!({ "board_id": "b1" })).await;
+    let board_snapshot: Value =
+        serde_json::from_str(res_board["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(
+        board_snapshot["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["title"] != "Unknown Blocker Test")
+    );
+
+    // 3. update_links add and remove on existing cards
+    let res_c3 = call_tool(
+        &app,
+        "create_card",
+        json!({ "board_id": "b1", "list_id": "l1", "title": "Card C3" }),
+    )
+    .await;
+    let c3_id = serde_json::from_str::<Value>(res_c3["content"][0]["text"].as_str().unwrap())
+        .unwrap()["card"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let res_c4 = call_tool(
+        &app,
+        "create_card",
+        json!({ "board_id": "b1", "list_id": "l1", "title": "Card C4" }),
+    )
+    .await;
+    let c4_id = serde_json::from_str::<Value>(res_c4["content"][0]["text"].as_str().unwrap())
+        .unwrap()["card"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let result = call_tool(
+        &app,
+        "update_links",
+        json!({
+            "card_id": c4_id,
+            "blocker_id": c3_id,
+            "action": "add",
+        }),
+    )
+    .await;
+    assert!(result.get("isError").is_none(), "{result}");
+
+    let res_c4_get = call_tool(&app, "get_card", json!({ "card_id": c4_id })).await;
+    let detail_c4: Value =
+        serde_json::from_str(res_c4_get["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(detail_c4["card"]["blocked_by"][0]["id"], c3_id);
+
+    // remove link
+    let result = call_tool(
+        &app,
+        "update_links",
+        json!({
+            "card_id": c4_id,
+            "blocker_id": c3_id,
+            "action": "remove",
+        }),
+    )
+    .await;
+    assert!(result.get("isError").is_none(), "{result}");
+
+    let res_c4_get2 = call_tool(&app, "get_card", json!({ "card_id": c4_id })).await;
+    let detail_c4_2: Value =
+        serde_json::from_str(res_c4_get2["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(
+        detail_c4_2["card"]["blocked_by"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // 4. update_links error cases
+    // self-link
+    let result = call_tool(
+        &app,
+        "update_links",
+        json!({
+            "card_id": c3_id,
+            "blocker_id": c3_id,
+            "action": "add",
+        }),
+    )
+    .await;
+    assert_eq!(result["isError"], true);
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("self link")
+    );
+
+    // cycle (c3 blocks c4, then c4 blocks c3)
+    call_tool(
+        &app,
+        "update_links",
+        json!({ "card_id": c4_id, "blocker_id": c3_id, "action": "add" }),
+    )
+    .await;
+    let result = call_tool(
+        &app,
+        "update_links",
+        json!({
+            "card_id": c3_id,
+            "blocker_id": c4_id,
+            "action": "add",
+        }),
+    )
+    .await;
+    assert_eq!(result["isError"], true);
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("cycle")
+    );
+    // cleanup link
+    call_tool(
+        &app,
+        "update_links",
+        json!({ "card_id": c4_id, "blocker_id": c3_id, "action": "remove" }),
+    )
+    .await;
+
+    // cross-board link
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        r#"
+        INSERT INTO boards(id, name, position, created_at, updated_at) VALUES ('b2', 'Other Board', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at) VALUES ('l2_list', 'b2', 'To-Do', 'active', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO cards(id, board_id, list_id, title, description, position, created_at, updated_at) VALUES ('1797000000000000999', 'b2', 'l2_list', 'Foreign', '', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+    "#,
+    )
+    .unwrap();
+    drop(conn);
+
+    let result = call_tool(
+        &app,
+        "update_links",
+        json!({
+            "card_id": c3_id,
+            "blocker_id": "1797000000000000999",
+            "action": "add",
+        }),
+    )
+    .await;
+    assert_eq!(result["isError"], true);
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("cross board")
+    );
+
+    // unknown card
+    let result = call_tool(
+        &app,
+        "update_links",
+        json!({
+            "card_id": "9999999999999999999",
+            "blocker_id": c3_id,
+            "action": "add",
+        }),
+    )
+    .await;
+    assert_eq!(result["isError"], true);
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("unknown card")
+    );
+
+    // invalid action (-32602)
+    let response = rpc(
+        &app,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "update_links",
+                "arguments": {
+                    "card_id": c3_id,
+                    "blocker_id": c4_id,
+                    "action": "invalid"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(response["error"]["code"], -32602);
 }
 
 #[tokio::test]
