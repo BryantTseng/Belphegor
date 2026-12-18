@@ -19,7 +19,7 @@ const ATTACHMENTS_DIR_NAME: &str = ".kanban-attachments";
 pub(crate) const STEER_HEADER: &str = "⏹ The user interrupted the previous turn to say:";
 pub(crate) const STEER_FOOTER: &str = "Treat this as the current instruction and re-validate your last step if it was cut off mid-tool-call.";
 const APPROVED_PLAN_LIMIT: usize = 8000;
-const PLAN_APPROVED_TRANSITION: &str = "## Phase transition: plan approved\nPLAN-FIRST / SPEC-ONLY mode is no longer active. The user approved the plan/spec; execute it directly: implement, verify, and report per the implement-mode contract. Do not re-research the codebase or restart planning; do targeted read-only lookups only if a file changed or a concrete detail is missing.";
+const PLAN_APPROVED_TRANSITION: &str = "## Phase transition: plan approved\nPLAN-FIRST / SPEC-ONLY mode is no longer active. The user approved the plan/spec; dispatch the implementation to worker subagents (with an integrator child to combine changes and commit), verify, and report per the implement-mode contract. Never edit tracked files directly in the orchestrator. Do not re-research the codebase or restart planning; do targeted read-only lookups only if a file changed or a concrete detail is missing.";
 
 fn strip_openui_fences(text: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
@@ -55,7 +55,7 @@ pub(crate) fn approved_plan_block(plan: &str) -> String {
         ""
     };
     format!(
-        "## Approved plan (implementation spec)\nThe user approved this plan. Execute it directly as the implementation spec instead of re-researching the codebase from scratch; do targeted lookups only when a concrete file changed or a detail is missing.\n\n{body}{suffix}"
+        "## Approved plan (implementation spec)\nThe user approved this plan. Use it as the implementation spec and delegate all implementation edits to worker subagents instead of re-researching the codebase from scratch; do targeted lookups only when a concrete file changed or a detail is missing.\n\n{body}{suffix}"
     )
 }
 
@@ -504,9 +504,9 @@ pub(crate) fn system_prompt(
 
     let hint = subagent_tool_hint(&config.agent);
     let phase_guidance = if plan_only {
-        "Plan-first is active. Decide whether to explore directly or delegate to read-only research subagents based on scope and complexity: handle focused/trivial lookups and simple questions directly, and delegate broad or multi-area research when parallel exploration or context isolation helps. Keep delegation shallow; avoid nested subagents."
+        "Plan-first is active. You may handle focused/trivial read-only lookups and simple questions directly, and should delegate broad or multi-area research when parallel exploration or context isolation helps. Do not modify files in plan mode. Keep delegation shallow; avoid nested subagents."
     } else {
-        "The plan is approved: execute it directly or delegate based on scope and complexity; only do targeted read-only lookups if a file changed or a concrete detail is missing — do not re-research the codebase or restart planning. Keep delegation shallow; avoid nested subagents."
+        "The plan is approved: dispatch all implementation file edits to worker subagents (with an integrator child to combine shared files and commit) — never edit tracked files directly, even for small or single-file changes. Only do targeted read-only lookups if a file changed or a concrete detail is missing — do not re-research the codebase or restart planning. Keep delegation shallow; avoid nested subagents."
     };
     parts.push(prompts::render_unit(
         prompts_file,
@@ -712,6 +712,24 @@ mod tests {
             orchestrator
                 .text
                 .contains("stop waiting when results arrive")
+        );
+        assert!(
+            orchestrator
+                .text
+                .contains("must NOT implement changes yourself")
+                && orchestrator.text.contains("never edits source files")
+        );
+    }
+
+    #[test]
+    fn approved_plan_prompt_requires_delegated_implementation() {
+        assert!(
+            PLAN_APPROVED_TRANSITION
+                .contains("Never edit tracked files directly in the orchestrator")
+        );
+        assert!(
+            approved_plan_block("plan")
+                .contains("delegate all implementation edits to worker subagents")
         );
     }
 
