@@ -1805,7 +1805,7 @@ pub(crate) async fn move_card(State(state): State<AppState>, request: Request) -
 /// of them, a blank id, or an action other than `add`/`remove` is the one
 /// `400 {"error": "invalid request"}`. Four error messages map specially:
 /// `unknown card` is a 404 and `cycle`/`self link`/`cross board` are 409s.
-async fn links(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn links(State(state): State<AppState>, request: Request) -> Response {
     if request.method() != Method::POST {
         return StatusCode::NOT_FOUND.into_response();
     }

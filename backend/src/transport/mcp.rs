@@ -176,6 +176,28 @@ async fn invoke(state: &AppState, name: &str, args: &Map<String, Value>) -> Resu
                 }
                 body.insert("labels".into(), json!(items));
             }
+            if let Some(blocked_by) = args.get("blocked_by") {
+                let Value::Array(items) = blocked_by else {
+                    return Err("blocked_by must be an array of non-empty strings".to_string());
+                };
+                let mut blocker_ids = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(s) = item.as_str() else {
+                        return Err("blocked_by must be an array of non-empty strings".to_string());
+                    };
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        return Err("blocked_by must be an array of non-empty strings".to_string());
+                    }
+                    if !blocker_ids
+                        .iter()
+                        .any(|existing: &String| existing.as_str() == trimmed)
+                    {
+                        blocker_ids.push(trimmed.to_string());
+                    }
+                }
+                body.insert("blocker_ids".into(), json!(blocker_ids));
+            }
             post_api(
                 state,
                 "/api/kanban/cards",
@@ -284,6 +306,21 @@ async fn invoke(state: &AppState, name: &str, args: &Map<String, Value>) -> Resu
         "stop_card" => {
             let body = json!({ "card_id": required_string(args, "card_id")? });
             post_api(state, "/api/kanban/stop", body, crate::api::stop).await
+        }
+        "update_links" => {
+            let action = required_string(args, "action")?;
+            if action != "add" && action != "remove" {
+                return Err("action must be 'add' or 'remove'".to_string());
+            }
+            let card_id = required_string(args, "card_id")?;
+            let blocker_id = required_string(args, "blocker_id")?;
+            post_api(
+                state,
+                "/api/kanban/links",
+                json!({ "card_id": card_id, "blocker_id": blocker_id, "action": action }),
+                crate::api::links,
+            )
+            .await
         }
         _ => return Err(format!("unknown tool: {name}")),
     };
@@ -431,6 +468,7 @@ fn tools() -> Vec<Value> {
                     "title": { "type": "string" },
                     "description": { "type": "string" },
                     "labels": { "type": "array", "items": { "type": "string" } },
+                    "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Optional blocker card IDs on the same board." },
                 }),
                 &["board_id", "list_id", "title"],
             ),
@@ -516,6 +554,19 @@ fn tools() -> Vec<Value> {
             "stop_card",
             "Stop a live card run without a follow-up; the card lands in Need Action. Run control: never moves a card to Done. Never approve access or grant access:* labels.",
             object_schema(json!({ "card_id": { "type": "string" } }), &["card_id"]),
+            destructive(),
+        ),
+        tool(
+            "update_links",
+            "Add or remove a dependency link so card_id is blocked by blocker_id on the same board; rejects cycles, self-links, and cross-board links; adding a blocker to a runnable card may park it in Queue.",
+            object_schema(
+                json!({
+                    "card_id": { "type": "string" },
+                    "blocker_id": { "type": "string" },
+                    "action": { "type": "string", "enum": ["add", "remove"] },
+                }),
+                &["card_id", "blocker_id", "action"],
+            ),
             destructive(),
         ),
     ]
