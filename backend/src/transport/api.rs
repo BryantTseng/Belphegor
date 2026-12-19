@@ -1784,6 +1784,7 @@ pub(crate) async fn move_card(State(state): State<AppState>, request: Request) -
                     let cleanup_id = card_id.clone();
                     drop(tokio::task::spawn_blocking(move || {
                         lifecycle::cleanup_done_workspace(runner.runtime(), &cleanup_id);
+                        lifecycle::enqueue_unblocked_dependents(runner.runtime(), &cleanup_id);
                     }));
                 } else if matches!(
                     target.as_str(),
@@ -1868,6 +1869,12 @@ pub(crate) async fn links(State(state): State<AppState>, request: Request) -> Re
                         Err(err) => return err.into_response(),
                     };
                 }
+            } else {
+                let runner = state.runner.clone();
+                let unblock_id = card_id.clone();
+                drop(tokio::task::spawn_blocking(move || {
+                    lifecycle::enqueue_if_unblocked(runner.runtime(), &unblock_id);
+                }));
             }
             stamp_card(&state, &mut detail.card);
             JsonBody(
@@ -2491,11 +2498,14 @@ pub(crate) async fn delete_card(State(state): State<AppState>, request: Request)
     let attachments_dir = state.config.attachments_dir.clone();
     let lookup_id = card_id.clone();
     let deleted = with_write_db(state.config.db_path.clone(), move |conn| {
-        db::delete_card(conn, &lookup_id, &attachments_dir).map_err(ApiError::from_db)
+        let blocked_ids = db::blocked_card_ids(conn, &lookup_id).map_err(ApiError::from_db)?;
+        let deleted =
+            db::delete_card(conn, &lookup_id, &attachments_dir).map_err(ApiError::from_db)?;
+        Ok((deleted, blocked_ids))
     })
     .await;
     match deleted {
-        Ok(true) => {
+        Ok((true, blocked_ids)) => {
             let config = state.config.clone();
             let purge_id = card_id.clone();
             if let Err(err) = tokio::task::spawn_blocking(move || {
@@ -2506,6 +2516,12 @@ pub(crate) async fn delete_card(State(state): State<AppState>, request: Request)
                 tracing::warn!(card = %card_id, %err, "card artifact purge failed");
             }
             state.runner.liveness().reset_cache();
+            if !blocked_ids.is_empty() {
+                let runner = state.runner.clone();
+                drop(tokio::task::spawn_blocking(move || {
+                    lifecycle::enqueue_unblocked_ids(runner.runtime(), &blocked_ids);
+                }));
+            }
             JsonBody(
                 StatusCode::OK,
                 DeleteCardResponse {
@@ -2516,7 +2532,7 @@ pub(crate) async fn delete_card(State(state): State<AppState>, request: Request)
             )
             .into_response()
         }
-        Ok(false) => ApiError::not_found(format!("card {card_id} not found")).into_response(),
+        Ok((false, _)) => ApiError::not_found(format!("card {card_id} not found")).into_response(),
         Err(err) => err.into_response(),
     }
 }

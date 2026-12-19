@@ -6009,7 +6009,7 @@ async fn tasks_and_logs_are_get_only_json_with_json_headers() {
 
 // ------------------------------------------------------------------ settings
 
-const EDITABLE_KEYS: [&str; 32] = [
+const EDITABLE_KEYS: [&str; 31] = [
     "BELPHEGOR_AGENT_PROVIDER",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_RUN_TIMEOUT",
@@ -6017,7 +6017,6 @@ const EDITABLE_KEYS: [&str; 32] = [
     "BELPHEGOR_REQUIRE_INTAKE",
     "BELPHEGOR_NOTIFY",
     "BELPHEGOR_MAX_ATTACHMENT_MB",
-    "BELPHEGOR_RECONCILE_EVERY",
     "SSL_CERT_FILE",
     "BELPHEGOR_OPENCODE_MODEL",
     "BELPHEGOR_OPENCODE_AGENT",
@@ -6044,7 +6043,7 @@ const EDITABLE_KEYS: [&str; 32] = [
     "BELPHEGOR_MODEL_CATALOG_TIMEOUT",
 ];
 
-const VALUES_KEYS: [&str; 44] = [
+const VALUES_KEYS: [&str; 43] = [
     "BELPHEGOR_AGENT_PROVIDER",
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_RUN_TIMEOUT",
@@ -6052,7 +6051,6 @@ const VALUES_KEYS: [&str; 44] = [
     "BELPHEGOR_REQUIRE_INTAKE",
     "BELPHEGOR_NOTIFY",
     "BELPHEGOR_MAX_ATTACHMENT_MB",
-    "BELPHEGOR_RECONCILE_EVERY",
     "SSL_CERT_FILE",
     "BELPHEGOR_PORT",
     "BELPHEGOR_BIND",
@@ -6091,7 +6089,7 @@ const VALUES_KEYS: [&str; 44] = [
     "BELPHEGOR_ENV_FILE",
 ];
 
-const RESTART_KEYS: [&str; 15] = [
+const RESTART_KEYS: [&str; 14] = [
     "BELPHEGOR_BOARD_ATTACHMENTS",
     "BELPHEGOR_BOARD_DB",
     "BELPHEGOR_CONTEXT_ROTATE_TOKENS",
@@ -6099,7 +6097,6 @@ const RESTART_KEYS: [&str; 15] = [
     "BELPHEGOR_MAX_CONCURRENT",
     "BELPHEGOR_NOTIFY",
     "BELPHEGOR_PROMPTS_FILE",
-    "BELPHEGOR_RECONCILE_EVERY",
     "BELPHEGOR_REPOS",
     "BELPHEGOR_REPOS_ROOT",
     "BELPHEGOR_REQUIRE_INTAKE",
@@ -6117,8 +6114,8 @@ fn settings_env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
 }
 
 /// No config file and no setting in env: every editable key is `""` in schema
-/// order, `values` carries the 41 non-secret keys (derived three filled), both
-/// secrets are `false`, and the 15 non-live restart keys are sorted.
+/// order, `values` carries the 40 non-secret keys (derived three filled), both
+/// secrets are `false`, and the 14 non-live restart keys are sorted.
 #[tokio::test]
 async fn settings_defaults_are_empty_and_keep_schema_order() {
     let dir = tempfile::tempdir().unwrap();
@@ -9469,4 +9466,166 @@ Pick a target', '', 'bot', '', '{NOW}', '{NOW}');
         )
         .unwrap();
     assert_eq!(linked, 1);
+}
+
+fn held_runner_app(db: &Path, holder: &str) -> (axum::Router, Arc<belphegord::runner::Runner>) {
+    Connection::open(db)
+        .unwrap()
+        .execute(
+            "INSERT OR IGNORE INTO cards(id, board_id, list_id, title, description, position, created_at, updated_at) \
+             VALUES (?1, 'b1', 'l2', 'Holder', '', 99, ?2, ?2)",
+            rusqlite::params![holder, NOW],
+        )
+        .unwrap();
+    let mut config = base_config(db);
+    config.max_concurrent = 1;
+    let env = HashMap::from([(
+        "BELPHEGOR_CONFIG_FILE".to_string(),
+        config.config_file.display().to_string(),
+    )]);
+    let settings = Settings::load(&env);
+    let active_jobs = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let runner =
+        belphegord::runner::Runner::new(config.clone(), env.clone(), Arc::clone(&active_jobs));
+    runner
+        .jobs()
+        .acquire_slot(runner.board(), holder, "hold", "run", None)
+        .unwrap();
+    let app = router(AppState {
+        config: Arc::new(config),
+        settings: Arc::new(std::sync::RwLock::new(settings)),
+        env: Arc::new(std::sync::Mutex::new(env)),
+        active_jobs,
+        runner: Arc::clone(&runner),
+        version: Arc::from(VERSION.trim()),
+        build_id: Arc::from("testbuild"),
+        static_dir: belphegord::routes::static_dir(),
+        catalog: Arc::new(belphegord::catalog::CatalogState::new()),
+    });
+    (app, runner)
+}
+
+fn wait_for_queued(runner: &belphegord::runner::Runner, card_id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if runner.queued_ids().iter().any(|id| id == card_id) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "did not enqueue {card_id}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[tokio::test]
+async fn move_card_to_done_enqueues_unblocked_dependents_and_keeps_still_blocked_un_enqueued() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at) \
+             VALUES ('l4', 'b1', 'Queue', 'active', 4, '{NOW}', '{NOW}');
+             UPDATE cards SET list_id = 'l4' WHERE id = '1797000000000000002';
+             INSERT INTO cards(id, board_id, list_id, title, description, position, created_at, updated_at) VALUES
+                ('1797000000000000004', 'b1', 'l4', 'Still Blocked', '', 2, '{NOW}', '{NOW}'),
+                ('1797000000000000005', 'b1', 'l1', 'Other Blocker', '', 3, '{NOW}', '{NOW}');
+             INSERT INTO card_labels(card_id, label_id, created_at)
+                VALUES ('1797000000000000004', '1797000000000000010', '{NOW}');
+             INSERT INTO card_links(blocker_id, blocked_id, created_at) VALUES
+                ('1797000000000000001', '1797000000000000004', '{NOW}'),
+                ('1797000000000000005', '1797000000000000004', '{NOW}');"
+        ))
+        .unwrap();
+
+    let holder = "1797000000000000999";
+    let (app, runner) = held_runner_app(&db, holder);
+    let first = "1797000000000000001";
+    let second = "1797000000000000002";
+    let fourth = "1797000000000000004";
+
+    let (status, body) = post(
+        &app,
+        "/api/kanban/move",
+        &format!(r#"{{"card_id":"{first}","list_id":"l2"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["result"], true);
+
+    wait_for_queued(&runner, second);
+    assert!(!runner.queued_ids().iter().any(|id| id == fourth));
+
+    runner.cancel_queued(second);
+    runner.jobs().finish_job(holder);
+    runner.jobs().release_slot();
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn links_remove_enqueues_unblocked_triggered_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at) \
+             VALUES ('l4', 'b1', 'Queue', 'active', 4, '{NOW}', '{NOW}');
+             UPDATE cards SET list_id = 'l4' WHERE id = '1797000000000000002';"
+        ))
+        .unwrap();
+
+    let holder = "1797000000000000999";
+    let (app, runner) = held_runner_app(&db, holder);
+    let first = "1797000000000000001";
+    let second = "1797000000000000002";
+
+    let (status, body) = post(
+        &app,
+        "/api/kanban/links",
+        &format!(r#"{{"card_id":"{second}","blocker_id":"{first}","action":"remove"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    wait_for_queued(&runner, second);
+
+    runner.cancel_queued(second);
+    runner.jobs().finish_job(holder);
+    runner.jobs().release_slot();
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn delete_card_enqueues_previously_blocked_triggered_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed_db(dir.path());
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO lists(id, board_id, name, type, position, created_at, updated_at) \
+             VALUES ('l4', 'b1', 'Queue', 'active', 4, '{NOW}', '{NOW}');
+             UPDATE cards SET list_id = 'l4' WHERE id = '1797000000000000002';"
+        ))
+        .unwrap();
+
+    let holder = "1797000000000000999";
+    let (app, runner) = held_runner_app(&db, holder);
+    let first = "1797000000000000001";
+    let second = "1797000000000000002";
+
+    let (status, body) = post(
+        &app,
+        "/api/kanban/delete",
+        &format!(r#"{{"card_id":"{first}"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted"], true);
+
+    wait_for_queued(&runner, second);
+
+    runner.cancel_queued(second);
+    runner.jobs().finish_job(holder);
+    runner.jobs().release_slot();
+    runner.shutdown();
 }

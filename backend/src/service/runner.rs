@@ -786,6 +786,7 @@ fn handle_rt_locked(rt: &Runtime, task_id: &str) {
         if rt.board.move_to(&task, "done").unwrap_or(false) {
             let _ = rt.board.post_comment(task_id, "✅ _Moved to Done._");
             tracing::info!(task = task_id, "moved to Done by user comment command");
+            lifecycle::enqueue_unblocked_dependents(rt, task_id);
         } else {
             let _ = rt
                 .board

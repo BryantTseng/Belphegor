@@ -888,6 +888,15 @@ fn write_card_link(
     Ok(())
 }
 
+/// Card IDs directly blocked by `blocker_id`, in link creation order.
+pub fn blocked_card_ids(conn: &Connection, blocker_id: &str) -> Result<Vec<String>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT blocked_id FROM card_links WHERE blocker_id = ?1 ORDER BY created_at, blocked_id",
+    )?;
+    let rows = stmt.query_map([blocker_id], |row| row.get::<_, String>(0))?;
+    rows.collect::<Result<Vec<String>, _>>().map_err(Into::into)
+}
+
 /// Default position `65536`: used by a move with no drop position and for the
 /// first card of an empty list.
 const DEFAULT_POSITION: f64 = 65536.0;
@@ -3423,5 +3432,26 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM boards", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn blocked_card_ids_returns_dependents_in_order() {
+        let conn = delete_schema();
+        conn.execute_batch(
+            "INSERT INTO cards VALUES ('c3', 'b1', 'l1', 'three', '', 2, 'now', 'now');
+             INSERT INTO cards VALUES ('c4', 'b1', 'l1', 'four', '', 3, 'now', 'now');
+             DELETE FROM card_links;
+             INSERT INTO card_links VALUES ('c1', 'c3', '2026-01-01T00:00:02Z');
+             INSERT INTO card_links VALUES ('c1', 'c4', '2026-01-01T00:00:01Z');
+             INSERT INTO card_links VALUES ('c1', 'c2', '2026-01-01T00:00:01Z');",
+        )
+        .unwrap();
+
+        assert_eq!(
+            blocked_card_ids(&conn, "c1").unwrap(),
+            vec!["c2".to_string(), "c4".to_string(), "c3".to_string()]
+        );
+        assert!(blocked_card_ids(&conn, "c2").unwrap().is_empty());
+        assert!(blocked_card_ids(&conn, "missing").unwrap().is_empty());
     }
 }
