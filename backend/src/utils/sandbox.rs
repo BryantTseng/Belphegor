@@ -539,6 +539,10 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
         for dir in [&xdg_config, &xdg_cache, &xdg_data] {
             push_created_dir(&mut read_write, &dir.join("opencode"));
         }
+        push_created_dir(&mut read_write, &xdg_cache);
+
+        #[cfg(target_os = "macos")]
+        push_created_dir(&mut read_write, &home.join("Library/Caches"));
 
         // macOS: Claude Code keeps its OAuth login in the login keychain
         // ("Claude Code-credentials") and rewrites it on token refresh. The
@@ -586,13 +590,31 @@ fn build_policy(spec: &SandboxSpec<'_>, extra_paths: &[PathBuf]) -> io::Result<S
         if let Some(target_dir) = env_path(spec.env, "CARGO_TARGET_DIR") {
             push_created_dir(&mut read_write, &target_dir);
         }
-        if let Some(xdg_cache_env) = env_path(spec.env, "XDG_CACHE_HOME") {
-            push_created_dir(&mut read_write, &xdg_cache_env);
-        }
+
+        let gopath = env_path(spec.env, "GOPATH").unwrap_or_else(|| home.join("go"));
+        push_created_dir(&mut read_write, &gopath);
+
+        let gomodcache = env_path(spec.env, "GOMODCACHE").unwrap_or_else(|| gopath.join("pkg/mod"));
+        push_created_dir(&mut read_write, &gomodcache);
+
+        let gocache = env_path(spec.env, "GOCACHE").unwrap_or_else(|| {
+            #[cfg(target_os = "macos")]
+            {
+                home.join("Library/Caches/go-build")
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                xdg_cache.join("go-build")
+            }
+        });
+        push_created_dir(&mut read_write, &gocache);
     } else {
         for key in [
             "CARGO_HOME",
             "CARGO_TARGET_DIR",
+            "GOCACHE",
+            "GOMODCACHE",
+            "GOPATH",
             "NPM_CONFIG_CACHE",
             "UV_CACHE_DIR",
         ] {
@@ -1826,6 +1848,9 @@ mod tests {
         for (key, name) in [
             ("CARGO_HOME", "custom-cargo"),
             ("CARGO_TARGET_DIR", "custom-target"),
+            ("GOCACHE", "custom-gocache"),
+            ("GOMODCACHE", "custom-gomodcache"),
+            ("GOPATH", "custom-gopath"),
             ("NPM_CONFIG_CACHE", "custom-npm"),
             ("UV_CACHE_DIR", "custom-uv"),
             ("XDG_CACHE_HOME", "custom-xdg"),
@@ -1840,13 +1865,16 @@ mod tests {
         std::fs::write(xdg_git.join("config"), "[core]\n\tpager = cat\n").unwrap();
         assert_ok(&fixture.spec(
             &shell_script(
-                "echo a > \"$CARGO_HOME/x\" && echo b > \"$CARGO_TARGET_DIR/x\" && echo c > \"$NPM_CONFIG_CACHE/x\" && echo d > \"$UV_CACHE_DIR/x\" && echo e > \"$XDG_CACHE_HOME/x\" && echo o > \"$XDG_CONFIG_HOME/opencode/x\" && echo s > \"$XDG_DATA_HOME/opencode/x\" && echo l > \"$CLAUDE_CONFIG_DIR/x\" && cat \"$XDG_CONFIG_HOME/git/config\"",
+                "echo a > \"$CARGO_HOME/x\" && echo b > \"$CARGO_TARGET_DIR/x\" && echo g1 > \"$GOCACHE/x\" && echo g2 > \"$GOMODCACHE/x\" && echo g3 > \"$GOPATH/x\" && echo c > \"$NPM_CONFIG_CACHE/x\" && echo d > \"$UV_CACHE_DIR/x\" && echo e > \"$XDG_CACHE_HOME/x\" && echo o > \"$XDG_CONFIG_HOME/opencode/x\" && echo s > \"$XDG_DATA_HOME/opencode/x\" && echo l > \"$CLAUDE_CONFIG_DIR/x\" && cat \"$XDG_CONFIG_HOME/git/config\"",
             ),
             &env,
         ));
         for name in [
             "custom-cargo",
             "custom-target",
+            "custom-gocache",
+            "custom-gomodcache",
+            "custom-gopath",
             "custom-npm",
             "custom-uv",
             "custom-xdg",
@@ -1855,6 +1883,113 @@ mod tests {
             "custom-claude",
         ] {
             assert!(fixture.root.join(name).join("x").is_file(), "{name}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sandbox_allows_default_xdg_and_go_caches() {
+        let fixture = Fixture::new();
+        assert_ok(&fixture.spec(
+            &shell_script(
+                "mkdir -p \"$HOME/.cache/custom-tool\" \"$HOME/.cache/go-build\" \"$HOME/go/pkg/mod\" \"$HOME/go/bin\" && \
+                 echo a > \"$HOME/.cache/custom-tool/x\" && \
+                 echo b > \"$HOME/.cache/go-build/x\" && \
+                 echo c > \"$HOME/go/pkg/mod/x\" && \
+                 echo d > \"$HOME/go/bin/x\"",
+            ),
+            &fixture.env,
+        ));
+        for rel in [
+            ".cache/custom-tool/x",
+            ".cache/go-build/x",
+            "go/pkg/mod/x",
+            "go/bin/x",
+        ] {
+            assert!(fixture.home.join(rel).is_file(), "{rel}");
+        }
+    }
+
+    #[test]
+    fn policy_and_seatbelt_include_xdg_and_go_caches() {
+        let root_dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root_dir.path()).unwrap();
+        let cwd = root.join("task");
+        let home = root.join("home");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let env = HashMap::from([("HOME".to_string(), home.display().to_string())]);
+        let cmd = vec!["/bin/sh".to_string()];
+        let spec = SandboxSpec {
+            cmd: &cmd,
+            cwd: &cwd,
+            env: &env,
+            source_roots: &[],
+            readonly_roots: &[],
+        };
+        let policy = build_policy(&spec, &[]).unwrap();
+        let profile = seatbelt_profile(&policy);
+
+        let mut expected_rw = vec![
+            home.join(".cache"),
+            home.join("go"),
+            home.join("go/pkg/mod"),
+        ];
+        #[cfg(target_os = "macos")]
+        {
+            expected_rw.push(home.join("Library/Caches"));
+            expected_rw.push(home.join("Library/Caches/go-build"));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            expected_rw.push(home.join(".cache/go-build"));
+        }
+
+        for path in &expected_rw {
+            assert!(
+                policy.read_write.contains(path),
+                "expected {} in policy.read_write",
+                path.display()
+            );
+            let rule = format!(
+                "(allow file-read* file-write* (subpath {}))",
+                seatbelt_quote(path)
+            );
+            assert!(
+                profile.contains(&rule),
+                "expected seatbelt rule `{rule}` in profile"
+            );
+        }
+
+        let no_home_env = HashMap::from([
+            (
+                "GOCACHE".to_string(),
+                root.join("nohome-gocache").display().to_string(),
+            ),
+            (
+                "GOMODCACHE".to_string(),
+                root.join("nohome-gomodcache").display().to_string(),
+            ),
+            (
+                "GOPATH".to_string(),
+                root.join("nohome-gopath").display().to_string(),
+            ),
+        ]);
+        let no_home_spec = SandboxSpec {
+            cmd: &cmd,
+            cwd: &cwd,
+            env: &no_home_env,
+            source_roots: &[],
+            readonly_roots: &[],
+        };
+        let no_home_policy = build_policy(&no_home_spec, &[]).unwrap();
+        for name in ["nohome-gocache", "nohome-gomodcache", "nohome-gopath"] {
+            let path = root.join(name);
+            assert!(
+                no_home_policy.read_write.contains(&path),
+                "expected {} in no_home_policy.read_write",
+                path.display()
+            );
         }
     }
 
