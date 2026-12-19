@@ -108,7 +108,7 @@ export function BoardColumn({
     >
       <header className="kb-column-head">
         <h2>{column.name}</h2>
-        <span className="kb-count" title="Cards in this column">
+        <span className="kb-count">
           {cards.length}
         </span>
         {cards.length > 0 ? (
@@ -117,11 +117,6 @@ export function BoardColumn({
             className="kb-btn kb-btn-ghost kb-btn-sm kb-column-toggle"
             onClick={() => onSetColumn(cards.map((card) => card.id), !allCollapsed)}
             aria-label={
-              allCollapsed
-                ? `Expand cards in ${column.name}`
-                : `Collapse cards in ${column.name}`
-            }
-            title={
               allCollapsed
                 ? `Expand cards in ${column.name}`
                 : `Collapse cards in ${column.name}`
@@ -135,7 +130,6 @@ export function BoardColumn({
           className="kb-btn kb-btn-ghost kb-btn-sm"
           onClick={() => onAddCard(column.id)}
           aria-label={`Add card to ${column.name}`}
-          title="New card here"
         >
           +
         </button>

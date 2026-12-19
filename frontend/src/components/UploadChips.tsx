@@ -31,7 +31,7 @@ export function UploadChips({
           ) : (
             <span className="kb-upload-icon" aria-hidden="true">📎</span>
           )}
-          <span className="kb-upload-name" title={upload.name}>{upload.name}</span>
+          <span className="kb-upload-name">{upload.name}</span>
           <span className="kb-upload-status">{upload.status ?? "uploading…"}</span>
           {onRemove ? (
             <button
@@ -39,7 +39,6 @@ export function UploadChips({
               className="kb-upload-remove"
               onClick={() => onRemove(upload.key)}
               aria-label={`Remove ${upload.name}`}
-              title={`Remove ${upload.name}`}
             >
               ✕
             </button>

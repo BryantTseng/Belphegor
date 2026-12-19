@@ -289,7 +289,6 @@ export function NewCardModal({
               className="kb-btn kb-btn-ghost kb-btn-sm"
               onClick={() => fileInputRef.current?.click()}
               disabled={pending}
-              title="Attach files (paste or drop also works)"
             >
               Attach
             </button>
@@ -334,7 +333,6 @@ export function NewCardModal({
                           type="button"
                           className="kb-label-edit"
                           aria-label={`Edit ${label.title}`}
-                          title={`Edit ${label.title}`}
                           disabled={pending}
                           onClick={() => setEditingLabel(label)}
                         >
@@ -369,7 +367,7 @@ export function NewCardModal({
               <ul className="kb-deps-list" aria-label="Selected blockers">
                 {selectedBlockers.map((card) => (
                   <li key={card.id} className={`kb-dep${card.done ? " kb-dep-done" : ""}`}>
-                    <span className="kb-dep-title" title={card.title}>
+                    <span className="kb-dep-title">
                       {card.title}
                     </span>
                     <span className="kb-dep-list">{card.list_name}</span>
@@ -377,7 +375,6 @@ export function NewCardModal({
                       type="button"
                       className="kb-btn kb-btn-ghost kb-btn-sm"
                       aria-label={`Remove blocker ${card.title}`}
-                      title="Remove this blocker"
                       disabled={pending}
                       onClick={() =>
                         setBlockerIds((previous) => previous.filter((id) => id !== card.id))
@@ -401,7 +398,6 @@ export function NewCardModal({
                 );
               }}
               ariaLabel="Add a blocker"
-              title="Add a card that blocks this one"
             />
           </div>
 

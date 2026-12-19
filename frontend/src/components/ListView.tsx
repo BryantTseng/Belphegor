@@ -82,7 +82,6 @@ export function ListView({
                     aria-label={`Card #${cardRef(card)}: ${card.title}${
                       active ? ` · ${activeFlag.title}` : ""
                     }`}
-                    title={active ? activeFlag.title : undefined}
                     onClick={(event) => {
                       const target = event.target as HTMLElement;
                       if (target.closest("button, select, a, input")) return;
@@ -103,7 +102,7 @@ export function ListView({
                       onToggle={() => onToggleSelect(card.id)}
                     />
 
-                    <span className="kb-list-id kb-mono" title={`Card ${cardRef(card)}`}>
+                    <span className="kb-list-id kb-mono">
                       #{cardRef(card)}
                     </span>
 
@@ -111,7 +110,6 @@ export function ListView({
                       type="button"
                       className="kb-list-title"
                       onClick={() => onOpenCard(card.id)}
-                      title={card.title}
                     >
                       {card.title}
                     </button>
@@ -127,25 +125,22 @@ export function ListView({
 
                     <span className="kb-list-meta">
                       {queued ? (
-                        <span className="kb-list-queued-badge" title="Queued">
+                        <span className="kb-list-queued-badge">
                           queued
                         </span>
                       ) : null}
                       {card.branch ? (
-                        <span className="kb-list-branch kb-mono" title={card.branch}>
+                        <span className="kb-list-branch kb-mono">
                           {card.branch}
                         </span>
                       ) : null}
                       {checklistTotal != null ? (
-                        <span className="kb-card-meta" title="Checklist items">
+                        <span className="kb-card-meta">
                           <ChecklistIcon /> {checklistDone != null ? `${checklistDone}/` : ""}
                           {checklistTotal}
                         </span>
                       ) : null}
-                      <span
-                        className="kb-card-meta"
-                        title={`${commentCount} comment${commentCount === 1 ? "" : "s"}`}
-                      >
+                      <span className="kb-card-meta">
                         <CommentIcon /> {commentCount}
                       </span>
                       {card.done ? <span className="kb-card-meta kb-ok">done</span> : null}
@@ -160,7 +155,6 @@ export function ListView({
                         options={columns.map((column) => ({ id: column.id, label: column.name }))}
                         onChange={(id) => onMove(card.id, id)}
                         ariaLabel={`Move ${card.title} to column`}
-                        title="Move to…"
                       />
                     </div>
                   </div>

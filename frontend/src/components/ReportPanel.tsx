@@ -375,7 +375,7 @@ export function ReportPanel({
             {report?.mode ? <span className="kb-report-pill">{report.mode}</span> : null}
             {agentModel ? <span className="kb-report-pill">{agentModel}</span> : null}
             {report?.git_footer ? (
-              <span className="kb-report-pill kb-report-pill-mono" title={report.git_footer}>
+              <span className="kb-report-pill kb-report-pill-mono">
                 {report.git_footer}
               </span>
             ) : null}
@@ -399,7 +399,6 @@ export function ReportPanel({
             className="kb-btn kb-btn-ghost kb-btn-icon"
             onClick={onClose}
             aria-label="Close report"
-            title="Close report (Esc)"
           >
             ✕
           </button>
@@ -450,7 +449,6 @@ export function ReportPanel({
                       setFlash(null);
                       prSync.mutate();
                     }}
-                    title="Re-check the workspace branches for pull requests"
                   >
                     {prSync.isPending ? "Refreshing…" : "Refresh PR links"}
                   </button>
@@ -473,13 +471,12 @@ export function ReportPanel({
                               href={primaryHref}
                               target="_blank"
                               rel="noopener noreferrer"
-                              title={primaryLabel}
                             >
                               <span className="kb-report-pr-label">{primaryLabel}</span>
                               <span aria-hidden="true">↗</span>
                             </a>
                           ) : (
-                            <span className="kb-report-pr-label" title={primaryLabel}>
+                            <span className="kb-report-pr-label">
                               {primaryLabel}
                             </span>
                           )}
@@ -487,7 +484,7 @@ export function ReportPanel({
                             <span className="kb-report-pill">{primaryState.toLowerCase()}</span>
                           ) : null}
                           {primary.branch ? (
-                            <span className="kb-report-pr-branch" title={primary.branch}>
+                            <span className="kb-report-pr-branch">
                               {primary.branch}
                             </span>
                           ) : null}
@@ -649,7 +646,6 @@ export function ReportPanel({
                       className="kb-btn kb-btn-ghost kb-btn-sm"
                       onClick={openFilePicker}
                       disabled={mutation.isPending || busy}
-                      title="Attach files (paste or drop also works)"
                     >
                       Attach
                     </button>
@@ -834,7 +830,6 @@ export function ReportPanel({
                       className="kb-btn kb-btn-ghost kb-btn-sm"
                       onClick={openFilePicker}
                       disabled={mutation.isPending || busy}
-                      title="Attach files (paste or drop also works)"
                     >
                       Attach
                     </button>

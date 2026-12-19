@@ -49,7 +49,7 @@ export function AttachmentPreview({ file }: { file: PreviewFile }) {
     <figure className={`kb-attachment-preview kb-attachment-${kind}`}>
       {body}
       <figcaption>
-        <span className="kb-attachment-name" title={file.name}>
+        <span className="kb-attachment-name">
           {body ? null : "📎 "}
           {file.name}
         </span>
