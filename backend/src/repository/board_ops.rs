@@ -780,6 +780,16 @@ impl Board {
         result.unwrap_or(false)
     }
 
+    /// Card IDs directly blocked by `blocker_id`, in link creation order.
+    pub fn blocked_card_ids(&self, blocker_id: &str) -> Result<Vec<String>, String> {
+        let conn = db::open(&self.db_path).map_err(|err| err.to_string())?;
+        db::blocked_card_ids(&conn, blocker_id).map_err(|err| match err {
+            db::DbError::Value(message) | db::DbError::Key(message) => message,
+            db::DbError::Db(err) => err.to_string(),
+            db::DbError::Io(err) => err.to_string(),
+        })
+    }
+
     pub fn task_labels(&self, card_id: &str) -> Result<Vec<Label>, String> {
         let conn = db::open(&self.db_path).map_err(|err| err.to_string())?;
         labels_for_card(&conn, card_id).map_err(|err| err.to_string())

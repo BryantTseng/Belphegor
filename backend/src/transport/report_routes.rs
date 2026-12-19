@@ -128,6 +128,7 @@ fn cleanup_report_done(
     let id = card_id.to_string();
     drop(tokio::task::spawn_blocking(move || {
         lifecycle::cleanup_done_workspace(runner.runtime(), &id);
+        lifecycle::enqueue_unblocked_dependents(runner.runtime(), &id);
     }));
 }
 

@@ -1,6 +1,6 @@
 //! `GET /api/settings` and `GET /api/settings/meta` payloads.
 //!
-//! Defines the 46-row settings schema, the TOML/env mapping and value
+//! Defines the 45-row settings schema, the TOML/env mapping and value
 //! decoding, and the flattened config view.
 //!
 //! The snapshot merges the TOML/env defaults with validated live SQLite
@@ -48,7 +48,7 @@ pub(crate) struct Setting {
 
 /// Every schema row in schema order.
 #[rustfmt::skip]
-pub(crate) const SETTINGS: [Setting; 46] = [
+pub(crate) const SETTINGS: [Setting; 45] = [
     Setting { key: "BELPHEGOR_AGENT_PROVIDER", section: Some("runtime"), toml_key: Some("agent_provider"), kind: Kind::Select, secret: false, read_only: false, restart: true, default: "opencode", choices: &["opencode", "claude", "agy"], minimum: None, maximum: None, help: "Headless agent runtime used to run cards." },
     Setting { key: "BELPHEGOR_MAX_CONCURRENT", section: Some("runtime"), toml_key: Some("max_concurrent"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "2", choices: &[], minimum: Some(1.0), maximum: Some(16.0), help: "Maximum number of task directories running at once (1-16)." },
     Setting { key: "BELPHEGOR_RUN_TIMEOUT", section: Some("runtime"), toml_key: Some("run_timeout"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "3600", choices: &[], minimum: Some(30.0), maximum: Some(86400.0), help: "Per-run wall-clock timeout (30-86400 seconds)." },
@@ -56,7 +56,6 @@ pub(crate) const SETTINGS: [Setting; 46] = [
     Setting { key: "BELPHEGOR_REQUIRE_INTAKE", section: Some("runtime"), toml_key: Some("require_intake"), kind: Kind::Bool, secret: false, read_only: false, restart: true, default: "1", choices: &[], minimum: None, maximum: None, help: "Park cards in Need Action when a run's workspace cannot be inferred." },
     Setting { key: "BELPHEGOR_NOTIFY", section: Some("runtime"), toml_key: Some("notify"), kind: Kind::Select, secret: false, read_only: false, restart: true, default: "auto", choices: &["auto", "off"], minimum: None, maximum: None, help: "auto uses notify-send when available; off disables desktop popups." },
     Setting { key: "BELPHEGOR_MAX_ATTACHMENT_MB", section: Some("runtime"), toml_key: Some("max_attachment_mb"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "100", choices: &[], minimum: Some(1.0), maximum: Some(1024.0), help: "Largest inbound/outbound card attachment accepted (1-1024 MB)." },
-    Setting { key: "BELPHEGOR_RECONCILE_EVERY", section: Some("runtime"), toml_key: Some("reconcile_every"), kind: Kind::Int, secret: false, read_only: false, restart: true, default: "60", choices: &[], minimum: Some(5.0), maximum: Some(3600.0), help: "How often the bridge reconciles board cards (5-3600 seconds)." },
     Setting { key: "SSL_CERT_FILE", section: Some("runtime"), toml_key: Some("ssl_cert_file"), kind: Kind::Path, secret: false, read_only: false, restart: true, default: "", choices: &[], minimum: None, maximum: None, help: "Optional CA bundle path used for outbound TLS requests." },
     Setting { key: "BELPHEGOR_PORT", section: Some("runtime"), toml_key: Some("port"), kind: Kind::Int, secret: false, read_only: true, restart: true, default: "8787", choices: &[], minimum: Some(1.0), maximum: Some(65535.0), help: "Lockout-risk: edit config.toml and restart the bridge." },
     Setting { key: "BELPHEGOR_BIND", section: Some("runtime"), toml_key: Some("bind"), kind: Kind::Text, secret: false, read_only: true, restart: true, default: "127.0.0.1", choices: &[], minimum: None, maximum: None, help: "Lockout-risk: edit config.toml and restart the bridge." },

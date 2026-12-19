@@ -50,11 +50,6 @@
           <input id="BELPHEGOR_MAX_ATTACHMENT_MB" name="BELPHEGOR_MAX_ATTACHMENT_MB" type="number" min="1" max="1024" step="1" data-default="100" oninput="formDirty=true">
           <div class="field-help">Largest inbound/outbound card attachment accepted (1-1024 MB).</div>
         </div>
-        <div data-providers="all" data-setting-key="BELPHEGOR_RECONCILE_EVERY">
-          <label for="BELPHEGOR_RECONCILE_EVERY">Reconcile Interval (seconds) <span class="restart-badge">restart required</span></label>
-          <input id="BELPHEGOR_RECONCILE_EVERY" name="BELPHEGOR_RECONCILE_EVERY" type="number" min="5" max="3600" step="1" data-default="60" oninput="formDirty=true">
-          <div class="field-help">How often the bridge reconciles board cards (5-3600 seconds).</div>
-        </div>
         <div data-providers="all" data-setting-key="SSL_CERT_FILE">
           <details class="advanced">
             <summary>Custom CA Bundle <span class="restart-badge">restart required</span></summary>

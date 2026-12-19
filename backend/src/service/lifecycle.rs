@@ -76,14 +76,8 @@ fn backlog_bucket(rt: &Runtime) -> String {
     bucket_setting(&rt.config, &rt.env, "BELPHEGOR_BACKLOG_BUCKET", "backlog")
 }
 
-/// Reconcile interval (`BELPHEGOR_RECONCILE_EVERY`, default 60 seconds).
-pub fn reconcile_interval(rt: &Runtime) -> u64 {
-    let raw = resolved_setting(&rt.config, &rt.env, "BELPHEGOR_RECONCILE_EVERY", "60");
-    match db::trim_whitespace(&raw).parse::<i64>() {
-        Ok(value) if value > 0 => value as u64,
-        _ => 60,
-    }
-}
+/// Safety-net reconcile interval in seconds.
+pub const RECONCILE_INTERVAL_SECS: u64 = 15;
 
 fn new_id() -> String {
     static LAST_ID: Mutex<u128> = Mutex::new(0);
@@ -927,12 +921,58 @@ pub fn reconcile_once(rt: &Runtime) {
     let _ = sync_late_pr_links(rt, &tasks, None);
 }
 
+/// Enqueue `card_id` immediately if it is idle, carries the trigger label, and
+/// needs work.
+pub fn enqueue_if_unblocked(rt: &Runtime, card_id: &str) -> bool {
+    if rt.jobs.is_busy(card_id) {
+        return false;
+    }
+    let Ok(task) = rt.board.load_task(card_id) else {
+        return false;
+    };
+    let trigger = db::trim_whitespace(&rt.config.trigger_label).to_lowercase();
+    if trigger.is_empty()
+        || !task
+            .labels
+            .iter()
+            .any(|label| db::trim_whitespace(&label.title).to_lowercase() == trigger)
+    {
+        return false;
+    }
+    if needs_work(rt, &task) {
+        tracing::info!(task = task.id, "unblocked card enqueued immediately");
+        rt.jobs.enqueue(&task.id);
+        return true;
+    }
+    false
+}
+
+/// Enqueue every card in `card_ids` that is now unblocked and needs work.
+pub fn enqueue_unblocked_ids(rt: &Runtime, card_ids: &[String]) -> usize {
+    card_ids
+        .iter()
+        .filter(|id| enqueue_if_unblocked(rt, id))
+        .count()
+}
+
+/// Enqueue every dependent of `blocker_id` that is now unblocked and needs work.
+pub fn enqueue_unblocked_dependents(rt: &Runtime, blocker_id: &str) -> usize {
+    let ids = match rt.board.blocked_card_ids(blocker_id) {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(task = blocker_id, %err, "reading blocked dependents failed");
+            return 0;
+        }
+    };
+    enqueue_unblocked_ids(rt, &ids)
+}
+
 /// Reconcile loop for the integrator to spawn on a background thread.
 pub fn reconcile_loop(rt: &Runtime) {
     recover_interrupted(rt, true);
     while !rt.is_shutdown() {
         reconcile_once(rt);
-        rt.wait_for_shutdown(Duration::from_secs(reconcile_interval(rt)));
+        rt.wait_for_shutdown(Duration::from_secs(RECONCILE_INTERVAL_SECS));
     }
 }
 
@@ -1039,5 +1079,118 @@ mod tests {
         cleanup_done_workspaces(&rt);
         assert!(!done_workspace.exists(), "idle Done card workspace removed");
         assert!(active_workspace.exists(), "non-Done workspace untouched");
+    }
+
+    fn unblock_test_runtime(dir: &Path) -> Arc<Runtime> {
+        let db_path = dir.join("board.sqlite3");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE boards (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE lists (
+                id TEXT PRIMARY KEY, board_id TEXT NOT NULL, name TEXT NOT NULL,
+                type TEXT NOT NULL DEFAULT 'active', position REAL NOT NULL DEFAULT 0
+             );
+             CREATE TABLE cards (
+                id TEXT PRIMARY KEY, board_id TEXT NOT NULL, list_id TEXT NOT NULL,
+                title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                position REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT 'now', updated_at TEXT NOT NULL DEFAULT 'now'
+             );
+             CREATE TABLE labels (
+                id TEXT PRIMARY KEY, board_id TEXT NOT NULL, title TEXT NOT NULL,
+                color TEXT NOT NULL DEFAULT '', position REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT 'now', updated_at TEXT NOT NULL DEFAULT 'now'
+             );
+             CREATE TABLE card_labels (
+                card_id TEXT NOT NULL, label_id TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT 'now',
+                PRIMARY KEY (card_id, label_id)
+             );
+             CREATE TABLE comments (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                card_id TEXT NOT NULL, body_text TEXT NOT NULL DEFAULT '',
+                body_raw TEXT NOT NULL DEFAULT '', author_kind TEXT NOT NULL DEFAULT 'bot',
+                author_username TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT 'now', updated_at TEXT NOT NULL DEFAULT 'now'
+             );
+             CREATE TABLE card_links (
+                blocker_id TEXT NOT NULL, blocked_id TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT 'now',
+                PRIMARY KEY (blocker_id, blocked_id)
+             );
+             INSERT INTO boards VALUES ('b1', 'General');
+             INSERT INTO lists VALUES ('l_done', 'b1', 'Done', 'closed', 1);
+             INSERT INTO lists VALUES ('l_todo', 'b1', 'To-Do', 'active', 2);
+             INSERT INTO lists VALUES ('l_queue', 'b1', 'Queue', 'active', 3);
+             INSERT INTO lists VALUES ('l_backlog', 'b1', 'Backlog', 'active', 4);
+             INSERT INTO lists VALUES ('l_need', 'b1', 'Need Action', 'active', 5);
+             INSERT INTO labels VALUES ('lab_ai', 'b1', 'ai', '4f7cff', 1, 'now', 'now');
+             INSERT INTO cards VALUES ('blocker_done', 'b1', 'l_done', 'Blocker Done', 'desc', 1, 'now', 'now');
+             INSERT INTO cards VALUES ('blocker_open', 'b1', 'l_todo', 'Blocker Open', 'desc', 2, 'now', 'now');
+             INSERT INTO cards VALUES ('dep_ready', 'b1', 'l_queue', 'Ready Dependent', 'desc', 3, 'now', 'now');
+             INSERT INTO cards VALUES ('dep_still_blocked', 'b1', 'l_queue', 'Still Blocked', 'desc', 4, 'now', 'now');
+             INSERT INTO cards VALUES ('dep_backlog', 'b1', 'l_backlog', 'Backlog Dep', 'desc', 5, 'now', 'now');
+             INSERT INTO cards VALUES ('dep_need', 'b1', 'l_need', 'Need Action Dep', 'desc', 6, 'now', 'now');
+             INSERT INTO cards VALUES ('dep_untriggered', 'b1', 'l_queue', 'Untriggered Dep', 'desc', 7, 'now', 'now');
+             INSERT INTO card_labels VALUES
+                ('dep_ready', 'lab_ai', 'now'),
+                ('dep_still_blocked', 'lab_ai', 'now'),
+                ('dep_backlog', 'lab_ai', 'now'),
+                ('dep_need', 'lab_ai', 'now');
+             INSERT INTO card_links VALUES ('blocker_done', 'dep_ready', '2026-01-01T00:00:01Z');
+             INSERT INTO card_links VALUES ('blocker_done', 'dep_still_blocked', '2026-01-01T00:00:02Z');
+             INSERT INTO card_links VALUES ('blocker_open', 'dep_still_blocked', '2026-01-01T00:00:03Z');
+             INSERT INTO card_links VALUES ('blocker_done', 'dep_backlog', '2026-01-01T00:00:04Z');
+             INSERT INTO card_links VALUES ('blocker_done', 'dep_need', '2026-01-01T00:00:05Z');
+             INSERT INTO card_links VALUES ('blocker_done', 'dep_untriggered', '2026-01-01T00:00:06Z');",
+        )
+        .unwrap();
+        drop(conn);
+        let mut env = HashMap::new();
+        env.insert(
+            "BELPHEGOR_STATE_ROOT".to_string(),
+            dir.join("state").display().to_string(),
+        );
+        env.insert(
+            "BELPHEGOR_TASKS_ROOT".to_string(),
+            dir.join("tasks").display().to_string(),
+        );
+        env.insert(
+            "BELPHEGOR_BOARD_DB".to_string(),
+            db_path.display().to_string(),
+        );
+        env.insert(
+            "BELPHEGOR_BOARD_ATTACHMENTS".to_string(),
+            dir.join("attachments").display().to_string(),
+        );
+        env.insert("BELPHEGOR_TRIGGER_LABEL".to_string(), "ai".to_string());
+        env.insert("BELPHEGOR_REQUIRE_INTAKE".to_string(), "0".to_string());
+        let config = Config::resolve(&env, &dir.join("absent.toml"));
+        Runtime::new(config, env, Arc::new(Mutex::new(HashMap::new())))
+    }
+
+    #[test]
+    fn enqueue_unblocked_dependents_enqueues_only_unblocked_triggered_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = unblock_test_runtime(dir.path());
+        let enqueued = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&enqueued);
+        rt.jobs.configure(move |task_id| {
+            seen.lock().unwrap().push(task_id.to_string());
+        });
+
+        let count = enqueue_unblocked_dependents(&rt, "blocker_done");
+        assert_eq!(count, 1);
+
+        // Wait briefly for the worker thread to invoke the handler.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if !enqueued.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*enqueued.lock().unwrap(), vec!["dep_ready".to_string()]);
+        rt.jobs.shutdown();
     }
 }
