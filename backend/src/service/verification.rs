@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::agent_output::FenceTracker;
 use crate::repository::report_store::{constant_time_eq, hmac_sha256_hex_bytes};
 
 pub const VERIFICATION_PREFIX: &str = "VERIFICATION:";
@@ -501,34 +502,107 @@ fn check_pair(entry: &Value) -> Option<(String, String)> {
     ))
 }
 
-fn verification_payload(reply: &str) -> Option<String> {
-    for raw_line in splitlines(reply) {
-        let line = raw_line.trim().trim_start_matches('`').trim();
-        if !line.starts_with(VERIFICATION_PREFIX) {
+fn parse_verification_line(raw_line: &str) -> Option<String> {
+    let mut s = raw_line.trim();
+    loop {
+        let before = s;
+        if let Some(rest) = s.strip_prefix('>') {
+            s = rest.trim_start();
             continue;
         }
-        let payload = line[VERIFICATION_PREFIX.len()..]
-            .trim()
-            .trim_end_matches('`')
-            .trim_end();
-        return Some(payload.to_string());
+        let hashes = s.chars().take_while(|&c| c == '#').count();
+        if hashes > 0 && hashes <= 6 && s[hashes..].chars().next().is_some_and(char::is_whitespace)
+        {
+            s = s[hashes..].trim_start();
+            continue;
+        }
+        if (s.starts_with('-') || s.starts_with('*'))
+            && s[1..].chars().next().is_some_and(char::is_whitespace)
+        {
+            s = s[1..].trim_start();
+            continue;
+        }
+        if s == before {
+            break;
+        }
     }
-    None
+    s = s.trim_start_matches(['*', '_', '`']).trim();
+    if s.len() < VERIFICATION_PREFIX.len()
+        || !s.as_bytes()[..VERIFICATION_PREFIX.len()]
+            .eq_ignore_ascii_case(VERIFICATION_PREFIX.as_bytes())
+    {
+        return None;
+    }
+    let payload = s[VERIFICATION_PREFIX.len()..]
+        .trim()
+        .trim_end_matches(['`', '*', '_'])
+        .trim_end();
+    if payload.is_empty() {
+        return None;
+    }
+    Some(payload.to_string())
 }
 
-/// Parse the first `VERIFICATION:` line from an agent reply.
-pub fn parse_reply(reply: &str) -> Option<Vec<(String, String)>> {
-    let payload = verification_payload(reply)?;
-    let data: Value = serde_json::from_str(&payload).ok()?;
+fn verification_candidates(reply: &str) -> Vec<(bool, String)> {
+    let mut fence = FenceTracker::new();
+    let mut out = Vec::new();
+    for raw_line in splitlines(reply) {
+        let is_fence = fence.step(&raw_line);
+        let in_fence = is_fence || fence.in_fence();
+        if let Some(payload) = parse_verification_line(&raw_line) {
+            out.push((in_fence, payload));
+        }
+    }
+    out
+}
+
+/// Remove `VERIFICATION:` directive lines outside fenced code blocks.
+pub fn strip_verification_lines(text: &str) -> String {
+    let mut fence = FenceTracker::new();
+    let mut kept = Vec::new();
+    for raw_line in splitlines(text) {
+        let is_fence = fence.step(&raw_line);
+        let in_fence = is_fence || fence.in_fence();
+        if !in_fence && parse_verification_line(&raw_line).is_some() {
+            continue;
+        }
+        kept.push(raw_line);
+    }
+    kept.join("\n").trim().to_string()
+}
+
+fn parse_checks_payload(payload: &str) -> Option<Vec<(String, String)>> {
+    let data: Value = serde_json::from_str(payload).ok()?;
     let entries = receipt_entries(&data)?;
     if entries.is_empty() {
         return None;
     }
     let mut checks = Vec::new();
-    for entry in entries.iter().take(MAX_CHECKS) {
-        checks.push(check_pair(entry)?);
+    for entry in entries {
+        if let Some(pair) = check_pair(&entry) {
+            checks.push(pair);
+            if checks.len() == MAX_CHECKS {
+                break;
+            }
+        }
     }
-    Some(checks)
+    (!checks.is_empty()).then_some(checks)
+}
+
+/// Parse the last valid `VERIFICATION:` line from an agent reply (preferring outside fences).
+pub fn parse_reply(reply: &str) -> Option<Vec<(String, String)>> {
+    let candidates = verification_candidates(reply);
+    for (in_fence, payload) in candidates.iter().rev() {
+        if !in_fence && let Some(checks) = parse_checks_payload(payload) {
+            return Some(checks);
+        }
+    }
+    for (in_fence, payload) in candidates.iter().rev() {
+        if *in_fence && let Some(checks) = parse_checks_payload(payload) {
+            return Some(checks);
+        }
+    }
+    None
 }
 
 /// Howard Hinnant's days-to-civil-date algorithm.
@@ -821,5 +895,18 @@ mod tests {
         assert_eq!(receipt_filename("."), "task.json");
         assert_eq!(receipt_filename(".."), "task.json");
         assert_eq!(receipt_filename(&"x".repeat(200)).len(), 128 + 5);
+    }
+
+    #[test]
+    fn parse_reply_prefers_outside_fence_last_valid_and_skips_bad_pairs() {
+        let reply = "Example:\n~~~text\nVERIFICATION: [[\"fake\", \"skip\"]]\n~~~\n\n**VERIFICATION: [[\"cargo fmt\", \"ok\"]]**\n- VERIFICATION: [[\"cargo test\", \"10 passed\"], [\"bad\"]]";
+        assert_eq!(
+            parse_reply(reply),
+            Some(vec![("cargo test".to_string(), "10 passed".to_string())])
+        );
+        let stripped = strip_verification_lines(reply);
+        assert!(stripped.contains("fake"));
+        assert!(!stripped.contains("cargo fmt"));
+        assert!(!stripped.contains("cargo test"));
     }
 }

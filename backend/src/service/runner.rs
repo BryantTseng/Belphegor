@@ -1540,67 +1540,80 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
     reply = stripped_reply;
     let mut uploaded_atts: Vec<serde_json::Value> = Vec::new();
     let mut attach_footer = String::new();
-    if !attach_specs.is_empty()
-        && let Some(cwd) = state.cwd.clone()
-    {
-        let mut uploaded_names: Vec<String> = Vec::new();
-        let mut attach_errors: Vec<String> = Vec::new();
-        let eff_sid = state
-            .attached_session_id
-            .clone()
-            .or_else(|| params.session_id.clone());
-        for (raw_path, disp_name) in &attach_specs {
-            let (resolved, err) = agent_output::resolve_attachable_path(
-                raw_path,
-                &cwd,
-                eff_sid.as_deref(),
-                Some(&cwd),
-                rt.config.max_attachment_bytes,
-            );
-            let Some(path) = resolved else {
-                attach_errors.push(err.unwrap_or_else(|| format!("`{raw_path}`: invalid")));
-                continue;
-            };
-            match rt.board.upload_attachment_file(
-                &params.task_id,
-                &rt.config.attachments_dir,
-                &path,
-                disp_name.as_deref(),
-                rt.config.max_attachment_bytes,
-            ) {
-                Ok(Some((att, mime))) => {
-                    uploaded_names.push(att.name.clone());
-                    uploaded_atts.push(serde_json::json!({
-                        "name": att.name,
-                        "url": att.url,
-                        "is_image": att.is_image,
-                        "mime": mime,
-                    }));
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    let name = path
-                        .file_name()
-                        .map(|part| part.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| raw_path.clone());
-                    attach_errors.push(format!("`{name}`: upload failed ({err})"));
+    if !attach_specs.is_empty() {
+        if let Some(cwd) = state.cwd.clone() {
+            let mut uploaded_names: Vec<String> = Vec::new();
+            let mut attach_errors: Vec<String> = Vec::new();
+            let eff_sid = state
+                .attached_session_id
+                .clone()
+                .or_else(|| params.session_id.clone());
+            for (raw_path, disp_name) in &attach_specs {
+                let (resolved, err) = agent_output::resolve_attachable_path(
+                    raw_path,
+                    &cwd,
+                    eff_sid.as_deref(),
+                    Some(&cwd),
+                    rt.config.max_attachment_bytes,
+                );
+                let Some(path) = resolved else {
+                    attach_errors.push(err.unwrap_or_else(|| format!("`{raw_path}`: invalid")));
+                    continue;
+                };
+                match rt.board.upload_attachment_file(
+                    &params.task_id,
+                    &rt.config.attachments_dir,
+                    &path,
+                    disp_name.as_deref(),
+                    rt.config.max_attachment_bytes,
+                ) {
+                    Ok(Some((att, mime))) => {
+                        uploaded_names.push(att.name.clone());
+                        uploaded_atts.push(serde_json::json!({
+                            "name": att.name,
+                            "url": att.url,
+                            "is_image": att.is_image,
+                            "mime": mime,
+                        }));
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        let name = path
+                            .file_name()
+                            .map(|part| part.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| raw_path.clone());
+                        attach_errors.push(format!("`{name}`: upload failed ({err})"));
+                    }
                 }
             }
-        }
-        if !uploaded_names.is_empty() {
-            let listing: Vec<String> = uploaded_names
+            if !uploaded_names.is_empty() {
+                let listing: Vec<String> = uploaded_names
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect();
+                attach_footer.push_str(&format!("\n\n📎 Attached to card: {}", listing.join(", ")));
+            }
+            if !attach_errors.is_empty() {
+                attach_footer.push_str(&format!(
+                    "\n\n⚠️ Could not attach: {}",
+                    attach_errors.join("; ")
+                ));
+            }
+        } else {
+            let names: Vec<String> = attach_specs
                 .iter()
-                .map(|name| format!("`{name}`"))
+                .map(|(path, _)| format!("`{path}`"))
                 .collect();
-            attach_footer.push_str(&format!("\n\n📎 Attached to card: {}", listing.join(", ")));
-        }
-        if !attach_errors.is_empty() {
             attach_footer.push_str(&format!(
-                "\n\n⚠️ Could not attach: {}",
-                attach_errors.join("; ")
+                "\n\n⚠️ Could not attach (no workspace directory): {}",
+                names.join(", ")
             ));
         }
     }
+
+    // PR_URL directives: strip from body while preserving URLs for pr_links discovery.
+    let (stripped_reply, pr_urls) = agent_output::extract_pr_url_directive(&reply);
+    reply = stripped_reply;
 
     // Questions.
     let (stripped_reply, questions) = questions::extract_questions(&reply);
@@ -1638,15 +1651,12 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
             .board
             .open_checklist_items(&params.task_id, &[FOLLOWUPS_LIST_NAME])
         {
-            Ok(non_followup) => {
-                let set: HashSet<String> = non_followup.into_iter().collect();
-                open_items
-                    .iter()
-                    .filter(|name| !set.contains(*name))
-                    .cloned()
-                    .collect()
+            Ok(non_followup) => subtract_multiset(&open_items, non_followup),
+            Err(err) => {
+                checklist_unreadable = true;
+                tracing::warn!(task = params.task_id, %err, "reading non-followup checklist items failed");
+                Vec::new()
             }
-            Err(_) => Vec::new(),
         }
     };
 
@@ -1656,11 +1666,16 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
         (Some(ctx), Some(cwd)) => Some(pr_repo_ctx(cwd, ctx)),
         _ => None,
     };
+    let pr_scan_reply = if pr_urls.is_empty() {
+        reply.clone()
+    } else {
+        format!("{}\n{}", reply, pr_urls.join("\n"))
+    };
     let (links, pr_errors) = pr_links::collect_pr_links(
         &params.task_id,
         pr_ctx_opt.as_ref(),
         state.cwd.as_deref(),
-        &reply,
+        &pr_scan_reply,
         Some(state.run_started_at),
         Some(&state.run_env),
     );
@@ -1741,19 +1756,24 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
             {
                 tracing::warn!(task = params.task_id, %err, "normalizing merge Follow-ups failed");
             }
-            if let Ok(items) = rt.board.open_checklist_items(&params.task_id, &[]) {
-                open_items = items;
+            match rt.board.open_checklist_items(&params.task_id, &[]) {
+                Ok(items) => open_items = items,
+                Err(err) => {
+                    checklist_unreadable = true;
+                    tracing::warn!(task = params.task_id, %err, "re-reading checklist items failed");
+                }
             }
-            if let Ok(non_followup) = rt
+            match rt
                 .board
                 .open_checklist_items(&params.task_id, &[FOLLOWUPS_LIST_NAME])
             {
-                let set: HashSet<String> = non_followup.into_iter().collect();
-                followups = open_items
-                    .iter()
-                    .filter(|name| !set.contains(*name))
-                    .cloned()
-                    .collect();
+                Ok(non_followup) => {
+                    followups = subtract_multiset(&open_items, non_followup);
+                }
+                Err(err) => {
+                    checklist_unreadable = true;
+                    tracing::warn!(task = params.task_id, %err, "re-reading non-followup checklist items failed");
+                }
             }
         }
     }
@@ -1926,7 +1946,7 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
         phase,
         &question_json,
         &uploaded_atts,
-        &links,
+        &pr_known,
         &pr_sync,
         &followups,
         &requested,
@@ -1940,12 +1960,12 @@ fn run_turn(rt: &Runtime, params: &TurnParams) -> Result<(), String> {
             &question_json,
             &report_url,
             &status,
-            &links,
+            &pr_known,
             &followups,
         )
     } else {
         let mut fallback = reply.clone();
-        let extras = crate::report_summary::format_extras_block(&links, &followups);
+        let extras = crate::report_summary::format_extras_block(&pr_known, &followups);
         if !extras.is_empty() {
             if !fallback.trim().is_empty() {
                 fallback = format!("{}\n\n{}", fallback.trim_end(), extras);
@@ -2119,6 +2139,37 @@ fn question_dicts(questions: &[questions::Question]) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn subtract_multiset(all: &[String], subtract: Vec<String>) -> Vec<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for item in subtract {
+        *counts.entry(item).or_insert(0) += 1;
+    }
+    let mut out = Vec::new();
+    for item in all {
+        if let Some(count) = counts.get_mut(item)
+            && *count > 0
+        {
+            *count -= 1;
+            continue;
+        }
+        out.push(item.clone());
+    }
+    out
+}
+
+fn strip_directives_for_status(text: &str) -> String {
+    let (s, _) = agent_output::extract_title_directive(text);
+    let (s, _) = agent_output::extract_repos_directive(&s);
+    let (s, _) = agent_output::extract_branch_directive(&s);
+    let (s, _) = agent_output::extract_access_request(&s);
+    let (s, _) = agent_output::extract_checklists(&s);
+    let (s, _) = agent_output::extract_attachments(&s);
+    let (s, _) = agent_output::extract_pr_url_directive(&s);
+    let s = crate::verification::strip_verification_lines(&s);
+    let (s, _) = questions::extract_questions(&s);
+    s
+}
+
 fn save_report_for(
     rt: &Runtime,
     params: &TurnParams,
@@ -2193,8 +2244,8 @@ fn save_report_for(
     }
     let payload = serde_json::Value::Object(payload);
     let reports_dir = rt.config.state_root.join("reports");
-    let saved = crate::repository::report_store::save_report(&reports_dir, &payload).is_ok();
-    if !saved {
+    if let Err(err) = crate::repository::report_store::save_report(&reports_dir, &payload) {
+        tracing::warn!(task = params.task_id, %err, "saving report failed");
         return String::new();
     }
     let base_url = rt
@@ -2207,7 +2258,16 @@ fn save_report_for(
         .get("BELPHEGOR_APPROVAL_BASE")
         .cloned()
         .unwrap_or(base_url);
-    let secret = rt.env.get("WEBHOOK_SECRET").cloned().unwrap_or_default();
+    let secret = {
+        let from_env = rt.env.get("WEBHOOK_SECRET").cloned().unwrap_or_default();
+        if !from_env.is_empty() {
+            from_env
+        } else {
+            crate::settings::read_config_values(&rt.config.config_file)
+                .remove("WEBHOOK_SECRET")
+                .unwrap_or_default()
+        }
+    };
     crate::repository::report_store::report_link(
         &base,
         &secret,
@@ -2538,11 +2598,29 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
                 crate::session_rotation::clear_handoff(&rt.config.state_root, &params.task_id);
             }
             journal_start(rt, state, params, new_sid.as_deref());
-            let parsed = agent_output::parse_status_detail(&result.text);
-            state.reply = parsed.body;
-            state.status = parsed.status;
-            state.status_quality = parsed.quality;
-            state.raw_status = parsed.raw_status;
+            let interim_input = if result.is_error || result.timed_out {
+                let parsed = agent_output::parse_status_detail(&result.text);
+                state.reply = parsed.body;
+                state.status = parsed.status;
+                state.status_quality = parsed.quality;
+                state.raw_status = parsed.raw_status;
+                None
+            } else {
+                let status_input = strip_directives_for_status(&result.text);
+                let parsed = agent_output::parse_status_detail(&status_input);
+                let raw_parsed = agent_output::parse_status_detail(&result.text);
+                state.reply = if raw_parsed.quality == StatusQuality::Malformed
+                    && parsed.quality != StatusQuality::Malformed
+                {
+                    agent_output::strip_status_line(&result.text)
+                } else {
+                    raw_parsed.body
+                };
+                state.status = parsed.status;
+                state.status_quality = parsed.quality;
+                state.raw_status = parsed.raw_status;
+                Some(status_input)
+            };
             if params.plan_only && state.status != "DONE" {
                 state.status = "NEEDS_INPUT".to_string();
             }
@@ -2561,7 +2639,7 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
             if !params.plan_only
                 && !state.provider_error
                 && !state.timed_out
-                && is_interim_turn(&result.text)
+                && is_interim_turn(interim_input.as_deref().unwrap_or(&result.text))
             {
                 state.status = "NEEDS_INPUT".to_string();
                 state.reply.push_str(&format!("\n\n{INTERIM_WARNING}"));
@@ -2624,6 +2702,9 @@ fn run_turn_inner(rt: &Runtime, params: &TurnParams, state: &mut TurnState) -> R
         {
             tracing::warn!(task = params.task_id, %err, "saving verification receipt failed");
         }
+    }
+    if !state.provider_error && !state.timed_out && !rt.force() {
+        state.reply = crate::verification::strip_verification_lines(&state.reply);
     }
 
     if state.cwd.is_some() && !state.provider_error && !state.timed_out {

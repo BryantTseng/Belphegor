@@ -1,5 +1,6 @@
 import { Component, Suspense, lazy } from "react";
 import type { ReactNode } from "react";
+import { OpenUiFallback } from "./OpenUiFallback";
 
 const LazyReportOpenUi = lazy(() => import("./ReportOpenUi"));
 
@@ -22,7 +23,7 @@ class OpenUiErrorBoundary extends Component<BoundaryProps, { failed: boolean }> 
   }
 
   render() {
-    if (this.state.failed) return null;
+    if (this.state.failed) return <OpenUiFallback source={this.props.source} />;
     return this.props.children;
   }
 }

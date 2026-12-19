@@ -131,12 +131,59 @@ pub fn save_report(reports_dir: &Path, report: &Value) -> io::Result<PathBuf> {
     );
 
     let path = reports_dir.join(format!("{task_id}_{comment_id}.json"));
-    fs::write(&path, &rendered)?;
-    fs::write(
-        reports_dir.join(format!("{task_id}_latest.json")),
+    write_atomic(&path, &rendered)?;
+    write_atomic(
+        &reports_dir.join(format!("{task_id}_latest.json")),
         &rendered,
     )?;
     Ok(path)
+}
+
+fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
+    use std::io::Write as _;
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("report.json");
+    let pid = std::process::id();
+    let mut temp_path = PathBuf::new();
+    let mut opened = None;
+    for attempt in 0..32u32 {
+        let candidate = parent.join(format!(".{file_name}.{pid}.{attempt}.tmp"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                temp_path = candidate;
+                opened = Some(file);
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    let Some(mut file) = opened else {
+        return Err(io::Error::other("could not create a report temp file"));
+    };
+    let written = (|| -> io::Result<()> {
+        file.write_all(contents.as_bytes())?;
+        file.flush()?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = written.and_then(|()| fs::rename(&temp_path, path)) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Escape non-ASCII as `\uXXXX` (with surrogate pairs) while saving pretty-printed JSON.
@@ -200,7 +247,14 @@ pub fn load_latest_plan_report(reports_dir: &Path, task_id: &str) -> Option<Stri
         return Some(text);
     }
     let prefix = format!("{task_id}_");
-    let mut best: Option<(SystemTime, String, String)> = None;
+    struct PlanCandidate {
+        modified: SystemTime,
+        timestamp: String,
+        comment_num: Option<u64>,
+        name: String,
+        markdown: String,
+    }
+    let mut best: Option<PlanCandidate> = None;
     for entry in fs::read_dir(reports_dir).ok()?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.starts_with(&prefix)
@@ -224,17 +278,59 @@ pub fn load_latest_plan_report(reports_dir: &Path, task_id: &str) -> Option<Stri
             .metadata()
             .and_then(|meta| meta.modified())
             .unwrap_or(UNIX_EPOCH);
+        let timestamp = ["generated_at", "created_at", "saved_at"]
+            .iter()
+            .find_map(|key| {
+                report
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("")
+            .to_string();
+        let comment_num = report
+            .get("comment_id")
+            .and_then(|v| match v {
+                Value::Number(n) => n.as_u64(),
+                Value::String(s) => s.trim().parse::<u64>().ok(),
+                _ => None,
+            })
+            .or_else(|| {
+                let stem = &name[prefix.len()..name.len() - 5];
+                stem.parse::<u64>().ok()
+            });
+        let candidate = PlanCandidate {
+            modified,
+            timestamp,
+            comment_num,
+            name,
+            markdown,
+        };
         let newer = match &best {
             None => true,
-            Some((best_time, best_name, _)) => {
-                modified > *best_time || (modified == *best_time && name > *best_name)
+            Some(prev) => {
+                if candidate.modified != prev.modified {
+                    candidate.modified > prev.modified
+                } else if !candidate.timestamp.is_empty()
+                    && !prev.timestamp.is_empty()
+                    && candidate.timestamp != prev.timestamp
+                {
+                    candidate.timestamp > prev.timestamp
+                } else if let (Some(c_num), Some(p_num)) = (candidate.comment_num, prev.comment_num)
+                    && c_num != p_num
+                {
+                    c_num > p_num
+                } else {
+                    candidate.name > prev.name
+                }
             }
         };
         if newer {
-            best = Some((modified, name, markdown));
+            best = Some(candidate);
         }
     }
-    best.map(|(_, _, markdown)| markdown)
+    best.map(|candidate| candidate.markdown)
 }
 
 fn now_iso() -> String {
@@ -362,5 +458,58 @@ mod tests {
             "c1",
             &sign_report("other", "t1", "c1")
         ));
+    }
+
+    #[test]
+    fn save_report_leaves_no_temp_files_and_plan_tie_breaks_by_timestamp_and_numeric_id() {
+        let dir = std::env::temp_dir().join(format!(
+            "belphegor-plan-tiebreak-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        save_report(
+            &dir,
+            &serde_json::json!({
+                "task_id": "t1",
+                "comment_id": "9",
+                "phase": "plan",
+                "saved_at": "2026-01-01T00:00:00+00:00",
+                "raw_markdown": "older plan 9",
+            }),
+        )
+        .unwrap();
+        save_report(
+            &dir,
+            &serde_json::json!({
+                "task_id": "t1",
+                "comment_id": "10",
+                "phase": "plan",
+                "saved_at": "2026-01-01T00:00:00+00:00",
+                "raw_markdown": "newer plan 10",
+            }),
+        )
+        .unwrap();
+        save_report(
+            &dir,
+            &serde_json::json!({
+                "task_id": "t1",
+                "comment_id": "2",
+                "phase": "implement",
+                "saved_at": "2026-01-01T00:00:01+00:00",
+                "raw_markdown": "impl",
+            }),
+        )
+        .unwrap();
+        // No leftover .tmp files
+        let has_tmp = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
+        assert!(!has_tmp);
+        assert_eq!(
+            load_latest_plan_report(&dir, "t1").as_deref(),
+            Some("newer plan 10")
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

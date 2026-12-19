@@ -1791,6 +1791,7 @@ pub fn markdown_to_html(md: &str) -> String {
             i += 1;
             let code_body = code_lines.join("\n");
             let lower_lang = lang.to_lowercase();
+            let lang_tag = lower_lang.split_whitespace().next().unwrap_or("");
             if lower_lang == "mermaid" {
                 out.push(format!(
                     "<div class=\"mermaid-wrap\"><pre class=\"mermaid\">{}</pre></div>",
@@ -1812,6 +1813,11 @@ pub fn markdown_to_html(md: &str) -> String {
                         html_escape(&code_body)
                     ));
                 }
+            } else if lang_tag == "openui" {
+                out.push(format!(
+                    "<pre><code class=\"lang-openui\">{}</code></pre>",
+                    html_escape(&code_body)
+                ));
             } else {
                 let cls = if lang.is_empty() {
                     String::new()
@@ -1959,6 +1965,14 @@ mod tests {
         assert_eq!(
             markdown_to_html("~~~~python\nprint(1)\n~~~~"),
             "<pre><code class=\"lang-python\">print(1)</code></pre>"
+        );
+        assert_eq!(
+            markdown_to_html("~~~OpenUI\nroot = Report(\"x\", \"ok\", [])\n~~~"),
+            "<pre><code class=\"lang-openui\">root = Report(&quot;x&quot;, &quot;ok&quot;, [])</code></pre>"
+        );
+        assert_eq!(
+            markdown_to_html("```openui\nroot = Report(\"x\", \"ok\", [])"),
+            "<pre><code class=\"lang-openui\">root = Report(&quot;x&quot;, &quot;ok&quot;, [])</code></pre>"
         );
         assert_eq!(markdown_to_html("##### Small"), "<h5>Small</h5>");
         assert_eq!(markdown_to_html("###### Smaller"), "<h6>Smaller</h6>");

@@ -12,15 +12,66 @@ const LONG_CHAR_THRESHOLD: usize = 1400;
 
 // ---------- fences ----------
 
-fn fence_marker(line: &str) -> Option<&'static str> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Fence {
+    ch: char,
+    len: usize,
+}
+
+fn parse_fence_open(line: &str) -> Option<(Fence, &str)> {
     let stripped = line.trim();
-    if stripped.starts_with("```") {
-        Some("```")
-    } else if stripped.starts_with("~~~") {
-        Some("~~~")
+    let ch = if stripped.starts_with('`') {
+        '`'
+    } else if stripped.starts_with('~') {
+        '~'
     } else {
-        None
+        return None;
+    };
+    let len = stripped.chars().take_while(|&c| c == ch).count();
+    if len < 3 {
+        return None;
     }
+    let info = stripped[len..].trim();
+    if ch == '`' && info.contains('`') {
+        return None;
+    }
+    Some((Fence { ch, len }, info))
+}
+
+fn is_fence_close(line: &str, open: Fence) -> bool {
+    let stripped = line.trim();
+    let len = stripped.chars().take_while(|&c| c == open.ch).count();
+    len >= open.len && stripped[len..].trim().is_empty()
+}
+
+fn strip_openui_blocks(markdown: &str) -> String {
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let Some((fence, info)) = parse_fence_open(lines[i]) else {
+            kept.push(lines[i]);
+            i += 1;
+            continue;
+        };
+        let is_openui = info
+            .split_whitespace()
+            .next()
+            .is_some_and(|tag| tag.eq_ignore_ascii_case("openui"));
+        let start = i;
+        i += 1;
+        while i < lines.len() {
+            if is_fence_close(lines[i], fence) {
+                i += 1;
+                break;
+            }
+            i += 1;
+        }
+        if !is_openui {
+            kept.extend_from_slice(&lines[start..i]);
+        }
+    }
+    kept.join("\n")
 }
 
 /// Return `true` when `text` opens a fenced `mermaid` block.
@@ -54,19 +105,26 @@ fn mermaid_fence_line(line: &str) -> bool {
 
 /// Append a matching closing fence when `text` ends inside an open block.
 pub fn ensure_balanced_fences(text: &str) -> String {
-    let mut open: Option<&'static str> = None;
+    let mut open: Option<Fence> = None;
     for line in text.lines() {
-        let Some(marker) = fence_marker(line) else {
-            continue;
-        };
         match open {
-            None => open = Some(marker),
-            Some(current) if current == marker => open = None,
-            Some(_) => {}
+            None => {
+                if let Some((fence, _)) = parse_fence_open(line) {
+                    open = Some(fence);
+                }
+            }
+            Some(current) => {
+                if is_fence_close(line, current) {
+                    open = None;
+                }
+            }
         }
     }
     match open {
-        Some(marker) => format!("{}\n{marker}", text.trim_end()),
+        Some(fence) => {
+            let closing: String = std::iter::repeat_n(fence.ch, fence.len).collect();
+            format!("{}\n{closing}", text.trim_end())
+        }
         None => text.to_string(),
     }
 }
@@ -271,6 +329,8 @@ pub fn format_board_summary(
     pr_links: &[Value],
     followups: &[String],
 ) -> String {
+    let cleaned = strip_openui_blocks(reply);
+    let reply = cleaned.as_str();
     let extras = format_extras_block(pr_links, followups);
     let is_long =
         reply.lines().count() > LONG_LINE_THRESHOLD || reply.chars().count() > LONG_CHAR_THRESHOLD;
@@ -340,20 +400,21 @@ pub fn extract_excerpt(reply: &str) -> String {
 
 fn extract_excerpt_limit(reply: &str, limit: usize) -> String {
     let lines: Vec<&str> = reply.lines().collect();
-    let mut fence: Option<&'static str> = None;
+    let mut fence: Option<Fence> = None;
     for (index, line) in lines.iter().enumerate() {
-        if let Some(marker) = fence_marker(line) {
-            match fence {
-                None => {
-                    fence = Some(marker);
+        match fence {
+            None => {
+                if let Some((opened, _)) = parse_fence_open(line) {
+                    fence = Some(opened);
+                    continue;
                 }
-                Some(open) if open == marker => fence = None,
-                Some(_) => {}
             }
-            continue;
-        }
-        if fence.is_some() {
-            continue;
+            Some(open) => {
+                if is_fence_close(line, open) {
+                    fence = None;
+                }
+                continue;
+            }
         }
         let Some(raw_inline) = tldr_inline(line) else {
             continue;
@@ -393,18 +454,21 @@ fn excerpt_text(lines: &[&str]) -> String {
 
 fn collect_paragraph(lines: &[&str], start: usize) -> String {
     let mut parts: Vec<&str> = Vec::new();
-    let mut fence: Option<&'static str> = None;
+    let mut fence: Option<Fence> = None;
     for line in &lines[start.min(lines.len())..] {
-        if let Some(marker) = fence_marker(line) {
-            match fence {
-                None => fence = Some(marker),
-                Some(open) if open == marker => fence = None,
-                Some(_) => {}
+        match fence {
+            None => {
+                if let Some((opened, _)) = parse_fence_open(line) {
+                    fence = Some(opened);
+                    continue;
+                }
             }
-            continue;
-        }
-        if fence.is_some() {
-            continue;
+            Some(open) => {
+                if is_fence_close(line, open) {
+                    fence = None;
+                }
+                continue;
+            }
         }
         let stripped = line.trim();
         if stripped.is_empty() {
@@ -429,18 +493,21 @@ fn collect_paragraph(lines: &[&str], start: usize) -> String {
 
 fn first_prose_paragraph(lines: &[&str]) -> String {
     let mut para: Vec<&str> = Vec::new();
-    let mut fence: Option<&'static str> = None;
+    let mut fence: Option<Fence> = None;
     for line in lines {
-        if let Some(marker) = fence_marker(line) {
-            match fence {
-                None => fence = Some(marker),
-                Some(open) if open == marker => fence = None,
-                Some(_) => {}
+        match fence {
+            None => {
+                if let Some((opened, _)) = parse_fence_open(line) {
+                    fence = Some(opened);
+                    continue;
+                }
             }
-            continue;
-        }
-        if fence.is_some() {
-            continue;
+            Some(open) => {
+                if is_fence_close(line, open) {
+                    fence = None;
+                }
+                continue;
+            }
         }
         let stripped = line.trim();
         let non_prose = tldr_marker_is_bare(stripped) || !is_excerpt_prose_line(stripped);
@@ -508,7 +575,7 @@ fn tldr_inline(line: &str) -> Option<String> {
 }
 
 fn is_excerpt_prose_line(stripped: &str) -> bool {
-    if stripped.is_empty() || fence_marker(stripped).is_some() {
+    if stripped.is_empty() || parse_fence_open(stripped).is_some() {
         return false;
     }
     if rule_line(stripped) || heading_line(stripped) {
@@ -691,6 +758,23 @@ fn wrapped_emphasis(text: &str) -> Option<(usize, String, String)> {
     None
 }
 
+fn find_balanced_paren_end(tail: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (idx, ch) in tail.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn remove_inline_images(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -705,7 +789,7 @@ fn remove_inline_images(text: &str) -> String {
             rest = after;
             continue;
         };
-        let Some(end) = tail.find(')') else {
+        let Some(end) = find_balanced_paren_end(tail) else {
             out.push_str(&rest[..start + 2]);
             rest = after;
             continue;
@@ -742,7 +826,7 @@ fn remove_inline_links(text: &str) -> String {
             rest = after;
             continue;
         };
-        let Some(end) = tail.find(')') else {
+        let Some(end) = find_balanced_paren_end(tail) else {
             out.push_str(&rest[..start + 1]);
             rest = after;
             continue;
@@ -1050,5 +1134,32 @@ mod tests {
         let excerpt = truncate(&words, 80);
         assert!(excerpt.chars().count() <= 80);
         assert!(excerpt.ends_with('…'));
+    }
+
+    #[test]
+    fn short_reply_strips_openui_blocks_and_handles_fence_lengths_and_balanced_parens() {
+        let short_with_openui =
+            "Short prose.\n```openui\nroot = Report(\"x\", \"DONE\", [])\n```\nDone.";
+        let out = format_board_summary(short_with_openui, &[], "http://r/1", "DONE", &[], &[]);
+        assert!(out.contains("Short prose."));
+        assert!(out.contains("Done."));
+        assert!(!out.contains("openui"));
+        assert!(!out.contains("Report("));
+
+        let only_openui = "~~~openui\nroot = Card()\n~~~";
+        let out_only = format_board_summary(only_openui, &[], "http://r/2", "DONE", &[], &[]);
+        assert!(out_only.contains(FALLBACK_TLDR));
+        assert!(!out_only.contains("openui"));
+
+        // Four-backtick fence containing three backticks does not close early.
+        let nested_fence =
+            "````markdown\n```\nTL;DR: inside outer fence\n```\n````\n\nReal summary.";
+        assert_eq!(extract_excerpt(nested_fence), "Real summary.");
+        let balanced = ensure_balanced_fences("````\n```\nhello");
+        assert!(balanced.ends_with("\n````"));
+
+        // Balanced parentheses in inline link URLs.
+        let wiki = "See [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) for details.";
+        assert_eq!(extract_excerpt(wiki), "See Foo for details.");
     }
 }

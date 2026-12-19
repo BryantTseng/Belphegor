@@ -21,20 +21,40 @@ pub(crate) const STEER_FOOTER: &str = "Treat this as the current instruction and
 const APPROVED_PLAN_LIMIT: usize = 8000;
 const PLAN_APPROVED_TRANSITION: &str = "## Phase transition: plan approved\nPLAN-FIRST / SPEC-ONLY mode is no longer active. The user approved the plan/spec; dispatch the implementation to worker subagents (with an integrator child to combine changes and commit), verify, and report per the implement-mode contract. Never edit tracked files directly in the orchestrator. Do not re-research the codebase or restart planning; do targeted read-only lookups only if a file changed or a concrete detail is missing.";
 
+fn parse_fence_open(stripped: &str) -> Option<(char, usize, &str)> {
+    let ch = stripped.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let count = stripped.chars().take_while(|c| *c == ch).count();
+    if count < 3 {
+        return None;
+    }
+    Some((ch, count, stripped[count..].trim()))
+}
+
+fn is_fence_close(line: &str, ch: char, count: usize) -> bool {
+    let stripped = line.trim();
+    let run = stripped.chars().take_while(|c| *c == ch).count();
+    run >= count && stripped[run..].trim().is_empty()
+}
+
 fn strip_openui_fences(text: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
-    let mut in_openui = false;
+    let mut openui_fence: Option<(char, usize)> = None;
     for line in text.lines() {
-        let trimmed = line.trim_start();
-        if in_openui {
-            if trimmed.starts_with("```") {
-                in_openui = false;
+        if let Some((ch, len)) = openui_fence {
+            if is_fence_close(line, ch, len) {
+                openui_fence = None;
             }
             continue;
         }
-        if trimmed.starts_with("```openui") {
-            in_openui = true;
-            continue;
+        if let Some((ch, len, info)) = parse_fence_open(line.trim()) {
+            let lang = info.split_whitespace().next().unwrap_or("");
+            if lang.eq_ignore_ascii_case("openui") {
+                openui_fence = Some((ch, len));
+                continue;
+            }
         }
         out.push(line);
     }
@@ -748,6 +768,28 @@ mod tests {
             "[claude --append-system-prompt]\nS\n\n[claude -p prompt]\nT"
         );
         assert_eq!(wrap_prompt("other", "S", "T"), "S\n\nT");
+    }
+
+    #[test]
+    fn strip_openui_fences_handles_tildes_case_and_fence_length() {
+        let input = "\
+Before
+~~~OpenUI v1
+root = Report(\"a\", \"ok\", [])
+~~~
+````openui
+```
+nested backticks
+```
+````
+```openui2
+keep me
+```
+After";
+        assert_eq!(
+            strip_openui_fences(input),
+            "Before\n```openui2\nkeep me\n```\nAfter"
+        );
     }
 
     #[test]

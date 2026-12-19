@@ -76,6 +76,57 @@ pub(crate) fn collapse_blank_lines(s: &str) -> String {
     out.trim().to_string()
 }
 
+/// Tracks fenced code blocks (```` ``` ```` and `~~~`), respecting fence
+/// character, length >= 3, and CommonMark closing rules.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FenceTracker {
+    fence: Option<(char, usize)>,
+}
+
+impl FenceTracker {
+    pub(crate) fn new() -> Self {
+        Self { fence: None }
+    }
+
+    pub(crate) fn in_fence(&self) -> bool {
+        self.fence.is_some()
+    }
+
+    /// Inspect `line` and update fence state. Returns `true` if `line` is
+    /// itself an opening or closing fence line.
+    pub(crate) fn step(&mut self, line: &str) -> bool {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        let Some(first) = trimmed.chars().next() else {
+            return false;
+        };
+        if first != '`' && first != '~' {
+            return false;
+        }
+        let len = trimmed.chars().take_while(|&c| c == first).count();
+        if len < 3 {
+            return false;
+        }
+        let rest = &trimmed[len * first.len_utf8()..];
+        match self.fence {
+            None => {
+                if first == '`' && rest.contains('`') {
+                    return false;
+                }
+                self.fence = Some((first, len));
+                true
+            }
+            Some((open_ch, open_len)) => {
+                if first == open_ch && len >= open_len && rest.trim().is_empty() {
+                    self.fence = None;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
 fn skip_ws(s: &str, mut i: usize) -> usize {
     while i < s.len() {
         let ch = s[i..].chars().next().unwrap();
@@ -87,6 +138,40 @@ fn skip_ws(s: &str, mut i: usize) -> usize {
     i
 }
 
+/// Strip leading markdown quote/heading/list prefixes and surrounding wrapper
+/// chars (`*`, `_`, `` ` ``) from a directive line, returning `(inner, stripped_wrappers)`.
+fn unwrap_directive_line(line: &str) -> (&str, bool) {
+    let mut s = line.trim();
+    loop {
+        let before = s;
+        if let Some(rest) = s.strip_prefix('>') {
+            s = rest.trim_start();
+            continue;
+        }
+        let hashes = s.chars().take_while(|&c| c == '#').count();
+        if hashes > 0 && hashes <= 6 && s[hashes..].chars().next().is_some_and(char::is_whitespace)
+        {
+            s = s[hashes..].trim_start();
+            continue;
+        }
+        if (s.starts_with('-') || s.starts_with('*'))
+            && s[1..].chars().next().is_some_and(char::is_whitespace)
+        {
+            s = s[1..].trim_start();
+            continue;
+        }
+        if s == before {
+            break;
+        }
+    }
+    let had_wrapper = s.starts_with(['*', '_', '`']);
+    if had_wrapper {
+        s = s.trim_start_matches(['*', '_', '`']).trim_start();
+        s = s.trim_end_matches(['*', '_', '`']).trim_end();
+    }
+    (s, had_wrapper)
+}
+
 /// Byte index right after `STATUS:` when the line matches `_STATUS_PREFIX_RE`.
 fn status_after_colon(line: &str) -> Option<usize> {
     let mut i = skip_ws(line, 0);
@@ -94,6 +179,13 @@ fn status_after_colon(line: &str) -> Option<usize> {
         let ch = line[i..].chars().next().unwrap();
         if matches!(ch, '*' | '_' | '`' | '"' | '\'' | '>' | '#') {
             i += ch.len_utf8();
+        } else if ch == '-'
+            && line[i + 1..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace)
+        {
+            i += 1;
         } else {
             break;
         }
@@ -145,15 +237,33 @@ fn parse_status_line_token(line: &str) -> Option<String> {
             break;
         }
     }
-    i = skip_ws(line, i);
-    if i == line.len() { Some(token) } else { None }
+    let after_token = skip_ws(line, i);
+    if after_token == line.len() {
+        return Some(token);
+    }
+    // Allow trailing parenthetical or dash note after whitespace, e.g. `STATUS: DONE (all green)`
+    if after_token > i {
+        let next = line[after_token..].chars().next().unwrap();
+        if matches!(next, '(' | '-' | '—' | '–') {
+            return Some(token);
+        }
+    }
+    None
 }
 
 fn is_fence_line(line: &str) -> bool {
     let s = line.trim();
-    let Some(rest) = s.strip_prefix("```") else {
+    let Some(first) = s.chars().next() else {
         return false;
     };
+    if first != '`' && first != '~' {
+        return false;
+    }
+    let len = s.chars().take_while(|&c| c == first).count();
+    if len < 3 {
+        return false;
+    }
+    let rest = &s[len * first.len_utf8()..];
     rest.chars()
         .all(|ch| ch == '-' || ch == '_' || ch.is_alphanumeric())
 }
@@ -173,13 +283,45 @@ fn strip_status_body(lines: &[&str]) -> String {
     body.join("\n").trim_end().to_string()
 }
 
+fn find_status_line_index(lines: &[&str]) -> Option<usize> {
+    let mut fence = FenceTracker::new();
+    let mut in_fence = Vec::with_capacity(lines.len());
+    for line in lines {
+        let is_fence = fence.step(line);
+        in_fence.push(is_fence || fence.in_fence());
+    }
+    if let Some(idx) = (0..lines.len())
+        .rev()
+        .find(|&i| !in_fence[i] && status_after_colon(lines[i]).is_some())
+    {
+        return Some(idx);
+    }
+    // Fallback: allow a final fenced `STATUS:` block when only blank/fence lines follow.
+    (0..lines.len()).rev().find(|&i| {
+        status_after_colon(lines[i]).is_some()
+            && lines[i + 1..]
+                .iter()
+                .all(|line| line.trim().is_empty() || is_fence_line(line))
+    })
+}
+
+/// Remove the last `STATUS:` line (preserving any lines after it) so downstream
+/// directive extractors can still inspect the rest of the reply.
+pub fn strip_status_line(text: &str) -> String {
+    let lines = split_lines(text);
+    let Some(idx) = find_status_line_index(&lines) else {
+        return text.to_string();
+    };
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    out.extend_from_slice(&lines[..idx]);
+    out.extend_from_slice(&lines[idx + 1..]);
+    collapse_blank_lines(&out.join("\n"))
+}
+
 /// Locate the last `STATUS:` line and report quality explicitly.
 pub fn parse_status_detail(text: &str) -> StatusParse {
     let lines = split_lines(text);
-    let idx = (0..lines.len())
-        .rev()
-        .find(|&i| status_after_colon(lines[i]).is_some());
-    let Some(idx) = idx else {
+    let Some(idx) = find_status_line_index(&lines) else {
         return StatusParse {
             body: text.to_string(),
             status: "NEEDS_INPUT".to_string(),
@@ -236,11 +378,11 @@ pub fn split_status(text: &str) -> (String, String) {
 }
 
 fn parse_branch_line(line: &str) -> Option<String> {
-    let s = line.trim_start();
+    let (s, _) = unwrap_directive_line(line);
     if s.len() < 7 || !s.as_bytes()[..7].eq_ignore_ascii_case(b"branch:") {
         return None;
     }
-    let rest = s[7..].trim();
+    let rest = s[7..].trim().trim_matches(['`', '*', '_']);
     if rest.is_empty() || rest.chars().any(char::is_whitespace) {
         return None;
     }
@@ -251,14 +393,13 @@ fn parse_branch_line(line: &str) -> Option<String> {
 pub fn extract_branch_directive(text: &str) -> (String, Option<String>) {
     let mut kept: Vec<&str> = Vec::new();
     let mut slug: Option<String> = None;
-    let mut in_fence = false;
+    let mut fence = FenceTracker::new();
     for line in split_lines(text) {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
+        if fence.step(line) || fence.in_fence() {
             kept.push(line);
             continue;
         }
-        if !in_fence && let Some(found) = parse_branch_line(line) {
+        if let Some(found) = parse_branch_line(line) {
             slug = Some(found);
             continue;
         }
@@ -268,7 +409,7 @@ pub fn extract_branch_directive(text: &str) -> (String, Option<String>) {
 }
 
 fn parse_repos_line(line: &str) -> Option<Vec<String>> {
-    let s = line.trim_start();
+    let (s, _) = unwrap_directive_line(line);
     if s.len() < 6 || !s.as_bytes()[..6].eq_ignore_ascii_case(b"repos:") {
         return None;
     }
@@ -278,7 +419,7 @@ fn parse_repos_line(line: &str) -> Option<Vec<String>> {
     }
     let repos: Vec<String> = rest
         .split(',')
-        .map(str::trim)
+        .map(|part| part.trim().trim_matches(['`', '*', '_']))
         .filter(|name| !name.is_empty())
         .map(str::to_string)
         .collect();
@@ -292,14 +433,13 @@ fn parse_repos_line(line: &str) -> Option<Vec<String>> {
 pub fn extract_repos_directive(text: &str) -> (String, Option<Vec<String>>) {
     let mut kept: Vec<&str> = Vec::new();
     let mut repos: Option<Vec<String>> = None;
-    let mut in_fence = false;
+    let mut fence = FenceTracker::new();
     for line in split_lines(text) {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
+        if fence.step(line) || fence.in_fence() {
             kept.push(line);
             continue;
         }
-        if !in_fence && let Some(found) = parse_repos_line(line) {
+        if let Some(found) = parse_repos_line(line) {
             repos = Some(found);
             continue;
         }
@@ -309,13 +449,17 @@ pub fn extract_repos_directive(text: &str) -> (String, Option<Vec<String>>) {
 }
 
 fn parse_title_line(line: &str) -> Option<String> {
-    let s = line.trim_start();
+    let (s, _) = unwrap_directive_line(line);
     if s.len() < 6 || !s.as_bytes()[..6].eq_ignore_ascii_case(b"title:") {
         return None;
     }
     let collapsed = s[6..].split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() || collapsed.chars().count() > 120 {
+    if collapsed.is_empty() {
         return None;
+    }
+    if collapsed.chars().count() > 120 {
+        let truncated: String = collapsed.chars().take(120).collect();
+        return Some(truncated.trim_end().to_string());
     }
     Some(collapsed)
 }
@@ -324,14 +468,13 @@ fn parse_title_line(line: &str) -> Option<String> {
 pub fn extract_title_directive(text: &str) -> (String, Option<String>) {
     let mut kept: Vec<&str> = Vec::new();
     let mut title: Option<String> = None;
-    let mut in_fence = false;
+    let mut fence = FenceTracker::new();
     for line in split_lines(text) {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
+        if fence.step(line) || fence.in_fence() {
             kept.push(line);
             continue;
         }
-        if !in_fence && let Some(found) = parse_title_line(line) {
+        if let Some(found) = parse_title_line(line) {
             title = Some(found);
             continue;
         }
@@ -340,13 +483,47 @@ pub fn extract_title_directive(text: &str) -> (String, Option<String>) {
     (kept.join("\n"), title)
 }
 
+fn parse_pr_url_line(line: &str) -> Option<String> {
+    let (s, _) = unwrap_directive_line(line);
+    if s.len() < 7 || !s.as_bytes()[..7].eq_ignore_ascii_case(b"pr_url:") {
+        return None;
+    }
+    let rest = s[7..].trim().trim_matches(['`', '*', '_', '<', '>']);
+    if rest.is_empty() || rest.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(rest.to_string())
+}
+
+/// Extract `PR_URL: <url>` directives outside fenced code blocks.
+pub fn extract_pr_url_directive(text: &str) -> (String, Vec<String>) {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut urls: Vec<String> = Vec::new();
+    let mut fence = FenceTracker::new();
+    for line in split_lines(text) {
+        if fence.step(line) || fence.in_fence() {
+            kept.push(line);
+            continue;
+        }
+        if let Some(url) = parse_pr_url_line(line) {
+            urls.push(url);
+            continue;
+        }
+        kept.push(line);
+    }
+    (collapse_blank_lines(&kept.join("\n")), urls)
+}
+
 fn parse_checklist_head(line: &str) -> Option<String> {
-    let s = line.trim_start();
-    let rest = s.strip_prefix("CHECKLIST:")?;
+    let (s, _) = unwrap_directive_line(line);
+    if s.len() < 10 || !s.as_bytes()[..10].eq_ignore_ascii_case(b"checklist:") {
+        return None;
+    }
+    let rest = s[10..].trim().trim_matches(['`', '*', '_']).trim();
     if rest.is_empty() {
         return None;
     }
-    Some(rest.trim().to_string())
+    Some(rest.to_string())
 }
 
 fn parse_checklist_item(line: &str) -> Option<(String, bool)> {
@@ -390,12 +567,21 @@ pub fn extract_checklists(text: &str) -> (String, Vec<(String, Vec<(String, bool
     let lines = split_lines(text);
     let mut kept: Vec<&str> = Vec::new();
     let mut checklists: Vec<(String, Vec<(String, bool)>)> = Vec::new();
+    let mut fence = FenceTracker::new();
     let mut i = 0usize;
     while i < lines.len() {
+        if fence.step(lines[i]) || fence.in_fence() {
+            kept.push(lines[i]);
+            i += 1;
+            continue;
+        }
         if let Some(name) = parse_checklist_head(lines[i]) {
             let mut items: Vec<(String, bool)> = Vec::new();
             let mut j = i + 1;
             while j < lines.len() {
+                if is_fence_line(lines[j]) {
+                    break;
+                }
                 if let Some(item) = parse_checklist_item(lines[j]) {
                     items.push(item);
                     j += 1;
@@ -408,9 +594,11 @@ pub fn extract_checklists(text: &str) -> (String, Vec<(String, Vec<(String, bool
                     break;
                 }
             }
-            checklists.push((name, items));
-            i = j;
-            continue;
+            if !items.is_empty() {
+                checklists.push((name, items));
+                i = j;
+                continue;
+            }
         }
         kept.push(lines[i]);
         i += 1;
@@ -423,17 +611,19 @@ fn strip_chars<'a>(s: &'a str, chars: &str) -> &'a str {
 }
 
 fn parse_attach_line(line: &str) -> Option<(String, Option<String>)> {
-    let s = line.trim_start();
-    let rest = s.strip_prefix("ATTACH:")?;
+    let (s, _) = unwrap_directive_line(line);
+    if s.len() < 7 || !s.as_bytes()[..7].eq_ignore_ascii_case(b"attach:") {
+        return None;
+    }
+    let rest = s[7..].trim();
     if rest.is_empty() {
         return None;
     }
-    let raw = rest.trim();
-    let (path_raw, disp) = match raw.find('|') {
+    let (path_raw, disp) = match rest.find('|') {
         Some(idx) => {
-            let name = raw[idx + 1..].trim();
+            let name = rest[idx + 1..].trim();
             (
-                &raw[..idx],
+                &rest[..idx],
                 if name.is_empty() {
                     None
                 } else {
@@ -441,7 +631,7 @@ fn parse_attach_line(line: &str) -> Option<(String, Option<String>)> {
                 },
             )
         }
-        None => (raw, None),
+        None => (rest, None),
     };
     let path = strip_chars(path_raw.trim(), "`'\"<>");
     Some((path.to_string(), disp))
@@ -451,15 +641,13 @@ fn parse_attach_line(line: &str) -> Option<(String, Option<String>)> {
 pub fn extract_attachments(text: &str) -> (String, Vec<(String, Option<String>)>) {
     let mut kept: Vec<&str> = Vec::new();
     let mut out: Vec<(String, Option<String>)> = Vec::new();
-    let mut in_fence = false;
+    let mut fence = FenceTracker::new();
     for line in split_lines(text) {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
+        if fence.step(line) || fence.in_fence() {
             kept.push(line);
             continue;
         }
-        if !in_fence
-            && let Some((path, disp)) = parse_attach_line(line)
+        if let Some((path, disp)) = parse_attach_line(line)
             && !path.is_empty()
         {
             out.push((path, disp));
@@ -575,36 +763,52 @@ pub fn is_done_command(text: &str) -> bool {
 }
 
 fn access_request_raw(line: &str) -> Option<&str> {
-    let s = line.trim_start();
-    let rest = s.strip_prefix(ACCESS_REQUEST_MARKER)?;
+    let (s, _) = unwrap_directive_line(line);
+    if s.len() < ACCESS_REQUEST_MARKER.len()
+        || !s.as_bytes()[..ACCESS_REQUEST_MARKER.len()]
+            .eq_ignore_ascii_case(ACCESS_REQUEST_MARKER.as_bytes())
+    {
+        return None;
+    }
+    let rest = s[ACCESS_REQUEST_MARKER.len()..].trim();
     if rest.is_empty() {
         return None;
     }
-    Some(rest.trim())
+    Some(rest)
 }
 
-/// Find the first `ACCESS_REQUEST:` line, returning `(line_index, raw_items)`.
+/// Find the first `ACCESS_REQUEST:` line outside fences, returning `(line_index, raw_items)`.
 pub fn find_access_request(text: &str) -> Option<(usize, String)> {
-    split_lines(text)
-        .into_iter()
-        .enumerate()
-        .find_map(|(idx, line)| access_request_raw(line).map(|raw| (idx, raw.to_string())))
+    let mut fence = FenceTracker::new();
+    for (idx, line) in split_lines(text).into_iter().enumerate() {
+        if fence.step(line) || fence.in_fence() {
+            continue;
+        }
+        if let Some(raw) = access_request_raw(line) {
+            return Some((idx, raw.to_string()));
+        }
+    }
+    None
 }
 
-/// Remove every `ACCESS_REQUEST:` directive line and return the first raw line.
+/// Remove every `ACCESS_REQUEST:` directive line outside fences and return the first raw line.
 pub fn extract_access_request(text: &str) -> (String, Option<String>) {
     let lines = split_lines(text);
     let mut first: Option<String> = None;
     let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut fence = FenceTracker::new();
     for line in &lines {
-        if let Some(raw) = access_request_raw(line) {
+        if !fence.step(line)
+            && !fence.in_fence()
+            && let Some(raw) = access_request_raw(line)
+        {
             if first.is_none() {
                 first = Some(raw.to_string());
             }
             kept.push("");
-        } else {
-            kept.push(line);
+            continue;
         }
+        kept.push(line);
     }
     if first.is_none() {
         return (text.to_string(), None);
@@ -687,8 +891,9 @@ pub fn parse_access_request_items(raw: &str) -> Vec<String> {
         let ch = text[j..].chars().next().unwrap();
         if matches!(
             ch,
-            '\n' | '\r' | '.' | ';' | '!' | ')' | ']' | '}' | '(' | '—' | '–' | '-'
-        ) {
+            '\n' | '\r' | '.' | ';' | '!' | ')' | ']' | '}' | '(' | '—' | '–' | '-' | ':'
+        ) || j > pos
+        {
             return tokens;
         }
         return Vec::new();
@@ -984,8 +1189,12 @@ pub struct AccessRequestMatch {
 }
 
 pub fn find_access_request_span(text: &str) -> Option<AccessRequestMatch> {
+    let mut fence = FenceTracker::new();
     for (idx, (start, end)) in splitline_spans(text).into_iter().enumerate() {
         let line = &text[start..end];
+        if fence.step(line) || fence.in_fence() {
+            continue;
+        }
         if let Some(raw) = access_request_raw(line) {
             return Some(AccessRequestMatch {
                 line_index: idx,
@@ -1023,7 +1232,18 @@ fn is_control_line(line: &str) -> bool {
     let trimmed = line.trim_start();
     let after_stars = trimmed.trim_start_matches('*').trim_start();
     let lower = after_stars.to_lowercase();
-    for token in ["status", "checklist", "attach", "branch", "access_request"] {
+    for token in [
+        "status",
+        "checklist",
+        "attach",
+        "branch",
+        "access_request",
+        "title",
+        "repos",
+        "pr_url",
+        "verification",
+        "questions",
+    ] {
         if let Some(rest) = lower.strip_prefix(token) {
             let rest = rest.trim_start();
             if rest.starts_with(':') {
@@ -1367,7 +1587,7 @@ mod tests {
     }
 
     #[test]
-    fn title_directive_is_case_insensitive_and_rejects_blank_or_overlong() {
+    fn title_directive_is_case_insensitive_and_truncates_overlong() {
         let raw = "Plan.\ntitle: fix-it\nStatus.";
         let (cleaned, title) = extract_title_directive(raw);
         assert_eq!(title.as_deref(), Some("fix-it"));
@@ -1381,8 +1601,8 @@ mod tests {
         let overlong = "x".repeat(121);
         let raw = format!("Plan.\nTITLE: {overlong}\nStatus.");
         let (cleaned, title) = extract_title_directive(&raw);
-        assert_eq!(title, None);
-        assert_eq!(cleaned, raw);
+        assert_eq!(title, Some("x".repeat(120)));
+        assert_eq!(cleaned, "Plan.\nStatus.");
 
         let raw = format!("Plan.\nTITLE: {}\nStatus.", "x".repeat(120));
         let (cleaned, title) = extract_title_directive(&raw);
@@ -1502,5 +1722,82 @@ mod tests {
         assert!(contains_mermaid_fence("~~~ Mermaid extra\n"));
         assert!(!contains_mermaid_fence("mentions mermaid in prose"));
         assert!(!contains_mermaid_fence("```mermaidjs\n```"));
+    }
+
+    #[test]
+    fn fence_tracker_handles_tildes_and_fence_lengths() {
+        let raw = "~~~~markdown\n```\nBRANCH: fake-branch\nTITLE: fake-title\nREPOS: fake\nCHECKLIST: Fake\n- [ ] item\nATTACH: fake.png\nACCESS_REQUEST: gh\nPR_URL: https://github.com/a/b/pull/1\n~~~~\n\nBRANCH: real-branch";
+        let (cleaned, branch) = extract_branch_directive(raw);
+        assert_eq!(branch.as_deref(), Some("real-branch"));
+        assert!(cleaned.contains("BRANCH: fake-branch"));
+
+        let (_, title) = extract_title_directive(raw);
+        assert_eq!(title, None);
+        let (_, repos) = extract_repos_directive(raw);
+        assert_eq!(repos, None);
+        let (_, checklists) = extract_checklists(raw);
+        assert!(checklists.is_empty());
+        let (_, atts) = extract_attachments(raw);
+        assert!(atts.is_empty());
+        assert_eq!(find_access_request(raw), None);
+        assert_eq!(find_access_request_span(raw), None);
+        let (_, ar) = extract_access_request(raw);
+        assert_eq!(ar, None);
+        let (_, pr_urls) = extract_pr_url_directive(raw);
+        assert!(pr_urls.is_empty());
+    }
+
+    #[test]
+    fn markdown_wrappers_and_status_notes() {
+        let (cleaned, branch) = extract_branch_directive("Body\n**BRANCH: fix-bug**\nEnd");
+        assert_eq!(branch.as_deref(), Some("fix-bug"));
+        assert_eq!(cleaned, "Body\nEnd");
+
+        let (cleaned, title) = extract_title_directive("Body\n`TITLE: My Title`\nEnd");
+        assert_eq!(title.as_deref(), Some("My Title"));
+        assert_eq!(cleaned, "Body\nEnd");
+
+        let (cleaned, checklists) =
+            extract_checklists("Body\n**CHECKLIST: Tasks**\n- [x] One\nEnd");
+        assert_eq!(checklists.len(), 1);
+        assert_eq!(checklists[0].0, "Tasks");
+        assert!(!cleaned.contains("CHECKLIST:"));
+
+        let (cleaned, empty_cl) = extract_checklists("Body\nCHECKLIST: Empty\n\nEnd");
+        assert!(empty_cl.is_empty());
+        assert!(cleaned.contains("CHECKLIST: Empty"));
+
+        let (cleaned, ar) = extract_access_request("Body\n- ACCESS_REQUEST: gh to push\nEnd");
+        assert_eq!(ar.as_deref(), Some("gh to push"));
+        assert!(!cleaned.contains("ACCESS_REQUEST:"));
+        assert_eq!(
+            parse_access_request_items("gh to push"),
+            vec!["gh".to_string()]
+        );
+
+        for status_line in [
+            "STATUS: DONE (all tests pass)",
+            "STATUS: DONE - ready for review",
+            "- STATUS: DONE",
+            "**STATUS: NEEDS_INPUT (need key)**",
+        ] {
+            let parsed = parse_status_detail(&format!("Body\n\n{status_line}"));
+            assert_eq!(parsed.quality, StatusQuality::Ok, "line={status_line}");
+            assert_eq!(parsed.body, "Body", "line={status_line}");
+        }
+    }
+
+    #[test]
+    fn pr_url_directive_extracts_and_strips() {
+        let raw = "Opened PR.\nPR_URL: https://github.com/org/repo/pull/42\n**PR_URL: <https://github.com/org/repo/pull/43>**\n";
+        let (cleaned, urls) = extract_pr_url_directive(raw);
+        assert_eq!(
+            urls,
+            vec![
+                "https://github.com/org/repo/pull/42".to_string(),
+                "https://github.com/org/repo/pull/43".to_string()
+            ]
+        );
+        assert_eq!(cleaned, "Opened PR.");
     }
 }
