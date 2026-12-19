@@ -229,6 +229,15 @@ async fn handle_report_click(
         let page = render(still_open, "");
         return html_response_owned(StatusCode::OK, page);
     }
+    let lock = report_action_lock(task_id, &report_comment_id);
+    let _guard = lock.lock().await;
+    let comments = match board.get_comments(task_id) {
+        Ok(comments) => comments,
+        Err(err) => {
+            return html_response_owned(StatusCode::INTERNAL_SERVER_ERROR, error_page(&err));
+        }
+    };
+    let still_open = link_still_open(&comments, &comment_id);
     if !still_open {
         let page = render(false, "");
         return html_response_owned(StatusCode::CONFLICT, page);
@@ -262,22 +271,29 @@ async fn handle_report_click(
 }
 
 async fn declared_body(request: Request) -> Result<Vec<u8>, String> {
-    let declared = match request.headers().get(header::CONTENT_LENGTH) {
-        None => 0_i64,
+    let limit = match request.headers().get(header::CONTENT_LENGTH) {
+        None => JSON_BODY_LIMIT,
         Some(raw) => {
             let text = raw.to_str().unwrap_or("").trim();
             if text.is_empty() {
-                0
+                JSON_BODY_LIMIT
             } else {
-                text.parse::<i64>()
-                    .map_err(|_| "Invalid Content-Length header".to_string())?
+                let declared = text
+                    .parse::<i64>()
+                    .map_err(|_| "Invalid Content-Length header".to_string())?;
+                if declared < 0 {
+                    return Err("Invalid Content-Length header".to_string());
+                }
+                let declared = usize::try_from(declared).unwrap_or(usize::MAX);
+                if declared > JSON_BODY_LIMIT {
+                    return Err(format!(
+                        "Request body too large (limit {JSON_BODY_LIMIT} bytes)"
+                    ));
+                }
+                declared
             }
         }
     };
-    if declared <= 0 {
-        return Ok(Vec::new());
-    }
-    let limit = usize::try_from(declared).unwrap_or(usize::MAX);
     let bytes = axum::body::to_bytes(request.into_body(), limit)
         .await
         .map_err(|_| "Invalid Content-Length header".to_string())?;
@@ -459,33 +475,31 @@ fn json_error_position(text: &str, line: usize, column: usize, at_end: bool) -> 
 }
 
 async fn read_report_json_body(request: Request) -> Result<Value, String> {
-    let declared = match request.headers().get(header::CONTENT_LENGTH) {
+    let too_large = || format!("Request body too large (limit {JSON_BODY_LIMIT} bytes)");
+    let limit = match request.headers().get(header::CONTENT_LENGTH) {
         Some(raw) => {
             let text = raw.to_str().unwrap_or("").trim();
             if text.is_empty() {
-                0_i64
+                JSON_BODY_LIMIT
             } else {
-                text.parse::<i64>()
-                    .map_err(|_| "Invalid Content-Length header".to_string())?
+                let declared = text
+                    .parse::<i64>()
+                    .map_err(|_| "Invalid Content-Length header".to_string())?;
+                if declared < 0 {
+                    return Err("Invalid Content-Length header".to_string());
+                }
+                let declared = usize::try_from(declared).unwrap_or(usize::MAX);
+                if declared > JSON_BODY_LIMIT {
+                    return Err(too_large());
+                }
+                declared
             }
         }
-        None => 0_i64,
+        None => JSON_BODY_LIMIT,
     };
-    if declared < 0 {
-        return Err("Invalid Content-Length header".to_string());
-    }
-    let too_large = || format!("Request body too large (limit {JSON_BODY_LIMIT} bytes)");
-    if declared as usize > JSON_BODY_LIMIT {
-        return Err(too_large());
-    }
-    let bytes = if declared == 0 {
-        Vec::new()
-    } else {
-        axum::body::to_bytes(request.into_body(), declared as usize)
-            .await
-            .map_err(|_| too_large())?
-            .to_vec()
-    };
+    let bytes = axum::body::to_bytes(request.into_body(), limit)
+        .await
+        .map_err(|_| too_large())?;
     let text = std::str::from_utf8(&bytes).map_err(|err| format!("Invalid JSON body: {err}"))?;
     let source = if text.is_empty() { "{}" } else { text };
     serde_json::from_str(source)
@@ -535,6 +549,21 @@ async fn report_api_get(state: AppState, query: &str) -> Response {
     }
 }
 
+fn report_action_lock(card_id: &str, comment_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    type ReportActionLockMap = Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>;
+
+    static LOCKS: OnceLock<ReportActionLockMap> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .entry((card_id.to_string(), comment_id.to_string()))
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
 async fn report_api_post(state: AppState, request: Request) -> Response {
     if cross_origin_write(request.headers()) {
         return json_error_body(StatusCode::FORBIDDEN, "cross-origin writes are not allowed");
@@ -549,15 +578,17 @@ async fn report_api_post(state: AppState, request: Request) -> Response {
     let card_id = trimmed_text_field(&data, "card_id");
     let comment_id = trimmed_text_field(&data, "comment_id");
     let action = trimmed_text_field(&data, "action");
-    let report = match report_detail(&state.config, &card_id, &comment_id) {
-        Ok(report) => report,
-        Err(err) => return json_error_body(status_for_report_error(&err), err.message()),
-    };
     let answers = data.get("answers");
     let reply_text = data.get("reply_text");
     let form = match build_qa_form(&action, answers, reply_text) {
         Ok(form) => form,
         Err(message) => return json_error_body(StatusCode::BAD_REQUEST, message),
+    };
+    let lock = report_action_lock(&card_id, &comment_id);
+    let _guard = lock.lock().await;
+    let report = match report_detail(&state.config, &card_id, &comment_id) {
+        Ok(report) => report,
+        Err(err) => return json_error_body(status_for_report_error(&err), err.message()),
     };
     let still_open = report.get("still_open").and_then(Value::as_bool);
     let config = state.config.as_ref();
@@ -595,4 +626,28 @@ pub async fn report_api_route(State(state): State<AppState>, req: Request) -> Re
         return report_api_post(state, req).await;
     }
     StatusCode::NOT_FOUND.into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn body_readers_handle_missing_content_length() {
+        let req_form = Request::builder()
+            .method("POST")
+            .uri("/report?t=t1&c=c1&s=sig")
+            .body(Body::from("action=proceed"))
+            .unwrap();
+        assert_eq!(declared_body(req_form).await.unwrap(), b"action=proceed");
+
+        let req_json = Request::builder()
+            .method("POST")
+            .uri("/api/kanban/report")
+            .body(Body::from(r#"{"card_id":"t1","action":"proceed"}"#))
+            .unwrap();
+        let parsed = read_report_json_body(req_json).await.unwrap();
+        assert_eq!(parsed["card_id"], "t1");
+        assert_eq!(parsed["action"], "proceed");
+    }
 }

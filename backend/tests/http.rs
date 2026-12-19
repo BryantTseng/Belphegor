@@ -8718,7 +8718,7 @@ async fn prompt_report_contract_is_universal_and_content_conditional() {
         "Never repeat bridge-rendered metadata in prose",
         "PR_URL:`, `QUESTIONS:`, `CHECKLIST:`, `ATTACH:`, `STATUS:`",
         "no `<script>`, external assets, or CSS",
-        "never `mermaid`/`diagram-design`",
+        "fenced ```mermaid block or a fenced ```svg block",
         "`QUESTIONS:` block, never numbered prose questions",
         "also `ACCESS_REQUEST:`",
         "MUST include exactly one concise fenced ```openui block at the top of the report",
@@ -8726,7 +8726,7 @@ async fn prompt_report_contract_is_universal_and_content_conditional() {
         "include only non-empty sections",
         "put long content under `## Details` (collapsed)",
         "do not repeat OpenUI content in markdown prose",
-        "falls back to markdown alone",
+        "falls back to raw/markdown rendering",
     ] {
         assert!(
             system.contains(expected),

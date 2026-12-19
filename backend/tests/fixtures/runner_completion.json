@@ -21,7 +21,7 @@
       "reply": "Intro paragraph.\n\n## Details\nMore.\n\nSTATUS: NEEDS_INPUT"
     },
     {
-      "has_marker": true,
+      "has_marker": false,
       "reason": "First real paragraph.",
       "reply": "```\nACCESS_REQUEST: gh\n```\n\nFirst real paragraph."
     },

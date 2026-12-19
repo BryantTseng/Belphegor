@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
@@ -115,33 +114,6 @@ fn truthy_opt(value: Option<&Value>) -> bool {
 /// String-coerced report field, or `""` when missing/falsy.
 fn truthy_text(value: Option<&Value>) -> String {
     string_or(value, "")
-}
-
-fn now_iso() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let mut year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = mp + if mp < 10 { 3 } else { -9 };
-    if month <= 2 {
-        year += 1;
-    }
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}+00:00",
-        rem / 3_600,
-        (rem % 3_600) / 60,
-        rem % 60
-    )
 }
 
 // ---------- URL helpers ----------
@@ -577,11 +549,9 @@ fn merge_links(items: &[Value]) -> Vec<Value> {
             _ => "gh".to_string(),
         };
         base.insert("source".into(), Value::String(source));
-        let first_seen = match obj.get("first_seen_at") {
-            Some(value) if is_truthy(value) => text_value(value),
-            _ => now_iso(),
-        };
-        base.insert("first_seen_at".into(), Value::String(first_seen));
+        if let Some(value) = obj.get("first_seen_at").filter(|v| is_truthy(v)) {
+            base.insert("first_seen_at".into(), Value::String(text_value(value)));
+        }
         base.insert(
             "announced".into(),
             Value::Bool(match obj.get("announced") {
@@ -633,14 +603,9 @@ fn merge_links(items: &[Value]) -> Vec<Value> {
             } else {
                 base_seen
             };
-            current.insert(
-                "first_seen_at".into(),
-                Value::String(if earliest.is_empty() {
-                    now_iso()
-                } else {
-                    earliest
-                }),
-            );
+            if !earliest.is_empty() {
+                current.insert("first_seen_at".into(), Value::String(earliest));
+            }
             let announced = current
                 .get("announced")
                 .and_then(Value::as_bool)
@@ -816,8 +781,14 @@ fn looks_like_pr_link_comment(body: &str) -> bool {
     pr_url_matches(url)
 }
 
-/// True when no non-PR-link comment follows `comment_id` (an empty id counts
-/// as open; a missing id counts as closed).
+fn looks_like_report_comment(body: &str) -> bool {
+    body.contains("/report?") || body.contains("📊 Open report") || body.contains("📝 Answer ")
+}
+
+/// True when no user decision (non-access comment) or superseding report
+/// follows `comment_id` (an empty id counts as open; a missing id counts as
+/// closed). Unrelated system/bot/notice comments and `approve`/`deny` access
+/// commands do not close the report's Q&A/plan decision.
 pub fn link_still_open(comments: &[Comment], comment_id: &str) -> bool {
     if comments.is_empty() {
         return false;
@@ -828,9 +799,16 @@ pub fn link_still_open(comments: &[Comment], comment_id: &str) -> bool {
     let Some(idx) = comments.iter().position(|c| c.id == comment_id) else {
         return false;
     };
-    comments[idx + 1..]
-        .iter()
-        .all(|c| looks_like_pr_link_comment(&c.body_text))
+    comments[idx + 1..].iter().all(|c| {
+        if looks_like_pr_link_comment(&c.body_text) {
+            return true;
+        }
+        if c.is_bot {
+            !looks_like_report_comment(&c.body_text)
+        } else {
+            crate::approvals_format::parse_access_command(&c.body_text).is_some()
+        }
+    })
 }
 
 pub fn report_still_open(comments: &[Comment], comment_id: &str) -> bool {
@@ -878,13 +856,56 @@ fn report_access(
     if items.is_empty() {
         return Value::Null;
     }
+
+    let (open_items, access_still_open) = if !still_open {
+        (items, false)
+    } else {
+        let tail = if comment_id.is_empty() {
+            comments
+        } else if let Some(idx) = comments.iter().position(|c| c.id == comment_id) {
+            &comments[idx + 1..]
+        } else {
+            &[]
+        };
+        let mut remaining = items.clone();
+        for c in tail {
+            if c.is_bot {
+                if c.body_text
+                    .contains(crate::approvals_format::ACCESS_REQUEST_HEAD)
+                {
+                    remaining.clear();
+                    break;
+                }
+                continue;
+            }
+            if let Some((_, explicit)) = crate::approvals_format::parse_access_command(&c.body_text)
+            {
+                if explicit.is_empty() {
+                    remaining.clear();
+                    break;
+                }
+                let decided: Vec<String> = explicit
+                    .iter()
+                    .map(|s| s.trim().trim_matches('`').trim().to_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                remaining.retain(|item| !decided.contains(&item.to_lowercase()));
+            }
+        }
+        if remaining.is_empty() {
+            (items, false)
+        } else {
+            (remaining, true)
+        }
+    };
+
     let mut access = Map::new();
     access.insert(
         "items".into(),
-        Value::Array(items.into_iter().map(Value::String).collect()),
+        Value::Array(open_items.into_iter().map(Value::String).collect()),
     );
     access.insert("reason".into(), Value::String(reason));
-    access.insert("still_open".into(), Value::Bool(still_open));
+    access.insert("still_open".into(), Value::Bool(access_still_open));
     Value::Object(access)
 }
 
@@ -1017,7 +1038,7 @@ fn strip_html_tags(text: &str) -> String {
     out
 }
 
-fn find_h2_open(html: &str, from: usize) -> Option<(usize, usize)> {
+fn find_heading_open(html: &str, from: usize, max_level: u8) -> Option<(u8, usize, usize)> {
     let bytes = html.as_bytes();
     let mut pos = from;
     while let Some(rel) = html[pos..].find('<') {
@@ -1028,13 +1049,24 @@ fn find_h2_open(html: &str, from: usize) -> Option<(usize, usize)> {
             while idx < bytes.len() && bytes[idx].is_ascii_alphanumeric() {
                 idx += 1;
             }
-            if html[name_start..idx].eq_ignore_ascii_case("h2")
+            let tag = &html[name_start..idx];
+            let level = if tag.eq_ignore_ascii_case("h1") {
+                Some(1u8)
+            } else if tag.eq_ignore_ascii_case("h2") {
+                Some(2u8)
+            } else if tag.eq_ignore_ascii_case("h3") {
+                Some(3u8)
+            } else {
+                None
+            };
+            if let Some(level) = level
+                && level <= max_level
                 && bytes
                     .get(idx)
                     .is_some_and(|byte| matches!(*byte, b'>' | b'/') || byte.is_ascii_whitespace())
                 && let Some(gt) = html[idx..].find('>')
             {
-                return Some((start, idx + gt + 1));
+                return Some((level, start, idx + gt + 1));
             }
         }
         pos = start + 1;
@@ -1042,7 +1074,13 @@ fn find_h2_open(html: &str, from: usize) -> Option<(usize, usize)> {
     None
 }
 
-fn find_h2_close(html: &str, from: usize) -> Option<(usize, usize)> {
+fn find_heading_close(html: &str, level: u8, from: usize) -> Option<(usize, usize)> {
+    let expected = match level {
+        1 => "h1",
+        2 => "h2",
+        3 => "h3",
+        _ => return None,
+    };
     let bytes = html.as_bytes();
     let mut pos = from;
     while let Some(rel) = html[pos..].find('<') {
@@ -1053,7 +1091,7 @@ fn find_h2_close(html: &str, from: usize) -> Option<(usize, usize)> {
             while idx < bytes.len() && bytes[idx].is_ascii_alphanumeric() {
                 idx += 1;
             }
-            if html[name_start..idx].eq_ignore_ascii_case("h2")
+            if html[name_start..idx].eq_ignore_ascii_case(expected)
                 && bytes
                     .get(idx)
                     .is_some_and(|byte| *byte == b'>' || byte.is_ascii_whitespace())
@@ -1067,15 +1105,20 @@ fn find_h2_close(html: &str, from: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// Wrap everything after `<h2>Details</h2>` up to the next `<h2>` in a
-/// collapsed `<details>` block. Leaves malformed/non-matching HTML unchanged.
+/// Wrap everything after `<h2>Details</h2>` or `<h3>Details</h3>` up to the
+/// next heading of the same or higher level in a collapsed `<details>` block.
+/// Leaves malformed/non-matching HTML unchanged.
 pub(crate) fn collapse_details_section(html: &str) -> String {
     let mut search = 0usize;
     loop {
-        let Some((open_start, open_end)) = find_h2_open(html, search) else {
+        let Some((level, open_start, open_end)) = find_heading_open(html, search, 3) else {
             return html.to_string();
         };
-        let Some((close_start, close_end)) = find_h2_close(html, open_end) else {
+        if level < 2 {
+            search = open_end;
+            continue;
+        }
+        let Some((close_start, close_end)) = find_heading_close(html, level, open_end) else {
             return html.to_string();
         };
         let inner = &html[open_end..close_start];
@@ -1084,8 +1127,8 @@ pub(crate) fn collapse_details_section(html: &str) -> String {
             .eq_ignore_ascii_case("details")
         {
             let content_start = close_end;
-            let content_end = find_h2_open(html, content_start)
-                .map(|(start, _)| start)
+            let content_end = find_heading_open(html, content_start, level)
+                .map(|(_, start, _)| start)
                 .unwrap_or(html.len());
             let content = &html[content_start..content_end];
             if content.trim().is_empty() {
@@ -1102,6 +1145,39 @@ pub(crate) fn collapse_details_section(html: &str) -> String {
         let _ = open_start;
         search = close_end;
     }
+}
+
+fn live_card_followups(config: &Config, task_id: &str) -> Option<Vec<String>> {
+    let conn = db::open(&config.db_path).ok()?;
+    let mut cl_stmt = conn
+        .prepare("SELECT id FROM checklists WHERE card_id = ?1 AND lower(name) = 'follow-ups'")
+        .ok()?;
+    let has_followups_list = cl_stmt
+        .query_map([task_id], |row| row.get::<_, String>(0))
+        .ok()?
+        .filter_map(Result::ok)
+        .next()
+        .is_some();
+    if !has_followups_list {
+        return None;
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT i.text FROM checklist_items i \
+             JOIN checklists cl ON cl.id = i.checklist_id \
+             WHERE cl.card_id = ?1 AND lower(cl.name) = 'follow-ups' AND i.done = 0 \
+             ORDER BY cl.position, i.position, i.id",
+        )
+        .ok()?;
+    let items: Vec<String> = stmt
+        .query_map([task_id], |row| row.get::<_, Option<String>>(0))
+        .ok()?
+        .filter_map(Result::ok)
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    Some(items)
 }
 
 pub fn report_detail(
@@ -1129,7 +1205,7 @@ pub fn report_detail(
     let sidecar_links = normalize_pr_links(sidecar.get("links").unwrap_or(&Value::Null));
     let mut merged_links: Vec<Value> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
-    for link in saved_pr_links.iter().chain(sidecar_links.iter()) {
+    for link in sidecar_links.iter().chain(saved_pr_links.iter()) {
         let Some(url) = link.get("url").and_then(Value::as_str) else {
             continue;
         };
@@ -1208,14 +1284,16 @@ pub fn report_detail(
     );
     out.insert("pr_links".into(), Value::Array(merged_links));
     out.insert("pr_sync".into(), pr_sync);
+    let followups = match live_card_followups(config, &task_id) {
+        Some(live) => {
+            let values: Vec<Value> = live.into_iter().map(Value::String).collect();
+            normalize_followups(&Value::Array(values))
+        }
+        None => normalize_followups(report.get("followups").unwrap_or(&Value::Null)),
+    };
     out.insert(
         "followups".into(),
-        Value::Array(
-            normalize_followups(report.get("followups").unwrap_or(&Value::Null))
-                .into_iter()
-                .map(Value::String)
-                .collect(),
-        ),
+        Value::Array(followups.into_iter().map(Value::String).collect()),
     );
     out.insert("still_open".into(), Value::Bool(still_open));
     out.insert("access".into(), access);
@@ -1646,5 +1724,144 @@ mod tests {
         assert!(!collapsed.contains("<script>"));
         assert_eq!(collapsed.matches("</details>").count(), 1);
         assert_eq!(collapsed.matches("<details").count(), 1);
+    }
+
+    #[test]
+    fn collapse_details_section_handles_h3_details_and_stops_at_h2_or_h3() {
+        let html = "<h2>TL;DR</h2>\n<p>Summary</p>\n<h3>Details</h3>\n<p>Body</p>\n<h3>Next</h3>\n<p>After</p>";
+        let collapsed = collapse_details_section(html);
+        assert!(collapsed.contains(
+            "<h3>Details</h3><details class=\"kb-report-details\"><summary>Show details</summary>\n<p>Body</p>\n</details><h3>Next</h3>"
+        ));
+    }
+
+    #[test]
+    fn partial_access_approval_and_bot_notices_do_not_close_report_or_remaining_access() {
+        let report = json!({
+            "task_id": "t1",
+            "comment_id": "c1",
+            "requested_access": ["gh", "deploy"],
+            "access_reason": "Need PR and deploy",
+        });
+        let comments = vec![
+            Comment {
+                id: "c1".into(),
+                body_text: "report".into(),
+                is_bot: true,
+            },
+            Comment {
+                id: "c2".into(),
+                body_text: "⏳ Queued for review".into(),
+                is_bot: true,
+            },
+            Comment {
+                id: "c3".into(),
+                body_text: "approve gh".into(),
+                is_bot: false,
+            },
+        ];
+        let still_open = link_still_open(&comments, "c1");
+        assert!(still_open);
+        let access = report_access(&report, &comments, "c1", still_open);
+        assert_eq!(access["still_open"], json!(true));
+        assert_eq!(access["items"], json!(["deploy"]));
+
+        // Second approval closes access, but Q&A/Review Actions remain open.
+        let mut all_approved = comments.clone();
+        all_approved.push(Comment {
+            id: "c4".into(),
+            body_text: "approve deploy".into(),
+            is_bot: false,
+        });
+        let still_open_after = link_still_open(&all_approved, "c1");
+        assert!(still_open_after);
+        let access_after = report_access(&report, &all_approved, "c1", still_open_after);
+        assert_eq!(access_after["still_open"], json!(false));
+
+        // Regular user reply closes report.still_open and access.still_open.
+        all_approved.push(Comment {
+            id: "c5".into(),
+            body_text: "proceed with option A".into(),
+            is_bot: false,
+        });
+        assert!(!link_still_open(&all_approved, "c1"));
+    }
+
+    #[test]
+    fn report_detail_prefers_sidecar_pr_state_live_followups_and_deterministic_merge_links() {
+        let merged =
+            merge_links(&[json!({"url": "https://github.com/o/r/pull/5", "state": "OPEN"})]);
+        assert!(merged[0].get("first_seen_at").is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("board.sqlite3");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE comments (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                card_id TEXT NOT NULL, body_text TEXT NOT NULL DEFAULT '',
+                author_kind TEXT NOT NULL DEFAULT 'bot',
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE checklists (
+                id TEXT PRIMARY KEY, card_id TEXT NOT NULL, name TEXT NOT NULL,
+                position REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE checklist_items (
+                id TEXT PRIMARY KEY, checklist_id TEXT NOT NULL, text TEXT NOT NULL,
+                done INTEGER NOT NULL DEFAULT 0, position REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            INSERT INTO comments (id, card_id, body_text, author_kind, created_at, updated_at)
+            VALUES ('c1', 't1', 'report', 'bot', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO checklists (id, card_id, name, position, created_at, updated_at)
+            VALUES ('cl1', 't1', 'Follow-ups', 0, 'now', 'now');
+            INSERT INTO checklist_items (id, checklist_id, text, done, position, created_at, updated_at)
+            VALUES ('ci1', 'cl1', 'Done item', 1, 0, 'now', 'now'),
+                   ('ci2', 'cl1', 'Live open item', 0, 1, 'now', 'now');",
+        )
+        .unwrap();
+        drop(conn);
+        let env = HashMap::from([
+            (
+                "BELPHEGOR_BOARD_DB".to_string(),
+                db_path.display().to_string(),
+            ),
+            (
+                "BELPHEGOR_STATE_ROOT".to_string(),
+                dir.path().display().to_string(),
+            ),
+            (
+                "BELPHEGOR_TASKS_ROOT".to_string(),
+                dir.path().join("tasks").display().to_string(),
+            ),
+        ]);
+        let config = Config::resolve(&env, &dir.path().join("absent.toml"));
+        let rdir = reports_dir(&config);
+        save_report(
+            &rdir,
+            &json!({
+                "task_id": "t1",
+                "comment_id": "c1",
+                "title": "Card 1",
+                "status": "DONE",
+                "raw_markdown": "Body",
+                "pr_links": [{"url": "https://github.com/o/r/pull/5", "state": "OPEN"}],
+                "followups": ["Stale snapshot item"],
+            }),
+        )
+        .unwrap();
+        std::fs::write(
+            rdir.join("t1.prs.json"),
+            json!({
+                "links": [{"url": "https://github.com/o/r/pull/5", "state": "MERGED", "first_seen_at": "2026-01-01T00:00:00Z"}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let detail = report_detail(&config, "t1", "c1").unwrap();
+        assert_eq!(detail["pr_links"][0]["state"], "MERGED");
+        assert_eq!(detail["followups"], json!(["Live open item"]));
     }
 }

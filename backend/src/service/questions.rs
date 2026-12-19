@@ -1,7 +1,7 @@
 //! `QUESTIONS:` block extraction helpers for agent replies, using hand-written
 //! parsing without a regex crate.
 
-use crate::agent_output::{collapse_blank_lines, split_lines};
+use crate::agent_output::{FenceTracker, collapse_blank_lines, split_lines};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuestionOption {
@@ -53,8 +53,30 @@ fn skip_ws(s: &str, mut i: usize) -> usize {
     i
 }
 
-fn strip_wrapper_chars(s: &str) -> &str {
-    s.trim_matches(|ch| matches!(ch, '*' | '_' | '`'))
+fn strip_outer_wrappers(s: &str) -> &str {
+    let mut cur = s.trim();
+    loop {
+        let next = if cur.len() >= 4
+            && ((cur.starts_with("**") && cur.ends_with("**"))
+                || (cur.starts_with("__") && cur.ends_with("__")))
+        {
+            &cur[2..cur.len() - 2]
+        } else if cur.len() >= 2
+            && ((cur.starts_with('*') && cur.ends_with('*') && !cur.starts_with("**"))
+                || (cur.starts_with('_') && cur.ends_with('_') && !cur.starts_with("__"))
+                || (cur.starts_with('`') && cur.ends_with('`')))
+        {
+            &cur[1..cur.len() - 1]
+        } else {
+            break;
+        };
+        let trimmed = next.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        cur = trimmed;
+    }
+    cur
 }
 
 /// Return `(indent_width, byte_index_after_indent)`.
@@ -93,7 +115,11 @@ fn is_status_line(stripped: &str) -> bool {
     stripped.len() >= 7 && stripped.as_bytes()[..7].eq_ignore_ascii_case(b"STATUS:")
 }
 
-/// Return True for `QUESTIONS:`, `QUESTION:`, and markdown variants.
+fn strip_wrapper_chars(s: &str) -> &str {
+    s.trim_matches(|ch| matches!(ch, '*' | '_' | '`'))
+}
+
+/// Return True for `QUESTIONS:`, `QUESTION:`, `OPEN QUESTIONS:`, `QUESTIONS FOR YOU:`, and markdown variants.
 pub fn is_questions_header(line: &str) -> bool {
     let mut s = expand_tabs(line).trim().to_string();
     while s.starts_with('>') {
@@ -128,20 +154,47 @@ pub fn is_questions_header(line: &str) -> bool {
             break;
         }
     }
-    s.eq_ignore_ascii_case("QUESTION") || s.eq_ignore_ascii_case("QUESTIONS")
+    matches!(
+        s.to_ascii_lowercase().as_str(),
+        "question"
+            | "questions"
+            | "open question"
+            | "open questions"
+            | "question for you"
+            | "questions for you"
+            | "question for the user"
+            | "questions for the user"
+    )
 }
 
-fn marker_tail(tail: &str) -> Option<String> {
+fn marker_tail(tail: &str, stripped_leading_wrap: bool) -> Option<String> {
     let first = tail.chars().next()?;
     if !first.is_whitespace() || tail.chars().count() < 2 {
         return None;
     }
-    Some(tail.trim().to_string())
+    let mut s = tail.trim();
+    if stripped_leading_wrap {
+        s = s.trim_end_matches(['*', '_', '`']).trim();
+    }
+    s = strip_outer_wrappers(s);
+    if s.is_empty() {
+        return None;
+    }
+    Some(s.to_string())
 }
 
 fn marker_info(line: &str) -> Option<(usize, MarkerKind, String)> {
     let (indent, idx) = leading_indent(line);
-    let rest = &line[idx..];
+    let mut rest = &line[idx..];
+    // Tolerate leading markdown wrappers like `**1. Question?**` when not a `* ` bullet.
+    let mut stripped_leading_wrap = false;
+    if !(rest.starts_with('*') && rest[1..].chars().next().is_some_and(char::is_whitespace)) {
+        let unwrapped = rest.trim_start_matches(['*', '_', '`']);
+        if unwrapped.len() < rest.len() {
+            stripped_leading_wrap = true;
+            rest = unwrapped;
+        }
+    }
     let first = rest.chars().next()?;
     let kind;
     let marker_end;
@@ -173,13 +226,22 @@ fn marker_info(line: &str) -> Option<(usize, MarkerKind, String)> {
     } else {
         return None;
     }
-    let text = marker_tail(&rest[marker_end..])?;
+    let text = marker_tail(&rest[marker_end..], stripped_leading_wrap)?;
     Some((indent, kind, text))
 }
 
 fn parse_q_label(line: &str) -> Option<(usize, String)> {
     let (indent, idx) = leading_indent(line);
-    let rest = &line[idx..];
+    let mut rest = &line[idx..];
+    // Optional leading bullet `- ` or `* ` before `**Q1:**`
+    if (rest.starts_with('-') || rest.starts_with('*'))
+        && rest[1..].chars().next().is_some_and(char::is_whitespace)
+    {
+        rest = rest[1..].trim_start();
+    }
+    let unwrapped = rest.trim_start_matches(['*', '_', '`']);
+    let stripped_leading_wrap = unwrapped.len() < rest.len();
+    rest = unwrapped;
     let first = rest.chars().next()?;
     if !first.eq_ignore_ascii_case(&'q') {
         return None;
@@ -209,16 +271,39 @@ fn parse_q_label(line: &str) -> Option<(usize, String)> {
     if i == digits_start {
         return None;
     }
-    i = skip_ws(rest, i);
+    while i < rest.len()
+        && rest[i..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_whitespace() || matches!(ch, '*' | '_' | '`'))
+    {
+        i += rest[i..].chars().next().unwrap().len_utf8();
+    }
     let punct = rest[i..].chars().next()?;
     if punct != ':' && punct != '.' && punct != ')' {
         return None;
     }
-    i = skip_ws(rest, i + punct.len_utf8());
+    i += punct.len_utf8();
+    while i < rest.len()
+        && rest[i..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_whitespace() || matches!(ch, '*' | '_' | '`'))
+    {
+        i += rest[i..].chars().next().unwrap().len_utf8();
+    }
     if i >= rest.len() {
         return None;
     }
-    Some((indent, rest[i..].trim().to_string()))
+    let mut text = rest[i..].trim();
+    if stripped_leading_wrap {
+        text = text.trim_end_matches(['*', '_', '`']).trim();
+    }
+    text = strip_outer_wrappers(text);
+    if text.is_empty() {
+        return None;
+    }
+    Some((indent, text.to_string()))
 }
 
 fn match_multi_tag_at(chars: &[char], start: usize) -> Option<usize> {
@@ -308,38 +393,60 @@ fn strip_multi_tags(s: &str) -> String {
     out.trim().to_string()
 }
 
+fn match_recommended_tag_at(chars: &[char], start: usize) -> Option<usize> {
+    let open = chars[start];
+    if open != '[' && open != '(' {
+        return None;
+    }
+    let mut j = start + 1;
+    while j < chars.len() && chars[j].is_whitespace() {
+        j += 1;
+    }
+    const REC: [char; 11] = ['r', 'e', 'c', 'o', 'm', 'm', 'e', 'n', 'd', 'e', 'd'];
+    if j + REC.len() > chars.len() {
+        return None;
+    }
+    for (offset, expected) in REC.iter().enumerate() {
+        if !chars[j + offset].eq_ignore_ascii_case(expected) {
+            return None;
+        }
+    }
+    j += REC.len();
+    while j < chars.len() && chars[j].is_whitespace() {
+        j += 1;
+    }
+    if j < chars.len() && (chars[j] == ']' || chars[j] == ')') {
+        Some(j + 1)
+    } else {
+        None
+    }
+}
+
 fn strip_recommended_tag(text: &str) -> (String, bool) {
     let raw = text.trim();
-    let trimmed_end = raw.trim_end();
-    let Some(last) = trimmed_end.chars().last() else {
-        return (raw.to_string(), false);
-    };
-    if last != ']' && last != ')' {
-        return (raw.to_string(), false);
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if matches!(chars[i], '[' | '(')
+            && let Some(end) = match_recommended_tag_at(&chars, i)
+        {
+            let before: String = chars[..i].iter().collect();
+            let after: String = chars[end..].iter().collect();
+            let b = before.trim_end();
+            let a = after.trim_start();
+            let combined = if b.is_empty() {
+                a.to_string()
+            } else if a.is_empty() {
+                b.to_string()
+            } else {
+                format!("{b} {a}")
+            };
+            let cleaned = strip_outer_wrappers(combined.trim()).to_string();
+            return (cleaned, true);
+        }
+        i += 1;
     }
-    let without_close = &trimmed_end[..trimmed_end.len() - last.len_utf8()];
-    let before_close = without_close.trim_end();
-    let recommended = "recommended";
-    if before_close.len() < recommended.len() {
-        return (raw.to_string(), false);
-    }
-    let split = before_close.len() - recommended.len();
-    if !before_close.is_char_boundary(split)
-        || !before_close[split..].eq_ignore_ascii_case(recommended)
-    {
-        return (raw.to_string(), false);
-    }
-    let before_rec = before_close[..split].trim_end();
-    let Some(open) = before_rec.chars().last() else {
-        return (raw.to_string(), false);
-    };
-    if open != '[' && open != '(' {
-        return (raw.to_string(), false);
-    }
-    let label = before_rec[..before_rec.len() - open.len_utf8()]
-        .trim()
-        .to_string();
-    (label, true)
+    (strip_outer_wrappers(raw).to_string(), false)
 }
 
 fn add_question(parsed: &mut Vec<Question>, text: &str) {
@@ -396,16 +503,12 @@ fn prose_question(lines: &[String], start: usize) -> (Option<Question>, usize) {
     if text.is_empty() {
         return (None, j);
     }
-    if !text.contains('?') {
-        let mut k = j;
-        while k < lines.len() && lines[k].trim().is_empty() {
-            k += 1;
-        }
-        if k < lines.len()
-            && (parse_q_label(&lines[k]).is_some() || marker_info(&lines[k]).is_some())
-        {
-            return (None, start);
-        }
+    let mut k = j;
+    while k < lines.len() && lines[k].trim().is_empty() {
+        k += 1;
+    }
+    if k < lines.len() && (parse_q_label(&lines[k]).is_some() || marker_info(&lines[k]).is_some()) {
+        return (None, start);
     }
     let mut prompt = text;
     if prompt.chars().count() > PROSE_QUESTION_LIMIT {
@@ -431,6 +534,7 @@ fn parse_questions_block(lines: &[String], start: usize) -> (Vec<Question>, usiz
 
     let mut parsed: Vec<Question> = Vec::new();
     let mut q_indent = 0usize;
+    let mut opt_indent = 0usize;
     let mut bullet_questions = false;
     let mut last_was_blank = true;
     let mut last_kind = "";
@@ -444,7 +548,7 @@ fn parse_questions_block(lines: &[String], start: usize) -> (Vec<Question>, usiz
             continue;
         }
         let stripped = line.trim();
-        if is_questions_header(line) || starts_heading(stripped) {
+        if is_questions_header(line) || starts_heading(stripped) || FenceTracker::new().step(line) {
             return (Vec::new(), j);
         }
         if is_status_line(stripped) {
@@ -464,7 +568,7 @@ fn parse_questions_block(lines: &[String], start: usize) -> (Vec<Question>, usiz
             continue;
         }
         let stripped = line.trim();
-        if is_questions_header(line) || starts_heading(stripped) {
+        if is_questions_header(line) || starts_heading(stripped) || FenceTracker::new().step(line) {
             break;
         }
         if is_status_line(stripped) {
@@ -504,6 +608,7 @@ fn parse_questions_block(lines: &[String], start: usize) -> (Vec<Question>, usiz
                 last_kind = "question";
             } else {
                 add_option(&mut parsed, &content);
+                opt_indent = indent;
                 last_kind = "option";
             }
             last_was_blank = false;
@@ -528,19 +633,42 @@ fn parse_questions_block(lines: &[String], start: usize) -> (Vec<Question>, usiz
             j += 1;
             continue;
         }
+
+        // Wrapped option continuation directly after an option line.
+        if !parsed.is_empty()
+            && last_kind == "option"
+            && !last_was_blank
+            && leading_indent(line).0 > opt_indent
+        {
+            if let Some(opt) = parsed.last_mut().and_then(|q| q.options.last_mut()) {
+                let joined = format!("{} {}", opt.label, stripped);
+                let (label, rec) = strip_recommended_tag(&joined);
+                opt.label = label;
+                opt.recommended = opt.recommended || rec;
+            }
+            j += 1;
+            continue;
+        }
         break;
     }
     (parsed, j)
 }
 
-/// Extract a `QUESTIONS:` block from an agent reply, returning `(cleaned, questions)`.
+/// Extract `QUESTIONS:` blocks from an agent reply outside fenced code blocks,
+/// returning `(cleaned, questions)`.
 pub fn extract_questions(text: &str) -> (String, Vec<Question>) {
     let raw_lines: Vec<String> = split_lines(text).into_iter().map(str::to_string).collect();
     let lines: Vec<String> = raw_lines.iter().map(|line| expand_tabs(line)).collect();
     let mut kept: Vec<String> = Vec::new();
     let mut questions: Vec<Question> = Vec::new();
+    let mut fence = FenceTracker::new();
     let mut i = 0usize;
     while i < lines.len() {
+        if fence.step(&lines[i]) || fence.in_fence() {
+            kept.push(raw_lines[i].clone());
+            i += 1;
+            continue;
+        }
         if is_questions_header(&lines[i]) {
             let (parsed, j) = parse_questions_block(&lines, i + 1);
             if !parsed.is_empty() {
@@ -551,6 +679,9 @@ pub fn extract_questions(text: &str) -> (String, Vec<Question>) {
         }
         kept.push(raw_lines[i].clone());
         i += 1;
+    }
+    for (idx, q) in questions.iter_mut().enumerate() {
+        q.id = format!("q{}", idx + 1);
     }
     let cleaned = collapse_blank_lines(&kept.join("\n"));
     (cleaned, questions)
@@ -839,5 +970,67 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["Alpha", "Beta"]
         );
+    }
+
+    #[test]
+    fn skips_fenced_questions_and_assigns_cumulative_ids() {
+        let src = "```markdown\nQUESTIONS:\n1. Example inside fence?\n   - A\n```\n\n~~~text\nQUESTIONS:\n1. Tilde fence?\n~~~\n\nQUESTIONS:\n1. First real?\n   - Yes\n\nQUESTIONS:\n1. Second real?\n   - No\n";
+        let (cleaned, qs) = extract_questions(src);
+        assert!(cleaned.contains("Example inside fence?"));
+        assert!(cleaned.contains("Tilde fence?"));
+        assert_eq!(qs.len(), 2);
+        assert_eq!(qs[0].id, "q1");
+        assert_eq!(qs[0].prompt, "First real?");
+        assert_eq!(qs[1].id, "q2");
+        assert_eq!(qs[1].prompt, "Second real?");
+    }
+
+    #[test]
+    fn intro_with_question_mark_before_list_parses_list() {
+        let src = "QUESTIONS:\nCan you clarify the following before I proceed?\n\n1. Which database?\n   - Postgres\n   - SQLite\n2. Enable TLS?\n";
+        let (cleaned, qs) = extract_questions(src);
+        assert_eq!(qs.len(), 2);
+        assert_eq!(qs[0].prompt, "Which database?");
+        assert_eq!(qs[0].options.len(), 2);
+        assert_eq!(qs[1].prompt, "Enable TLS?");
+        assert!(!cleaned.contains("Can you clarify"));
+    }
+
+    #[test]
+    fn widened_headers_and_no_prose_false_positives() {
+        for hdr in [
+            "OPEN QUESTIONS:",
+            "## Open Questions",
+            "> **Questions for you:**",
+            "*QUESTIONS FOR YOU*",
+        ] {
+            assert!(is_questions_header(hdr), "should match: {hdr}");
+        }
+        for prose in [
+            "I have a few questions for you about the API.",
+            "Open questions remain about caching.",
+            "Questions? Let me know.",
+        ] {
+            assert!(!is_questions_header(prose), "should NOT match: {prose}");
+        }
+    }
+
+    #[test]
+    fn markdown_wrappers_recommended_notes_and_wrapped_options() {
+        let src = "OPEN QUESTIONS:\n**1. Which engine?**\n   - **Postgres** [recommended] — best for ACID\n     and JSONB queries\n   - `SQLite` (recommended) for local dev\n**Q2:** **Enable metrics?**\n   - Yes\n   - No\n";
+        let (_, qs) = extract_questions(src);
+        assert_eq!(qs.len(), 2);
+        assert_eq!(qs[0].id, "q1");
+        assert_eq!(qs[0].prompt, "Which engine?");
+        assert_eq!(qs[0].options.len(), 2);
+        assert_eq!(
+            qs[0].options[0].label,
+            "**Postgres** — best for ACID and JSONB queries"
+        );
+        assert!(qs[0].options[0].recommended);
+        assert_eq!(qs[0].options[1].label, "`SQLite` for local dev");
+        assert!(qs[0].options[1].recommended);
+        assert_eq!(qs[1].id, "q2");
+        assert_eq!(qs[1].prompt, "Enable metrics?");
     }
 }

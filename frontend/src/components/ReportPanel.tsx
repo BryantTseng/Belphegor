@@ -113,6 +113,11 @@ export function ReportPanel({
     closeRef.current?.focus();
   }, [commentId]);
 
+  useEffect(() => {
+    setReplyText("");
+    setFlash(null);
+  }, [cardId, commentId]);
+
   const reportQuery = useQuery({
     queryKey: queryKeys.report(cardId, commentId),
     queryFn: ({ signal }) => getReport(cardId, commentId, signal),
@@ -139,14 +144,15 @@ export function ReportPanel({
   // nodes. The CDN import is cached by the browser after the first pass.
   useEffect(() => {
     const host = bodyRef.current;
-    if (!host || !report?.body_html?.includes("mermaid")) return;
+    if (!host || host.querySelectorAll("pre.mermaid").length === 0) return;
     let cancelled = false;
     void (async () => {
       try {
         const mod = await import(/* @vite-ignore */ MERMAID_URL);
         if (cancelled) return;
         const mermaid = mod?.default ?? mod;
-        const nodes = host.querySelectorAll(".mermaid");
+        const nodes = host.querySelectorAll("pre.mermaid");
+        if (nodes.length === 0) return;
         for (const node of nodes) {
           const saved = mermaidSourcesRef.current.get(node);
           if (saved == null) {
@@ -156,10 +162,12 @@ export function ReportPanel({
             node.removeAttribute("data-processed");
           }
         }
+        if (cancelled) return;
         mermaid?.initialize?.({
           startOnLoad: false,
           theme: scheme === "dark" ? "dark" : "default",
         });
+        if (cancelled) return;
         await mermaid?.run?.({ nodes });
       } catch {
         /* offline / CDN failure: leave the raw diagram text in place */
@@ -236,10 +244,14 @@ export function ReportPanel({
   const mutation = useMutation({
     mutationFn: (input: ReportMutationInput) =>
       submitReport({ card_id: cardId, comment_id: commentId, ...input }),
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
       const message = data.flash?.trim() || "Report action submitted.";
       setFlash(message);
       notify(message);
+      if (variables.action === "free_reply") {
+        setReplyText("");
+      }
+      void reportQuery.refetch();
       onChanged();
     },
     onError: (error) => {
@@ -305,7 +317,7 @@ export function ReportPanel({
   const accessAllPending =
     accessPending &&
     accessMutation.variables?.action === "approve" &&
-    !accessMutation.variables?.items.length;
+    pendingItems.length === (access?.items.length ?? 0);
   const approveAllLabel = accessAllPending
     ? access?.items.length === 1
       ? `Approving ${access.items[0]}…`
@@ -338,6 +350,9 @@ export function ReportPanel({
   };
 
   const done = report?.status === "DONE";
+  const canApprovePlan = !done && report?.phase === "plan";
+  const trimmedReply = replyText.trim();
+  const canSendReply = trimmedReply.length > 0;
   const badgeLabel = done ? "Ready for Review" : "Needs Your Input";
   const agentModel = [report?.agent_name, report?.model].filter(Boolean).join(" · ");
   const standalone = safeUrl(response?.url);
@@ -585,6 +600,78 @@ export function ReportPanel({
                     </button>
                   </div>
                 </div>
+              ) : done ? (
+                <div
+                  className={`kb-report-action-card${dragging ? " kb-composer-dragging" : ""}`}
+                  onDragOver={onDragOver}
+                  onDragLeave={onDragLeave}
+                  onDrop={onDrop}
+                >
+                  <h3>Review Actions</h3>
+                  <textarea
+                    ref={textareaRef}
+                    className="kb-report-textarea"
+                    rows={3}
+                    value={replyText}
+                    placeholder="Optional feedback or follow-up instructions…"
+                    disabled={mutation.isPending}
+                    onChange={(event) => setReplyText(event.target.value)}
+                    onPaste={onPaste}
+                    onSelect={onSelect}
+                    onKeyDown={(event) => {
+                      if (!isModEnter(event) || mutation.isPending || busy || !canSendReply) return;
+                      event.preventDefault();
+                      runAction("free_reply", { reply_text: trimmedReply });
+                    }}
+                  />
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    hidden
+                    onChange={onFileInputChange}
+                  />
+                  <UploadChips uploads={uploads} label="Attachments uploading" />
+                  {mutation.isError ? <ErrorNotice error={mutation.error} /> : null}
+                  <div className="kb-report-action-row">
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-primary"
+                      disabled={mutation.isPending || busy || !canSendReply}
+                      onClick={() => {
+                        if (canSendReply) runAction("free_reply", { reply_text: trimmedReply });
+                      }}
+                    >
+                      Post Follow-up
+                    </button>
+                    <button
+                      type="button"
+                      className="kb-btn kb-btn-ghost kb-btn-sm"
+                      onClick={openFilePicker}
+                      disabled={mutation.isPending || busy}
+                      title="Attach files (paste or drop also works)"
+                    >
+                      Attach
+                    </button>
+                    <span className="kb-muted kb-small">Ctrl/Cmd+Enter to send</span>
+                    <button
+                      type="button"
+                      className="kb-btn"
+                      disabled={mutation.isPending}
+                      onClick={() => runAction("audit")}
+                    >
+                      🔍 Run Audit
+                    </button>
+                    <button
+                      type="button"
+                      className="kb-btn"
+                      disabled={mutation.isPending}
+                      onClick={() => runAction("mark_done")}
+                    >
+                      ✅ Mark Done
+                    </button>
+                  </div>
+                </div>
               ) : questions.length > 0 ? (
                 <div className="kb-report-action-card">
                   <h3>Your Decisions</h3>
@@ -621,6 +708,16 @@ export function ReportPanel({
                               </span>
                             </label>
                           ))}
+                          {!question.multi && chosen.length > 0 ? (
+                            <button
+                              type="button"
+                              className="kb-btn kb-btn-ghost kb-btn-sm"
+                              disabled={mutation.isPending}
+                              onClick={() => toggleOption(question, chosen[0], false)}
+                            >
+                              Clear selection
+                            </button>
+                          ) : null}
                         </div>
                         <input
                           className="kb-report-note"
@@ -628,111 +725,48 @@ export function ReportPanel({
                           value={notes[question.id] ?? ""}
                           placeholder="Optional note or override…"
                           disabled={mutation.isPending}
-                          onChange={(event) =>
-                            setNotes((prev) => ({ ...prev, [question.id]: event.target.value }))
-                          }
+                          onChange={(event) => {
+                            const nextValue = event.target.value;
+                            const hadNote = (notes[question.id] ?? "").trim().length > 0;
+                            setNotes((prev) => ({ ...prev, [question.id]: nextValue }));
+                            if (!question.multi && !hadNote && nextValue.trim().length > 0) {
+                              setSelections((prev) => ({ ...prev, [question.id]: [] }));
+                            }
+                          }}
                         />
                       </div>
                     );
                   })}
                   {mutation.isError ? <ErrorNotice error={mutation.error} /> : null}
                   <div className="kb-report-action-row">
+                    {canApprovePlan ? (
+                      <button
+                        type="button"
+                        className="kb-btn kb-btn-primary"
+                        disabled={mutation.isPending}
+                        onClick={() => runAction("proceed", { answers: buildAnswers() })}
+                      >
+                        {mutation.isPending ? "Working…" : "Approve & Implement"}
+                      </button>
+                    ) : null}
                     <button
                       type="button"
-                      className="kb-btn kb-btn-primary"
-                      disabled={mutation.isPending}
-                      onClick={() => runAction("proceed", { answers: buildAnswers() })}
-                    >
-                      {mutation.isPending ? "Working…" : "Approve & Implement"}
-                    </button>
-                    <button
-                      type="button"
-                      className="kb-btn"
+                      className={canApprovePlan ? "kb-btn" : "kb-btn kb-btn-primary"}
                       disabled={mutation.isPending}
                       onClick={() => runAction("submit", { answers: buildAnswers() })}
                     >
                       Submit Answers Only
                     </button>
-                    <button
-                      type="button"
-                      className="kb-btn"
-                      disabled={mutation.isPending}
-                      onClick={() => runAction("proceed_defaults")}
-                    >
-                      Use Defaults &amp; Implement
-                    </button>
-                  </div>
-                </div>
-              ) : done ? (
-                <div
-                  className={`kb-report-action-card${dragging ? " kb-composer-dragging" : ""}`}
-                  onDragOver={onDragOver}
-                  onDragLeave={onDragLeave}
-                  onDrop={onDrop}
-                >
-                  <h3>Review Actions</h3>
-                  <textarea
-                    ref={textareaRef}
-                    className="kb-report-textarea"
-                    rows={3}
-                    value={replyText}
-                    placeholder="Optional feedback or follow-up instructions…"
-                    disabled={mutation.isPending}
-                    onChange={(event) => setReplyText(event.target.value)}
-                    onPaste={onPaste}
-                    onSelect={onSelect}
-                    onKeyDown={(event) => {
-                      if (!isModEnter(event) || mutation.isPending || busy) return;
-                      event.preventDefault();
-                      runAction("free_reply", { reply_text: replyText.trim() });
-                    }}
-                  />
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    hidden
-                    onChange={onFileInputChange}
-                  />
-                  <UploadChips uploads={uploads} label="Attachments uploading" />
-                  {mutation.isError ? <ErrorNotice error={mutation.error} /> : null}
-                  <div className="kb-report-action-row">
-                    <button
-                      type="button"
-                      className="kb-btn kb-btn-primary"
-                      disabled={mutation.isPending || busy}
-                      onClick={() =>
-                        runAction("free_reply", { reply_text: replyText.trim() })
-                      }
-                    >
-                      Post Follow-up
-                    </button>
-                    <button
-                      type="button"
-                      className="kb-btn kb-btn-ghost kb-btn-sm"
-                      onClick={openFilePicker}
-                      disabled={mutation.isPending || busy}
-                      title="Attach files (paste or drop also works)"
-                    >
-                      Attach
-                    </button>
-                    <span className="kb-muted kb-small">Ctrl/Cmd+Enter to send</span>
-                    <button
-                      type="button"
-                      className="kb-btn"
-                      disabled={mutation.isPending}
-                      onClick={() => runAction("audit")}
-                    >
-                      🔍 Run Audit
-                    </button>
-                    <button
-                      type="button"
-                      className="kb-btn"
-                      disabled={mutation.isPending}
-                      onClick={() => runAction("mark_done")}
-                    >
-                      ✅ Mark Done
-                    </button>
+                    {canApprovePlan ? (
+                      <button
+                        type="button"
+                        className="kb-btn"
+                        disabled={mutation.isPending}
+                        onClick={() => runAction("proceed_defaults")}
+                      >
+                        Use Defaults &amp; Implement
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               ) : (
@@ -764,15 +798,15 @@ export function ReportPanel({
                     className="kb-report-textarea"
                     rows={4}
                     value={replyText}
-                    placeholder="Type your reply (or leave blank to proceed)…"
+                    placeholder="Type your reply…"
                     disabled={mutation.isPending}
                     onChange={(event) => setReplyText(event.target.value)}
                     onPaste={onPaste}
                     onSelect={onSelect}
                     onKeyDown={(event) => {
-                      if (!isModEnter(event) || mutation.isPending || busy) return;
+                      if (!isModEnter(event) || mutation.isPending || busy || !canSendReply) return;
                       event.preventDefault();
-                      runAction("free_reply", { reply_text: replyText.trim() });
+                      runAction("free_reply", { reply_text: trimmedReply });
                     }}
                   />
                   <input
@@ -788,10 +822,10 @@ export function ReportPanel({
                     <button
                       type="button"
                       className="kb-btn kb-btn-primary"
-                      disabled={mutation.isPending || busy}
-                      onClick={() =>
-                        runAction("free_reply", { reply_text: replyText.trim() })
-                      }
+                      disabled={mutation.isPending || busy || !canSendReply}
+                      onClick={() => {
+                        if (canSendReply) runAction("free_reply", { reply_text: trimmedReply });
+                      }}
                     >
                       {mutation.isPending ? "Sending…" : "Send Reply & Resume"}
                     </button>

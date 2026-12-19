@@ -1,6 +1,6 @@
 /** Extracts fenced ```openui blocks rendered by the Rust markdown renderer. */
 
-const OPENUI_BLOCK = /<pre><code class="lang-openui">([\s\S]*?)<\/code><\/pre>/g;
+const OPENUI_BLOCK = /<pre><code class="lang-openui(?:\s[^"]*)?">([\s\S]*?)<\/code><\/pre>/gi;
 
 const ENTITIES: Record<string, string> = {
   amp: "&",
@@ -8,10 +8,15 @@ const ENTITIES: Record<string, string> = {
   gt: ">",
   quot: '"',
   "#x27": "'",
+  "#39": "'",
+  apos: "'",
 };
 
 function decodeEntities(text: string): string {
-  return text.replace(/&(amp|lt|gt|quot|#x27);/g, (match, name: string) => ENTITIES[name] ?? match);
+  return text.replace(
+    /&(amp|lt|gt|quot|#x27|#39|apos);/gi,
+    (match, name: string) => ENTITIES[name.toLowerCase()] ?? match,
+  );
 }
 
 export interface ExtractedOpenUiBlocks {
