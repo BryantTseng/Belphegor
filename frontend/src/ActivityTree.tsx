@@ -96,7 +96,6 @@ export function ActivityTree({
                 previewId === node.id ? " kb-tree-node-preview" : ""
               }`}
               style={{ paddingLeft: `${8 + depth * 16}px` }}
-              title={badge?.title}
               onMouseEnter={(event) => onHover?.(node.id, event.currentTarget.getBoundingClientRect())}
               onMouseLeave={(event) =>
                 onHover?.(null, undefined, { x: event.clientX, y: event.clientY })
@@ -115,7 +114,6 @@ export function ActivityTree({
                     <span
                       className="kb-run-chip"
                       style={{ color: badge.color, borderColor: badge.color }}
-                      title={badge.title}
                     >
                       {badge.short}
                     </span>
@@ -131,7 +129,6 @@ export function ActivityTree({
                     className="kb-skill-chips"
                     role="list"
                     aria-label={`Skills: ${skills.join(", ")}`}
-                    title={`Skills: ${skills.join(", ")}`}
                   >
                     {skills.map((skill, index) => (
                       <span key={`${skill}:${index}`} className="kb-skill-chip" role="listitem">

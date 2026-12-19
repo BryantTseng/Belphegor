@@ -160,18 +160,17 @@ export function TopBar({
             className="kb-btn kb-btn-ghost kb-mobile-boards"
             onClick={onOpenSidebar}
             aria-label="Open boards sidebar"
-            title="Boards"
           >
             <IconMenu />
             <span>Boards</span>
           </button>
           <div className="kb-topbar-heading">
             <div className="kb-topbar-name-row">
-              <h2 className="kb-topbar-name" title={boardName ?? "Board"}>
+              <h2 className="kb-topbar-name">
                 {boardName ?? "Loading board…"}
               </h2>
               {boardMode ? (
-                <span className="kb-chip kb-chip-mode" title={`Board workspace mode: ${boardMode}`}>
+                <span className="kb-chip kb-chip-mode">
                   <span className="kb-chip-key">Mode</span>
                   <span className="kb-chip-value">{boardMode}</span>
                 </span>
@@ -197,7 +196,6 @@ export function TopBar({
               className={`kb-segment-btn${viewMode === "board" ? " kb-segment-active" : ""}`}
               onClick={() => onViewModeChange("board")}
               aria-pressed={viewMode === "board"}
-              title="Board view"
             >
               <IconBoard />
               <span>Board</span>
@@ -207,7 +205,6 @@ export function TopBar({
               className={`kb-segment-btn${viewMode === "list" ? " kb-segment-active" : ""}`}
               onClick={() => onViewModeChange("list")}
               aria-pressed={viewMode === "list"}
-              title="List view"
             >
               <IconList />
               <span>List</span>
@@ -238,7 +235,6 @@ export function TopBar({
               ]}
               onChange={onLabelFilterChange}
               ariaLabel="Filter by label"
-              title="Filter by label"
             />
           </div>
 
@@ -248,11 +244,6 @@ export function TopBar({
             onClick={onToggleSound}
             aria-pressed={soundOn}
             aria-label="Need-action sound"
-            title={
-              soundOn
-                ? "Need-action sound: on (click to mute)"
-                : "Need-action sound: off (click to unmute)"
-            }
           >
             {soundOn ? <IconBell /> : <IconBellOff />}
           </button>
@@ -264,7 +255,6 @@ export function TopBar({
             disabled={refreshing}
             aria-busy={refreshing}
             aria-label="Refresh board"
-            title="Refresh"
           >
             <span className={refreshing ? "kb-icon-spin" : undefined}>
               <IconRefresh />
@@ -289,7 +279,7 @@ export function TopBar({
           {search.trim() ? (
             <span className="kb-chip">
               <span className="kb-chip-key">Search</span>
-              <span className="kb-chip-value" title={search}>
+              <span className="kb-chip-value">
                 {search}
               </span>
               <button
@@ -310,7 +300,7 @@ export function TopBar({
                 style={{ backgroundColor: labelColorHex(selectedLabel?.color) ?? "var(--muted)" }}
               />
               <span className="kb-chip-key">Label</span>
-              <span className="kb-chip-value" title={labelTitle}>
+              <span className="kb-chip-value">
                 {labelTitle}
               </span>
               <button

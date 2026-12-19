@@ -219,7 +219,6 @@ export function CardTileView({
       }
       onClick={(event) => event.stopPropagation()}
       aria-label={`Drag card ${card.title}`}
-      title="Drag card"
     >
       <GripIcon />
     </button>
@@ -261,7 +260,6 @@ export function CardTileView({
               className="kb-card-collapse"
               aria-expanded={!collapsed}
               aria-label="Expand card"
-              title="Expand card"
               onClick={(event) => {
                 event.stopPropagation();
                 onToggleCollapse();
@@ -272,10 +270,10 @@ export function CardTileView({
             </button>
           ) : null}
           {selectCheck}
-          <span className="kb-card-title" title={card.title}>
+          <span className="kb-card-title">
             {card.title}
           </span>
-          <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
+          <span className="kb-card-index kb-mono">
             #{ref}
           </span>
           {dragHandle}
@@ -284,7 +282,7 @@ export function CardTileView({
         <>
           <div className="kb-card-head">
             {selectCheck}
-            <span className="kb-card-title" title={card.title}>
+            <span className="kb-card-title">
               {card.title}
             </span>
             {!overlay && onToggleCollapse ? (
@@ -293,7 +291,6 @@ export function CardTileView({
                 className="kb-card-collapse"
                 aria-expanded={true}
                 aria-label="Collapse card"
-                title="Collapse card"
                 onClick={(event) => {
                   event.stopPropagation();
                   onToggleCollapse();
@@ -307,10 +304,10 @@ export function CardTileView({
 
           {queued ? (
             <div className="kb-card-state">
-              <span className="kb-card-queued-badge" title="Queued">
+              <span className="kb-card-queued-badge">
                 queued
               </span>
-              <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
+              <span className="kb-card-index kb-mono">
                 #{ref}
               </span>
             </div>
@@ -335,46 +332,37 @@ export function CardTileView({
                 aria-label={`Blocked by ${firstBlocker.title}${
                   openBlockers.length > 1 ? ` (+${openBlockers.length - 1} more)` : ""
                 }`}
-                title={`Blocked by ${firstBlocker.title}${
-                  openBlockers.length > 1 ? ` (+${openBlockers.length - 1} more)` : ""
-                }`}
               >
                 ⛔ {openBlockers.length}
               </span>
             ) : null}
             {attachmentCount > 0 ? (
-              <span
-                className="kb-card-meta"
-                title={`${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"}`}
-              >
+              <span className="kb-card-meta">
                 <PaperclipIcon /> {attachmentCount}
               </span>
             ) : null}
             {checklistTotal != null ? (
-              <span className="kb-card-meta" title="Checklist items">
+              <span className="kb-card-meta">
                 <ChecklistIcon /> {checklistDone != null ? `${checklistDone}/` : ""}
                 {checklistTotal}
               </span>
             ) : null}
-            <span
-              className="kb-card-meta"
-              title={`${commentCount} comment${commentCount === 1 ? "" : "s"}`}
-            >
+            <span className="kb-card-meta">
               <CommentIcon /> {commentCount}
             </span>
             {sessionTail ? (
-              <span className="kb-card-meta kb-card-session kb-mono" title={card.session_id ?? undefined}>
+              <span className="kb-card-meta kb-card-session kb-mono">
                 ⌁ {sessionTail}
               </span>
             ) : null}
             {card.done ? <span className="kb-card-meta kb-ok">done</span> : null}
             {card.branch ? (
-              <span className="kb-card-branch kb-mono" title={card.branch}>
+              <span className="kb-card-branch kb-mono">
                 {card.branch}
               </span>
             ) : null}
             {!queued ? (
-              <span className="kb-card-index kb-mono" title={`Card ${ref}`}>
+              <span className="kb-card-index kb-mono">
                 #{ref}
               </span>
             ) : null}

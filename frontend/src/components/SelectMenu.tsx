@@ -17,7 +17,6 @@ export interface SelectMenuProps {
   disabled?: boolean;
   align?: "start" | "end";
   className?: string;
-  title?: string;
 }
 
 export function SelectMenu({
@@ -28,7 +27,6 @@ export function SelectMenu({
   disabled = false,
   align = "start",
   className,
-  title,
 }: SelectMenuProps) {
   const uid = useId();
   const popupId = `kb-menu-${uid.replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -193,7 +191,6 @@ export function SelectMenu({
           open && active >= 0 && active < options.length ? `${popupId}-${active}` : undefined
         }
         disabled={disabled}
-        title={title}
         onClick={() => (open ? closeMenu(false) : openMenu(false))}
         onKeyDown={handleKeyDown}
       >
@@ -242,7 +239,6 @@ export function SelectMenu({
                 role="option"
                 aria-selected={isSelected}
                 data-active={index === active ? "true" : undefined}
-                title={option.title ?? undefined}
                 onClick={() => choose(index)}
               >
                 {option.color ? (

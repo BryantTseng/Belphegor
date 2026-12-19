@@ -425,11 +425,10 @@ function TranscriptView({
               <span
                 className="kb-run-chip kb-transcript-run"
                 style={{ color: runBadge.color, borderColor: runBadge.color }}
-                title={runBadge.title}
               >
                 {runBadge.short}
               </span>
-              <span className="kb-muted kb-small kb-transcript-run-intent" title={runBadge.intent}>
+              <span className="kb-muted kb-small kb-transcript-run-intent">
                 {runBadge.intent}
               </span>
             </>
@@ -439,7 +438,6 @@ function TranscriptView({
               className="kb-transcript-skills"
               role="list"
               aria-label={`Skills: ${skills.join(", ")}`}
-              title={`Skills: ${skills.join(", ")}`}
             >
               <span className="kb-muted kb-small">Skills:</span>
               {skills.map((skill, index) => (
@@ -470,7 +468,6 @@ function TranscriptView({
                   ? "Following new transcript entries — click to pause"
                   : "Follow new transcript entries — click to jump to newest"
               }
-              title={following ? "Pause auto-scroll" : "Jump to newest and resume following"}
               onClick={toggleFollow}
             >
               {following ? "Following" : "Follow"}
@@ -565,7 +562,7 @@ function TranscriptRow({
       data-kind={entry.kind ?? ""}
       data-live={streaming ? "true" : undefined}
     >
-      <div className="kb-entry-meta" title={`#${entry.seq}`}>
+      <div className="kb-entry-meta">
         <span className="kb-mono kb-small">{fmtTime(entry.ts)}</span>
         {/* Tool rows name the tool below; a role/kind badge there is noise. */}
         {entry.role && !isTool ? (

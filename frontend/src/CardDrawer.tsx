@@ -64,7 +64,6 @@ import {
   runMetaLabel,
   runOptionLabel,
   runStatusLabel,
-  runTitle,
   subagentCountLabel,
 } from "./runLabel";
 import type { RunBadge } from "./runLabel";
@@ -102,7 +101,7 @@ import {
   statusActivityInput,
 } from "./utils";
 import type { ApprovalLink, CardStatus } from "./utils";
-import { dirtyHiddenCount, dirtyLabel, dirtySummaryText, dirtyTooltip } from "./workspace";
+import { dirtyHiddenCount, dirtyLabel, dirtySummaryText } from "./workspace";
 
 type Tab = "details" | "dependencies" | "comments" | "checks" | "files" | "agents";
 
@@ -588,14 +587,6 @@ export function CardDrawer({
   const previewBadge = previewNode ? runBadgeForNode(runBadges, previewNode) : null;
   // Stop/Interrupt only while a turn is actually live (not queued, not idle).
   const interruptible = canInterrupt(status);
-  // Deleting is refused while a turn runs or an audit is in flight; explain the
-  // exact reason in the disabled button's tooltip.
-  const deleteDisabledReason =
-    status.kind === "audit"
-      ? "Wait for the audit to finish"
-      : status.tone === "live"
-        ? "Stop the running turn first"
-        : null;
   const wide = tab === "agents" && agentView === "graph";
   // The header's "✓ Done" shortcut: hidden when the board has no Done column or
   // the card is already there, disabled while a turn/audit/queued run owns it.
@@ -628,7 +619,6 @@ export function CardDrawer({
                 type="button"
                 className="kb-btn kb-btn-sm kb-report-btn"
                 onClick={() => openReport(reportSummary.comment_id)}
-                title={reportBadge.title}
                 aria-label={reportBadge.title}
               >
                 <span>📊 Report</span>
@@ -656,7 +646,6 @@ export function CardDrawer({
                 }}
                 disabled={stopPending || interruptPending}
                 aria-label="Stop the running turn"
-                title="Stop the running turn and move the card to Need Action"
               >
                 ⏹ Stop
               </button>
@@ -672,7 +661,6 @@ export function CardDrawer({
                   }}
                   disabled={resetSessionPending}
                   aria-label="Confirm new session"
-                  title="The next message will not remember this session's context"
                 >
                   Confirm new session
                 </button>
@@ -692,7 +680,6 @@ export function CardDrawer({
                 onClick={() => setResetConfirm(true)}
                 disabled={resetSessionPending}
                 aria-label="Start a new session"
-                title="Clear the stored session so the next message starts fresh"
               >
                 New session
               </button>
@@ -704,7 +691,6 @@ export function CardDrawer({
                 onClick={() => onMove(card.id, doneTarget.column.id)}
                 disabled={movePending || doneBlockedReason !== null}
                 aria-label="Move card to Done"
-                title={doneBlockedReason ?? `Move to ${doneTarget.column.name}`}
               >
                 ✓ Done
               </button>
@@ -716,7 +702,6 @@ export function CardDrawer({
                 onClick={() => onRequestDelete(card)}
                 disabled={!canDeleteCard(status)}
                 aria-label="Delete card"
-                title={deleteDisabledReason ?? "Delete this card permanently"}
               >
                 Delete
               </button>
@@ -727,7 +712,6 @@ export function CardDrawer({
               className="kb-btn kb-btn-ghost"
               onClick={onClose}
               aria-label="Close card"
-              title="Close (Esc)"
             >
               ✕
             </button>
@@ -931,7 +915,6 @@ function AuditButton({
       onClick={() => void onAudit(cardId)}
       disabled={disabled}
       aria-label={title}
-      title={title}
       data-audit-state={auditPending ? "pending" : running ? "running" : "idle"}
     >
       {auditPending ? (
@@ -974,7 +957,6 @@ function CardProperties({
           options={columns.map((column) => ({ id: column.id, label: column.name }))}
           onChange={(id) => onMove(card.id, id)}
           ariaLabel="Move card to column"
-          title="Move card to column"
         />
       </div>
 
@@ -987,7 +969,7 @@ function CardProperties({
 
       <span className="kb-prop">
         <span className="kb-prop-label">Session</span>
-        <span className="kb-prop-mono kb-mono" title={session ?? "No session attached"}>
+        <span className="kb-prop-mono kb-mono">
           {session ?? "—"}
         </span>
       </span>
@@ -996,7 +978,7 @@ function CardProperties({
         <>
           <span className="kb-prop">
             <span className="kb-prop-label">Branch</span>
-            <span className="kb-prop-mono kb-mono" title={workspace.branch ?? undefined}>
+            <span className="kb-prop-mono kb-mono">
               {workspace.branch ?? "—"}
             </span>
           </span>
@@ -1010,7 +992,6 @@ function CardProperties({
                     ? "kb-prop-status-warn"
                     : "kb-prop-status-good"
               }
-              title={dirtyTooltip(workspace)}
             >
               {dirtyLabel(workspace)}
             </span>
@@ -1043,14 +1024,13 @@ function DirtyDetail({ workspace }: { workspace: Workspace }) {
               ? "kb-prop-status-warn"
               : "kb-prop-status-good"
         }
-        title={dirtyTooltip(workspace)}
       >
         {dirtyLabel(workspace)}
       </span>
       {files.length > 0 ? (
         <ul className="kb-dirty-list">
           {files.map((path) => (
-            <li key={path} title={path}>
+            <li key={path}>
               {path}
             </li>
           ))}
@@ -1224,7 +1204,6 @@ function DetailsTab({
               type="button"
               className="kb-btn kb-btn-ghost kb-btn-sm"
               onClick={beginEdit}
-              title="Edit the card description"
             >
               Edit
             </button>
@@ -1274,7 +1253,6 @@ function DetailsTab({
                   className="kb-btn kb-btn-ghost kb-btn-sm"
                   onClick={openFilePicker}
                   disabled={busy}
-                  title="Attach files (paste or drop also works)"
                 >
                   Attach
                 </button>
@@ -1330,7 +1308,6 @@ function DetailsTab({
                       className={`kb-label kb-label-toggle${active ? " kb-label-selected" : ""}`}
                       style={labelStyle(label.color)}
                       aria-pressed={active}
-                      title={active ? `Remove ${label.title}` : `Add ${label.title}`}
                       disabled={labelPending || busy}
                       onClick={() =>
                         void changeLabel(
@@ -1347,7 +1324,6 @@ function DetailsTab({
                         type="button"
                         className="kb-label-edit"
                         aria-label={`Edit ${label.title}`}
-                        title={`Edit ${label.title}`}
                         disabled={labelPending || busy}
                         onClick={() => setEditingLabel(label)}
                       >
@@ -1487,7 +1463,7 @@ function DependenciesTab({
               <ul className="kb-deps-list">
                 {blockedBy.map((link) => (
                   <li key={link.id} className={`kb-dep${link.done ? " kb-dep-done" : ""}`}>
-                    <span className="kb-dep-title" title={link.title}>
+                    <span className="kb-dep-title">
                       {link.title}
                     </span>
                     <span className="kb-dep-list">{link.list_name}</span>
@@ -1495,7 +1471,6 @@ function DependenciesTab({
                       type="button"
                       className="kb-btn kb-btn-ghost kb-btn-sm"
                       aria-label={`Remove blocker ${link.title}`}
-                      title="Remove this blocker"
                       disabled={linkPending}
                       onClick={() => void updateDependency(link.id, "remove")}
                     >
@@ -1514,7 +1489,6 @@ function DependenciesTab({
               disabled={linkPending || linkOptions.length <= 1}
               onChange={(id) => void updateDependency(id, "add")}
               ariaLabel="Add a blocker"
-              title="Add a card that blocks this one"
             />
           </div>
           <div className="kb-deps-group">
@@ -1523,7 +1497,7 @@ function DependenciesTab({
               <ul className="kb-deps-list">
                 {blocks.map((link) => (
                   <li key={link.id} className={`kb-dep${link.done ? " kb-dep-done" : ""}`}>
-                    <span className="kb-dep-title" title={link.title}>
+                    <span className="kb-dep-title">
                       {link.title}
                     </span>
                     <span className="kb-dep-list">{link.list_name}</span>
@@ -1689,7 +1663,6 @@ function CommentsTab({
               className="kb-btn kb-btn-ghost kb-btn-sm"
               onClick={openFilePicker}
               disabled={busy}
-              title="Attach files (paste or drop also works)"
             >
               Attach
             </button>
@@ -1703,7 +1676,6 @@ function CommentsTab({
                 className="kb-btn kb-btn-ghost"
                 onClick={onSubmit}
                 disabled={pending || interruptPending || busy || !text.trim()}
-                title="Post a comment without taking over the running turn"
               >
                 {pending ? "Posting…" : "Comment"}
               </button>
@@ -1712,9 +1684,6 @@ function CommentsTab({
               type="submit"
               className={live ? "kb-btn kb-btn-danger" : "kb-btn kb-btn-primary"}
               disabled={pending || interruptPending || busy || !text.trim()}
-              title={
-                live ? "Interrupt the running turn and deliver this message" : "Post a comment"
-              }
             >
               {live
                 ? interruptPending
@@ -1749,7 +1718,6 @@ function CommentsTab({
                       <time
                         className="kb-comment-time"
                         dateTime={comment.created_at ?? undefined}
-                        title={new Date(createdMs).toLocaleString()}
                       >
                         {fmtRelative(comment.created_at)}
                       </time>
@@ -1927,7 +1895,6 @@ function AgentsTab({
           run,
           count,
           option: runOptionLabel(run),
-          title: runTitle(run, count, clock),
           label: runHeadline(run),
           kind: kindLabel(run.kind),
           index: runIndexLabel(run),
@@ -1945,26 +1912,23 @@ function AgentsTab({
           <EmptyState>No runs recorded for this card.</EmptyState>
         ) : (
           <ul className="kb-run-list">
-            {runRows.map(({ run, label, kind, index, meta, title }) => {
-              const opaqueId = run.session_id ?? run.run_id;
-              return (
-                <li key={run.run_id} className="kb-run" title={title}>
-                  <StatusDot tone={runTone(run)} />
-                  <div className="kb-run-main">
-                    <div className="kb-run-head">
-                      <span className="kb-run-kind">{kind}</span>
-                      {index ? <span className="kb-run-index kb-mono">{index}</span> : null}
-                      <strong className="kb-run-status">{runStatusLabel(run)}</strong>
-                      <span className="kb-muted">· {run.agent ?? "agent"}</span>
-                    </div>
-                    <div className="kb-run-label" title={opaqueId}>
-                      {label}
-                    </div>
-                    <div className="kb-run-meta kb-muted kb-small">{meta}</div>
+            {runRows.map(({ run, label, kind, index, meta }) => (
+              <li key={run.run_id} className="kb-run">
+                <StatusDot tone={runTone(run)} />
+                <div className="kb-run-main">
+                  <div className="kb-run-head">
+                    <span className="kb-run-kind">{kind}</span>
+                    {index ? <span className="kb-run-index kb-mono">{index}</span> : null}
+                    <strong className="kb-run-status">{runStatusLabel(run)}</strong>
+                    <span className="kb-muted">· {run.agent ?? "agent"}</span>
                   </div>
-                </li>
-              );
-            })}
+                  <div className="kb-run-label">
+                    {label}
+                  </div>
+                  <div className="kb-run-meta kb-muted kb-small">{meta}</div>
+                </div>
+              </li>
+            ))}
           </ul>
         )}
       </section>
@@ -1984,10 +1948,9 @@ function AgentsTab({
                   ariaLabel="Run"
                   options={[
                     { id: ALL_RUNS, label: `All runs · ${subagentCountLabel(subagentTotal)}` },
-                    ...runRows.map(({ run, option, title }) => ({
+                    ...runRows.map(({ run, option }) => ({
                       id: run.run_id,
                       label: option,
-                      title,
                     })),
                   ]}
                 />

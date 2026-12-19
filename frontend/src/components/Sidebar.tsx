@@ -51,7 +51,6 @@ export function Sidebar({
             className="kb-btn kb-btn-ghost kb-sidebar-close"
             onClick={onClose}
             aria-label="Close boards sidebar"
-            title="Close (Esc)"
           >
             ✕
           </button>
@@ -83,10 +82,6 @@ export function Sidebar({
                 const openCount = openByBoard.get(board.id) ?? 0;
                 // Actionable signal first: cards needing action outrank the open backlog.
                 const count = needs > 0 ? needs : openCount;
-                const title =
-                  needs > 0
-                    ? `${board.name} — ${needs} ${needs === 1 ? "card needs" : "cards need"} action`
-                    : board.name;
                 return (
                   <button
                     key={board.id}
@@ -94,7 +89,6 @@ export function Sidebar({
                     className={`kb-board-row${active ? " kb-board-row-active" : ""}${live ? " kb-board-row-running" : ""}`}
                     onClick={() => selectBoard(board.id)}
                     aria-current={active ? "page" : undefined}
-                    title={title}
                   >
                     <span className="kb-board-state">
                       {needs > 0 ? (
@@ -108,11 +102,6 @@ export function Sidebar({
                       <span
                         className={`kb-board-count${needs > 0 ? " kb-board-count-needs" : ""}`}
                         aria-hidden="true"
-                        title={
-                          needs > 0
-                            ? `${needs} card${needs === 1 ? "" : "s"} need${needs === 1 ? "s" : ""} action`
-                            : `${openCount} open card${openCount === 1 ? "" : "s"} (Done and Backlog excluded)`
-                        }
                       >
                         {count}
                       </span>

@@ -155,19 +155,6 @@ function GraphSvg(props: {
                 Math.max(6, META_MAX - badge.short.length - RUN_CHIP_GAP),
               )
             : truncate(nodeMeta(activity, now), META_MAX);
-          const tooltip = [
-            name,
-            badge ? badge.title : "",
-            kind,
-            state,
-            model ?? "",
-            fmtElapsed(elapsedMs(activity.started_at, activity.ended_at, now)),
-            `${fmtTokens(totalTokens(activity))} tokens`,
-            activity.cost_usd != null ? fmtCost(activity.cost_usd) : "",
-            skills.length > 0 ? `Skills: ${skills.join(", ")}` : "",
-          ]
-            .filter(Boolean)
-            .join(" · ");
           const ariaParts = [name, kind, state];
           if (badge) {
             ariaParts.push(runBadgeAria(badge));
@@ -208,7 +195,6 @@ function GraphSvg(props: {
                 }
               }}
             >
-              <title>{tooltip}</title>
               <rect
                 className="kb-graph-node-rect"
                 width={positioned.width}
@@ -310,7 +296,6 @@ function GraphLegend(props: {
                 key={badge.runId}
                 type="button"
                 className="kb-run-legend-item"
-                title={badge.title}
                 aria-label={`${badge.indexLabel || badge.short} ${badge.intent} · ${agentCountLabel(badge.count)} · show this run`}
                 onClick={(event) => {
                   // Scope changes must not also select a graph node.
@@ -324,7 +309,6 @@ function GraphLegend(props: {
               <span
                 key={badge.runId}
                 className="kb-run-legend-item"
-                title={badge.title}
                 aria-label={`${badge.indexLabel || badge.short} ${badge.intent} · ${agentCountLabel(badge.count)}`}
               >
                 <RunLegendItem badge={badge} />
@@ -334,7 +318,6 @@ function GraphLegend(props: {
           {badges.unattributed ? (
             <span
               className="kb-run-legend-item kb-run-legend-muted"
-              title={badges.unattributed.title}
               aria-label={`${badges.unattributed.intent || "Unattributed"} · ${agentCountLabel(badges.unattributed.count)}`}
             >
               <RunLegendItem badge={badges.unattributed} />
@@ -559,7 +542,6 @@ export function AgentGraph(props: {
                 className="kb-btn kb-btn-sm kb-graph-overlay-close"
                 onClick={() => setExpanded(false)}
                 aria-label="Close expanded graph"
-                title="Close (Esc)"
               >
                 ✕
               </button>

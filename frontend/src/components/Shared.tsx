@@ -47,7 +47,6 @@ export function LabelChip({
       <span
         className={`kb-label kb-tag`}
         style={hex ? ({ "--kb-label-hue": hex } as CSSProperties) : undefined}
-        title={label.title}
       >
         <span className="kb-tag-dot" aria-hidden="true" />
         {label.title}
@@ -55,7 +54,7 @@ export function LabelChip({
     );
   }
   return (
-    <span className="kb-label" style={labelStyle(label.color)} title={label.title}>
+    <span className="kb-label" style={labelStyle(label.color)}>
       {label.title}
     </span>
   );
