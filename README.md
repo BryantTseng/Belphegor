@@ -21,11 +21,11 @@ Belphegor connects a local **SQLite kanban board** to headless **`claude`** or *
 ## Install
 
 ```bash
-git clone https://github.com/BryantTseng/Belphegor.git ~/workspace/belphegor
-cd ~/workspace/belphegor && ./install.sh
+git clone https://github.com/BryantTseng/Belphegor.git
+cd Belphegor && ./install.sh
 ```
 
-`install.sh` builds `backend/` with `cargo build --release --locked`, installs `~/.local/bin/belphegord` (`0755`), links `~/workspace/belphegor` to the checkout, and runs `belphegord --init-config` to create `~/.config/belphegor/config.toml` (`0600` inside a `0700` directory) with a generated signing secret and public URL. It installs and enables `belphegor.service` **without starting it**, and never creates, symlinks, copies, or cleans any provider skill directory. Re-running it is safe: an existing config is never overwritten.
+`install.sh` builds `backend/` with `cargo build --release --locked`, installs `~/.local/bin/belphegord` (`0755`), creates `~/belphegor/tasks` and `~/belphegor/repos`, and runs `belphegord --init-config` to create `~/.config/belphegor/config.toml` (`0600` inside a `0700` directory) with a generated signing secret and public URL. It no longer creates a `~/workspace/belphegor` symlink. It installs and enables `belphegor.service` **without starting it**, and never creates, symlinks, copies, or cleans any provider skill directory. Re-running it is safe: an existing config is never overwritten.
 
 ## Configure
 
@@ -89,7 +89,7 @@ Audits are on demand, never a column move. Open the card drawer and click **🔍
 
 Attachments are two-way: card files are copied into `<task-dir>/.kanban-attachments/` before each run, and an agent can emit `ATTACH: <path>` (optionally `| <title>`) to publish a file back to the card. Uploads are capped by `[runtime] max_attachment_mb` (default 100 MB); images render inline, while other files — including SVG and HTML — stay download links.
 
-Workspace mode is strictly board-bound; no `worktree`/`scratch` label is attached. A repo/workdir board gets an isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-wip-<8hex>/` starting on a placeholder `wip-<8hex>` branch derived from the card id (the directory name keeps the placeholder), so parallel cards never collide. On the plan turn the agent emits one `BRANCH: <kebab-slug>` line; the bridge renames the branch before publish (never once pushed or linked to a PR) and the worktree path stays unchanged. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. A multi-repo workdir plans without creating any worktrees or branches; the plan emits `REPOS: a, b` alongside `BRANCH:`, and implementation creates worktrees/branches only for the selected repos, reusing existing worktrees and never falling back to all repos when no selection exists. A general board gets a standalone scratch git repo per card under the tasks root. Boards are the only repo/workspace target and resolve repos from `~/workspace/belphegor/repos/<name>`. Retired labels (`plan-first`, `orchestrator`, `worktree`, `scratch`, `in-place`, `just-do-it`, `direct`) and legacy `model:*`/`repo:*` labels are purged and ignored for routing, so old cards follow their board's mode and `repo:*` labels no longer select a workspace. The board mode is exposed on `GET /api/kanban/board` and shown as a compact chip next to the board name in the TopBar. The bridge attributes bot activity separately; legacy `model:*` labels are no longer attached and are purged.
+Workspace mode is strictly board-bound; no `worktree`/`scratch` label is attached. A repo/workdir board gets an isolated `git worktree` at `~/belphegor/tasks/<repo>-task-<id>-wip-<8hex>/` starting on a placeholder `wip-<8hex>` branch derived from the card id (the directory name keeps the placeholder), so parallel cards never collide. On the plan turn the agent emits one `BRANCH: <kebab-slug>` line; the bridge renames the branch before publish (never once pushed or linked to a PR) and the worktree path stays unchanged. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. A multi-repo workdir plans without creating any worktrees or branches; the plan emits `REPOS: a, b` alongside `BRANCH:`, and implementation creates worktrees/branches only for the selected repos, reusing existing worktrees and never falling back to all repos when no selection exists. A general board gets a standalone scratch git repo per card under the tasks root. Boards are the only repo/workspace target and resolve repos from `~/belphegor/repos/<name>`. Retired labels (`plan-first`, `orchestrator`, `worktree`, `scratch`, `in-place`, `just-do-it`, `direct`) and legacy `model:*`/`repo:*` labels are purged and ignored for routing, so old cards follow their board's mode and `repo:*` labels no longer select a workspace. The board mode is exposed on `GET /api/kanban/board` and shown as a compact chip next to the board name in the TopBar. The bridge attributes bot activity separately; legacy `model:*` labels are no longer attached and are purged.
 
 ## Native board
 
@@ -191,7 +191,7 @@ Rebuild/reinstall (`./install.sh` or `./run.sh --release`) after bumping `VERSIO
 ```bash
 systemctl --user status|restart|stop belphegor
 journalctl --user -u belphegor -f
-~/workspace/belphegor/run.sh          # macOS or standalone, no systemd
+./run.sh                              # macOS or standalone, no systemd (from the checkout)
 ```
 
 Set `[runtime] notify = "off"` (or `BELPHEGOR_NOTIFY=off`) to disable desktop notifications. State lives in four places:
@@ -204,7 +204,7 @@ Set `[runtime] notify = "off"` (or `BELPHEGOR_NOTIFY=off`) to disable desktop no
    ```
    Restore with the service stopped so it reopens the restored file.
 2. **Board attachments** — `~/.local/share/belphegor/board/attachments/`; archive it with the DB so comment links keep resolving.
-3. **Task repos, run journals, logs, and reports** — `~/workspace/kanban-tasks/`, `~/.local/share/belphegor/runs/`, `logs/`, and `reports/`.
+3. **Task repos, run journals, logs, and reports** — `~/belphegor/tasks/`, `~/.local/share/belphegor/runs/`, `logs/`, and `reports/`.
 4. **Secrets** — `~/.config/belphegor/`; back it up encrypted only (for example `restic`/`borg`).
 
 ## Repository layout

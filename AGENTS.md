@@ -1,4 +1,4 @@
-# Belphegor (`~/workspace/belphegor/`)
+# Belphegor (`<repo>/`)
 
 Operational notes for AI agents (`claude`, `opencode`, etc.) working in this repository.
 
@@ -116,8 +116,8 @@ answers `an audit cannot be interrupted` and a message posted during one only qu
 * Each interrupt is recorded in the run journal as a `run.interrupt` event (`reason: steer|stop`).
 
 ## Running & Checking
-- **Install/update:** `./install.sh` — builds `backend/` (`cargo build --release --locked`), installs `~/.local/bin/belphegord`, links `~/workspace/belphegor`, runs `belphegord --init-config`, installs/enables the unit.
+- **Install/update:** `./install.sh` — builds `backend/` (`cargo build --release --locked`), installs `~/.local/bin/belphegord`, runs `belphegord --init-config`, installs/enables the unit (no longer creates a `~/workspace/belphegor` symlink).
 - **Linux (`systemd`):** `~/.config/systemd/user/belphegor.service` runs `~/.local/bin/belphegord` (`systemctl --user status belphegor`, `journalctl --user -u belphegor -f`). `Restart=on-failure` with `RestartForceExitStatus=3`; `TimeoutStopSec=180` bounds drain.
-- **macOS/dev (`run.sh`):** `~/workspace/belphegor/run.sh` runs `cargo run --manifest-path backend/Cargo.toml --`; `./run.sh --release` uses `~/.local/bin/belphegord` if installed, else `cargo run --release --`. Set `BELPHEGOR_NOTIFY=off` to suppress desktop notifications.
+- **macOS/dev (`run.sh`):** `./run.sh` (from the checkout) runs `cargo run --manifest-path backend/Cargo.toml --`; `./run.sh --release` uses `~/.local/bin/belphegord` if installed, else `cargo run --release --`. Set `BELPHEGOR_NOTIFY=off` to suppress desktop notifications.
 - Check liveness: `lsof -iTCP:8787 -sTCP:LISTEN` and `curl -sf http://127.0.0.1:8787/health` (the response includes the running version); `/api/status` adds jobs, repos, and pricing state.
 - Checks: `cd backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`; `cargo test --test install` covers `install.sh` in a fake `$HOME` (stub `cargo`/`systemctl`, failing `python3`/`uv` stubs); `bash -n install.sh run.sh`; `cd frontend && npm ci && npm test && npm run build`; `./install.sh` for a real-HOME smoke.

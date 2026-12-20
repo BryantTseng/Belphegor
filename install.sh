@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
 # Idempotent bootstrap for the standalone Belphegor repo:
 #   1. Builds the Rust daemon (`belphegord`) and installs it to ~/.local/bin
-#   2. Links ~/workspace/belphegor -> this repository (unless already present)
-#   3. Creates ~/.config/belphegor/config.toml via `belphegord --init-config`
+#   2. Creates ~/.config/belphegor/config.toml via `belphegord --init-config`
 #      (a legacy env file at ~/.config/belphegor/env stays a read-only fallback)
-#   4. Installs & enables ~/.config/systemd/user/belphegor.service (does NOT start it)
+#   3. Installs & enables ~/.config/systemd/user/belphegor.service (does NOT start it)
 # The built-in SQLite board needs no external service and is provisioned by the
 # daemon on first start.
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
-SRC_REAL="$(cd "$SRC_DIR" && pwd -P)"
 CFG_DIR="${HOME}/.config/belphegor"
 SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
-WORKSPACE_LINK="${HOME}/workspace/belphegor"
 BIN_DIR="${HOME}/.local/bin"
 BIN_PATH="$BIN_DIR/belphegord"
 
@@ -26,7 +23,7 @@ if ! command -v cargo >/dev/null 2>&1; then
   exit 1
 fi
 
-mkdir -p "$CFG_DIR" "$SYSTEMD_USER_DIR" "${HOME}/workspace/kanban-tasks" "$SRC_DIR/repos" "$BIN_DIR"
+mkdir -p "$CFG_DIR" "$SYSTEMD_USER_DIR" "${HOME}/belphegor/tasks" "${HOME}/belphegor/repos" "$BIN_DIR"
 chmod 700 "$CFG_DIR"
 chmod 755 "$BIN_DIR"
 
@@ -41,26 +38,10 @@ if ! cp "$BUILT_BIN" "$TMP_BIN" || ! chmod 755 "$TMP_BIN" || ! mv -f "$TMP_BIN" 
   exit 1
 fi
 
-# 2. Symlink ~/workspace/belphegor -> this repository
-if [ -L "$WORKSPACE_LINK" ]; then
-  current="$(readlink -f "$WORKSPACE_LINK" 2>/dev/null || true)"
-  if [ "$current" = "$SRC_REAL" ]; then
-    echo "Symlink already correct: $WORKSPACE_LINK -> $SRC_REAL"
-  else
-    ln -sfn "$SRC_REAL" "$WORKSPACE_LINK"
-    echo "Repointed $WORKSPACE_LINK -> $SRC_REAL"
-  fi
-elif [ ! -e "$WORKSPACE_LINK" ]; then
-  ln -s "$SRC_REAL" "$WORKSPACE_LINK"
-  echo "Linked $WORKSPACE_LINK -> $SRC_REAL"
-else
-  echo "Note: $WORKSPACE_LINK exists and is not a symlink; leaving it as-is."
-fi
-
-# 3. Config: one TOML file with generated secrets; an existing config is never overwritten.
+# 2. Config: one TOML file with generated secrets; an existing config is never overwritten.
 "$BIN_PATH" --init-config
 
-# 4. Install systemd user service (enabled but not started)
+# 3. Install systemd user service (enabled but not started)
 cp "$SRC_DIR/belphegor.service" "$SYSTEMD_USER_DIR/belphegor.service"
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload

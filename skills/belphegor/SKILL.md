@@ -2,8 +2,9 @@
 name: belphegor
 description: >-
   Operate, inspect, debug, modify, and back up the built-in local kanban board
-  (SQLite) and the local Belphegor service (default install at
-  `~/workspace/belphegor/`; adjust if installed elsewhere). Supports Claude
+  (SQLite) and the local Belphegor service (run from the repo checkout;
+  `install.sh` installs `belphegord` to `~/.local/bin/belphegord` and no longer
+  creates a `~/workspace/belphegor` symlink). Supports Claude
   Code and OpenCode (`BELPHEGOR_AGENT_PROVIDER=claude|opencode`). Trigger
   whenever listing/creating/moving/
   commenting on kanban cards, checking board or Belphegor status, managing the
@@ -12,7 +13,7 @@ description: >-
   Also covers using the in-daemon MCP endpoint (`POST /mcp`) when configured.
 ---
 
-# Belphegor (default install at `~/workspace/belphegor/`; adjust if installed elsewhere)
+# Belphegor (`belphegord` installed at `~/.local/bin/belphegord`; checkout can live anywhere)
 
 A **built-in local board** (stdlib SQLite + on-disk attachments; no board server, PostgreSQL, or Docker) served by one Rust daemon (`belphegord`) and bridged to headless **Claude Code (`claude`)** or **OpenCode** sessions (`BELPHEGOR_AGENT_PROVIDER=claude|opencode`, or `[runtime] agent_provider` in `config.toml`). The UI is the native React board at `/kanban`, and opening `[runtime] public_url` lands there.
 
@@ -172,11 +173,11 @@ Cards never move to **Done** automatically — close one with the drawer's green
 
 ## Paths, Repo Worktrees, Service Management & Backups
 
-- **Source of truth:** this repository, checked out at `~/workspace/belphegor/` by default (adjust if installed elsewhere).
+- **Source of truth:** this repository (clone anywhere; `install.sh` no longer creates a `~/workspace/belphegor` symlink).
 - **Task repos & worktrees:**
-  - Dedicated bridge repos dir: `~/workspace/belphegor/repos/<name>` (auto-discovered via `BELPHEGOR_REPOS_ROOT`; keeps the user's personal `~/workspace` untouched).
-  - Scratch cards: `~/workspace/kanban-tasks/task-<id>-<slug>/`
-  - Repo/workdir board cards (the board is the workspace target): isolated `git worktree` at `~/workspace/kanban-tasks/<repo>-task-<id>-wip-<8hex>/` starting on a placeholder `wip-<8hex>` branch derived from the card id (the directory name keeps the placeholder). On the plan turn the agent emits one `BRANCH: <kebab-slug>` line; the bridge renames the branch before publish (never once pushed or linked to a PR) without moving paths. Workspace mode is strictly board-bound; legacy labels (`plan-first`, `orchestrator`, `worktree`, `scratch`, `in-place`, `just-do-it`, `direct`) and legacy `model:*`/`repo:*` labels are retired (purged from every board and ignored for routing; `repo:*` labels never select a workspace), so old cards follow their board mode. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. Multi-repo workdirs plan with no worktrees and provision only plan-selected repos. Clean up after PR merge with `git -C ~/workspace/belphegor/repos/<repo> worktree remove <path>`.
+  - Dedicated bridge repos dir: `~/belphegor/repos/<name>` (auto-discovered via `BELPHEGOR_REPOS_ROOT`).
+  - Scratch cards: `~/belphegor/tasks/task-<id>-<slug>/`
+  - Repo/workdir board cards (the board is the workspace target): isolated `git worktree` at `~/belphegor/tasks/<repo>-task-<id>-wip-<8hex>/` starting on a placeholder `wip-<8hex>` branch derived from the card id (the directory name keeps the placeholder). On the plan turn the agent emits one `BRANCH: <kebab-slug>` line; the bridge renames the branch before publish (never once pushed or linked to a PR) without moving paths. Workspace mode is strictly board-bound; legacy labels (`plan-first`, `orchestrator`, `worktree`, `scratch`, `in-place`, `just-do-it`, `direct`) and legacy `model:*`/`repo:*` labels are retired (purged from every board and ignored for routing; `repo:*` labels never select a workspace), so old cards follow their board mode. Existing worktrees keep their legacy `kanban/<id-tail>-<slug>` branch, which PR discovery still recognizes. Multi-repo workdirs plan with no worktrees and provision only plan-selected repos. Clean up after PR merge with `git -C ~/belphegor/repos/<repo> worktree remove <path>`.
 - **Plan-first workflow:** Every card runs **plan-first + orchestrated** automatically (no labels attached); the **bridge** enforces both before each run and the agent never chooses plan vs implement. The agent explores the codebase and writes the spec/Q&A without touching production code; only an explicit approval command (`do it`, `proceed`, `go ahead`, `implement`, `start implementing`, or `LGTM — implement`) unlocks implementation. Approval is recorded in the run journal and does **not** change the mode. Bare `ok` / `yes` / `approved` are Q&A answers, not approval, and the gate reads only the latest genuine user comment. Legacy per-card mode labels are retired and no longer affect routing or orchestration. The orchestrator never edits code itself and reports the task blocked (`NEEDS_INPUT`) if subagents fail.
 - **Live Checklists (`Subagents & Tasks`):** Subagents, swarm workers, workflows, backgrounded commands, and `Agent`/`Task`/`TodoWrite` calls automatically stream live into a native `Subagents & Tasks` checklist on the card and check off when finished; on `opencode`/`claude`, subagent items appear as `[subagent] <role> · <description>` (role = agent type, e.g. `general` / `explore` / `reviewer`).
 - **Two-Way Card Attachments:** Card attachments are copied into `<task-dir>/.kanban-attachments/` (git-excluded) before each run so agents can inspect images/PDFs/files; agents can emit `ATTACH: <path>` to upload generated images/files directly onto the card.
@@ -189,7 +190,7 @@ Cards never move to **Done** automatically — close one with the drawer's green
   systemctl --user status|restart|stop belphegor
   journalctl --user -u belphegor -f
   # macOS / local dev (builds and runs the Rust daemon):
-  ~/workspace/belphegor/run.sh [--release]
+  ./run.sh [--release]   # from the repo checkout
   ```
 - **Updating the daemon:** `./install.sh` rebuilds the Rust release binary and reinstalls it; restart the service. The unit restarts on failure and on exit code `3` (if the daemon requests a reload), with `TimeoutStopSec=180` bounding graceful drain.
 - **Access Tools (`[tools.<name>]`):** no tool is built in and none is offered until the user declares it in `~/.config/belphegor/config.toml`, one table per tool:
