@@ -184,11 +184,11 @@ impl Config {
         );
         let tasks_root = expand_home(
             &setting(&table, env, "paths", "tasks_root", "BELPHEGOR_TASKS_ROOT")
-                .unwrap_or_else(|| "~/workspace/kanban-tasks".to_string()),
+                .unwrap_or_else(|| "~/belphegor/tasks".to_string()),
         );
         let repos_root = expand_home(
             &setting(&table, env, "paths", "repos_root", "BELPHEGOR_REPOS_ROOT")
-                .unwrap_or_else(|| "~/workspace/belphegor/repos".to_string()),
+                .unwrap_or_else(|| "~/belphegor/repos".to_string()),
         );
         let extra_repos = parse_extra_repos(&setting_extra_repos(&table, env).unwrap_or_default());
         let prompts_file = match setting(
@@ -591,7 +591,7 @@ mod tests {
         assert_eq!(cfg.db_path, PathBuf::from("/tmp/some-board.sqlite3"));
         assert_eq!(cfg.attachments_dir, PathBuf::from("/tmp/attachments"));
         assert_eq!(cfg.max_attachment_bytes, 100 * 1024 * 1024);
-        assert!(cfg.repos_root.ends_with("workspace/belphegor/repos"));
+        assert!(cfg.repos_root.ends_with("belphegor/repos"));
     }
 
     /// Attachment cap is env-only, in MiB.
@@ -674,7 +674,7 @@ mod tests {
         // No file: env, then the defaults.
         let absent = dir.path().join("absent.toml");
         let cfg = Config::resolve(&HashMap::new(), &absent);
-        assert!(cfg.tasks_root.ends_with("workspace/kanban-tasks"));
+        assert!(cfg.tasks_root.ends_with("belphegor/tasks"));
         assert!(cfg.state_root.ends_with(".local/share/belphegor"));
         let cfg = Config::resolve(&env, &absent);
         assert_eq!(cfg.tasks_root, PathBuf::from("/tmp/from-env"));
@@ -838,7 +838,7 @@ mod tests {
         let absent = dir.path().join("absent.toml");
         let cfg = Config::resolve(&HashMap::new(), &absent);
         assert_eq!(cfg.run_timeout, 3600);
-        assert!(cfg.repos_root.ends_with("workspace/belphegor/repos"));
+        assert!(cfg.repos_root.ends_with("belphegor/repos"));
         assert!(cfg.repos_root.is_absolute());
         assert!(cfg.extra_repos.is_empty());
 

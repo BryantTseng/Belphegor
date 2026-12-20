@@ -2,8 +2,8 @@
 //!
 //! The installer must work from a clean HOME with only cargo available: it builds
 //! the release binary, installs `~/.local/bin/belphegord`, runs
-//! `belphegord --init-config`, links the repo, installs/enables the systemd
-//! unit, leaves existing configs and provider skill directories untouched.
+//! `belphegord --init-config`, creates default task/repo directories, installs/enables
+//! the systemd unit, and leaves existing configs and provider skill directories untouched.
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -197,7 +197,7 @@ fn fresh_install_builds_installs_and_bootstraps() {
     assert_eq!(mode(&config), 0o600);
     assert_eq!(mode(config.parent().unwrap()), 0o700);
 
-    // Unit copied and enabled; symlink points at the repo.
+    // Unit copied and enabled; no ~/workspace created, default dirs exist.
     let unit = home.join(".config/systemd/user/belphegor.service");
     assert_eq!(
         fs::read_to_string(&unit).unwrap(),
@@ -208,17 +208,9 @@ fn fresh_install_builds_installs_and_bootstraps() {
         systemctl_log.lines().collect::<Vec<_>>(),
         ["--user daemon-reload", "--user enable belphegor.service"]
     );
-    let link = home.join("workspace/belphegor");
-    assert!(
-        fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    assert_eq!(
-        fs::canonicalize(&link).unwrap(),
-        fs::canonicalize(&src).unwrap()
-    );
+    assert!(!home.join("workspace").exists());
+    assert!(home.join("belphegor/tasks").is_dir());
+    assert!(home.join("belphegor/repos").is_dir());
     assert!(stdout(&out).contains("belphegord"));
 }
 

@@ -92,11 +92,11 @@ default_board_name = "General"
 
 [paths]
 # Root directory for per-card task directories.
-tasks_root = "~/workspace/kanban-tasks"
+tasks_root = "~/belphegor/tasks"
 # Directory for logs, reports, and runtime state.
 state_root = "~/.local/share/belphegor"
 # Directory scanned for repos (repos_root/*/.git).
-repos_root = "~/workspace/belphegor/repos"
+repos_root = "~/belphegor/repos"
 # Extra repositories as "name=path" entries.
 extra_repos = []
 # Where console prompt overrides are stored.
